@@ -249,7 +249,13 @@ where
         }
     }
     if expects_error {
-        return Ok(());
+        return match_failure_class(&action, &outcome);
+    }
+    if action.expected_commit_outcome().is_some() || action.expected_exit_code().is_some() {
+        return Err(format!(
+            "an expected commit outcome or exit status needs an expected error; got {}",
+            describe(&outcome)
+        ));
     }
     let actual = outcome.map_err(|failure| failure.message)?;
     if A::GRAPHQL && !graphql_errors(&actual).is_empty() {
@@ -276,6 +282,37 @@ where
 /// text as Go's CLI does, and a Go node reports no code.
 fn reports_codes(client: ClientType) -> bool {
     matches!(client, ClientType::InProcess | ClientType::RustHttp)
+}
+
+/// The failure's commit outcome and, under the CLI, its exit status, against
+/// what the action expects. A failure from a client that reports no exit
+/// status (in-process, HTTP) is not checked for one.
+fn match_failure_class<A>(action: &A, outcome: &Result<Value, Failure>) -> Result<(), String>
+where
+    A: Op,
+{
+    let failure = outcome.as_ref().err();
+    if let Some(wanted) = action.expected_commit_outcome() {
+        let got = failure.and_then(|failure| failure.outcome.as_deref());
+        if got != Some(wanted) {
+            return Err(format!(
+                "expected commit outcome {wanted:?}; got {got:?} with {}",
+                describe(outcome)
+            ));
+        }
+    }
+    if let (Some(wanted), Some(got)) = (
+        action.expected_exit_code(),
+        failure.and_then(|failure| failure.exit_code),
+    ) {
+        if got != wanted {
+            return Err(format!(
+                "expected exit status {wanted}; got {got} with {}",
+                describe(outcome)
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn describe(outcome: &Result<Value, Failure>) -> String {

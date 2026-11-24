@@ -93,7 +93,7 @@ impl HttpClient {
         let url = format!("{}/api/v0/acp/status", self.base_url);
         let response = self.send_with_retries("GET", &url, None, 0).await?;
         if !response.status().is_success() {
-            return Err(Self::extract_error(response).await);
+            return Err(Self::extract_error("GET", response).await);
         }
         Ok(response.json().await?)
     }

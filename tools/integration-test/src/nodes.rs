@@ -95,6 +95,9 @@ pub struct NodeSpec {
     /// A Rust node in a process of its own, which a test can kill
     /// (`crate::crash`), under the HTTP and CLI clients.
     pub own_process: bool,
+    /// The env the node's store opens its files through, armed by
+    /// `ArmCommitFault`; it lives across a restart, disarmed.
+    pub fault: Option<Arc<storage::testing::FaultEnv>>,
 }
 
 /// A running node: the node itself for the in-process client, or the URL the
@@ -399,6 +402,11 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
     let mut builder = Node::builder();
     if let Some(dir) = &spec.dir {
         builder = builder.data_path(dir.path());
+    }
+    if let Some(fault) = &spec.fault {
+        let mut options = storage::RegolithStoreOptions::default();
+        options.engine = options.engine.env(fault.clone());
+        builder = builder.with_regolith_options(options);
     }
     if (spec.network && spec.iroh_network) || spec.refused_reads.is_some() {
         builder = builder.with_p2p(defra_node::P2PConfig {

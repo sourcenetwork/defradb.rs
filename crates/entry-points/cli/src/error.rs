@@ -7,6 +7,42 @@ use thiserror::Error;
 /// CLI result type
 pub type Result<T> = std::result::Result<T, Error>;
 
+impl Error {
+    /// The commit outcome the server answered with, or that the client
+    /// concluded for a write it got no answer to (`defra.txn.commit_outcome`).
+    pub fn commit_outcome(&self) -> Option<defra_core::CommitOutcome> {
+        match self {
+            Self::Reply { outcome, .. } => *outcome,
+            Self::Unanswered(_) => Some(defra_core::CommitOutcome::Indeterminate),
+            _ => None,
+        }
+    }
+
+    /// This server answer to a write, `indeterminate` unless the server said
+    /// what the commit did: the write may have committed before the server
+    /// failed (`defra.txn.commit_outcome.indeterminate`).
+    pub fn unless_outcome_known(self) -> Self {
+        let indeterminate = Some(defra_core::CommitOutcome::Indeterminate);
+        match self {
+            Self::Server(message) => Self::Reply {
+                message,
+                code: None,
+                outcome: indeterminate,
+            },
+            Self::Reply {
+                message,
+                code,
+                outcome: None,
+            } => Self::Reply {
+                message,
+                code,
+                outcome: indeterminate,
+            },
+            other => other,
+        }
+    }
+}
+
 /// CLI errors
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -118,13 +154,24 @@ pub enum Error {
     #[error("HTTP request failed: {0}")]
     HttpRequest(#[from] net::http::Error),
 
+    /// A write that was sent and got no answer (a timeout, a connection
+    /// closed mid-reply): it may have committed. The same text as
+    /// [`Error::HttpRequest`].
+    #[error("HTTP request failed: {0}")]
+    Unanswered(net::http::Error),
+
     #[error("server returned error: {0}")]
     Server(String),
 
-    /// The server's refusal with the stable code its body carries. Printed
-    /// as [`Self::Server`] is, so the CLI shows Go's text alone.
+    /// The server's refusal with the stable code its body carries, and the
+    /// commit outcome when it says what the commit did. Printed as
+    /// [`Self::Server`] is, so the CLI shows Go's text alone.
     #[error("server returned error: {message}")]
-    ServerRefused { message: String, code: String },
+    Reply {
+        message: String,
+        code: Option<String>,
+        outcome: Option<defra_core::CommitOutcome>,
+    },
 
     #[error(transparent)]
     Documents(#[from] query::documents::Error),
@@ -180,7 +227,7 @@ impl Error {
     /// refusal, when it reported one.
     pub fn code(&self) -> Option<&str> {
         match self {
-            Self::ServerRefused { code, .. } => Some(code),
+            Self::Reply { code, .. } => code.as_deref(),
             Self::Documents(error) => error.code(),
             _ => None,
         }

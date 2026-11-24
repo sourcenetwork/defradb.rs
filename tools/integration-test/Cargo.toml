@@ -77,8 +77,9 @@ vera-embedded = { path = "../../crates/engine/vera-embedded", features = ["node"
 vera = { path = "../../crates/engine/vera" }
 keyring = { path = "../../crates/foundation/keyring" }
 acp = { path = "../../crates/engine/acp" }
-# A node in its own process writes its store through a crash-injecting env.
-storage = { path = "../../crates/engine/storage" }
+# A node in its own process writes its store through a crash-injecting env, and
+# `storage::testing::FaultEnv` is the env NewNode's `commitFault` installs.
+storage = { path = "../../crates/engine/storage", features = ["testing"] }
 
 [target.'cfg(unix)'.dependencies]
 # A node in its own process kills itself with SIGKILL at a crash point.
