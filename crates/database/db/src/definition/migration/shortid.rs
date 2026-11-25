@@ -34,7 +34,10 @@ struct LegacyDocument {
     owned_block_cids: RapidHashSet<Cid>,
 }
 
-impl<S: Store> DB<S> {
+impl<S> DB<S>
+where
+    S: Store,
+{
     /// Upgrade pre-v0.16 document storage to the genesis-CID/short-ID layout.
     ///
     /// Every key rewrite, identity mapping, ACP rewrite, and index rebuild is

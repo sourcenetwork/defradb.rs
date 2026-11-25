@@ -99,7 +99,10 @@ where
     }
 }
 
-impl<S: Store> DB<S> {
+impl<S> DB<S>
+where
+    S: Store,
+{
     /// Create an index of `kind` over `fields` on `collection_name`, then
     /// index every document the collection already holds. A missing or empty
     /// `name` is generated.

@@ -20,7 +20,11 @@ use super::super::plan_drive;
 use super::super::{DocFetcher, QueryRunner};
 use super::nested_profile::{NestedQueryProfile, ScopedFulltextProfile};
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     /// Execute a query with nested selections using the Planner.
     ///
     /// The Planner builds a proper join plan with TypeJoinOne/TypeJoinMany nodes.

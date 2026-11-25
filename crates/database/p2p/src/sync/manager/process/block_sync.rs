@@ -223,7 +223,10 @@ impl BlockSyncCompletionTracker {
     }
 }
 
-impl<B: Blockstore + 'static> SyncManager<B> {
+impl<B> SyncManager<B>
+where
+    B: Blockstore + 'static,
+{
     pub(crate) fn block_sync_completion_tracker(&self) -> BlockSyncCompletionTracker {
         self.block_sync_completions.clone()
     }

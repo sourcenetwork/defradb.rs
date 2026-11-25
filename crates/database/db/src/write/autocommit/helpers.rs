@@ -8,7 +8,7 @@ use crate::collection::Collection;
 use datastore::NamespaceView;
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn write_branchable_collection_block<S: storage::corekv::Store + 'static>(
+pub(crate) async fn write_branchable_collection_block<S>(
     _db: &crate::database::DB<S>,
     collection_name: &str,
     collection: &Collection,
@@ -18,7 +18,10 @@ pub(crate) async fn write_branchable_collection_block<S: storage::corekv::Store 
     _doc_short_id: u64,
     context: &RequestContext,
     prepared_inputs: Option<&query::prepared::PreparedInputMemo>,
-) -> query::error::Result<Option<(Cid, Bytes)>> {
+) -> query::error::Result<Option<(Cid, Bytes)>>
+where
+    S: storage::corekv::Store + 'static,
+{
     if !collection.schema().is_branchable {
         return Ok(None);
     }
@@ -541,11 +544,14 @@ async fn prepare_tagged_writes(
     Ok(())
 }
 
-pub(crate) fn ensure_collection_is_active<S: Store>(
+pub(crate) fn ensure_collection_is_active<S>(
     db: &DB<S>,
     collection_name: &str,
     collection: &Collection,
-) -> query::error::Result<()> {
+) -> query::error::Result<()>
+where
+    S: Store,
+{
     let is_active = db
         .find_collection_by_id(collection.collection_id())
         .map_err(|e| query::error::QueryError::execution(format!("db error: {}", e)))?
@@ -560,7 +566,10 @@ pub(crate) fn ensure_collection_is_active<S: Store>(
     }
 }
 
-impl<S: Store + 'static> AutoCommitMutator<S> {
+impl<S> AutoCommitMutator<S>
+where
+    S: Store + 'static,
+{
     /// The collection's read guard, then its definition: resolved after the
     /// guard, so a patch or an index committed under the write guard is the
     /// definition this write uses.

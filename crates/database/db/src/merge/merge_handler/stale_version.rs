@@ -50,7 +50,11 @@ where
     })
 }
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     /// Owes `collection`'s collection a reindex, in the merge's transaction,
     /// when the active version `active_version` has indexes and reads the
     /// document, stored at another version of it, through a lens. The active

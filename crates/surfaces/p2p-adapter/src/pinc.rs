@@ -332,7 +332,10 @@ where
 }
 
 #[async_trait]
-impl<B: Blockstore + 'static> P2POperations for PincP2PAdapter<B> {
+impl<B> P2POperations for PincP2PAdapter<B>
+where
+    B: Blockstore + 'static,
+{
     fn bind_request(&self, context: &defra_core::RequestContext) -> Option<Arc<dyn P2POperations>> {
         Some(Arc::new(Self {
             transport: self.transport.clone(),

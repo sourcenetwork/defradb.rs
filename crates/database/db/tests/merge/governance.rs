@@ -46,7 +46,10 @@ fn signer() -> Signer {
     Signer { key, did }
 }
 
-fn push<T: Clone + Send + Sync + 'static>(log: &Atom<Vec<T>>, item: T) {
+fn push<T>(log: &Atom<Vec<T>>, item: T)
+where
+    T: Clone + Send + Sync + 'static,
+{
     log.rcu(|entries| {
         let mut next = entries.clone();
         next.push(item.clone());

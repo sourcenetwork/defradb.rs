@@ -83,7 +83,10 @@ pub fn extract_json(stdout: &str) -> Result<&str> {
 }
 
 /// Build, run, extract, and deserialize the Lean contract.
-pub fn load_contract<T: DeserializeOwned>() -> Result<T> {
+pub fn load_contract<T>() -> Result<T>
+where
+    T: DeserializeOwned,
+{
     let stdout = run_generator()?;
     let json = extract_json(&stdout)?;
     serde_json::from_str(json).map_err(|source| ContractError::Parse {

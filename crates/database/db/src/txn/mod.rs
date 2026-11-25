@@ -164,7 +164,10 @@ impl OwedAcpRegistration {
 /// handles of one request (its fetcher, mutator and collection provider)
 /// share it with no lock. What needs it held alone (a statement savepoint, the
 /// commit, a discard) takes `&mut self` or `self`.
-pub struct DbTxn<S: Store> {
+pub struct DbTxn<S>
+where
+    S: Store,
+{
     /// The underlying BasicTxn. `None` after commit/discard.
     txn: Option<BasicTxn>,
     /// Whether this is an explicit transaction.
@@ -241,7 +244,10 @@ where
     shareable::<DbTxn<S>>();
 }
 
-impl<S: Store> DbTxn<S> {
+impl<S> DbTxn<S>
+where
+    S: Store,
+{
     /// Create a new implicit DbTxn.
     pub fn new(txn: BasicTxn) -> Self {
         Self::with_codes(txn, false, Arc::default())

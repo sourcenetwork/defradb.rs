@@ -21,15 +21,21 @@ pub(crate) struct PendingFieldBlockFinalization {
     pub cids: Vec<Cid>,
 }
 
-struct BatchMergeRetryAttempt<S: Store, B: blockstore::Blockstore> {
+struct BatchMergeRetryAttempt<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     handler: DbMergeHandler<S, B>,
     blocks: Vec<MergeBlock>,
     retry_deks: Vec<RetryDecryptionKeys>,
     prefetch_requested: Vec<Arc<std::sync::atomic::AtomicBool>>,
 }
 
-impl<S: Store + 'static, B: blockstore::Blockstore + 'static> storage::corekv::RetryAttemptFn
-    for BatchMergeRetryAttempt<S, B>
+impl<S, B> storage::corekv::RetryAttemptFn for BatchMergeRetryAttempt<S, B>
+where
+    S: Store + 'static,
+    B: blockstore::Blockstore + 'static,
 {
     fn run<'a>(
         &'a mut self,
@@ -44,7 +50,11 @@ impl<S: Store + 'static, B: blockstore::Blockstore + 'static> storage::corekv::R
     }
 }
 
-impl<S: Store + 'static, B: blockstore::Blockstore + 'static> BatchMergeRetryAttempt<S, B> {
+impl<S, B> BatchMergeRetryAttempt<S, B>
+where
+    S: Store + 'static,
+    B: blockstore::Blockstore + 'static,
+{
     async fn run_attempt(
         &mut self,
         retry: &mut dyn storage::corekv::RetryTxn,
@@ -204,7 +214,11 @@ fn batch_block_metadata(block: &MergeBlock) -> BlockMetadata<'_> {
     .with_explicit_replay_authorization(block.explicit_replay_authorization.clone())
 }
 
-impl<S: Store + 'static, B: blockstore::Blockstore + 'static> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store + 'static,
+    B: blockstore::Blockstore + 'static,
+{
     /// Process blocks individually, each with its own transaction.
     pub(crate) async fn merge_blocks_individually(
         &self,

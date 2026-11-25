@@ -31,7 +31,10 @@ fn by_distance(a: &Visit, b: &Visit) -> std::cmp::Ordering {
         .then_with(|| a.id.cmp(&b.id))
 }
 
-impl<S: VectorNodeStore> DiskAnn<S> {
+impl<S> DiskAnn<S>
+where
+    S: VectorNodeStore,
+{
     /// GreedySearch (paper Algorithm 1) over codes: every node expanded, with
     /// its own code, nearest first. One record read per expansion.
     ///
@@ -389,14 +392,18 @@ impl<S: VectorNodeStore> DiskAnn<S> {
     /// Falls back to the exact scan when fewer than `k` survive: a selective
     /// filter, or a corpus smaller than `k`. That scan is bounded by the
     /// corpus, which is what the unrouted query would have read anyway.
-    pub(super) async fn search_graph<E: Element, A: Admit>(
+    pub(super) async fn search_graph<E, A>(
         &self,
         trained: &Trained,
         query: &[E],
         k: usize,
         effort: Option<usize>,
         admit: &A,
-    ) -> Result<Vec<Neighbor>> {
+    ) -> Result<Vec<Neighbor>>
+    where
+        E: Element,
+        A: Admit,
+    {
         if k == 0 {
             return Ok(Vec::new());
         }

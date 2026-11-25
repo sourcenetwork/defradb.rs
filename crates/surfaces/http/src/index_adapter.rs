@@ -12,13 +12,19 @@ use schema::IndexedFieldDescription;
 use storage::corekv::Store;
 
 /// Adapter that implements IndexOperations using the database.
-pub struct IndexAdapter<S: Store> {
+pub struct IndexAdapter<S>
+where
+    S: Store,
+{
     database: Arc<db::DB<S>>,
     /// The request this adapter serves, for one bound to it.
     context: Option<RequestContext>,
 }
 
-impl<S: Store + 'static> IndexAdapter<S> {
+impl<S> IndexAdapter<S>
+where
+    S: Store + 'static,
+{
     pub fn new(database: Arc<db::DB<S>>) -> Self {
         Self {
             database,
@@ -36,7 +42,10 @@ impl<S: Store + 'static> IndexAdapter<S> {
 }
 
 #[async_trait]
-impl<S: Store + 'static> IndexOperations for IndexAdapter<S> {
+impl<S> IndexOperations for IndexAdapter<S>
+where
+    S: Store + 'static,
+{
     fn bind_request(&self, context: &RequestContext) -> Option<Arc<dyn IndexOperations>> {
         Some(Arc::new(Self {
             database: Arc::clone(&self.database),

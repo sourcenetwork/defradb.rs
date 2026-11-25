@@ -98,7 +98,10 @@ const CLEAR_BATCH: usize = 1024;
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-impl<T: Reader + Writer + MaybeSend> VectorNodeStore for KvNodeStore<'_, T> {
+impl<T> VectorNodeStore for KvNodeStore<'_, T>
+where
+    T: Reader + Writer + MaybeSend,
+{
     async fn get_node(&self, id: NodeId) -> Result<Option<Node>> {
         self.read();
         match self.txn.get(&self.node_key(id)).await? {

@@ -22,16 +22,22 @@ fn report_slow_phase(operation: &'static str, phase: &'static str, started: Inst
 
 /// Runs `job` until it finishes or `timeout` passes, when the job is dropped
 /// and the request fails.
-async fn within<F: std::future::Future>(
+async fn within<F>(
     timeout: Option<Duration>,
     job: F,
-) -> std::result::Result<F::Output, TransactionError> {
+) -> std::result::Result<F::Output, TransactionError>
+where
+    F: std::future::Future,
+{
     query::runner::within_deadline(timeout, job)
         .await
         .map_err(TransactionError::execution)
 }
 
-impl<S: Store + 'static> DbTransactionRegistry<S> {
+impl<S> DbTransactionRegistry<S>
+where
+    S: Store + 'static,
+{
     /// Runs `commit` once the database's commit gate, if it has one, lets it
     /// through, and tells the gate when it has its outcome.
     async fn gated<F>(&self, commit: F) -> F::Output
@@ -118,7 +124,10 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> TransactionRegistry for DbTransactionRegistry<S> {
+impl<S> TransactionRegistry for DbTransactionRegistry<S>
+where
+    S: Store + 'static,
+{
     fn abandon(&self, handle: &TransactionHandle) {
         if let (Ok(owners), Some(id)) = (self.owners(), TxnId::parse(handle)) {
             owners.abandon(id);

@@ -301,10 +301,13 @@ fn by_document(blocks: &[MergeBlock]) -> Vec<Vec<usize>> {
 
 /// What `count` blocks merged to, or when the pool could not run them, a
 /// failure for each, which stays retryable.
-fn outcomes<E: From<workers::Error>>(
+fn outcomes<E>(
     count: usize,
     ran: Result<Vec<Result<MergeOutcome, E>>, workers::Error>,
-) -> Vec<Result<MergeOutcome, E>> {
+) -> Vec<Result<MergeOutcome, E>>
+where
+    E: From<workers::Error>,
+{
     ran.unwrap_or_else(|error| (0..count).map(|_| Err(E::from(error.clone()))).collect())
 }
 

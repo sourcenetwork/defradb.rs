@@ -18,7 +18,10 @@ pub(crate) struct SetMigrationInTxnOutcome {
     pub(crate) config: LensConfig,
 }
 
-impl<S: Store> DB<S> {
+impl<S> DB<S>
+where
+    S: Store,
+{
     /// Set a migration between two schema versions.
     ///
     /// This registers a lens transform that will be applied to documents

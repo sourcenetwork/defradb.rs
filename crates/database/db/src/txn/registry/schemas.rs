@@ -3,7 +3,10 @@
 use super::*;
 use storage::corekv::OnCommit;
 
-impl<S: Store + 'static> DbTransactionRegistry<S> {
+impl<S> DbTransactionRegistry<S>
+where
+    S: Store + 'static,
+{
     pub(crate) async fn patch_collection_in_txn(
         &self,
         context: &RequestContext,

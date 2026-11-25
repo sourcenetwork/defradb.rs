@@ -7,7 +7,10 @@ use std::future::Future;
 use super::Peerstore;
 use crate::corekv::{Result, Store};
 
-impl<S: Store> Clone for Peerstore<S> {
+impl<S> Clone for Peerstore<S>
+where
+    S: Store,
+{
     fn clone(&self) -> Self {
         Self {
             store: self.store.clone(),
@@ -18,7 +21,10 @@ impl<S: Store> Clone for Peerstore<S> {
     }
 }
 
-impl<S: Store> Peerstore<S> {
+impl<S> Peerstore<S>
+where
+    S: Store,
+{
     /// Runs the calls made through [`run`](Self::run) on `pool`.
     pub fn placed_on(mut self, pool: Option<&workers::Pool>) -> Self {
         self.pool = pool.cloned();
@@ -31,7 +37,10 @@ impl<S: Store> Peerstore<S> {
     }
 }
 
-impl<S: Store + 'static> Peerstore<S> {
+impl<S> Peerstore<S>
+where
+    S: Store + 'static,
+{
     /// Runs `call` on this peerstore on the pool it is placed on: in place on
     /// a worker, or without a pool.
     #[cfg(not(target_arch = "wasm32"))]

@@ -600,12 +600,20 @@ impl CompositeMergeHook for AcpCompositeMergeHook {
     }
 }
 
-pub struct AcpMergeHandler<S: Store, B: blockstore::Blockstore> {
+pub struct AcpMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     inner: Arc<DbMergeHandler<S, B>>,
     hook: Arc<AcpCompositeMergeHook>,
 }
 
-impl<S: Store, B: blockstore::Blockstore> AcpMergeHandler<S, B> {
+impl<S, B> AcpMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     pub fn new(inner: Arc<DbMergeHandler<S, B>>) -> Self {
         let local_identity = inner
             .db

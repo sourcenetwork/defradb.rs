@@ -5,7 +5,10 @@ use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
 use schema::{CollectionVersion, ScalarKind};
 use storage::corekv::Store;
 
-impl<S: Store> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store,
+{
     pub(super) fn downsample_depth(
         &self,
         collection_name: &str,

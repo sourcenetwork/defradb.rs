@@ -4,7 +4,10 @@ use super::*;
 use rapidhash::HashSetExt;
 use storage::corekv::OnCommit;
 
-impl<S: Store + 'static> DbTransactionRegistry<S> {
+impl<S> DbTransactionRegistry<S>
+where
+    S: Store + 'static,
+{
     /// [`Self::get_collections_in_txn_as`] in [`RequestContext::ambient`].
     pub async fn get_collections_in_txn(
         &self,

@@ -4,7 +4,10 @@ use super::*;
 
 const CHUNK_SIZE: usize = 1000;
 
-impl<S: Store> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store,
+{
     /// Delete every document of `collection`, with its heads, blocks and
     /// index entries, keeping the collection; the number of documents.
     ///

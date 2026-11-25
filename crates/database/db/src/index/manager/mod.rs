@@ -605,13 +605,16 @@ impl IndexManager {
 
     /// [`bulk_index`](Self::bulk_index) over a pull-based source, holding one
     /// document at a time rather than the whole collection.
-    pub async fn bulk_index_from<S: DocumentSource + ?Sized>(
+    pub async fn bulk_index_from<S>(
         &self,
         datastore: &NamespaceView,
         index_name: &str,
         source: &mut S,
         schema: &CollectionVersion,
-    ) -> Result<BulkIndexResult> {
+    ) -> Result<BulkIndexResult>
+    where
+        S: DocumentSource + ?Sized,
+    {
         let batch = self
             .index_batch_from(datastore, index_name, source, schema, usize::MAX)
             .await?;
@@ -627,14 +630,17 @@ impl IndexManager {
     /// An entry the document already holds is left as it is: a write that
     /// landed between the definition and this batch maintained the index
     /// itself, and a batch re-run after a conflict meets its own work.
-    pub async fn index_batch_from<S: DocumentSource + ?Sized>(
+    pub async fn index_batch_from<S>(
         &self,
         datastore: &NamespaceView,
         index_name: &str,
         source: &mut S,
         schema: &CollectionVersion,
         max_docs: usize,
-    ) -> Result<BatchIndexResult> {
+    ) -> Result<BatchIndexResult>
+    where
+        S: DocumentSource + ?Sized,
+    {
         let index = self.index_named(index_name)?;
         let mut batch = BatchIndexResult {
             indexed: 0,

@@ -8,14 +8,20 @@ use defra_http::router::BlockOperations;
 use storage::corekv::Store;
 
 /// Adapter that implements BlockOperations using database.
-pub struct BlockAdapter<S: Store> {
+pub struct BlockAdapter<S>
+where
+    S: Store,
+{
     database: Arc<db::DB<S>>,
     document_acp: Arc<dyn acp::DocumentACP>,
     /// The request this adapter serves, for one bound to it.
     context: Option<RequestContext>,
 }
 
-impl<S: Store + 'static> BlockAdapter<S> {
+impl<S> BlockAdapter<S>
+where
+    S: Store + 'static,
+{
     /// Create an Arc-wrapped adapter.
     pub fn new_arc(
         database: Arc<db::DB<S>>,
@@ -34,7 +40,10 @@ impl<S: Store + 'static> BlockAdapter<S> {
 }
 
 #[async_trait]
-impl<S: Store + 'static> BlockOperations for BlockAdapter<S> {
+impl<S> BlockOperations for BlockAdapter<S>
+where
+    S: Store + 'static,
+{
     fn bind_request(&self, context: &RequestContext) -> Option<Arc<dyn BlockOperations>> {
         Some(Arc::new(Self {
             database: Arc::clone(&self.database),

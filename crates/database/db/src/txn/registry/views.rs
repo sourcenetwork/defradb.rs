@@ -5,7 +5,10 @@ use super::*;
 use acp::nac::NodePermission;
 use storage::corekv::OnCommit;
 
-impl<S: Store + 'static> DbTransactionRegistry<S> {
+impl<S> DbTransactionRegistry<S>
+where
+    S: Store + 'static,
+{
     /// Go's `AddView` in transaction `txn_id`: the view collections are
     /// created in the transaction, visible in it at once and to others once
     /// it commits. Only then are the materialized views in `materialized`

@@ -35,7 +35,10 @@ use storage::keys::systemstore::{CollectionKey, CollectionNameKey, CollectionVer
 /// - A collection name exists but its definition is missing (inconsistent state)
 /// - A collection definition cannot be deserialized (corrupt data)
 /// - Storage operations fail
-pub async fn load_active_collections<S: Store>(db: &DB<S>) -> Result<Vec<CollectionVersion>> {
+pub async fn load_active_collections<S>(db: &DB<S>) -> Result<Vec<CollectionVersion>>
+where
+    S: Store,
+{
     let txn = db.new_txn(true).await?;
     let systemstore = txn.systemstore()?;
 

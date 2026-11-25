@@ -150,7 +150,11 @@ enum CompositeMergeFrame {
     },
 }
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     /// Process a Composite delta from a block.
     ///
     /// Composite deltas contain links to the actual field blocks.

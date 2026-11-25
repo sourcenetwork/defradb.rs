@@ -13,7 +13,10 @@ use crate::read::versioned::VersionedFetcher;
 
 use super::LensedAutoCommitFetcher;
 
-impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
+impl<S> LensedAutoCommitFetcher<S>
+where
+    S: Store + 'static,
+{
     pub(super) async fn get_all_impl(
         &self,
         collection_name: &str,

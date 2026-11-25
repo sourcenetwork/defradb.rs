@@ -4,7 +4,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 /// Test discard prevents persistence
-pub async fn test_discard_prevents_persistence<S: Store>(store: &S) {
+pub async fn test_discard_prevents_persistence<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"discarded_key", b"value").await.unwrap();
     txn.discard();
@@ -18,7 +21,10 @@ pub async fn test_discard_prevents_persistence<S: Store>(store: &S) {
 }
 
 /// Test success callback is invoked on commit
-pub async fn test_success_callback<S: Store>(store: &S) {
+pub async fn test_success_callback<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
 
     let called = Arc::new(AtomicBool::new(false));
@@ -39,7 +45,10 @@ pub async fn test_success_callback<S: Store>(store: &S) {
 }
 
 /// Test discard callback is invoked
-pub async fn test_discard_callback<S: Store>(store: &S) {
+pub async fn test_discard_callback<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
 
     let called = Arc::new(AtomicBool::new(false));
@@ -59,7 +68,10 @@ pub async fn test_discard_callback<S: Store>(store: &S) {
 }
 
 /// Test async success callback
-pub async fn test_async_success_callback<S: Store>(store: &S) {
+pub async fn test_async_success_callback<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
 
     let called = Arc::new(AtomicBool::new(false));
@@ -87,7 +99,10 @@ pub async fn test_async_success_callback<S: Store>(store: &S) {
 }
 
 /// Test that sync callback panic propagates to the caller.
-pub async fn test_callback_panic_propagates<S: Store>(store: &S) {
+pub async fn test_callback_panic_propagates<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
 
     let count = Arc::new(AtomicUsize::new(0));
@@ -131,7 +146,10 @@ pub async fn test_callback_panic_propagates<S: Store>(store: &S) {
 }
 
 /// Test that async callback panic propagates to the caller.
-pub async fn test_async_callback_panic_propagates<S: Store>(store: &S) {
+pub async fn test_async_callback_panic_propagates<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
 
     let count = Arc::new(AtomicUsize::new(0));
@@ -176,7 +194,10 @@ pub async fn test_async_callback_panic_propagates<S: Store>(store: &S) {
 }
 
 /// Test that discard callback panic propagates to the caller.
-pub async fn test_discard_callback_panic_propagates<S: Store>(store: &S) {
+pub async fn test_discard_callback_panic_propagates<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
 
     let count = Arc::new(AtomicUsize::new(0));

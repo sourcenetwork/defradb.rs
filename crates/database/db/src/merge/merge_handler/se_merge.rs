@@ -18,14 +18,17 @@ use crate::merge::se::{generate_doc_artifacts, store_artifacts};
 /// Called after a successful composite merge when the receiving node
 /// has an SE encryption key configured. Generates search tags for
 /// all encrypted-indexed fields and stores them in the datastore.
-pub(crate) async fn generate_merge_artifacts<S: Writer>(
+pub(crate) async fn generate_merge_artifacts<S>(
     store: &mut S,
     schema: &CollectionVersion,
     doc_id: &str,
     field_values: &RapidHashMap<String, NormalValue>,
     enc_key: &[u8],
     identity_pubkey: Option<&[u8]>,
-) -> Result<usize> {
+) -> Result<usize>
+where
+    S: Writer,
+{
     let encrypted_indexes = &schema.encrypted_indexes;
     if encrypted_indexes.is_empty() {
         return Ok(0);

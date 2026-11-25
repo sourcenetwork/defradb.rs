@@ -21,10 +21,10 @@ const UNAUTHORIZED: &str = MANAGE_UNAUTHORIZED;
 
 const MANAGE_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-async fn connect<T: P2PTransport>(
-    client: &ManageClient<T>,
-    target_addr: &str,
-) -> Result<PeerId, String> {
+async fn connect<T>(client: &ManageClient<T>, target_addr: &str) -> Result<PeerId, String>
+where
+    T: P2PTransport,
+{
     let (peer_id, addrs) = client
         .transport()
         .parse_dial_addr(target_addr)
@@ -43,7 +43,10 @@ async fn connect<T: P2PTransport>(
 }
 
 #[async_trait::async_trait]
-impl<T: P2PTransport> ManageRequester for ManageClient<T> {
+impl<T> ManageRequester for ManageClient<T>
+where
+    T: P2PTransport,
+{
     async fn manage(
         &self,
         target_addr: &str,

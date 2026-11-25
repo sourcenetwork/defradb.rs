@@ -133,14 +133,24 @@ pub trait SeArtifactRepusher: defra_core::thread_bounds::MaybeSendSync {
 /// registered synchronously after commit; a terminal registration failure is
 /// returned in the mutation's broadcast status. Gossip delivery then runs in a
 /// coordinator-owned background task.
-pub struct BroadcastMutator<S: Store, B: Blockstore, T: P2PTransport> {
+pub struct BroadcastMutator<S, B, T>
+where
+    S: Store,
+    B: Blockstore,
+    T: P2PTransport,
+{
     inner: AutoCommitMutator<S>,
     sync: Arc<SyncCoordinator<B, T>>,
     db: Arc<DB<S>>,
     se_options: Atom<BroadcastSeOptions>,
 }
 
-impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport> BroadcastMutator<S, B, T> {
+impl<S, B, T> BroadcastMutator<S, B, T>
+where
+    S: Store + 'static,
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     /// Create a new broadcast-enabled mutator.
     pub fn new(db: Arc<DB<S>>, sync: Arc<SyncCoordinator<B, T>>) -> Self {
         Self {
@@ -238,8 +248,11 @@ impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport> BroadcastMuta
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport> SeArtifactRepusher
-    for BroadcastMutator<S, B, T>
+impl<S, B, T> SeArtifactRepusher for BroadcastMutator<S, B, T>
+where
+    S: Store + 'static,
+    B: Blockstore + 'static,
+    T: P2PTransport,
 {
     async fn regenerate_and_push_se_artifacts(&self, collection_id: &str, doc_id: &str) {
         // Durable retry markers may be doc-scoped with no collection id; resolve
@@ -311,7 +324,12 @@ impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport> SeArtifactRep
     }
 }
 
-impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport> BroadcastMutator<S, B, T> {
+impl<S, B, T> BroadcastMutator<S, B, T>
+where
+    S: Store + 'static,
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     /// Registers one write's heads: its own, its branchable collection's, then
     /// its derived writes'. Returns every registration error, joined.
     async fn register_write_heads(
@@ -566,8 +584,11 @@ impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport> BroadcastMuta
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport> DocMutator
-    for BroadcastMutator<S, B, T>
+impl<S, B, T> DocMutator for BroadcastMutator<S, B, T>
+where
+    S: Store + 'static,
+    B: Blockstore + 'static,
+    T: P2PTransport,
 {
     fn crdts(&self) -> crdt::Crdts {
         self.db.crdts().clone()

@@ -12,7 +12,10 @@ pub(crate) const EDDSA_ALG: &str = "EdDSA";
 pub(crate) const ES256K_ALG: &str = "ES256K";
 pub(crate) const ES256_ALG: &str = "ES256";
 
-fn build_signing_input<T: Serialize>(alg: &str, claims: &T) -> Result<String> {
+fn build_signing_input<T>(alg: &str, claims: &T) -> Result<String>
+where
+    T: Serialize,
+{
     let header = serde_json::json!({
         "alg": alg,
         "typ": "JWT"
@@ -26,10 +29,11 @@ fn build_signing_input<T: Serialize>(alg: &str, claims: &T) -> Result<String> {
     Ok(format!("{}.{}", header_b64, claims_b64))
 }
 
-pub(crate) fn encode_ed25519<I: FullIdentity, T: Serialize>(
-    claims: &T,
-    identity: &I,
-) -> Result<String> {
+pub(crate) fn encode_ed25519<I, T>(claims: &T, identity: &I) -> Result<String>
+where
+    I: FullIdentity,
+    T: Serialize,
+{
     let signing_input = build_signing_input(EDDSA_ALG, claims)?;
 
     let signature = identity
@@ -40,10 +44,11 @@ pub(crate) fn encode_ed25519<I: FullIdentity, T: Serialize>(
     Ok(format!("{}.{}", signing_input, sig_b64))
 }
 
-pub(crate) fn encode_secp256k1<I: FullIdentity, T: Serialize>(
-    claims: &T,
-    identity: &I,
-) -> Result<String> {
+pub(crate) fn encode_secp256k1<I, T>(claims: &T, identity: &I) -> Result<String>
+where
+    I: FullIdentity,
+    T: Serialize,
+{
     let signing_input = build_signing_input(ES256K_ALG, claims)?;
 
     let signature = identity
@@ -55,10 +60,11 @@ pub(crate) fn encode_secp256k1<I: FullIdentity, T: Serialize>(
     Ok(format!("{}.{}", signing_input, sig_b64))
 }
 
-pub(crate) fn encode_secp256r1<I: FullIdentity, T: Serialize>(
-    claims: &T,
-    identity: &I,
-) -> Result<String> {
+pub(crate) fn encode_secp256r1<I, T>(claims: &T, identity: &I) -> Result<String>
+where
+    I: FullIdentity,
+    T: Serialize,
+{
     let signing_input = build_signing_input(ES256_ALG, claims)?;
 
     let signature = identity

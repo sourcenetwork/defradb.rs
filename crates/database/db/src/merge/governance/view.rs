@@ -112,7 +112,11 @@ type ChosenIndexes = HopscotchMap<(String, String), Option<Arc<SimpleIndex>>, Ra
 /// reads. A validator may issue reads concurrently, so the snapshot is a
 /// `OnceCell` and the memos are lock-free maps: two reads that race to fill
 /// the same entry compute the same value from the same snapshot.
-pub(crate) struct DbMergeView<'a, S: Store, B: blockstore::Blockstore> {
+pub(crate) struct DbMergeView<'a, S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     handler: &'a DbMergeHandler<S, B>,
     snapshot: OnceCell<DbTxn<S>>,
     /// The index chosen for each (collection, field) looked up this verdict.
@@ -123,7 +127,11 @@ pub(crate) struct DbMergeView<'a, S: Store, B: blockstore::Blockstore> {
     deleted: HopscotchMap<String, Arc<Vec<Document>>, RandomState>,
 }
 
-impl<'a, S: Store, B: blockstore::Blockstore> DbMergeView<'a, S, B> {
+impl<'a, S, B> DbMergeView<'a, S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     pub(crate) fn new(handler: &'a DbMergeHandler<S, B>) -> Self {
         Self {
             handler,
@@ -297,7 +305,11 @@ where
     }
 }
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeView<'_, S, B> {
+impl<S, B> DbMergeView<'_, S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     /// The verdict's snapshot, opened on first use. A read that arrives while
     /// another opens it waits for that one rather than opening a second.
     pub(super) async fn snapshot(&self) -> Result<&DbTxn<S>, String> {

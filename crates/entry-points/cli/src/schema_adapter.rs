@@ -11,13 +11,19 @@ use schema::CollectionVersion;
 use storage::corekv::Store;
 
 /// Adapter that implements schema operations using the database.
-pub struct SchemaAdapter<S: Store> {
+pub struct SchemaAdapter<S>
+where
+    S: Store,
+{
     database: Arc<db::DB<S>>,
     /// The request this adapter serves, for one bound to it.
     context: Option<RequestContext>,
 }
 
-impl<S: Store + 'static> SchemaAdapter<S> {
+impl<S> SchemaAdapter<S>
+where
+    S: Store + 'static,
+{
     /// Create a new adapter wrapping the given database.
     pub fn new(database: Arc<db::DB<S>>) -> Self {
         Self {
@@ -55,7 +61,10 @@ impl<S: Store + 'static> SchemaAdapter<S> {
 }
 
 #[async_trait]
-impl<S: Store + 'static> CollectionOperations for SchemaAdapter<S> {
+impl<S> CollectionOperations for SchemaAdapter<S>
+where
+    S: Store + 'static,
+{
     fn bind_request(&self, context: &RequestContext) -> Option<Arc<dyn CollectionOperations>> {
         Some(Arc::new(Self {
             database: Arc::clone(&self.database),
@@ -70,7 +79,10 @@ impl<S: Store + 'static> CollectionOperations for SchemaAdapter<S> {
 
 #[cfg(feature = "postgres")]
 #[async_trait]
-impl<S: Store + 'static> pg_compat::SchemaManager for SchemaAdapter<S> {
+impl<S> pg_compat::SchemaManager for SchemaAdapter<S>
+where
+    S: Store + 'static,
+{
     async fn add_collection(&self, sdl: &str) -> Result<(), String> {
         self.add_collection_inner(sdl)
             .await

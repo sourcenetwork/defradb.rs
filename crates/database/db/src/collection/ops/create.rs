@@ -2,7 +2,10 @@ use super::*;
 use rapidhash::HashMapExt;
 use storage::corekv::OnCommit;
 
-impl<S: Store> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store,
+{
     /// Create a collection within an existing transaction.
     ///
     /// This method validates the collection schema, assigns a unique short ID,

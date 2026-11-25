@@ -322,10 +322,13 @@ pub(crate) fn exact_schema_wire_matches(
 ///
 /// Returns the collection, datastore, and systemstore (for DocID <-> short-ID
 /// resolution) for document operations.
-pub async fn get_collection_with_lazy_load<S: Store + 'static>(
+pub async fn get_collection_with_lazy_load<S>(
     txn: &DbTxn<S>,
     collection_name: &str,
-) -> query::error::Result<(Collection, NamespaceView, NamespaceView)> {
+) -> query::error::Result<(Collection, NamespaceView, NamespaceView)>
+where
+    S: Store + 'static,
+{
     let systemstore = txn.systemstore().map_err(|e| {
         query::error::QueryError::execution(format!(
             "failed to get systemstore for collection '{}': {}",
@@ -376,10 +379,13 @@ where
 ///
 /// Returns the collection, datastore, systemstore, and IndexManager for
 /// document operations.
-pub async fn get_collection_with_index_manager<S: Store + 'static>(
+pub async fn get_collection_with_index_manager<S>(
     txn: &DbTxn<S>,
     collection_name: &str,
-) -> query::error::Result<(Collection, NamespaceView, NamespaceView, IndexManager)> {
+) -> query::error::Result<(Collection, NamespaceView, NamespaceView, IndexManager)>
+where
+    S: Store + 'static,
+{
     let (collection, datastore, systemstore) =
         get_collection_with_lazy_load(txn, collection_name).await?;
 

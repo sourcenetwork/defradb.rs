@@ -99,10 +99,13 @@ pub async fn handle_query_request<S, T>(
     }
 }
 
-async fn build_reply<S: Store>(
+async fn build_reply<S>(
     store: &S,
     request: &QuerySEArtifactsRequest,
-) -> std::result::Result<Vec<String>, String> {
+) -> std::result::Result<Vec<String>, String>
+where
+    S: Store,
+{
     // Artifacts live in the datastore namespace, where truncate and purge
     // delete them (Go's `DatastoreSE` keys go through the datastore too).
     let txn = datastore::BasicTxn::new(store, 0, true)

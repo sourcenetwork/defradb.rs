@@ -37,7 +37,10 @@ where
     .await
 }
 
-impl<S: Store + 'static> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store + 'static,
+{
     /// Starts the downsample job on the database's pool. It runs until it is
     /// aborted or its worker stops.
     pub fn start_downsample_task(self: Arc<Self>) -> workers::Background {

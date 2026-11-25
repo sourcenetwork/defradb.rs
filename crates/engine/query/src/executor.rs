@@ -573,7 +573,10 @@ mod prepared_retry_tests {
     }
 }
 
-impl<S: Into<String>> From<S> for QueryResponseError {
+impl<S> From<S> for QueryResponseError
+where
+    S: Into<String>,
+{
     fn from(msg: S) -> Self {
         Self::new(msg)
     }

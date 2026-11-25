@@ -18,7 +18,11 @@ pub(super) fn is_commit_aggregate_only_selection(select: &Select) -> bool {
             .all(|field| matches!(field, Requestable::Aggregate(_)))
 }
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     pub(super) fn commit_aggregate_target_field<'a>(&self, agg: &'a Aggregate) -> Option<&'a str> {
         agg.targets.first().and_then(|target| {
             target

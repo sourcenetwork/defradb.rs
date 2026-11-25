@@ -91,7 +91,10 @@ fn has_json_field(index: &IndexDescription, schema: &CollectionVersion) -> bool 
     })
 }
 
-impl<S: Store> DB<S> {
+impl<S> DB<S>
+where
+    S: Store,
+{
     /// Refuse a newer index layout before any startup migration writes.
     pub(crate) async fn check_index_format(&self) -> Result<()>
     where

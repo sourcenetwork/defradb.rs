@@ -22,11 +22,17 @@ use crate::database::DB;
 ///
 /// This implementation queries the headstore for composite head CIDs
 /// to respond to DocSync requests from peers.
-pub struct DbHeadProvider<S: Store> {
+pub struct DbHeadProvider<S>
+where
+    S: Store,
+{
     db: Arc<DB<S>>,
 }
 
-impl<S: Store> DbHeadProvider<S> {
+impl<S> DbHeadProvider<S>
+where
+    S: Store,
+{
     /// Create a new DbHeadProvider with the given database.
     pub fn new(db: Arc<DB<S>>) -> Self {
         Self { db }
@@ -35,7 +41,10 @@ impl<S: Store> DbHeadProvider<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> DocumentHeadProvider for DbHeadProvider<S> {
+impl<S> DocumentHeadProvider for DbHeadProvider<S>
+where
+    S: Store + 'static,
+{
     async fn get_document_heads(&self, doc_id: &str) -> p2p::error::Result<Vec<Cid>> {
         // Create a read-only transaction to access the headstore
         let txn = self.db.new_txn(true).await.map_err(|e| {

@@ -5,7 +5,10 @@ use storage::corekv::OnCommit;
 
 type DeleteAttemptResult = (DocID, bool, Option<CommitArtifacts>);
 
-struct DeleteRetryAttempt<S: Store> {
+struct DeleteRetryAttempt<S>
+where
+    S: Store,
+{
     db: Arc<DB<S>>,
     collection_name: String,
     collection: Collection,
@@ -15,7 +18,10 @@ struct DeleteRetryAttempt<S: Store> {
     heads: super::base_heads::BaseHeads,
 }
 
-struct DeleteManyRetryAttempt<S: Store> {
+struct DeleteManyRetryAttempt<S>
+where
+    S: Store,
+{
     db: Arc<DB<S>>,
     collection_name: String,
     collection: Collection,
@@ -25,7 +31,10 @@ struct DeleteManyRetryAttempt<S: Store> {
     heads: super::base_heads::BaseHeads,
 }
 
-impl<S: Store + 'static> storage::corekv::RetryAttemptFn for DeleteManyRetryAttempt<S> {
+impl<S> storage::corekv::RetryAttemptFn for DeleteManyRetryAttempt<S>
+where
+    S: Store + 'static,
+{
     fn run<'a>(
         &'a mut self,
         retry: &'a mut dyn storage::corekv::RetryTxn,
@@ -44,7 +53,10 @@ impl<S: Store + 'static> storage::corekv::RetryAttemptFn for DeleteManyRetryAtte
     }
 }
 
-impl<S: Store + 'static> storage::corekv::RetryAttemptFn for DeleteRetryAttempt<S> {
+impl<S> storage::corekv::RetryAttemptFn for DeleteRetryAttempt<S>
+where
+    S: Store + 'static,
+{
     fn run<'a>(
         &'a mut self,
         retry: &'a mut dyn storage::corekv::RetryTxn,
@@ -63,7 +75,10 @@ impl<S: Store + 'static> storage::corekv::RetryAttemptFn for DeleteRetryAttempt<
     }
 }
 
-impl<S: Store + 'static> AutoCommitMutator<S> {
+impl<S> AutoCommitMutator<S>
+where
+    S: Store + 'static,
+{
     pub(super) async fn delete_with_resolved_inputs(
         &self,
         context: &RequestContext,

@@ -3,7 +3,11 @@
 use super::*;
 use schema::ChunkSettingsError;
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     /// The rule a chunk collection breaks against its parent, when this node
     /// holds the parent. Without it there is nothing to check yet, and the
     /// chunk collection does nothing until a parent writes into it.

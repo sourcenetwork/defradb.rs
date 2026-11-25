@@ -36,7 +36,10 @@ const SWEEP_KEY: &[u8] = b"/p2p/pending_dag_sweep";
 type AttemptResult = std::result::Result<RetryAttemptValue, RetryAttemptError>;
 
 /// `PendingDagStorage` over the systemstore keyspace.
-pub struct PendingDagStore<S: Store> {
+pub struct PendingDagStore<S>
+where
+    S: Store,
+{
     store: Arc<S>,
     systemstore: Systemstore<S>,
     retry: RetryOptions,
@@ -60,7 +63,10 @@ struct StoredRef<'a> {
     slot: Option<u64>,
 }
 
-impl<S: Store> PendingDagStore<S> {
+impl<S> PendingDagStore<S>
+where
+    S: Store,
+{
     pub fn new(store: Arc<S>) -> Self {
         Self {
             systemstore: Systemstore::new(Arc::clone(&store)),
@@ -99,7 +105,10 @@ impl<S: Store> PendingDagStore<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> PendingDagStorage for PendingDagStore<S> {
+impl<S> PendingDagStorage for PendingDagStore<S>
+where
+    S: Store + 'static,
+{
     async fn register(
         &self,
         registration: Registration<'_>,

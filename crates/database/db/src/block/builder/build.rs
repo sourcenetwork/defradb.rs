@@ -18,12 +18,15 @@ use std::sync::Arc;
 /// # Returns
 ///
 /// Returns `BlockResult` containing the composite block and metadata.
-pub async fn build_blocks_from_document<B: Blockstore>(
+pub async fn build_blocks_from_document<B>(
     crdts: &crdt::Crdts,
     doc: &Document,
     schema: &CollectionVersion,
     blockstore: &Arc<B>,
-) -> Result<BlockResult, String> {
+) -> Result<BlockResult, String>
+where
+    B: Blockstore,
+{
     let collection_version_id = schema.version_id.as_str();
     let mut field_links: Vec<DAGLink> = Vec::new();
     let mut field_cids: Vec<Cid> = Vec::new();

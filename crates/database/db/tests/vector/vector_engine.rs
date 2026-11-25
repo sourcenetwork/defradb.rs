@@ -65,7 +65,10 @@ impl<S> Counting<S> {
 }
 
 #[async_trait::async_trait]
-impl<S: VectorNodeStore> VectorNodeStore for Counting<S> {
+impl<S> VectorNodeStore for Counting<S>
+where
+    S: VectorNodeStore,
+{
     async fn get_node(&self, id: NodeId) -> Result<Option<Node>> {
         self.node_reads.fetch_add(1, Ordering::Relaxed);
         self.inner.get_node(id).await
@@ -323,11 +326,10 @@ fn recall_against_an_exact_scan_is_recorded() {
 #[test]
 fn every_exercised_kind_satisfies_the_engine_trait() {
     workers::block_on(async {
-        async fn exercise<E: VectorIndexEngine>(
-            engine: &mut E,
-            vectors: &[Vec<f32>],
-            kind: EngineKind,
-        ) {
+        async fn exercise<E>(engine: &mut E, vectors: &[Vec<f32>], kind: EngineKind)
+        where
+            E: VectorIndexEngine,
+        {
             assert_eq!(engine.kind(), kind);
             for (i, vector) in vectors.iter().enumerate() {
                 engine.insert(NodeId(i as u64), vector).await.unwrap();

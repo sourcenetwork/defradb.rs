@@ -8,7 +8,11 @@ use storage::corekv::Store;
 use super::{DbMergeHandler, MergeError};
 use crate::database::spawn::spawn_task;
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     /// Fire-and-forget cross-peer DEK request for an encrypted field block
     /// whose owner is not yet known locally (its merge is deferred to the
     /// composite). Go parity: Go requests the DEK unconditionally at DAG-sync

@@ -24,11 +24,17 @@ use crate::txn::DbTxn;
 /// This is useful for queries that don't need explicit transaction control.
 /// Each operation creates a new read-only transaction, performs the query,
 /// and commits (or discards on error).
-pub struct AutoCommitFetcher<S: Store> {
+pub struct AutoCommitFetcher<S>
+where
+    S: Store,
+{
     db: Arc<DB<S>>,
 }
 
-impl<S: Store> AutoCommitFetcher<S> {
+impl<S> AutoCommitFetcher<S>
+where
+    S: Store,
+{
     /// Create a new auto-committing fetcher wrapping the given database.
     pub fn new(db: Arc<DB<S>>) -> Self {
         Self { db }
@@ -37,7 +43,10 @@ impl<S: Store> AutoCommitFetcher<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> DocFetcher for AutoCommitFetcher<S> {
+impl<S> DocFetcher for AutoCommitFetcher<S>
+where
+    S: Store + 'static,
+{
     async fn get_document_updates(
         &self,
         options: &query::fetcher::DocumentUpdateOptions,
@@ -486,13 +495,19 @@ impl<S: Store + 'static> DocFetcher for AutoCommitFetcher<S> {
 /// `release_read_txn` drops the inner stream first so its `NamespaceView`s
 /// give up their `Arc<SharedTxn>` clones, then discards the transaction -
 /// `BasicTxn::discard` requires sole ownership of that Arc.
-pub struct AutoCommitDocStream<S: Store + 'static> {
+pub struct AutoCommitDocStream<S>
+where
+    S: Store + 'static,
+{
     inner: Option<Box<dyn DocStream>>,
     index_fetches: u64,
     txn: Option<DbTxn<S>>,
 }
 
-impl<S: Store + 'static> AutoCommitDocStream<S> {
+impl<S> AutoCommitDocStream<S>
+where
+    S: Store + 'static,
+{
     /// Wrap an inner stream that owns `txn` until the stream closes.
     pub fn new(inner: Box<dyn DocStream>, txn: DbTxn<S>) -> Self {
         Self {
@@ -546,7 +561,10 @@ impl<S: Store + 'static> AutoCommitDocStream<S> {
     }
 }
 
-impl<S: Store + 'static> Drop for AutoCommitDocStream<S> {
+impl<S> Drop for AutoCommitDocStream<S>
+where
+    S: Store + 'static,
+{
     fn drop(&mut self) {
         self.release_read_txn();
     }
@@ -554,7 +572,10 @@ impl<S: Store + 'static> Drop for AutoCommitDocStream<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> DocStream for AutoCommitDocStream<S> {
+impl<S> DocStream for AutoCommitDocStream<S>
+where
+    S: Store + 'static,
+{
     fn index_fetches(&self) -> u64 {
         self.inner
             .as_ref()

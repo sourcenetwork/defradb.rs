@@ -46,10 +46,13 @@ pub struct DocCollectionInfo {
 ///
 /// Mirrors Go's `RetrieveCollectionFromDocID` — same lookup chain via the
 /// headstore index, no scan.
-pub async fn resolve_collection_from_doc_id<S: Store>(
+pub async fn resolve_collection_from_doc_id<S>(
     db: &Arc<DB<S>>,
     doc_id: &str,
-) -> Result<Option<DocCollectionInfo>> {
+) -> Result<Option<DocCollectionInfo>>
+where
+    S: Store,
+{
     // The transaction is held as an owned local across the awaits below. The
     // store handles (`txn.headstore()` / `.blockstore()` / `.systemstore()`)
     // are owned `NamespaceView`s, so `&DbTxn` is only borrowed momentarily and

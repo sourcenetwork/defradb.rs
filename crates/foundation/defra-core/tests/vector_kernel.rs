@@ -50,11 +50,17 @@ fn reduction_epsilon(terms: impl Iterator<Item = f64>, n: usize) -> f64 {
     ((n + 1) as f64) * f64::EPSILON * magnitude.max(f64::MIN_POSITIVE)
 }
 
-fn dot_epsilon<T: Element>(a: &[T], b: &[T]) -> f64 {
+fn dot_epsilon<T>(a: &[T], b: &[T]) -> f64
+where
+    T: Element,
+{
     reduction_epsilon(a.iter().zip(b).map(|(p, q)| p.widen() * q.widen()), a.len())
 }
 
-fn squared_euclidean_epsilon<T: Element>(a: &[T], b: &[T]) -> f64 {
+fn squared_euclidean_epsilon<T>(a: &[T], b: &[T]) -> f64
+where
+    T: Element,
+{
     reduction_epsilon(
         a.iter().zip(b).map(|(p, q)| {
             let d = p.widen() - q.widen();
@@ -74,7 +80,10 @@ const LENGTHS: [usize; 17] = [0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 33, 64,
 /// Whole numbers, because `i32` and `i64` are swept alongside the float widths
 /// and a fractional corpus would truncate under them into something else.
 /// Fractional coverage is [`fractional_vectors`], float widths only.
-fn vectors<T: Element>() -> Vec<(Vec<T>, Vec<T>)> {
+fn vectors<T>() -> Vec<(Vec<T>, Vec<T>)>
+where
+    T: Element,
+{
     LENGTHS
         .into_iter()
         .map(|n| {
@@ -87,7 +96,10 @@ fn vectors<T: Element>() -> Vec<(Vec<T>, Vec<T>)> {
 
 /// Fractional inputs, which only the float widths can hold. Keeps the tiers'
 /// rounding under test now that the shared corpus is whole numbers.
-fn fractional_vectors<T: Element>() -> Vec<(Vec<T>, Vec<T>)> {
+fn fractional_vectors<T>() -> Vec<(Vec<T>, Vec<T>)>
+where
+    T: Element,
+{
     LENGTHS
         .into_iter()
         .map(|n| {
@@ -98,7 +110,10 @@ fn fractional_vectors<T: Element>() -> Vec<(Vec<T>, Vec<T>)> {
         .collect()
 }
 
-fn check_against_scalar<T: Element>(width: &str) {
+fn check_against_scalar<T>(width: &str)
+where
+    T: Element,
+{
     for (a, b) in vectors::<T>() {
         let want_dot = Tier::Scalar.dot(&a, &b).expect("scalar is always live");
         let want_sqe = Tier::Scalar
@@ -138,7 +153,10 @@ fn every_live_tier_matches_scalar_within_machine_epsilon() {
 /// actually differs from the oracle's.
 #[test]
 fn fractional_inputs_match_scalar_within_machine_epsilon() {
-    fn check<T: Element>(width: &str) {
+    fn check<T>(width: &str)
+    where
+        T: Element,
+    {
         for (a, b) in fractional_vectors::<T>() {
             let want = Tier::Scalar.dot(&a, &b).expect("scalar is always live");
             let eps = dot_epsilon(&a, &b);
@@ -162,7 +180,10 @@ fn fractional_inputs_match_scalar_within_machine_epsilon() {
 /// an integer shortfall rather than as rounding.
 #[test]
 fn remainders_are_not_dropped() {
-    fn check<T: Element>(width: &str) {
+    fn check<T>(width: &str)
+    where
+        T: Element,
+    {
         for n in 0..=(4 * widest_lanes()) {
             let ones = vec![T::narrow(1.0); n];
             let twos = vec![T::narrow(2.0); n];
@@ -189,7 +210,10 @@ fn remainders_are_not_dropped() {
 /// is defined over the shared prefix.
 #[test]
 fn unequal_lengths_use_the_shared_prefix_only() {
-    fn check<T: Element>(width: &str) {
+    fn check<T>(width: &str)
+    where
+        T: Element,
+    {
         let span = 4 * widest_lanes();
         let long = vec![T::narrow(1.0); span];
         for n in 0..=span {
@@ -225,7 +249,10 @@ fn unequal_lengths_use_the_shared_prefix_only() {
 fn known_values_are_exact() {
     // 1*4 + 2*5 + 3*6 = 32 and 3^2 * 3 = 27, both exactly representable at
     // every width.
-    fn check<T: Element>(width: &str) {
+    fn check<T>(width: &str)
+    where
+        T: Element,
+    {
         let a = [T::narrow(1.0), T::narrow(2.0), T::narrow(3.0)];
         let b = [T::narrow(4.0), T::narrow(5.0), T::narrow(6.0)];
         assert_eq!(dot(&a, &b), 32.0, "{width}");
@@ -275,7 +302,10 @@ fn narrowing_to_an_integer_saturates() {
 
 #[test]
 fn empty_vectors_are_zero() {
-    fn check<T: Element>(width: &str) {
+    fn check<T>(width: &str)
+    where
+        T: Element,
+    {
         for tier in live_tiers() {
             assert_eq!(
                 tier.dot::<T>(&[], &[]),
@@ -296,7 +326,10 @@ fn empty_vectors_are_zero() {
 
 #[test]
 fn identical_vectors_have_zero_distance_exactly() {
-    fn check<T: Element>(width: &str) {
+    fn check<T>(width: &str)
+    where
+        T: Element,
+    {
         let v: Vec<T> = (0..97).map(|i| T::narrow((i as f64) * 1.5)).collect();
         for tier in live_tiers() {
             assert_eq!(
