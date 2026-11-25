@@ -1,6 +1,11 @@
+use acp::{LocalDocumentACP, MemoryAcpStore};
+use async_trait::async_trait;
+use identity::Did;
+use regolith::sync::SegQueue;
 use std::sync::Arc;
 
 use datastore::BasicTxn;
+use db::database::DB;
 use db::document_projection::{
     has_document_projector, project_document, project_host_source_change,
 };
@@ -83,6 +88,67 @@ fn owner_context_cannot_change_while_a_view_borrows_it() {
             );
             drop(view);
             txn.discard().unwrap();
+        })
+        .unwrap();
+}
+
+struct RecordingProjector {
+    calls: Arc<SegQueue<String>>,
+}
+
+#[async_trait]
+impl db::DocumentMutationProjector for RecordingProjector {
+    async fn reconcile(&self, _context: &db::DocumentMutationContext<'_>) -> db::Result<()> {
+        Ok(())
+    }
+
+    async fn source_changed(&self, _context: &db::DocumentMutationContext<'_>) -> db::Result<()> {
+        self.calls.push("source".to_string());
+        Ok(())
+    }
+
+    async fn project(
+        &self,
+        _context: &db::DocumentMutationContext<'_>,
+        collection: &str,
+        doc_id: &str,
+    ) -> db::Result<()> {
+        self.calls.push(format!("{collection}:{doc_id}"));
+        Ok(())
+    }
+}
+
+#[test]
+fn configured_projector_dispatches_from_database_transactions() {
+    edge::testing::edge()
+        .block_on(async {
+            let calls = Arc::new(SegQueue::new());
+            let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+            db.set_document_projector(
+                Arc::new(RecordingProjector {
+                    calls: Arc::clone(&calls),
+                }),
+                Arc::new(LocalDocumentACP::new(Arc::new(MemoryAcpStore::new()))),
+                Did::new("did:key:projection-owner").unwrap(),
+            )
+            .unwrap();
+
+            let txn = db.new_txn(false).await.unwrap();
+            {
+                let view = txn.datastore().unwrap();
+                assert!(has_document_projector(&view));
+                project_document(&view, "ProjectedDocument", "doc-id")
+                    .await
+                    .unwrap();
+                project_host_source_change(&view).await.unwrap();
+            }
+            txn.discard().unwrap();
+
+            let dispatched: Vec<_> = std::iter::from_fn(|| calls.pop()).collect();
+            assert_eq!(
+                dispatched,
+                vec!["ProjectedDocument:doc-id".to_string(), "source".to_string()]
+            );
         })
         .unwrap();
 }
