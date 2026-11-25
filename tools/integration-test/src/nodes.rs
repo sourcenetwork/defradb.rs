@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cli::commands::client::http_client::HttpClient;
-use defra_node::{HttpConfig, Node};
+use defra_node::{HttpConfig, Node, TxnOwnership};
 use events::{EventName, Message, MessageData};
 use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 use regolith::sync::Atom;
@@ -483,8 +483,11 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
     }
     if let Some(config) = http {
         builder = builder.with_http(config);
-    } else if let Some((ttl, tick)) = spec.txn_ttl {
-        builder = builder.with_transaction_idle_timeout(ttl, tick);
+    } else {
+        builder = builder.with_txn_ownership(TxnOwnership::Embedder);
+        if let Some((ttl, tick)) = spec.txn_ttl {
+            builder = builder.with_transaction_idle_timeout(ttl, tick);
+        }
     }
     // `with_access_hooks` replaces the hooks it holds, so a node that both
     // refuses reads and validates writes gets both validators on one value.
