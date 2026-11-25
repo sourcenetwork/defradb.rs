@@ -117,7 +117,7 @@ impl Benchmark {
                 let query = query.to_owned();
                 let response = state
                     .http_as(node, identity, |client| async move {
-                        client.graphql(&query, None, None).await
+                        client.graphql(&query, None, None, None).await
                     })?
                     .map_err(|e| Failure::operation(e.to_string()))?;
                 let messages: Vec<String> =

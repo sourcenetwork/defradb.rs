@@ -47,7 +47,7 @@ impl HttpRun for IntrospectionRequest {
         let request = self.request.clone();
         let response = state
             .http_on(crate::scenario::DEFAULT_NODE, |client| async move {
-                client.graphql(&request, None, None).await
+                client.graphql(&request, None, None, None).await
             })
             .expect("default node")
             .expect("run request");

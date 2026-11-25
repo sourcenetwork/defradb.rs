@@ -156,8 +156,12 @@ impl Request {
 
     fn query_request(&self) -> QueryRequest {
         let request = QueryRequest::new(self.request.as_str());
-        match &self.variables {
+        let request = match &self.variables {
             Some(variables) => request.with_variables(variables.clone()),
+            None => request,
+        };
+        match &self.operation_name {
+            Some(operation_name) => request.with_operation_name(operation_name),
             None => request,
         }
     }
@@ -177,10 +181,7 @@ impl Request {
                 Self::name()
             )));
         }
-        let unsupported = [
-            ("nonFiniteFloats", self.non_finite_floats.is_some()),
-            ("operationName", self.operation_name.is_some()),
-        ];
+        let unsupported = [("nonFiniteFloats", self.non_finite_floats.is_some())];
         match unsupported.iter().find(|(_, set)| *set) {
             Some((name, _)) => Err(Failure::unsupported(format!(
                 "{} argument {name}",
@@ -281,13 +282,14 @@ impl HttpRun for Request {
             let identity = action.check_arguments(state)?;
             let request = action.request.as_str().to_owned();
             let variables = action.variables.clone();
+            let operation_name = action.operation_name.clone();
             let txn = state.txn_id(action.txn);
             let origin = action.origin.clone();
             state
                 .http_as(action.common.node(), identity, |client| async move {
                     client
                         .with_origin(origin)
-                        .graphql(&request, variables, txn)
+                        .graphql(&request, variables, operation_name, txn)
                         .await
                 })?
                 .map(|response| {
@@ -325,6 +327,9 @@ impl CliRun for Request {
             }
             let variables = action.variables.as_ref().map(Value::to_string);
             let mut args = vec!["query", action.request.as_str()];
+            if let Some(operation_name) = &action.operation_name {
+                args.extend(["--operation", operation_name.as_str()]);
+            }
             if let Some(variables) = &variables {
                 args.extend(["--variables", variables.as_str()]);
             }
