@@ -71,7 +71,7 @@ assert_absent defra-node pinc --no-default-features --features native
 assert_present defra-node pinc --no-default-features --features native,p2p
 
 # Lean-embedded ffi (#1345): pinc in, wasmtime/vera out.
-LEAN_FFI=(--no-default-features --features native,p2p)
+LEAN_FFI=(--no-default-features --features "native,p2p")
 assert_present ffi pinc "${LEAN_FFI[@]}"
 assert_absent  ffi wasmtime "${LEAN_FFI[@]}"
 assert_absent  ffi vera "${LEAN_FFI[@]}"
