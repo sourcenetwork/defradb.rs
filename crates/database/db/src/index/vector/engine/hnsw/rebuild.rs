@@ -9,7 +9,10 @@ use crate::index::vector::store::VectorNodeStore;
 /// ratio check decides.
 const REBUILD_MIN_WASTE: u64 = 64;
 
-impl<S: VectorNodeStore> Hnsw<S> {
+impl<S> Hnsw<S>
+where
+    S: VectorNodeStore,
+{
     /// Whether the next rebuild is due.
     ///
     /// Two triggers, both O(1) reads of the meta record:

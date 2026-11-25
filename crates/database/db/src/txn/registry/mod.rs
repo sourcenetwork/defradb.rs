@@ -99,7 +99,10 @@ pub enum TxnOwnership {
 /// workers of a [`workers::Pool`]: the one given at construction, else the
 /// database's, else the process's default pool. In a browser the page's
 /// one worker owns them all.
-pub struct DbTransactionRegistry<S: Store + 'static> {
+pub struct DbTransactionRegistry<S>
+where
+    S: Store + 'static,
+{
     db: Arc<DB<S>>,
     /// The workers' tables; an error when no pool could be had, which every
     /// request then reports.
@@ -108,7 +111,10 @@ pub struct DbTransactionRegistry<S: Store + 'static> {
     ownership: TxnOwnership,
 }
 
-impl<S: Store + 'static> DbTransactionRegistry<S> {
+impl<S> DbTransactionRegistry<S>
+where
+    S: Store + 'static,
+{
     /// A registry whose transactions live on the database's pool.
     ///
     /// Use `with_broadcaster` when running with the P2P stack so that
@@ -297,7 +303,10 @@ fn unavailable(error: Unavailable, handle: &query::txn::TransactionHandle) -> Tr
 
 /// The pool a registry built without one runs on: the database's, else the
 /// process's default pool (a test, a one-shot tool).
-fn pool_of<S: Store>(db: &DB<S>) -> std::result::Result<workers::Pool, workers::Error> {
+fn pool_of<S>(db: &DB<S>) -> std::result::Result<workers::Pool, workers::Error>
+where
+    S: Store,
+{
     db.pool_or_default()
 }
 

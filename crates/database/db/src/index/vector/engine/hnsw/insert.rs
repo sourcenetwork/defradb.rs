@@ -5,9 +5,15 @@ use crate::index::error::{Error, Result};
 use crate::index::vector::store::{Meta, Node, NodeId, VectorNodeStore};
 use defra_core::vector::Element;
 
-impl<S: VectorNodeStore> Hnsw<S> {
+impl<S> Hnsw<S>
+where
+    S: VectorNodeStore,
+{
     /// Adds `vector` under `id`, replacing any node already stored there.
-    pub async fn insert<E: Element>(&mut self, id: NodeId, vector: &[E]) -> Result<()> {
+    pub async fn insert<E>(&mut self, id: NodeId, vector: &[E]) -> Result<()>
+    where
+        E: Element,
+    {
         let vector = self.prepared(vector);
         let top_level = self.sampler.level(id.0, self.params.ml);
 

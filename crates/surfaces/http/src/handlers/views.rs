@@ -62,7 +62,10 @@ pub async fn add_view(
 /// Not `Json`, which answers 422 where Go answers 400 for the same body
 /// (`http/handler_store.go:236`), and which discards a body sent without a JSON
 /// content type.
-fn required_body<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result<T, HttpError> {
+fn required_body<T>(body: &Bytes) -> Result<T, HttpError>
+where
+    T: serde::de::DeserializeOwned,
+{
     serde_json::from_slice(body)
         .map_err(|e| HttpError::BadRequest(format!("invalid request body: {e}")))
 }

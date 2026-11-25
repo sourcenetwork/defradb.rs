@@ -75,7 +75,10 @@ impl Phase {
     }
 }
 
-impl<S: Store> DB<S> {
+impl<S> DB<S>
+where
+    S: Store,
+{
     /// Move every head set to its merged value, once.
     pub(crate) async fn maybe_migrate_head_sets(&self) -> Result<()> {
         {

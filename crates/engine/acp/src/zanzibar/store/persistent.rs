@@ -17,13 +17,19 @@ use zanzibar::store::{ScopeAttempt, ScopeOutcome};
 use zanzibar::types::{ObjectRef, Policy, Relationship, Subject};
 
 /// Persistent Zanzibar store backed by any Store implementation.
-pub struct PersistentZanzibarStore<S: Store> {
+pub struct PersistentZanzibarStore<S>
+where
+    S: Store,
+{
     store: NamespacedStore<S>,
     /// Filled once the policy counter is known to cover every stored policy.
     counter_seeded: regolith::sync::OnceCell<()>,
 }
 
-impl<S: Store> PersistentZanzibarStore<S> {
+impl<S> PersistentZanzibarStore<S>
+where
+    S: Store,
+{
     /// Create from an existing Store with ACP namespace isolation.
     pub fn from_store(store: Arc<S>) -> Self {
         Self {
@@ -91,7 +97,10 @@ const POLICY_COUNTER_KEY: &str = "/zanzibar/counter";
 
 const POLICY_PREFIX: &str = "/zanzibar/policy/";
 
-impl<S: Store> PersistentZanzibarStore<S> {
+impl<S> PersistentZanzibarStore<S>
+where
+    S: Store,
+{
     fn policy_key(policy_id: &str) -> String {
         format!("{}{}", POLICY_PREFIX, policy_id)
     }
@@ -119,7 +128,10 @@ impl<S: Store> PersistentZanzibarStore<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-impl<S: Store> ZanzibarStore for PersistentZanzibarStore<S> {
+impl<S> ZanzibarStore for PersistentZanzibarStore<S>
+where
+    S: Store,
+{
     fn supports_transactions(&self) -> bool {
         true
     }

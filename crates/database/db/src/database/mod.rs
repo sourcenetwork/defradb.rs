@@ -249,7 +249,10 @@ impl DbOptions {
 /// The main DefraDB database struct.
 ///
 /// This matches Go's DB struct in internal/db/db.go.
-pub struct DB<S: Store> {
+pub struct DB<S>
+where
+    S: Store,
+{
     /// The underlying store.
     store: Arc<S>,
     /// Options for this database instance.
@@ -368,7 +371,10 @@ fn vector_codes(options: &DbOptions) -> Arc<crate::index::vector::engine::diskan
     ))
 }
 
-impl<S: Store> DB<S> {
+impl<S> DB<S>
+where
+    S: Store,
+{
     /// Create a new database with the given store.
     ///
     /// This creates a DB with an empty collection cache. Use `open()` to

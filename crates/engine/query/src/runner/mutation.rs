@@ -46,7 +46,11 @@ fn preserve_acp_input_error(action: &str, doc_id: &str, error: QueryError) -> Qu
     }
 }
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry + 'static,
+{
     pub(crate) async fn check_doc_access_for_read(
         &self,
         identity: &Identity,

@@ -19,12 +19,20 @@ use super::trait_def::{CollectionDocIdsPage, CollectionDocIdsPagination, RestOpe
 /// Production implementation of REST operations using QueryRunner.
 ///
 /// This wraps a QueryRunner and translates REST reads into GraphQL queries.
-pub struct RestOperationsImpl<F: DocFetcher, R: TransactionRegistry> {
+pub struct RestOperationsImpl<F, R>
+where
+    F: DocFetcher,
+    R: TransactionRegistry,
+{
     runner: Arc<QueryRunner<F, R>>,
     transaction: Option<(TransactionHandle, Arc<dyn CollectionProvider>)>,
 }
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry> RestOperationsImpl<F, R> {
+impl<F, R> RestOperationsImpl<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     /// Create a new REST operations implementation.
     pub fn new(runner: Arc<QueryRunner<F, R>>) -> Self {
         Self {
@@ -184,8 +192,10 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> RestOperationsImpl<F, R> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> RestOperations
-    for RestOperationsImpl<F, R>
+impl<F, R> RestOperations for RestOperationsImpl<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry + 'static,
 {
     fn bind_request(&self, context: &RequestContext) -> Option<Arc<dyn RestOperations>> {
         Some(Arc::new(Self {

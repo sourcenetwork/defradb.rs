@@ -65,11 +65,14 @@ pub struct OwnedReplayDocumentFailure {
 }
 
 /// Persist the receiver hint before crossing the legacy string error boundary.
-pub async fn persist_retry_after<S: storage::corekv::Store + 'static>(
+pub async fn persist_retry_after<S>(
     peerstore: &storage::stores::Peerstore<S>,
     peer_id: &PeerId,
     reply: &PushLogReply,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: storage::corekv::Store + 'static,
+{
     let Some(delay) = reply.retry_after() else {
         return Ok(());
     };
@@ -81,10 +84,13 @@ pub async fn persist_retry_after<S: storage::corekv::Store + 'static>(
         .map_err(|error| format!("failed to persist receiver retry-after: {error}"))
 }
 
-pub async fn remaining_retry_after<S: storage::corekv::Store + 'static>(
+pub async fn remaining_retry_after<S>(
     peerstore: &storage::stores::Peerstore<S>,
     peer_id: &PeerId,
-) -> Result<Option<Duration>, String> {
+) -> Result<Option<Duration>, String>
+where
+    S: storage::corekv::Store + 'static,
+{
     let peer = peer_id.as_str().to_owned();
     let Some(bytes) = peerstore
         .run(move |peerstore| async move { peerstore.get_retry_info(&peer).await })
@@ -102,10 +108,13 @@ pub async fn remaining_retry_after<S: storage::corekv::Store + 'static>(
         .filter(|delay| !delay.is_zero()))
 }
 
-pub async fn check_retry_admission<S: storage::corekv::Store + 'static>(
+pub async fn check_retry_admission<S>(
     peerstore: &storage::stores::Peerstore<S>,
     peer_id: &PeerId,
-) -> Result<(), ReplayPushSendError> {
+) -> Result<(), ReplayPushSendError>
+where
+    S: storage::corekv::Store + 'static,
+{
     match remaining_retry_after(peerstore, peer_id)
         .await
         .map_err(ReplayPushSendError::Persistence)?
@@ -121,12 +130,15 @@ pub async fn check_retry_admission<S: storage::corekv::Store + 'static>(
 /// before the replay notices that its attempted heads are stale. Refreshing
 /// the replay generation then finds no marker to own and leaves the document
 /// to the live push instead of recreating a delayed retry.
-pub async fn persist_owned_replay_failures<S: storage::corekv::Store>(
+pub async fn persist_owned_replay_failures<S>(
     peerstore: &storage::stores::Peerstore<S>,
     peer_id: &PeerId,
     install_incarnation: u64,
     failures: &[OwnedReplayDocumentFailure],
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: storage::corekv::Store,
+{
     if failures.is_empty() {
         return Ok(());
     }

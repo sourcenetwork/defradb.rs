@@ -29,7 +29,11 @@ pub(crate) enum Judgement {
     },
 }
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     pub(crate) fn is_governed(&self, collection: &CollectionVersion) -> bool {
         self.db
             .merge_governance()

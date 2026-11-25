@@ -2,7 +2,11 @@ use rapidhash::{HashSetExt, RapidHashSet};
 
 use super::*;
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     /// Resolve the owning DocID of a composite block.
     ///
     /// Mirrors Go's `resolveCompositeBlockDocRef`: prefer the recorded

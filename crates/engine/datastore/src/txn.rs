@@ -175,11 +175,10 @@ impl Txn for AttemptScopedTxn {
 
 impl BasicTxn {
     /// Create a new BasicTxn from a store.
-    pub async fn new<S: Store>(
-        store: &S,
-        id: u64,
-        readonly: bool,
-    ) -> storage::corekv::Result<Self> {
+    pub async fn new<S>(store: &S, id: u64, readonly: bool) -> storage::corekv::Result<Self>
+    where
+        S: Store,
+    {
         let txn = store.new_txn(readonly).await?;
         Ok(Self::from_txn(txn, id, readonly, store.crdts().clone()))
     }

@@ -74,14 +74,20 @@ impl std::fmt::Display for NacStatus {
 ///
 /// Uses a local Zanzibar store to manage node-level permissions.
 /// Unlike DAC, NAC is always local (no Vera option).
-pub struct NodeACP<S: ZanzibarStore + ?Sized + 'static> {
+pub struct NodeACP<S>
+where
+    S: ZanzibarStore + ?Sized + 'static,
+{
     store: Arc<S>,
     engine: PolicyCache<S>,
     status: Atom<NacStatus>,
     owner: AtomOption<Did>,
 }
 
-impl<S: ZanzibarStore + ?Sized + 'static> NodeACP<S> {
+impl<S> NodeACP<S>
+where
+    S: ZanzibarStore + ?Sized + 'static,
+{
     pub async fn begin_scope(
         &self,
         readonly: bool,
@@ -225,7 +231,10 @@ pub trait NodeAcpOperations: MaybeSendSync {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: ZanzibarStore + ?Sized + 'static> NodeAcpOperations for NodeACP<S> {
+impl<S> NodeAcpOperations for NodeACP<S>
+where
+    S: ZanzibarStore + ?Sized + 'static,
+{
     async fn check_permission(&self, identity: &Did, permission: NodePermission) -> Result<bool> {
         NodeACP::check_permission(self, identity, permission).await
     }

@@ -49,7 +49,10 @@ use super::TransactionHandle;
 /// }
 /// ```
 #[must_use = "dropping the guard abandons the transaction"]
-pub struct TransactionGuard<'a, E: crate::QueryExecutor + ?Sized> {
+pub struct TransactionGuard<'a, E>
+where
+    E: crate::QueryExecutor + ?Sized,
+{
     executor: &'a E,
     /// The context it was begun in; `None` when begun in the ambient one,
     /// which each later call then reads afresh.
@@ -166,7 +169,10 @@ where
     }
 }
 
-impl<E: crate::QueryExecutor + ?Sized> Drop for TransactionGuard<'_, E> {
+impl<E> Drop for TransactionGuard<'_, E>
+where
+    E: crate::QueryExecutor + ?Sized,
+{
     fn drop(&mut self) {
         if let Some(handle) = &self.handle {
             self.executor.abandon_txn(handle);

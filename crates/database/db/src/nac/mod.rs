@@ -240,7 +240,10 @@ async fn first_refusal(
 /// - Initialization based on configuration
 /// - Permission checking with config-aware fallbacks
 /// - Admin management with authorization
-pub struct NacManager<S: ZanzibarStore + ?Sized + 'static> {
+pub struct NacManager<S>
+where
+    S: ZanzibarStore + ?Sized + 'static,
+{
     nac: Arc<NodeACP<S>>,
     config: NacConfig,
     transaction_store_bound: bool,
@@ -248,7 +251,10 @@ pub struct NacManager<S: ZanzibarStore + ?Sized + 'static> {
     edge: Arc<edge::EdgeGrants>,
 }
 
-impl<S: ZanzibarStore + ?Sized + 'static> NacManager<S> {
+impl<S> NacManager<S>
+where
+    S: ZanzibarStore + ?Sized + 'static,
+{
     /// Create a new NAC manager with the given store and config.
     pub fn new(store: Arc<S>, config: NacConfig) -> Self {
         Self {

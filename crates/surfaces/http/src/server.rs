@@ -265,7 +265,10 @@ impl Server {
     /// - `GET /api/v1/collections/{name}/document/{docID}` - Get document
     /// - `PATCH /api/v1/collections/{name}/document/{docID}` - Update document
     /// - `DELETE /api/v1/collections/{name}/document/{docID}` - Delete document
-    pub fn with_rest<R: RestOperations + 'static>(mut self, rest: R) -> Self {
+    pub fn with_rest<R>(mut self, rest: R) -> Self
+    where
+        R: RestOperations + 'static,
+    {
         self.rest = Some(Arc::new(rest));
         self
     }
@@ -284,7 +287,10 @@ impl Server {
     /// - `GET /api/v0/p2p/active-peers` - List connected peers
     /// - `POST /api/v0/p2p/connect` - Connect to peers
     /// - And other P2P management endpoints
-    pub fn with_p2p<P: P2POperations + 'static>(mut self, p2p: P) -> Self {
+    pub fn with_p2p<P>(mut self, p2p: P) -> Self
+    where
+        P: P2POperations + 'static,
+    {
         self.p2p = Some(Arc::new(p2p));
         self
     }

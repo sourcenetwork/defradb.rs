@@ -7,7 +7,11 @@ use storage::corekv::Store;
 use super::error::MergeError;
 use super::DbMergeHandler;
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     /// Verify block signature and return the verified creator identity.
     ///
     /// Returns:

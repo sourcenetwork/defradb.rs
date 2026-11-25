@@ -114,10 +114,10 @@ where
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
-async fn with_poll_scoped_identity<F: std::future::Future>(
-    did: Option<String>,
-    fut: F,
-) -> F::Output {
+async fn with_poll_scoped_identity<F>(did: Option<String>, fut: F) -> F::Output
+where
+    F: std::future::Future,
+{
     let mut fut = std::pin::pin!(fut);
     std::future::poll_fn(|cx| {
         let _identity = scoped_current_identity(did.clone());

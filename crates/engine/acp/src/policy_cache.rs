@@ -16,7 +16,9 @@ trait CommittedPolicies: MaybeSendSync {
     async fn get_policy(&self, policy_id: &str) -> zanzibar::error::Result<Option<Policy>>;
 }
 
-struct Committed<S: ?Sized>(Arc<S>);
+struct Committed<S>(Arc<S>)
+where
+    S: ?Sized;
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
@@ -34,7 +36,10 @@ struct SharedPolicies {
     committed: Arc<dyn CommittedPolicies>,
 }
 
-pub(crate) struct PolicyCache<S: ZanzibarStore + ?Sized> {
+pub(crate) struct PolicyCache<S>
+where
+    S: ZanzibarStore + ?Sized,
+{
     store: Arc<S>,
     shared: Arc<SharedPolicies>,
 }

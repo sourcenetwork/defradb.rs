@@ -96,7 +96,10 @@ fn legacy_downsample_refresh_interval(raw: &str) -> Option<Duration> {
     Some(Duration::from_secs(secs))
 }
 
-impl<S: Store> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store,
+{
     /// Refresh all materialized views matching the options.
     ///
     /// Clears and rebuilds the view cache for each materialized view the

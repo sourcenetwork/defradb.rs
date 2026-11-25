@@ -11,7 +11,10 @@ use super::{NacCaller, NacInfo, NacManager, NacManagerApi, NacRelationshipReques
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: ZanzibarStore + ?Sized + 'static> NacManagerApi for NacManager<S> {
+impl<S> NacManagerApi for NacManager<S>
+where
+    S: ZanzibarStore + ?Sized + 'static,
+{
     async fn initialize(&self, owner_identity: Option<&Did>) -> Result<()> {
         NacManager::initialize(self, owner_identity).await
     }

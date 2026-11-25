@@ -172,7 +172,11 @@ pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
 }
 
 /// Database-backed `TransportDocPusher` with an embedded transport.
-pub struct DbTransportDocPusher<S: storage::corekv::Store, T: P2PTransport> {
+pub struct DbTransportDocPusher<S, T>
+where
+    S: storage::corekv::Store,
+    T: P2PTransport,
+{
     db: Arc<db::DB<S>>,
     transport: T,
     car_authority: p2p::sync::HeadHintCarAuthority,
@@ -183,7 +187,11 @@ pub struct DbTransportDocPusher<S: storage::corekv::Store, T: P2PTransport> {
     installs: Arc<crate::replicator_installs::ReplicatorInstalls>,
 }
 
-impl<S: storage::corekv::Store + 'static, T: P2PTransport> DbTransportDocPusher<S, T> {
+impl<S, T> DbTransportDocPusher<S, T>
+where
+    S: storage::corekv::Store + 'static,
+    T: P2PTransport,
+{
     pub fn new(
         db: Arc<db::DB<S>>,
         transport: T,
@@ -230,8 +238,10 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> DbTransportDocPusher<
 }
 
 #[async_trait]
-impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
-    for DbTransportDocPusher<S, T>
+impl<S, T> TransportDocPusher for DbTransportDocPusher<S, T>
+where
+    S: storage::corekv::Store + 'static,
+    T: P2PTransport,
 {
     async fn prepare_replicator_install(
         &self,

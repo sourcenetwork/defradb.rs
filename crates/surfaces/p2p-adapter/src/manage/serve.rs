@@ -24,13 +24,15 @@ use super::hooks::ManageHooks;
 /// sign-then-send ordering is security-sensitive and lives only here. Logs and
 /// drops on send failure; silently drops if signing fails (mirrors the SE serve
 /// pattern in `db::merge::se::serve`).
-pub async fn serve_manage_request<T: P2PTransport>(
+pub async fn serve_manage_request<T>(
     hooks: &ManageHooks,
     transport: &T,
     peer_id: &PeerId,
     request: ManageRequest,
     token: Option<T::ResponseToken>,
-) {
+) where
+    T: P2PTransport,
+{
     let mut reply = build_manage_reply(hooks.ops.as_ref(), hooks.nac.as_ref(), request).await;
     if p2p::signing::sign_with_transport(transport, &mut reply).is_ok() {
         if let Err(error) = transport.send_manage_response(peer_id, token, reply).await {
@@ -42,13 +44,15 @@ pub async fn serve_manage_request<T: P2PTransport>(
 /// Serve an inbound manage QUERY request: authorize+dispatch (unsigned reply),
 /// sign once with this node's transport, then send the response. Same
 /// sign-then-send invariant and failure handling as [`serve_manage_request`].
-pub async fn serve_manage_query_request<T: P2PTransport>(
+pub async fn serve_manage_query_request<T>(
     hooks: &ManageHooks,
     transport: &T,
     peer_id: &PeerId,
     request: ManageQueryRequest,
     token: Option<T::ResponseToken>,
-) {
+) where
+    T: P2PTransport,
+{
     let mut reply = build_manage_query_reply(hooks.ops.as_ref(), hooks.nac.as_ref(), request).await;
     if p2p::signing::sign_with_transport(transport, &mut reply).is_ok() {
         if let Err(error) = transport

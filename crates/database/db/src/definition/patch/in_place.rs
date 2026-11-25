@@ -1,6 +1,9 @@
 use super::*;
 
-impl<S: Store> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store,
+{
     /// Write a patch that keeps its collection's version: an `IsActive`-only
     /// change, a lens link (`PreviousVersion` only), or a
     /// metadata-only change. Returns `false` when the patch needs a new

@@ -4,7 +4,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 /// Test concurrent writes to different keys (should all succeed)
-pub async fn test_concurrent_writes_different_keys<S: Store + 'static>(store: Arc<S>) {
+pub async fn test_concurrent_writes_different_keys<S>(store: Arc<S>)
+where
+    S: Store + 'static,
+{
     let commit_count = Arc::new(AtomicUsize::new(0));
     let mut handles = vec![];
 
@@ -42,7 +45,10 @@ pub async fn test_concurrent_writes_different_keys<S: Store + 'static>(store: Ar
 }
 
 /// Test concurrent writes to the SAME key (last writer wins)
-pub async fn test_concurrent_writes_same_key<S: Store + 'static>(store: Arc<S>) {
+pub async fn test_concurrent_writes_same_key<S>(store: Arc<S>)
+where
+    S: Store + 'static,
+{
     let success_count = Arc::new(AtomicUsize::new(0));
     let conflict_count = Arc::new(AtomicUsize::new(0));
     let mut handles = vec![];
@@ -91,7 +97,10 @@ pub async fn test_concurrent_writes_same_key<S: Store + 'static>(store: Arc<S>) 
 }
 
 /// Test last-writer-wins semantics
-pub async fn test_last_writer_wins<S: Store + 'static>(store: Arc<S>) {
+pub async fn test_last_writer_wins<S>(store: Arc<S>)
+where
+    S: Store + 'static,
+{
     let mut txn1 = store.new_txn(false).await.unwrap();
     let mut txn2 = store.new_txn(false).await.unwrap();
 
@@ -116,7 +125,10 @@ pub async fn test_last_writer_wins<S: Store + 'static>(store: Arc<S>) {
 }
 
 /// Test reverse commit order - second commit conflicts
-pub async fn test_last_writer_wins_reverse<S: Store + 'static>(store: Arc<S>) {
+pub async fn test_last_writer_wins_reverse<S>(store: Arc<S>)
+where
+    S: Store + 'static,
+{
     let mut txn1 = store.new_txn(false).await.unwrap();
     let mut txn2 = store.new_txn(false).await.unwrap();
 
@@ -141,7 +153,10 @@ pub async fn test_last_writer_wins_reverse<S: Store + 'static>(store: Arc<S>) {
 }
 
 /// Stress test with many parallel commits
-pub async fn test_parallel_stress<S: Store + 'static>(store: Arc<S>) {
+pub async fn test_parallel_stress<S>(store: Arc<S>)
+where
+    S: Store + 'static,
+{
     let commit_count = Arc::new(AtomicUsize::new(0));
     let mut handles = vec![];
 
@@ -189,7 +204,10 @@ pub async fn test_parallel_stress<S: Store + 'static>(store: Arc<S>) {
 /// This test verifies that readers see a consistent snapshot even when
 /// concurrent writers are actively modifying data. Each reader should see
 /// the database state as it was when the transaction started.
-pub async fn test_snapshot_isolation_concurrent<S: Store + 'static>(store: Arc<S>) {
+pub async fn test_snapshot_isolation_concurrent<S>(store: Arc<S>)
+where
+    S: Store + 'static,
+{
     // Setup: write initial value
     let mut setup = store.new_txn(false).await.unwrap();
     setup.set(b"snapshot_key", b"initial").await.unwrap();
@@ -297,7 +315,10 @@ pub async fn test_snapshot_isolation_concurrent<S: Store + 'static>(store: Arc<S
 ///
 /// A reader starts, then 100 rapid writes happen, then the reader reads.
 /// The reader should still see the original value.
-pub async fn test_snapshot_isolation_long_running_reader<S: Store + 'static>(store: Arc<S>) {
+pub async fn test_snapshot_isolation_long_running_reader<S>(store: Arc<S>)
+where
+    S: Store + 'static,
+{
     // Setup initial value
     let mut setup = store.new_txn(false).await.unwrap();
     setup.set(b"long_read_key", b"original").await.unwrap();
@@ -340,7 +361,10 @@ pub async fn test_snapshot_isolation_long_running_reader<S: Store + 'static>(sto
 ///
 /// Two concurrent writers should not see each other's pending changes.
 /// Only committed data should be visible to new transactions.
-pub async fn test_write_write_isolation<S: Store + 'static>(store: Arc<S>) {
+pub async fn test_write_write_isolation<S>(store: Arc<S>)
+where
+    S: Store + 'static,
+{
     // Setup initial state
     let mut setup = store.new_txn(false).await.unwrap();
     setup.set(b"shared_key", b"initial").await.unwrap();
@@ -421,7 +445,10 @@ pub async fn test_write_write_isolation<S: Store + 'static>(store: Arc<S>) {
 ///
 /// A reader starts iteration, concurrent writers add/modify keys,
 /// the iterator should only see keys that existed at transaction start.
-pub async fn test_snapshot_isolation_iterator<S: Store + 'static>(store: Arc<S>) {
+pub async fn test_snapshot_isolation_iterator<S>(store: Arc<S>)
+where
+    S: Store + 'static,
+{
     // Setup: write 5 keys
     let mut setup = store.new_txn(false).await.unwrap();
     for i in 0..5 {

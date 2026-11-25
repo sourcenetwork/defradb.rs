@@ -69,7 +69,10 @@ impl<B> CountingBlockstore<B> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<B: blockstore::Blockstore> blockstore::Blockstore for CountingBlockstore<B> {
+impl<B> blockstore::Blockstore for CountingBlockstore<B>
+where
+    B: blockstore::Blockstore,
+{
     async fn get(&self, cid: &Cid) -> blockstore::Result<Option<bytes::Bytes>> {
         self.gets.fetch_add(1, Ordering::Relaxed);
         self.inner.get(cid).await

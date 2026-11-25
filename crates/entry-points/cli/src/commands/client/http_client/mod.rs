@@ -513,7 +513,10 @@ impl HttpClient {
     }
 
     /// Helper for POST requests with JSON body
-    async fn post_json<T: DeserializeOwned>(&self, url: &str, body: &impl Serialize) -> Result<T> {
+    async fn post_json<T>(&self, url: &str, body: &impl Serialize) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
         let body_str = serde_json::to_string(body)?;
         let response = self.send_with_retry("POST", url, Some(&body_str)).await?;
 
@@ -587,12 +590,10 @@ impl HttpClient {
         answer.json().await
     }
 
-    async fn request_json<T: DeserializeOwned>(
-        &self,
-        method: &str,
-        url: &str,
-        body: Option<&str>,
-    ) -> Result<T> {
+    async fn request_json<T>(&self, method: &str, url: &str, body: Option<&str>) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
         let response = self.send_with_retry(method, url, body).await?;
         if !response.status().is_success() {
             return Err(Self::extract_error(response).await);

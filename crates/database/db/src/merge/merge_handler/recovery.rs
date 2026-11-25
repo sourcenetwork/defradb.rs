@@ -6,7 +6,11 @@ use storage::keys::systemstore::CollectionKey;
 
 use super::{DbMergeHandler, MergeError};
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     pub(super) async fn recover_metadata_from_block(
         &self,
         cid: &Cid,

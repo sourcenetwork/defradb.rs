@@ -6,7 +6,10 @@ use crate::write::update as pipeline;
 use crate::write::WriteStores;
 use query::runner::DocFetcher;
 
-struct UpdateRetryAttempt<S: Store> {
+struct UpdateRetryAttempt<S>
+where
+    S: Store,
+{
     db: Arc<DB<S>>,
     collection_name: String,
     collection: Collection,
@@ -21,7 +24,10 @@ struct UpdateRetryAttempt<S: Store> {
     heads: super::base_heads::BaseHeads,
 }
 
-impl<S: Store + 'static> storage::corekv::RetryAttemptFn for UpdateRetryAttempt<S> {
+impl<S> storage::corekv::RetryAttemptFn for UpdateRetryAttempt<S>
+where
+    S: Store + 'static,
+{
     fn run<'a>(
         &'a mut self,
         retry: &'a mut dyn storage::corekv::RetryTxn,
@@ -41,7 +47,10 @@ impl<S: Store + 'static> storage::corekv::RetryAttemptFn for UpdateRetryAttempt<
 }
 
 #[allow(clippy::type_complexity)]
-impl<S: Store + 'static> AutoCommitMutator<S> {
+impl<S> AutoCommitMutator<S>
+where
+    S: Store + 'static,
+{
     pub(super) async fn update_with_resolved_inputs(
         &self,
         context: &RequestContext,

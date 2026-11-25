@@ -99,12 +99,15 @@ impl IndexType {
     }
 
     /// Save adds a new document to the index.
-    pub async fn save<T: Reader + Writer + MaybeSend>(
+    pub async fn save<T>(
         &self,
         txn: &mut T,
         doc_short_id: u64,
         values: &[NormalValue],
-    ) -> Result<()> {
+    ) -> Result<()>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
         match self {
             IndexType::Simple(idx) => idx.save(txn, doc_short_id, values).await,
             IndexType::Unique(idx) => idx.save(txn, doc_short_id, values).await,
@@ -114,13 +117,16 @@ impl IndexType {
     }
 
     /// Update modifies an existing document's index entry.
-    pub async fn update<T: Reader + Writer + MaybeSend>(
+    pub async fn update<T>(
         &self,
         txn: &mut T,
         doc_short_id: u64,
         old_values: &[NormalValue],
         new_values: &[NormalValue],
-    ) -> Result<()> {
+    ) -> Result<()>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
         match self {
             IndexType::Simple(idx) => idx.update(txn, doc_short_id, old_values, new_values).await,
             IndexType::Unique(idx) => idx.update(txn, doc_short_id, old_values, new_values).await,
@@ -130,12 +136,15 @@ impl IndexType {
     }
 
     /// Delete removes a document from the index.
-    pub async fn delete<T: Reader + Writer + MaybeSend>(
+    pub async fn delete<T>(
         &self,
         txn: &mut T,
         doc_short_id: u64,
         values: &[NormalValue],
-    ) -> Result<()> {
+    ) -> Result<()>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
         match self {
             IndexType::Simple(idx) => idx.delete(txn, doc_short_id, values).await,
             IndexType::Unique(idx) => idx.delete(txn, doc_short_id, values).await,
@@ -146,7 +155,10 @@ impl IndexType {
 
     /// Gives a vector index one chance to train and build, if it should. A
     /// no-op for every other index kind, which has nothing to train.
-    pub async fn build_if_needed<T: Reader + Writer + MaybeSend>(&self, txn: &mut T) -> Result<()> {
+    pub async fn build_if_needed<T>(&self, txn: &mut T) -> Result<()>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
         match self {
             IndexType::Simple(_) | IndexType::Unique(_) | IndexType::FullText(_) => Ok(()),
             IndexType::Vector(idx) => idx.build_if_needed(txn).await,
@@ -173,7 +185,10 @@ impl IndexType {
     }
 
     /// RemoveAll removes all entries for this index.
-    pub async fn remove_all<T: Reader + Writer + MaybeSend>(&self, txn: &mut T) -> Result<()> {
+    pub async fn remove_all<T>(&self, txn: &mut T) -> Result<()>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
         match self {
             IndexType::Simple(idx) => idx.remove_all(txn).await,
             IndexType::Unique(idx) => idx.remove_all(txn).await,
@@ -183,11 +198,10 @@ impl IndexType {
     }
 
     /// Get all entries with exact field values.
-    pub async fn get<R: Reader + MaybeSend>(
-        &self,
-        txn: &R,
-        values: &[NormalValue],
-    ) -> Result<ExactMatchIterator> {
+    pub async fn get<R>(&self, txn: &R, values: &[NormalValue]) -> Result<ExactMatchIterator>
+    where
+        R: Reader + MaybeSend,
+    {
         match self {
             IndexType::Simple(idx) => idx.get(txn, values).await,
             IndexType::Unique(idx) => idx.get(txn, values).await,
@@ -200,11 +214,10 @@ impl IndexType {
     }
 
     /// Scan all entries in the index.
-    pub async fn scan<R: Reader + MaybeSend>(
-        &self,
-        txn: &R,
-        reverse: bool,
-    ) -> Result<RangeIterator> {
+    pub async fn scan<R>(&self, txn: &R, reverse: bool) -> Result<RangeIterator>
+    where
+        R: Reader + MaybeSend,
+    {
         match self {
             IndexType::Simple(idx) => idx.scan(txn, reverse).await,
             IndexType::Unique(idx) => idx.scan(txn, reverse).await,
@@ -217,12 +230,15 @@ impl IndexType {
     }
 
     /// Scan entries with a prefix match on the first N fields.
-    pub async fn scan_prefix<R: Reader + MaybeSend>(
+    pub async fn scan_prefix<R>(
         &self,
         txn: &R,
         prefix_values: &[NormalValue],
         reverse: bool,
-    ) -> Result<RangeIterator> {
+    ) -> Result<RangeIterator>
+    where
+        R: Reader + MaybeSend,
+    {
         match self {
             IndexType::Simple(idx) => idx.scan_prefix(txn, prefix_values, reverse).await,
             IndexType::Unique(idx) => idx.scan_prefix(txn, prefix_values, reverse).await,
@@ -249,14 +265,17 @@ impl IndexType {
     }
 
     /// Scan entries within a range on a field.
-    pub async fn scan_range<R: Reader + MaybeSend>(
+    pub async fn scan_range<R>(
         &self,
         txn: &R,
         prefix_values: &[NormalValue],
         lower: Bound,
         upper: Bound,
         reverse: bool,
-    ) -> Result<RangeIterator> {
+    ) -> Result<RangeIterator>
+    where
+        R: Reader + MaybeSend,
+    {
         match self {
             IndexType::Simple(idx) => {
                 idx.scan_range(txn, prefix_values, lower, upper, reverse)

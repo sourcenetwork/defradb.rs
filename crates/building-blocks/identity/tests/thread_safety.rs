@@ -10,10 +10,18 @@ use std::sync::Arc;
 // ===== Static Assertions for Send + Sync =====
 
 /// Compile-time assertion that RawIdentity is Send
-fn assert_send<T: Send>() {}
+fn assert_send<T>()
+where
+    T: Send,
+{
+}
 
 /// Compile-time assertion that RawIdentity is Sync
-fn assert_sync<T: Sync>() {}
+fn assert_sync<T>()
+where
+    T: Sync,
+{
+}
 
 #[test]
 fn test_raw_identity_is_send() {

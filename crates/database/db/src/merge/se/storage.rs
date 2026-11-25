@@ -45,7 +45,10 @@ impl FieldQuery {
 ///
 /// * `store` - The datastore to write to
 /// * `artifacts` - Artifacts to store
-pub async fn store_artifacts<S: Writer>(store: &mut S, artifacts: &[Artifact]) -> Result<()> {
+pub async fn store_artifacts<S>(store: &mut S, artifacts: &[Artifact]) -> Result<()>
+where
+    S: Writer,
+{
     for artifact in artifacts {
         let key = DatastoreSE::new(
             &artifact.collection_id,
@@ -75,11 +78,14 @@ pub async fn store_artifacts<S: Writer>(store: &mut S, artifacts: &[Artifact]) -
 /// # Returns
 ///
 /// Document IDs that match all queries.
-pub async fn fetch_doc_ids<S: Reader>(
+pub async fn fetch_doc_ids<S>(
     store: &S,
     collection_id: &str,
     queries: &[FieldQuery],
-) -> Result<Vec<String>> {
+) -> Result<Vec<String>>
+where
+    S: Reader,
+{
     if queries.is_empty() {
         return Ok(Vec::new());
     }

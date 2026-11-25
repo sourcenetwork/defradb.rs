@@ -4,7 +4,11 @@ use storage::corekv::Store;
 
 use super::{DbMergeHandler, MergeError};
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     pub(crate) async fn validate_explicit_replay_authorization(
         &self,
         authorization: Option<&ExplicitReplayAuthorization>,

@@ -70,7 +70,10 @@ impl FetcherCaches {
 /// When documents are fetched from older schema versions, they are
 /// transformed to the current (target) schema version using registered
 /// lens migrations.
-pub struct LensedDocFetcher<S: Store + 'static> {
+pub struct LensedDocFetcher<S>
+where
+    S: Store + 'static,
+{
     db: Arc<DB<S>>,
     txn: Held<S>,
     #[allow(dead_code)]
@@ -84,7 +87,10 @@ pub struct LensedDocFetcher<S: Store + 'static> {
     prepared_inputs: Option<query::prepared::PreparedInputMemo>,
 }
 
-impl<S: Store + 'static> LensedDocFetcher<S> {
+impl<S> LensedDocFetcher<S>
+where
+    S: Store + 'static,
+{
     /// Seed the per-version history cache directly.
     pub async fn insert_history(&self, key: String, history: History) {
         let generation = self.caches.history.generation();
@@ -206,7 +212,10 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
+impl<S> DocFetcher for LensedDocFetcher<S>
+where
+    S: Store + 'static,
+{
     #[allow(clippy::too_many_arguments)]
     async fn change_node_admin_relationship(
         &self,

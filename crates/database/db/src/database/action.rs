@@ -191,7 +191,10 @@ impl Drop for ActionExecutionLease {
     }
 }
 
-impl<S: Store> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store,
+{
     pub async fn register_action(
         &self,
         collection_id: &str,

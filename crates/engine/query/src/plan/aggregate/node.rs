@@ -69,7 +69,10 @@ pub trait AggregateOp: Send + Sync + 'static {
 /// Handles the common iteration, grouping, filtering, and limiting logic
 /// shared by all aggregate nodes. The specific accumulation logic is
 /// delegated to the `Op` type parameter.
-pub struct AggregateNode<Op: AggregateOp> {
+pub struct AggregateNode<Op>
+where
+    Op: AggregateOp,
+{
     source: Box<dyn PlanNode>,
     document_mapping: DocumentMapping,
     /// Index of the field to aggregate (not used by COUNT)
@@ -100,7 +103,10 @@ pub struct AggregateNode<Op: AggregateOp> {
     _op: PhantomData<Op>,
 }
 
-impl<Op: AggregateOp> AggregateNode<Op> {
+impl<Op> AggregateNode<Op>
+where
+    Op: AggregateOp,
+{
     /// Create a new aggregate node with a field index (for SUM, MAX, MIN, AVG)
     pub fn new_with_field(
         source: Box<dyn PlanNode>,
@@ -189,7 +195,10 @@ impl<Op: AggregateOp> AggregateNode<Op> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<Op: AggregateOp> PlanNode for AggregateNode<Op> {
+impl<Op> PlanNode for AggregateNode<Op>
+where
+    Op: AggregateOp,
+{
     async fn init(&mut self) -> Result<()> {
         self.accumulator = Op::init_accumulator();
         self.done = false;

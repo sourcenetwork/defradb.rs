@@ -66,7 +66,11 @@ pub(super) async fn query_with_prepared_inputs(
         .map_err(crate::error::QueryError::execution)
 }
 
-impl<F: super::DocFetcher + 'static, R: crate::txn::TransactionRegistry> super::QueryRunner<F, R> {
+impl<F, R> super::QueryRunner<F, R>
+where
+    F: super::DocFetcher + 'static,
+    R: crate::txn::TransactionRegistry,
+{
     pub(crate) async fn resolve_encrypted_search_input(
         &self,
         input: &crate::prepared::PreparedInputRequest,

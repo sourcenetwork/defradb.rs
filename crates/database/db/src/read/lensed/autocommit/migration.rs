@@ -19,7 +19,10 @@ pub struct MigrationOutcome {
     pub source_document: Option<Document>,
 }
 
-impl<S: Store> LensedAutoCommitFetcher<S> {
+impl<S> LensedAutoCommitFetcher<S>
+where
+    S: Store,
+{
     /// Load migration context for a collection, using cache when available.
     ///
     /// Results are cached per collection, target version, and committed

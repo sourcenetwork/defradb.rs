@@ -1002,7 +1002,10 @@ impl SyncShutdownHandle {
 }
 
 /// Runtime services and async limits used by coordinator handlers.
-pub(super) struct SyncRuntime<T: P2PTransport> {
+pub(super) struct SyncRuntime<T>
+where
+    T: P2PTransport,
+{
     /// Transport for sending responses and managing connections.
     pub(super) transport: T,
 
@@ -1102,7 +1105,11 @@ where
 ///
 /// This is the main integration point between the P2P layer and the database.
 /// Generic over `T: P2PTransport` to support different transport backends.
-pub struct SyncCoordinator<B: Blockstore, T: P2PTransport> {
+pub struct SyncCoordinator<B, T>
+where
+    B: Blockstore,
+    T: P2PTransport,
+{
     /// Runtime services and async coordination primitives.
     pub(super) runtime: SyncRuntime<T>,
 
@@ -1142,7 +1149,11 @@ pub struct SyncCoordinator<B: Blockstore, T: P2PTransport> {
     pub(super) kms_transport: regolith::sync::OnceCell<Arc<crate::kms::PubsubKeyTransport<T>>>,
 }
 
-impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
+impl<B, T> SyncCoordinator<B, T>
+where
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     /// Drain one transport event stream through the shared bounded scheduler.
     pub async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
         &self,

@@ -124,7 +124,10 @@ async fn scope_markers_left(
 }
 
 /// Peerstore provides storage for peer and replication metadata
-pub struct Peerstore<S: Store> {
+pub struct Peerstore<S>
+where
+    S: Store,
+{
     store: NamespacedStore<S>,
     retry_schedule: super::RetrySchedule,
     retry: RetryOptions,
@@ -770,7 +773,10 @@ impl RetryAttemptFn for UpdateReplicatorAttempt {
     }
 }
 
-impl<S: Store> Peerstore<S> {
+impl<S> Peerstore<S>
+where
+    S: Store,
+{
     /// Every peerstore transaction runs here: one engine transaction, its
     /// re-runs counted in the push-marker retry layer.
     async fn transact_conflicts<T>(&self, attempt: crate::corekv::RetryAttempt) -> Result<T>
@@ -1869,11 +1875,14 @@ impl<S: Store> Peerstore<S> {
     }
 }
 
-impl<S: Store> crate::corekv::private::Sealed for Peerstore<S> {}
+impl<S> crate::corekv::private::Sealed for Peerstore<S> where S: Store {}
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store> Store for Peerstore<S> {
+impl<S> Store for Peerstore<S>
+where
+    S: Store,
+{
     fn crdts(&self) -> &crdt::Crdts {
         self.store.crdts()
     }

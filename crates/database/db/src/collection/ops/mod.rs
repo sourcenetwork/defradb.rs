@@ -57,7 +57,10 @@ pub(super) fn extract_last_path_segment_str(key: &[u8]) -> Option<String> {
     key_str.rsplit('/').next().map(|s| s.to_string())
 }
 
-impl<S: Store> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store,
+{
     /// Load all collections from the SystemStore into the in-memory cache.
     ///
     /// This also finalizes relations by:

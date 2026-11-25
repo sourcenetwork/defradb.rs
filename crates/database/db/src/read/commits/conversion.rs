@@ -14,7 +14,10 @@ use crate::txn::DbTxn;
 
 use super::CommitsFetcher;
 
-impl<S: Store> CommitsFetcher<S> {
+impl<S> CommitsFetcher<S>
+where
+    S: Store,
+{
     /// Load a block from blockstore by CID
     pub(super) async fn load_block(&self, txn: &DbTxn<S>, cid: &Cid) -> Result<Block> {
         let blockstore = txn.blockstore()?;

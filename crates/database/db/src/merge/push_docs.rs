@@ -79,7 +79,7 @@ fn document_is_allowlisted(
 
 /// Push existing documents to a replicator peer through the configured transport.
 #[allow(clippy::too_many_arguments)]
-pub async fn push_existing_docs<S: Store + 'static, T: P2PTransport>(
+pub async fn push_existing_docs<S, T>(
     transport: &T,
     db: &DB<S>,
     document_acp: Option<&dyn DocumentACP>,
@@ -89,7 +89,11 @@ pub async fn push_existing_docs<S: Store + 'static, T: P2PTransport>(
     se_options: PushExistingDocsSeOptions<'_>,
     matcher: &dyn p2p::replicator::ReplicationFilterMatcher,
     car_authority: &p2p::sync::HeadHintCarAuthority,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: Store + 'static,
+    T: P2PTransport,
+{
     push_existing_docs_with_config(
         transport,
         db,
@@ -124,7 +128,7 @@ pub async fn push_existing_docs<S: Store + 'static, T: P2PTransport>(
 /// stopped or partial call returns an error naming its cause and the
 /// unacknowledged documents.
 #[allow(clippy::too_many_arguments)]
-pub async fn push_existing_docs_by_id<S: Store + 'static, T: P2PTransport>(
+pub async fn push_existing_docs_by_id<S, T>(
     transport: &T,
     db: &DB<S>,
     document_acp: Option<&dyn DocumentACP>,
@@ -135,7 +139,11 @@ pub async fn push_existing_docs_by_id<S: Store + 'static, T: P2PTransport>(
     matcher: &dyn p2p::replicator::ReplicationFilterMatcher,
     car_authority: &p2p::sync::HeadHintCarAuthority,
     stop: &SelectedPushStop,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: Store + 'static,
+    T: P2PTransport,
+{
     let collections = unique_collection_names(docs);
     push_existing_docs_with_config_and_allowlist(
         transport,
@@ -156,7 +164,7 @@ pub async fn push_existing_docs_by_id<S: Store + 'static, T: P2PTransport>(
 
 /// Push existing documents with explicit replay limits.
 #[allow(clippy::too_many_arguments)]
-pub async fn push_existing_docs_with_config<S: Store + 'static, T: P2PTransport>(
+pub async fn push_existing_docs_with_config<S, T>(
     transport: &T,
     db: &DB<S>,
     document_acp: Option<&dyn DocumentACP>,
@@ -167,7 +175,11 @@ pub async fn push_existing_docs_with_config<S: Store + 'static, T: P2PTransport>
     replay_config: ReplayPushConfig,
     matcher: &dyn p2p::replicator::ReplicationFilterMatcher,
     car_authority: &p2p::sync::HeadHintCarAuthority,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: Store + 'static,
+    T: P2PTransport,
+{
     push_existing_docs_with_config_and_allowlist(
         transport,
         db,
@@ -189,7 +201,7 @@ pub async fn push_existing_docs_with_config<S: Store + 'static, T: P2PTransport>
 /// `(collection_name, doc_id)` pairs. `None` scans every document in
 /// `collections`. Only an allowlisted (selected) call raises or reads `stop`.
 #[allow(clippy::too_many_arguments)]
-async fn push_existing_docs_with_config_and_allowlist<S: Store + 'static, T: P2PTransport>(
+async fn push_existing_docs_with_config_and_allowlist<S, T>(
     transport: &T,
     db: &DB<S>,
     document_acp: Option<&dyn DocumentACP>,
@@ -202,7 +214,11 @@ async fn push_existing_docs_with_config_and_allowlist<S: Store + 'static, T: P2P
     car_authority: &p2p::sync::HeadHintCarAuthority,
     allowlist: Option<&[(String, String)]>,
     stop: &SelectedPushStop,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: Store + 'static,
+    T: P2PTransport,
+{
     // Dropped unfinished, this call's started tasks see the stop at their next
     // block instead of sending the rest of an abandoned selection. A call that
     // returns has joined every task it started.
@@ -1038,7 +1054,7 @@ where
 
 /// Retry pushing a single document's composite heads to a replicator peer.
 #[allow(clippy::too_many_arguments)]
-pub async fn retry_doc<S: Store + 'static, T: P2PTransport>(
+pub async fn retry_doc<S, T>(
     transport: &T,
     db: &DB<S>,
     document_acp: Option<&dyn DocumentACP>,
@@ -1049,7 +1065,11 @@ pub async fn retry_doc<S: Store + 'static, T: P2PTransport>(
     replicator: &p2p::ReplicatorInfo,
     matcher: &dyn p2p::replicator::ReplicationFilterMatcher,
     car_authority: &p2p::sync::HeadHintCarAuthority,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: Store + 'static,
+    T: P2PTransport,
+{
     let network = db.network().map_err(|error| error.to_string())?;
     let local_peer_id = transport.local_peer_id().to_string();
     let doc_short_id = {
@@ -1391,14 +1411,18 @@ where
 
 /// Rederive and announce every current collection head for a dirty collection
 /// scope. No CID is retained in durable sender state.
-pub async fn retry_collection_commit<S: Store + 'static, T: P2PTransport>(
+pub async fn retry_collection_commit<S, T>(
     transport: &T,
     db: &DB<S>,
     peer_id: &PeerId,
     collection_id: &str,
     marker_generation: u64,
     car_authority: &p2p::sync::HeadHintCarAuthority,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: Store + 'static,
+    T: P2PTransport,
+{
     let network = db.network().map_err(|error| error.to_string())?;
     let creator = transport.local_peer_id().to_string();
     let txn = db

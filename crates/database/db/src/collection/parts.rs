@@ -33,11 +33,14 @@ fn invalid(error: impl std::fmt::Display) -> Error {
     )))
 }
 
-pub(crate) async fn prepare<S: Store>(
+pub(crate) async fn prepare<S>(
     store: &S,
     systemstore: &NamespaceView,
     schema: &CollectionVersion,
-) -> Result<()> {
+) -> Result<()>
+where
+    S: Store,
+{
     let key = key(&schema.version_id);
     let mut ids: PartIds = match systemstore.get(&key).await.map_err(Error::Storage)? {
         Some(bytes) => serde_json::from_slice(&bytes).map_err(invalid)?,

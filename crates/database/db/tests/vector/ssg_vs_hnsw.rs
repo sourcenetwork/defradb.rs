@@ -54,7 +54,10 @@ impl<S> Counting<S> {
 }
 
 #[async_trait]
-impl<S: VectorNodeStore> VectorNodeStore for Counting<S> {
+impl<S> VectorNodeStore for Counting<S>
+where
+    S: VectorNodeStore,
+{
     async fn get_node(&self, id: NodeId) -> Result<Option<Node>> {
         self.reads.fetch_add(1, Ordering::Relaxed);
         self.inner.get_node(id).await

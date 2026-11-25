@@ -30,7 +30,10 @@ const BLOCK_NOT_FOUND: &str =
 /// Given a CID, this fetcher walks backwards through the merkle DAG,
 /// collects all blocks from the target CID to genesis, then replays
 /// the CRDT deltas in forward order to reconstruct the document state.
-pub struct VersionedFetcher<S: Store> {
+pub struct VersionedFetcher<S>
+where
+    S: Store,
+{
     /// The transaction it reads, when it has one; a fetcher without one only
     /// decrypts through a transaction it is given.
     txn: Option<LentTxn<S>>,
@@ -39,7 +42,10 @@ pub struct VersionedFetcher<S: Store> {
     prepared_inputs: Option<query::prepared::PreparedInputMemo>,
 }
 
-impl<S: Store> VersionedFetcher<S> {
+impl<S> VersionedFetcher<S>
+where
+    S: Store,
+{
     /// Create a new versioned fetcher with a shared transaction
     pub fn new(txn: LentTxn<S>) -> Self {
         Self {

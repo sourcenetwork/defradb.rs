@@ -11,7 +11,10 @@ use std::sync::Arc;
 use storage::corekv::{IterOptions, Store};
 use storage::keys::headstore::{HeadstoreDocKey, HeadstorePriorityKey};
 
-impl<S: Store + 'static> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store + 'static,
+{
     async fn downsample_gc_cutoff_nanos(
         self: &Arc<Self>,
         plan: &DownsamplePlan,

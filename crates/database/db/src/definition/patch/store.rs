@@ -2,7 +2,10 @@ use super::*;
 use std::sync::Arc;
 use storage::corekv::{OnAbort, OnCommit};
 
-impl<S: Store> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store,
+{
     /// Create and store a new schema version from a validated patched schema.
     ///
     /// Handles unique index creation, CID generation, placeholder/pending

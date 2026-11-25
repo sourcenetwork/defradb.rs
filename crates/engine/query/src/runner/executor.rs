@@ -22,19 +22,25 @@ use super::{DocFetcher, QueryRunner};
 /// the deadline could not be kept. A worker runs its timer locally; an
 /// off-worker caller uses the process default. A browser keeps no deadline:
 /// the future runs to its end.
-pub async fn within_deadline<F: Future>(
+pub async fn within_deadline<F>(
     limit: Option<std::time::Duration>,
     future: F,
-) -> std::result::Result<F::Output, String> {
+) -> std::result::Result<F::Output, String>
+where
+    F: Future,
+{
     within_deadline_on(limit, None, future).await
 }
 
 /// [`within_deadline`] using an explicit owner for off-worker timers.
-async fn within_deadline_on<F: Future>(
+async fn within_deadline_on<F>(
     limit: Option<std::time::Duration>,
     deadline_pool: Option<&workers::Pool>,
     future: F,
-) -> std::result::Result<F::Output, String> {
+) -> std::result::Result<F::Output, String>
+where
+    F: Future,
+{
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(limit) = limit {
         return workers::timeout_on(deadline_pool, limit, future)
@@ -63,11 +69,14 @@ fn timed_out(limit: std::time::Duration) -> String {
 }
 
 /// [`within_deadline`] for a query's own result.
-async fn await_with_timeout<T, F: Future<Output = Result<T>>>(
+async fn await_with_timeout<T, F>(
     future: F,
     limit: Option<std::time::Duration>,
     deadline_pool: Option<&workers::Pool>,
-) -> Result<T> {
+) -> Result<T>
+where
+    F: Future<Output = Result<T>>,
+{
     within_deadline_on(limit, deadline_pool, future)
         .await
         .map_err(crate::error::QueryError::execution)?
@@ -102,11 +111,15 @@ pub(super) fn permission_for_operation(parsed: &ParsedOperation) -> NodePermissi
 /// Go enforces NAC at the data layer — denied queries return HTTP 200 with
 /// empty data (not a GraphQL error). We match that by returning an empty
 /// JSON object as data when NAC denies a request.
-pub(super) async fn check_nac<F: DocFetcher + 'static, R: crate::txn::TransactionRegistry>(
+pub(super) async fn check_nac<F, R>(
     runner: &QueryRunner<F, R>,
     identity: &Option<Did>,
     parsed: &ParsedOperation,
-) -> Option<QueryResponse> {
+) -> Option<QueryResponse>
+where
+    F: DocFetcher + 'static,
+    R: crate::txn::TransactionRegistry,
+{
     let did = match identity {
         Some(d) => d.clone(),
         None => Did::wildcard(),
@@ -135,7 +148,11 @@ pub(super) fn convert_variables(
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRunner<F, R> {
+impl<F, R> QueryExecutor for QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     async fn prepare_request(
         &self,
         request: &QueryRequest,
@@ -597,7 +614,11 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
     }
 }
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     /// [`QueryExecutor::execute_prepared`] on a runner bound to the request.
     async fn run_prepared(
         &self,
