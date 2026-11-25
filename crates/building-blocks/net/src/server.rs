@@ -131,7 +131,7 @@ where
 
 /// `connection` served to its end; once `edge` stops accepting, `finish` asks
 /// it to end the requests in flight and close.
-async fn until_closing<C>(connection: C, edge: &Edge, finish: fn(Pin<&mut C>)) -> C::Output
+async fn until_closing<C>(connection: C, edge: &Edge, finish: FinishConnection<C>) -> C::Output
 where
     C: Future,
 {
@@ -153,3 +153,5 @@ fn is_connection_error(error: &io::Error) -> bool {
             | io::ErrorKind::ConnectionReset
     )
 }
+
+type FinishConnection<C> = fn(Pin<&mut C>);
