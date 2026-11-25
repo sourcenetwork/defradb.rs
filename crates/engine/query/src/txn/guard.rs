@@ -57,7 +57,10 @@ pub struct TransactionGuard<'a, E: crate::QueryExecutor + ?Sized> {
     pub(crate) handle: Option<TransactionHandle>,
 }
 
-impl<'a, E: crate::QueryExecutor + ?Sized> TransactionGuard<'a, E> {
+impl<'a, E> TransactionGuard<'a, E>
+where
+    E: crate::QueryExecutor + ?Sized,
+{
     /// Begin a new transaction and return a guard for it, in
     /// [`RequestContext::ambient`].
     ///
