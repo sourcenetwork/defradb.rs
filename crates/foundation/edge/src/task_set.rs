@@ -44,8 +44,10 @@ where
 
     /// How the next task of the set to end ended, or `None` when the set
     /// holds none. A task the runtime's shutdown cut off ends as
-    /// [`EdgeError::Closed`], one stopped by [`abort_all`](Self::abort_all)
-    /// as [`EdgeError::Cancelled`]. Dropping the wait loses no task.
+    /// [`EdgeError::Closed`](crate::EdgeError::Closed), one stopped by
+    /// [`abort_all`](Self::abort_all) as
+    /// [`EdgeError::Cancelled`](crate::EdgeError::Cancelled). Dropping the
+    /// wait loses no task.
     pub async fn join_next(&mut self) -> Option<crate::Result<T>> {
         self.tasks.next().await
     }
@@ -61,7 +63,8 @@ where
     }
 
     /// Stops every task of the set that has not ended; each is still taken
-    /// with [`join_next`](Self::join_next), as [`EdgeError::Cancelled`].
+    /// with [`join_next`](Self::join_next), as
+    /// [`EdgeError::Cancelled`](crate::EdgeError::Cancelled).
     pub fn abort_all(&self) {
         for task in self.tasks.iter() {
             task.0.abort();

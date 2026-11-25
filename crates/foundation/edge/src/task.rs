@@ -69,7 +69,7 @@ impl<T> Task<T> {
     }
 
     /// Stops the work if it has not finished. Its waiter gets
-    /// [`EdgeError::Cancelled`].
+    /// [`EdgeError::Cancelled`](crate::EdgeError::Cancelled).
     pub fn abort(&self) {
         if let Some(running) = &self.running {
             running.aborted.store(true, Ordering::Relaxed);
