@@ -59,7 +59,10 @@ fn document_json_value(doc: &Document) -> Option<serde_json::Value> {
 /// [`DocMutator::resolve_prepared_input`], records it in the memo and runs the
 /// statement again. A create keeps the short ID its first run drew, so the
 /// inputs keyed by it are found on the next run.
-pub struct DbDocMutator<S: Store + 'static> {
+pub struct DbDocMutator<S>
+where
+    S: Store + 'static,
+{
     db: Arc<DB<S>>,
     txn: Held<S>,
     broadcaster: Option<Arc<dyn crate::event::emission::TxnBroadcaster>>,
@@ -69,7 +72,10 @@ pub struct DbDocMutator<S: Store + 'static> {
     creates: AtomicU64,
 }
 
-impl<S: Store + 'static> DbDocMutator<S> {
+impl<S> DbDocMutator<S>
+where
+    S: Store + 'static,
+{
     /// Create a new transaction-scoped document mutator.
     ///
     /// Collections will be loaded lazily from the transaction's cache.
@@ -191,7 +197,10 @@ impl<S: Store + 'static> DbDocMutator<S> {
     }
 }
 
-impl<S: Store + 'static> DbDocMutator<S> {
+impl<S> DbDocMutator<S>
+where
+    S: Store + 'static,
+{
     #[allow(clippy::too_many_arguments)]
     async fn register_update_callback(
         &self,
@@ -232,7 +241,10 @@ impl<S: Store + 'static> DbDocMutator<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> DocMutator for DbDocMutator<S> {
+impl<S> DocMutator for DbDocMutator<S>
+where
+    S: Store + 'static,
+{
     fn crdts(&self) -> crdt::Crdts {
         self.db.crdts().clone()
     }

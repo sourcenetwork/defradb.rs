@@ -168,7 +168,7 @@ pub mod mpsc {
     // removes this impl's cfg and fails the build where a `Sync` sender is
     // needed.
     #[cfg(not(target_feature = "atomics"))]
-    unsafe impl<T: Send> Sync for Sender<T> {}
+    unsafe impl<T> Sync for Sender<T> where T: Send {}
 
     impl<T> Clone for Sender<T> {
         fn clone(&self) -> Self {

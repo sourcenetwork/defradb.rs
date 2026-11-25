@@ -36,11 +36,17 @@ use crate::txn::{DbTxn, LentTxn};
 /// duration of the transaction. Note: This provides transaction-level caching,
 /// not true snapshot isolation - if collections are accessed at different times,
 /// they reflect the store state at the time of first access.
-pub struct DbDocFetcher<S: Store + 'static> {
+pub struct DbDocFetcher<S>
+where
+    S: Store + 'static,
+{
     txn: Held<S>,
 }
 
-impl<S: Store + 'static> DbDocFetcher<S> {
+impl<S> DbDocFetcher<S>
+where
+    S: Store + 'static,
+{
     /// Create a new transaction-scoped document fetcher.
     ///
     /// Collections will be loaded lazily from the transaction's cache.
@@ -78,7 +84,10 @@ impl<S: Store + 'static> DbDocFetcher<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
+impl<S> DocFetcher for DbDocFetcher<S>
+where
+    S: Store + 'static,
+{
     async fn get_all(&self, collection_name: &str) -> query::error::Result<Vec<Document>> {
         let (collection, datastore, systemstore) =
             get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
@@ -377,12 +386,15 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
         // Helper to collect entries with optional early termination and value filtering.
         // Returns (doc_short_ids, total_iterated) where total_iterated counts ALL entries
         // including those filtered out (for indexFetches metrics).
-        async fn collect_with_limit<I: IndexIterator>(
+        async fn collect_with_limit<I>(
             iter: &mut I,
             limit: Option<u64>,
             offset: u64,
             value_filter: Option<&query::planner::index_selection::ScanValueFilter>,
-        ) -> Result<(Vec<u64>, u64), query::error::QueryError> {
+        ) -> Result<(Vec<u64>, u64), query::error::QueryError>
+        where
+            I: IndexIterator,
+        {
             let mut entries = Vec::new();
             let mut skipped = 0u64;
             let mut total_iterated = 0u64;

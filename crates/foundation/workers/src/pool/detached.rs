@@ -173,7 +173,10 @@ mod tests {
     const LIMIT: Duration = Duration::from_secs(10);
 
     /// Polls `call` once, which submits it, and hands it back to be dropped.
-    fn submitted<F: Future>(call: F) -> std::pin::Pin<Box<F>> {
+    fn submitted<F>(call: F) -> std::pin::Pin<Box<F>>
+    where
+        F: Future,
+    {
         let mut call = Box::pin(call);
         let mut cx = Context::from_waker(Waker::noop());
         assert!(call.as_mut().poll(&mut cx).is_pending());

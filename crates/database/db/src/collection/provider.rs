@@ -23,11 +23,17 @@ use crate::txn::{DbTxn, LentTxn};
 ///
 /// This enables the QueryRunner to resolve collections from the database
 /// at query time, ensuring newly added schemas are immediately available.
-pub struct DbCollectionProvider<S: Store + 'static> {
+pub struct DbCollectionProvider<S>
+where
+    S: Store + 'static,
+{
     db: Arc<DB<S>>,
 }
 
-impl<S: Store + 'static> DbCollectionProvider<S> {
+impl<S> DbCollectionProvider<S>
+where
+    S: Store + 'static,
+{
     /// Create a new database collection provider.
     pub fn new(db: Arc<DB<S>>) -> Self {
         Self { db }
@@ -41,7 +47,10 @@ impl<S: Store + 'static> DbCollectionProvider<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> CollectionProvider for DbCollectionProvider<S> {
+impl<S> CollectionProvider for DbCollectionProvider<S>
+where
+    S: Store + 'static,
+{
     async fn get_collection(&self, name: &str) -> QueryResult<Option<Arc<CollectionVersion>>> {
         Ok(self.db.query_schema(name))
     }
@@ -84,13 +93,19 @@ impl<S: Store + 'static> CollectionProvider for DbCollectionProvider<S> {
 /// Transaction-aware collection provider.
 ///
 /// Reads from the transaction's systemstore, including uncommitted definitions.
-pub struct TxnCollectionProvider<S: Store + 'static> {
+pub struct TxnCollectionProvider<S>
+where
+    S: Store + 'static,
+{
     db: Arc<DB<S>>,
     /// The transaction lent to it; whoever lent it keeps it.
     shared_txn: std::sync::Weak<DbTxn<S>>,
 }
 
-impl<S: Store + 'static> TxnCollectionProvider<S> {
+impl<S> TxnCollectionProvider<S>
+where
+    S: Store + 'static,
+{
     /// Create a new transaction-aware collection provider.
     pub fn new(db: Arc<DB<S>>, shared_txn: &LentTxn<S>) -> Self {
         Self {
@@ -108,7 +123,10 @@ impl<S: Store + 'static> TxnCollectionProvider<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> CollectionProvider for TxnCollectionProvider<S> {
+impl<S> CollectionProvider for TxnCollectionProvider<S>
+where
+    S: Store + 'static,
+{
     async fn get_collection(&self, name: &str) -> QueryResult<Option<Arc<CollectionVersion>>> {
         let txn = self.txn()?;
         if txn.is_readonly().map_err(snapshot_error)? {

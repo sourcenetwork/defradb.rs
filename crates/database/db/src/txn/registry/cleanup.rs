@@ -5,7 +5,10 @@
 
 use super::*;
 
-impl<S: Store + 'static> DbTransactionRegistry<S> {
+impl<S> DbTransactionRegistry<S>
+where
+    S: Store + 'static,
+{
     /// Ends every transaction no request has used for longer than
     /// `max_idle_age`, each after the requests queued for it before this, and
     /// says how many ended.

@@ -17,7 +17,11 @@ enum CollectionMergeFrame {
     },
 }
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     fn has_merged_collection(&self, cid: &Cid) -> bool {
         self.merged_collections.contains_key(cid)
     }

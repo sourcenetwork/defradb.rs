@@ -1,7 +1,10 @@
 use super::*;
 use storage::corekv::OnCommit;
 
-impl<S: Store> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store,
+{
     /// [`Self::set_active_collection_version_as`] in [`defra_core::RequestContext::ambient`].
     pub async fn set_active_collection_version(&self, version_id: &str) -> Result<()> {
         self.set_active_collection_version_as(&defra_core::RequestContext::ambient(), version_id)

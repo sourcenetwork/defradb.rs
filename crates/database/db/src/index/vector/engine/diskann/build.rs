@@ -11,7 +11,10 @@ use crate::index::vector::quantize::{KMeans, ProductQuantizer, Reservoir, Sample
 use crate::index::vector::store::{NodeId, VectorNodeStore};
 use defra_core::vector::squared_euclidean;
 
-impl<S: VectorNodeStore> DiskAnn<S> {
+impl<S> DiskAnn<S>
+where
+    S: VectorNodeStore,
+{
     /// Whether at least `wanted` live vectors are stored, counting no further.
     /// See `IvfPq::live_count_at_least` for the early-stop signal.
     pub(super) async fn live_count_at_least(&self, wanted: u64) -> Result<bool> {

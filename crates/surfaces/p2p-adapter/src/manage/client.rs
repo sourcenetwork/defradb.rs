@@ -26,13 +26,19 @@ const UNAUTHORIZED_ERR: &str = MANAGE_UNAUTHORIZED;
 
 /// Sends management requests to peers and correlates the replies.
 #[derive(Clone)]
-pub struct ManageClient<T: P2PTransport> {
+pub struct ManageClient<T>
+where
+    T: P2PTransport,
+{
     transport: T,
     correlator: ManageCorrelator,
     query_correlator: ManageQueryCorrelator,
 }
 
-impl<T: P2PTransport> ManageClient<T> {
+impl<T> ManageClient<T>
+where
+    T: P2PTransport,
+{
     pub fn new(
         transport: T,
         correlator: ManageCorrelator,

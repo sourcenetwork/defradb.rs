@@ -71,10 +71,13 @@ pub struct DeserializeError(String);
 /// 3. Stores valid artifacts in the datastore
 ///
 /// Invalid artifacts are logged and skipped (not fatal).
-pub async fn receive_and_store<S: Writer>(
+pub async fn receive_and_store<S>(
     store: &mut S,
     data: &[u8],
-) -> std::result::Result<ReceiveResult, DeserializeError> {
+) -> std::result::Result<ReceiveResult, DeserializeError>
+where
+    S: Writer,
+{
     let batch = deserialize_artifacts(data)?;
 
     let mut stored = 0usize;

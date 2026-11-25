@@ -24,7 +24,10 @@ use crate::write::WriteStores;
 use datastore::BasicTxn;
 use defra_core::RequestContext;
 
-pub struct BatchMutator<S: Store + 'static> {
+pub struct BatchMutator<S>
+where
+    S: Store + 'static,
+{
     db: Arc<DB<S>>,
     prepared_inputs: Option<query::prepared::PreparedInputMemo>,
     txn: Held<S>,
@@ -36,7 +39,10 @@ pub struct BatchMutator<S: Store + 'static> {
     creates: std::sync::atomic::AtomicU64,
 }
 
-impl<S: Store + 'static> BatchMutator<S> {
+impl<S> BatchMutator<S>
+where
+    S: Store + 'static,
+{
     pub async fn new(db: Arc<DB<S>>, txn: LentTxn<S>) -> Self {
         let projection = txn.acp_registration_projection();
         Self::new_with_prepared_inputs(db, txn, None, projection)
@@ -134,7 +140,10 @@ impl<S: Store + 'static> BatchMutator<S> {
     }
 }
 
-impl<S: Store + 'static> BatchMutator<S> {
+impl<S> BatchMutator<S>
+where
+    S: Store + 'static,
+{
     async fn check_attempt_node_access(
         &self,
         context: &RequestContext,
@@ -234,7 +243,10 @@ impl<S: Store + 'static> BatchMutator<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> MutationBatchController for BatchMutator<S> {
+impl<S> MutationBatchController for BatchMutator<S>
+where
+    S: Store + 'static,
+{
     async fn run(
         &self,
         operation: query::mutator::MutationBatchOperation,
@@ -400,7 +412,10 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> DocMutator for BatchMutator<S> {
+impl<S> DocMutator for BatchMutator<S>
+where
+    S: Store + 'static,
+{
     fn crdts(&self) -> crdt::Crdts {
         self.db.crdts().clone()
     }

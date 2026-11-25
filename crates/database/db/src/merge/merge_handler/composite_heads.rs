@@ -2,7 +2,11 @@ use super::composite::{CompositeMergeContext, CompositeMergeState};
 use super::*;
 use storage::keys::headstore::HeadstoreDocKey;
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     /// Publish the composite and each field block it merged into the
     /// document's head set, in one operand.
     pub(crate) async fn update_heads(

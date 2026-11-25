@@ -74,18 +74,21 @@ pub(crate) struct PreparedCreateBlocks {
     pub computed: crate::block::builder::ComputedBlocks,
 }
 
-pub(crate) async fn prepare_keys<S: Store + 'static>(
+pub(crate) async fn prepare_keys<S>(
     db: &DB<S>,
     doc: &mut Document,
     identity: DocRef,
     modified_fields: Option<&RapidHashSet<String>>,
     config: Option<&EncryptionConfig>,
-) -> query::error::Result<()> {
+) -> query::error::Result<()>
+where
+    S: Store + 'static,
+{
     prepare_keys_with_stores(db, doc, identity, modified_fields, config, None, None).await
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn prepare_keys_with_stores<S: Store + 'static>(
+pub(crate) async fn prepare_keys_with_stores<S>(
     db: &DB<S>,
     doc: &mut Document,
     identity: DocRef,
@@ -93,7 +96,10 @@ pub(crate) async fn prepare_keys_with_stores<S: Store + 'static>(
     config: Option<&EncryptionConfig>,
     stores: Option<(&datastore::NamespaceView, &datastore::NamespaceView)>,
     prior: Option<&WritePreparation>,
-) -> query::error::Result<()> {
+) -> query::error::Result<()>
+where
+    S: Store + 'static,
+{
     if let Some(prepared) = doc.write_preparation() {
         if prepared.collection_short_id != identity.collection_short_id
             || prepared.doc_short_id != identity.doc_short_id
@@ -671,7 +677,10 @@ pub(crate) fn prepared_identity(doc: &Document) -> Option<DocRef> {
         .map(|prepared| DocRef::new(prepared.collection_short_id, prepared.doc_short_id))
 }
 
-impl<S: Store + 'static> crate::AutoCommitMutator<S> {
+impl<S> crate::AutoCommitMutator<S>
+where
+    S: Store + 'static,
+{
     pub(super) async fn prepare_request_write(
         &self,
         context: &defra_core::RequestContext,

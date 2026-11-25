@@ -48,7 +48,10 @@ const CURSOR_PREFIX: &str = "/system/document_format/cursor/";
 /// Bytes of documents one page reads, and so about what it writes.
 const PAGE_BYTES: usize = 1 << 20;
 
-impl<S: Store> DB<S> {
+impl<S> DB<S>
+where
+    S: Store,
+{
     /// Brings documents written before part IDs existed into the field format.
     pub(crate) async fn migrate_document_parts(&self) -> Result<()>
     where

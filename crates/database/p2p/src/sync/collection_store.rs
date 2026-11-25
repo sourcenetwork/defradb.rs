@@ -41,13 +41,19 @@ pub trait P2PCollectionStorage: MaybeSendSync {
 }
 
 /// The subscribed set in the systemstore.
-pub struct P2PCollectionStore<S: Store> {
+pub struct P2PCollectionStore<S>
+where
+    S: Store,
+{
     store: Arc<S>,
     systemstore: Systemstore<S>,
     retry: RetryOptions,
 }
 
-impl<S: Store> P2PCollectionStore<S> {
+impl<S> P2PCollectionStore<S>
+where
+    S: Store,
+{
     /// Create a new P2P collection store.
     pub fn new(store: Arc<S>) -> Self {
         Self {
@@ -122,7 +128,10 @@ impl SubscriptionChange {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> P2PCollectionStorage for P2PCollectionStore<S> {
+impl<S> P2PCollectionStorage for P2PCollectionStore<S>
+where
+    S: Store + 'static,
+{
     async fn add_collections(&self, collection_ids: &[String]) -> Result<usize> {
         if collection_ids.is_empty() {
             return Ok(0);

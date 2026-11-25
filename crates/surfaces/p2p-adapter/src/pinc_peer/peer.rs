@@ -30,7 +30,10 @@ pub struct PincManageChannel {
 }
 
 /// A running pinc peer. Stop it with [`PincPeerShutdown::shutdown`].
-pub struct PincPeer<S: Store + 'static> {
+pub struct PincPeer<S>
+where
+    S: Store + 'static,
+{
     pub transport: PincTransport,
     pub coordinator: Arc<PincCoordinator<S>>,
     pub replication: PincReplicationStack<S>,
@@ -45,7 +48,10 @@ pub struct PincPeer<S: Store + 'static> {
     se_correlator: p2p::SeQueryCorrelator,
 }
 
-impl<S: Store + 'static> PincPeer<S> {
+impl<S> PincPeer<S>
+where
+    S: Store + 'static,
+{
     /// Binds the endpoint and starts every peer task on `config.edge`, so
     /// the caller may be on any thread or executor.
     pub async fn start(

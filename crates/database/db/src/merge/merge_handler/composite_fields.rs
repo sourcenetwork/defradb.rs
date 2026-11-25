@@ -21,7 +21,11 @@ pub(super) fn indexes_field(collection: &Collection, field: &str) -> bool {
             .any(|index| index.field_name == field)
 }
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     pub(crate) async fn process_linked_field_blocks(
         &self,
         datastore: &mut NamespaceView,

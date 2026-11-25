@@ -11,18 +11,24 @@ use crate::index::vector::engine::flat::search_prepared;
 use crate::index::vector::store::{NodeId, VectorNodeStore};
 use defra_core::vector::Element;
 
-impl<S: VectorNodeStore> Hnsw<S> {
+impl<S> Hnsw<S>
+where
+    S: VectorNodeStore,
+{
     /// Up to `k` nearest live nodes to `query`, nearest first.
     ///
     /// Scan exactly when the stored node count fits `max(ef_search, k)`.
     /// Otherwise descend greedily from the entry point to layer 1 and
     /// search layer 0 with that breadth. An empty graph gives no results.
-    pub async fn search_with_ef<E: Element>(
+    pub async fn search_with_ef<E>(
         &self,
         query: &[E],
         k: usize,
         ef_search: usize,
-    ) -> Result<Vec<Neighbor>> {
+    ) -> Result<Vec<Neighbor>>
+    where
+        E: Element,
+    {
         self.search_with_ef_where(query, k, ef_search, &AdmitAll)
             .await
     }
@@ -33,13 +39,17 @@ impl<S: VectorNodeStore> Hnsw<S> {
     /// The exact scan ranks every live, admitted node. The graph walk can
     /// stop once it holds `ef >= k` admitted results and the frontier cannot
     /// improve them. Otherwise it exhausts the reachable graph.
-    pub async fn search_with_ef_where<E: Element, A: Admit>(
+    pub async fn search_with_ef_where<E, A>(
         &self,
         query: &[E],
         k: usize,
         ef_search: usize,
         admit: &A,
-    ) -> Result<Vec<Neighbor>> {
+    ) -> Result<Vec<Neighbor>>
+    where
+        E: Element,
+        A: Admit,
+    {
         if k == 0 {
             return Ok(Vec::new());
         }
@@ -117,14 +127,17 @@ impl<S: VectorNodeStore> Hnsw<S> {
     ///
     /// Entry points are re-read from the store rather than trusted, because the
     /// descent passes ids with a placeholder distance.
-    pub(super) async fn search_layer<A: Admit>(
+    pub(super) async fn search_layer<A>(
         &self,
         query: &[f32],
         entry_points: Vec<Candidate>,
         ef: usize,
         layer: usize,
         admit: &A,
-    ) -> Result<Vec<Candidate>> {
+    ) -> Result<Vec<Candidate>>
+    where
+        A: Admit,
+    {
         let mut visited: RapidHashSet<NodeId> = RapidHashSet::new();
         // Nearest pops first: the frontier explores closest-first.
         let mut frontier: BinaryHeap<Reverse<Candidate>> = BinaryHeap::new();

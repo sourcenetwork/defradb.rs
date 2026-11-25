@@ -13,7 +13,11 @@ use crate::txn::TransactionRegistry;
 
 use super::super::{DocFetcher, QueryRunner};
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     /// Compute aggregate values from joined relation data.
     ///
     /// For each relation-based aggregate (e.g., _count(books: {})), this function:

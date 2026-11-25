@@ -10,7 +10,10 @@ use crate::collection::loader::get_collection_with_lazy_load;
 
 use super::LensedDocFetcher;
 
-impl<S: Store + 'static> LensedDocFetcher<S> {
+impl<S> LensedDocFetcher<S>
+where
+    S: Store + 'static,
+{
     /// Every live document, read for a decision on `deciding_on` when it is
     /// given (see `Collection::get_all_with_datastore_deciding_on`).
     pub(super) async fn get_all_impl(

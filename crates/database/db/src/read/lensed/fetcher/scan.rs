@@ -13,7 +13,10 @@ use crate::read::seek::apply_cursor_seek_to_iterator;
 
 use super::LensedDocFetcher;
 
-impl<S: Store + 'static> LensedDocFetcher<S> {
+impl<S> LensedDocFetcher<S>
+where
+    S: Store + 'static,
+{
     /// Count the index entries `params` would visit, stopping at `cap`.
     pub(super) async fn estimate_index_scan_inner(
         &self,
@@ -160,12 +163,15 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
         let limit = params.limit;
         let offset = params.offset;
 
-        async fn collect_with_limit<I: IndexIterator>(
+        async fn collect_with_limit<I>(
             iter: &mut I,
             limit: Option<u64>,
             offset: u64,
             value_filter: Option<&query::planner::index_selection::ScanValueFilter>,
-        ) -> Result<(Vec<u64>, u64), query::error::QueryError> {
+        ) -> Result<(Vec<u64>, u64), query::error::QueryError>
+        where
+            I: IndexIterator,
+        {
             let mut entries = Vec::new();
             let mut skipped = 0u64;
             let mut total_iterated = 0u64;

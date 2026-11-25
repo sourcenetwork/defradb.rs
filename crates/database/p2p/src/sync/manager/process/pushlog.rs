@@ -139,7 +139,10 @@ fn trace_admit(
     );
 }
 
-impl<B: Blockstore + 'static> SyncManager<B> {
+impl<B> SyncManager<B>
+where
+    B: Blockstore + 'static,
+{
     /// The handler holds its lane slot and the CID guard, so it never waits
     /// for room in the merge loop's channel: a full channel drops the report.
     fn emit_sync_error(&self, cid: &Cid, error: &Error) -> Result<()> {

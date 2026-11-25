@@ -159,11 +159,14 @@ where
 }
 
 /// Register a batch of committed events for receipt-ordered publication.
-pub(crate) fn register_ordered_events<S: Store>(
+pub(crate) fn register_ordered_events<S>(
     txn: &DbTxn<S>,
     bus: Option<&Arc<dyn Bus>>,
     messages: Vec<Message>,
-) -> Result<()> {
+) -> Result<()>
+where
+    S: Store,
+{
     let Some(bus) = bus.map(Arc::clone) else {
         return Ok(());
     };

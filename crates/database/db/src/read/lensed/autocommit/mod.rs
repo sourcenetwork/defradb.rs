@@ -30,14 +30,20 @@ use migration_cache::MigrationCache;
 ///
 /// Combines the auto-commit behavior of AutoCommitFetcher with lens
 /// migration support from LensedDocFetcher.
-pub struct LensedAutoCommitFetcher<S: Store> {
+pub struct LensedAutoCommitFetcher<S>
+where
+    S: Store,
+{
     db: Arc<DB<S>>,
     /// Migration contexts keyed by `"{collection_id}:{version_id}"`, as one
     /// snapshot per committed migration-graph generation.
     migration_cache: MigrationCache,
 }
 
-impl<S: Store> LensedAutoCommitFetcher<S> {
+impl<S> LensedAutoCommitFetcher<S>
+where
+    S: Store,
+{
     /// Create a new lensed auto-committing fetcher.
     pub fn new(db: Arc<DB<S>>) -> Self {
         Self {
@@ -60,7 +66,10 @@ impl<S: Store> LensedAutoCommitFetcher<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> DocFetcher for LensedAutoCommitFetcher<S> {
+impl<S> DocFetcher for LensedAutoCommitFetcher<S>
+where
+    S: Store + 'static,
+{
     async fn get_document_updates(
         &self,
         options: &query::fetcher::DocumentUpdateOptions,

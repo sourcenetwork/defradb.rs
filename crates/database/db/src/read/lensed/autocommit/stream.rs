@@ -21,7 +21,10 @@ use super::LensedAutoCommitFetcher;
 /// The source is an [`AutoCommitDocStream`], which owns the read-only
 /// transaction auto-commit fetchers open per operation and releases it when
 /// the source is exhausted, closed or dropped.
-pub struct LensedAutoCommitDocStream<S: Store + 'static> {
+pub struct LensedAutoCommitDocStream<S>
+where
+    S: Store + 'static,
+{
     source: AutoCommitDocStream<S>,
     fetcher: LensedAutoCommitFetcher<S>,
     collection: Collection,
@@ -29,7 +32,10 @@ pub struct LensedAutoCommitDocStream<S: Store + 'static> {
     preloaded_history: Option<RapidHashMap<String, TargetedHistoryLink>>,
 }
 
-impl<S: Store + 'static> LensedAutoCommitDocStream<S> {
+impl<S> LensedAutoCommitDocStream<S>
+where
+    S: Store + 'static,
+{
     /// Wrap an inner stream, optionally holding the read transaction it owns.
     pub fn new(
         inner: Box<dyn DocStream>,
@@ -55,7 +61,10 @@ impl<S: Store + 'static> LensedAutoCommitDocStream<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> DocStream for LensedAutoCommitDocStream<S> {
+impl<S> DocStream for LensedAutoCommitDocStream<S>
+where
+    S: Store + 'static,
+{
     async fn next(&mut self) -> query::error::Result<Option<(Document, bool)>> {
         let Some((doc, is_deleted)) = self.source.next().await? else {
             return Ok(None);
@@ -83,7 +92,10 @@ impl<S: Store + 'static> DocStream for LensedAutoCommitDocStream<S> {
     }
 }
 
-impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
+impl<S> LensedAutoCommitFetcher<S>
+where
+    S: Store + 'static,
+{
     pub(super) async fn stream_all_with_deleted_impl(
         &self,
         collection_name: &str,
@@ -140,7 +152,10 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
     }
 }
 
-impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
+impl<S> LensedAutoCommitFetcher<S>
+where
+    S: Store + 'static,
+{
     /// The seeking counterpart of
     /// [`stream_all_with_deleted_impl`](Self::stream_all_with_deleted_impl):
     /// identical but for its source, point reads instead of a prefix scan.
@@ -189,7 +204,10 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
     }
 }
 
-impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
+impl<S> LensedAutoCommitFetcher<S>
+where
+    S: Store + 'static,
+{
     pub(super) async fn stream_index_scan_impl(
         &self,
         collection_name: &str,

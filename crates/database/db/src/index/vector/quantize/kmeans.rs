@@ -224,7 +224,10 @@ fn assign(sample: &[f32], dimensions: usize, centroids: &Centroids, out: &mut [u
 ///
 /// The calling thread drains the same chunk queue as the spawned ones, so a
 /// thread the OS refuses to create leaves fewer workers rather than a panic.
-fn for_each_parallel<T: Send>(slots: &mut [T], work: impl Fn(usize, &mut T) + Sync) {
+fn for_each_parallel<T>(slots: &mut [T], work: impl Fn(usize, &mut T) + Sync)
+where
+    T: Send,
+{
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     if threads == 1 || slots.len() < PARALLEL_MIN {
         for (i, slot) in slots.iter_mut().enumerate() {

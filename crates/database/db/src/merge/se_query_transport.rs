@@ -26,7 +26,10 @@ const SE_QUERY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Transport-agnostic SE query transport. Constructed once per node when the
 /// P2P stack comes up and injected into the `QueryRunner` via
 /// `with_se_transport`. Generic over the concrete [`P2PTransport`]; the genericity is erased when boxed into `Arc<dyn SeQueryTransport>`.
-pub struct DbMergeSeQueryTransport<T: P2PTransport> {
+pub struct DbMergeSeQueryTransport<T>
+where
+    T: P2PTransport,
+{
     transport: T,
     correlator: SeQueryCorrelator,
     replicators: Arc<ReplicatorRegistry>,
@@ -39,7 +42,10 @@ pub struct DbMergeSeQueryTransport<T: P2PTransport> {
     network: p2p::network::Network,
 }
 
-impl<T: P2PTransport> DbMergeSeQueryTransport<T> {
+impl<T> DbMergeSeQueryTransport<T>
+where
+    T: P2PTransport,
+{
     /// Create a transport. `key_handle` provides the shared 32-byte SE key
     /// lazily; the baked `identity_pubkey` must equal the value used at
     /// artifact-generation time.
@@ -133,7 +139,10 @@ impl<T: P2PTransport> DbMergeSeQueryTransport<T> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<T: P2PTransport> query::SeQueryTransport for DbMergeSeQueryTransport<T> {
+impl<T> query::SeQueryTransport for DbMergeSeQueryTransport<T>
+where
+    T: P2PTransport,
+{
     async fn query_doc_ids(
         &self,
         collection_id: &str,

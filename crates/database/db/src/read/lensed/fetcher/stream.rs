@@ -21,7 +21,10 @@ use super::LensedDocFetcher;
 
 /// Pulls documents from storage and applies the lensed fetcher's per-document
 /// migration to each one as it is yielded.
-struct LensedDocStream<S: Store + 'static> {
+struct LensedDocStream<S>
+where
+    S: Store + 'static,
+{
     inner: Box<dyn DocStream>,
     fetcher: LensedDocFetcher<S>,
     collection: Collection,
@@ -31,7 +34,10 @@ struct LensedDocStream<S: Store + 'static> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> DocStream for LensedDocStream<S> {
+impl<S> DocStream for LensedDocStream<S>
+where
+    S: Store + 'static,
+{
     async fn next(&mut self) -> query::error::Result<Option<(Document, bool)>> {
         let Some((doc, is_deleted)) = self.inner.next().await? else {
             return Ok(None);
@@ -56,7 +62,10 @@ impl<S: Store + 'static> DocStream for LensedDocStream<S> {
     }
 }
 
-impl<S: Store + 'static> LensedDocFetcher<S> {
+impl<S> LensedDocFetcher<S>
+where
+    S: Store + 'static,
+{
     pub(super) async fn stream_all_with_deleted_impl(
         &self,
         collection_name: &str,
@@ -95,7 +104,10 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
     }
 }
 
-impl<S: Store + 'static> LensedDocFetcher<S> {
+impl<S> LensedDocFetcher<S>
+where
+    S: Store + 'static,
+{
     /// The seeking counterpart of
     /// [`stream_all_with_deleted_impl`](Self::stream_all_with_deleted_impl).
     /// Identical but for its source: point reads instead of a prefix scan, so
@@ -126,7 +138,10 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
     }
 }
 
-impl<S: Store + 'static> LensedDocFetcher<S> {
+impl<S> LensedDocFetcher<S>
+where
+    S: Store + 'static,
+{
     pub(super) async fn stream_index_scan_impl(
         &self,
         collection_name: &str,

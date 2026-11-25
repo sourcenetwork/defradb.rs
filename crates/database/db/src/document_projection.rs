@@ -478,13 +478,19 @@ trait AccessChangeNotifier: MaybeSendSync {
     async fn stage(&self, view: &NamespaceView, collection: &str, doc_id: &str) -> Result<()>;
 }
 
-struct DatabaseAccessNotifier<S: Store + 'static> {
+struct DatabaseAccessNotifier<S>
+where
+    S: Store + 'static,
+{
     database: Weak<crate::database::DB<S>>,
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> AccessChangeNotifier for DatabaseAccessNotifier<S> {
+impl<S> AccessChangeNotifier for DatabaseAccessNotifier<S>
+where
+    S: Store + 'static,
+{
     async fn stage(&self, view: &NamespaceView, collection: &str, doc_id: &str) -> Result<()> {
         let system = view.sibling(Namespace::Systemstore);
         let collection =
@@ -572,12 +578,15 @@ pub(crate) struct BoundProjection {
 }
 
 impl BoundProjection {
-    pub(crate) fn new<S: Store + 'static>(
+    pub(crate) fn new<S>(
         projector: Arc<dyn DocumentMutationProjector>,
         document_acp: Arc<dyn acp::DocumentACP>,
         node_did: Did,
         database: Weak<crate::database::DB<S>>,
-    ) -> Self {
+    ) -> Self
+    where
+        S: Store + 'static,
+    {
         let nac = database.upgrade().and_then(|db| db.nac_manager());
         Self {
             projector,

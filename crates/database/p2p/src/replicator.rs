@@ -86,13 +86,19 @@ impl From<&ReplicationFilter> for ReplicationFilterTagged {
 }
 
 impl Serialize for ReplicationFilter {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+    fn serialize<S>(&self, s: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
         ReplicationFilterTagged::from(self).serialize(s)
     }
 }
 
 impl<'de> Deserialize<'de> for ReplicationFilter {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+    fn deserialize<D>(d: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
         let v = JsonValue::deserialize(d)?;
         if v.as_object()
             .map(|o| o.contains_key("Field"))
@@ -271,11 +277,17 @@ where
 mod go_time_serde {
     use super::*;
 
-    pub fn serialize<S: Serializer>(t: &DateTime<Utc>, s: S) -> Result<S::Ok, S::Error> {
+    pub fn serialize<S>(t: &DateTime<Utc>, s: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
         s.serialize_str(&format_go_time(t))
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<DateTime<Utc>, D::Error> {
+    pub fn deserialize<'de, D>(d: D) -> Result<DateTime<Utc>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
         DateTime::<Utc>::deserialize(d)
     }
 }

@@ -13,7 +13,11 @@ use crate::merge::merge_handler::{DbMergeHandler, MergeError};
 /// enumeration of the unmerged set plus a bounded number of verdicts.
 pub const SWEEP_BUDGET: usize = 256;
 
-impl<S: Store + 'static, B: blockstore::Blockstore + 'static> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store + 'static,
+    B: blockstore::Blockstore + 'static,
+{
     /// One bounded pass over the composites of governed collections that this
     /// node holds unmerged, re-driving each through the normal verifying merge
     /// path. Returns how many were enqueued.
