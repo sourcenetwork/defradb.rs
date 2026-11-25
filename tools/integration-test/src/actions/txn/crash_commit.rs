@@ -60,7 +60,7 @@ impl Op for CrashCommit {
                 })?
                 .map_err(|e| e.to_string()),
             ClientType::Cli => state
-                .defra_client_as(name, None, identity, &["tx", "commit", &id])
+                .defra_client_as_harness(name, None, identity, &["tx", "commit", &id])
                 .map(drop),
             client => {
                 return Err(Failure::unsupported(format!(
@@ -76,7 +76,7 @@ impl Op for CrashCommit {
             )));
         }
         state.kill_node(name, true).map_err(|error| {
-            Failure::operation(format!("{}; the commit answered {answer:?}", error.message))
+            Failure::operation(format!("{error}; the commit answered {answer:?}"))
         })?;
         Ok(json!({}))
     }

@@ -44,9 +44,9 @@ impl State {
     /// Makes the request `call` builds with a client of node `name`'s HTTP
     /// API. It runs on the network edge, and the test waits for it on a
     /// worker, which has no network runtime.
-    pub fn http_on<F, Fut, T>(&self, name: &str, call: F) -> Result<T, Failure>
+    pub fn http_on<F, Fut, T>(&self, name: &str, call: F) -> crate::Result<T>
     where
-        F: FnOnce(HttpClient) -> Fut,
+        F: HttpOnCallback<Fut, T>,
         Fut: Future<Output = T> + Send + 'static,
         T: Send + 'static,
     {
@@ -55,14 +55,9 @@ impl State {
 
     /// [`State::http_on`] as client identity `identity` when the action
     /// names one: its requests carry a bearer token for the node.
-    pub fn http_as<F, Fut, T>(
-        &self,
-        name: &str,
-        identity: Option<u64>,
-        call: F,
-    ) -> Result<T, Failure>
+    pub fn http_as<F, Fut, T>(&self, name: &str, identity: Option<u64>, call: F) -> crate::Result<T>
     where
-        F: FnOnce(HttpClient) -> Fut,
+        F: HttpOnCallback<Fut, T>,
         Fut: Future<Output = T> + Send + 'static,
         T: Send + 'static,
     {
@@ -90,7 +85,7 @@ impl State {
     /// valid listing with no build in progress counts as built; a failed or
     /// unreadable listing is retried until the deadline. A node whose listing
     /// reports no build status has nothing to wait for.
-    pub fn wait_for_indexes_built(&self, name: &str) -> Result<(), Failure> {
+    pub fn wait_for_indexes_built(&self, name: &str) -> crate::Result<()> {
         let url = format!("{}/api/v0/collections/indexes", self.url_on(name)?);
         let edge = network_edge();
         let outcome = self
@@ -139,4 +134,19 @@ fn any_index_building(listing: &Value) -> bool {
             execution["Action"].as_u64() == Some(BACKFILL_INDEX_ACTION)
                 && execution["Status"].as_u64() == Some(IN_PROGRESS_STATUS)
         })
+}
+
+pub trait HttpOnCallback<Fut, T>: FnOnce(HttpClient) -> Fut
+where
+    Fut: Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+{
+}
+
+impl<CallbackImplementation, Fut, T> HttpOnCallback<Fut, T> for CallbackImplementation
+where
+    Fut: Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+    CallbackImplementation: FnOnce(HttpClient) -> Fut + ?Sized,
+{
 }

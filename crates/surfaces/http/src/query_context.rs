@@ -280,25 +280,16 @@ mod tests {
             QueryResponse::transaction_conflict("transaction conflict")
         }
 
-        async fn begin_txn(
-            &self,
-            _readonly: bool,
-        ) -> std::result::Result<TransactionHandle, TransactionError> {
-            Err(TransactionError::not_supported("test executor"))
+        async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
+            Err(TransactionError::not_supported("test executor").into())
         }
 
-        async fn commit_txn(
-            &self,
-            _handle: &TransactionHandle,
-        ) -> std::result::Result<(), TransactionError> {
-            Err(TransactionError::not_supported("test executor"))
+        async fn commit_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+            Err(TransactionError::not_supported("test executor").into())
         }
 
-        async fn discard_txn(
-            &self,
-            _handle: &TransactionHandle,
-        ) -> std::result::Result<(), TransactionError> {
-            Err(TransactionError::not_supported("test executor"))
+        async fn discard_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+            Err(TransactionError::not_supported("test executor").into())
         }
 
         async fn schema(&self) -> Result<String> {
@@ -415,25 +406,16 @@ mod tests {
             QueryResponse::success(serde_json::json!({}))
         }
 
-        async fn begin_txn(
-            &self,
-            _readonly: bool,
-        ) -> std::result::Result<TransactionHandle, TransactionError> {
-            Err(TransactionError::not_supported("test executor"))
+        async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
+            Err(TransactionError::not_supported("test executor").into())
         }
 
-        async fn commit_txn(
-            &self,
-            _handle: &TransactionHandle,
-        ) -> std::result::Result<(), TransactionError> {
-            Err(TransactionError::not_supported("test executor"))
+        async fn commit_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+            Err(TransactionError::not_supported("test executor").into())
         }
 
-        async fn discard_txn(
-            &self,
-            _handle: &TransactionHandle,
-        ) -> std::result::Result<(), TransactionError> {
-            Err(TransactionError::not_supported("test executor"))
+        async fn discard_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+            Err(TransactionError::not_supported("test executor").into())
         }
 
         async fn schema(&self) -> Result<String> {
@@ -574,25 +556,16 @@ mod context_tests {
             QueryResponse::success(serde_json::json!({}))
         }
 
-        async fn begin_txn(
-            &self,
-            _readonly: bool,
-        ) -> std::result::Result<TransactionHandle, TransactionError> {
-            Err(TransactionError::not_supported("test executor"))
+        async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
+            Err(TransactionError::not_supported("test executor").into())
         }
 
-        async fn commit_txn(
-            &self,
-            _handle: &TransactionHandle,
-        ) -> std::result::Result<(), TransactionError> {
-            Err(TransactionError::not_supported("test executor"))
+        async fn commit_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+            Err(TransactionError::not_supported("test executor").into())
         }
 
-        async fn discard_txn(
-            &self,
-            _handle: &TransactionHandle,
-        ) -> std::result::Result<(), TransactionError> {
-            Err(TransactionError::not_supported("test executor"))
+        async fn discard_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+            Err(TransactionError::not_supported("test executor").into())
         }
 
         async fn schema(&self) -> Result<String> {

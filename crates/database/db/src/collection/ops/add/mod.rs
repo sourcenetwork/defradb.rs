@@ -50,7 +50,7 @@ where
             },
         )?;
         schema::definition_validation::validate_new_collections(&collections)
-            .map_err(|e| AddCollectionError::Validation(format!("schema error: {e}")))?;
+            .map_err(AddCollectionError::Validation)?;
         self.check_policies(&collections).await?;
         self.check_policy_bindings(&collections).await?;
         Ok(collections)
@@ -98,6 +98,16 @@ where
     /// Parse `sdl`, check it and create every collection it defines, or none.
     /// The one core function every edge calls.
     pub async fn add_collection(
+        &self,
+        context: &RequestContext,
+        sdl: &str,
+    ) -> crate::Result<Vec<CollectionVersion>> {
+        self.add_collection_checked(context, sdl)
+            .await
+            .map_err(crate::Error::from)
+    }
+
+    pub(crate) async fn add_collection_checked(
         &self,
         context: &RequestContext,
         sdl: &str,

@@ -138,6 +138,49 @@ where
         policy_id: &str,
         resource_name: &str,
         doc_id: &str,
+    ) -> defra_http::Result<bool> {
+        self.check_doc_access_message(actor, permission, policy_id, resource_name, doc_id)
+            .await
+            .map_err(defra_http::HttpError::Operation)
+    }
+
+    async fn add_doc_relationship(
+        &self,
+        requestor: Option<&identity::Did>,
+        target_actor: &str,
+        collection: &str,
+        doc_id: &str,
+        relation: &str,
+    ) -> defra_http::Result<bool> {
+        self.add_doc_relationship_message(requestor, target_actor, collection, doc_id, relation)
+            .await
+            .map_err(defra_http::HttpError::Operation)
+    }
+
+    async fn delete_doc_relationship(
+        &self,
+        requestor: Option<&identity::Did>,
+        target_actor: &str,
+        collection: &str,
+        doc_id: &str,
+        relation: &str,
+    ) -> defra_http::Result<bool> {
+        self.delete_doc_relationship_message(requestor, target_actor, collection, doc_id, relation)
+            .await
+            .map_err(defra_http::HttpError::Operation)
+    }
+}
+impl<S> DocumentAcpAdapter<S>
+where
+    S: Store + 'static,
+{
+    async fn check_doc_access_message(
+        &self,
+        actor: &identity::Did,
+        permission: acp::DocumentPermission,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
     ) -> Result<bool, String> {
         self.relationships
             .check_doc_access_as(
@@ -152,7 +195,7 @@ where
             .map_err(text)
     }
 
-    async fn add_doc_relationship(
+    async fn add_doc_relationship_message(
         &self,
         requestor: Option<&identity::Did>,
         target_actor: &str,
@@ -202,7 +245,7 @@ where
             .map_err(text)
     }
 
-    async fn delete_doc_relationship(
+    async fn delete_doc_relationship_message(
         &self,
         requestor: Option<&identity::Did>,
         target_actor: &str,

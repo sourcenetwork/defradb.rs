@@ -87,7 +87,7 @@ impl Catalog {
         })
     }
 
-    fn update(&self, mut change: impl FnMut(&mut Collections)) {
+    fn update(&self, mut change: impl UpdateCallback) {
         self.collections.rcu(|current| {
             let mut next = current.clone();
             change(&mut next);
@@ -180,6 +180,13 @@ impl Catalog {
             .into_iter()
             .for_each(|registration| self.owed.push(registration));
     }
+}
+
+trait UpdateCallback: FnMut(&mut Collections) {}
+
+impl<CallbackImplementation> UpdateCallback for CallbackImplementation where
+    CallbackImplementation: FnMut(&mut Collections) + ?Sized
+{
 }
 
 #[cfg(test)]

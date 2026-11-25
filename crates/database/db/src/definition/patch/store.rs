@@ -107,7 +107,7 @@ where
                         }) {
                             Ok(Some(index)) => indexes_to_add.push(index),
                             Ok(None) => {}
-                            Err(e) => return Err(Error::InvalidPatch(e.to_string())),
+                            Err(e) => return Err(Error::InvalidSchemaPatch(e)),
                         }
                     }
                 }
@@ -194,7 +194,7 @@ where
             match systemstore
                 .get(&placeholder_key.bytes())
                 .await
-                .map_err(Error::Storage)?
+                .map_err(Error::from)?
             {
                 Some(data) => {
                     let placeholder: CollectionVersion =
@@ -362,13 +362,13 @@ where
             systemstore
                 .set(&old_version_key.bytes(), &old_version_data)
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
 
             // 2. Store new version at /collection/id/{new_version_id}
             systemstore
                 .set(&new_version_key.bytes(), &new_version_data)
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
 
             // 3. Update /collection/name/{name} - only point to new version if it's active.
             // If new version is inactive, keep name pointing to old version (which stays active).
@@ -376,7 +376,7 @@ where
                 systemstore
                     .set(&name_key.bytes(), new_version_id.as_bytes())
                     .await
-                    .map_err(Error::Storage)?;
+                    .map_err(Error::from)?;
                 crate::definition::migration::owe_reindex(
                     &systemstore,
                     &self.collections,
@@ -390,13 +390,13 @@ where
             systemstore
                 .set(&version_index_key.bytes(), b"1")
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
 
             // 5. Also ensure old version is in the version index (may already exist)
             systemstore
                 .set(&old_version_index_key.bytes(), b"1")
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
 
             if let Some(lens) = &committed_migration {
                 lens.write(&txn.blockstore()?, &systemstore).await?;
@@ -455,7 +455,7 @@ where
                         blockstore
                             .set(&block_with_cid.cid.to_bytes(), &block_with_cid.bytes)
                             .await
-                            .map_err(Error::Storage)?;
+                            .map_err(Error::from)?;
                         field_cids.push(block_with_cid.cid);
                     }
                     Err(e) => {
@@ -488,7 +488,7 @@ where
                     blockstore
                         .set(&block_with_cid.cid.to_bytes(), &block_with_cid.bytes)
                         .await
-                        .map_err(Error::Storage)?;
+                        .map_err(Error::from)?;
                 }
                 Err(e) => {
                     tracing::warn!(
@@ -535,9 +535,9 @@ where
         })))?;
         if new_schema.is_active {
             let view = txn.datastore()?;
-            crate::document_projection::project_document(&view, actual_name, "").await?;
+            crate::document_projection::project_document(&(view), actual_name, "").await?;
             if new_schema.name != actual_name {
-                crate::document_projection::project_document(&view, &new_schema.name, "").await?;
+                crate::document_projection::project_document(&(view), &new_schema.name, "").await?;
             }
         }
         // Cross-collection one-to-one index creation.
@@ -729,7 +729,7 @@ where
                         updated_schema.indexes.push(index);
                     }
                     Ok(None) => {}
-                    Err(e) => return Err(Error::InvalidPatch(e.to_string())),
+                    Err(e) => return Err(Error::InvalidSchemaPatch(e)),
                 }
             }
 
@@ -750,7 +750,7 @@ where
                     systemstore
                         .set(&key.bytes(), &data)
                         .await
-                        .map_err(Error::Storage)?;
+                        .map_err(Error::from)?;
                 }
                 let cached_collection =
                     Collection::load_index_actions(updated_schema.clone(), &txn.systemstore()?)

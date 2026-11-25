@@ -12,7 +12,9 @@ use storage::corekv::{OnCommit, Store};
 use super::helpers::{ensure_collection_is_active, write_branchable_collection_block};
 use crate::block::builder::write_delete_block_with_inputs;
 use crate::block::builder::DocRef;
-use crate::collection::loader::{get_collection_with_index_manager, get_collection_with_lazy_load};
+use crate::collection::loader::{
+    get_collection_with_index_manager_query, get_collection_with_lazy_load_query,
+};
 use crate::database::DB;
 use crate::event::emission::register_update_event_callback;
 use crate::txn::held::Held;
@@ -117,7 +119,13 @@ where
         }
     }
 
-    pub async fn take_txn(&self) -> query::error::Result<DbTxn<S>> {
+    pub async fn take_txn(&self) -> crate::Result<DbTxn<S>> {
+        self.take_txn_query()
+            .await
+            .map_err(crate::Error::QueryBoundary)
+    }
+
+    pub(crate) async fn take_txn_query(&self) -> query::error::Result<DbTxn<S>> {
         self.txn.take().ok_or_else(|| {
             query::error::QueryError::execution("mutation batch transaction is no longer active")
         })
@@ -135,7 +143,8 @@ where
         &self,
         name: &str,
     ) -> query::error::Result<crate::collection::Collection> {
-        let (collection, _, _) = get_collection_with_lazy_load(&*self.shared_txn()?, name).await?;
+        let (collection, _, _) =
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, name).await?;
         Ok(collection)
     }
 }
@@ -280,13 +289,13 @@ where
     }
 
     async fn commit(&self) -> query::error::Result<()> {
-        let txn = self.take_txn().await?;
+        let txn = self.take_txn_query().await?;
         let result = txn.commit().await.map_err(crate::error::commit_query_error);
         result
     }
 
     async fn discard(&self) -> query::error::Result<()> {
-        let txn = self.take_txn().await?;
+        let txn = self.take_txn_query().await?;
         let result = txn
             .discard()
             .map_err(|e| query::error::QueryError::execution(format!("discard error: {}", e)));
@@ -387,7 +396,7 @@ where
             let value = match outcome {
                 Ok(value) => value,
                 Err(error) => {
-                    if let Ok(txn) = batch.take_txn().await {
+                    if let Ok(txn) = batch.take_txn_query().await {
                         let _ = txn.discard();
                     }
                     return Err(storage::corekv::RetryAttemptError::Abort(Box::new(error)));
@@ -395,12 +404,12 @@ where
             };
 
             let txn = batch
-                .take_txn()
+                .take_txn_query()
                 .await
                 .map_err(|error| storage::corekv::RetryAttemptError::Abort(Box::new(error)))?;
             let (io, callbacks) = txn
                 .into_retry_attempt()
-                .map_err(storage::corekv::RetryAttemptError::Storage)?;
+                .map_err(crate::error::retry_io_error)?;
             drop(batch);
             retry
                 .finish_attempt_io(io, callbacks)
@@ -493,7 +502,7 @@ where
             .await?;
 
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
         let datastore =
             crate::txn::bind_projection(datastore, context, self.prepared_inputs.as_ref());
         self.db
@@ -613,7 +622,7 @@ where
             .await?;
 
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
         let datastore =
             crate::txn::bind_projection(datastore, context, self.prepared_inputs.as_ref());
         self.db
@@ -791,7 +800,7 @@ where
             .await?;
 
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
         let datastore =
             crate::txn::bind_projection(datastore, context, self.prepared_inputs.as_ref());
         self.db
@@ -920,7 +929,7 @@ where
 
     async fn exists(&self, collection_name: &str, doc_id: &DocID) -> query::error::Result<bool> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         collection
             .exists_by_doc_id(&datastore, &systemstore, doc_id)
@@ -934,7 +943,7 @@ where
         doc_id: &DocID,
     ) -> query::error::Result<Option<Document>> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         collection
             .get_by_doc_id(&datastore, &systemstore, doc_id)
@@ -950,7 +959,7 @@ where
         doc_id: &DocID,
     ) -> query::error::Result<bool> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
         collection
             .is_deleted_by_doc_id(&datastore, &systemstore, doc_id)
             .await

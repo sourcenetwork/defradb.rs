@@ -23,7 +23,7 @@ pub async fn build_blocks_from_document<B>(
     doc: &Document,
     schema: &CollectionVersion,
     blockstore: &Arc<B>,
-) -> Result<BlockResult, String>
+) -> crate::Result<BlockResult>
 where
     B: Blockstore,
 {

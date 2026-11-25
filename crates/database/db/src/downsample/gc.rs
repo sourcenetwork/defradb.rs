@@ -72,8 +72,7 @@ where
             headstore,
             IterOptions::new().with_prefix(HeadstoreDocKey::document_prefix(doc_short_id)),
         )
-        .await
-        .map_err(Error::Storage)?;
+        .await?;
 
         let mut cids = RapidHashSet::new();
         while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
@@ -147,7 +146,7 @@ where
                 IterOptions::new().with_prefix(HeadstorePriorityKey::document_prefix(doc_short_id)),
             )
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
         let mut entries = Vec::new();
         while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
             if let Some((priority, cid)) = Self::parse_priority_entry(doc_short_id, &pair.key) {
@@ -179,7 +178,7 @@ where
         let mut deleted_commits = RapidHashSet::new();
         let mut pruned_fields = RapidHashSet::new();
         for (key, cid, block) in pruned_commits {
-            headstore.delete(&key).await.map_err(Error::Storage)?;
+            headstore.delete(&key).await.map_err(Error::from)?;
             if !deleted_commits.insert(cid) {
                 continue;
             }
@@ -203,7 +202,7 @@ where
 
         for (key, cid) in field_entries {
             if pruned_fields.contains(&cid) {
-                headstore.delete(&key).await.map_err(Error::Storage)?;
+                headstore.delete(&key).await.map_err(Error::from)?;
             }
         }
         Ok(())

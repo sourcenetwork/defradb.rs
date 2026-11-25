@@ -56,6 +56,32 @@ where
         &self,
         cid: &str,
         caller_did: Option<&str>,
+    ) -> defra_http::Result<(Vec<u8>, Vec<u8>)> {
+        self.signed_block_bytes_message(cid, caller_did)
+            .await
+            .map_err(defra_http::HttpError::Operation)
+    }
+
+    async fn verify_signature(
+        &self,
+        cid: &str,
+        public_key: &str,
+        key_type: Option<&str>,
+        caller_did: Option<&str>,
+    ) -> defra_http::Result<()> {
+        self.verify_signature_message(cid, public_key, key_type, caller_did)
+            .await
+            .map_err(defra_http::HttpError::Operation)
+    }
+}
+impl<S> BlockAdapter<S>
+where
+    S: Store + 'static,
+{
+    async fn signed_block_bytes_message(
+        &self,
+        cid: &str,
+        caller_did: Option<&str>,
     ) -> Result<(Vec<u8>, Vec<u8>), String> {
         let caller_did = caller_did
             .map(|did| identity::Did::try_from(did.to_string()))
@@ -70,9 +96,10 @@ where
             &caller_identity,
         )
         .await
+        .map_err(|error| error.to_string())
     }
 
-    async fn verify_signature(
+    async fn verify_signature_message(
         &self,
         cid: &str,
         public_key: &str,
@@ -102,5 +129,6 @@ where
             &caller_identity,
         )
         .await
+        .map_err(|error| error.to_string())
     }
 }

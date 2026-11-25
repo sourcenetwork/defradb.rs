@@ -11,16 +11,15 @@ where
     /// Go's `PrintDump`: every key of the store, one line each naming its
     /// namespace, the key and its value's size. As in Go, it checks no node
     /// permission; an edge that hands the lines to a caller gates them.
-    pub async fn print_dump(&self) -> Result<Vec<String>, BackupError> {
-        self.dump_lines().await.map_err(BackupError::Dump)
-    }
-
-    async fn dump_lines(&self) -> Result<Vec<String>, String> {
+    pub async fn print_dump(&self) -> crate::Result<Vec<String>> {
         let store = self.store();
         let txn = store
             .new_txn(true)
             .await
-            .map_err(|e| format!("failed to create read txn: {}", e))?;
+            .map_err(|source| BackupError::Dump {
+                action: "failed to create read txn",
+                source,
+            })?;
 
         let mut lines = Vec::new();
 
@@ -41,12 +40,18 @@ where
             let mut iter = txn
                 .iterator(opts)
                 .await
-                .map_err(|e| format!("iterator error: {}", e))?;
+                .map_err(|source| BackupError::Dump {
+                    action: "iterator error",
+                    source,
+                })?;
 
             while let Some(kv) = iter
                 .next()
                 .await
-                .map_err(|e| format!("iteration error: {}", e))?
+                .map_err(|source| BackupError::Dump {
+                    action: "iteration error",
+                    source,
+                })?
             {
                 let key_display = String::from_utf8_lossy(&kv.key);
                 lines.push(format!(
@@ -59,7 +64,10 @@ where
 
             iter.close()
                 .await
-                .map_err(|e| format!("close error: {}", e))?;
+                .map_err(|source| BackupError::Dump {
+                    action: "close error",
+                    source,
+                })?;
         }
 
         Ok(lines)

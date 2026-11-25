@@ -31,7 +31,7 @@ pub struct Task<T> {
 }
 
 struct Running<T> {
-    join: JoinHandle<Result<T, EdgeError>>,
+    join: JoinHandle<crate::Result<T>>,
     shared: Arc<Shared>,
     /// Armed on the first poll: detached work never pays for a timer.
     timer: Option<Timer>,
@@ -45,7 +45,7 @@ impl<T> Task<T> {
         Self { running: None }
     }
 
-    pub(crate) fn running(shared: &Arc<Shared>, join: JoinHandle<Result<T, EdgeError>>) -> Self {
+    pub(crate) fn running(shared: &Arc<Shared>, join: JoinHandle<crate::Result<T>>) -> Self {
         Self {
             running: Some(Running {
                 join,
@@ -86,7 +86,7 @@ impl<T> Task<T> {
 }
 
 impl<T> Future for Task<T> {
-    type Output = Result<T, EdgeError>;
+    type Output = crate::Result<T>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let Some(running) = self.get_mut().running.as_mut() else {

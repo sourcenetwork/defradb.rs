@@ -86,7 +86,7 @@ where
         }
 
         let field_queries = coordinator
-            .to_field_queries(collection_id, &value_queries)
+            .to_field_queries_se(collection_id, &value_queries)
             .map_err(|e| format!("failed to generate SE search tags: {e}"))?;
 
         Ok(field_queries
@@ -144,6 +144,20 @@ where
     T: P2PTransport,
 {
     async fn query_doc_ids(
+        &self,
+        collection_id: &str,
+        eq_conditions: Vec<(String, JsonValue)>,
+    ) -> query::Result<Vec<String>> {
+        self.query_doc_ids_message(collection_id, eq_conditions)
+            .await
+            .map_err(query::error::QueryError::execution)
+    }
+}
+impl<T> DbMergeSeQueryTransport<T>
+where
+    T: P2PTransport,
+{
+    async fn query_doc_ids_message(
         &self,
         collection_id: &str,
         eq_conditions: Vec<(String, JsonValue)>,

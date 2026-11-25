@@ -24,7 +24,7 @@ impl VeraRsProvider {
         &self,
         policy: &str,
         nonce: acp::PolicyNonce,
-    ) -> Result<String, ProviderError> {
+    ) -> crate::Result<String> {
         predict_policy_id(policy, nonce, &self.actor_did)
     }
 
@@ -35,7 +35,7 @@ impl VeraRsProvider {
         &self,
         policy_yaml: &str,
         nonce: Option<acp::PolicyNonce>,
-    ) -> Result<String, ProviderError> {
+    ) -> crate::Result<String> {
         let nonce = nonce.unwrap_or_else(|| acp::PolicyNonce(random_policy_nonce().0));
         let creator = did_spelling::wire(&self.actor_did);
         let token = bearer::create_scoped_bearer_token(
@@ -46,8 +46,7 @@ impl VeraRsProvider {
             300,
             vera_client::DelegationScope::CreatePolicy,
         )
-        .await
-        .map_err(|e| ProviderError::Config(e.to_string()))?;
+        .await?;
         let call = IAcp::bearerCreatePolicyCall {
             bearerToken: token,
             policy: policy_yaml.as_bytes().to_vec().into(),
@@ -106,7 +105,7 @@ impl VeraRsProvider {
         policy_yaml: &str,
         nonce: acp::PolicyNonce,
         confirmed: &ConfirmedSubmission,
-    ) -> Result<String, ProviderError> {
+    ) -> crate::Result<String> {
         let exists = confirmed.receipt.refusal.as_ref().is_some_and(|refusal| {
             refusal.module == RefusingModule::Acp && refusal.kind == RefusalKind::AlreadyExists
         });
@@ -127,7 +126,7 @@ impl VeraRsProvider {
     }
 
     /// The verified record of policy `id`, which must exist.
-    async fn read_policy_record(&self, id: &str) -> Result<PolicyRecord, ProviderError> {
+    async fn read_policy_record(&self, id: &str) -> crate::Result<PolicyRecord> {
         let record = self
             .admitted_read(|| async {
                 verified(self.light_client.header_chain(), || {

@@ -278,8 +278,10 @@ impl defra_core::signing::RemoteSigner for UnusedSigner {
         &self,
         _data: &[u8],
         _authorization: Option<&defra_core::signing::SigningAuthorization>,
-    ) -> std::result::Result<Vec<u8>, String> {
-        Err("the context mutator signs nothing".to_string())
+    ) -> defra_core::Result<Vec<u8>> {
+        Err(defra_core::Error::RemoteSigning(
+            "the context mutator signs nothing".to_string(),
+        ))
     }
 }
 

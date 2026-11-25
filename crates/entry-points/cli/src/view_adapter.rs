@@ -43,10 +43,6 @@ where
     }
 }
 
-fn text(error: db::ViewError) -> String {
-    error.to_string()
-}
-
 #[async_trait]
 impl<S> ViewOperations for ViewAdapter<S>
 where
@@ -65,7 +61,7 @@ where
         gql_query: &str,
         sdl: &str,
         transform: Option<&str>,
-    ) -> Result<Vec<CollectionVersion>, String> {
+    ) -> defra_http::Result<Vec<CollectionVersion>> {
         self.registry
             .add_view(
                 &self.context(),
@@ -75,20 +71,20 @@ where
                 self.query_limits,
             )
             .await
-            .map_err(text)
+            .map_err(|error| db::Error::from(error).into())
     }
 
-    async fn refresh_views(&self, options: db::CollectionSelector) -> Result<(), String> {
+    async fn refresh_views(&self, options: db::CollectionSelector) -> defra_http::Result<()> {
         self.registry
             .refresh_views_as(&self.context(), options)
             .await
-            .map_err(text)
+            .map_err(|error| db::Error::from(error).into())
     }
 
-    async fn gc_downsample_histories(&self, names: Option<Vec<String>>) -> Result<(), String> {
+    async fn gc_downsample_histories(&self, names: Option<Vec<String>>) -> defra_http::Result<()> {
         self.registry
             .gc_downsample_views_as(&self.context(), names)
             .await
-            .map_err(text)
+            .map_err(|error| db::Error::from(error).into())
     }
 }

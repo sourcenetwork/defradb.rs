@@ -27,7 +27,7 @@ impl CollectionLookup for Collections {
     async fn find_collection_by_id(
         &self,
         collection_id: &str,
-    ) -> Result<Option<schema::CollectionVersion>, String> {
+    ) -> defra_http::Result<Option<schema::CollectionVersion>> {
         Ok(self
             .0
             .iter()
@@ -38,37 +38,40 @@ impl CollectionLookup for Collections {
     async fn get_collection_by_version_id(
         &self,
         version_id: &str,
-    ) -> Result<Option<schema::CollectionVersion>, String> {
+    ) -> defra_http::Result<Option<schema::CollectionVersion>> {
         Ok(self.0.iter().find(|c| c.version_id == version_id).cloned())
     }
 }
 
 #[async_trait::async_trait]
 impl CollectionManagementOperations for Collections {
-    async fn list_actions(&self) -> Result<Vec<defra_core::ActionExecution>, String> {
+    async fn list_actions(&self) -> defra_http::Result<Vec<defra_core::ActionExecution>> {
         Ok(Vec::new())
     }
 
-    async fn purge(&self) -> Result<(), String> {
+    async fn purge(&self) -> defra_http::Result<()> {
         Ok(())
     }
 
     async fn get_collection_by_name(
         &self,
         name: &str,
-    ) -> Result<Option<schema::CollectionVersion>, String> {
+    ) -> defra_http::Result<Option<schema::CollectionVersion>> {
         Ok(self.0.iter().find(|c| c.name == name).cloned())
     }
 
-    async fn has_collection(&self, name: &str) -> Result<bool, String> {
+    async fn has_collection(&self, name: &str) -> defra_http::Result<bool> {
         Ok(self.0.iter().any(|c| c.name == name))
     }
 
-    async fn delete_collection_versions(&self, _version_ids: Vec<String>) -> Result<(), String> {
+    async fn delete_collection_versions(
+        &self,
+        _version_ids: Vec<String>,
+    ) -> defra_http::Result<()> {
         Ok(())
     }
 
-    async fn delete_collection(&self, _name: &str) -> Result<(), String> {
+    async fn delete_collection(&self, _name: &str) -> defra_http::Result<()> {
         Ok(())
     }
 
@@ -76,7 +79,7 @@ impl CollectionManagementOperations for Collections {
         &self,
         _names: Vec<String>,
         _active_only: bool,
-    ) -> Result<(), String> {
+    ) -> defra_http::Result<()> {
         Ok(())
     }
 

@@ -293,7 +293,7 @@ where
         let id = self.txn.as_ref().map_or(0, BasicTxn::id);
         let txn = BasicTxn::new(&**store, id, true)
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
         Ok(Some(Self::of_database(txn, self.vector_codes.clone())))
     }
 
@@ -343,14 +343,15 @@ where
     /// is held by storage until the winning commit receipt is available.
     pub fn into_retry_attempt(
         mut self,
-    ) -> storage::corekv::Result<(
+    ) -> crate::Result<(
         Box<dyn storage::corekv::RetryAttemptIO>,
         storage::corekv::TxnCallbacks,
     )> {
         if self.catalog.owes() {
             return Err(storage::corekv::Error::Other(
                 "retry attempts cannot carry pending collection ACP registrations".into(),
-            ));
+            )
+            .into());
         }
         let txn = self
             .txn
@@ -656,7 +657,7 @@ where
         let maybe_version_id = systemstore
             .get(&name_key.bytes())
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
 
         let version_id = match maybe_version_id {
             Some(data) => {
@@ -696,7 +697,7 @@ where
         let maybe_data = systemstore
             .get(&collection_key.bytes())
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
 
         // Process result and update cache
         if let Some(data) = maybe_data {
@@ -748,7 +749,7 @@ where
 
         let mut iter = systemstore.iterator(opts).await.map_err(|e| {
             tracing::error!(error = ?e, "Failed to create iterator during collection load");
-            Error::Storage(e)
+            Error::from(e)
         })?;
 
         // Collect version_ids first (to avoid holding iterator across lookups)
@@ -845,7 +846,7 @@ where
                     );
                 }
                 Err(e) => {
-                    return Err(Error::Storage(e));
+                    return Err(Error::from(e));
                 }
             }
         }
@@ -948,7 +949,7 @@ where
         let version_id = systemstore
             .get(&CollectionNameKey::new(collection.name()).bytes())
             .await
-            .map_err(Error::Storage)?
+            .map_err(Error::from)?
             .and_then(|bytes| String::from_utf8(bytes.into()).ok());
         if version_id.as_deref() != Some(collection.version_id()) {
             return Err(Error::CollectionNotFound(collection.name().to_string()));
@@ -967,7 +968,7 @@ where
         let schema_bytes = systemstore
             .get(&CollectionKey::new(collection.version_id()).bytes())
             .await
-            .map_err(Error::Storage)?
+            .map_err(Error::from)?
             .ok_or_else(|| Error::CollectionNotFound(collection.name().to_string()))?;
         // The definition this handle was serialized from, byte for byte, with
         // the root ID stored apart the same, is the handle's definition: it is

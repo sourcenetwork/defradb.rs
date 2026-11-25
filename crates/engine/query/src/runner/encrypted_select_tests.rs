@@ -17,6 +17,17 @@ struct OneDoc;
 impl SeQueryTransport for OneDoc {
     async fn query_doc_ids(
         &self,
+        collection_id: &str,
+        conditions: Vec<(String, JsonValue)>,
+    ) -> crate::Result<Vec<String>> {
+        self.query_doc_ids_message(collection_id, conditions)
+            .await
+            .map_err(crate::error::QueryError::execution)
+    }
+}
+impl OneDoc {
+    async fn query_doc_ids_message(
+        &self,
         _: &str,
         _: Vec<(String, JsonValue)>,
     ) -> std::result::Result<Vec<String>, String> {

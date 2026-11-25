@@ -2,6 +2,8 @@
 //!
 //! This trait defines the interface for document-level access control.
 
+use std::future::Future;
+
 use async_trait::async_trait;
 use defra_core::RequestContext;
 use identity::Did;
@@ -388,10 +390,7 @@ pub trait DocumentACP: MaybeSendSync {
     /// act under now for that DID through this node. `None` when `token` is
     /// not a delegation, or this ACP takes none: the caller is then
     /// authenticated by its identity token.
-    fn caller_of_delegation(
-        &self,
-        _token: &str,
-    ) -> Option<std::result::Result<AuthenticatedCaller, String>> {
+    fn caller_of_delegation(&self, _token: &str) -> Option<crate::Result<AuthenticatedCaller>> {
         None
     }
 
@@ -875,9 +874,23 @@ pub async fn with_request_bearer<T, F, Fut>(
     call: F,
 ) -> T
 where
-    F: FnOnce(std::sync::Arc<dyn DocumentACP>) -> Fut,
-    Fut: std::future::Future<Output = T>,
+    F: WithRequestBearerCallback<T, Fut>,
+    Fut: Future<Output = T>,
 {
     let context = RequestContext::ambient().with_bearer(did, token);
     context.mirror(call(bound_to_request(acp, &context))).await
+}
+
+pub trait WithRequestBearerCallback<T, Fut>:
+    FnOnce(std::sync::Arc<dyn DocumentACP>) -> Fut
+where
+    Fut: Future<Output = T>,
+{
+}
+
+impl<CallbackImplementation, T, Fut> WithRequestBearerCallback<T, Fut> for CallbackImplementation
+where
+    Fut: Future<Output = T>,
+    CallbackImplementation: FnOnce(std::sync::Arc<dyn DocumentACP>) -> Fut + ?Sized,
+{
 }

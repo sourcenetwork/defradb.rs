@@ -507,7 +507,7 @@ struct HostSourceObserver {
 
 #[async_trait::async_trait]
 impl db::DocumentMutationProjector for HostSourceObserver {
-    async fn reconcile(&self, _: &db::DocumentMutationContext<'_>) -> storage::corekv::Result<()> {
+    async fn reconcile(&self, _: &db::DocumentMutationContext<'_>) -> db::Result<()> {
         Ok(())
     }
 
@@ -516,18 +516,15 @@ impl db::DocumentMutationProjector for HostSourceObserver {
         _: &db::DocumentMutationContext<'_>,
         _: &str,
         _: &str,
-    ) -> storage::corekv::Result<()> {
+    ) -> db::Result<()> {
         Ok(())
     }
 
-    async fn source_changed(
-        &self,
-        _: &db::DocumentMutationContext<'_>,
-    ) -> storage::corekv::Result<()> {
+    async fn source_changed(&self, _: &db::DocumentMutationContext<'_>) -> db::Result<()> {
         if self.fail.load(std::sync::atomic::Ordering::Acquire) {
-            return Err(storage::corekv::Error::Other(
-                "host source projection refused".into(),
-            ));
+            return Err(
+                storage::corekv::Error::Other("host source projection refused".into()).into(),
+            );
         }
         Ok(())
     }
@@ -782,7 +779,7 @@ struct NoopProjectionObserver {
 
 #[async_trait::async_trait]
 impl db::DocumentMutationProjector for NoopProjectionObserver {
-    async fn reconcile(&self, _: &db::DocumentMutationContext<'_>) -> storage::corekv::Result<()> {
+    async fn reconcile(&self, _: &db::DocumentMutationContext<'_>) -> db::Result<()> {
         Ok(())
     }
 
@@ -791,14 +788,11 @@ impl db::DocumentMutationProjector for NoopProjectionObserver {
         _: &db::DocumentMutationContext<'_>,
         _: &str,
         _: &str,
-    ) -> storage::corekv::Result<()> {
+    ) -> db::Result<()> {
         Ok(())
     }
 
-    async fn source_changed(
-        &self,
-        context: &db::DocumentMutationContext<'_>,
-    ) -> storage::corekv::Result<()> {
+    async fn source_changed(&self, context: &db::DocumentMutationContext<'_>) -> db::Result<()> {
         use acp::{Subject, ZanzibarStore};
         use std::sync::atomic::Ordering;
         self.calls.fetch_add(1, Ordering::SeqCst);
@@ -827,9 +821,9 @@ impl db::DocumentMutationProjector for NoopProjectionObserver {
                 .await?;
         }
         if mode == 2 {
-            return Err(storage::corekv::Error::Other(
-                "dependent projection refused".into(),
-            ));
+            return Err(
+                storage::corekv::Error::Other("dependent projection refused".into()).into(),
+            );
         }
         Ok(())
     }
@@ -931,7 +925,7 @@ struct DescendantReplayObserver {
 
 #[async_trait::async_trait]
 impl db::DocumentMutationProjector for DescendantReplayObserver {
-    async fn reconcile(&self, _: &db::DocumentMutationContext<'_>) -> storage::corekv::Result<()> {
+    async fn reconcile(&self, _: &db::DocumentMutationContext<'_>) -> db::Result<()> {
         Ok(())
     }
 
@@ -940,14 +934,11 @@ impl db::DocumentMutationProjector for DescendantReplayObserver {
         _: &db::DocumentMutationContext<'_>,
         _: &str,
         _: &str,
-    ) -> storage::corekv::Result<()> {
+    ) -> db::Result<()> {
         Ok(())
     }
 
-    async fn source_changed(
-        &self,
-        context: &db::DocumentMutationContext<'_>,
-    ) -> storage::corekv::Result<()> {
+    async fn source_changed(&self, context: &db::DocumentMutationContext<'_>) -> db::Result<()> {
         use std::sync::atomic::Ordering;
         self.calls.fetch_add(1, Ordering::SeqCst);
         let desired: &[(acp::NodePermission, &str)] = match self.phase.load(Ordering::SeqCst) {

@@ -34,14 +34,15 @@ const SEEDED_DOCS: usize = 200;
 const REPS: usize = 7;
 
 /// A named store profile and the options it opens with.
-type Profile = (&'static str, fn() -> RegolithStoreOptions);
+type ProfileOptions = fn() -> RegolithStoreOptions;
+type Profile = (&'static str, ProfileOptions);
 
 /// The profiles a deployment actually runs under. There is one engine, so what
 /// varies is the memory budget it was opened with.
 fn profiles() -> Vec<Profile> {
     vec![
-        ("server", RegolithStoreOptions::new as fn() -> _),
-        ("embedded", RegolithStoreOptions::embedded as fn() -> _),
+        ("server", RegolithStoreOptions::new as ProfileOptions),
+        ("embedded", RegolithStoreOptions::embedded as ProfileOptions),
     ]
 }
 

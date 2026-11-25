@@ -2,7 +2,7 @@
 //!
 //! This module implements did:key format generation and parsing for cryptographic keys.
 
-use defra_core::Result;
+use crate::Result;
 
 use crate::error::crypto_error;
 use crate::types::KeyType;

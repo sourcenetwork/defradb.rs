@@ -50,6 +50,27 @@ impl BackupOperations for MockBackupOperations {
         &self,
         _collections: Option<Vec<String>>,
         pretty: bool,
+    ) -> crate::Result<String> {
+        self.export_message(_collections, pretty)
+            .await
+            .map_err(crate::HttpError::Operation)
+    }
+
+    async fn import(
+        &self,
+        data: &str,
+        _host: &dyn db::backup::ImportHost,
+    ) -> crate::Result<ImportResult> {
+        self.import_message(data)
+            .await
+            .map_err(crate::HttpError::Operation)
+    }
+}
+impl MockBackupOperations {
+    async fn export_message(
+        &self,
+        _collections: Option<Vec<String>>,
+        pretty: bool,
     ) -> Result<String, String> {
         let data = self.data.load_clone();
         if pretty {
@@ -62,11 +83,7 @@ impl BackupOperations for MockBackupOperations {
         }
     }
 
-    async fn import(
-        &self,
-        data: &str,
-        _host: &dyn db::backup::ImportHost,
-    ) -> Result<ImportResult, String> {
+    async fn import_message(&self, data: &str) -> Result<ImportResult, String> {
         // Parse the incoming data to validate it
         let parsed: serde_json::Value =
             serde_json::from_str(data).map_err(|e| format!("invalid JSON: {}", e))?;
@@ -117,15 +134,32 @@ impl BackupOperations for FailingMockBackupOperations {
         &self,
         _collections: Option<Vec<String>>,
         _pretty: bool,
-    ) -> Result<String, String> {
-        Err(self.error.clone())
+    ) -> crate::Result<String> {
+        self.export_message(_collections, _pretty)
+            .await
+            .map_err(crate::HttpError::Operation)
     }
 
     async fn import(
         &self,
         _data: &str,
         _host: &dyn db::backup::ImportHost,
-    ) -> Result<ImportResult, String> {
+    ) -> crate::Result<ImportResult> {
+        self.import_message(_data)
+            .await
+            .map_err(crate::HttpError::Operation)
+    }
+}
+impl FailingMockBackupOperations {
+    async fn export_message(
+        &self,
+        _collections: Option<Vec<String>>,
+        _pretty: bool,
+    ) -> Result<String, String> {
+        Err(self.error.clone())
+    }
+
+    async fn import_message(&self, _data: &str) -> Result<ImportResult, String> {
         Err(self.error.clone())
     }
 }

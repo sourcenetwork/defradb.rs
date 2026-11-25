@@ -115,12 +115,33 @@ where
         &self,
         collection_name: &str,
         doc_ids: &[DocID],
+    ) -> crate::Result<Vec<DeleteResult>> {
+        self.delete_many_impl_query(collection_name, doc_ids)
+            .await
+            .map_err(crate::Error::QueryBoundary)
+    }
+
+    pub(crate) async fn delete_many_impl_query(
+        &self,
+        collection_name: &str,
+        doc_ids: &[DocID],
     ) -> query::error::Result<Vec<DeleteResult>> {
-        self.delete_many_impl_as(&RequestContext::ambient(), collection_name, doc_ids)
+        self.delete_many_impl_as_query(&RequestContext::ambient(), collection_name, doc_ids)
             .await
     }
 
     pub async fn delete_many_impl_as(
+        &self,
+        context: &RequestContext,
+        collection_name: &str,
+        doc_ids: &[DocID],
+    ) -> crate::Result<Vec<DeleteResult>> {
+        self.delete_many_impl_as_query(context, collection_name, doc_ids)
+            .await
+            .map_err(crate::Error::QueryBoundary)
+    }
+
+    pub(crate) async fn delete_many_impl_as_query(
         &self,
         context: &RequestContext,
         collection_name: &str,
@@ -404,7 +425,7 @@ where
         }
         let (io, callbacks) = txn
             .into_retry_attempt()
-            .map_err(|error| crate::error::commit_query_error(error.into()))?;
+            .map_err(crate::error::commit_query_error)?;
         retry
             .finish_attempt_io(io, callbacks)
             .map_err(|error| crate::error::commit_query_error(error.into()))?;
@@ -663,7 +684,7 @@ where
         }
         let (io, callbacks) = txn
             .into_retry_attempt()
-            .map_err(|e| crate::error::commit_query_error(e.into()))?;
+            .map_err(crate::error::commit_query_error)?;
         retry
             .finish_attempt_io(io, callbacks)
             .map_err(|e| crate::error::commit_query_error(e.into()))?;

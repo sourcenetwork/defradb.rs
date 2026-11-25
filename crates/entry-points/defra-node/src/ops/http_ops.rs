@@ -12,6 +12,7 @@ use defra_http::router::{
     BackupOperations, BlockOperations, DocRelationshipChange, DocumentAcpOperations,
     DumpOperations, EncryptedIndexInfo, EncryptedIndexOperations, ImportResult, ViewOperations,
 };
+use defra_http::HttpError;
 use schema::CollectionVersion;
 
 use super::handle::NodeOps;
@@ -42,21 +43,36 @@ impl HttpNodeOps {
     }
 
     /// The bound request, when it acts as `requestor`.
-    fn request_as(&self, requestor: Option<&identity::Did>) -> Result<RequestContext, String> {
+    fn request_as(&self, requestor: Option<&identity::Did>) -> defra_http::Result<RequestContext> {
         let context = self.context();
         if context.identity() == requestor.map(identity::Did::as_str) {
             Ok(context)
         } else {
-            Err("request identity mismatch".to_owned())
+            Err(HttpError::BadRequest("request identity mismatch".to_owned()))
         }
     }
 }
 
-fn text<E>(error: E) -> String
-where
-    E: std::fmt::Display,
-{
-    error.to_string()
+fn http_error(error: crate::Error) -> HttpError {
+    use crate::Error;
+
+    match error {
+        Error::Db(source) | Error::Backup(source) | Error::BlockAccess(source) => {
+            HttpError::Database(Arc::new(source))
+        }
+        Error::View(source) => HttpError::Database(Arc::new(source.into())),
+        Error::WorkerPoolCall(source) => HttpError::Worker(source),
+        Error::DocAcp(source) => HttpError::DocumentAcp(Arc::new(source)),
+        Error::Acp(source) => HttpError::DocumentAcp(Arc::new(source.into())),
+        Error::DacPolicy(source) => HttpError::DocumentAcp(Arc::new(source.into())),
+        Error::InvalidIdentityDid(source) => {
+            HttpError::DocumentAcp(Arc::new(db::DocAcpError::InvalidIdentityDid(source)))
+        }
+        Error::EncryptedIndex(source) => HttpError::EncryptedIndex(Arc::new(source)),
+        Error::Query(source) => HttpError::Query(Arc::new(source)),
+        Error::Transaction(source) => HttpError::Query(Arc::new(source.into())),
+        other => HttpError::Operation(other.to_string()),
+    }
 }
 
 fn info(collection: &str, listing: EncryptedIndexListing) -> EncryptedIndexInfo {
@@ -78,28 +94,28 @@ impl ViewOperations for HttpNodeOps {
         gql_query: &str,
         sdl: &str,
         transform: Option<&str>,
-    ) -> Result<Vec<CollectionVersion>, String> {
+    ) -> defra_http::Result<Vec<CollectionVersion>> {
         self.ops
             .add_view(&self.context(), gql_query, sdl, transform)
             .await
-            .map_err(text)
+            .map_err(http_error)
     }
 
-    async fn refresh_views(&self, options: db::CollectionSelector) -> Result<(), String> {
+    async fn refresh_views(&self, options: db::CollectionSelector) -> defra_http::Result<()> {
         self.ops
             .refresh_views(&self.context(), options)
             .await
-            .map_err(text)
+            .map_err(http_error)
     }
 
-    async fn gc_downsample_histories(&self, names: Option<Vec<String>>) -> Result<(), String> {
+    async fn gc_downsample_histories(&self, names: Option<Vec<String>>) -> defra_http::Result<()> {
         let (registry, context) = (self.ops.txn_registry.clone(), self.context());
         self.ops
             .on_pool(move || async move {
                 Ok::<_, crate::Error>(registry.gc_downsample_views_as(&context, names).await?)
             })
             .await
-            .map_err(text)
+            .map_err(http_error)
     }
 }
 
@@ -113,30 +129,30 @@ impl BackupOperations for HttpNodeOps {
         &self,
         collections: Option<Vec<String>>,
         pretty: bool,
-    ) -> Result<String, String> {
+    ) -> defra_http::Result<String> {
         self.ops
             .export_backup(self.context(), collections.unwrap_or_default(), pretty)
             .await
-            .map_err(text)
+            .map_err(http_error)
     }
 
     async fn import(
         &self,
         data: &str,
         host: &dyn db::backup::ImportHost,
-    ) -> Result<ImportResult, String> {
+    ) -> defra_http::Result<ImportResult> {
         self.ops
             .import_backup_with(self.context(), host, data)
             .await
             .map(ImportResult::from)
-            .map_err(text)
+            .map_err(http_error)
     }
 }
 
 #[async_trait::async_trait]
 impl DumpOperations for HttpNodeOps {
-    async fn print_dump(&self) -> Result<Vec<String>, String> {
-        self.ops.print_dump().await.map_err(text)
+    async fn print_dump(&self) -> defra_http::Result<Vec<String>> {
+        self.ops.print_dump().await.map_err(http_error)
     }
 }
 
@@ -158,7 +174,7 @@ impl DocumentAcpOperations for HttpNodeOps {
         doc_id: &str,
         relation: &str,
         delete: bool,
-    ) -> Result<DocRelationshipChange, String> {
+    ) -> defra_http::Result<DocRelationshipChange> {
         let context = self.request_as(requestor)?;
         let acp = self.ops.acp_ops.clone();
         let args = Relationship::new(requestor, target_actor, collection, doc_id, relation);
@@ -180,7 +196,7 @@ impl DocumentAcpOperations for HttpNodeOps {
                 .await
             })
             .await
-            .map_err(text)?;
+            .map_err(http_error)?;
         Ok(match change {
             crate::RelationshipChange::Applied { existed } => {
                 DocRelationshipChange::Applied { existed }
@@ -198,8 +214,11 @@ impl DocumentAcpOperations for HttpNodeOps {
     fn caller_of_delegation(
         &self,
         token: &str,
-    ) -> Option<Result<acp::AuthenticatedCaller, String>> {
-        self.ops.document_acp.caller_of_delegation(token)
+    ) -> Option<defra_http::Result<acp::AuthenticatedCaller>> {
+        self.ops
+            .document_acp
+            .caller_of_delegation(token)
+            .map(|value| value.map_err(defra_http::HttpError::from))
     }
 
     fn bind_request(&self, context: &RequestContext) -> Option<Arc<dyn DocumentAcpOperations>> {
@@ -213,11 +232,11 @@ impl DocumentAcpOperations for HttpNodeOps {
         policy_id: &str,
         resource_name: &str,
         doc_id: &str,
-    ) -> Result<bool, String> {
+    ) -> defra_http::Result<bool> {
         let context = self
             .context
             .clone()
-            .ok_or_else(|| "authentication required".to_owned())?;
+            .ok_or_else(|| HttpError::Unauthorized("authentication required".to_owned()))?;
         let acp = self.ops.acp_ops.clone();
         let actor = actor.clone();
         let (policy, resource, doc) = (
@@ -231,7 +250,7 @@ impl DocumentAcpOperations for HttpNodeOps {
                     .await
             })
             .await
-            .map_err(text)
+            .map_err(http_error)
     }
 
     async fn add_doc_relationship(
@@ -241,7 +260,7 @@ impl DocumentAcpOperations for HttpNodeOps {
         collection: &str,
         doc_id: &str,
         relation: &str,
-    ) -> Result<bool, String> {
+    ) -> defra_http::Result<bool> {
         let context = self.request_as(requestor)?;
         let acp = self.ops.acp_ops.clone();
         let args = Relationship::new(requestor, target_actor, collection, doc_id, relation);
@@ -261,7 +280,7 @@ impl DocumentAcpOperations for HttpNodeOps {
             .await
             // The core answers whether it existed already; the trait, whether it is new.
             .map(|existed| !existed)
-            .map_err(text)
+            .map_err(http_error)
     }
 
     async fn observe_doc_actor_relationship(
@@ -271,7 +290,7 @@ impl DocumentAcpOperations for HttpNodeOps {
         doc_id: &str,
         relation: &str,
         target: &str,
-    ) -> Result<bool, String> {
+    ) -> defra_http::Result<bool> {
         let context = self.request_as(Some(requestor))?;
         let acp = self.ops.acp_ops.clone();
         let identity = requestor.to_string();
@@ -296,7 +315,7 @@ impl DocumentAcpOperations for HttpNodeOps {
                 .await
             })
             .await
-            .map_err(text)
+            .map_err(http_error)
     }
 
     async fn list_doc_relationships(
@@ -304,7 +323,7 @@ impl DocumentAcpOperations for HttpNodeOps {
         requestor: &identity::Did,
         collection: &str,
         doc_id: &str,
-    ) -> Result<Vec<acp::DocumentRelationship>, String> {
+    ) -> defra_http::Result<Vec<acp::DocumentRelationship>> {
         let context = self.request_as(Some(requestor))?;
         let acp = self.ops.acp_ops.clone();
         let identity = requestor.to_string();
@@ -315,7 +334,7 @@ impl DocumentAcpOperations for HttpNodeOps {
                     .await
             })
             .await
-            .map_err(text)
+            .map_err(http_error)
     }
 
     async fn delete_doc_relationship(
@@ -325,7 +344,7 @@ impl DocumentAcpOperations for HttpNodeOps {
         collection: &str,
         doc_id: &str,
         relation: &str,
-    ) -> Result<bool, String> {
+    ) -> defra_http::Result<bool> {
         let context = self.request_as(requestor)?;
         let acp = self.ops.acp_ops.clone();
         let args = Relationship::new(requestor, target_actor, collection, doc_id, relation);
@@ -343,7 +362,7 @@ impl DocumentAcpOperations for HttpNodeOps {
                 .await
             })
             .await
-            .map_err(text)
+            .map_err(http_error)
     }
 }
 
@@ -380,19 +399,19 @@ impl EncryptedIndexOperations for HttpNodeOps {
         &self,
         collection: &str,
         field_name: &str,
-    ) -> Result<EncryptedIndexInfo, String> {
+    ) -> defra_http::Result<EncryptedIndexInfo> {
         let context = self.context();
         self.ops
             .add_encrypted_index(&context, &context, collection, field_name)
             .await
             .map(|listing| info(collection, listing))
-            .map_err(text)
+            .map_err(http_error)
     }
 
     async fn list_encrypted_indexes(
         &self,
         collection: Option<&str>,
-    ) -> Result<Vec<EncryptedIndexInfo>, String> {
+    ) -> defra_http::Result<Vec<EncryptedIndexInfo>> {
         let context = self.context();
         match collection {
             Some(name) => self
@@ -400,7 +419,7 @@ impl EncryptedIndexOperations for HttpNodeOps {
                 .list_encrypted_indexes(&context, &context, name)
                 .await
                 .map(|all| all.into_iter().map(|one| info(name, one)).collect())
-                .map_err(text),
+                .map_err(http_error),
             None => self
                 .ops
                 .list_all_encrypted_indexes(&context, &context)
@@ -412,7 +431,7 @@ impl EncryptedIndexOperations for HttpNodeOps {
                         })
                         .collect()
                 })
-                .map_err(text),
+                .map_err(http_error),
         }
     }
 
@@ -420,12 +439,12 @@ impl EncryptedIndexOperations for HttpNodeOps {
         &self,
         collection: &str,
         field_name: &str,
-    ) -> Result<(), String> {
+    ) -> defra_http::Result<()> {
         let context = self.context();
         self.ops
             .delete_encrypted_index(&context, &context, collection, field_name)
             .await
-            .map_err(text)
+            .map_err(http_error)
     }
 }
 
@@ -439,10 +458,10 @@ impl BlockOperations for HttpNodeOps {
         &self,
         cid: &str,
         _caller_did: Option<&str>,
-    ) -> Result<(Vec<u8>, Vec<u8>), String> {
+    ) -> defra_http::Result<(Vec<u8>, Vec<u8>)> {
         let context = self.context();
         let caller: acp::Identity = super::request::acting_identity(&context)
-            .map_err(text)?
+            .map_err(http_error)?
             .into();
         let (database, acp, cid) = (
             self.ops.database.clone(),
@@ -462,7 +481,7 @@ impl BlockOperations for HttpNodeOps {
                 .map_err(crate::Error::BlockAccess)
             })
             .await
-            .map_err(text)
+            .map_err(http_error)
     }
 
     async fn verify_signature(
@@ -471,16 +490,16 @@ impl BlockOperations for HttpNodeOps {
         public_key: &str,
         key_type: Option<&str>,
         _caller_did: Option<&str>,
-    ) -> Result<(), String> {
+    ) -> defra_http::Result<()> {
         let key_type = match key_type.unwrap_or("secp256k1") {
             "ed25519" => crypto::KeyType::Ed25519,
             "secp256k1" => crypto::KeyType::Secp256k1,
             "secp256r1" => crypto::KeyType::Secp256r1,
-            other => return Err(format!("unsupported key type: {other}")),
+            other => return Err(HttpError::BadRequest(format!("unsupported key type: {other}"))),
         };
         self.ops
             .verify_block_signature(&self.context(), cid, public_key, key_type)
             .await
-            .map_err(text)
+            .map_err(http_error)
     }
 }

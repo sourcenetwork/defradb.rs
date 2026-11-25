@@ -138,7 +138,7 @@ where
 
     async fn iterate_nodes<F>(&self, visit: F) -> Result<()>
     where
-        F: FnMut(Node) -> Result<()> + MaybeSend,
+        F: db::index::vector::store::IterateNodesCallback + MaybeSend,
     {
         self.inner.iterate_nodes(visit).await
     }
@@ -157,7 +157,7 @@ where
 
     async fn write_aux_from_nodes<F>(&mut self, kind: u8, encode: F) -> Result<u64>
     where
-        F: FnMut(Node) -> Result<(Vec<u8>, Vec<u8>)> + MaybeSend,
+        F: db::index::vector::store::WriteAuxFromNodesCallback + MaybeSend,
     {
         self.inner.write_aux_from_nodes(kind, encode).await
     }
@@ -180,7 +180,7 @@ where
     }
     async fn iterate_pending_log<F>(&self, visit: F) -> db::index::error::Result<()>
     where
-        F: FnMut(u64, &[u8]) -> db::index::error::Result<std::ops::ControlFlow<()>> + Send,
+        F: db::index::vector::store::IteratePendingLogCallback + Send,
     {
         self.inner.iterate_pending_log(visit).await
     }
@@ -196,7 +196,7 @@ where
     }
     async fn iterate_aux<F>(&self, kind: u8, key_prefix: &[u8], visit: F) -> Result<()>
     where
-        F: FnMut(&[u8], &[u8]) -> Result<()> + MaybeSend,
+        F: db::index::vector::store::IterateAuxCallback + MaybeSend,
     {
         self.inner.iterate_aux(kind, key_prefix, visit).await
     }

@@ -36,13 +36,11 @@ pub enum FieldValue {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait MergeView: MaybeSendSync {
-    async fn block(&self, cid: &Cid) -> Result<Option<Block>, String>;
+    async fn block(&self, cid: &Cid) -> crate::Result<Option<Block>>;
 
     /// The fields a composite links to, by field name.
-    async fn composite_fields(
-        &self,
-        cid: &Cid,
-    ) -> Result<Option<Vec<(String, FieldValue)>>, String>;
+    async fn composite_fields(&self, cid: &Cid)
+        -> crate::Result<Option<Vec<(String, FieldValue)>>>;
 
     /// The entries [`Self::composite_fields`] returns for `names`, in the
     /// composite's order. Backends may decode only the named fields.
@@ -50,7 +48,7 @@ pub trait MergeView: MaybeSendSync {
         &self,
         cid: &Cid,
         names: &[&str],
-    ) -> Result<Option<Vec<(String, FieldValue)>>, String> {
+    ) -> crate::Result<Option<Vec<(String, FieldValue)>>> {
         Ok(self.composite_fields(cid).await?.map(|fields| {
             fields
                 .into_iter()
@@ -61,7 +59,7 @@ pub trait MergeView: MaybeSendSync {
 
     /// The genesis composite reached by following first heads from `cid`.
     /// `None` when an ancestor on the way is not held.
-    async fn genesis(&self, cid: &Cid) -> Result<Option<Cid>, String>;
+    async fn genesis(&self, cid: &Cid) -> crate::Result<Option<Cid>>;
 
     /// Document IDs in `collection` whose merged `field` equals `value`, read
     /// from one snapshot shared by every call during this verdict.
@@ -83,7 +81,7 @@ pub trait MergeView: MaybeSendSync {
         collection: &str,
         field: &str,
         value: &NormalValue,
-    ) -> Result<Vec<String>, String>;
+    ) -> crate::Result<Vec<String>>;
 
     /// The `@immutable` scalar LWW fields of the merged document `doc_id` in
     /// `collection`, read from the same snapshot as [`Self::find_documents`].
@@ -100,7 +98,7 @@ pub trait MergeView: MaybeSendSync {
         &self,
         collection: &str,
         doc_id: &str,
-    ) -> Result<Option<Vec<(String, NormalValue)>>, String>;
+    ) -> crate::Result<Option<Vec<(String, NormalValue)>>>;
 }
 
 /// By (collection, field); `None` when the field has no index a lookup can use.
@@ -161,7 +159,7 @@ where
         &self,
         cid: &Cid,
         names: Option<&[&str]>,
-    ) -> Result<Option<Vec<(String, FieldValue)>>, String> {
+    ) -> crate::Result<Option<Vec<(String, FieldValue)>>> {
         let Some(composite) = self.load(cid).await? else {
             return Ok(None);
         };
@@ -215,14 +213,14 @@ where
     S: Store,
     B: blockstore::Blockstore,
 {
-    async fn block(&self, cid: &Cid) -> Result<Option<Block>, String> {
-        self.load(cid).await
+    async fn block(&self, cid: &Cid) -> crate::Result<Option<Block>> {
+        Ok(self.load(cid).await?)
     }
 
     async fn composite_fields(
         &self,
         cid: &Cid,
-    ) -> Result<Option<Vec<(String, FieldValue)>>, String> {
+    ) -> crate::Result<Option<Vec<(String, FieldValue)>>> {
         self.composite_fields_matching(cid, None).await
     }
 
@@ -230,15 +228,15 @@ where
         &self,
         cid: &Cid,
         names: &[&str],
-    ) -> Result<Option<Vec<(String, FieldValue)>>, String> {
+    ) -> crate::Result<Option<Vec<(String, FieldValue)>>> {
         self.composite_fields_matching(cid, Some(names)).await
     }
 
-    async fn genesis(&self, cid: &Cid) -> Result<Option<Cid>, String> {
+    async fn genesis(&self, cid: &Cid) -> crate::Result<Option<Cid>> {
         let mut current = *cid;
         for depth in 0.. {
             self.handler
-                .ensure_merge_depth(&current, depth)
+                .ensure_merge_depth_merge(&current, depth)
                 .map_err(|error| error.to_string())?;
             let Some(block) = self.load(&current).await? else {
                 return Ok(None);
@@ -256,15 +254,12 @@ where
         collection: &str,
         field: &str,
         value: &NormalValue,
-    ) -> Result<Vec<String>, String> {
+    ) -> crate::Result<Vec<String>> {
         let Some(collection) = self.collection(collection)? else {
             return Ok(Vec::new());
         };
         if !super::is_immutable_scalar_field(collection.schema(), field) {
-            return Err(format!(
-                "find_documents field '{field}' in collection '{}' must be an @immutable scalar LWW field",
-                collection.name()
-            ));
+            return Err(crate::Error::Other(format ! ("find_documents field '{field}' in collection '{}' must be an @immutable scalar LWW field" , collection . name ())));
         }
         let documents = match self.indexed_documents(&collection, field, value).await? {
             Some(documents) => documents,
@@ -286,7 +281,7 @@ where
         &self,
         collection: &str,
         doc_id: &str,
-    ) -> Result<Option<Vec<(String, NormalValue)>>, String> {
+    ) -> crate::Result<Option<Vec<(String, NormalValue)>>> {
         let Some((collection, document)) = self.document(collection, doc_id).await? else {
             return Ok(None);
         };

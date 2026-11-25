@@ -256,7 +256,7 @@ impl Planner {
                 .as_ref()
                 .is_some_and(|fetcher| fetcher.supports_vector_search())
         {
-            crate::planner::vector_routing::route(
+            crate::planner::vector_routing::route_raw(
                 &crate::planner::vector_routing::similarity_query(nested_select),
                 &target_collection.indexes,
             )

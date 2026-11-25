@@ -43,7 +43,7 @@ where
         self: &Arc<Self>,
         max_idle_age: Duration,
         sweep_interval: Duration,
-    ) -> workers::Background {
+    ) -> crate::Background {
         assert!(
             !sweep_interval.is_zero(),
             "transaction cleanup sweep interval must be non-zero"
@@ -82,5 +82,6 @@ where
             .await;
             tracing::error!(%error, "the transaction sweep stopped: it runs only on a worker");
         })
+        .into()
     }
 }

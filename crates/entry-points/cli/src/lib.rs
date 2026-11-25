@@ -15,6 +15,7 @@ pub(crate) mod doc_acp_adapter;
 pub(crate) mod dump_adapter;
 pub(crate) mod encrypted_index_adapter;
 pub mod error;
+pub use error::{Error, Result};
 pub mod logging;
 #[cfg(test)]
 #[path = "nac_adapter_tests.rs"]

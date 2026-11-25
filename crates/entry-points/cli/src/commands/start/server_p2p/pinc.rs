@@ -60,9 +60,8 @@ impl Node {
         peer_config.max_merge_depth = config.datastore.max_merge_depth;
         peer_config.retry_schedule = config.retry_schedule()?;
         peer_config.rebroadcast_on_merge = config.net.p2p_rebroadcast_on_merge;
-        let peer = defra_p2p_adapter::PincPeer::start(store, database, event_bus, peer_config)
-            .await
-            .map_err(Error::P2P)?;
+        let peer =
+            defra_p2p_adapter::PincPeer::start(store, database, event_bus, peer_config).await?;
         info!(
             "pinc transport initialized, peer ID: {}",
             peer.local_peer_id

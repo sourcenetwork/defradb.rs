@@ -7,7 +7,7 @@
 
 use axum::{extract::State, http::HeaderMap, Json};
 
-use crate::error::{collection_refused, HttpError};
+use crate::error::HttpError;
 use crate::handlers::txn_header::txn_context;
 use crate::identity_extractor::ExtractIdentity;
 use crate::request_scope::bound;
@@ -27,7 +27,7 @@ pub async fn add_collection(
     identity: ExtractIdentity,
     headers: HeaderMap,
     body: String,
-) -> Result<Json<Vec<CollectionVersion>>, HttpError> {
+) -> crate::Result<Json<Vec<CollectionVersion>>> {
     if let Some(context) = txn_context(&identity, &headers)? {
         let collections = state
             .executor
@@ -40,10 +40,7 @@ pub async fn add_collection(
 
     let schema_ops = bound(state.require_schema()?, &identity.context());
 
-    let collections = schema_ops
-        .add_collection(&body)
-        .await
-        .map_err(collection_refused)?;
+    let collections = schema_ops.add_collection(&body).await?;
 
     Ok(Json(collections))
 }

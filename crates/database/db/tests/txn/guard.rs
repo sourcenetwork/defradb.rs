@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use db::{DbCollectionProvider, DbTransactionRegistry, LensedAutoCommitFetcher, DB};
-use query::TransactionError;
 use query::{QueryExecutor, QueryRequest, TransactionGuard, TransactionHandle};
 use storage::corekv::Store;
 use storage::RegolithStore;
@@ -206,19 +205,19 @@ impl QueryExecutor for PausedExecutor {
         self.inner.execute_in_txn(request, handle).await
     }
 
-    async fn begin_txn(&self, readonly: bool) -> Result<TransactionHandle, TransactionError> {
+    async fn begin_txn(&self, readonly: bool) -> query::Result<TransactionHandle> {
         self.pause(PauseAt::Begin).await;
         self.inner.begin_txn(readonly).await
     }
 
-    async fn commit_txn(&self, handle: &TransactionHandle) -> Result<(), TransactionError> {
+    async fn commit_txn(&self, handle: &TransactionHandle) -> query::Result<()> {
         self.pause(PauseAt::Commit).await;
         self.inner.commit_txn(handle).await?;
         self.pause(PauseAt::AfterCommit).await;
         Ok(())
     }
 
-    async fn discard_txn(&self, handle: &TransactionHandle) -> Result<(), TransactionError> {
+    async fn discard_txn(&self, handle: &TransactionHandle) -> query::Result<()> {
         self.pause(PauseAt::Discard).await;
         self.inner.discard_txn(handle).await
     }

@@ -175,8 +175,8 @@ pub trait DocFetcher: MaybeSendSync {
         _doc_id: &str,
         _relation: &str,
         _delete: bool,
-    ) -> acp::Result<bool> {
-        Err(acp::Error::UnsupportedAdministrativeRelationship)
+    ) -> crate::Result<bool> {
+        Err(acp::Error::UnsupportedAdministrativeRelationship.into())
     }
 
     /// An active NAC must make its decision in this fetcher's transaction.

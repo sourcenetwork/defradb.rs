@@ -276,7 +276,8 @@ where
             query::error::QueryError::execution(format!("failed to create txn: {}", e))
         })?;
         let (collection, datastore, _) =
-            crate::collection::loader::get_collection_with_lazy_load(&txn, collection_name).await?;
+            crate::collection::loader::get_collection_with_lazy_load_query(&txn, collection_name)
+                .await?;
 
         let short_id = collection.resolved_root_id();
         let index_manager = crate::index::IndexManager::from_indexes(

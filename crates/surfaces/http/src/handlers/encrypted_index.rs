@@ -9,7 +9,7 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::error::{http_error_from_backend_message, HttpError};
+use crate::error::{http_error_from_operation, HttpError};
 use crate::handlers::txn_header::call_context;
 use crate::identity_extractor::ExtractIdentity;
 use crate::nac_guard::require_permission;
@@ -34,7 +34,7 @@ pub async fn go_add_encrypted_index(
     headers: HeaderMap,
     Path(collection): Path<String>,
     body: Option<Json<GoAddEncryptedIndexRequest>>,
-) -> Result<Json<EncryptedIndexInfo>, HttpError> {
+) -> crate::Result<Json<EncryptedIndexInfo>> {
     let ops = bound(
         state.require_encrypted_index()?,
         &call_context(&identity, &headers)?,
@@ -55,7 +55,7 @@ pub async fn go_add_encrypted_index(
     let info = ops
         .add_encrypted_index(&collection, &field_name)
         .await
-        .map_err(http_error_from_backend_message)?;
+        .map_err(http_error_from_operation)?;
 
     Ok(Json(info))
 }
@@ -68,7 +68,7 @@ pub async fn go_list_encrypted_indexes(
     identity: ExtractIdentity,
     headers: HeaderMap,
     Path(collection): Path<String>,
-) -> Result<Json<Vec<EncryptedIndexInfo>>, HttpError> {
+) -> crate::Result<Json<Vec<EncryptedIndexInfo>>> {
     let ops = bound(
         state.require_encrypted_index()?,
         &call_context(&identity, &headers)?,
@@ -84,7 +84,7 @@ pub async fn go_list_encrypted_indexes(
     let indexes = ops
         .list_encrypted_indexes(Some(&collection))
         .await
-        .map_err(http_error_from_backend_message)?;
+        .map_err(http_error_from_operation)?;
 
     Ok(Json(indexes))
 }
@@ -97,7 +97,7 @@ pub async fn go_list_all_encrypted_indexes(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     headers: HeaderMap,
-) -> Result<Json<std::collections::BTreeMap<String, Vec<EncryptedIndexInfo>>>, HttpError> {
+) -> crate::Result<Json<std::collections::BTreeMap<String, Vec<EncryptedIndexInfo>>>> {
     require_permission(&state, &identity, NodePermission::EncryptedIndexListAll).await?;
 
     let ops = bound(
@@ -108,7 +108,7 @@ pub async fn go_list_all_encrypted_indexes(
     let indexes = ops
         .list_encrypted_indexes(None)
         .await
-        .map_err(HttpError::Internal)?;
+        .map_err(crate::error::internal_operation)?;
 
     // Go answers with the indexes by collection name.
     let mut by_collection = std::collections::BTreeMap::<String, Vec<EncryptedIndexInfo>>::new();
@@ -129,7 +129,7 @@ pub async fn go_delete_encrypted_index(
     identity: ExtractIdentity,
     headers: HeaderMap,
     Path((collection, field)): Path<(String, String)>,
-) -> Result<StatusCode, HttpError> {
+) -> crate::Result<StatusCode> {
     let ops = bound(
         state.require_encrypted_index()?,
         &call_context(&identity, &headers)?,
@@ -144,7 +144,7 @@ pub async fn go_delete_encrypted_index(
 
     ops.delete_encrypted_index(&collection, &field)
         .await
-        .map_err(http_error_from_backend_message)?;
+        .map_err(http_error_from_operation)?;
 
     Ok(StatusCode::OK)
 }

@@ -12,7 +12,7 @@ use document::Document;
 use query::doc_stream::DocStream;
 use storage::corekv::{IterOptions, Store};
 
-use crate::collection::loader::get_collection_with_lazy_load;
+use crate::collection::loader::get_collection_with_lazy_load_query;
 use crate::collection::stream::CollectionDocStream;
 use crate::collection::Collection;
 use datastore::NamespaceView;
@@ -44,7 +44,7 @@ where
         };
         let processed = self
             .fetcher
-            .process_document(doc, &self.collection, &self.datastore, self.has_migrations)
+            .process_document_query(doc, &self.collection, &self.datastore, self.has_migrations)
             .await?;
         Ok(Some((processed, is_deleted)))
     }
@@ -72,7 +72,7 @@ where
         show_deleted: bool,
     ) -> query::error::Result<Box<dyn DocStream>> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         // Full-history check (matching Go), same as the eager paths.
         let (_, has_migrations) = self.load_versions_and_check_migrations(&collection).await?;
@@ -119,7 +119,7 @@ where
         show_deleted: bool,
     ) -> query::error::Result<Box<dyn DocStream>> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
         let (_, has_migrations) = self.load_versions_and_check_migrations(&collection).await?;
 
         Ok(Box::new(LensedDocStream {
@@ -153,7 +153,7 @@ where
             return Ok(None);
         }
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
         let (_, has_migrations) = self.load_versions_and_check_migrations(&collection).await?;
         let inner = IndexDocStream::open(
             collection.clone(),

@@ -178,8 +178,8 @@ pub async fn serve_router(
     listener: std::net::TcpListener,
     router: Router,
     edge: Edge,
-) -> std::io::Result<()> {
-    net::server::serve(TcpListener::new(listener)?, None, router, edge).await
+) -> crate::Result<()> {
+    Ok(net::server::serve(TcpListener::new(listener)?, None, router, edge).await?)
 }
 
 impl Server {

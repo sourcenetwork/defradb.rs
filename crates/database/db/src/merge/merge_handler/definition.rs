@@ -17,6 +17,18 @@ where
         block: &Block,
         payload: &CollectionDefinitionDeltaPayload,
         _metadata: &BlockMetadata<'_>,
+    ) -> crate::Result<MergeOutcome> {
+        self.process_collection_definition_delta_merge(cid, block, payload, _metadata)
+            .await
+            .map_err(crate::Error::from)
+    }
+
+    pub(crate) async fn process_collection_definition_delta_merge(
+        &self,
+        cid: &Cid,
+        block: &Block,
+        payload: &CollectionDefinitionDeltaPayload,
+        _metadata: &BlockMetadata<'_>,
     ) -> Result<MergeOutcome, MergeError> {
         // The version_id is the CID of this collection definition block
         let version_id = cid.to_string();

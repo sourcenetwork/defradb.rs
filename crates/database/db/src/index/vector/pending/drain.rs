@@ -162,9 +162,7 @@ async fn apply_attempt(
 ) -> Result<Option<usize>> {
     let mut datastore = txn.datastore();
     let systemstore = txn.systemstore();
-    let collection = load_collection_from_systemstore(&systemstore, name)
-        .await
-        .map_err(|e| Error::Other(e.to_string()))?;
+    let collection = load_collection_from_systemstore(&systemstore, name).await?;
     let desc = collection.as_ref().and_then(|collection| {
         collection
             .write_indexes()

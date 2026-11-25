@@ -9,7 +9,7 @@
 
 use vera_embedded::{SoloKeys, TermCertificate};
 
-use crate::{Error, Node, Result};
+use crate::{Node, Result};
 
 impl Node {
     /// Take the deployment over with `keys` in the term `certificate`
@@ -26,7 +26,10 @@ impl Node {
         keys: SoloKeys,
         certificate: TermCertificate,
     ) -> Result<()> {
-        self.hosted_vera()?.take_over(keys, certificate).await?;
+        self.hosted_vera()?
+            .take_over(keys, certificate)
+            .await
+            .map_err(vera_embedded::Error::from)?;
         if let Err(error) = self.core().send_all_owed_acp().await {
             tracing::warn!(%error, "the Vera take-over completed; owed ACP work remains");
         }
@@ -39,7 +42,10 @@ impl Node {
     /// rather than reported as a failed switch.
     pub async fn complete_embedded_vera_switch(&self) -> Result<()> {
         let hosted = self.hosted_vera()?;
-        hosted.complete_switch().await?;
+        hosted
+            .complete_switch()
+            .await
+            .map_err(vera_embedded::Error::from)?;
         if hosted.is_active().await {
             if let Err(error) = self.core().send_all_owed_acp().await {
                 tracing::warn!(%error, "the Vera switch completed; owed ACP work remains");
@@ -50,6 +56,6 @@ impl Node {
 
     fn hosted_vera(&self) -> Result<&vera_embedded::HostedNode> {
         self.embedded_vera()
-            .ok_or(Error::EmbeddedVera(vera_embedded::HostError::NotRunning))
+            .ok_or_else(|| vera_embedded::Error::from(vera_embedded::HostError::NotRunning).into())
     }
 }

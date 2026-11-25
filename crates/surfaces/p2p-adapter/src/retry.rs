@@ -52,8 +52,7 @@ fn is_peer_level_failure(error: &str) -> bool {
     error.starts_with(p2p::error::TRANSPORT_UNAVAILABLE_PREFIX)
 }
 
-/// The running failure recorder: background work of the worker pool.
-pub type FailureRecorder = workers::Background;
+pub use crate::retry_tasks::FailureRecorder;
 
 /// Record head announcements and compare-delete only the exact durable marker
 /// generation returned to the sender before its PushLog attempt. Every write
@@ -107,7 +106,7 @@ where
         );
         futures::future::join(dispatch, run).await;
     };
-    workers::spawn_background(pool.as_ref(), "push failure recorder", move || record)
+    workers::spawn_background(pool.as_ref(), "push failure recorder", move || record).into()
 }
 
 /// The lane `peer_id`'s records go to: the same one for every record of the
@@ -917,7 +916,7 @@ pub fn spawn_retry_loop<S, T>(
     doc_pusher: Arc<dyn TransportDocPusher>,
     se_repusher: Option<Arc<dyn db::merge::SeArtifactRepusher>>,
     edge: &edge::Edge,
-) -> edge::Task<()>
+) -> crate::RetryTask
 where
     S: storage::corekv::Store + 'static,
     T: P2PTransport,
@@ -951,7 +950,7 @@ where
     };
     // A stopping edge ends its sleeps early: the sweeps stop with it.
     let closing = edge.closing();
-    edge.spawn(futures_lite::future::or(sweeps, closing))
+    edge.spawn(futures_lite::future::or(sweeps, closing)).into()
 }
 
 #[cfg(test)]

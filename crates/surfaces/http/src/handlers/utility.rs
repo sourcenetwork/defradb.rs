@@ -12,7 +12,7 @@ use axum::Json;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::error::{http_error_from_backend_message, HttpError};
+use crate::error::{http_error_from_operation, HttpError};
 use crate::identity_extractor::ExtractIdentity;
 use crate::nac_guard::require_permission;
 use crate::request_scope::bound;
@@ -33,7 +33,7 @@ pub struct NodeIdentityResponse {
 pub async fn get_node_options(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-) -> Result<Json<Map<String, Value>>, HttpError> {
+) -> crate::Result<Json<Map<String, Value>>> {
     require_permission(&state, &identity, NodePermission::P2pPeerInfo).await?;
     let options = state
         .node_options
@@ -50,7 +50,7 @@ pub async fn get_node_options(
 pub async fn get_node_identity(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-) -> Result<Json<NodeIdentityResponse>, HttpError> {
+) -> crate::Result<Json<NodeIdentityResponse>> {
     require_permission(&state, &identity, NodePermission::P2pPeerConnect).await?;
 
     let peer_id = if let Some(ref p2p) = state.p2p {
@@ -73,7 +73,7 @@ pub async fn get_node_identity(
 pub async fn dump(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-) -> Result<Json<Vec<String>>, HttpError> {
+) -> crate::Result<Json<Vec<String>>> {
     require_permission(&state, &identity, NodePermission::DocumentRead).await?;
 
     if !state.dev_mode {
@@ -86,7 +86,7 @@ pub async fn dump(
     let lines = dump_ops
         .print_dump()
         .await
-        .map_err(http_error_from_backend_message)?;
+        .map_err(http_error_from_operation)?;
     Ok(Json(lines))
 }
 
@@ -100,7 +100,7 @@ pub async fn dump(
 pub async fn purge(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-) -> Result<StatusCode, HttpError> {
+) -> crate::Result<StatusCode> {
     require_permission(&state, &identity, NodePermission::DocumentUpdate).await?;
 
     if !state.dev_mode {
@@ -112,7 +112,7 @@ pub async fn purge(
     bound(state.require_collection_mgmt()?, &identity.context())
         .purge()
         .await
-        .map_err(http_error_from_backend_message)?;
+        .map_err(http_error_from_operation)?;
 
     Ok(StatusCode::OK)
 }

@@ -110,8 +110,8 @@ impl DbSchemaOps {
         &self,
         context: &RequestContext,
         sdl: &str,
-    ) -> Result<Vec<CollectionVersion>> {
-        Ok(self.database.add_collection(context, sdl).await?)
+    ) -> db::Result<Vec<CollectionVersion>> {
+        self.database.add_collection(context, sdl).await
     }
 
     pub(crate) async fn ensure_ordinary_index(

@@ -12,7 +12,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::error::{http_error_from_backend_message, HttpError};
+use crate::error::{http_error_from_operation, HttpError};
 use crate::identity_extractor::ExtractIdentity;
 use crate::nac_guard::require_permission;
 use crate::request_scope::bound;
@@ -67,7 +67,7 @@ pub async fn add_policy(
     identity: ExtractIdentity,
     axum::extract::Query(query): axum::extract::Query<AddPolicyQuery>,
     body: String,
-) -> Result<Json<AddPolicyResponse>, HttpError> {
+) -> crate::Result<Json<AddPolicyResponse>> {
     let nonce = query
         .nonce
         .map(|nonce| nonce.parse::<acp::PolicyNonce>())
@@ -86,7 +86,7 @@ pub async fn add_policy(
 pub async fn list_policies(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-) -> Result<Json<Vec<PolicyInfo>>, HttpError> {
+) -> crate::Result<Json<Vec<PolicyInfo>>> {
     let policies = state
         .executor
         .list_dac_policies_as(&identity.context())
@@ -101,7 +101,7 @@ pub async fn get_policy(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Path(id): Path<String>,
-) -> Result<Json<PolicyInfo>, HttpError> {
+) -> crate::Result<Json<PolicyInfo>> {
     let policy = state
         .executor
         .get_dac_policy_as(&identity.context(), &id)
@@ -116,7 +116,7 @@ pub async fn get_policy(
 pub async fn get_status(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-) -> Result<Json<acp::LightClientStatus>, HttpError> {
+) -> crate::Result<Json<acp::LightClientStatus>> {
     let status = state
         .executor
         .acp_light_client_status_as(&identity.context())
@@ -181,7 +181,7 @@ fn staged(change: DocRelationshipChange) -> Option<StagedRelationship> {
 fn relationship_operations(
     state: &AppState,
     context: &defra_core::RequestContext,
-) -> Result<std::sync::Arc<dyn crate::router::DocumentAcpOperations>, HttpError> {
+) -> crate::Result<std::sync::Arc<dyn crate::router::DocumentAcpOperations>> {
     let operations = state.require_doc_acp()?;
     if context.txn().is_none() {
         return Ok(bound(operations, context));
@@ -229,7 +229,7 @@ pub async fn own_documents(
     identity: ExtractIdentity,
     headers: HeaderMap,
     Json(body): Json<OwnDocumentsRequest>,
-) -> Result<Json<OwnDocumentsResponse>, HttpError> {
+) -> crate::Result<Json<OwnDocumentsResponse>> {
     let actor = identity
         .did()
         .ok_or_else(|| HttpError::Unauthorized("authentication required".into()))?;
@@ -277,7 +277,7 @@ pub struct DocRelationshipDeleteResponse {
     pub staged: Option<StagedRelationship>,
 }
 
-fn validate_add_doc_relationship(body: &DocRelationshipRequest) -> Result<(), HttpError> {
+fn validate_add_doc_relationship(body: &DocRelationshipRequest) -> crate::Result<()> {
     if body.collection.is_empty() {
         return Err(HttpError::BadRequest(
             "collection name can't be empty".into(),
@@ -302,7 +302,7 @@ async fn apply_add_doc_relationship(
     doc_acp: &dyn crate::router::DocumentAcpOperations,
     requestor: Option<&identity::Did>,
     body: &DocRelationshipRequest,
-) -> Result<DocRelationshipResponse, HttpError> {
+) -> crate::Result<DocRelationshipResponse> {
     let change = doc_acp
         .change_doc_relationship(
             requestor,
@@ -313,7 +313,7 @@ async fn apply_add_doc_relationship(
             false,
         )
         .await
-        .map_err(http_error_from_backend_message)?;
+        .map_err(http_error_from_operation)?;
 
     Ok(DocRelationshipResponse {
         existed_already: change.existed_already(),
@@ -340,7 +340,7 @@ pub struct DocDecisionResponse {
     pub allowed: bool,
 }
 
-fn parse_doc_permission(permission: &str) -> Result<acp::DocumentPermission, HttpError> {
+fn parse_doc_permission(permission: &str) -> crate::Result<acp::DocumentPermission> {
     match permission {
         "read" => Ok(acp::DocumentPermission::Read),
         "update" => Ok(acp::DocumentPermission::Update),
@@ -361,7 +361,7 @@ pub async fn decide_doc_access(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Json(body): Json<DocDecisionRequest>,
-) -> Result<Json<DocDecisionResponse>, HttpError> {
+) -> crate::Result<Json<DocDecisionResponse>> {
     require_permission(&state, &identity, NodePermission::DacStatus).await?;
 
     if body.actor.is_empty()
@@ -391,7 +391,7 @@ pub async fn decide_doc_access(
             &body.doc_id,
         )
         .await
-        .map_err(http_error_from_backend_message)?;
+        .map_err(http_error_from_operation)?;
 
     Ok(Json(DocDecisionResponse { allowed }))
 }
@@ -406,7 +406,7 @@ pub async fn add_doc_relationship(
     identity: ExtractIdentity,
     headers: HeaderMap,
     Json(body): Json<DocRelationshipRequest>,
-) -> Result<Json<DocRelationshipResponse>, HttpError> {
+) -> crate::Result<Json<DocRelationshipResponse>> {
     let requestor = identity.did();
 
     let context = super::txn_header::call_context(&identity, &headers)?;
@@ -429,7 +429,7 @@ pub async fn add_doc_relationships(
     identity: ExtractIdentity,
     headers: HeaderMap,
     Json(bodies): Json<Vec<DocRelationshipRequest>>,
-) -> Result<Json<Vec<DocRelationshipResponse>>, HttpError> {
+) -> crate::Result<Json<Vec<DocRelationshipResponse>>> {
     require_permission(&state, &identity, NodePermission::DacRelationAdd).await?;
     let requestor = identity.did();
 
@@ -468,7 +468,7 @@ pub async fn observe_doc_actor_relationship(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     axum::extract::Query(query): axum::extract::Query<DocActorRelationshipQuery>,
-) -> Result<Json<bool>, HttpError> {
+) -> crate::Result<Json<bool>> {
     let requestor = identity
         .did()
         .ok_or_else(|| HttpError::Unauthorized("identity required for document ACP".into()))?;
@@ -496,7 +496,7 @@ pub async fn observe_doc_actor_relationship(
         )
         .await
         .map(Json)
-        .map_err(http_error_from_backend_message)
+        .map_err(http_error_from_operation)
 }
 
 /// List a document's ACP relationships.
@@ -510,7 +510,7 @@ pub async fn list_doc_relationships(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     axum::extract::Query(query): axum::extract::Query<DocRelationshipsQuery>,
-) -> Result<Json<Vec<acp::DocumentRelationship>>, HttpError> {
+) -> crate::Result<Json<Vec<acp::DocumentRelationship>>> {
     let requestor = identity
         .did()
         .ok_or_else(|| HttpError::Unauthorized("identity required for document ACP".into()))?;
@@ -524,7 +524,7 @@ pub async fn list_doc_relationships(
         .list_doc_relationships(requestor, &query.collection, &query.doc_id)
         .await
         .map(Json)
-        .map_err(http_error_from_backend_message)
+        .map_err(http_error_from_operation)
 }
 
 /// Remove a document ACP relationship.
@@ -537,7 +537,7 @@ pub async fn remove_doc_relationship(
     identity: ExtractIdentity,
     headers: HeaderMap,
     Json(body): Json<DocRelationshipRequest>,
-) -> Result<Json<DocRelationshipDeleteResponse>, HttpError> {
+) -> crate::Result<Json<DocRelationshipDeleteResponse>> {
     let requestor = identity.did();
 
     let context = super::txn_header::call_context(&identity, &headers)?;
@@ -553,7 +553,7 @@ pub async fn remove_doc_relationship(
             true,
         )
         .await
-        .map_err(http_error_from_backend_message)?;
+        .map_err(http_error_from_operation)?;
 
     Ok(Json(DocRelationshipDeleteResponse {
         record_found: change.record_found(),

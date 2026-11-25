@@ -43,3 +43,9 @@ pub use metrics::{
 mod init;
 #[cfg(feature = "otlp")]
 pub use init::{init, otel_layer, InitError, Tracer};
+
+#[cfg(feature = "otlp")]
+pub use init::InitError as Error;
+
+#[cfg(feature = "otlp")]
+pub type Result<T> = std::result::Result<T, Error>;

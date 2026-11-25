@@ -10,7 +10,10 @@ use std::sync::Arc;
 use storage::corekv::Store;
 use tracing::warn;
 
-use crate::collection::loader::{get_collection_with_index_manager, get_collection_with_lazy_load};
+use crate::collection::loader::{
+    get_collection_with_index_manager_query, get_collection_with_lazy_load_query,
+};
+use crate::error::storage_query_error;
 use crate::read::commits::{CommitsFetcher, CommitsQueryOptions as DbCommitsOptions};
 use crate::read::seek::apply_cursor_seek_to_iterator;
 use crate::read::versioned::VersionedFetcher;
@@ -90,7 +93,7 @@ where
 {
     async fn get_all(&self, collection_name: &str) -> query::error::Result<Vec<Document>> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         collection
             .get_all_with_datastore(&datastore, &systemstore)
@@ -104,7 +107,7 @@ where
         show_deleted: bool,
     ) -> query::error::Result<Vec<(Document, bool)>> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         collection
             .get_all_with_datastore_include_deleted(&datastore, &systemstore, show_deleted)
@@ -121,7 +124,7 @@ where
         effort: Option<usize>,
     ) -> query::error::Result<query::fetcher::VectorCandidates> {
         let (collection, datastore, _) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
         let codes = self.shared_txn()?.vector_codes().clone();
 
         crate::read::vector::search_vector_index(
@@ -160,7 +163,7 @@ where
         show_deleted: bool,
     ) -> query::error::Result<Box<dyn query::doc_stream::DocStream>> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         Ok(Box::new(crate::collection::stream::ShortIdDocStream::new(
             collection,
@@ -177,7 +180,7 @@ where
         show_deleted: bool,
     ) -> query::error::Result<Box<dyn query::doc_stream::DocStream>> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         let prefix = collection.collection_key_prefix();
         let prefix_len = prefix.len();
@@ -205,7 +208,7 @@ where
         doc_ids: &[String],
     ) -> query::error::Result<FetchByIdsResult> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         let mut docs = Vec::new();
         let mut missing_ids = Vec::new();
@@ -255,7 +258,7 @@ where
         value: &str,
     ) -> query::error::Result<Vec<Document>> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         // Get all documents and filter by field value.
         // This is a fallback implementation - index-based lookup can be added later.
@@ -336,7 +339,7 @@ where
         use storage::index::IndexIterator;
 
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
 
         // Get the index
         let index = index_manager
@@ -348,7 +351,7 @@ where
                 &params.index_name,
             )
             .await
-            .map_err(|e| query::error::QueryError::execution(e.to_string()))?
+            .map_err(|e| storage_query_error(e, "index error"))?
             .ok_or_else(|| {
                 query::error::QueryError::execution(format!(
                     "index '{}' not found on collection '{}'",
@@ -376,9 +379,11 @@ where
             let mut skipped = 0u64;
             let mut total_iterated = 0u64;
 
-            while let Some(entry) = iter.next().await.map_err(|e| {
-                query::error::QueryError::execution(format!("index iteration error: {}", e))
-            })? {
+            while let Some(entry) = iter
+                .next()
+                .await
+                .map_err(|e| storage_query_error(e.into(), "index iteration error"))?
+            {
                 total_iterated += 1;
 
                 // Apply scan-level value filter (matches Go's indexLikeMatcher)
@@ -418,9 +423,10 @@ where
             IndexScanType::ExactMatch { values } => {
                 // Cursor seek is intentionally not applied: ExactMatch fetches a single
                 // value; pagination over a single value is meaningless.
-                let mut iter = index.get(&datastore, values).await.map_err(|e| {
-                    query::error::QueryError::execution(format!("index error: {}", e))
-                })?;
+                let mut iter = index
+                    .get(&datastore, values)
+                    .await
+                    .map_err(|e| storage_query_error(e, "index error"))?;
                 // The full equal-key set, so indexFetches counts every entry; its page is cut below.
                 let (ids, n) = collect_with_limit(&mut iter, None, 0, vf).await?;
                 (ids, n)
@@ -445,41 +451,29 @@ where
                     let entries = if has_full_key {
                         let mut key_values = vec![value.clone()];
                         key_values.extend(suffix_values.iter().cloned());
-                        let mut iter = index.get(&datastore, &key_values).await.map_err(|e| {
-                            query::error::QueryError::execution(format!("index error: {}", e))
-                        })?;
-                        iter.collect_all().await.map_err(|e| {
-                            query::error::QueryError::execution(format!(
-                                "index iteration error: {}",
-                                e
-                            ))
-                        })?
+                        let mut iter = index
+                            .get(&datastore, &key_values)
+                            .await
+                            .map_err(|e| storage_query_error(e, "index error"))?;
+                        iter.collect_all()
+                            .await
+                            .map_err(|e| storage_query_error(e.into(), "index iteration error"))?
                     } else if is_composite {
                         let mut iter = index
                             .scan_prefix(&datastore, std::slice::from_ref(value), false)
                             .await
-                            .map_err(|e| {
-                                query::error::QueryError::execution(format!("index error: {}", e))
-                            })?;
-                        iter.collect_all().await.map_err(|e| {
-                            query::error::QueryError::execution(format!(
-                                "index iteration error: {}",
-                                e
-                            ))
-                        })?
+                            .map_err(|e| storage_query_error(e, "index error"))?;
+                        iter.collect_all()
+                            .await
+                            .map_err(|e| storage_query_error(e.into(), "index iteration error"))?
                     } else {
                         let mut iter = index
                             .get(&datastore, std::slice::from_ref(value))
                             .await
-                            .map_err(|e| {
-                                query::error::QueryError::execution(format!("index error: {}", e))
-                            })?;
-                        iter.collect_all().await.map_err(|e| {
-                            query::error::QueryError::execution(format!(
-                                "index iteration error: {}",
-                                e
-                            ))
-                        })?
+                            .map_err(|e| storage_query_error(e, "index error"))?;
+                        iter.collect_all()
+                            .await
+                            .map_err(|e| storage_query_error(e.into(), "index iteration error"))?
                     };
                     raw_count += entries.len() as u64;
                     crate::read::index_order::extend_unique(
@@ -497,9 +491,7 @@ where
                 let mut iter = index
                     .scan_prefix(&datastore, prefix_values, *reverse)
                     .await
-                    .map_err(|e| {
-                        query::error::QueryError::execution(format!("index error: {}", e))
-                    })?;
+                    .map_err(|e| storage_query_error(e, "index error"))?;
                 apply_cursor_seek_to_iterator(
                     &mut iter,
                     &params.cursor_seek,
@@ -525,9 +517,7 @@ where
                         *reverse,
                     )
                     .await
-                    .map_err(|e| {
-                        query::error::QueryError::execution(format!("index error: {}", e))
-                    })?;
+                    .map_err(|e| storage_query_error(e, "index error"))?;
                 apply_cursor_seek_to_iterator(
                     &mut iter,
                     &params.cursor_seek,
@@ -618,7 +608,7 @@ where
         prefixes: &[Vec<document::NormalValue>],
     ) -> query::error::Result<Option<Vec<Vec<query::fetcher::IndexEntryValues>>>> {
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
         crate::read::index_entries::prefix_entries(
             &index_manager,
             &datastore,
@@ -642,7 +632,7 @@ where
         cap: u64,
     ) -> query::error::Result<Option<u64>> {
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
         let Some(index) = index_manager
             .read_index(
                 &datastore,
@@ -652,7 +642,7 @@ where
                 &params.index_name,
             )
             .await
-            .map_err(|e| query::error::QueryError::execution(e.to_string()))?
+            .map_err(|e| storage_query_error(e, "index count error"))?
         else {
             return Ok(None);
         };
@@ -663,7 +653,7 @@ where
             usize::try_from(cap).unwrap_or(usize::MAX),
         )
         .await
-        .map_err(|e| query::error::QueryError::execution(format!("index count error: {}", e)))?;
+        .map_err(|e| storage_query_error(e, "index count error"))?;
         Ok(Some(count as u64))
     }
 
@@ -717,7 +707,7 @@ where
         query: &str,
     ) -> query::error::Result<rapidhash::RapidHashMap<String, f64>> {
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
 
         let idx_name = collection.fulltext_index_for_query(field_name)?;
         let ft_index = index_manager

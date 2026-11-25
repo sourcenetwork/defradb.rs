@@ -59,15 +59,11 @@ where
         database: Arc<db::DB<S>>,
         event_bus: Arc<dyn events::Bus>,
         config: PincPeerConfig,
-    ) -> p2p::Result<Self> {
+    ) -> crate::Result<Self> {
         let edge = config.edge.clone();
         edge.spawn(Self::assemble(store, database, event_bus, config))
             .await
-            .map_err(|error| {
-                p2p::Error::Transport(format!(
-                    "pinc peer did not start on the network runtime: {error}"
-                ))
-            })?
+            .map_err(crate::Error::PeerStart)?
     }
 
     async fn assemble(
@@ -75,7 +71,7 @@ where
         database: Arc<db::DB<S>>,
         event_bus: Arc<dyn events::Bus>,
         config: PincPeerConfig,
-    ) -> p2p::Result<Self> {
+    ) -> crate::Result<Self> {
         let PincPeerConfig {
             endpoint,
             edge,
@@ -94,6 +90,7 @@ where
 
         let (transport, events, replicators, endpoint_task) =
             defra_pinc::spawn_endpoint(endpoint, edge.clone()).await?;
+        let endpoint_task = p2p::Completion::new(endpoint_task);
         let local_peer_id = transport.local_peer_id().to_string();
         p2p::model_trace!(Crash {
             node: &local_peer_id,
@@ -130,7 +127,7 @@ where
                 Ok(coordinator) => coordinator,
                 Err(error) => {
                     stop_endpoint(&transport, endpoint_task).await;
-                    return Err(error);
+                    return Err(error.into());
                 }
             };
 
@@ -162,9 +159,7 @@ where
             Err(error) => {
                 coordinator.shutdown().await;
                 stop_endpoint(&transport, endpoint_task).await;
-                return Err(p2p::Error::Transport(format!(
-                    "failed to create KMS transport: {error}"
-                )));
+                return Err(crate::Error::KmsTransport(crate::CapturedCause::new(error)));
             }
         };
         #[cfg(feature = "kms")]
@@ -412,7 +407,7 @@ where
     }
 }
 
-async fn stop_endpoint(transport: &PincTransport, endpoint_task: edge::Task<()>) {
+async fn stop_endpoint(transport: &PincTransport, endpoint_task: p2p::Completion<edge::Task<()>>) {
     if let Err(error) = transport.shutdown().await {
         tracing::debug!(%error, "failed to signal pinc endpoint during setup rollback");
     }

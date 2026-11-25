@@ -301,6 +301,12 @@ fn different_owner_collection_registration_fails_closed() {
             "error should describe the owner mismatch, got: {err}"
         );
 
+        let db::Error::DocumentAcp(source) = &err else {
+            panic!("expected the typed ACP cause, got {err:?}");
+        };
+        assert!(matches!(source, acp::Error::DocumentAlreadyRegistered(_)));
+        assert_eq!(err.to_string(), source.to_string());
+
         // The original owner is unchanged.
         let policy = collection.policy.as_ref().unwrap();
         assert_eq!(

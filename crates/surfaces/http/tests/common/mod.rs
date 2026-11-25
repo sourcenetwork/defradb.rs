@@ -43,18 +43,45 @@ impl ViewOperations for RecordingViewOps {
         _gql_query: &str,
         _sdl: &str,
         transform: Option<&str>,
+    ) -> defra_http::Result<Vec<schema::CollectionVersion>> {
+        self.add_view_message(_gql_query, _sdl, transform)
+            .await
+            .map_err(defra_http::HttpError::Operation)
+    }
+
+    async fn refresh_views(&self, options: db::CollectionSelector) -> defra_http::Result<()> {
+        self.refresh_views_message(options)
+            .await
+            .map_err(defra_http::HttpError::Operation)
+    }
+
+    async fn gc_downsample_histories(&self, _names: Option<Vec<String>>) -> defra_http::Result<()> {
+        self.gc_downsample_histories_message(_names)
+            .await
+            .map_err(defra_http::HttpError::Operation)
+    }
+}
+impl RecordingViewOps {
+    async fn add_view_message(
+        &self,
+        _gql_query: &str,
+        _sdl: &str,
+        transform: Option<&str>,
     ) -> Result<Vec<schema::CollectionVersion>, String> {
         self.add_view_transform
             .store_some(transform.map(str::to_owned));
         Ok(vec![])
     }
 
-    async fn refresh_views(&self, options: db::CollectionSelector) -> Result<(), String> {
+    async fn refresh_views_message(&self, options: db::CollectionSelector) -> Result<(), String> {
         self.refresh.store_some(options);
         Ok(())
     }
 
-    async fn gc_downsample_histories(&self, _names: Option<Vec<String>>) -> Result<(), String> {
+    async fn gc_downsample_histories_message(
+        &self,
+        _names: Option<Vec<String>>,
+    ) -> Result<(), String> {
         Ok(())
     }
 }

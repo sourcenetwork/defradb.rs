@@ -178,7 +178,9 @@ pub(crate) async fn encrypts_field(
     identity: DocRef,
     field: &str,
 ) -> Result<bool, String> {
-    let snapshot = DocHeadsSnapshot::load(headstore, identity.doc_short_id).await?;
+    let snapshot = DocHeadsSnapshot::load(headstore, identity.doc_short_id)
+        .await
+        .map_err(|error| error.to_string())?;
     let mut doc_scope = DocScope::new(Some(&snapshot), None);
     encrypts_field_at(blockstore, &snapshot, &mut doc_scope, field).await
 }
@@ -322,7 +324,9 @@ pub(crate) async fn doc_scope_fields(
     ),
     String,
 > {
-    let snapshot = DocHeadsSnapshot::load(headstore, identity.doc_short_id).await?;
+    let snapshot = DocHeadsSnapshot::load(headstore, identity.doc_short_id)
+        .await
+        .map_err(|error| error.to_string())?;
     let mut doc_scope = DocScope::preparing(&snapshot, pending);
     let mut scoped = rapidhash::RapidHashSet::default();
     let mut written = rapidhash::RapidHashMap::default();
@@ -474,8 +478,8 @@ pub async fn write_document_blocks(
     encryption_config: Option<&EncryptionConfig>,
     signing_config: Option<&SigningConfig>,
     kms: Option<&std::sync::Arc<dyn kms::KmsService>>,
-) -> Result<BlockResult, String> {
-    write_document_blocks_with_inputs(
+) -> crate::Result<BlockResult> {
+    Ok(write_document_blocks_with_inputs(
         blockstore,
         headstore,
         doc,
@@ -490,7 +494,7 @@ pub async fn write_document_blocks(
         None,
     )
     .await
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?)
 }
 
 /// [`write_document_blocks`] with prepared remote inputs: every block is
@@ -526,7 +530,9 @@ pub(crate) async fn write_document_blocks_with_inputs(
         heads,
     )
     .await?;
-    insert_computed_blocks(blockstore, headstore, &built, batch_session).await?;
+    insert_computed_blocks(blockstore, headstore, &built, batch_session)
+        .await
+        .map_err(|error| BuildError::Message(error.to_string()))?;
     Ok(built.block_result)
 }
 
@@ -563,7 +569,11 @@ pub(crate) async fn build_document_blocks(
     let snapshot = match heads {
         _ if is_create => None,
         Some(heads) => Some(heads),
-        None => Some(DocHeadsSnapshot::load(headstore, identity.doc_short_id).await?),
+        None => Some(
+            DocHeadsSnapshot::load(headstore, identity.doc_short_id)
+                .await
+                .map_err(|error| BuildError::Message(error.to_string()))?,
+        ),
     };
     let mut head_write = storage::merge::head_set::Write::default();
     let composite_priority: u64 = if is_create {
@@ -924,8 +934,8 @@ pub async fn write_delete_block(
     doc_short_id: u64,
     collection_version_id: &str,
     signing_config: Option<&SigningConfig>,
-) -> Result<BlockResult, String> {
-    write_delete_block_with_inputs(
+) -> crate::Result<BlockResult> {
+    Ok(write_delete_block_with_inputs(
         blockstore,
         headstore,
         doc_id,
@@ -937,7 +947,7 @@ pub async fn write_delete_block(
         None,
     )
     .await
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -954,7 +964,9 @@ pub(crate) async fn write_delete_block_with_inputs(
 ) -> Result<BlockResult, BuildError> {
     let snapshot = match heads {
         Some(heads) => heads,
-        None => DocHeadsSnapshot::load(headstore, doc_short_id).await?,
+        None => DocHeadsSnapshot::load(headstore, doc_short_id)
+            .await
+            .map_err(|error| BuildError::Message(error.to_string()))?,
     };
     let mut head_write = storage::merge::head_set::Write::default();
     let priority: u64 = snapshot.max_priority() + 1;

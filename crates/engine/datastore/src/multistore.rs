@@ -110,13 +110,41 @@ impl SharedTxn {
         shared.txn.take().ok_or(Error::DiscardedTxn)
     }
 
-    pub async fn merge(&self, namespace: Namespace, key: &[u8], operand: &[u8]) -> Result<()> {
+    pub async fn merge(
+        &self,
+        namespace: Namespace,
+        key: &[u8],
+        operand: &[u8],
+    ) -> crate::Result<()> {
+        self.merge_engine(namespace, key, operand)
+            .await
+            .map_err(crate::Error::Engine)
+    }
+
+    pub(crate) async fn merge_engine(
+        &self,
+        namespace: Namespace,
+        key: &[u8],
+        operand: &[u8],
+    ) -> Result<()> {
         self.txn()?
             .merge_shared(&prefix_key(namespace, key), operand)
             .await
     }
 
     pub async fn append(
+        &self,
+        namespace: Namespace,
+        log: &storage::corekv::AppendLog,
+        entry: &[u8],
+        once_key: Option<&[u8]>,
+    ) -> crate::Result<()> {
+        self.append_engine(namespace, log, entry, once_key)
+            .await
+            .map_err(crate::Error::Engine)
+    }
+
+    pub(crate) async fn append_engine(
         &self,
         namespace: Namespace,
         log: &storage::corekv::AppendLog,
@@ -135,12 +163,33 @@ impl SharedTxn {
         namespace: Namespace,
         log: &storage::corekv::AppendLog,
         positions: std::ops::RangeInclusive<u64>,
+    ) -> crate::Result<()> {
+        self.truncate_log_engine(namespace, log, positions)
+            .await
+            .map_err(crate::Error::Engine)
+    }
+
+    pub(crate) async fn truncate_log_engine(
+        &self,
+        namespace: Namespace,
+        log: &storage::corekv::AppendLog,
+        positions: std::ops::RangeInclusive<u64>,
     ) -> Result<()> {
         let log = log.prefixed(&[namespace.prefix()]);
         self.txn()?.truncate_log_shared(&log, positions).await
     }
 
     pub async fn appended(
+        &self,
+        namespace: Namespace,
+        log: &storage::corekv::AppendLog,
+    ) -> crate::Result<Vec<Vec<u8>>> {
+        self.appended_engine(namespace, log)
+            .await
+            .map_err(crate::Error::Engine)
+    }
+
+    pub(crate) async fn appended_engine(
         &self,
         namespace: Namespace,
         log: &storage::corekv::AppendLog,
@@ -192,12 +241,33 @@ impl SharedTxn {
     }
 
     /// Get a value with namespace prefix.
-    pub async fn get(&self, namespace: Namespace, key: &[u8]) -> Result<Option<Bytes>> {
+    pub async fn get(&self, namespace: Namespace, key: &[u8]) -> crate::Result<Option<Bytes>> {
+        self.get_engine(namespace, key)
+            .await
+            .map_err(crate::Error::Engine)
+    }
+
+    pub(crate) async fn get_engine(
+        &self,
+        namespace: Namespace,
+        key: &[u8],
+    ) -> Result<Option<Bytes>> {
         self.txn()?.get(&prefix_key(namespace, key)).await
     }
 
     /// Read selected logical parts through the shared engine transaction.
     pub async fn get_parts(
+        &self,
+        namespace: Namespace,
+        key: &[u8],
+        parts: &[u32],
+    ) -> crate::Result<Option<Bytes>> {
+        self.get_parts_engine(namespace, key, parts)
+            .await
+            .map_err(crate::Error::Engine)
+    }
+
+    pub(crate) async fn get_parts_engine(
         &self,
         namespace: Namespace,
         key: &[u8],
@@ -209,29 +279,72 @@ impl SharedTxn {
     }
 
     /// Check if a key exists with namespace prefix.
-    pub async fn has(&self, namespace: Namespace, key: &[u8]) -> Result<bool> {
+    pub async fn has(&self, namespace: Namespace, key: &[u8]) -> crate::Result<bool> {
+        self.has_engine(namespace, key)
+            .await
+            .map_err(crate::Error::Engine)
+    }
+
+    pub(crate) async fn has_engine(&self, namespace: Namespace, key: &[u8]) -> Result<bool> {
         self.txn()?.has(&prefix_key(namespace, key)).await
     }
 
     /// Get value size with namespace prefix.
-    pub async fn get_size(&self, namespace: Namespace, key: &[u8]) -> Result<Option<usize>> {
+    pub async fn get_size(&self, namespace: Namespace, key: &[u8]) -> crate::Result<Option<usize>> {
+        self.get_size_engine(namespace, key)
+            .await
+            .map_err(crate::Error::Engine)
+    }
+
+    pub(crate) async fn get_size_engine(
+        &self,
+        namespace: Namespace,
+        key: &[u8],
+    ) -> Result<Option<usize>> {
         self.txn()?.get_size(&prefix_key(namespace, key)).await
     }
 
     /// Set a value with namespace prefix.
-    pub async fn set(&self, namespace: Namespace, key: &[u8], value: &[u8]) -> Result<()> {
+    pub async fn set(&self, namespace: Namespace, key: &[u8], value: &[u8]) -> crate::Result<()> {
+        self.set_engine(namespace, key, value)
+            .await
+            .map_err(crate::Error::Engine)
+    }
+
+    pub(crate) async fn set_engine(
+        &self,
+        namespace: Namespace,
+        key: &[u8],
+        value: &[u8],
+    ) -> Result<()> {
         self.txn()?
             .set_shared(&prefix_key(namespace, key), value)
             .await
     }
 
     /// Delete a key with namespace prefix.
-    pub async fn delete(&self, namespace: Namespace, key: &[u8]) -> Result<()> {
+    pub async fn delete(&self, namespace: Namespace, key: &[u8]) -> crate::Result<()> {
+        self.delete_engine(namespace, key)
+            .await
+            .map_err(crate::Error::Engine)
+    }
+
+    pub(crate) async fn delete_engine(&self, namespace: Namespace, key: &[u8]) -> Result<()> {
         self.txn()?.delete_shared(&prefix_key(namespace, key)).await
     }
 
     /// Create an iterator with namespace prefix.
     pub async fn iterator(
+        &self,
+        namespace: Namespace,
+        opts: IterOptions,
+    ) -> crate::Result<Box<dyn Iterator>> {
+        self.iterator_engine(namespace, opts)
+            .await
+            .map_err(crate::Error::Engine)
+    }
+
+    pub(crate) async fn iterator_engine(
         &self,
         namespace: Namespace,
         opts: IterOptions,
@@ -249,23 +362,47 @@ impl SharedTxn {
     }
 
     /// Get from rootstore (no namespace prefix).
-    pub async fn root_get(&self, key: &[u8]) -> Result<Option<Bytes>> {
+    pub async fn root_get(&self, key: &[u8]) -> crate::Result<Option<Bytes>> {
+        self.root_get_engine(key)
+            .await
+            .map_err(crate::Error::Engine)
+    }
+
+    pub(crate) async fn root_get_engine(&self, key: &[u8]) -> Result<Option<Bytes>> {
         self.txn()?.get(key).await
     }
 
     /// Set in rootstore (no namespace prefix).
-    pub async fn root_set(&self, key: &[u8], value: &[u8]) -> Result<()> {
+    pub async fn root_set(&self, key: &[u8], value: &[u8]) -> crate::Result<()> {
+        self.root_set_engine(key, value)
+            .await
+            .map_err(crate::Error::Engine)
+    }
+
+    pub(crate) async fn root_set_engine(&self, key: &[u8], value: &[u8]) -> Result<()> {
         self.txn()?.set_shared(key, value).await
     }
 
     /// Delete from rootstore (no namespace prefix).
-    pub async fn root_delete(&self, key: &[u8]) -> Result<()> {
+    pub async fn root_delete(&self, key: &[u8]) -> crate::Result<()> {
+        self.root_delete_engine(key)
+            .await
+            .map_err(crate::Error::Engine)
+    }
+
+    pub(crate) async fn root_delete_engine(&self, key: &[u8]) -> Result<()> {
         self.txn()?.delete_shared(key).await
     }
 
     /// Register `callback` to run once if the transaction commits. A
     /// read-only transaction refuses ordered work.
-    pub async fn on_commit(&self, callback: OnCommit) -> Result<()> {
+    pub async fn on_commit(&self, callback: OnCommit) -> crate::Result<()> {
+        self.on_commit_engine(callback)
+            .await
+            .map_err(crate::Error::Engine)
+    }
+
+    pub(crate) async fn on_commit_engine(&self, callback: OnCommit) -> Result<()> {
         self.queued.on_commit(callback)
     }
 
@@ -370,11 +507,12 @@ impl NamespaceView {
     }
     /// This view's transaction wrote a node access control tuple: register
     /// what its [`NodeAccessWrites`] owes at commit, if it has one.
-    pub fn node_access_written(&self) -> Result<()> {
-        match &self.txn.node_access_writes {
+    pub fn node_access_written(&self) -> crate::Result<()> {
+        (match &self.txn.node_access_writes {
             Some(writes) => self.txn.queued.on_commit(writes.written()),
             None => Ok(()),
-        }
+        })
+        .map_err(crate::Error::Engine)
     }
 
     /// The immutable owner context shared by this transaction's namespace views.
@@ -382,8 +520,11 @@ impl NamespaceView {
         self.txn.owner_context.as_deref()
     }
 
-    pub async fn merge(&self, key: &[u8], operand: &[u8]) -> Result<()> {
-        self.txn.merge(self.namespace, key, operand).await
+    pub async fn merge(&self, key: &[u8], operand: &[u8]) -> crate::Result<()> {
+        self.txn
+            .merge_engine(self.namespace, key, operand)
+            .await
+            .map_err(crate::Error::Engine)
     }
 
     pub async fn append(
@@ -391,20 +532,28 @@ impl NamespaceView {
         log: &storage::corekv::AppendLog,
         entry: &[u8],
         once_key: Option<&[u8]>,
-    ) -> Result<()> {
-        self.txn.append(self.namespace, log, entry, once_key).await
+    ) -> crate::Result<()> {
+        (self
+            .txn
+            .append_engine(self.namespace, log, entry, once_key)
+            .await)
+            .map_err(crate::Error::Engine)
     }
 
     pub async fn truncate_log(
         &self,
         log: &storage::corekv::AppendLog,
         positions: std::ops::RangeInclusive<u64>,
-    ) -> Result<()> {
-        self.txn.truncate_log(self.namespace, log, positions).await
+    ) -> crate::Result<()> {
+        (self
+            .txn
+            .truncate_log_engine(self.namespace, log, positions)
+            .await)
+            .map_err(crate::Error::Engine)
     }
 
-    pub async fn appended(&self, log: &storage::corekv::AppendLog) -> Result<Vec<Vec<u8>>> {
-        self.txn.appended(self.namespace, log).await
+    pub async fn appended(&self, log: &storage::corekv::AppendLog) -> crate::Result<Vec<Vec<u8>>> {
+        (self.txn.appended_engine(self.namespace, log).await).map_err(crate::Error::Engine)
     }
 
     /// Create a new namespace view.
@@ -462,43 +611,43 @@ impl NamespaceView {
     }
 
     /// Get a value.
-    pub async fn get(&self, key: &[u8]) -> Result<Option<Bytes>> {
-        self.txn.get(self.namespace, key).await
+    pub async fn get(&self, key: &[u8]) -> crate::Result<Option<Bytes>> {
+        (self.txn.get_engine(self.namespace, key).await).map_err(crate::Error::Engine)
     }
 
     /// Read logical parts while retaining this view's namespace.
-    pub async fn get_parts(&self, key: &[u8], parts: &[u32]) -> Result<Option<Bytes>> {
-        self.txn.get_parts(self.namespace, key, parts).await
+    pub async fn get_parts(&self, key: &[u8], parts: &[u32]) -> crate::Result<Option<Bytes>> {
+        (self.txn.get_parts_engine(self.namespace, key, parts).await).map_err(crate::Error::Engine)
     }
 
     /// Check if a key exists.
-    pub async fn has(&self, key: &[u8]) -> Result<bool> {
-        self.txn.has(self.namespace, key).await
+    pub async fn has(&self, key: &[u8]) -> crate::Result<bool> {
+        (self.txn.has_engine(self.namespace, key).await).map_err(crate::Error::Engine)
     }
 
     /// Get value size.
-    pub async fn get_size(&self, key: &[u8]) -> Result<Option<usize>> {
-        self.txn.get_size(self.namespace, key).await
+    pub async fn get_size(&self, key: &[u8]) -> crate::Result<Option<usize>> {
+        (self.txn.get_size_engine(self.namespace, key).await).map_err(crate::Error::Engine)
     }
 
     /// Set a value.
-    pub async fn set(&self, key: &[u8], value: &[u8]) -> Result<()> {
-        self.txn.set(self.namespace, key, value).await
+    pub async fn set(&self, key: &[u8], value: &[u8]) -> crate::Result<()> {
+        (self.txn.set_engine(self.namespace, key, value).await).map_err(crate::Error::Engine)
     }
 
     /// Delete a key.
-    pub async fn delete(&self, key: &[u8]) -> Result<()> {
-        self.txn.delete(self.namespace, key).await
+    pub async fn delete(&self, key: &[u8]) -> crate::Result<()> {
+        (self.txn.delete_engine(self.namespace, key).await).map_err(crate::Error::Engine)
     }
 
     /// Create an iterator.
-    pub async fn iterator(&self, opts: IterOptions) -> Result<Box<dyn Iterator>> {
-        self.txn.iterator(self.namespace, opts).await
+    pub async fn iterator(&self, opts: IterOptions) -> crate::Result<Box<dyn Iterator>> {
+        (self.txn.iterator_engine(self.namespace, opts).await).map_err(crate::Error::Engine)
     }
 
     /// Register `callback` to run once if the shared transaction commits.
-    pub async fn on_commit(&self, callback: OnCommit) -> Result<()> {
-        self.txn.on_commit(callback).await
+    pub async fn on_commit(&self, callback: OnCommit) -> crate::Result<()> {
+        (self.txn.on_commit_engine(callback).await).map_err(crate::Error::Engine)
     }
 }
 
@@ -521,23 +670,23 @@ impl storage::corekv::private::Sealed for NamespaceView {}
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl Reader for NamespaceView {
     async fn get(&self, key: &[u8]) -> Result<Option<Bytes>> {
-        self.txn.get(self.namespace, key).await
+        self.txn.get_engine(self.namespace, key).await
     }
 
     async fn get_parts(&self, key: &[u8], parts: &[u32]) -> Result<Option<Bytes>> {
-        self.txn.get_parts(self.namespace, key, parts).await
+        self.txn.get_parts_engine(self.namespace, key, parts).await
     }
 
     async fn has(&self, key: &[u8]) -> Result<bool> {
-        self.txn.has(self.namespace, key).await
+        self.txn.has_engine(self.namespace, key).await
     }
 
     async fn get_size(&self, key: &[u8]) -> Result<Option<usize>> {
-        self.txn.get_size(self.namespace, key).await
+        self.txn.get_size_engine(self.namespace, key).await
     }
 
     async fn iterator(&self, opts: IterOptions) -> Result<Box<dyn Iterator>> {
-        self.txn.iterator(self.namespace, opts).await
+        self.txn.iterator_engine(self.namespace, opts).await
     }
 }
 
@@ -548,7 +697,7 @@ impl Reader for NamespaceView {
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl Writer for NamespaceView {
     async fn merge_shared(&self, key: &[u8], operand: &[u8]) -> Result<()> {
-        self.txn.merge(self.namespace, key, operand).await
+        self.txn.merge_engine(self.namespace, key, operand).await
     }
 
     async fn append_shared(
@@ -557,7 +706,9 @@ impl Writer for NamespaceView {
         entry: &[u8],
         once_key: Option<&[u8]>,
     ) -> Result<()> {
-        self.txn.append(self.namespace, log, entry, once_key).await
+        self.txn
+            .append_engine(self.namespace, log, entry, once_key)
+            .await
     }
 
     async fn truncate_log_shared(
@@ -565,19 +716,21 @@ impl Writer for NamespaceView {
         log: &storage::corekv::AppendLog,
         positions: std::ops::RangeInclusive<u64>,
     ) -> Result<()> {
-        self.txn.truncate_log(self.namespace, log, positions).await
+        self.txn
+            .truncate_log_engine(self.namespace, log, positions)
+            .await
     }
 
     async fn appended(&self, log: &storage::corekv::AppendLog) -> Result<Vec<Vec<u8>>> {
-        self.txn.appended(self.namespace, log).await
+        self.txn.appended_engine(self.namespace, log).await
     }
 
     async fn set_shared(&self, key: &[u8], value: &[u8]) -> Result<()> {
-        self.txn.set(self.namespace, key, value).await
+        self.txn.set_engine(self.namespace, key, value).await
     }
 
     async fn delete_shared(&self, key: &[u8]) -> Result<()> {
-        self.txn.delete(self.namespace, key).await
+        self.txn.delete_engine(self.namespace, key).await
     }
 }
 
@@ -593,18 +746,18 @@ impl RootView {
     }
 
     /// Get a value.
-    pub async fn get(&self, key: &[u8]) -> Result<Option<Bytes>> {
-        self.txn.root_get(key).await
+    pub async fn get(&self, key: &[u8]) -> crate::Result<Option<Bytes>> {
+        (self.txn.root_get_engine(key).await).map_err(crate::Error::Engine)
     }
 
     /// Set a value.
-    pub async fn set(&self, key: &[u8], value: &[u8]) -> Result<()> {
-        self.txn.root_set(key, value).await
+    pub async fn set(&self, key: &[u8], value: &[u8]) -> crate::Result<()> {
+        (self.txn.root_set_engine(key, value).await).map_err(crate::Error::Engine)
     }
 
     /// Delete a key.
-    pub async fn delete(&self, key: &[u8]) -> Result<()> {
-        self.txn.root_delete(key).await
+    pub async fn delete(&self, key: &[u8]) -> crate::Result<()> {
+        (self.txn.root_delete_engine(key).await).map_err(crate::Error::Engine)
     }
 }
 

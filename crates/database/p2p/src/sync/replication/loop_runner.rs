@@ -20,7 +20,6 @@
 
 use std::sync::Arc;
 
-use crate::rt::mpsc::error::TryRecvError;
 use blockstore::Blockstore;
 
 use super::config::ReplicationConfig;
@@ -67,7 +66,7 @@ impl ReplicationLoop {
         B: Blockstore + 'static,
         T: P2PTransport,
         H: MergeHandler + 'static,
-        F: Fn(&ReplicationResult) + Send + Sync + 'static,
+        F: RunCallback + Send + Sync + 'static,
     {
         tracing::info!(batch_size = config.batch_size, "Starting replication loop");
 
@@ -294,18 +293,18 @@ impl ReplicationLoop {
     {
         let mut results = Vec::new();
 
-        loop {
-            match events.try_recv() {
-                Ok(event) => {
-                    let result =
-                        process_one_event(&coordinator, event, handler.as_ref(), &config).await;
-                    results.push(result);
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => break,
-            }
+        while let Ok(event) = events.try_recv() {
+            let result = process_one_event(&coordinator, event, handler.as_ref(), &config).await;
+            results.push(result);
         }
 
         results
     }
+}
+
+pub trait RunCallback: Fn(&ReplicationResult) {}
+
+impl<CallbackImplementation> RunCallback for CallbackImplementation where
+    CallbackImplementation: Fn(&ReplicationResult) + ?Sized
+{
 }

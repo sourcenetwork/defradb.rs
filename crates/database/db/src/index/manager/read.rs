@@ -87,13 +87,12 @@ impl IndexManager {
         let mut owed = RapidHashSet::new();
         let mut iter = datastore
             .iterator(IterOptions::default().with_prefix(log.entry_prefix().to_vec()))
-            .await
-            .map_err(Error::Storage)?;
-        while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
+            .await?;
+        while let Some(pair) = iter.next().await? {
             owed.insert(doc_short_id(&pair.value)?);
         }
-        iter.close().await.map_err(Error::Storage)?;
-        for entry in datastore.appended(&log).await.map_err(Error::Storage)? {
+        iter.close().await?;
+        for entry in datastore.appended(&log).await? {
             owed.insert(doc_short_id(&entry)?);
         }
         Ok(owed.into_iter().collect())
@@ -116,11 +115,7 @@ impl IndexRead<'_> {
         self.index
     }
 
-    pub async fn get<R>(
-        &self,
-        txn: &R,
-        values: &[NormalValue],
-    ) -> storage::corekv::Result<ExactMatchIterator>
+    pub async fn get<R>(&self, txn: &R, values: &[NormalValue]) -> Result<ExactMatchIterator>
     where
         R: Reader + MaybeSend,
     {
@@ -134,7 +129,7 @@ impl IndexRead<'_> {
         }
     }
 
-    pub async fn scan<R>(&self, txn: &R, reverse: bool) -> storage::corekv::Result<RangeIterator>
+    pub async fn scan<R>(&self, txn: &R, reverse: bool) -> Result<RangeIterator>
     where
         R: Reader + MaybeSend,
     {
@@ -153,7 +148,7 @@ impl IndexRead<'_> {
         txn: &R,
         prefix_values: &[NormalValue],
         reverse: bool,
-    ) -> storage::corekv::Result<RangeIterator>
+    ) -> Result<RangeIterator>
     where
         R: Reader + MaybeSend,
     {
@@ -174,7 +169,7 @@ impl IndexRead<'_> {
         lower: Bound,
         upper: Bound,
         reverse: bool,
-    ) -> storage::corekv::Result<RangeIterator>
+    ) -> Result<RangeIterator>
     where
         R: Reader + MaybeSend,
     {

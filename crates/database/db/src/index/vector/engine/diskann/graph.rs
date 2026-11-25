@@ -9,7 +9,7 @@ use super::codec::{self, GraphState, Record, Trained};
 use super::pending_cache::{Copy, Segment, Tag, MAX_PENDING_CACHE_BYTES};
 use super::record::ClusterSizes;
 use super::DiskAnn;
-use crate::index::error::{Error, Result};
+use crate::index::error::Result;
 use crate::index::vector::engine::ann::{Admit, Candidate, Neighbor, VectorIndexEngine};
 use crate::index::vector::engine::select::RobustPrune;
 use crate::index::vector::quantize::{ProductQuantizer, Quantizer};
@@ -296,8 +296,8 @@ where
         every: &mut E,
     ) -> Result<()>
     where
-        L: FnMut(NodeId, &[u8]),
-        E: FnMut(NodeId, &[u8]) + MaybeSend,
+        L: SnapshotPendingCallback,
+        E: SnapshotPendingCallback + MaybeSend,
     {
         let Some(codes) = &self.codes else {
             return self.scan_pending(m, None, every).await;
@@ -350,7 +350,7 @@ where
         visit: &mut F,
     ) -> Result<()>
     where
-        F: FnMut(NodeId, &[u8]) + MaybeSend,
+        F: SnapshotPendingCallback + MaybeSend,
     {
         self.store()
             .iterate_pending_log(|position, entry| {
@@ -408,10 +408,11 @@ where
             return Ok(Vec::new());
         }
         if query.len() != trained.dimensions as usize {
-            return Err(Error::VectorDimensionMismatch {
+            return Err(crate::index::error::VectorDimensionMismatch {
                 indexed: trained.dimensions as usize,
                 got: query.len(),
-            });
+            }
+            .into());
         }
         let prepared = self.metric.prepare(query);
         let l = effort.unwrap_or(self.params.l_search as usize).max(k);
@@ -473,4 +474,12 @@ fn decode_shared(pq: &ProductQuantizer, code: &[u8]) -> Arc<[f32]> {
     let slot = Arc::get_mut(&mut vector).expect("a vector just allocated has no other owner");
     pq.decode(code, slot);
     vector
+}
+
+
+trait SnapshotPendingCallback: FnMut(NodeId, &[u8]) {}
+
+impl<CallbackImplementation> SnapshotPendingCallback for CallbackImplementation where
+    CallbackImplementation: FnMut(NodeId, &[u8]) + ?Sized
+{
 }

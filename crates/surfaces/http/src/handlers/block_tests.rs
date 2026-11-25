@@ -22,13 +22,36 @@ impl BlockOperations for RecordingBlock {
         &self,
         cid: &str,
         caller_did: Option<&str>,
+    ) -> crate::Result<(Vec<u8>, Vec<u8>)> {
+        self.signed_block_bytes_message(cid, caller_did)
+            .await
+            .map_err(crate::HttpError::Operation)
+    }
+
+    async fn verify_signature(
+        &self,
+        _cid: &str,
+        _public_key: &str,
+        _key_type: Option<&str>,
+        _caller_did: Option<&str>,
+    ) -> crate::Result<()> {
+        self.verify_signature_message(_cid, _public_key, _key_type, _caller_did)
+            .await
+            .map_err(crate::HttpError::Operation)
+    }
+}
+impl RecordingBlock {
+    async fn signed_block_bytes_message(
+        &self,
+        cid: &str,
+        caller_did: Option<&str>,
     ) -> Result<(Vec<u8>, Vec<u8>), String> {
         self.calls
             .push((cid.to_string(), caller_did.map(str::to_string)));
         Ok((b"canonical block".to_vec(), b"detached signature".to_vec()))
     }
 
-    async fn verify_signature(
+    async fn verify_signature_message(
         &self,
         _cid: &str,
         _public_key: &str,

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use rapidhash::RapidHashSet;
-use storage::corekv::{IterOptions, RetryAttemptError, RetryAttemptValue, Store};
+use storage::corekv::{IterOptions, Store};
 use storage::keys::{index_pending_log, index_position_key};
 
 use crate::collection::loader::load_collection_from_systemstore;
@@ -102,10 +102,7 @@ pub(crate) async fn drain_index<S>(
 where
     S: Store + 'static,
 {
-    let Some(collection) = db
-        .get_collection(name)
-        .map_err(|e| Error::Other(e.to_string()))?
-    else {
+    let Some(collection) = db.get_collection(name)? else {
         return Ok(None);
     };
     let short_id = collection.resolved_root_id();
@@ -128,18 +125,14 @@ where
             let (name, plan, skip) = (name.clone(), Arc::clone(&plan), Arc::clone(&skip));
             let lens_store = Arc::clone(&lens_store);
             Box::pin(async move {
-                let drained = apply(txn, &name, short_id, index_id, &plan, &skip, &lens_store)
+                apply(txn, &name, short_id, index_id, &plan, &skip, &lens_store)
                     .await
-                    .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
-                Ok(Box::new(drained) as RetryAttemptValue)
+                    .map_err(datastore::Error::Abort)
             })
         },
     )
     .await
-    .map_err(|error| match error.downcast_abort::<Error>() {
-        Ok(error) => error,
-        Err(error) => Error::Storage(error.into_storage()),
-    })?;
+    .map_err(|error| error.into_abort().unwrap_or_else(Error::from))?;
     drained.full = full;
     Ok(Some(drained))
 }
@@ -150,27 +143,21 @@ async fn plan<S>(db: &DB<S>, short_id: u32, index_id: u32, size: PlanSize) -> Re
 where
     S: Store + 'static,
 {
-    let snapshot = db
-        .new_txn(true)
-        .await
-        .map_err(|e| Error::Other(e.to_string()))?;
+    let snapshot = db.new_txn(true).await?;
     let read = async {
-        let datastore = snapshot
-            .datastore()
-            .map_err(|e| Error::Other(e.to_string()))?;
+        let datastore = snapshot.datastore()?;
         let log = index_pending_log(short_id, index_id);
         let mut iter = datastore
             .iterator(IterOptions::default().with_prefix(log.entry_prefix().to_vec()))
-            .await
-            .map_err(Error::Storage)?;
+            .await?;
         let mut entries = Vec::new();
         while entries.len() < size.entries() {
-            let Some(pair) = iter.next().await.map_err(Error::Storage)? else {
+            let Some(pair) = iter.next().await? else {
                 break;
             };
             entries.push((position(&pair.key)?, doc_short_id(&pair.value)?));
         }
-        iter.close().await.map_err(Error::Storage)?;
+        iter.close().await?;
         Ok::<_, Error>(entries)
     };
     let entries = read.await;
@@ -210,9 +197,7 @@ async fn apply(
     let log = index_pending_log(short_id, index_id);
     // Read inside the transaction, so a drop of the index commits first or
     // makes this run again and find it gone.
-    let collection = load_collection_from_systemstore(&systemstore, name)
-        .await
-        .map_err(|e| Error::Other(e.to_string()))?;
+    let collection = load_collection_from_systemstore(&systemstore, name).await?;
     let desc = collection.as_ref().and_then(|collection| {
         collection
             .write_indexes()
@@ -223,8 +208,7 @@ async fn apply(
     let (Some(collection), Some(desc)) = (collection, desc) else {
         datastore
             .truncate_log(&log, plan.first..=plan.through)
-            .await
-            .map_err(Error::Storage)?;
+            .await?;
         return Ok(Drained {
             moved: plan.docs.clone(),
             progressed: true,
@@ -280,8 +264,8 @@ async fn apply(
                 drained.moved.push(doc);
             }
             // A store failure is no fault of the document's.
-            Err(Error::Storage(error)) => {
-                return Err(named(&systemstore, doc, Error::Storage(error)).await)
+            Err(source @ Error::Storage(_)) => {
+                return Err(named(&systemstore, doc, source).await);
             }
             Err(source) => {
                 drained
@@ -297,15 +281,11 @@ async fn apply(
     }
     let shrinks = !drained.moved.is_empty() || carry.len() < plan.entries();
     for doc in carry {
-        datastore
-            .append(&log, &doc.to_be_bytes(), None)
-            .await
-            .map_err(Error::Storage)?;
+        datastore.append(&log, &doc.to_be_bytes(), None).await?;
     }
     datastore
         .truncate_log(&log, plan.first..=plan.through)
-        .await
-        .map_err(Error::Storage)?;
+        .await?;
     drained.progressed = shrinks;
     Ok(drained)
 }
@@ -327,22 +307,22 @@ async fn move_entries(
         .iter()
         .filter(|key| key.starts_with(prefix) && !new.contains(key))
     {
-        datastore.delete(key).await.map_err(Error::Storage)?;
+        datastore.delete(key).await?;
     }
     for key in new.iter().filter(|key| !old.contains(key)) {
-        datastore.set(key, &[]).await.map_err(Error::Storage)?;
+        datastore.set(key, &[]).await?;
     }
     let index_id = index.description().id;
     let record = index_position_key(short_id, index_id, doc);
     if new.is_empty() {
-        datastore.delete(&record).await.map_err(Error::Storage)
+        datastore.delete(&record).await?;
     } else {
         let frame = super::Frame::new(prefix, doc);
         datastore
             .set(&record, &super::encode_record(&frame, new)?)
-            .await
-            .map_err(Error::Storage)
+            .await?;
     }
+    Ok(())
 }
 
 /// `source`, naming the document it failed on.
@@ -461,13 +441,11 @@ pub(super) mod tests {
                         &lens_store,
                     )
                     .await
-                    .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
-                    Ok(Box::new(()) as RetryAttemptValue)
+                    .map_err(datastore::Error::Abort)
                 })
             },
         )
         .await
-        .map(|_: ()| ())
         .unwrap();
     }
 

@@ -659,7 +659,7 @@ where
     fn caller_of_delegation(
         &self,
         token: &str,
-    ) -> Option<std::result::Result<crate::AuthenticatedCaller, String>> {
+    ) -> Option<crate::Result<crate::AuthenticatedCaller>> {
         self.provider.caller_of_delegation(token)
     }
 

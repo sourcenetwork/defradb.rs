@@ -422,7 +422,7 @@ const CONFIG_BACKED_START_FLAG_GROUPS: &[&[&str]] = &[
     EMBEDDING_START_FLAGS,
 ];
 
-const DIRECT_START_FLAGS: &[(&str, fn())] = &[
+const DIRECT_START_FLAGS: &[(&str, LocalCallback)] = &[
     ("identity", identity_flag_selects_signing_key),
     #[cfg(feature = "orbis")]
     (
@@ -505,3 +505,5 @@ fn every_start_flag_has_a_check_or_explicit_runtime_exemption() {
         "classify every start flag by its assertion or explicit runtime exemption"
     );
 }
+
+type LocalCallback = fn();

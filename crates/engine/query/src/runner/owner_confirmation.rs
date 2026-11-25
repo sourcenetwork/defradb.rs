@@ -32,7 +32,7 @@ where
         &self,
         context: &RequestContext,
         handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         // A provider that joins the transaction answers inside it: nothing to confirm.
         if self.acp.supports_transactions() {
             return self.registry.commit_detached_as(context, handle).await;

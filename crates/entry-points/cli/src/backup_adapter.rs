@@ -40,10 +40,6 @@ where
     }
 }
 
-fn text(error: db::backup::BackupError) -> String {
-    error.to_string()
-}
-
 #[async_trait]
 impl<S> BackupOperations for BackupAdapter<S>
 where
@@ -61,7 +57,7 @@ where
         &self,
         collections: Option<Vec<String>>,
         pretty: bool,
-    ) -> Result<String, String> {
+    ) -> defra_http::Result<String> {
         let collections = collections.unwrap_or_default();
         db::backup::export_database_as(
             &self.context(),
@@ -71,17 +67,17 @@ where
             pretty,
         )
         .await
-        .map_err(text)
+        .map_err(Into::into)
     }
 
     async fn import(
         &self,
         data: &str,
         host: &dyn db::backup::ImportHost,
-    ) -> Result<ImportResult, String> {
+    ) -> defra_http::Result<ImportResult> {
         db::backup::import_database_as(&self.context(), &self.database, host, data)
             .await
             .map(ImportResult::from)
-            .map_err(text)
+            .map_err(Into::into)
     }
 }

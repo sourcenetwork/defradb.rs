@@ -1,7 +1,6 @@
 use kovan::Atom;
 use kovan_map::HopscotchMap;
 use rapidhash::fast::RandomState;
-use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -69,7 +68,7 @@ pub async fn persist_retry_after<S>(
     peerstore: &storage::stores::Peerstore<S>,
     peer_id: &PeerId,
     reply: &PushLogReply,
-) -> Result<(), String>
+) -> crate::Result<()>
 where
     S: storage::corekv::Store + 'static,
 {
@@ -77,17 +76,17 @@ where
         return Ok(());
     };
     let peer = peer_id.as_str().to_owned();
-    peerstore
+    Ok(peerstore
         .run(move |peerstore| async move { peerstore.record_retry_after(&peer, delay).await })
         .await
         .map(|_| ())
-        .map_err(|error| format!("failed to persist receiver retry-after: {error}"))
+        .map_err(|error| format!("failed to persist receiver retry-after: {error}"))?)
 }
 
 pub async fn remaining_retry_after<S>(
     peerstore: &storage::stores::Peerstore<S>,
     peer_id: &PeerId,
-) -> Result<Option<Duration>, String>
+) -> crate::Result<Option<Duration>>
 where
     S: storage::corekv::Store + 'static,
 {
@@ -111,13 +110,24 @@ where
 pub async fn check_retry_admission<S>(
     peerstore: &storage::stores::Peerstore<S>,
     peer_id: &PeerId,
+) -> crate::Result<()>
+where
+    S: storage::corekv::Store + 'static,
+{
+    check_retry_admission_merge(peerstore, peer_id)
+        .await
+        .map_err(crate::Error::from)
+}
+pub(crate) async fn check_retry_admission_merge<S>(
+    peerstore: &storage::stores::Peerstore<S>,
+    peer_id: &PeerId,
 ) -> Result<(), ReplayPushSendError>
 where
     S: storage::corekv::Store + 'static,
 {
     match remaining_retry_after(peerstore, peer_id)
         .await
-        .map_err(ReplayPushSendError::Persistence)?
+        .map_err(|error| ReplayPushSendError::Persistence(error.to_string()))?
     {
         Some(retry_after) => Err(ReplayPushSendError::Backpressure { retry_after }),
         None => Ok(()),
@@ -135,7 +145,7 @@ pub async fn persist_owned_replay_failures<S>(
     peer_id: &PeerId,
     install_incarnation: u64,
     failures: &[OwnedReplayDocumentFailure],
-) -> Result<(), String>
+) -> crate::Result<()>
 where
     S: storage::corekv::Store,
 {
@@ -232,53 +242,30 @@ impl Default for ReplayPushConfig {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum ReplayPushSendError {
-    Backpressure {
-        retry_after: Duration,
-    },
+    #[error("receiver backpressure; retry after {} ms", .retry_after.as_millis())]
+    Backpressure { retry_after: Duration },
+    #[error("replay admission state: {0}")]
     Persistence(String),
+    #[error("replay send semaphore closed")]
     SemaphoreClosed,
     /// The call's [`SelectedPushStop`](super::push_docs::SelectedPushStop) was raised before this send.
+    #[error("not sent: the selected push stopped")]
     Stopped,
-    Timeout {
-        timeout: Duration,
-    },
-    /// The receiver kept pausing a selected head past its fixed deadline; the
-    /// head fails alone and the rest of the selection is still sent.
-    HeadDeferred {
-        timeout: Duration,
-    },
-    Transport(p2p::Error),
+    #[error("replay PushLog timed out after {}s", .timeout.as_secs())]
+    Timeout { timeout: Duration },
+    /// Only this selected head outlasted its delivery deadline; the rest of
+    /// the selection is still sent.
+    #[error("deferred: receiver pauses outlasted the head's fixed {}ms delivery deadline", .timeout.as_millis())]
+    HeadDeferred { timeout: Duration },
+    #[error("{0}")]
+    Transport(#[source] p2p::Error),
 }
 
 impl ReplayPushSendError {
     pub(crate) fn is_connection_like(&self) -> bool {
         matches!(self, Self::Transport(error) if error.is_connection_like())
-    }
-}
-
-impl fmt::Display for ReplayPushSendError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Persistence(error) => write!(f, "replay admission state: {error}"),
-            Self::Backpressure { retry_after } => write!(
-                f,
-                "receiver backpressure; retry after {} ms",
-                retry_after.as_millis()
-            ),
-            Self::SemaphoreClosed => f.write_str("replay send semaphore closed"),
-            Self::Stopped => f.write_str("not sent: the selected push stopped"),
-            Self::Timeout { timeout } => {
-                write!(f, "replay PushLog timed out after {}s", timeout.as_secs())
-            }
-            Self::HeadDeferred { timeout } => write!(
-                f,
-                "deferred: receiver pauses outlasted the head's fixed {}ms delivery deadline",
-                timeout.as_millis()
-            ),
-            Self::Transport(error) => write!(f, "{error}"),
-        }
     }
 }
 
@@ -320,7 +307,16 @@ impl ReplayPushGate {
         Ok(self.document_task_semaphore.acquire_owned(1).await)
     }
 
-    pub async fn send_pushlog<F>(
+    pub async fn send_pushlog<F>(&self, peer_id: &PeerId, send: F) -> crate::Result<PushLogReply>
+    where
+        F: Future<Output = p2p::Result<PushLogReply>>,
+    {
+        self.send_pushlog_merge(peer_id, send)
+            .await
+            .map_err(crate::Error::from)
+    }
+
+    pub(crate) async fn send_pushlog_merge<F>(
         &self,
         peer_id: &PeerId,
         send: F,
@@ -328,7 +324,7 @@ impl ReplayPushGate {
     where
         F: Future<Output = p2p::Result<PushLogReply>>,
     {
-        self.send_pushlog_with_admission(peer_id, async { Ok(()) }, send)
+        self.send_pushlog_with_admission_merge(peer_id, async { Ok(()) }, send)
             .await
     }
 
@@ -339,14 +335,29 @@ impl ReplayPushGate {
         peer_id: &PeerId,
         admission: A,
         send: F,
-    ) -> Result<PushLogReply, ReplayPushSendError>
+    ) -> crate::Result<PushLogReply>
     where
         F: Future<Output = p2p::Result<PushLogReply>>,
-        A: Future<Output = Result<(), ReplayPushSendError>>,
+        A: Future<Output = crate::Result<()>>,
+    {
+        self.send_pushlog_with_admission_merge(peer_id, admission, send)
+            .await
+    }
+
+    pub(crate) async fn send_pushlog_with_admission_merge<F, A, Refusal>(
+        &self,
+        peer_id: &PeerId,
+        admission: A,
+        send: F,
+    ) -> Result<PushLogReply, Refusal>
+    where
+        F: Future<Output = p2p::Result<PushLogReply>>,
+        A: Future<Output = Result<(), Refusal>>,
+        Refusal: From<ReplayPushSendError>,
     {
         while let Some(delay) = self.peer_pacer.consume_or_delay(peer_id.as_str()) {
             if let Some(retry_after) = self.peer_pacer.retry_after(peer_id.as_str()) {
-                return Err(ReplayPushSendError::Backpressure { retry_after });
+                return Err(ReplayPushSendError::Backpressure { retry_after }.into());
             }
             self.network.sleep(delay).await;
         }
@@ -354,7 +365,7 @@ impl ReplayPushGate {
         let _permit = self.outbound_push_semaphore.acquire_owned(1).await;
 
         if let Some(retry_after) = self.peer_pacer.retry_after(peer_id.as_str()) {
-            return Err(ReplayPushSendError::Backpressure { retry_after });
+            return Err(ReplayPushSendError::Backpressure { retry_after }.into());
         }
         admission.await?;
         let reply = self

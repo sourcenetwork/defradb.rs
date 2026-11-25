@@ -69,7 +69,10 @@ where
             return Ok(None);
         }
 
-        let signer = frame_signer(cid, self.verify_block_signature(cid, block, &[]).await);
+        let signer = frame_signer(
+            cid,
+            self.verify_block_signature_merge(cid, block, &[]).await,
+        );
         let outcome = hook
             .on_protected_update(
                 doc_id,

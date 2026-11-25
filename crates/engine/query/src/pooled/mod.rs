@@ -34,7 +34,7 @@ pub use route::{document_key, request_target};
 use defra_core::thread_bounds::MaybeBoxFuture;
 use defra_core::RequestContext;
 
-use crate::error::{QueryError, Result, TransactionError};
+use crate::error::{QueryError, Result};
 use crate::executor::{QueryExecutor, QueryRequest, QueryResponse, ResponseCallback};
 use crate::prepared::{PreparedInputRequest, PreparedMutations};
 use crate::txn::TransactionHandle;
@@ -68,7 +68,7 @@ impl PooledExecutor {
     /// the pool could not run it.
     async fn on_pool<T, F, Fut>(&self, target: workers::Target, call: F) -> Result<T>
     where
-        F: FnOnce(Arc<dyn QueryExecutor>) -> Fut + Send + 'static,
+        F: OnPoolCallback<T, Fut> + Send + 'static,
         Fut: std::future::Future<Output = T> + 'static,
         T: Send + 'static,
     {
@@ -186,10 +186,7 @@ impl QueryExecutor for PooledExecutor {
             .await
     }
 
-    async fn begin_txn(
-        &self,
-        readonly: bool,
-    ) -> std::result::Result<TransactionHandle, TransactionError> {
+    async fn begin_txn(&self, readonly: bool) -> crate::Result<TransactionHandle> {
         self.inner.begin_txn(readonly).await
     }
 
@@ -197,14 +194,11 @@ impl QueryExecutor for PooledExecutor {
         &self,
         context: &RequestContext,
         readonly: bool,
-    ) -> std::result::Result<TransactionHandle, TransactionError> {
+    ) -> crate::Result<TransactionHandle> {
         self.inner.begin_txn_as(context, readonly).await
     }
 
-    async fn commit_txn(
-        &self,
-        handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn commit_txn(&self, handle: &TransactionHandle) -> crate::Result<()> {
         self.inner.commit_txn(handle).await
     }
 
@@ -212,14 +206,11 @@ impl QueryExecutor for PooledExecutor {
         &self,
         context: &RequestContext,
         handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         self.inner.commit_txn_as(context, handle).await
     }
 
-    async fn discard_txn(
-        &self,
-        handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn discard_txn(&self, handle: &TransactionHandle) -> crate::Result<()> {
         self.inner.discard_txn(handle).await
     }
 
@@ -227,7 +218,7 @@ impl QueryExecutor for PooledExecutor {
         &self,
         context: &RequestContext,
         handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         self.inner.discard_txn_as(context, handle).await
     }
 
@@ -235,7 +226,7 @@ impl QueryExecutor for PooledExecutor {
         &self,
         context: &RequestContext,
         handle: &TransactionHandle,
-    ) -> std::result::Result<crate::txn::TransactionOutcome, TransactionError> {
+    ) -> crate::Result<crate::txn::TransactionOutcome> {
         self.inner.txn_outcome_as(context, handle).await
     }
 
@@ -243,7 +234,7 @@ impl QueryExecutor for PooledExecutor {
         &self,
         context: &RequestContext,
         sdl: &str,
-    ) -> std::result::Result<Vec<schema::CollectionVersion>, TransactionError> {
+    ) -> crate::Result<Vec<schema::CollectionVersion>> {
         self.inner.add_collection_as(context, sdl).await
     }
 
@@ -251,7 +242,7 @@ impl QueryExecutor for PooledExecutor {
         &self,
         context: &RequestContext,
         selector: &schema::CollectionSelector,
-    ) -> std::result::Result<Vec<schema::CollectionVersion>, TransactionError> {
+    ) -> crate::Result<Vec<schema::CollectionVersion>> {
         self.inner.get_collections_as(context, selector).await
     }
 
@@ -260,7 +251,7 @@ impl QueryExecutor for PooledExecutor {
         context: &RequestContext,
         patch: &str,
         migration: Option<lens::LensConfig>,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         self.inner
             .patch_collection_as(context, patch, migration)
             .await
@@ -273,7 +264,7 @@ impl QueryExecutor for PooledExecutor {
         name: Option<&str>,
         fields: Vec<schema::IndexedFieldDescription>,
         kind: schema::IndexKind,
-    ) -> std::result::Result<schema::IndexDescription, TransactionError> {
+    ) -> crate::Result<schema::IndexDescription> {
         self.inner
             .create_index_in_txn_as(context, collection, name, fields, kind)
             .await
@@ -284,7 +275,7 @@ impl QueryExecutor for PooledExecutor {
         context: &RequestContext,
         collection: &str,
         name: &str,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         self.inner
             .drop_index_in_txn_as(context, collection, name)
             .await
@@ -294,13 +285,10 @@ impl QueryExecutor for PooledExecutor {
         &self,
         context: &RequestContext,
         collection: &str,
-    ) -> std::result::Result<
-        (
-            schema::CollectionVersion,
-            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
-        ),
-        TransactionError,
-    > {
+    ) -> crate::Result<(
+        schema::CollectionVersion,
+        rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+    )> {
         self.inner.indexes_in_txn_as(context, collection).await
     }
 
@@ -308,7 +296,7 @@ impl QueryExecutor for PooledExecutor {
         &self,
         context: &RequestContext,
         version_id: &str,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         self.inner
             .set_active_collection_version_as(context, version_id)
             .await
@@ -319,7 +307,7 @@ impl QueryExecutor for PooledExecutor {
         context: &RequestContext,
         name: &str,
         filter: Option<&crate::documents::Filter>,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         self.inner
             .truncate_collection_as(context, name, filter)
             .await
@@ -330,7 +318,7 @@ impl QueryExecutor for PooledExecutor {
         context: &RequestContext,
         name: &str,
         doc_ids: &[document::DocID],
-    ) -> std::result::Result<usize, TransactionError> {
+    ) -> crate::Result<usize> {
         self.inner.purge_by_doc_ids_as(context, name, doc_ids).await
     }
 
@@ -339,14 +327,14 @@ impl QueryExecutor for PooledExecutor {
         context: &RequestContext,
         policy: &str,
         nonce: Option<acp::PolicyNonce>,
-    ) -> std::result::Result<String, TransactionError> {
+    ) -> crate::Result<String> {
         self.inner.add_dac_policy_as(context, policy, nonce).await
     }
 
     async fn list_dac_policies_as(
         &self,
         context: &RequestContext,
-    ) -> std::result::Result<Vec<acp::Policy>, TransactionError> {
+    ) -> crate::Result<Vec<acp::Policy>> {
         self.inner.list_dac_policies_as(context).await
     }
 
@@ -354,21 +342,18 @@ impl QueryExecutor for PooledExecutor {
         &self,
         context: &RequestContext,
         policy_id: &str,
-    ) -> std::result::Result<Option<acp::Policy>, TransactionError> {
+    ) -> crate::Result<Option<acp::Policy>> {
         self.inner.get_dac_policy_as(context, policy_id).await
     }
 
     async fn acp_light_client_status_as(
         &self,
         context: &RequestContext,
-    ) -> std::result::Result<acp::LightClientStatus, TransactionError> {
+    ) -> crate::Result<acp::LightClientStatus> {
         self.inner.acp_light_client_status_as(context).await
     }
 
-    async fn nac_status_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<acp::nac::NacStatus, TransactionError> {
+    async fn nac_status_as(&self, context: &RequestContext) -> crate::Result<acp::nac::NacStatus> {
         self.inner.nac_status_as(context).await
     }
 
@@ -376,21 +361,15 @@ impl QueryExecutor for PooledExecutor {
         &self,
         context: &RequestContext,
         subject: &str,
-    ) -> std::result::Result<Vec<acp::nac::PermissionProvenance>, TransactionError> {
+    ) -> crate::Result<Vec<acp::nac::PermissionProvenance>> {
         self.inner.explain_nac_subject_as(context, subject).await
     }
 
-    async fn disable_nac_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn disable_nac_as(&self, context: &RequestContext) -> crate::Result<()> {
         self.inner.disable_nac_as(context).await
     }
 
-    async fn re_enable_nac_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn re_enable_nac_as(&self, context: &RequestContext) -> crate::Result<()> {
         self.inner.re_enable_nac_as(context).await
     }
 
@@ -399,7 +378,7 @@ impl QueryExecutor for PooledExecutor {
         context: &RequestContext,
         relation: &str,
         target_actor: &str,
-    ) -> std::result::Result<bool, TransactionError> {
+    ) -> crate::Result<bool> {
         self.inner
             .add_nac_actor_relationship_as(context, relation, target_actor)
             .await
@@ -409,7 +388,7 @@ impl QueryExecutor for PooledExecutor {
         &self,
         context: &RequestContext,
         edge: &crate::txn::SourcePermission,
-    ) -> std::result::Result<bool, TransactionError> {
+    ) -> crate::Result<bool> {
         self.inner
             .change_nac_source_permission_as(context, edge)
             .await
@@ -420,7 +399,7 @@ impl QueryExecutor for PooledExecutor {
         context: &RequestContext,
         relation: &str,
         target_actor: &str,
-    ) -> std::result::Result<bool, TransactionError> {
+    ) -> crate::Result<bool> {
         self.inner
             .delete_nac_actor_relationship_as(context, relation, target_actor)
             .await
@@ -430,7 +409,7 @@ impl QueryExecutor for PooledExecutor {
         &self,
         context: &RequestContext,
         config: &str,
-    ) -> std::result::Result<String, TransactionError> {
+    ) -> crate::Result<String> {
         self.inner.set_migration_as(context, config).await
     }
 
@@ -438,14 +417,11 @@ impl QueryExecutor for PooledExecutor {
         &self,
         context: &RequestContext,
         config: lens::LensConfig,
-    ) -> std::result::Result<String, TransactionError> {
+    ) -> crate::Result<String> {
         self.inner.add_lens_as(context, config).await
     }
 
-    async fn list_lenses_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<String, TransactionError> {
+    async fn list_lenses_as(&self, context: &RequestContext) -> crate::Result<String> {
         self.inner.list_lenses_as(context).await
     }
 
@@ -454,7 +430,7 @@ impl QueryExecutor for PooledExecutor {
         context: &RequestContext,
         targets: Vec<String>,
         active_only: bool,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         self.inner
             .delete_collections_as(context, targets, active_only)
             .await
@@ -465,7 +441,7 @@ impl QueryExecutor for PooledExecutor {
         context: &RequestContext,
         version_id: &str,
         is_active: bool,
-    ) -> std::result::Result<schema::CollectionVersion, TransactionError> {
+    ) -> crate::Result<schema::CollectionVersion> {
         self.inner
             .set_collection_active_as(context, version_id, is_active)
             .await
@@ -479,7 +455,7 @@ impl QueryExecutor for PooledExecutor {
         public_key: &str,
         key_type: &str,
         caller: &acp::Identity,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         self.inner
             .verify_block_signature_as(context, document_acp, cid, public_key, key_type, caller)
             .await
@@ -519,6 +495,21 @@ impl QueryExecutor for PooledExecutor {
             }
         })
     }
+}
+
+trait OnPoolCallback<T, Fut>: FnOnce(Arc<dyn QueryExecutor>) -> Fut
+where
+    Fut: std::future::Future<Output = T> + 'static,
+    T: Send + 'static,
+{
+}
+
+impl<CallbackImplementation, T, Fut> OnPoolCallback<T, Fut> for CallbackImplementation
+where
+    Fut: std::future::Future<Output = T> + 'static,
+    T: Send + 'static,
+    CallbackImplementation: FnOnce(Arc<dyn QueryExecutor>) -> Fut + ?Sized,
+{
 }
 
 #[cfg(test)]

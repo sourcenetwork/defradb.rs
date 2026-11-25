@@ -54,7 +54,12 @@ async fn rpc_binds_response_and_requires_a_result() {
     ] {
         let (client, task) = server(http(&body.to_string())).await;
         let result = client.rpc::<Option<Value>>("test", json!([]), 4096).await;
-        assert!(matches!(result, Err(ClientError::InvalidResponse(_))));
+        assert!(matches!(
+            result,
+            Err(crate::ProviderError::Client(ClientError::InvalidResponse(
+                _
+            )))
+        ));
         assert_eq!(task.join().await.unwrap()["id"], 1);
     }
     let (client, task) = server(http(r#"{"jsonrpc":"2.0","id":1,"result":null}"#)).await;
@@ -75,7 +80,7 @@ async fn rpc_enforces_declared_and_streamed_byte_limits() {
         let (client, task) = server(response).await;
         assert!(matches!(
             client.rpc::<Value>("test", json!([]), 64).await,
-            Err(ClientError::InvalidResponse("response exceeds byte limit"))
+            Err(crate::ProviderError::Client(ClientError::InvalidResponse("response exceeds byte limit")))
         ));
         task.join().await.unwrap();
     }
@@ -97,7 +102,9 @@ async fn submission_id_must_match_locally_signed_bytes() {
         } else {
             assert!(matches!(
                 result,
-                Err(ClientError::InvalidResponse("submission ID mismatch"))
+                Err(crate::ProviderError::Client(ClientError::InvalidResponse(
+                    "submission ID mismatch"
+                )))
             ));
         }
         let request = task.join().await.unwrap();
@@ -120,8 +127,10 @@ async fn stalled_transport_times_out_and_transient_rpc_errors_are_retryable() {
         listener.accept()
     );
     let error = result.unwrap_err();
-    assert!(matches!(&error, ClientError::Http(error) if error.is_timeout()));
-    assert!(error.retryable());
+    assert!(
+        matches!(&error, crate::ProviderError::Client(ClientError::Http(error)) if error.is_timeout())
+    );
+    assert!(error.client_error().expect("client cause").retryable());
     drop(connection.unwrap());
     for (code, retryable) in [(-32000, true), (-32002, true), (-32602, false)] {
         let body = json!({"jsonrpc":"2.0", "id":1, "error":{"code":code,"message":"unavailable"}});
@@ -130,7 +139,10 @@ async fn stalled_transport_times_out_and_transient_rpc_errors_are_retryable() {
             .rpc::<Value>("test", json!([]), 4096)
             .await
             .unwrap_err();
-        assert_eq!(error.retryable(), retryable);
+        assert_eq!(
+            error.client_error().expect("client cause").retryable(),
+            retryable
+        );
         task.join().await.unwrap();
     }
 }
@@ -165,15 +177,15 @@ impl RpcTransport for Recorded {
         method: &'a str,
         params: Value,
         max_bytes: usize,
-    ) -> MaybeBoxFuture<'a, Result<Value, ClientError>> {
+    ) -> MaybeBoxFuture<'a, crate::Result<Value>> {
         self.calls.push((method.to_owned(), params, max_bytes));
         Box::pin(async move {
-            self.result
-                .clone()
-                .map_err(|(retryable, message)| ClientError::Transport {
+            self.result.clone().map_err(|(retryable, message)| {
+                crate::ProviderError::Client(ClientError::Transport {
                     retryable,
                     message: message.to_owned(),
                 })
+            })
         })
     }
 }
@@ -194,7 +206,9 @@ async fn injected_transport_keeps_the_submission_and_receipt_checks() {
         } else {
             assert!(matches!(
                 result,
-                Err(ClientError::InvalidResponse("submission ID mismatch"))
+                Err(crate::ProviderError::Client(ClientError::InvalidResponse(
+                    "submission ID mismatch"
+                )))
             ));
         }
         assert_eq!(
@@ -244,7 +258,7 @@ async fn injected_transport_keeps_the_submission_and_receipt_checks() {
     let client = VeraRsClient::with_transport(Recorded::answering(Ok(uncertified)));
     assert!(matches!(
         client.receipt(hash, &trusted).await,
-        Err(ClientError::Receipt(_))
+        Err(crate::ProviderError::Client(ClientError::Receipt(_)))
     ));
 }
 
@@ -259,7 +273,13 @@ async fn transport_failures_say_whether_the_call_may_be_sent_again() {
             .rpc::<Value>("test", json!([]), 4096)
             .await
             .unwrap_err();
-        assert!(matches!(&error, ClientError::Transport { .. }));
-        assert_eq!(error.retryable(), retryable);
+        assert!(matches!(
+            &error,
+            crate::ProviderError::Client(ClientError::Transport { .. })
+        ));
+        assert_eq!(
+            error.client_error().expect("client cause").retryable(),
+            retryable
+        );
     }
 }

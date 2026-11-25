@@ -22,16 +22,18 @@ fn report_slow_phase(operation: &'static str, phase: &'static str, started: Inst
 
 /// Runs `job` until it finishes or `timeout` passes, when the job is dropped
 /// and the request fails.
-async fn within<F>(
-    timeout: Option<Duration>,
-    job: F,
-) -> std::result::Result<F::Output, TransactionError>
+async fn within<F>(timeout: Option<Duration>, job: F) -> query::Result<F::Output>
 where
     F: std::future::Future,
 {
     query::runner::within_deadline(timeout, job)
         .await
-        .map_err(TransactionError::execution)
+        .map_err(|error| match error {
+            query::error::QueryError::Deadline(message) => {
+                TransactionError::execution(message).into()
+            }
+            other => other,
+        })
 }
 
 impl<S> DbTransactionRegistry<S>
@@ -72,26 +74,32 @@ where
         &self,
         owner: &RequestContext,
         edge: query::txn::SourcePermission,
-    ) -> std::result::Result<bool, TransactionError> {
-        let id = owner
-            .txn()
-            .ok_or_else(|| TransactionError::operation("an explicit transaction is required"))?;
+    ) -> crate::Result<bool> {
+        let id = owner.txn().ok_or_else(|| {
+            Error::Transaction(
+                TransactionError::operation("an explicit transaction is required").into(),
+            )
+        })?;
         let handle = TransactionHandle::new(id.to_string());
         let inputs = query::prepared::PreparedInputMemo::default();
         loop {
-            let job = query::txn::host_source_permission_job(
-                owner.clone(),
-                edge.clone(),
-                inputs.clone(),
-            )?;
-            match self.run_as(owner, &handle, None, job).await? {
-                Err(TransactionError::NeedsInput(request)) => inputs
-                    .answer_wave(&request, |wave| {
-                        self.db.resolve_projection_inputs(owner, &inputs, wave)
-                    })
-                    .await
-                    .map_err(|error| TransactionError::operation(error.to_string()))?,
-                done => return done,
+            let job =
+                query::txn::host_source_permission_job(owner.clone(), edge.clone(), inputs.clone())
+                    .map_err(Error::Transaction)?;
+            match self
+                .run_as(owner, &handle, None, job)
+                .await
+                .map_err(Error::Transaction)?
+            {
+                Err(query::QueryError::Transaction(TransactionError::NeedsInput(request))) => {
+                    inputs
+                        .answer_wave(&request, |wave| {
+                            self.db.resolve_projection_inputs(owner, &inputs, wave)
+                        })
+                        .await
+                        .map_err(Error::Transaction)?
+                }
+                done => return done.map_err(Error::Transaction),
             }
         }
     }
@@ -106,11 +114,11 @@ where
         id: TxnId,
         error: crate::txn::owner::Unavailable,
         handle: &TransactionHandle,
-    ) -> TransactionError {
+    ) -> query::QueryError {
         let error = unavailable(error, handle);
-        if !matches!(error, TransactionError::NotFound(_)) {
+        let query::QueryError::Transaction(error @ TransactionError::NotFound(_)) = error else {
             return error;
-        }
+        };
         let retained = self
             .owners()
             .ok()
@@ -118,7 +126,7 @@ where
         error.with_commit_outcome(match retained {
             Some(crate::txn::owner::Outcome::Aborted) => defra_core::CommitOutcome::NotCommitted,
             _ => defra_core::CommitOutcome::Indeterminate,
-        })
+        }).into()
     }
 }
 
@@ -134,10 +142,7 @@ where
         }
     }
 
-    async fn begin(
-        &self,
-        readonly: bool,
-    ) -> std::result::Result<TransactionHandle, TransactionError> {
+    async fn begin(&self, readonly: bool) -> query::Result<TransactionHandle> {
         self.begin_as(&RequestContext::ambient(), readonly).await
     }
 
@@ -145,7 +150,7 @@ where
         &self,
         context: &RequestContext,
         readonly: bool,
-    ) -> std::result::Result<TransactionHandle, TransactionError> {
+    ) -> query::Result<TransactionHandle> {
         let queued = Instant::now();
         let db = self.db.clone();
         let broadcaster = self.broadcaster.clone();
@@ -173,7 +178,7 @@ where
         handle: &TransactionHandle,
         timeout: Option<Duration>,
         job: TxnJob<T>,
-    ) -> std::result::Result<T, TransactionError>
+    ) -> query::Result<T>
     where
         T: MaybeSend + 'static,
     {
@@ -187,7 +192,7 @@ where
         handle: &TransactionHandle,
         timeout: Option<Duration>,
         job: TxnJob<T>,
-    ) -> std::result::Result<T, TransactionError>
+    ) -> query::Result<T>
     where
         T: MaybeSend + 'static,
     {
@@ -212,11 +217,7 @@ where
             .map_err(|error| unavailable(error, handle))?
     }
 
-    async fn read<T>(
-        &self,
-        timeout: Option<Duration>,
-        job: TxnJob<T>,
-    ) -> std::result::Result<T, TransactionError>
+    async fn read<T>(&self, timeout: Option<Duration>, job: TxnJob<T>) -> query::Result<T>
     where
         T: MaybeSend + 'static,
     {
@@ -228,7 +229,7 @@ where
         context: &RequestContext,
         timeout: Option<Duration>,
         job: TxnJob<T>,
-    ) -> std::result::Result<T, TransactionError>
+    ) -> query::Result<T>
     where
         T: MaybeSend + 'static,
     {
@@ -259,10 +260,7 @@ where
             .map_err(|error| TransactionError::execution(error.to_string()))?
     }
 
-    async fn commit(
-        &self,
-        handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn commit(&self, handle: &TransactionHandle) -> query::Result<()> {
         self.commit_as(&RequestContext::ambient(), handle).await
     }
 
@@ -270,7 +268,7 @@ where
         &self,
         context: &RequestContext,
         handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> query::Result<()> {
         let id = TxnId::parse(handle).ok_or_else(|| {
             TransactionError::not_found(format!("transaction '{handle}' not found"))
         })?;
@@ -311,7 +309,7 @@ where
         &self,
         context: &RequestContext,
         handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> query::Result<()> {
         let id = TxnId::parse(handle).ok_or_else(|| {
             TransactionError::not_found(format!("transaction '{handle}' not found"))
         })?;
@@ -352,7 +350,7 @@ where
         &self,
         context: &RequestContext,
         handle: &TransactionHandle,
-    ) -> std::result::Result<Vec<query::prepared::PreparedInputRequest>, TransactionError> {
+    ) -> query::Result<Vec<query::prepared::PreparedInputRequest>> {
         let id = TxnId::parse(handle).ok_or_else(|| {
             TransactionError::not_found(format!("transaction '{handle}' not found"))
         })?;
@@ -409,7 +407,7 @@ where
         context: &RequestContext,
         handle: &TransactionHandle,
         confirmations: Vec<query::txn::OwnerAnswer>,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> query::Result<()> {
         let id = TxnId::parse(handle).ok_or_else(|| {
             TransactionError::not_found(format!("transaction '{handle}' not found"))
         })?;
@@ -446,7 +444,7 @@ where
         &self,
         context: &RequestContext,
         sdl: &str,
-    ) -> std::result::Result<Vec<schema::CollectionVersion>, TransactionError> {
+    ) -> query::Result<Vec<schema::CollectionVersion>> {
         let id = context_txn(context)?;
         self.add_collection(context, &id, sdl)
             .await
@@ -457,7 +455,7 @@ where
         &self,
         context: &RequestContext,
         selector: &schema::CollectionSelector,
-    ) -> std::result::Result<Vec<schema::CollectionVersion>, TransactionError> {
+    ) -> query::Result<Vec<schema::CollectionVersion>> {
         let Some(id) = context.txn() else {
             return self
                 .db
@@ -481,7 +479,7 @@ where
         context: &RequestContext,
         patch: &str,
         migration: Option<lens::LensConfig>,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> query::Result<()> {
         if let Some(id) = context.txn() {
             return self
                 .patch_collection_in_txn(context, &id.to_string(), patch, migration)
@@ -501,7 +499,7 @@ where
         name: Option<&str>,
         fields: Vec<schema::IndexedFieldDescription>,
         kind: schema::IndexKind,
-    ) -> std::result::Result<schema::IndexDescription, TransactionError> {
+    ) -> query::Result<schema::IndexDescription> {
         let id = context_txn(context)?;
         self.create_index_in_txn(context, &id, collection, name, fields, kind)
             .await
@@ -513,7 +511,7 @@ where
         context: &RequestContext,
         collection: &str,
         name: &str,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> query::Result<()> {
         let id = context_txn(context)?;
         self.drop_index_in_txn(context, &id, collection, name)
             .await
@@ -524,13 +522,10 @@ where
         &self,
         context: &RequestContext,
         collection: &str,
-    ) -> std::result::Result<
-        (
-            schema::CollectionVersion,
-            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
-        ),
-        TransactionError,
-    > {
+    ) -> query::Result<(
+        schema::CollectionVersion,
+        rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+    )> {
         let id = context_txn(context)?;
         self.indexes_in_txn(context, &id, collection)
             .await
@@ -542,11 +537,13 @@ where
         context: &RequestContext,
         name: &str,
         filter: Option<&query::documents::Filter>,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> query::Result<()> {
         self.db
             .truncate_collection_as(context, name, filter)
             .await
-            .map_err(|error| TransactionError::operation(error.to_string()))
+            .map_err(|error| {
+                query::QueryError::from(TransactionError::operation(error.to_string()))
+            })
     }
 
     async fn purge_by_doc_ids_as(
@@ -554,10 +551,12 @@ where
         context: &RequestContext,
         name: &str,
         doc_ids: &[document::DocID],
-    ) -> std::result::Result<usize, TransactionError> {
+    ) -> query::Result<usize> {
         DbTransactionRegistry::purge_by_doc_ids_as(self, context, name, doc_ids)
             .await
-            .map_err(|error| TransactionError::operation(error.to_string()))
+            .map_err(|error| {
+                query::QueryError::from(TransactionError::operation(error.to_string()))
+            })
     }
 
     async fn add_dac_policy_as(
@@ -565,7 +564,7 @@ where
         context: &RequestContext,
         policy: &str,
         nonce: Option<acp::PolicyNonce>,
-    ) -> std::result::Result<String, TransactionError> {
+    ) -> query::Result<String> {
         let added = match nonce {
             Some(nonce) => {
                 self.db
@@ -574,72 +573,70 @@ where
             }
             None => self.db.add_dac_policy_as(context, policy).await,
         };
-        added.map_err(|error| TransactionError::operation(error.to_string()))
+        added.map_err(|error| TransactionError::operation(error.to_string()).into())
     }
 
     async fn list_dac_policies_as(
         &self,
         context: &RequestContext,
-    ) -> std::result::Result<Vec<acp::Policy>, TransactionError> {
+    ) -> query::Result<Vec<acp::Policy>> {
         self.db
             .list_dac_policies_as(context)
             .await
-            .map_err(|error| TransactionError::operation(error.to_string()))
+            .map_err(|error| {
+                query::QueryError::from(TransactionError::operation(error.to_string()))
+            })
     }
 
     async fn get_dac_policy_as(
         &self,
         context: &RequestContext,
         policy_id: &str,
-    ) -> std::result::Result<Option<acp::Policy>, TransactionError> {
+    ) -> query::Result<Option<acp::Policy>> {
         self.db
             .get_dac_policy_as(context, policy_id)
             .await
-            .map_err(|error| TransactionError::operation(error.to_string()))
+            .map_err(|error| {
+                query::QueryError::from(TransactionError::operation(error.to_string()))
+            })
     }
 
     async fn acp_light_client_status_as(
         &self,
         context: &RequestContext,
-    ) -> std::result::Result<acp::LightClientStatus, TransactionError> {
+    ) -> query::Result<acp::LightClientStatus> {
         self.db
             .acp_light_client_status_as(context)
             .await
-            .map_err(|error| TransactionError::operation(error.to_string()))
+            .map_err(|error| {
+                query::QueryError::from(TransactionError::operation(error.to_string()))
+            })
     }
 
-    async fn nac_status_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<acp::nac::NacStatus, TransactionError> {
-        self.db
-            .nac_status_as(context)
-            .await
-            .map_err(|error| TransactionError::operation(error.to_string()))
+    async fn nac_status_as(&self, context: &RequestContext) -> query::Result<acp::nac::NacStatus> {
+        self.db.nac_status_as(context).await.map_err(|error| {
+            query::QueryError::from(TransactionError::operation(error.to_string()))
+        })
     }
 
     async fn explain_nac_subject_as(
         &self,
         context: &RequestContext,
         subject: &str,
-    ) -> std::result::Result<Vec<acp::nac::PermissionProvenance>, TransactionError> {
+    ) -> query::Result<Vec<acp::nac::PermissionProvenance>> {
         self.db
             .explain_nac_subject_as(context, subject)
             .await
-            .map_err(|error| TransactionError::operation(error.to_string()))
+            .map_err(|error| {
+                query::QueryError::from(TransactionError::operation(error.to_string()))
+            })
     }
 
-    async fn disable_nac_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn disable_nac_as(&self, context: &RequestContext) -> query::Result<()> {
         self.db.disable_nac_as(context).await.map_err(nac_error)
     }
 
-    async fn re_enable_nac_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn re_enable_nac_as(&self, context: &RequestContext) -> query::Result<()> {
         self.db.re_enable_nac_as(context).await.map_err(nac_error)
     }
 
@@ -648,7 +645,7 @@ where
         context: &RequestContext,
         relation: &str,
         target_actor: &str,
-    ) -> std::result::Result<bool, TransactionError> {
+    ) -> query::Result<bool> {
         self.db
             .add_nac_actor_relationship_as(context, relation, target_actor)
             .await
@@ -659,7 +656,7 @@ where
         &self,
         context: &RequestContext,
         edge: &query::txn::SourcePermission,
-    ) -> std::result::Result<bool, TransactionError> {
+    ) -> query::Result<bool> {
         let id = context
             .txn()
             .ok_or_else(|| TransactionError::operation("an explicit transaction is required"))?;
@@ -673,7 +670,7 @@ where
         context: &RequestContext,
         relation: &str,
         target_actor: &str,
-    ) -> std::result::Result<bool, TransactionError> {
+    ) -> query::Result<bool> {
         self.db
             .delete_nac_actor_relationship_as(context, relation, target_actor)
             .await
@@ -684,7 +681,7 @@ where
         &self,
         context: &RequestContext,
         version_id: &str,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> query::Result<()> {
         let Some(id) = context.txn() else {
             return self
                 .db
@@ -702,7 +699,7 @@ where
         &self,
         context: &RequestContext,
         config: &str,
-    ) -> std::result::Result<String, TransactionError> {
+    ) -> query::Result<String> {
         let config: lens::LensConfig = serde_json::from_str(config).map_err(|e| {
             TransactionError::operation(format!("failed to parse lens config: {e}"))
         })?;
@@ -722,7 +719,7 @@ where
         &self,
         context: &RequestContext,
         config: lens::LensConfig,
-    ) -> std::result::Result<String, TransactionError> {
+    ) -> query::Result<String> {
         let transform = match context.txn() {
             Some(id) => {
                 self.add_lens_in_txn_as(context, &id.to_string(), config)
@@ -735,10 +732,7 @@ where
             .map_err(operation_error)
     }
 
-    async fn list_lenses_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<String, TransactionError> {
+    async fn list_lenses_as(&self, context: &RequestContext) -> query::Result<String> {
         let lenses = match context.txn() {
             Some(id) => self.list_lenses_in_txn_as(context, &id.to_string()).await,
             None => self.db.list_lenses_as(context).await,
@@ -757,7 +751,7 @@ where
         context: &RequestContext,
         targets: Vec<String>,
         active_only: bool,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> query::Result<()> {
         let id = context_txn(context)?;
         self.delete_collections_in_txn_as(context, &id, targets, active_only)
             .await
@@ -769,7 +763,7 @@ where
         context: &RequestContext,
         version_id: &str,
         is_active: bool,
-    ) -> std::result::Result<schema::CollectionVersion, TransactionError> {
+    ) -> query::Result<schema::CollectionVersion> {
         let id = context_txn(context)?;
         self.set_collection_active_in_txn_as(context, &id, version_id, is_active)
             .await
@@ -784,16 +778,16 @@ where
         public_key: &str,
         key_type: &str,
         caller: &acp::Identity,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> query::Result<()> {
         let id = context_txn(context)?;
         let key_type = match key_type {
             "ed25519" => crypto::KeyType::Ed25519,
             "secp256k1" => crypto::KeyType::Secp256k1,
             "secp256r1" => crypto::KeyType::Secp256r1,
             other => {
-                return Err(TransactionError::operation(format!(
-                    "unsupported key type: {other}"
-                )))
+                return Err(
+                    TransactionError::operation(format!("unsupported key type: {other}")).into(),
+                )
             }
         };
         self.verify_block_signature_in_txn_as(
@@ -809,10 +803,7 @@ where
         .map_err(operation_error)
     }
 
-    async fn discard(
-        &self,
-        handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn discard(&self, handle: &TransactionHandle) -> query::Result<()> {
         self.discard_as(&RequestContext::ambient(), handle).await
     }
 
@@ -820,7 +811,7 @@ where
         &self,
         context: &RequestContext,
         handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> query::Result<()> {
         let id = TxnId::parse(handle).ok_or_else(|| {
             TransactionError::not_found(format!("transaction '{handle}' not found"))
         })?;
@@ -846,9 +837,9 @@ where
                             }
                         })
                         .map_err(|error| {
-                            TransactionError::execution(format!(
+                            query::QueryError::from(TransactionError::execution(format!(
                                 "discard error for transaction '{label}': {error}"
-                            ))
+                            )))
                         })
                 })
             })
@@ -860,7 +851,7 @@ where
         &self,
         context: &RequestContext,
         handle: &TransactionHandle,
-    ) -> std::result::Result<TransactionOutcome, TransactionError> {
+    ) -> query::Result<TransactionOutcome> {
         let id = TxnId::parse(handle).ok_or_else(|| {
             TransactionError::not_found(format!("transaction '{handle}' not found"))
         })?;
@@ -874,7 +865,9 @@ where
                 crate::txn::owner::Outcome::Aborted => TransactionOutcome::Aborted,
                 crate::txn::owner::Outcome::Indeterminate => TransactionOutcome::Indeterminate,
             })
-            .ok_or_else(|| TransactionError::not_found(format!("transaction '{handle}' not found")))
+            .ok_or_else(|| {
+                TransactionError::not_found(format!("transaction '{handle}' not found")).into()
+            })
     }
 }
 
@@ -883,55 +876,64 @@ where
 /// the commit may have landed. Every other failure refused the commit before
 /// anything of it was durable, so it reports `aborted`, the outcome the
 /// registry retains for it (`defra.txn.commit_outcome.not_committed`).
-fn commit_error(handle: &str, error: crate::error::Error) -> TransactionError {
+fn commit_error(handle: &str, error: crate::error::Error) -> query::QueryError {
+    let error = match error {
+        crate::Error::QueryBoundary(source) | crate::Error::Transaction(source) => return source,
+        error => error,
+    };
     let message = format!("commit error for transaction '{handle}': {error}");
     if error.is_txn_conflict() {
         TransactionError::conflict(message)
     } else {
         match crate::error::transaction_error(error) {
-            TransactionError::Storage(storage::Error::Io(cause)) => {
+            query::QueryError::Transaction(TransactionError::Storage(storage::Error::Io(cause))) => {
                 TransactionError::Storage(storage::Error::Io(
                     cause
                         .before_commit()
                         .with_context(format!("commit error for transaction '{handle}'")),
                 ))
             }
-            indeterminate @ TransactionError::Storage(storage::Error::CommitIndeterminate(_)) => {
-                indeterminate
-            }
+            query::QueryError::Transaction(indeterminate @ TransactionError::Storage(
+                storage::Error::CommitIndeterminate(_),
+            )) => indeterminate,
             _ => TransactionError::commit_refused(message),
         }
     }
+    .into()
 }
 
 /// The transaction `context` runs in, as the text the registry's tables key
 /// on; a context without one names no transaction.
-fn context_txn(context: &RequestContext) -> std::result::Result<String, TransactionError> {
+fn context_txn(context: &RequestContext) -> query::Result<String> {
     context
         .txn()
         .map(|id| id.to_string())
-        .ok_or_else(|| TransactionError::not_found("the request carries no transaction"))
+        .ok_or_else(|| TransactionError::not_found("the request carries no transaction").into())
 }
 
 /// A NAC write that lost every try as a conflict, so the caller may run it
 /// again; any other failure in the words the core gave it.
-fn nac_error(error: crate::NodeAcpError) -> TransactionError {
+fn nac_error(error: crate::Error) -> query::QueryError {
+    let error = crate::NodeAcpError::from(error);
     match error.is_conflict() {
         true => TransactionError::conflict(error.to_string()),
         false => TransactionError::operation(error.to_string()),
     }
+    .into()
 }
 
 /// A refused operation inside a transaction, in the words the core gave it;
 /// a missing or foreign transaction keeps its own variant.
-fn operation_error(error: crate::error::Error) -> TransactionError {
+fn operation_error(error: crate::error::Error) -> query::QueryError {
     match error {
+        crate::Error::QueryBoundary(source) | crate::Error::Transaction(source) => return source,
         crate::error::Error::TransactionNotFound(message) => TransactionError::not_found(message),
         crate::error::Error::AddCollection(crate::AddCollectionError::UnsupportedFieldType(
             refusals,
         )) => TransactionError::UnsupportedFieldType(refusals),
         other => TransactionError::operation(other.to_string()),
     }
+    .into()
 }
 
 #[cfg(test)]

@@ -60,7 +60,7 @@ impl Op for AddCollection {
         }
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         let (node, scope) = (
             state.node_on(self.common.node())?,
@@ -76,7 +76,7 @@ impl Op for AddCollection {
 impl AddCollection {
     /// The collections an HTTP or CLI add printed, as the in-process add
     /// returns them, when the action checks them.
-    fn printed(&self, output: Value) -> Result<Value, Failure> {
+    fn printed(&self, output: Value) -> crate::Result<Value> {
         if self.expected_results.is_null() {
             return Ok(json!({}));
         }
@@ -86,7 +86,7 @@ impl AddCollection {
     }
 
     /// Fails on the Rust-only directives a Go node does not know.
-    fn check_go(&self, state: &State) -> Result<(), Failure> {
+    fn check_go(&self, state: &State) -> crate::Result<()> {
         let go = state.node(self.common.node())?.is_go();
         match go && self.sdl.as_str().contains("@chunk") {
             true => Err(Failure::unsupported(format!(
@@ -128,7 +128,7 @@ impl CliRun for AddCollection {
         crate::scenario::execute_with(self, state, |action, state| {
             let identity = action.common.client_identity(Self::name())?;
             state
-                .defra_client_as(
+                .defra_client_as_harness(
                     action.common.node(),
                     action.txn,
                     identity,

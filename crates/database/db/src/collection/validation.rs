@@ -126,7 +126,7 @@ impl Collection {
         checked: F,
     ) -> Result<()>
     where
-        F: Fn(&str) -> bool,
+        F: ValidateImmutableFieldsCallback,
     {
         for field_def in self
             .def
@@ -401,4 +401,11 @@ fn is_empty_array(value: &NormalValue) -> bool {
         NormalValue::JsonArray(arr) => arr.is_empty(),
         _ => false,
     }
+}
+
+trait ValidateImmutableFieldsCallback: Fn(&str) -> bool {}
+
+impl<CallbackImplementation> ValidateImmutableFieldsCallback for CallbackImplementation where
+    CallbackImplementation: Fn(&str) -> bool + ?Sized
+{
 }

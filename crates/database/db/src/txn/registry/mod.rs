@@ -234,9 +234,7 @@ where
     async fn in_txn<T, W>(&self, context: &RequestContext, txn_id: &str, work: W) -> Result<T>
     where
         T: MaybeSend + 'static,
-        W: for<'t> FnOnce(&'t mut OwnedTxn<S>) -> LocalBoxFuture<'t, Result<T>>
-            + MaybeSend
-            + 'static,
+        W: InTxnCallback<S, T> + MaybeSend + 'static,
     {
         self.in_txn_for(context, context, txn_id, work).await
     }
@@ -299,13 +297,14 @@ where
 type Caller = Option<String>;
 
 /// A registry error, as the query layer reports it.
-fn unavailable(error: Unavailable, handle: &query::txn::TransactionHandle) -> TransactionError {
+fn unavailable(error: Unavailable, handle: &query::txn::TransactionHandle) -> query::QueryError {
     match error {
         Unavailable::NotFound => {
             TransactionError::not_found(format!("transaction '{handle}' not found"))
         }
         other => TransactionError::execution(other.to_string()),
     }
+    .into()
 }
 
 /// The pool a registry built without one runs on: the database's, else the
@@ -314,7 +313,7 @@ fn pool_of<S>(db: &DB<S>) -> std::result::Result<workers::Pool, workers::Error>
 where
     S: Store,
 {
-    db.pool_or_default()
+    db.resolve_pool()
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -343,4 +342,21 @@ where
     K: Clone + PartialEq + Send + Sync + 'static,
 {
     Ok(Owners::here(Arc::clone(fences)))
+}
+
+trait InTxnCallback<S, T>:
+    for<'input> FnOnce(&'input mut OwnedTxn<S>) -> LocalBoxFuture<'input, Result<T>>
+where
+    S: Store + 'static,
+    T: MaybeSend + 'static,
+{
+}
+
+impl<CallbackImplementation, S, T> InTxnCallback<S, T> for CallbackImplementation
+where
+    S: Store + 'static,
+    T: MaybeSend + 'static,
+    CallbackImplementation:
+        for<'input> FnOnce(&'input mut OwnedTxn<S>) -> LocalBoxFuture<'input, Result<T>> + ?Sized,
+{
 }

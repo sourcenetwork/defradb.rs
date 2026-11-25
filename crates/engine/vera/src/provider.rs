@@ -66,8 +66,30 @@ pub struct AcpLightClientStatus {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ProviderError {
+    #[error(transparent)]
+    Client(#[from] crate::vera_rs::ClientError),
+
+    #[error(transparent)]
+    Signer(#[from] crate::vera_rs::SignerError),
+
+    #[error(transparent)]
+    Bearer(#[from] crate::vera_rs::BearerError),
+
+    #[error("{operation}: {source}")]
+    Delegation {
+        operation: &'static str,
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+
     #[error("query error: {0}")]
     Query(String),
+
+    #[error("query error: {0}")]
+    PolicyId(#[from] vera_delegation::PolicyIdError),
+
+    #[error("config error: {0}")]
+    Command(#[source] vera_delegation::CommandError),
 
     #[error("transaction error: {0}")]
     Transaction(String),
@@ -97,14 +119,23 @@ pub enum ProviderError {
     DelegationOutsideWindow(acp::DelegationWindow),
 }
 
+impl ProviderError {
+    pub(crate) fn client_error(&self) -> Option<&crate::vera_rs::ClientError> {
+        match self {
+            Self::Client(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
 /// A command that cannot be typed, encoded or digested, with the text the
 /// provider always gave it: a policy identifier that names no policy is a
 /// query error, anything else a configuration error.
 impl From<vera_delegation::CommandError> for ProviderError {
     fn from(error: vera_delegation::CommandError) -> Self {
         match error {
-            vera_delegation::CommandError::PolicyId(_) => Self::Query(error.to_string()),
-            other => Self::Config(other.to_string()),
+            vera_delegation::CommandError::PolicyId(source) => Self::PolicyId(source),
+            source => Self::Command(source),
         }
     }
 }
@@ -170,7 +201,7 @@ pub trait VeraProvider: MaybeSendSync {
 
     fn authorized_account(&self) -> String;
 
-    async fn create_bearer_token(&self, did: &str) -> Result<String, ProviderError>;
+    async fn create_bearer_token(&self, did: &str) -> crate::Result<String>;
 
     /// [`Self::create_bearer_token`] for `did` acting in the request
     /// `context` serves, which may carry the token `did` authenticated with
@@ -179,7 +210,7 @@ pub trait VeraProvider: MaybeSendSync {
         &self,
         _context: &defra_core::RequestContext,
         did: &str,
-    ) -> Result<String, ProviderError> {
+    ) -> crate::Result<String> {
         self.create_bearer_token(did).await
     }
 
@@ -223,7 +254,7 @@ pub trait VeraProvider: MaybeSendSync {
 
     /// The request that submits `calls` in order, applied together or not
     /// at all: one command alone, several in one batch.
-    fn owed_request(&self, calls: &[OwedCall<'_>]) -> Result<Vec<u8>, ProviderError> {
+    fn owed_request(&self, calls: &[OwedCall<'_>]) -> crate::Result<Vec<u8>> {
         let _ = calls;
         Err(ProviderError::Unsupported(
             "this provider journals no requests".into(),
@@ -232,7 +263,7 @@ pub trait VeraProvider: MaybeSendSync {
 
     /// The worker's next sequence: every request journaled from now on is
     /// numbered from it, and every one resolved before below it.
-    async fn owed_request_floor(&self) -> Result<u64, ProviderError> {
+    async fn owed_request_floor(&self) -> crate::Result<u64> {
         Err(ProviderError::Unsupported(
             "this provider journals no requests".into(),
         ))
@@ -241,7 +272,7 @@ pub trait VeraProvider: MaybeSendSync {
     /// Have the worker journal `request`, resolving first one it already
     /// journals (and noting that one's outcome), and return its transaction
     /// hash. A request the journal holds already is kept as it is.
-    async fn journal_owed_request(&self, request: &[u8]) -> Result<String, ProviderError> {
+    async fn journal_owed_request(&self, request: &[u8]) -> crate::Result<String> {
         let _ = request;
         Err(ProviderError::Unsupported(
             "this provider journals no requests".into(),
@@ -258,7 +289,7 @@ pub trait VeraProvider: MaybeSendSync {
         digest: &str,
         tx: Option<&str>,
         floor: Option<u64>,
-    ) -> Result<OwedRequestOutcome, ProviderError> {
+    ) -> crate::Result<OwedRequestOutcome> {
         let _ = (digest, tx, floor);
         Err(ProviderError::Unsupported(
             "this provider journals no requests".into(),
@@ -274,7 +305,7 @@ pub trait VeraProvider: MaybeSendSync {
         &self,
         policy_yaml: &str,
         nonce: Option<acp::PolicyNonce>,
-    ) -> Result<String, ProviderError>;
+    ) -> crate::Result<String>;
 
     /// Register `object_id` with the token's actor as its owner, together
     /// with `relationships`, what the document carries through its
@@ -287,7 +318,7 @@ pub trait VeraProvider: MaybeSendSync {
         resource: &str,
         object_id: &str,
         relationships: &[acp::DerivedRelationship],
-    ) -> Result<(), ProviderError>;
+    ) -> crate::Result<()>;
 
     /// Register each of `objects` under `bearer_token` in one request the
     /// provider applies in order, all or none, at most
@@ -298,7 +329,7 @@ pub trait VeraProvider: MaybeSendSync {
         &self,
         bearer_token: &str,
         objects: &[acp::AcpObject<'_>],
-    ) -> Result<(), ProviderError> {
+    ) -> crate::Result<()> {
         let _ = (bearer_token, objects);
         Err(ProviderError::Unsupported(
             "this provider registers one object per request".into(),
@@ -311,7 +342,7 @@ pub trait VeraProvider: MaybeSendSync {
         policy_id: &str,
         resource: &str,
         object_id: &str,
-    ) -> Result<(), ProviderError>;
+    ) -> crate::Result<()>;
 
     /// Give the object to `new_owner` under `bearer_token`, its owner's.
     /// A provider that moves no object between owners refuses it as
@@ -323,7 +354,7 @@ pub trait VeraProvider: MaybeSendSync {
         resource: &str,
         object_id: &str,
         new_owner: &str,
-    ) -> Result<(), ProviderError> {
+    ) -> crate::Result<()> {
         let _ = (bearer_token, policy_id, resource, object_id, new_owner);
         Err(ProviderError::Unsupported(
             "this provider moves no object to another owner".into(),
@@ -338,7 +369,7 @@ pub trait VeraProvider: MaybeSendSync {
         object_id: &str,
         relation: &str,
         subject: &SubjectRef,
-    ) -> Result<bool, ProviderError>;
+    ) -> crate::Result<bool>;
 
     async fn delete_relationship(
         &self,
@@ -348,7 +379,7 @@ pub trait VeraProvider: MaybeSendSync {
         object_id: &str,
         relation: &str,
         subject: &SubjectRef,
-    ) -> Result<bool, ProviderError>;
+    ) -> crate::Result<bool>;
 
     /// Emit a structured cross-object (object-edge) or userset subject to the
     /// backend, routed by `kind` per the frozen cross-object wire contract
@@ -369,7 +400,7 @@ pub trait VeraProvider: MaybeSendSync {
         subject_resource: &str,
         subject_object_id: &str,
         subject_relation: &str,
-    ) -> Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         let _ = (
             policy_id,
             resource,
@@ -399,7 +430,7 @@ pub trait VeraProvider: MaybeSendSync {
         subject_resource: &str,
         subject_object_id: &str,
         subject_relation: &str,
-    ) -> Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         let _ = (
             policy_id,
             resource,
@@ -431,7 +462,7 @@ pub trait VeraProvider: MaybeSendSync {
         subject_resource: &str,
         subject_object_id: &str,
         subject_relation: &str,
-    ) -> Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         let _ = (
             bearer_token,
             policy_id,
@@ -462,7 +493,7 @@ pub trait VeraProvider: MaybeSendSync {
         subject_resource: &str,
         subject_object_id: &str,
         subject_relation: &str,
-    ) -> Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         let _ = (
             bearer_token,
             policy_id,
@@ -479,23 +510,20 @@ pub trait VeraProvider: MaybeSendSync {
         ))
     }
 
-    async fn query_policy(
-        &self,
-        policy_id: &str,
-    ) -> Result<Option<ProviderPolicyInfo>, ProviderError>;
+    async fn query_policy(&self, policy_id: &str) -> crate::Result<Option<ProviderPolicyInfo>>;
 
     async fn query_object_owner(
         &self,
         policy_id: &str,
         resource: &str,
         object_id: &str,
-    ) -> Result<(bool, String), ProviderError>;
+    ) -> crate::Result<(bool, String)>;
 
     /// Read complete assignment evidence. Callers must authorize its disclosure.
     async fn read_certified_assignments(
         &self,
         _query: AssignmentQuery<'_>,
-    ) -> Result<CertifiedAssignments, ProviderError> {
+    ) -> crate::Result<CertifiedAssignments> {
         Err(ProviderError::Unsupported(
             "certified assignment discovery".into(),
         ))
@@ -504,7 +532,7 @@ pub trait VeraProvider: MaybeSendSync {
     async fn query_actor_relationship(
         &self,
         _query: ActorRelationshipQuery<'_>,
-    ) -> Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         Err(ProviderError::Unsupported(
             "verified exact actor relationship observation".into(),
         ))
@@ -513,7 +541,7 @@ pub trait VeraProvider: MaybeSendSync {
     async fn verify_transport_sentinel(
         &self,
         _query: &acp::TransportSentinelQuery,
-    ) -> Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         Err(ProviderError::Unsupported(
             "verified transport sentinel".into(),
         ))
@@ -523,7 +551,7 @@ pub trait VeraProvider: MaybeSendSync {
         &self,
         _group: &acp::ReplicaGroup,
         _signer: &identity::Did,
-    ) -> Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         Err(ProviderError::Unsupported(
             "certified replica group membership".into(),
         ))
@@ -536,7 +564,7 @@ pub trait VeraProvider: MaybeSendSync {
         object_id: &str,
         permission: &str,
         actor_did: &str,
-    ) -> Result<bool, ProviderError>;
+    ) -> crate::Result<bool>;
 
     async fn create_access_decision(
         &self,
@@ -545,7 +573,7 @@ pub trait VeraProvider: MaybeSendSync {
         object_id: &str,
         permission: &str,
         actor_did: &str,
-    ) -> Result<Option<String>, ProviderError> {
+    ) -> crate::Result<Option<String>> {
         let _ = (policy_id, resource, object_id, permission, actor_did);
         Ok(None)
     }
@@ -567,7 +595,7 @@ pub trait VeraProvider: MaybeSendSync {
         false
     }
 
-    fn acp_light_client_status(&self) -> Result<AcpLightClientStatus, ProviderError> {
+    fn acp_light_client_status(&self) -> crate::Result<AcpLightClientStatus> {
         Err(ProviderError::Unavailable(
             "ACP light client status is not available for this provider".into(),
         ))
@@ -597,7 +625,7 @@ pub trait VeraProvider: MaybeSendSync {
     fn caller_of_delegation(
         &self,
         _token: &str,
-    ) -> Option<Result<acp::AuthenticatedCaller, ProviderError>> {
+    ) -> Option<crate::Result<acp::AuthenticatedCaller>> {
         None
     }
 
@@ -613,7 +641,7 @@ pub trait VeraProvider: MaybeSendSync {
         &self,
         _token: &str,
         _command: &crate::PolicyCommand<'_>,
-    ) -> Option<Result<String, ProviderError>> {
+    ) -> Option<crate::Result<String>> {
         None
     }
 }

@@ -24,7 +24,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         }
         let is_genesis = block.heads.as_deref().is_none_or(<[Cid]>::is_empty);
         let signer = if is_genesis {
-            match self.verify_block_signature(cid, block, &[]).await {
+            match self.verify_block_signature_merge(cid, block, &[]).await {
                 Ok(signer) => signer,
                 Err(error) => {
                     tracing::debug!(%cid, %error, "Genesis signature did not verify");
@@ -36,5 +36,6 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         };
         hook.plan_replica(doc_id, collection, is_genesis, signer.as_deref())
             .await
+            .map_err(MergeError::from)
     }
 }

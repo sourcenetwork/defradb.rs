@@ -31,8 +31,7 @@ pub(super) fn calldata(
             object_id: object.object_id,
             action: PolicyAction::register(object.relationships),
         })?;
-        let policy = vera_client::parse_policy_id(object.policy_id)
-            .map_err(|error| ProviderError::Query(error.to_string()))?;
+        let policy = vera_delegation::parse_policy_id(object.policy_id)?;
         commands.push((hex::encode(policy), typed));
     }
     let calldata = vera_client::PolicyOperation::list(commands)

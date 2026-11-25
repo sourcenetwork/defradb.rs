@@ -23,6 +23,17 @@ where
         cid: &Cid,
         block: &Block,
         _block_data: &[u8],
+    ) -> crate::Result<Option<String>> {
+        self.verify_block_signature_merge(cid, block, _block_data)
+            .await
+            .map_err(crate::Error::from)
+    }
+
+    pub(crate) async fn verify_block_signature_merge(
+        &self,
+        cid: &Cid,
+        block: &Block,
+        _block_data: &[u8],
     ) -> Result<Option<String>, MergeError> {
         let sig_cid = match &block.signature {
             Some(sig_cid) => sig_cid,
@@ -79,6 +90,10 @@ pub(crate) fn verify_signature_data(
         }
     };
 
-    crate::block::verify::verified_signature_signer_did(block, &signature)
-        .map_err(|reason| MergeError::SignatureVerificationFailed { cid: *cid, reason })
+    crate::block::verify::verified_signature_signer_did(block, &signature).map_err(|reason| {
+        MergeError::SignatureVerificationFailed {
+            cid: *cid,
+            reason: reason.to_string(),
+        }
+    })
 }

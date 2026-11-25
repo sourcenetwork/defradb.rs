@@ -87,7 +87,7 @@ where
                 .systemstore()?
                 .has(MIGRATION_MARKER)
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
             txn.discard()?;
             if done {
                 return Ok(());
@@ -116,17 +116,13 @@ where
         systemstore
             .set(MIGRATION_MARKER, &[])
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
         // A fresh store never had the earlier stamp: no tombstone for it.
-        if systemstore
-            .has(EARLIER_MARKER)
-            .await
-            .map_err(Error::Storage)?
-        {
+        if systemstore.has(EARLIER_MARKER).await.map_err(Error::from)? {
             systemstore
                 .delete(EARLIER_MARKER)
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
         }
         drop(systemstore);
         txn.commit().await?;
@@ -184,16 +180,16 @@ async fn supersede_parent(
     guard: &[u8],
     published: impl std::future::Future<Output = Result<bool>>,
 ) -> Result<bool> {
-    if headstore.has(head).await.map_err(Error::Storage)? {
-        headstore.delete(head).await.map_err(Error::Storage)?;
-        headstore.set(guard, &[]).await.map_err(Error::Storage)?;
+    if headstore.has(head).await.map_err(Error::from)? {
+        headstore.delete(head).await.map_err(Error::from)?;
+        headstore.set(guard, &[]).await.map_err(Error::from)?;
         return Ok(true);
     }
-    if headstore.has(guard).await.map_err(Error::Storage)? {
+    if headstore.has(guard).await.map_err(Error::from)? {
         return Ok(true);
     }
     if published.await? {
-        headstore.set(guard, &[]).await.map_err(Error::Storage)?;
+        headstore.set(guard, &[]).await.map_err(Error::from)?;
         return Ok(true);
     }
     Ok(false)
@@ -237,11 +233,11 @@ async fn move_key(
                 Ok(blockstore
                     .has(&parent.to_bytes())
                     .await
-                    .map_err(Error::Storage)?
+                    .map_err(Error::from)?
                     && !blockstore
                         .has(&ToMergeIndexKey::new(parent).bytes())
                         .await
-                        .map_err(Error::Storage)?)
+                        .map_err(Error::from)?)
             };
             if !supersede_parent(headstore, &head, &guard, merged).await? {
                 writes
@@ -276,7 +272,7 @@ async fn move_key(
             headstore
                 .set(&HeadstoreColPublishedKey::new(collection, cid).bytes(), &[])
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
             Ok(true)
         }
         // Every guard goes: the priority index entry records the publication.
@@ -294,7 +290,7 @@ async fn migrate_batch(
     if let Some(after) = after {
         options = options.with_start([after, &[0]].concat());
     }
-    let mut iter = headstore.iterator(options).await.map_err(Error::Storage)?;
+    let mut iter = headstore.iterator(options).await.map_err(Error::from)?;
     // Collected, then written once the iterator is closed.
     let mut pairs = Vec::new();
     let mut finished = true;
@@ -311,22 +307,18 @@ async fn migrate_batch(
     let mut moved = 0;
     for pair in &pairs {
         if move_key(phase, headstore, blockstore, pair, &mut writes).await? {
-            headstore.delete(&pair.key).await.map_err(Error::Storage)?;
+            headstore.delete(&pair.key).await.map_err(Error::from)?;
             moved += 1;
         } else {
             tracing::warn!(phase_prefix = ?phase.prefix(), "a head key of an unknown shape stays where it is");
         }
     }
     for (doc_short_id, write) in &writes.documents {
-        document::commit(headstore, *doc_short_id, write)
-            .await
-            .map_err(Error::Storage)?;
+        document::commit(headstore, *doc_short_id, write).await?;
     }
     for (collection, write) in &writes.collections {
         let key = HeadstoreColSetKey::new(*collection).bytes();
-        crate::block::heads::merge_set(headstore, &key, write)
-            .await
-            .map_err(Error::Storage)?;
+        crate::block::heads::merge_set(headstore, &key, write).await?;
     }
     Ok(Batch {
         finished,

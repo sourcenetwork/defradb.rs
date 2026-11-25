@@ -63,7 +63,7 @@ where
     ///
     /// # Errors
     ///
-    /// - `InvalidPatch` if the patch is invalid or cannot be applied, and no
+    /// - `InvalidPatch` or `InvalidSchemaPatch` if the patch is invalid, and no
     ///   collection is changed
     /// - `Schema` if a resulting schema is invalid
     #[instrument(skip(self, context, patch, migration), name = "db.patch_collection", fields(collection = tracing::field::Empty))]
@@ -175,7 +175,7 @@ where
             ));
         }
         schema::definition_validation::validate_collection_changes(&old_versions, &new_versions)
-            .map_err(Error::InvalidPatch)?;
+            .map_err(Error::InvalidSchemaPatch)?;
         for version in &added {
             validate::check_added_ids(txn, version).await?;
             Collection::validate_default_values(version)?;

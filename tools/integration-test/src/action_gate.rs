@@ -240,7 +240,7 @@ mod tests {
             })
             .unwrap_err();
 
-        assert_eq!(failure.message, "the action gate expired while listing");
+        assert_eq!(failure.to_string(), "the action gate expired while listing");
         assert!(held.released.is_set());
         assert!(gate.active.load_clone().is_none());
     }

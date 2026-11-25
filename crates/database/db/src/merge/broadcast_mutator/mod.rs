@@ -168,7 +168,7 @@ where
         self.inner.set_document_acp(acp);
     }
 
-    pub fn set_se_options(&self, options: BroadcastSeOptions) -> Result<(), String> {
+    pub fn set_se_options(&self, options: BroadcastSeOptions) -> crate::Result<()> {
         self.se_options.store(options);
         Ok(())
     }
@@ -220,7 +220,7 @@ where
             .map(|(key, value)| (key.clone(), value.value().clone()))
             .collect();
 
-        match coordinator.generate_artifacts(
+        match coordinator.generate_artifacts_se(
             &collection.collection_id,
             doc_id,
             &collection.encrypted_indexes,

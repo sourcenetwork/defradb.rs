@@ -213,7 +213,7 @@ impl Copy {
     /// every vector is visited once.
     pub fn for_each_latest_through<F>(&self, head: u64, code_len: usize, mut visit: F)
     where
-        F: FnMut(NodeId, &[u8]),
+        F: ForEachLatestThroughCallback,
     {
         for segment in &self.segments {
             if head < segment.base {
@@ -284,4 +284,11 @@ impl PendingCache {
             _ => next.clone(),
         });
     }
+}
+
+pub trait ForEachLatestThroughCallback: FnMut(NodeId, &[u8]) {}
+
+impl<CallbackImplementation> ForEachLatestThroughCallback for CallbackImplementation where
+    CallbackImplementation: FnMut(NodeId, &[u8]) + ?Sized
+{
 }

@@ -215,7 +215,7 @@ pub enum BearerError {
     NoGenesisIdentity,
 
     #[error("the command has no digest: {0}")]
-    Command(String),
+    Command(#[from] crate::CommandError),
 
     #[error("a delegation names the actor it is given to")]
     Subject,

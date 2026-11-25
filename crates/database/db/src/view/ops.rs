@@ -168,7 +168,7 @@ where
     /// every 250 ms on its worker's deadline queue until it is aborted or its
     /// worker stops.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn start_scheduled_view_refresh_task(self: Arc<Self>) -> workers::Background
+    pub fn start_scheduled_view_refresh_task(self: Arc<Self>) -> crate::Background
     where
         S: 'static,
     {
@@ -244,6 +244,7 @@ where
                 }
             }
         })
+        .into()
     }
 
     /// Build the view cache for a materialized view.

@@ -237,6 +237,26 @@ fn decode_ignores_unknown_fields() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn new_rejects_empty_collections() {
+    let result = ReplicatorInfo::new("peer", vec![]);
+    assert!(matches!(
+        result,
+        Err(p2p::Error::Replicator(
+            p2p::replicator::ReplicatorError::EmptyCollections
+        ))
+    ));
+}
+
+#[test]
+fn new_accepts_non_empty_collections() {
+    let info = ReplicatorInfo::new("peer", vec!["users".to_string()]).unwrap();
+    assert_eq!(info.peer_id_str(), "peer");
+    assert_eq!(info.status, ReplicatorStatus::Active);
+    assert!(info.addresses_str().is_empty());
+    assert!(info.chunk_sources.is_empty());
+}
+
+#[test]
 fn from_raw_skips_validation() {
     // from_raw is the escape hatch for reconstructing from storage or
     // building test fixtures — no checks on collections or peer ID.
@@ -334,4 +354,20 @@ fn eq_only_matcher_evaluates_filters() {
         "users",
         &serde_json::json!({"agent_did": "did:y"})
     ));
+}
+
+#[test]
+fn invalid_replicator_json_keeps_the_original_cause_and_location() {
+    let bytes = b"{\n  \"ID\": ";
+    let legacy = serde_json::from_slice::<ReplicatorInfo>(bytes).unwrap_err();
+    let error = ReplicatorInfo::from_bytes(bytes).unwrap_err();
+    assert_eq!(error.to_string(), legacy.to_string());
+    let p2p::Error::Json(source) = error else {
+        panic!("expected a typed JSON cause");
+    };
+    assert_eq!(source.classify(), legacy.classify());
+    assert_eq!(
+        (source.line(), source.column()),
+        (legacy.line(), legacy.column())
+    );
 }

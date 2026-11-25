@@ -64,10 +64,9 @@ impl NodeOps {
     ) -> Result<String> {
         let (database, runner) = (self.database.clone(), self.runner.clone());
         self.on_pool(move || async move {
-            Ok(
-                db::backup::export_database_as(&context, &database, &runner, &collections, pretty)
-                    .await?,
-            )
+            db::backup::export_database_as(&context, &database, &runner, &collections, pretty)
+                .await
+                .map_err(crate::Error::Backup)
         })
         .await
     }
@@ -81,14 +80,16 @@ impl NodeOps {
         host: &dyn ImportHost,
         data: &str,
     ) -> Result<db::backup::ImportStats> {
-        Ok(db::backup::import_database_as(&context, &self.database, host, data).await?)
+        db::backup::import_database_as(&context, &self.database, host, data)
+            .await
+            .map_err(crate::Error::Backup)
     }
 
     /// [`crate::Node::print_dump`], on a database worker.
     #[cfg(feature = "http")]
     pub(crate) async fn print_dump(&self) -> Result<Vec<String>> {
         let database = self.database.clone();
-        self.on_pool(move || async move { Ok(database.print_dump().await?) })
+        self.on_pool(move || async move { database.print_dump().await.map_err(crate::Error::Backup) })
             .await
     }
 
@@ -100,7 +101,7 @@ impl NodeOps {
             database
                 .check_node_access_as(&context, acp::nac::NodePermission::DocumentRead)
                 .await?;
-            Ok(database.print_dump().await?)
+            database.print_dump().await.map_err(crate::Error::Backup)
         })
         .await
     }

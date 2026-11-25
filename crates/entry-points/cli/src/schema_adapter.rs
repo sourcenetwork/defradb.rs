@@ -6,7 +6,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use defra_core::RequestContext;
 
-use defra_http::router::{CollectionOperations, CollectionRefusal};
+use defra_http::router::CollectionOperations;
 use schema::CollectionVersion;
 use storage::corekv::Store;
 
@@ -52,10 +52,7 @@ where
         Arc::new(Self::new(database))
     }
 
-    async fn add_collection_inner(
-        &self,
-        sdl: &str,
-    ) -> Result<Vec<CollectionVersion>, db::AddCollectionError> {
+    async fn add_collection_inner(&self, sdl: &str) -> db::Result<Vec<CollectionVersion>> {
         self.database.add_collection(&self.context(), sdl).await
     }
 }
@@ -72,8 +69,8 @@ where
         }))
     }
 
-    async fn add_collection(&self, sdl: &str) -> Result<Vec<CollectionVersion>, CollectionRefusal> {
-        Ok(self.add_collection_inner(sdl).await?)
+    async fn add_collection(&self, sdl: &str) -> defra_http::Result<Vec<CollectionVersion>> {
+        self.add_collection_inner(sdl).await.map_err(Into::into)
     }
 }
 
@@ -83,10 +80,10 @@ impl<S> pg_compat::SchemaManager for SchemaAdapter<S>
 where
     S: Store + 'static,
 {
-    async fn add_collection(&self, sdl: &str) -> Result<(), String> {
+    async fn add_collection(&self, sdl: &str) -> pg_compat::Result<()> {
         self.add_collection_inner(sdl)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|error| pg_compat::PgCompatError::Schema(error.to_string()))?;
         Ok(())
     }
 }

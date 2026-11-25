@@ -35,10 +35,10 @@ impl DelegationSigner for Secp256k1Signer {
         DelegationAlgorithm::Es256k
     }
 
-    fn sign<'a>(
-        &'a self,
-        signing_input: &'a [u8],
-    ) -> MaybeBoxFuture<'a, Result<Vec<u8>, SignerError>> {
+    fn sign<'request>(
+        &'request self,
+        signing_input: &'request [u8],
+    ) -> MaybeBoxFuture<'request, Result<Vec<u8>, SignerError>> {
         let digest = Sha256::digest(signing_input);
         let (signature, _) = self.key.sign_prehash_recoverable(digest.as_ref());
         Box::pin(std::future::ready(Ok(signature.to_bytes().to_vec())))

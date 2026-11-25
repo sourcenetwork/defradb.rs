@@ -26,8 +26,8 @@ use futures::future::BoxFuture;
 use regolith::sync::{ArrayQueue, Atom};
 use serde_json::Value;
 use vera::vera_rs::{
-    AcpTransport, ClientError, GenesisSource, HeaderStream, NativeWorker, RpcTransport,
-    TransportError, VeraRsProvider,
+    AcpTransport, GenesisSource, HeaderStream, NativeWorker, RpcTransport, TransportError,
+    VeraRsProvider,
 };
 use vera::{AcpTuning, VeraProvider};
 use vera_client::term::{approve_term, TermCertificate, TermChange};
@@ -72,12 +72,12 @@ impl Following {
 }
 
 impl RpcTransport for Following {
-    fn call<'a>(
-        &'a self,
-        method: &'a str,
+    fn call<'request>(
+        &'request self,
+        method: &'request str,
         params: Value,
         max_bytes: usize,
-    ) -> MaybeBoxFuture<'a, Result<Value, ClientError>> {
+    ) -> MaybeBoxFuture<'request, vera::Result<Value>> {
         let current = self.current.load_clone();
         Box::pin(async move { RpcTransport::call(&current, method, params, max_bytes).await })
     }

@@ -131,8 +131,7 @@ impl RetryAttemptFn for FailBackfillAttempt {
                     &systemstore,
                     self.plan.collection_name(),
                 )
-                .await
-                .map_err(|error| Error::Other(error.to_string()))?
+                .await?
                 .filter(|collection| {
                     collection.collection_id() == self.plan.collection_id()
                         && collection

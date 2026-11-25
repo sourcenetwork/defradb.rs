@@ -4,6 +4,19 @@ use std::time::Duration;
 
 use vera_jsonrpc::LocalRpcError;
 
+/// A failure at the embedded Vera crate's public boundary.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    #[error(transparent)]
+    Transport(#[from] EmbeddedError),
+    #[cfg(feature = "node")]
+    #[error(transparent)]
+    Host(#[from] crate::HostError),
+}
+
+pub type Result<Value> = std::result::Result<Value, Error>;
+
 /// A failure of the in-process channel, as distinct from an answer the node
 /// gave.
 #[derive(Debug, thiserror::Error)]

@@ -25,11 +25,13 @@ use super::{DocFetcher, QueryRunner};
 pub async fn within_deadline<F>(
     limit: Option<std::time::Duration>,
     future: F,
-) -> std::result::Result<F::Output, String>
+) -> crate::Result<F::Output>
 where
     F: Future,
 {
-    within_deadline_on(limit, None, future).await
+    within_deadline_on(limit, None, future)
+        .await
+        .map_err(crate::error::QueryError::Deadline)
 }
 
 /// [`within_deadline`] using an explicit owner for off-worker timers.
@@ -278,10 +280,7 @@ where
             .await
     }
 
-    async fn begin_txn(
-        &self,
-        readonly: bool,
-    ) -> std::result::Result<TransactionHandle, TransactionError> {
+    async fn begin_txn(&self, readonly: bool) -> crate::Result<TransactionHandle> {
         self.registry.begin(readonly).await
     }
 
@@ -289,14 +288,11 @@ where
         &self,
         context: &RequestContext,
         readonly: bool,
-    ) -> std::result::Result<TransactionHandle, TransactionError> {
+    ) -> crate::Result<TransactionHandle> {
         self.registry.begin_as(context, readonly).await
     }
 
-    async fn commit_txn(
-        &self,
-        handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn commit_txn(&self, handle: &TransactionHandle) -> crate::Result<()> {
         self.commit_confirming(&RequestContext::ambient(), handle)
             .await
     }
@@ -305,14 +301,11 @@ where
         &self,
         context: &RequestContext,
         handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         self.commit_confirming(context, handle).await
     }
 
-    async fn discard_txn(
-        &self,
-        handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn discard_txn(&self, handle: &TransactionHandle) -> crate::Result<()> {
         self.registry.discard(handle).await
     }
 
@@ -320,7 +313,7 @@ where
         &self,
         context: &RequestContext,
         handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         self.registry.discard_as(context, handle).await
     }
 
@@ -328,7 +321,7 @@ where
         &self,
         context: &RequestContext,
         handle: &TransactionHandle,
-    ) -> std::result::Result<crate::txn::TransactionOutcome, TransactionError> {
+    ) -> crate::Result<crate::txn::TransactionOutcome> {
         self.registry.outcome_as(context, handle).await
     }
 
@@ -336,7 +329,7 @@ where
         &self,
         context: &RequestContext,
         sdl: &str,
-    ) -> std::result::Result<Vec<schema::CollectionVersion>, TransactionError> {
+    ) -> crate::Result<Vec<schema::CollectionVersion>> {
         self.registry.add_collection_as(context, sdl).await
     }
 
@@ -344,7 +337,7 @@ where
         &self,
         context: &RequestContext,
         selector: &schema::CollectionSelector,
-    ) -> std::result::Result<Vec<schema::CollectionVersion>, TransactionError> {
+    ) -> crate::Result<Vec<schema::CollectionVersion>> {
         self.registry.get_collections_as(context, selector).await
     }
 
@@ -353,7 +346,7 @@ where
         context: &RequestContext,
         patch: &str,
         migration: Option<lens::LensConfig>,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         self.registry
             .patch_collection_as(context, patch, migration)
             .await
@@ -366,7 +359,7 @@ where
         name: Option<&str>,
         fields: Vec<schema::IndexedFieldDescription>,
         kind: schema::IndexKind,
-    ) -> std::result::Result<schema::IndexDescription, TransactionError> {
+    ) -> crate::Result<schema::IndexDescription> {
         self.registry
             .create_index_in_txn_as(context, collection, name, fields, kind)
             .await
@@ -377,7 +370,7 @@ where
         context: &RequestContext,
         collection: &str,
         name: &str,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         self.registry
             .drop_index_in_txn_as(context, collection, name)
             .await
@@ -387,13 +380,10 @@ where
         &self,
         context: &RequestContext,
         collection: &str,
-    ) -> std::result::Result<
-        (
-            schema::CollectionVersion,
-            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
-        ),
-        TransactionError,
-    > {
+    ) -> crate::Result<(
+        schema::CollectionVersion,
+        rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+    )> {
         self.registry.indexes_in_txn_as(context, collection).await
     }
 
@@ -401,7 +391,7 @@ where
         &self,
         context: &RequestContext,
         version_id: &str,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         self.registry
             .set_active_collection_version_as(context, version_id)
             .await
@@ -412,7 +402,7 @@ where
         context: &RequestContext,
         name: &str,
         filter: Option<&crate::documents::Filter>,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         self.registry
             .truncate_collection_as(context, name, filter)
             .await
@@ -423,7 +413,7 @@ where
         context: &RequestContext,
         name: &str,
         doc_ids: &[document::DocID],
-    ) -> std::result::Result<usize, TransactionError> {
+    ) -> crate::Result<usize> {
         self.registry
             .purge_by_doc_ids_as(context, name, doc_ids)
             .await
@@ -434,7 +424,7 @@ where
         context: &RequestContext,
         policy: &str,
         nonce: Option<acp::PolicyNonce>,
-    ) -> std::result::Result<String, TransactionError> {
+    ) -> crate::Result<String> {
         self.registry
             .add_dac_policy_as(context, policy, nonce)
             .await
@@ -443,7 +433,7 @@ where
     async fn list_dac_policies_as(
         &self,
         context: &RequestContext,
-    ) -> std::result::Result<Vec<acp::Policy>, TransactionError> {
+    ) -> crate::Result<Vec<acp::Policy>> {
         self.registry.list_dac_policies_as(context).await
     }
 
@@ -451,21 +441,18 @@ where
         &self,
         context: &RequestContext,
         policy_id: &str,
-    ) -> std::result::Result<Option<acp::Policy>, TransactionError> {
+    ) -> crate::Result<Option<acp::Policy>> {
         self.registry.get_dac_policy_as(context, policy_id).await
     }
 
     async fn acp_light_client_status_as(
         &self,
         context: &RequestContext,
-    ) -> std::result::Result<acp::LightClientStatus, TransactionError> {
+    ) -> crate::Result<acp::LightClientStatus> {
         self.registry.acp_light_client_status_as(context).await
     }
 
-    async fn nac_status_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<acp::nac::NacStatus, TransactionError> {
+    async fn nac_status_as(&self, context: &RequestContext) -> crate::Result<acp::nac::NacStatus> {
         self.registry.nac_status_as(context).await
     }
 
@@ -473,21 +460,15 @@ where
         &self,
         context: &RequestContext,
         subject: &str,
-    ) -> std::result::Result<Vec<acp::nac::PermissionProvenance>, TransactionError> {
+    ) -> crate::Result<Vec<acp::nac::PermissionProvenance>> {
         self.registry.explain_nac_subject_as(context, subject).await
     }
 
-    async fn disable_nac_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn disable_nac_as(&self, context: &RequestContext) -> crate::Result<()> {
         self.registry.disable_nac_as(context).await
     }
 
-    async fn re_enable_nac_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn re_enable_nac_as(&self, context: &RequestContext) -> crate::Result<()> {
         self.registry.re_enable_nac_as(context).await
     }
 
@@ -496,7 +477,7 @@ where
         context: &RequestContext,
         relation: &str,
         target_actor: &str,
-    ) -> std::result::Result<bool, TransactionError> {
+    ) -> crate::Result<bool> {
         self.registry
             .add_nac_actor_relationship_as(context, relation, target_actor)
             .await
@@ -506,7 +487,7 @@ where
         &self,
         context: &RequestContext,
         edge: &crate::txn::SourcePermission,
-    ) -> std::result::Result<bool, TransactionError> {
+    ) -> crate::Result<bool> {
         self.registry
             .change_nac_source_permission_as(context, edge)
             .await
@@ -517,7 +498,7 @@ where
         context: &RequestContext,
         relation: &str,
         target_actor: &str,
-    ) -> std::result::Result<bool, TransactionError> {
+    ) -> crate::Result<bool> {
         self.registry
             .delete_nac_actor_relationship_as(context, relation, target_actor)
             .await
@@ -527,7 +508,7 @@ where
         &self,
         context: &RequestContext,
         config: &str,
-    ) -> std::result::Result<String, TransactionError> {
+    ) -> crate::Result<String> {
         self.registry.set_migration_as(context, config).await
     }
 
@@ -535,14 +516,11 @@ where
         &self,
         context: &RequestContext,
         config: lens::LensConfig,
-    ) -> std::result::Result<String, TransactionError> {
+    ) -> crate::Result<String> {
         self.registry.add_lens_as(context, config).await
     }
 
-    async fn list_lenses_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<String, TransactionError> {
+    async fn list_lenses_as(&self, context: &RequestContext) -> crate::Result<String> {
         self.registry.list_lenses_as(context).await
     }
 
@@ -551,7 +529,7 @@ where
         context: &RequestContext,
         targets: Vec<String>,
         active_only: bool,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         self.registry
             .delete_collections_as(context, targets, active_only)
             .await
@@ -562,7 +540,7 @@ where
         context: &RequestContext,
         version_id: &str,
         is_active: bool,
-    ) -> std::result::Result<schema::CollectionVersion, TransactionError> {
+    ) -> crate::Result<schema::CollectionVersion> {
         self.registry
             .set_collection_active_as(context, version_id, is_active)
             .await
@@ -576,7 +554,7 @@ where
         public_key: &str,
         key_type: &str,
         caller: &acp::Identity,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         self.registry
             .verify_block_signature_as(context, document_acp, cid, public_key, key_type, caller)
             .await
@@ -648,8 +626,12 @@ where
                 })
                 .await
             {
-                Err(TransactionError::NotSupported(_)) => {}
-                Err(error @ (TransactionError::Execution(_) | TransactionError::Storage(_))) => {
+                Err(crate::QueryError::Transaction(TransactionError::NotSupported(_))) => {}
+                Err(
+                    error @ crate::QueryError::Transaction(
+                        TransactionError::Execution(_) | TransactionError::Storage(_),
+                    ),
+                ) => {
                     return answered(Err(error));
                 }
                 Err(error) => {
@@ -941,8 +923,7 @@ where
                 update_input: &request.update_input,
                 update_ops: &request.update_ops,
             })
-            .await
-            .map_err(crate::error::QueryError::execution)?;
+            .await?;
         Ok(std::sync::Arc::from(b"ok".as_slice()))
     }
 

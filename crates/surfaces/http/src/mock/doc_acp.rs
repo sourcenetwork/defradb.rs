@@ -52,11 +52,63 @@ impl DocumentAcpOperations for MockDocumentAcpOperations {
         _policy_id: &str,
         _resource_name: &str,
         _doc_id: &str,
+    ) -> crate::Result<bool> {
+        self.check_doc_access_message(_actor, _permission, _policy_id, _resource_name, _doc_id)
+            .await
+            .map_err(crate::HttpError::Operation)
+    }
+
+    async fn add_doc_relationship(
+        &self,
+        _requestor: Option<&Did>,
+        _target_actor: &str,
+        _collection: &str,
+        _doc_id: &str,
+        _relation: &str,
+    ) -> crate::Result<bool> {
+        self.add_doc_relationship_message(
+            _requestor,
+            _target_actor,
+            _collection,
+            _doc_id,
+            _relation,
+        )
+        .await
+        .map_err(crate::HttpError::Operation)
+    }
+
+    async fn delete_doc_relationship(
+        &self,
+        _requestor: Option<&Did>,
+        _target_actor: &str,
+        _collection: &str,
+        _doc_id: &str,
+        _relation: &str,
+    ) -> crate::Result<bool> {
+        self.delete_doc_relationship_message(
+            _requestor,
+            _target_actor,
+            _collection,
+            _doc_id,
+            _relation,
+        )
+        .await
+        .map_err(crate::HttpError::Operation)
+    }
+}
+impl MockDocumentAcpOperations {
+    async fn check_doc_access_message(
+        &self,
+        _actor: &Did,
+        _permission: acp::DocumentPermission,
+        _policy_id: &str,
+        _resource_name: &str,
+        _doc_id: &str,
     ) -> Result<bool, String> {
         Ok(self.allowed)
     }
 
-    async fn add_doc_relationship(
+    async fn add_doc_relationship_message(
         &self,
         _requestor: Option<&Did>,
         _target_actor: &str,
@@ -68,7 +120,7 @@ impl DocumentAcpOperations for MockDocumentAcpOperations {
         Ok(true)
     }
 
-    async fn delete_doc_relationship(
+    async fn delete_doc_relationship_message(
         &self,
         _requestor: Option<&Did>,
         _target_actor: &str,

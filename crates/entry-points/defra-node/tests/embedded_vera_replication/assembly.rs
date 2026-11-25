@@ -74,10 +74,7 @@ impl db::DocumentMutationProjector for Addressed {
         (collection == "Notes").then_some(db::GenesisReadAccess::AddressedBy("addressee"))
     }
 
-    async fn reconcile(
-        &self,
-        _context: &db::DocumentMutationContext<'_>,
-    ) -> storage::corekv::Result<()> {
+    async fn reconcile(&self, _context: &db::DocumentMutationContext<'_>) -> db::Result<()> {
         Ok(())
     }
 
@@ -86,7 +83,7 @@ impl db::DocumentMutationProjector for Addressed {
         _context: &db::DocumentMutationContext<'_>,
         _collection: &str,
         _doc_id: &str,
-    ) -> storage::corekv::Result<()> {
+    ) -> db::Result<()> {
         Ok(())
     }
 }

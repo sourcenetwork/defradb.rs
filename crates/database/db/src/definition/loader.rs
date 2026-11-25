@@ -48,7 +48,7 @@ where
     // Iterate over all collection name mappings
     let prefix = CollectionNameKey::name_prefix();
     let opts = IterOptions::new().with_prefix(prefix);
-    let mut iter = systemstore.iterator(opts).await.map_err(Error::Storage)?;
+    let mut iter = systemstore.iterator(opts).await.map_err(Error::from)?;
 
     // Process iterator, capturing any error for later
     loop {
@@ -78,7 +78,7 @@ where
                         break;
                     }
                     Err(e) => {
-                        load_error = Some(Error::Storage(e));
+                        load_error = Some(Error::from(e));
                         break;
                     }
                 };
@@ -156,7 +156,7 @@ pub async fn get_collection_version_ids(
     // Iterate over the version index to find additional versions
     let prefix = CollectionVersionKey::collection_prefix(collection_id);
     let opts = IterOptions::new().with_prefix(prefix);
-    let mut iter = systemstore.iterator(opts).await.map_err(Error::Storage)?;
+    let mut iter = systemstore.iterator(opts).await.map_err(Error::from)?;
 
     loop {
         match iter.next().await {
@@ -298,7 +298,7 @@ pub(crate) async fn get_collections_by_collection_id_known(
                 );
             }
             Err(e) => {
-                return Err(Error::Storage(e));
+                return Err(Error::from(e));
             }
         }
     }
@@ -339,6 +339,6 @@ pub async fn get_collection_by_version_id(
             Ok(Some(collection))
         }
         Ok(None) => Ok(None),
-        Err(e) => Err(Error::Storage(e)),
+        Err(e) => Err(Error::from(e)),
     }
 }

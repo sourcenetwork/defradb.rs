@@ -240,6 +240,18 @@ where
         collection: &Collection,
         datastore: &NamespaceView,
         has_migrations: bool,
+    ) -> crate::Result<Document> {
+        self.process_document_query(doc, collection, datastore, has_migrations)
+            .await
+            .map_err(crate::Error::QueryBoundary)
+    }
+
+    pub(crate) async fn process_document_query(
+        &self,
+        doc: Document,
+        collection: &Collection,
+        datastore: &NamespaceView,
+        has_migrations: bool,
     ) -> query::error::Result<Document> {
         let target_version_id = &collection.schema().version_id;
 

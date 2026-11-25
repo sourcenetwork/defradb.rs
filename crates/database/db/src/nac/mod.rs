@@ -93,11 +93,15 @@ pub struct SourcePermissionChange<'a> {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait NacManagerApi: defra_core::thread_bounds::MaybeSendSync {
-    async fn initialize(&self, owner_identity: Option<&Did>) -> Result<()>;
+    async fn initialize(&self, owner_identity: Option<&Did>) -> crate::Result<()>;
     async fn status(&self) -> NacStatus;
     async fn owner(&self) -> Option<Did>;
     async fn is_enabled(&self) -> bool;
-    async fn check_permission(&self, identity: &Did, permission: NodePermission) -> Result<bool>;
+    async fn check_permission(
+        &self,
+        identity: &Did,
+        permission: NodePermission,
+    ) -> crate::Result<bool>;
     /// [`Self::check_permission`] for each of `permissions` in order, up to
     /// and including the first that is not granted: one outcome per
     /// permission checked. A provider may read them all at one snapshot.
@@ -138,8 +142,8 @@ pub trait NacManagerApi: defra_core::thread_bounds::MaybeSendSync {
         _view: datastore::NamespaceView,
         identity: &Did,
         permission: NodePermission,
-    ) -> Result<bool> {
-        self.check_permission(identity, permission).await
+    ) -> crate::Result<bool> {
+        Ok(self.check_permission(identity, permission).await?)
     }
     /// Evaluate NAC through the given transaction. None means the provider
     /// cannot bind, or NAC is inactive when active NAC is required. The view
@@ -150,7 +154,7 @@ pub trait NacManagerApi: defra_core::thread_bounds::MaybeSendSync {
         _identity: &Did,
         _permission: NodePermission,
         _require_active: bool,
-    ) -> Result<Option<bool>> {
+    ) -> crate::Result<Option<bool>> {
         Ok(None)
     }
     /// Change a source relationship only through the caller's bound store.
@@ -159,7 +163,7 @@ pub trait NacManagerApi: defra_core::thread_bounds::MaybeSendSync {
         _view: datastore::NamespaceView,
         _requestor: &Did,
         _change: &SourcePermissionChange<'_>,
-    ) -> Result<Option<bool>> {
+    ) -> crate::Result<Option<bool>> {
         Ok(None)
     }
     /// Observe whether a source edge already matches, on the bound transaction.
@@ -167,39 +171,39 @@ pub trait NacManagerApi: defra_core::thread_bounds::MaybeSendSync {
         &self,
         _view: datastore::NamespaceView,
         _change: &SourcePermissionChange<'_>,
-    ) -> Result<Option<bool>> {
+    ) -> crate::Result<Option<bool>> {
         Ok(None)
     }
-    async fn is_admin(&self, identity: &Did) -> Result<bool>;
-    async fn is_admin_persisted(&self, identity: &Did) -> Result<bool>;
+    async fn is_admin(&self, identity: &Did) -> crate::Result<bool>;
+    async fn is_admin_persisted(&self, identity: &Did) -> crate::Result<bool>;
     async fn is_owner(&self, identity: &Did) -> bool;
-    async fn enable(&self, owner: &Did) -> Result<()>;
+    async fn enable(&self, owner: &Did) -> crate::Result<()>;
     /// Turn NAC off for `caller`, deciding in the write that changes it.
-    async fn disable_as(&self, caller: &NacCaller) -> Result<()>;
+    async fn disable_as(&self, caller: &NacCaller) -> crate::Result<()>;
     /// Turn NAC back on for `caller`, deciding in the write that changes it.
-    async fn re_enable_as(&self, caller: &NacCaller) -> Result<()>;
+    async fn re_enable_as(&self, caller: &NacCaller) -> crate::Result<()>;
     /// Add or remove a relationship for `caller`, deciding in the write that
     /// makes the change; whether the relationship was there before.
     async fn change_relationship_as(
         &self,
         caller: &NacCaller,
         request: &NacRelationshipRequest,
-    ) -> Result<bool>;
-    async fn purge(&self, requestor: &Did) -> Result<()>;
-    async fn add_admin(&self, requestor: &Did, target: &Did) -> Result<bool>;
-    async fn remove_admin(&self, requestor: &Did, target: &Did) -> Result<bool>;
+    ) -> crate::Result<bool>;
+    async fn purge(&self, requestor: &Did) -> crate::Result<()>;
+    async fn add_admin(&self, requestor: &Did, target: &Did) -> crate::Result<bool>;
+    async fn remove_admin(&self, requestor: &Did, target: &Did) -> crate::Result<bool>;
     async fn add_permission_grant(
         &self,
         requestor: &Did,
         target: &Did,
         permission: NodePermission,
-    ) -> Result<bool>;
+    ) -> crate::Result<bool>;
     async fn remove_permission_grant(
         &self,
         requestor: &Did,
         target: &Did,
         permission: NodePermission,
-    ) -> Result<bool>;
+    ) -> crate::Result<bool>;
     async fn info(&self) -> NacInfo;
     /// Every way `subject` holds each node permission, for a requester who
     /// is `subject`, an admin, or holds `NacStatus`. A refusal is
@@ -208,10 +212,11 @@ pub trait NacManagerApi: defra_core::thread_bounds::MaybeSendSync {
         &self,
         _requestor: &Did,
         _subject: &Did,
-    ) -> Result<Vec<acp::nac::PermissionProvenance>> {
-        Err(Error::Other(
-            "node permission explanations are unsupported by this provider".into(),
-        ))
+    ) -> crate::Result<Vec<acp::nac::PermissionProvenance>> {
+        Err(
+            Error::Other("node permission explanations are unsupported by this provider".into())
+                .into(),
+        )
     }
 }
 
@@ -294,7 +299,7 @@ where
     ///
     /// This should be called during node startup. If NAC is configured to be
     /// enabled and an owner identity is provided, NAC will be activated.
-    pub async fn initialize(&self, owner_identity: Option<&Did>) -> Result<()> {
+    pub async fn initialize(&self, owner_identity: Option<&Did>) -> crate::Result<()> {
         if let Some(scope) = self
             .nac
             .begin_scope(false)
@@ -340,7 +345,9 @@ where
                             "NAC enabled for the first time"
                         );
                     } else {
-                        return Err(Error::Other("can not start nac without identity".into()));
+                        return Err(
+                            Error::Other("can not start nac without identity".into()).into()
+                        );
                     }
                 }
                 NacStatus::Enabled => {
@@ -357,7 +364,7 @@ where
                         "NAC starts temporarily disabled; re-enable it to turn it back on"
                     );
                 }
-                _ => return Err(Error::Other("unexpected NacStatus variant".to_string())),
+                _ => return Err(Error::Other("unexpected NacStatus variant".to_string()).into()),
             }
         }
 
@@ -384,7 +391,7 @@ where
         &self,
         identity: &Did,
         permission: NodePermission,
-    ) -> Result<bool> {
+    ) -> crate::Result<bool> {
         if let Some(grants) = self.edge.current() {
             return grants.check(identity, permission).await;
         }
@@ -410,10 +417,11 @@ where
             return Ok(result);
         }
 
-        self.nac
+        Ok(self
+            .nac
             .check_permission(identity, permission)
             .await
-            .map_err(|e| Error::Acp(format!("permission check failed: {}", e)))
+            .map_err(|e| Error::Acp(format!("permission check failed: {}", e)))?)
     }
 
     /// [`Self::check_permission`] for each of `permissions` in order, read in
@@ -428,14 +436,14 @@ where
         }
         let scope = match self.nac.begin_scope(true).await {
             Ok(scope) => scope,
-            Err(error) => return vec![Err(Error::Acp(error.to_string()))],
+            Err(error) => return vec![Err(Error::Acp(error.to_string()).into())],
         };
         let Some(scope) = scope else {
             return first_refusal(self, identity, permissions).await;
         };
         let scoped = self.scoped(scope.store());
         if let Err(error) = scoped.nac.load().await {
-            return vec![Err(Error::Acp(error.to_string()))];
+            return vec![Err(Error::Acp(error.to_string()).into())];
         }
         let scoped: Box<dyn NacManagerApi> = Box::new(scoped);
         let outcomes = first_refusal(scoped.as_ref(), identity, permissions).await;
@@ -443,13 +451,13 @@ where
         // A scope that fails to commit fails the first check, as it does
         // when each permission is read in a scope of its own.
         if let Err(error) = scope.commit().await {
-            return vec![Err(Error::Acp(error.to_string()))];
+            return vec![Err(Error::Acp(error.to_string()).into())];
         }
         outcomes
     }
 
     /// Check if an identity is an admin.
-    pub async fn is_admin(&self, identity: &Did) -> Result<bool> {
+    pub async fn is_admin(&self, identity: &Did) -> crate::Result<bool> {
         if let Some(scope) = self
             .nac
             .begin_scope(true)
@@ -472,14 +480,15 @@ where
             return Ok(result);
         }
 
-        self.nac
+        Ok(self
+            .nac
             .is_admin(identity)
             .await
-            .map_err(|e| Error::Acp(format!("admin check failed: {}", e)))
+            .map_err(|e| Error::Acp(format!("admin check failed: {}", e)))?)
     }
 
     /// Check if an identity is an admin based on stored relationships.
-    pub async fn is_admin_persisted(&self, identity: &Did) -> Result<bool> {
+    pub async fn is_admin_persisted(&self, identity: &Did) -> crate::Result<bool> {
         if let Some(scope) = self
             .nac
             .begin_scope(true)
@@ -502,10 +511,11 @@ where
             return Ok(result);
         }
 
-        self.nac
+        Ok(self
+            .nac
             .is_admin_persisted(identity)
             .await
-            .map_err(|e| Error::Acp(format!("admin check failed: {}", e)))
+            .map_err(|e| Error::Acp(format!("admin check failed: {}", e)))?)
     }
 
     /// Check if an identity is the owner.
@@ -514,7 +524,7 @@ where
     }
 
     /// Enable NAC with the given owner.
-    pub async fn enable(&self, owner: &Did) -> Result<()> {
+    pub async fn enable(&self, owner: &Did) -> crate::Result<()> {
         if let Some(scope) = self
             .nac
             .begin_scope(false)
@@ -539,14 +549,15 @@ where
             return Ok(());
         }
 
-        self.nac
+        Ok(self
+            .nac
             .enable(owner)
             .await
-            .map_err(|e| Error::Acp(format!("failed to enable NAC: {}", e)))
+            .map_err(|e| Error::Acp(format!("failed to enable NAC: {}", e)))?)
     }
 
     /// Purge all NAC state (dev mode only).
-    pub async fn purge(&self, requestor: &Did) -> Result<()> {
+    pub async fn purge(&self, requestor: &Did) -> crate::Result<()> {
         if let Some(scope) = self
             .nac
             .begin_scope(false)
@@ -572,21 +583,22 @@ where
         }
 
         if !self.config.dev_mode {
-            return Err(Error::Acp("NAC purge is only allowed in dev mode".into()));
+            return Err(Error::Acp("NAC purge is only allowed in dev mode".into()).into());
         }
 
         if !self.is_admin(requestor).await? {
-            return Err(Error::Acp("only admins can purge NAC".into()));
+            return Err(Error::Acp("only admins can purge NAC".into()).into());
         }
 
-        self.nac
+        Ok(self
+            .nac
             .purge()
             .await
-            .map_err(|e| Error::Acp(format!("failed to purge NAC: {}", e)))
+            .map_err(|e| Error::Acp(format!("failed to purge NAC: {}", e)))?)
     }
 
     /// Add an admin relationship.
-    pub async fn add_admin(&self, requestor: &Did, target: &Did) -> Result<bool> {
+    pub async fn add_admin(&self, requestor: &Did, target: &Did) -> crate::Result<bool> {
         let asked = (requestor.clone(), target.clone());
         let written = self
             .in_write(move |manager| {
@@ -601,15 +613,16 @@ where
     }
 
     /// [`add_admin`](Self::add_admin) on this manager's own store.
-    async fn add_admin_direct(&self, requestor: &Did, target: &Did) -> Result<bool> {
-        self.nac
+    async fn add_admin_direct(&self, requestor: &Did, target: &Did) -> crate::Result<bool> {
+        Ok(self
+            .nac
             .add_admin(requestor, target)
             .await
-            .map_err(|error| Error::acp("add admin", error))
+            .map_err(|error| Error::acp("add admin", error))?)
     }
 
     /// Remove an admin relationship.
-    pub async fn remove_admin(&self, requestor: &Did, target: &Did) -> Result<bool> {
+    pub async fn remove_admin(&self, requestor: &Did, target: &Did) -> crate::Result<bool> {
         let asked = (requestor.clone(), target.clone());
         let written = self
             .in_write(move |manager| {
@@ -624,11 +637,12 @@ where
     }
 
     /// [`remove_admin`](Self::remove_admin) on this manager's own store.
-    async fn remove_admin_direct(&self, requestor: &Did, target: &Did) -> Result<bool> {
-        self.nac
+    async fn remove_admin_direct(&self, requestor: &Did, target: &Did) -> crate::Result<bool> {
+        Ok(self
+            .nac
             .remove_admin(requestor, target)
             .await
-            .map_err(|error| Error::acp("remove admin", error))
+            .map_err(|error| Error::acp("remove admin", error))?)
     }
 
     /// Grant a specific permission to an identity.
@@ -637,7 +651,7 @@ where
         &self,
         requestor: &Did,
         subject: &Did,
-    ) -> Result<Vec<acp::nac::PermissionProvenance>> {
+    ) -> crate::Result<Vec<acp::nac::PermissionProvenance>> {
         let refused = |error: acp::error::Error| match error {
             acp::error::Error::NotOwner { .. } => Error::PermissionDenied,
             other => Error::Acp(other.to_string()),
@@ -666,10 +680,11 @@ where
                 .map_err(|error| Error::Acp(error.to_string()))?;
             return Ok(result);
         }
-        self.nac
+        Ok(self
+            .nac
             .explain_subject(requestor, subject)
             .await
-            .map_err(refused)
+            .map_err(refused)?)
     }
 
     pub async fn add_permission_grant(
@@ -677,7 +692,7 @@ where
         requestor: &Did,
         target: &Did,
         permission: NodePermission,
-    ) -> Result<bool> {
+    ) -> crate::Result<bool> {
         let asked = (requestor.clone(), target.clone());
         let written = self
             .in_write(move |manager| {
@@ -703,11 +718,12 @@ where
         requestor: &Did,
         target: &Did,
         permission: NodePermission,
-    ) -> Result<bool> {
-        self.nac
+    ) -> crate::Result<bool> {
+        Ok(self
+            .nac
             .add_permission_grant(requestor, target, permission)
             .await
-            .map_err(|error| Error::acp("grant permission", error))
+            .map_err(|error| Error::acp("grant permission", error))?)
     }
 
     /// Revoke a specific permission from an identity.
@@ -716,7 +732,7 @@ where
         requestor: &Did,
         target: &Did,
         permission: NodePermission,
-    ) -> Result<bool> {
+    ) -> crate::Result<bool> {
         let asked = (requestor.clone(), target.clone());
         let written = self
             .in_write(move |manager| {
@@ -742,11 +758,12 @@ where
         requestor: &Did,
         target: &Did,
         permission: NodePermission,
-    ) -> Result<bool> {
-        self.nac
+    ) -> crate::Result<bool> {
+        Ok(self
+            .nac
             .remove_permission_grant(requestor, target, permission)
             .await
-            .map_err(|error| Error::acp("revoke permission", error))
+            .map_err(|error| Error::acp("revoke permission", error))?)
     }
 
     /// Get the underlying NAC config.

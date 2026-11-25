@@ -4,7 +4,7 @@ use axum::Json;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
-use crate::error::{http_error_from_backend_message, HttpError};
+use crate::error::http_error_from_operation;
 use crate::identity_extractor::ExtractIdentity;
 use crate::nac_guard::require_permission;
 use crate::request_scope::bound;
@@ -38,14 +38,14 @@ pub async fn signed_block(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Query(params): Query<SignedBlockParams>,
-) -> Result<Json<SignedBlockResponse>, HttpError> {
+) -> crate::Result<Json<SignedBlockResponse>> {
     require_permission(&state, &identity, NodePermission::SignatureVerify).await?;
     let block = bound(state.require_block()?, &identity.context());
     let caller_did = identity.did().map(|did| did.to_string());
     let (block_bytes, signature_bytes) = block
         .signed_block_bytes(&params.cid, caller_did.as_deref())
         .await
-        .map_err(http_error_from_backend_message)?;
+        .map_err(http_error_from_operation)?;
     let encoder = base64::engine::general_purpose::STANDARD;
     Ok(Json(SignedBlockResponse {
         cid: params.cid,
@@ -63,7 +63,7 @@ pub async fn verify_signature(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Query(params): Query<VerifySignatureParams>,
-) -> Result<StatusCode, HttpError> {
+) -> crate::Result<StatusCode> {
     require_permission(&state, &identity, NodePermission::SignatureVerify).await?;
 
     let block = bound(state.require_block()?, &identity.context());
@@ -76,7 +76,7 @@ pub async fn verify_signature(
             caller_did.as_deref(),
         )
         .await
-        .map_err(http_error_from_backend_message)?;
+        .map_err(http_error_from_operation)?;
     Ok(StatusCode::OK)
 }
 

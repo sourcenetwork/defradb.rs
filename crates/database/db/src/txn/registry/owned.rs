@@ -11,7 +11,6 @@
 
 use std::sync::Arc;
 
-use query::error::TransactionError;
 use query::txn::{TransactionContext, TxnTurn};
 use storage::corekv::Store;
 use tracing::{error, warn};
@@ -207,7 +206,7 @@ where
         self.take()?.force_discard()
     }
 
-    fn turn_error(error: Error) -> TransactionError {
+    fn turn_error(error: Error) -> query::QueryError {
         crate::error::transaction_error(error)
     }
 }
@@ -220,7 +219,7 @@ where
         self.readonly
     }
 
-    fn context(&mut self) -> std::result::Result<Arc<dyn TransactionContext>, TransactionError> {
+    fn context(&mut self) -> query::Result<Arc<dyn TransactionContext>> {
         let txn = self.lend().map_err(Self::turn_error)?;
         Ok(Arc::new(DbTransactionContext::new(
             self.db.clone(),
@@ -233,18 +232,15 @@ where
         )))
     }
 
-    fn begin_statement(&mut self) -> std::result::Result<(), TransactionError> {
+    fn begin_statement(&mut self) -> query::Result<()> {
         self.open_statement().map_err(Self::turn_error)
     }
 
-    fn end_statement(&mut self, keep: bool) -> std::result::Result<(), TransactionError> {
+    fn end_statement(&mut self, keep: bool) -> query::Result<()> {
         self.close_statement(keep).map_err(Self::turn_error)
     }
 
-    fn pin_collection(
-        &mut self,
-        version: Option<schema::CollectionVersion>,
-    ) -> std::result::Result<(), TransactionError> {
+    fn pin_collection(&mut self, version: Option<schema::CollectionVersion>) -> query::Result<()> {
         let txn = self.alone().map_err(Self::turn_error)?;
         match version {
             Some(version) => txn.pin_collection(crate::collection::Collection::new(

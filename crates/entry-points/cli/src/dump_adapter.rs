@@ -28,10 +28,7 @@ impl<S> DumpOperations for DumpAdapter<S>
 where
     S: Store + 'static,
 {
-    async fn print_dump(&self) -> Result<Vec<String>, String> {
-        self.database
-            .print_dump()
-            .await
-            .map_err(|error| error.to_string())
+    async fn print_dump(&self) -> defra_http::Result<Vec<String>> {
+        self.database.print_dump().await.map_err(Into::into)
     }
 }

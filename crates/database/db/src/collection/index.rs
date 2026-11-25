@@ -216,12 +216,12 @@ impl Collection {
         let deleted_key = self.deleted_key(doc_short_id);
 
         // Check if already deleted
-        if datastore.has(&deleted_key).await.map_err(Error::Storage)? {
+        if datastore.has(&deleted_key).await.map_err(Error::from)? {
             return Ok(false); // Already deleted
         }
 
         // Get the document for index cleanup
-        let doc = match datastore.get(&key).await.map_err(Error::Storage)? {
+        let doc = match datastore.get(&key).await.map_err(Error::from)? {
             Some(bytes) => {
                 let mut d =
                     crdt::stored::document_from_storage(&bytes, self.schema_arc(), &self.crdts)?;
@@ -237,7 +237,7 @@ impl Collection {
         datastore
             .set(&deleted_key, &[DELETED_MARKER])
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
 
         // Update indexes (remove from indexes since doc is now "deleted")
         index_manager
@@ -268,6 +268,6 @@ impl Collection {
     /// Check if a document is marked as deleted.
     pub async fn is_deleted(&self, datastore: &NamespaceView, doc_short_id: u64) -> Result<bool> {
         let deleted_key = self.deleted_key(doc_short_id);
-        datastore.has(&deleted_key).await.map_err(Error::Storage)
+        datastore.has(&deleted_key).await.map_err(Error::from)
     }
 }

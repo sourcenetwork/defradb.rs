@@ -38,7 +38,7 @@ pub(crate) use run::Worker;
 pub use shared::WorkerStats;
 pub(crate) use shared::{bump, Admitted, Job, WorkerShared};
 pub(crate) use signal::{Parker, Signal};
-pub use timers::{every, sleep, Sleep};
+pub use timers::{every, sleep, EveryCallback, Sleep};
 pub use yield_now::{yield_now, Budget, YieldNow};
 
 use crate::completion::Completion;
@@ -83,7 +83,7 @@ pub fn current_worker() -> Option<WorkerId> {
 
 /// Runs `future` on the calling worker until it finishes; it never moves to
 /// another thread, so it need not be `Send`. Errors off a worker.
-pub fn spawn_local<F>(future: F) -> Result<Completion<F::Output>, Error>
+pub fn spawn_local<F>(future: F) -> crate::Result<Completion<F::Output>>
 where
     F: Future + 'static,
     F::Output: 'static,
@@ -93,7 +93,7 @@ where
 }
 
 /// [`spawn_local`] under `name`, the task's name in stuck and panic reports.
-pub(crate) fn spawn_named<F>(name: &'static str, future: F) -> Result<Completion<F::Output>, Error>
+pub(crate) fn spawn_named<F>(name: &'static str, future: F) -> crate::Result<Completion<F::Output>>
 where
     F: Future + 'static,
     F::Output: 'static,
@@ -107,7 +107,7 @@ where
 pub(crate) fn spawn_daemon_named<F>(
     name: &'static str,
     future: F,
-) -> Result<Completion<F::Output>, Error>
+) -> crate::Result<Completion<F::Output>>
 where
     F: Future + 'static,
     F::Output: 'static,
@@ -118,7 +118,7 @@ where
 
 /// [`spawn_local`] for background work (a periodic job, a sweep) that
 /// shutdown does not wait for: it is dropped when the worker stops.
-pub fn spawn_daemon<F>(future: F) -> Result<(), Error>
+pub fn spawn_daemon<F>(future: F) -> crate::Result<()>
 where
     F: Future<Output = ()> + 'static,
 {

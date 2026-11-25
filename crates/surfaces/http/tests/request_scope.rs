@@ -30,15 +30,11 @@ impl CollectionOperations for BoundCollectionOperations {
         Some(Arc::new(Self(context.identity().map(str::to_owned))))
     }
 
-    async fn add_collection(
-        &self,
-        _sdl: &str,
-    ) -> Result<Vec<CollectionVersion>, CollectionRefusal> {
-        Err(self
-            .0
-            .clone()
-            .unwrap_or_else(|| "anonymous".to_string())
-            .into())
+    async fn add_collection(&self, _sdl: &str) -> defra_http::Result<Vec<CollectionVersion>> {
+        Err(CollectionRefusal::from(
+            self.0.clone().unwrap_or_else(|| "anonymous".to_string()),
+        )
+        .into())
     }
 }
 
@@ -51,7 +47,7 @@ async fn observe(
         .add_collection("")
         .await
         .err()
-        .map(|refusal| refusal.message);
+        .map(|error| error.to_string());
     Json(vec![context.identity().map(str::to_owned), bound_identity])
 }
 

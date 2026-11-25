@@ -41,7 +41,7 @@ impl Op for Wait {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         if let Some(millis) = self.millis {
             std::thread::sleep(Duration::from_millis(millis));
         }
@@ -59,10 +59,10 @@ impl Wait {
     /// Once a `ListActions { listen }` records the node's action events, it
     /// waits for the event instead, as Go's does: a completed action leaves
     /// the list, but its event stays recorded.
-    fn await_action(&self, state: &State, expected: &ExpectedAction) -> Result<(), Failure> {
+    fn await_action(&self, state: &State, expected: &ExpectedAction) -> crate::Result<()> {
         if let Some(events) = state.node(self.common.node())?.action_events() {
             return state
-                .block_on(events.arrived(expected, ACTION_TIMEOUT))
+                .block_on(events.arrived_harness(expected, ACTION_TIMEOUT))
                 .map_err(Failure::operation);
         }
         let deadline = Instant::now() + ACTION_TIMEOUT;
@@ -82,7 +82,7 @@ impl Wait {
 }
 
 /// Node `node`'s action list as JSON, through the test's client.
-fn listed_actions(state: &State, node: &str) -> Result<Value, Failure> {
+fn listed_actions(state: &State, node: &str) -> crate::Result<Value> {
     match state.client_type() {
         ClientType::InProcess => {
             let listed = state
@@ -96,7 +96,7 @@ fn listed_actions(state: &State, node: &str) -> Result<Value, Failure> {
             serde_json::to_value(listed).map_err(|e| Failure::operation(e.to_string()))
         }
         ClientType::Cli => state
-            .defra_client_as(node, None, None, &["action", "list"])
+            .defra_client_as_harness(node, None, None, &["action", "list"])
             .map_err(Failure::operation),
         ClientType::RustHttp | ClientType::GoHttp => state
             .http_on(node, |client| async move { client.action_list().await })?

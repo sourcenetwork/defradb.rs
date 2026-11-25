@@ -50,7 +50,7 @@ impl Op for TxnCommit {
         self.expected_exit_code
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         if self.raw_id.is_some() {
             return Err(Failure::unsupported(format!(
@@ -72,7 +72,7 @@ impl Op for TxnCommit {
 
 impl TxnCommit {
     /// The ID of the transaction the action names.
-    fn id(&self, state: &State) -> Result<TxnId, Failure> {
+    fn id(&self, state: &State) -> crate::Result<TxnId> {
         state
             .txns
             .get(self.txn)

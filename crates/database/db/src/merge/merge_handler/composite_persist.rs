@@ -243,14 +243,14 @@ where
         let doc_is_tombstoned = datastore
             .has(&deleted_marker_key)
             .await
-            .map_err(|e| MergeError::Database(crate::error::Error::Storage(e)))?;
+            .map_err(|e| MergeError::Database(crate::error::Error::from(e)))?;
 
         if old_doc.is_none() && !doc_is_tombstoned {
             if context.block.heads.as_deref().is_none_or(<[Cid]>::is_empty) {
                 if let (Some(provider), Some(policy), Some(signer)) = (
                     self.db.document_acp(),
                     collection.schema().policy.as_ref(),
-                    self.verify_block_signature(context.cid, context.block, &[])
+                    self.verify_block_signature_merge(context.cid, context.block, &[])
                         .await?,
                 ) {
                     if let Some(scoped) = provider.bind_transaction(
@@ -553,7 +553,7 @@ where
         datastore
             .set(&deleted_key, &[DELETED_MARKER])
             .await
-            .map_err(|e| MergeError::Database(crate::error::Error::Storage(e)))?;
+            .map_err(|e| MergeError::Database(crate::error::Error::from(e)))?;
 
         crate::document_projection::project_document(
             datastore,

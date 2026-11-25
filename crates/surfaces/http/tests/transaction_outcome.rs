@@ -42,16 +42,16 @@ impl QueryExecutor for OutcomeExecutor {
         &self,
         _context: &defra_core::RequestContext,
         _sdl: &str,
-    ) -> std::result::Result<Vec<schema::CollectionVersion>, TransactionError> {
-        Err(TransactionError::not_supported("outcome test"))
+    ) -> Result<Vec<schema::CollectionVersion>> {
+        Err(TransactionError::not_supported("outcome test").into())
     }
 
     async fn set_migration_as(
         &self,
         _context: &defra_core::RequestContext,
         _config: &str,
-    ) -> std::result::Result<String, TransactionError> {
-        Err(TransactionError::not_supported("outcome test"))
+    ) -> Result<String> {
+        Err(TransactionError::not_supported("outcome test").into())
     }
 
     async fn execute(&self, _request: QueryRequest) -> QueryResponse {
@@ -66,25 +66,16 @@ impl QueryExecutor for OutcomeExecutor {
         self.execute(request).await
     }
 
-    async fn begin_txn(
-        &self,
-        _readonly: bool,
-    ) -> std::result::Result<TransactionHandle, TransactionError> {
-        Err(TransactionError::not_supported("outcome test"))
+    async fn begin_txn(&self, _readonly: bool) -> Result<TransactionHandle> {
+        Err(TransactionError::not_supported("outcome test").into())
     }
 
-    async fn commit_txn(
-        &self,
-        _handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
-        Err(TransactionError::not_supported("outcome test"))
+    async fn commit_txn(&self, _handle: &TransactionHandle) -> Result<()> {
+        Err(TransactionError::not_supported("outcome test").into())
     }
 
-    async fn discard_txn(
-        &self,
-        _handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
-        Err(TransactionError::not_supported("outcome test"))
+    async fn discard_txn(&self, _handle: &TransactionHandle) -> Result<()> {
+        Err(TransactionError::not_supported("outcome test").into())
     }
 
     async fn schema(&self) -> Result<String> {
@@ -95,9 +86,9 @@ impl QueryExecutor for OutcomeExecutor {
         &self,
         _context: &defra_core::RequestContext,
         _handle: &TransactionHandle,
-    ) -> std::result::Result<TransactionOutcome, TransactionError> {
+    ) -> Result<TransactionOutcome> {
         self.outcome
-            .ok_or_else(|| TransactionError::not_found("transaction '1-1' not found"))
+            .ok_or_else(|| TransactionError::not_found("transaction '1-1' not found").into())
     }
 }
 

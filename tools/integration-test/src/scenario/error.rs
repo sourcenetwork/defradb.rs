@@ -1,5 +1,13 @@
+use std::borrow::Cow;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ScenarioError {
+    #[error("{0}")]
+    Operation(#[from] OperationFailure),
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Filter(#[from] query::documents::Error),
     #[error("invalid expectation matcher: {0}")]
     Matcher(String),
     #[error("{0}")]
@@ -8,4 +16,125 @@ pub enum ScenarioError {
     Resolve(String),
     #[error("relational expectation exceeded 1000000 matching visits; add discriminating literal fields or explicit ordering")]
     Exhausted,
+}
+
+/// An operation's original classification, message and client metadata.
+#[derive(Clone, Debug, thiserror::Error)]
+#[error("{message}")]
+pub struct OperationFailure {
+    pub kind: super::op::FailureKind,
+    pub message: String,
+    code: Option<String>,
+    outcome: Option<Cow<'static, str>>,
+    exit_code: Option<i32>,
+}
+
+impl ScenarioError {
+    pub fn operation(message: String) -> Self {
+        Self::Operation(OperationFailure {
+            kind: operation_kind(&message),
+            message,
+            code: None,
+            outcome: None,
+            exit_code: None,
+        })
+    }
+
+    pub fn unsupported<S>(message: S) -> Self
+    where
+        S: Into<String>,
+    {
+        Self::Operation(OperationFailure {
+            kind: super::op::FailureKind::Unsupported,
+            message: message.into(),
+            code: None,
+            outcome: None,
+            exit_code: None,
+        })
+    }
+
+    /// An operation failure with the stable code its client reported.
+    pub fn coded(message: String, code: Option<&str>) -> Self {
+        Self::operation(message).with_code(code)
+    }
+
+    pub fn with_code<S>(mut self, code: Option<S>) -> Self
+    where
+        S: Into<String>,
+    {
+        if let Self::Operation(failure) = &mut self {
+            failure.code = code.map(Into::into);
+        }
+        self
+    }
+
+    pub fn with_outcome(mut self, outcome: Option<defra_core::CommitOutcome>) -> Self {
+        if let Self::Operation(failure) = &mut self {
+            use defra_core::CommitOutcome;
+
+            failure.outcome = outcome.map(|outcome| {
+                Cow::Borrowed(match outcome {
+                    CommitOutcome::Committed => "committed",
+                    CommitOutcome::NotCommitted => "aborted",
+                    CommitOutcome::Indeterminate => "indeterminate",
+                })
+            });
+        }
+        self
+    }
+
+    pub(crate) fn with_wire_outcome(mut self, outcome: Option<&str>) -> Self {
+        if let Self::Operation(failure) = &mut self {
+            failure.outcome = outcome.map(|outcome| Cow::Owned(outcome.to_owned()));
+        }
+        self
+    }
+
+    /// A failed CLI run: its stderr, and the outcome its exit status names.
+    pub fn cli(failure: crate::clients::CliFailure) -> Self {
+        Self::Operation(OperationFailure {
+            kind: operation_kind(&failure.stderr),
+            message: failure.stderr,
+            code: None,
+            outcome: match failure.status {
+                Some(3) => Some(Cow::Borrowed("aborted")),
+                Some(4) => Some(Cow::Borrowed("indeterminate")),
+                _ => None,
+            },
+            exit_code: failure.status,
+        })
+    }
+
+    fn operation_failure(&self) -> Option<&OperationFailure> {
+        match self {
+            Self::Operation(failure) => Some(failure),
+            _ => None,
+        }
+    }
+
+    pub fn code(&self) -> Option<&str> {
+        self.operation_failure()?.code.as_deref()
+    }
+
+    pub fn outcome(&self) -> Option<&str> {
+        self.operation_failure()?.outcome.as_deref()
+    }
+
+    pub fn exit_code(&self) -> Option<i32> {
+        self.operation_failure()?.exit_code
+    }
+
+    pub fn failure_kind(&self) -> super::op::FailureKind {
+        match self {
+            Self::Operation(failure) => failure.kind,
+            error => operation_kind(&error.to_string()),
+        }
+    }
+}
+
+pub(super) fn operation_kind(message: &str) -> super::op::FailureKind {
+    match message.contains("transaction conflict") {
+        true => super::op::FailureKind::TransactionConflict,
+        false => super::op::FailureKind::Operation,
+    }
 }

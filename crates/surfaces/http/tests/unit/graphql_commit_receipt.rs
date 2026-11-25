@@ -9,7 +9,7 @@ async fn only_typed_commit_conflict_carries_abort_receipt() {
             false,
         ),
     ] {
-        let response = commit_error_response(error);
+        let response = commit_error_response(error.into());
         assert_eq!(response.status(), StatusCode::CONFLICT);
         let body = axum::body::to_bytes(response.into_body(), 1024)
             .await
@@ -33,8 +33,10 @@ fn commit_receipt_matches_model() {
         .unwrap();
     assert!(output.status.success());
     let expected: Vec<bool> = serde_json::from_slice(&output.stdout).unwrap();
-    let typed = TransactionError::conflict("typed");
-    let execution = TransactionError::execution("transaction conflict. Please retry");
+    let typed = query::QueryError::from(TransactionError::conflict("typed"));
+    let execution = query::QueryError::from(TransactionError::execution(
+        "transaction conflict. Please retry",
+    ));
     let actual: Vec<bool> = [Some(&typed), Some(&execution), None]
         .into_iter()
         .map(commit_has_abort_receipt)
@@ -79,7 +81,7 @@ async fn a_commit_failure_carries_its_outcome() {
             None,
         ),
     ] {
-        let response = commit_error_response(error);
+        let response = commit_error_response(error.into());
         assert_eq!(response.status(), status);
         let body = axum::body::to_bytes(response.into_body(), 1024)
             .await

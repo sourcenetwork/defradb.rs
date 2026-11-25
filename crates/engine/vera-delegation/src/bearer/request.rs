@@ -56,7 +56,7 @@ impl RequestBinding {
         nonce: [u8; 24],
     ) -> Result<Self, BearerError> {
         let genesis_id = audience.genesis_id.ok_or(BearerError::NoGenesisIdentity)?;
-        let digest = request_digest(command).map_err(|e| BearerError::Command(e.to_string()))?;
+        let digest = request_digest(command)?;
         Ok(Self {
             digest,
             genesis_id,

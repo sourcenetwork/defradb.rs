@@ -40,10 +40,10 @@ impl DelegationSigner for Ed25519Signer {
         DelegationAlgorithm::EdDsa
     }
 
-    fn sign<'a>(
-        &'a self,
-        signing_input: &'a [u8],
-    ) -> MaybeBoxFuture<'a, Result<Vec<u8>, SignerError>> {
+    fn sign<'request>(
+        &'request self,
+        signing_input: &'request [u8],
+    ) -> MaybeBoxFuture<'request, Result<Vec<u8>, SignerError>> {
         let signature = self.key.sign(signing_input).to_bytes().to_vec();
         Box::pin(std::future::ready(Ok(signature)))
     }

@@ -31,7 +31,7 @@ mod link;
 mod sent;
 mod submission;
 
-pub use error::EmbeddedError;
+pub use error::{EmbeddedError, Error, Result};
 #[cfg(feature = "node")]
 pub use host::{
     Deployment, HostConfig, HostDevice, HostError, HostedNode, SeededPolicy, ThreadBudget,

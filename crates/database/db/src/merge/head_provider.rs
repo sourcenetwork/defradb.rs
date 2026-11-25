@@ -76,7 +76,10 @@ where
         let mut iter = crate::block::heads::document::iterator(&headstore, opts)
             .await
             .map_err(|e| {
-                p2p::error::Error::HeadProvider(format!("failed to iterate headstore: {}", e))
+                let e = crate::error::storage_detail(&e);
+                {
+                    p2p::error::Error::HeadProvider(format!("failed to iterate headstore: {}", e))
+                }
             })?;
 
         let mut cids = Vec::new();
@@ -262,7 +265,13 @@ where
         let found = crate::block::heads::live_collection_heads(&headstore, short_id)
             .await
             .map_err(|e| {
-                p2p::error::Error::HeadProvider(format!("failed to read collection heads: {}", e))
+                let e = crate::error::storage_detail(&e);
+                {
+                    p2p::error::Error::HeadProvider(format!(
+                        "failed to read collection heads: {}",
+                        e
+                    ))
+                }
             })?;
 
         Ok(found.live)

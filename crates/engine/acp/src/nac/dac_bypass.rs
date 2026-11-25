@@ -16,7 +16,7 @@ pub async fn should_bypass_dac<'a, F, Fut>(
     check_permission: F,
 ) -> bool
 where
-    F: FnOnce(&'a Did, NodePermission) -> Fut,
+    F: ShouldBypassDacCallback<'a, Fut>,
     Fut: std::future::Future<Output = bool>,
 {
     if status != NacStatus::Enabled {
@@ -26,4 +26,18 @@ where
         return false;
     };
     check_permission(did, NodePermission::DacBypass).await
+}
+
+pub trait ShouldBypassDacCallback<'input, Fut>: FnOnce(&'input Did, NodePermission) -> Fut
+where
+    Fut: std::future::Future<Output = bool>,
+{
+}
+
+impl<'input, CallbackImplementation, Fut> ShouldBypassDacCallback<'input, Fut>
+    for CallbackImplementation
+where
+    Fut: std::future::Future<Output = bool>,
+    CallbackImplementation: FnOnce(&'input Did, NodePermission) -> Fut + ?Sized,
+{
 }

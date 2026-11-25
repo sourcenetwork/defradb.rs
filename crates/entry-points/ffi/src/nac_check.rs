@@ -11,12 +11,12 @@ use std::sync::Arc;
 use acp::nac::{NacStatus, NodePermission};
 
 use crate::state::{FfiNacManager, NODES};
-use crate::types::{c_str_to_string, DefraResult};
-use crate::ERR_INVALID_NODE_HANDLE;
+use crate::types::c_str_to_string;
+use crate::{Error, Result};
 
 /// Check NAC permission for an FFI operation.
 ///
-/// Returns `Ok(())` if authorized, `Err(DefraResult)` if denied.
+/// Returns `Ok(())` if authorized, `Err(Error)` if denied.
 ///
 /// - NAC not configured or disabled -> always Ok
 /// - NAC enabled + no identity -> Err (not authorized)
@@ -27,7 +27,7 @@ pub fn check_nac_permission(
     nac_manager: &Arc<FfiNacManager>,
     identity_did: *const c_char,
     permission: NodePermission,
-) -> Result<(), DefraResult> {
+) -> Result<()> {
     // SAFETY: `identity_did` is either null or a valid C string from the FFI caller.
     let identity = unsafe { c_str_to_string(identity_did) };
     wait(admit(nac_manager.as_ref(), identity.as_deref(), permission))
@@ -35,14 +35,14 @@ pub fn check_nac_permission(
 
 /// Convenience: extract NAC manager from node and check permission.
 ///
-/// Returns `Ok(())` if authorized, `Err(DefraResult)` if the node handle
+/// Returns `Ok(())` if authorized, `Err(Error)` if the node handle
 /// is invalid or the caller is not authorized.
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn check_nac_for_node(
     node_ptr: usize,
     identity_did: *const c_char,
     permission: NodePermission,
-) -> Result<(), DefraResult> {
+) -> Result<()> {
     // SAFETY: `identity_did` is either null or a valid C string from the FFI caller.
     let identity = unsafe { c_str_to_string(identity_did) };
     wait(admit_on_node(node_ptr, identity.as_deref(), permission))
@@ -54,7 +54,7 @@ pub(crate) fn check(
     node_ptr: usize,
     identity: Option<&str>,
     permission: NodePermission,
-) -> Result<(), DefraResult> {
+) -> Result<()> {
     wait(admit_on_node(node_ptr, identity, permission))
 }
 
@@ -63,10 +63,10 @@ pub(crate) async fn admit_on_node(
     node_ptr: usize,
     identity: Option<&str>,
     permission: NodePermission,
-) -> Result<(), DefraResult> {
+) -> Result<()> {
     let nac_manager = NODES
         .get(node_ptr, |state| state.nac_manager.clone())
-        .ok_or_else(|| DefraResult::error(ERR_INVALID_NODE_HANDLE))?;
+        .ok_or(Error::InvalidNodeHandle)?;
     admit(nac_manager.as_ref(), identity, permission).await
 }
 
@@ -79,7 +79,7 @@ async fn admit(
     nac_manager: &FfiNacManager,
     identity: Option<&str>,
     permission: NodePermission,
-) -> Result<(), DefraResult> {
+) -> Result<()> {
     if nac_manager.status().await != NacStatus::Enabled {
         return Ok(());
     }
@@ -97,18 +97,15 @@ async fn admit(
     if allowed {
         Ok(())
     } else {
-        Err(DefraResult::error(format!(
-            "not authorized to perform operation. Permission: {}",
-            permission.as_str()
-        )))
+        Err(Error::NotAuthorized(permission))
     }
 }
 
 /// The check, waited for on the caller's thread; a check that cannot wait
 /// there fails with its reason.
-fn wait<F>(check: F) -> Result<(), DefraResult>
+fn wait<F>(check: F) -> Result<()>
 where
-    F: std::future::Future<Output = Result<(), DefraResult>>,
+    F: std::future::Future<Output = Result<()>>,
 {
-    crate::call::wait(async { Ok(check.await) }).map_err(DefraResult::error)?
+    crate::call::wait(async { Ok(check.await) }).map_err(Error::from)?
 }

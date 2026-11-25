@@ -193,6 +193,36 @@ pub struct Missing {
 /// Query error types
 #[derive(Debug, Error)]
 pub enum QueryError {
+    #[error(transparent)]
+    Rest(Box<crate::rest::RestError>),
+    #[error(transparent)]
+    Acp(Box<acp::Error>),
+    #[error("{0}")]
+    MutationName(String),
+    #[error("{0}")]
+    Deadline(String),
+    #[error(transparent)]
+    VectorRouting(#[from] crate::planner::vector_routing::NotRouted),
+
+    #[error(transparent)]
+    Documents(#[from] crate::documents::Error),
+
+    #[error(transparent)]
+    FragmentNesting(#[from] crate::limits::FragmentNestingError),
+
+    #[error(transparent)]
+    Transaction(#[from] TransactionError),
+
+    #[error(transparent)]
+    Core(#[from] defra_core::Error),
+
+    #[error("{context}: {source}")]
+    CoreContext {
+        context: String,
+        #[source]
+        source: defra_core::Error,
+    },
+
     /// GraphQL parse error
     #[error("parse error: {0}")]
     Parse(String),
@@ -401,6 +431,7 @@ impl QueryError {
             #[cfg(target_arch = "wasm32")]
             Self::FullTextAnalyzerUnavailable(_) => true,
             Self::Parse(_)
+            | Self::MutationName(_)
             | Self::UnknownMutationCollection(_)
             | Self::UnsupportedFieldType(_)
             | Self::InvalidFilter(_)
@@ -425,6 +456,15 @@ impl QueryError {
             | Self::DocumentAlreadyExists(_)
             | Self::DocumentDeleted(_) => true,
             Self::Storage(_)
+            | Self::Rest(_)
+            | Self::Acp(_)
+            | Self::Deadline(_)
+            | Self::VectorRouting(_)
+            | Self::Documents(_)
+            | Self::FragmentNesting(_)
+            | Self::Transaction(_)
+            | Self::Core(_)
+            | Self::CoreContext { .. }
             | Self::TransactionConflict(_)
             | Self::TransactionRetryExhausted(_)
             | Self::AcpProviderUnavailable(_)
@@ -651,6 +691,18 @@ impl QueryError {
     }
 }
 
+impl From<acp::Error> for QueryError {
+    fn from(source: acp::Error) -> Self {
+        Self::Acp(Box::new(source))
+    }
+}
+
+impl From<crate::rest::RestError> for QueryError {
+    fn from(source: crate::rest::RestError) -> Self {
+        Self::Rest(Box::new(source))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -725,6 +777,38 @@ mod tests {
             !TransactionError::lock_poisoned("test").is_retryable(),
             "LockPoisoned should not be retryable"
         );
+    }
+
+    #[test]
+    fn transaction_boundary_preserves_message_and_retry_classification() {
+        let cases = [
+            (
+                TransactionError::not_found("missing"),
+                "transaction not found",
+                false,
+            ),
+            (
+                TransactionError::conflict("changed"),
+                "transaction conflict: changed",
+                true,
+            ),
+            (
+                TransactionError::Storage(storage::Error::from(std::io::Error::new(
+                    std::io::ErrorKind::StorageFull,
+                    "disk full",
+                ))),
+                "transaction storage error: I/O error: disk full",
+                false,
+            ),
+        ];
+        for (cause, message, retryable) in cases {
+            let error = QueryError::from(cause);
+            assert_eq!(error.to_string(), message);
+            let QueryError::Transaction(cause) = error else {
+                panic!("transaction cause was replaced");
+            };
+            assert_eq!(cause.is_retryable(), retryable);
+        }
     }
 
     #[test]

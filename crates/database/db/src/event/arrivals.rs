@@ -41,7 +41,7 @@ pub(crate) async fn record(store: &NamespaceView, collection: u32, doc: &str) ->
             Some(&doc_key(collection, doc)),
         )
         .await
-        .map_err(Error::Storage)
+        .map_err(Error::from)
 }
 
 /// One page of the journal as `reader` may see it.

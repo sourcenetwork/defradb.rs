@@ -180,7 +180,7 @@ impl Op for NewNode {
         self.expected_error.as_deref()
     }
 
-    fn run_mut(&self, state: &mut State) -> Result<Value, Failure> {
+    fn run_mut(&self, state: &mut State) -> crate::Result<Value> {
         self.common.plain(Self::name())?;
         if self.is_document_acp_test {
             return self.start_shared_vera(state);
@@ -475,7 +475,7 @@ impl NewNode {
 
     /// A key of the node's own when the scenario turns searchable encryption
     /// on, as Go's harness generates one per node.
-    fn searchable_encryption_key(&self) -> Result<Option<[u8; 32]>, Failure> {
+    fn searchable_encryption_key(&self) -> crate::Result<Option<[u8; 32]>> {
         if !self.enable_searchable_encryption {
             return Ok(None);
         }
@@ -491,7 +491,7 @@ impl NewNode {
     fn index_gate(
         &self,
         client: ClientType,
-    ) -> Result<Option<Arc<crate::index_gate::TestIndexGate>>, Failure> {
+    ) -> crate::Result<Option<Arc<crate::index_gate::TestIndexGate>>> {
         let Some(kind) = self.index_gate else {
             return Ok(None);
         };
@@ -624,7 +624,7 @@ impl NewNode {
     /// sweeps for idle ones, Go's `TxnTTL` and `TxnTTLTick`. Rust sweeps on
     /// its tick, so Go's bucket count has nothing to set. Every Rust node
     /// sweeps, with or without an HTTP server.
-    fn txn_ttl(&self, client: ClientType) -> Result<Option<(Duration, Duration)>, Failure> {
+    fn txn_ttl(&self, client: ClientType) -> crate::Result<Option<(Duration, Duration)>> {
         let Some(ttl) = self.ttl_millis else {
             return Ok(None);
         };
@@ -643,7 +643,7 @@ impl NewNode {
 
     /// A scenario pinned to one client runs only under that client, as Go's
     /// harness skips it under the others.
-    fn check_client(&self, running: ClientType) -> Result<(), Failure> {
+    fn check_client(&self, running: ClientType) -> crate::Result<()> {
         let fits = match self.client_type {
             None => true,
             Some(NodeClient::Http) => matches!(running, ClientType::RustHttp | ClientType::GoHttp),
@@ -687,7 +687,7 @@ mod tests {
             ..Default::default()
         };
         let failure = NewNode::check_own_process_node(ClientType::GoHttp, &rust).unwrap_err();
-        assert_eq!(failure.kind, FailureKind::Unsupported);
+        assert_eq!(failure.failure_kind(), FailureKind::Unsupported);
         let go = NodeSpec {
             own_process: true,
             ..Default::default()

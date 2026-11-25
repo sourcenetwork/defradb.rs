@@ -56,10 +56,11 @@ where
                     Reservoir::new(dimensions, sample_bytes, seed)
                 });
                 if node.vector.len() != dimensions {
-                    return Err(Error::VectorDimensionMismatch {
+                    return Err(crate::index::error::VectorDimensionMismatch {
                         indexed: dimensions,
                         got: node.vector.len(),
-                    });
+                    }
+                    .into());
                 }
                 sample.offer(&node.vector);
                 ids.push(node.id);

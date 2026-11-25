@@ -14,8 +14,8 @@ use futures::future::BoxFuture;
 use futures::StreamExt as _;
 use serde_json::Value;
 use vera::vera_rs::{
-    AcpTransport, ClientError, GenesisSource, HeaderStream, NativeWorker, RpcTransport,
-    TransportError, VeraRsProvider,
+    AcpTransport, GenesisSource, HeaderStream, NativeWorker, RpcTransport, TransportError,
+    VeraRsProvider,
 };
 use vera::{AcpTuning, VeraProvider};
 use vera_embedded::{Deployment, EmbeddedTransport, HostConfig, HostedNode};
@@ -44,12 +44,12 @@ struct Starving {
 }
 
 impl RpcTransport for Starving {
-    fn call<'a>(
-        &'a self,
-        method: &'a str,
+    fn call<'request>(
+        &'request self,
+        method: &'request str,
         params: Value,
         max_bytes: usize,
-    ) -> MaybeBoxFuture<'a, Result<Value, ClientError>> {
+    ) -> MaybeBoxFuture<'request, vera::Result<Value>> {
         RpcTransport::call(&self.inner, method, params, max_bytes)
     }
 }

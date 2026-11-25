@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use super::{Candidate, Hnsw};
-use crate::index::error::{Error, Result};
+use crate::index::error::Result;
 use crate::index::vector::engine::ann::{Admit, AdmitAll, Neighbor};
 use crate::index::vector::engine::flat::search_prepared;
 use crate::index::vector::store::{NodeId, VectorNodeStore};
@@ -64,10 +64,11 @@ where
 
         let query = self.prepared(query);
         if query.len() != entry.vector.len() {
-            return Err(Error::VectorDimensionMismatch {
+            return Err(crate::index::error::VectorDimensionMismatch {
                 indexed: entry.vector.len(),
                 got: query.len(),
-            });
+            }
+            .into());
         }
         // Waste includes tombstones and may overcount stale links. Legacy
         // metadata has no counts until the first rebuild.

@@ -26,7 +26,7 @@ pub use rest::{FailingMockRestOperations, MockRestOperations};
 
 /// Applies `f` to a private copy of `atom`'s vector and publishes it, retrying
 /// until no concurrent writer replaced the value in between.
-fn update_vec<T, R>(atom: &Atom<Vec<T>>, mut f: impl FnMut(&mut Vec<T>) -> R) -> R
+fn update_vec<T, R>(atom: &Atom<Vec<T>>, mut f: impl UpdateVecCallback<T, R>) -> R
 where
     T: Clone + Send + Sync + 'static,
 {
@@ -38,4 +38,17 @@ where
             return result;
         }
     }
+}
+
+trait UpdateVecCallback<T, R>: FnMut(&mut Vec<T>) -> R
+where
+    T: Clone + Send + Sync + 'static,
+{
+}
+
+impl<CallbackImplementation, T, R> UpdateVecCallback<T, R> for CallbackImplementation
+where
+    T: Clone + Send + Sync + 'static,
+    CallbackImplementation: FnMut(&mut Vec<T>) -> R + ?Sized,
+{
 }

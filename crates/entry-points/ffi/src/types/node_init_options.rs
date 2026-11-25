@@ -1,6 +1,18 @@
 use std::ffi::{c_char, c_int};
 use std::ptr;
 
+/// A nullable replication filter. Keep `Option` inside the alias because
+/// cbindgen renders `Option<Alias>` as an incomplete C struct.
+pub type ReplicationFilterCallback = Option<
+    unsafe extern "C" fn(
+        context: usize,
+        collection_id: *const c_char,
+        collection_name: *const c_char,
+        doc_id: *const c_char,
+        fields_json: *const c_char,
+    ) -> c_int,
+>;
+
 /// Options for node initialization.
 ///
 /// Go's NodeInitOptions struct, field for field except `disable_api`: this
@@ -159,17 +171,8 @@ pub struct NodeInitOptions {
     pub rate_limit_rate: f64,
     /// Optional replication filter, asked whether to keep each replicated
     /// document before its commit stores anything; a
-    /// `DefraReplicationFilterCallback`, spelled out so C sees a nullable
-    /// function pointer. Null keeps everything.
-    pub replication_filter: Option<
-        unsafe extern "C" fn(
-            context: usize,
-            collection_id: *const c_char,
-            collection_name: *const c_char,
-            doc_id: *const c_char,
-            fields_json: *const c_char,
-        ) -> c_int,
-    >,
+    /// `DefraReplicationFilterCallback`. Null keeps everything.
+    pub replication_filter: ReplicationFilterCallback,
     /// Passed back to `replication_filter` on every call.
     pub replication_filter_context: usize,
     /// Optional host keyring holding the node's peer key instead of the

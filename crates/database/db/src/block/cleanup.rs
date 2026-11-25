@@ -12,11 +12,7 @@ async fn remove_owner(systemstore: &NamespaceView, cid: &Cid, doc_id: &str) -> R
 }
 
 pub(crate) async fn load_block(blockstore: &NamespaceView, cid: &Cid) -> Result<Option<Block>> {
-    let Some(bytes) = blockstore
-        .get(&cid.to_bytes())
-        .await
-        .map_err(Error::Storage)?
-    else {
+    let Some(bytes) = blockstore.get(&cid.to_bytes()).await.map_err(Error::from)? else {
         return Ok(None);
     };
     Ok(Block::from_dag_cbor(&bytes).ok())
@@ -42,7 +38,7 @@ async fn remove_leaf_owner(
                 blockstore
                     .delete(&encryption_cid.to_bytes())
                     .await
-                    .map_err(Error::Storage)?;
+                    .map_err(Error::from)?;
             }
         }
         if can_delete && unowned {
@@ -50,7 +46,7 @@ async fn remove_leaf_owner(
                 blockstore
                     .delete(&signature_cid.to_bytes())
                     .await
-                    .map_err(Error::Storage)?;
+                    .map_err(Error::from)?;
             }
         }
     }
@@ -58,7 +54,7 @@ async fn remove_leaf_owner(
         blockstore
             .delete(&cid.to_bytes())
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
     }
     Ok(())
 }
@@ -75,7 +71,7 @@ async fn remove_encryption_owner(
         blockstore
             .delete(&encryption_cid.to_bytes())
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
     }
     Ok(())
 }
@@ -157,7 +153,7 @@ pub async fn delete_owned_commit(
                 blockstore
                     .delete(&signature_cid.to_bytes())
                     .await
-                    .map_err(Error::Storage)?;
+                    .map_err(Error::from)?;
             }
         }
     }
@@ -165,7 +161,7 @@ pub async fn delete_owned_commit(
         blockstore
             .delete(&cid.to_bytes())
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
     }
     Ok(())
 }
@@ -225,12 +221,12 @@ pub async fn delete_owned_dag_for_owners(
             blockstore
                 .delete(&signature_cid.to_bytes())
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
         }
         blockstore
             .delete(&cid.to_bytes())
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
     }
     Ok(())
 }

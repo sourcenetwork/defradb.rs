@@ -5,5 +5,6 @@ mod common;
 mod action;
 mod db;
 mod encryption;
-mod projection_context;
 mod storage_stats;
+
+mod projection_context;

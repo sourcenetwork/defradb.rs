@@ -81,6 +81,19 @@ impl AcpRegistrationProjection {
         policy_id: &str,
         resource_name: &str,
         doc_id: &str,
+    ) -> crate::Result<acp::OwedDenial> {
+        self.owed_denial_acp(acp, identity, policy_id, resource_name, doc_id)
+            .await
+            .map_err(crate::error::QueryError::from)
+    }
+
+    pub(super) async fn owed_denial_acp(
+        &self,
+        acp: &dyn DocumentACP,
+        identity: &Identity,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
     ) -> AcpResult<acp::OwedDenial> {
         match &self.denials {
             Some(denials) => {
@@ -119,6 +132,17 @@ impl AcpRegistrationProjection {
 
     /// The creator a registration is owed to, as this transaction sees it.
     pub async fn owed_creator(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> crate::Result<Option<Did>> {
+        self.owed_creator_acp(policy_id, resource_name, doc_id)
+            .await
+            .map_err(crate::error::QueryError::from)
+    }
+
+    pub(super) async fn owed_creator_acp(
         &self,
         policy_id: &str,
         resource_name: &str,
@@ -163,7 +187,7 @@ async fn owed_creator(
     match projection {
         Some(projection) if !acp.supports_transactions() => {
             projection
-                .owed_creator(policy_id, resource_name, doc_id)
+                .owed_creator_acp(policy_id, resource_name, doc_id)
                 .await
         }
         _ => Ok(None),
@@ -208,7 +232,7 @@ async fn owed_denial(
     match projection {
         Some(projection) if !acp.supports_transactions() => {
             projection
-                .owed_denial(acp, identity, policy_id, resource_name, doc_id)
+                .owed_denial_acp(acp, identity, policy_id, resource_name, doc_id)
                 .await
         }
         _ => Ok(acp::OwedDenial::None),
@@ -365,6 +389,18 @@ pub async fn is_doc_registered_with_projection(
     policy_id: &str,
     resource_name: &str,
     doc_id: &str,
+) -> crate::Result<bool> {
+    is_doc_registered_with_projection_acp(acp, projection, policy_id, resource_name, doc_id)
+        .await
+        .map_err(crate::error::QueryError::from)
+}
+
+pub(super) async fn is_doc_registered_with_projection_acp(
+    acp: &dyn DocumentACP,
+    projection: Option<&AcpRegistrationProjection>,
+    policy_id: &str,
+    resource_name: &str,
+    doc_id: &str,
 ) -> AcpResult<bool> {
     if owed_creator(acp, projection, policy_id, resource_name, doc_id)
         .await?
@@ -395,7 +431,7 @@ pub async fn is_doc_registered_with_prepared_inputs(
         return Ok(true);
     }
     let Some(inputs) = inputs.filter(|_| !acp.supports_transactions()) else {
-        return is_doc_registered_with_projection(
+        return is_doc_registered_with_projection_acp(
             acp,
             projection,
             policy_id,
@@ -432,6 +468,31 @@ pub async fn is_doc_registered_with_prepared_inputs(
 /// Check document access using an explicit request/transaction projection.
 #[allow(clippy::too_many_arguments)]
 pub async fn check_doc_access_with_projection(
+    acp: &dyn DocumentACP,
+    projection: Option<&AcpRegistrationProjection>,
+    identity: &Identity,
+    permission: DocumentPermission,
+    policy_id: &str,
+    resource_name: &str,
+    doc_id: &str,
+    for_commit_history: bool,
+) -> crate::Result<bool> {
+    check_doc_access_with_projection_acp(
+        acp,
+        projection,
+        identity,
+        permission,
+        policy_id,
+        resource_name,
+        doc_id,
+        for_commit_history,
+    )
+    .await
+    .map_err(crate::error::QueryError::from)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn check_doc_access_with_projection_acp(
     acp: &dyn DocumentACP,
     projection: Option<&AcpRegistrationProjection>,
     identity: &Identity,
@@ -512,7 +573,7 @@ pub async fn check_doc_access_with_prepared_inputs(
         return Ok(is_owed_reader(identity, reader));
     }
     let Some(inputs) = inputs.filter(|_| !acp.supports_transactions()) else {
-        return check_doc_access_with_projection(
+        return check_doc_access_with_projection_acp(
             acp,
             projection,
             identity,
