@@ -61,7 +61,7 @@ where
                     &caller_identity,
                 )
                 .await
-                .map_err(Error::Other)
+                .map_err(|error| Error::Other(error.to_string()))
             })
         })
         .await
@@ -141,7 +141,7 @@ where
                     dac_bypass,
                 )
                 .await
-                .map_err(Error::Other)
+                .map_err(|error| Error::Other(error.to_string()))
             })
         })
         .await

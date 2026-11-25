@@ -18,7 +18,7 @@ pub enum Error {
     /// The adapter refused the operation. The text is its message alone,
     /// without the category, which an edge may still map to a status.
     #[error("{}", refusal_message(.0))]
-    Refused(P2PError),
+    Refused(#[source] P2PError),
     /// The request was refused before it reached the adapter.
     #[error("{0}")]
     Request(String),
@@ -26,8 +26,6 @@ pub enum Error {
     #[error("no p2p system configured")]
     NoP2P,
 }
-
-pub type Result<T> = std::result::Result<T, Error>;
 
 /// A peer this node pushes collections to: Go's `client.Replicator`, whose
 /// fields marshal capitalised.
@@ -65,11 +63,14 @@ pub struct Replicator {
 pub const ADDRESSES_EMPTY: &str = "addresses cannot be empty";
 
 /// A transport refusal as the client sees it: its message, unchanged.
-pub fn refused(error: P2PError) -> Error {
-    Error::Refused(error)
+pub fn refused(error: P2PError) -> crate::Error {
+    match error {
+        P2PError::Peer(_) => error,
+        cause => Error::Refused(cause).into(),
+    }
 }
 
-fn refusal_message(error: &P2PError) -> &str {
+fn refusal_message(error: &P2PError) -> &dyn std::fmt::Display {
     match error {
         P2PError::Unauthorized(message)
         | P2PError::NotFound(message)
@@ -77,6 +78,7 @@ fn refusal_message(error: &P2PError) -> &str {
         | P2PError::Unsupported(message)
         | P2PError::Transport(message)
         | P2PError::Internal(message) => message,
+        cause => cause,
     }
 }
 
@@ -90,7 +92,7 @@ pub struct ReplicatorExtras {
 }
 
 /// Go's `PeerInfo`: every listen address, each one naming this node.
-pub async fn peer_info<P>(p2p: &P) -> Result<Vec<String>>
+pub async fn peer_info<P>(p2p: &P) -> crate::Result<Vec<String>>
 where
     P: P2POperations + ?Sized,
 {
@@ -98,7 +100,7 @@ where
 }
 
 /// The local peer ID and every listen address, each one naming this node.
-pub async fn peer_info_with_id<P>(p2p: &P) -> Result<(String, Vec<String>)>
+pub async fn peer_info_with_id<P>(p2p: &P) -> crate::Result<(String, Vec<String>)>
 where
     P: P2POperations + ?Sized,
 {
@@ -108,14 +110,14 @@ where
 }
 
 /// Go's `ActivePeers`.
-pub async fn active_peers<P>(p2p: &P) -> Result<Vec<String>>
+pub async fn active_peers<P>(p2p: &P) -> crate::Result<Vec<String>>
 where
     P: P2POperations + ?Sized,
 {
     p2p.connected_peers().await.map_err(refused)
 }
 
-fn addresses_given(addresses: &[String]) -> Result<()> {
+fn addresses_given(addresses: &[String]) -> std::result::Result<(), Error> {
     match addresses.iter().any(|address| address.trim().is_empty()) || addresses.is_empty() {
         true => Err(Error::Request(ADDRESSES_EMPTY.to_owned())),
         false => Ok(()),
@@ -123,7 +125,7 @@ fn addresses_given(addresses: &[String]) -> Result<()> {
 }
 
 /// Go's `Connect`.
-pub async fn connect<P>(p2p: &P, addresses: &[String]) -> Result<()>
+pub async fn connect<P>(p2p: &P, addresses: &[String]) -> crate::Result<()>
 where
     P: P2POperations + ?Sized,
 {
@@ -135,7 +137,7 @@ where
 }
 
 /// Go's `Disconnect`.
-pub async fn disconnect<P>(p2p: &P, addresses: &[String]) -> Result<()>
+pub async fn disconnect<P>(p2p: &P, addresses: &[String]) -> crate::Result<()>
 where
     P: P2POperations + ?Sized,
 {
@@ -152,7 +154,7 @@ pub async fn add_replicator<P>(
     addresses: &[String],
     collections: &[String],
     extras: ReplicatorExtras,
-) -> Result<()>
+) -> crate::Result<()>
 where
     P: P2POperations + ?Sized,
 {
@@ -168,7 +170,7 @@ where
 }
 
 /// Go's `DeleteReplicator`.
-pub async fn delete_replicator<P>(p2p: &P, id: &str, collections: &[String]) -> Result<()>
+pub async fn delete_replicator<P>(p2p: &P, id: &str, collections: &[String]) -> crate::Result<()>
 where
     P: P2POperations + ?Sized,
 {
@@ -178,7 +180,7 @@ where
 }
 
 /// Go's `ListReplicators`.
-pub async fn list_replicators<P>(p2p: &P) -> Result<Vec<Replicator>>
+pub async fn list_replicators<P>(p2p: &P) -> crate::Result<Vec<Replicator>>
 where
     P: P2POperations + ?Sized,
 {
@@ -202,7 +204,7 @@ where
 }
 
 /// Go's `AddP2PCollections`.
-pub async fn add_p2p_collections<P>(p2p: &P, names: &[String]) -> Result<()>
+pub async fn add_p2p_collections<P>(p2p: &P, names: &[String]) -> crate::Result<()>
 where
     P: P2POperations + ?Sized,
 {
@@ -210,7 +212,7 @@ where
 }
 
 /// Go's `DeleteP2PCollections`.
-pub async fn delete_p2p_collections<P>(p2p: &P, names: &[String]) -> Result<()>
+pub async fn delete_p2p_collections<P>(p2p: &P, names: &[String]) -> crate::Result<()>
 where
     P: P2POperations + ?Sized,
 {
@@ -220,7 +222,7 @@ where
 }
 
 /// Go's `ListP2PCollections`.
-pub async fn list_p2p_collections<P>(p2p: &P) -> Result<Vec<String>>
+pub async fn list_p2p_collections<P>(p2p: &P) -> crate::Result<Vec<String>>
 where
     P: P2POperations + ?Sized,
 {
@@ -238,7 +240,7 @@ fn documents(doc_ids: &[String]) -> Vec<P2pDocumentRequest> {
 }
 
 /// Go's `AddP2PDocuments`.
-pub async fn add_p2p_documents<P>(p2p: &P, doc_ids: &[String]) -> Result<()>
+pub async fn add_p2p_documents<P>(p2p: &P, doc_ids: &[String]) -> crate::Result<()>
 where
     P: P2POperations + ?Sized,
 {
@@ -246,7 +248,7 @@ where
 }
 
 /// Go's `DeleteP2PDocuments`.
-pub async fn delete_p2p_documents<P>(p2p: &P, doc_ids: &[String]) -> Result<()>
+pub async fn delete_p2p_documents<P>(p2p: &P, doc_ids: &[String]) -> crate::Result<()>
 where
     P: P2POperations + ?Sized,
 {
@@ -256,7 +258,7 @@ where
 }
 
 /// Go's `ListP2PDocuments`.
-pub async fn list_p2p_documents<P>(p2p: &P) -> Result<Vec<String>>
+pub async fn list_p2p_documents<P>(p2p: &P) -> crate::Result<Vec<String>>
 where
     P: P2POperations + ?Sized,
 {
@@ -274,7 +276,7 @@ pub async fn sync_documents<P>(
     collection: &str,
     doc_ids: &[String],
     timeout: Option<Duration>,
-) -> Result<()>
+) -> crate::Result<()>
 where
     P: P2POperations + ?Sized,
 {
@@ -284,7 +286,7 @@ where
 }
 
 /// Go's `SyncCollectionVersions`: fetch collection versions from connected peers.
-pub async fn sync_collection_versions<P>(p2p: &P, version_ids: &[String]) -> Result<()>
+pub async fn sync_collection_versions<P>(p2p: &P, version_ids: &[String]) -> crate::Result<()>
 where
     P: P2POperations + ?Sized,
 {
@@ -294,7 +296,7 @@ where
 }
 
 /// Go's `SyncBranchableCollection`: fetch a branchable collection's history.
-pub async fn sync_branchable_collection<P>(p2p: &P, collection_id: &str) -> Result<()>
+pub async fn sync_branchable_collection<P>(p2p: &P, collection_id: &str) -> crate::Result<()>
 where
     P: P2POperations + ?Sized,
 {
@@ -306,6 +308,19 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_network_cause_survives_peer_mapping() {
+        let error = refused(P2PError::from(p2p::Error::ResponseTimeout));
+        assert_eq!(error.to_string(), "response timeout");
+        let P2PError::Peer(peer_error) = error else {
+            panic!("expected a peer refusal");
+        };
+        let Error::Refused(P2PError::Network(source)) = *peer_error else {
+            panic!("expected the original network cause");
+        };
+        assert!(matches!(source.cause(), p2p::Error::ResponseTimeout));
+    }
 
     #[test]
     fn empty_addresses_are_refused_with_go_text() {
@@ -336,7 +351,7 @@ mod tests {
         ];
         for refusal in refusals {
             assert_eq!(refused(refusal.clone()).to_string(), "bad");
-            assert_eq!(refused(refusal.clone()), Error::Refused(refusal));
+            assert_eq!(refused(refusal.clone()), Error::Refused(refusal).into());
         }
     }
 

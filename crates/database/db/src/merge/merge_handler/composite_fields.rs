@@ -252,7 +252,10 @@ where
             let follows_refusal = context.block.heads.is_some()
                 && crate::block::heads::document::load(headstore, context.doc_short_id)
                     .await
-                    .map_err(|e| MergeError::Storage(e.to_string()))?
+                    .map_err(|e| {
+                        let e = crate::error::storage_detail(&e);
+                        MergeError::Storage(e.to_string())
+                    })?
                     .live()
                     .next()
                     .is_none();
@@ -456,7 +459,7 @@ where
         if linked_block.encryption.is_some() {
             if let Some(data) = effective_linked_delta.field_data_mut() {
                 match self
-                    .decrypt_block_data(
+                    .decrypt_block_data_merge(
                         data,
                         linked_block.encryption.as_ref(),
                         Some(context.metadata),

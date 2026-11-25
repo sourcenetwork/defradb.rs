@@ -10,14 +10,19 @@
 use crypto::se::Artifact;
 use storage::corekv::Writer;
 
-use super::storage::store_artifacts;
-use super::validate::validate_artifact;
+use super::storage::store_artifacts_se;
+use super::validate::validate_artifact_se;
 
 /// Deserialize SE artifacts from a CBOR-encoded PushSEArtifactsRequest.
 ///
 /// Returns the collection_id and a vec of crypto::se::Artifact structs.
 /// Uses CBOR for deserialization (same format used in P2P messaging).
-pub fn deserialize_artifacts(data: &[u8]) -> std::result::Result<ReceivedBatch, DeserializeError> {
+pub fn deserialize_artifacts(data: &[u8]) -> crate::Result<ReceivedBatch> {
+    deserialize_artifacts_se(data).map_err(crate::Error::from)
+}
+pub(crate) fn deserialize_artifacts_se(
+    data: &[u8],
+) -> std::result::Result<ReceivedBatch, DeserializeError> {
     #[derive(serde::Deserialize)]
     struct RawArtifact {
         #[serde(rename = "DocID")]
@@ -71,14 +76,22 @@ pub struct DeserializeError(String);
 /// 3. Stores valid artifacts in the datastore
 ///
 /// Invalid artifacts are logged and skipped (not fatal).
-pub async fn receive_and_store<S>(
+pub async fn receive_and_store<S>(store: &mut S, data: &[u8]) -> crate::Result<ReceiveResult>
+where
+    S: Writer,
+{
+    receive_and_store_se(store, data)
+        .await
+        .map_err(crate::Error::from)
+}
+pub(crate) async fn receive_and_store_se<S>(
     store: &mut S,
     data: &[u8],
 ) -> std::result::Result<ReceiveResult, DeserializeError>
 where
     S: Writer,
 {
-    let batch = deserialize_artifacts(data)?;
+    let batch = deserialize_artifacts_se(data)?;
 
     let mut stored = 0usize;
     let mut rejected = 0usize;
@@ -86,7 +99,7 @@ where
     let valid_artifacts: Vec<Artifact> = batch
         .artifacts
         .into_iter()
-        .filter(|a| match validate_artifact(a) {
+        .filter(|a| match validate_artifact_se(a) {
             Ok(()) => true,
             Err(e) => {
                 tracing::warn!(
@@ -109,7 +122,7 @@ where
         .collect();
 
     if !valid_artifacts.is_empty() {
-        store_artifacts(store, &valid_artifacts)
+        store_artifacts_se(store, &valid_artifacts)
             .await
             .map_err(|e| DeserializeError(format!("storage failed: {}", e)))?;
         stored = valid_artifacts.len();

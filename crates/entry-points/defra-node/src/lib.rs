@@ -49,8 +49,7 @@ mod benchmark_stats;
 pub mod benchmark_support;
 pub mod coding_search;
 pub mod config;
-#[cfg(test)]
-mod dac_api_tests;
+
 mod db_impls;
 pub mod dense_search;
 mod embedded_signer;
@@ -70,10 +69,7 @@ mod node_acp;
 mod node_builder;
 mod node_core;
 mod node_identity;
-#[cfg(test)]
-mod node_query_identity_tests;
-#[cfg(test)]
-mod on_pool_tests;
+
 mod ops;
 #[cfg(feature = "vera")]
 mod owed_drainer;
@@ -441,7 +437,7 @@ impl Node {
     /// call acts in travels inside it.
     async fn on_pool<F, Fut, T>(&self, make: F) -> Result<T>
     where
-        F: FnOnce() -> Fut + Send + 'static,
+        F: OnPoolCallback<Fut, T> + Send + 'static,
         Fut: std::future::Future<Output = Result<T>> + 'static,
         T: Send + 'static,
     {
@@ -454,7 +450,7 @@ impl Node {
     /// store, where it is made when the ACP is a remote provider.
     async fn on_acp<F, Fut, T>(&self, make: F) -> Result<T>
     where
-        F: FnOnce() -> Fut + Send + 'static,
+        F: OnPoolCallback<Fut, T> + Send + 'static,
         Fut: std::future::Future<Output = Result<T>> + 'static,
         T: Send + 'static,
     {
@@ -574,14 +570,14 @@ impl Node {
         &self,
         context: RequestContext,
         readonly: bool,
-    ) -> Result<transaction::OwnedTransaction, query::TransactionError> {
+    ) -> query::Result<transaction::OwnedTransaction> {
         let runner = Arc::clone(&self.runner);
         self.as_request(async move {
             let handle = runner.begin_txn_as(&context, readonly).await?;
             Ok(transaction::OwnedTransaction::new(runner, handle))
         })
         .await
-        .unwrap_or_else(|error| Err(refused_transaction(error, "begun")))
+        .unwrap_or_else(|error| Err(refused_transaction(error, "begun").into()))
     }
 
     /// Access the raw query executor for advanced use.
@@ -1070,10 +1066,6 @@ async fn execute_prepared_request_resolving_inputs(
     }
 }
 
-#[cfg(test)]
-#[path = "request_preparation_tests.rs"]
-mod request_preparation_tests;
-
 fn timeout_secs(timeout: Duration) -> u64 {
     if timeout.is_zero() {
         0
@@ -1088,6 +1080,45 @@ fn timeout_secs(timeout: Duration) -> u64 {
 fn timeout_millis(timeout: Duration) -> u64 {
     timeout.as_millis().try_into().unwrap_or(u64::MAX)
 }
+
+trait OnPoolCallback<Fut, T>: FnOnce() -> Fut
+where
+    Fut: std::future::Future<Output = Result<T>> + 'static,
+    T: Send + 'static,
+{
+}
+
+impl<CallbackImplementation, Fut, T> OnPoolCallback<Fut, T> for CallbackImplementation
+where
+    Fut: std::future::Future<Output = Result<T>> + 'static,
+    T: Send + 'static,
+    CallbackImplementation: FnOnce() -> Fut + ?Sized,
+{
+}
+
+#[cfg(test)]
+mod dac_api_tests;
+
+#[cfg(test)]
+mod node_query_identity_tests;
+
+#[cfg(test)]
+mod on_pool_tests;
+
+#[cfg(test)]
+#[path = "request_preparation_tests.rs"]
+mod request_preparation_tests;
+
+#[cfg(test)]
+mod owner_observation_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/delegated_nac.rs"]
+mod delegated_nac_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/source_nac.rs"]
+mod source_nac_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1324,7 +1355,7 @@ mod tests {
             &self,
             _data: &[u8],
             _authorization: Option<&defra_core::signing::SigningAuthorization>,
-        ) -> Result<Vec<u8>, String> {
+        ) -> defra_core::Result<Vec<u8>> {
             Ok(vec![1, 2, 3])
         }
     }
@@ -1338,16 +1369,6 @@ mod p2p_tests;
 
 #[cfg(all(test, feature = "p2p"))]
 mod p2p_line_tests;
-
-#[cfg(test)]
-mod owner_observation_tests;
-
-#[cfg(test)]
-#[path = "../tests/unit/delegated_nac.rs"]
-mod delegated_nac_tests;
-#[cfg(test)]
-#[path = "../tests/unit/source_nac.rs"]
-mod source_nac_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../tests/unit/document_projector.rs"]

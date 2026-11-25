@@ -63,6 +63,7 @@ mod collection_js_tests;
 #[cfg(target_arch = "wasm32")]
 mod document_changes;
 pub mod error;
+pub use error::{Result, WasmError};
 #[cfg(target_arch = "wasm32")]
 mod identity;
 #[cfg(target_arch = "wasm32")]

@@ -114,7 +114,7 @@ where
     }
 
     /// Queues one message, built per transaction, for every transaction here.
-    pub(super) fn send_all(&self, mut message: impl FnMut() -> Message<T>) -> usize {
+    pub(super) fn send_all(&self, mut message: impl SendAllCallback<T>) -> usize {
         self.entries
             .iter()
             .filter(|(_, entry)| entry.mailbox.try_send(message()).is_ok())
@@ -186,4 +186,17 @@ mod admission_tests {
         assert!(table.send_request(id, &"owner", Message::Abandon).is_err());
         assert!(kept_inbox.try_recv().is_none());
     }
+}
+
+pub(super) trait SendAllCallback<T>: FnMut() -> Message<T>
+where
+    T: MaybeSend + 'static,
+{
+}
+
+impl<CallbackImplementation, T> SendAllCallback<T> for CallbackImplementation
+where
+    T: MaybeSend + 'static,
+    CallbackImplementation: FnMut() -> Message<T> + ?Sized,
+{
 }

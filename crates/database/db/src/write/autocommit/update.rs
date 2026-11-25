@@ -332,7 +332,7 @@ where
             // concurrent change of a compared field runs it again.
             let (io, callbacks) = txn
                 .into_retry_attempt()
-                .map_err(|error| crate::error::commit_query_error(error.into()))?;
+                .map_err(crate::error::commit_query_error)?;
             retry
                 .finish_attempt_io(io, callbacks)
                 .map_err(|error| crate::error::commit_query_error(error.into()))?;
@@ -478,7 +478,7 @@ where
         }
         let (io, callbacks) = txn
             .into_retry_attempt()
-            .map_err(|error| crate::error::commit_query_error(error.into()))?;
+            .map_err(crate::error::commit_query_error)?;
         retry
             .finish_attempt_io(io, callbacks)
             .map_err(|error| crate::error::commit_query_error(error.into()))?;

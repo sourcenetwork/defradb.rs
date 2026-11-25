@@ -39,14 +39,14 @@ pub use truncate::TruncateError;
 /// Helper to delete all keys with a given prefix from a namespace view.
 pub(super) async fn delete_prefix(store: &NamespaceView, prefix: Vec<u8>) -> Result<()> {
     let opts = IterOptions::new().with_prefix(prefix);
-    let mut iter = store.iterator(opts).await.map_err(Error::Storage)?;
+    let mut iter = store.iterator(opts).await.map_err(Error::from)?;
     let mut keys_to_delete = Vec::new();
     while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
         keys_to_delete.push(pair.key.to_vec());
     }
     iter.close().await.map_err(Error::Storage)?;
     for key in keys_to_delete {
-        store.delete(&key).await.map_err(Error::Storage)?;
+        store.delete(&key).await.map_err(Error::from)?;
     }
     Ok(())
 }
@@ -82,7 +82,7 @@ where
 
             let mut iter = systemstore.iterator(opts).await.map_err(|e| {
                 tracing::error!(error = ?e, "Failed to create iterator during collection load");
-                Error::Storage(e)
+                Error::from(e)
             })?;
 
             while let Some(pair) = iter.next().await.map_err(|e| {
@@ -151,7 +151,7 @@ where
                             version_id = %version_id,
                             "Failed to get collection definition"
                         );
-                        Error::Storage(e)
+                        Error::from(e)
                     })?
                     .ok_or_else(|| {
                         tracing::error!(

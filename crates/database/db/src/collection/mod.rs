@@ -67,7 +67,7 @@ pub async fn load_persisted_collection_short_id(
     let Some(short_id_bytes) = systemstore
         .get(&short_id_key.bytes())
         .await
-        .map_err(Error::Storage)?
+        .map_err(Error::from)?
     else {
         return Ok(None);
     };
@@ -105,7 +105,7 @@ pub async fn ensure_persisted_collection_short_id(
 
     let seq_key = CollectionIDSequenceKey;
     let key_bytes = seq_key.bytes();
-    let current: u32 = match systemstore.get(&key_bytes).await.map_err(Error::Storage)? {
+    let current: u32 = match systemstore.get(&key_bytes).await.map_err(Error::from)? {
         Some(bytes) if bytes.len() == 4 => {
             u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
         }
@@ -115,13 +115,13 @@ pub async fn ensure_persisted_collection_short_id(
     systemstore
         .set(&key_bytes, &next.to_be_bytes())
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
 
     let short_id_key = CollectionID::new(collection_id);
     systemstore
         .set(&short_id_key.bytes(), next.to_string().as_bytes())
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
 
     Ok(next)
 }
@@ -588,7 +588,7 @@ impl Collection {
         let active = system
             .get(&CollectionNameKey::new(self.name()).bytes())
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
         let Some(active) = active else {
             return Err(Error::CollectionNotFound(self.name().to_string()));
         };
@@ -598,7 +598,7 @@ impl Collection {
         let Some(definition) = system
             .get(&CollectionKey::new(self.version_id()).bytes())
             .await
-            .map_err(Error::Storage)?
+            .map_err(Error::from)?
         else {
             return Err(Error::CollectionNotFound(self.name().to_string()));
         };
@@ -715,19 +715,13 @@ impl Collection {
         version: &str,
     ) -> Result<()> {
         let key = self.version_key(doc_short_id);
-        if datastore
-            .get(&key)
-            .await
-            .map_err(Error::Storage)?
-            .as_deref()
-            == Some(version.as_bytes())
-        {
+        if datastore.get(&key).await.map_err(Error::from)?.as_deref() == Some(version.as_bytes()) {
             return Ok(());
         }
         datastore
             .set(&key, version.as_bytes())
             .await
-            .map_err(Error::Storage)
+            .map_err(Error::from)
     }
 
     /// Load the schema version for a document.
@@ -738,7 +732,7 @@ impl Collection {
     ) -> Result<Option<String>> {
         let key = self.version_key(doc_short_id);
 
-        match datastore.get(&key).await.map_err(Error::Storage)? {
+        match datastore.get(&key).await.map_err(Error::from)? {
             Some(bytes) => {
                 let version = String::from_utf8(bytes.into())
                     .map_err(|e| Error::text_decode("invalid version encoding", e))?;
@@ -755,7 +749,7 @@ impl Collection {
         doc_short_id: u64,
     ) -> Result<()> {
         let key = self.version_key(doc_short_id);
-        datastore.delete(&key).await.map_err(Error::Storage)
+        datastore.delete(&key).await.map_err(Error::from)
     }
 }
 

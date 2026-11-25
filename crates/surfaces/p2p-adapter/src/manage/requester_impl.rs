@@ -7,7 +7,7 @@
 
 use crate::{
     ManageRequester, RemoteManageDocRef, RemoteManageOp, RemoteManageQueryOp,
-    RemoteManageQueryResult, MANAGE_UNAUTHORIZED,
+    RemoteManageQueryResult,
 };
 use p2p::message::{ManageDocRef, ManageMutateOp, ManageQueryOp, ManageQueryResult};
 use p2p::transport::PeerId;
@@ -15,30 +15,18 @@ use p2p::{Error, P2PTransport};
 
 use super::client::ManageClient;
 
-/// The error string the http layer matches to detect a remote NAC denial.
-/// Aliased to the shared http wire sentinel so there is one source of truth.
-const UNAUTHORIZED: &str = MANAGE_UNAUTHORIZED;
-
 const MANAGE_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-async fn connect<T>(client: &ManageClient<T>, target_addr: &str) -> Result<PeerId, String>
+async fn connect<T>(client: &ManageClient<T>, target_addr: &str) -> p2p::Result<PeerId>
 where
     T: P2PTransport,
 {
-    let (peer_id, addrs) = client
-        .transport()
-        .parse_dial_addr(target_addr)
-        .map_err(|error| error.to_string())?;
-    client
-        .transport()
-        .dial(&peer_id, addrs)
-        .await
-        .map_err(|error| error.to_string())?;
+    let (peer_id, addrs) = client.transport().parse_dial_addr(target_addr)?;
+    client.transport().dial(&peer_id, addrs).await?;
     client
         .transport()
         .poll_until_connected(&peer_id, MANAGE_CONNECT_TIMEOUT)
-        .await
-        .map_err(|error| error.to_string())?;
+        .await?;
     Ok(peer_id)
 }
 
@@ -52,10 +40,10 @@ where
         target_addr: &str,
         auth_token: Vec<u8>,
         op: RemoteManageOp,
-    ) -> Result<(), String> {
+    ) -> crate::Result<()> {
         let peer_id = connect(self, target_addr).await?;
 
-        match ManageClient::manage(self, &peer_id, to_mutate_op(op), auth_token).await {
+        match ManageClient::manage_network(self, &peer_id, to_mutate_op(op), auth_token).await {
             Ok(_reply) => Ok(()),
             Err(e) => Err(map_error(e)),
         }
@@ -66,27 +54,29 @@ where
         target_addr: &str,
         auth_token: Vec<u8>,
         op: RemoteManageQueryOp,
-    ) -> Result<RemoteManageQueryResult, String> {
+    ) -> crate::Result<RemoteManageQueryResult> {
         let peer_id = connect(self, target_addr).await?;
 
-        let reply = ManageClient::manage_query(self, &peer_id, to_query_op(op), auth_token)
+        let reply = ManageClient::manage_query_network(self, &peer_id, to_query_op(op), auth_token)
             .await
             .map_err(map_error)?;
 
-        let result = reply
-            .result
-            .ok_or_else(|| "remote returned an empty management query result".to_string())?;
+        let result = reply.result.ok_or_else(|| {
+            crate::Error::Management("remote returned an empty management query result".to_string())
+        })?;
         Ok(to_http_query_result(result))
     }
 }
 
-/// Map a p2p [`Error`] to an http-native error string, normalizing the
-/// authorization-denied case to the [`UNAUTHORIZED`] sentinel so the HTTP layer
+/// Preserve a p2p [`Error`], normalizing the
+/// authorization-denied case to the [`crate::MANAGE_UNAUTHORIZED`] sentinel so the HTTP layer
 /// can detect it regardless of the inner message.
-fn map_error(error: Error) -> String {
+fn map_error(error: Error) -> crate::Error {
     match error {
-        Error::Unauthorized(_) => UNAUTHORIZED.to_string(),
-        other => other.to_string(),
+        denied @ Error::Unauthorized(_) => {
+            crate::Error::ManagementDenied(crate::CapturedCause::new(denied))
+        }
+        other => other.into(),
     }
 }
 
@@ -172,5 +162,34 @@ fn to_http_query_result(result: ManageQueryResult) -> RemoteManageQueryResult {
         ManageQueryResult::Documents { documents } => RemoteManageQueryResult::Documents {
             documents: documents.into_iter().map(to_remote_doc_ref).collect(),
         },
+    }
+}
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::map_error;
+
+    #[test]
+    fn management_denial_keeps_the_sentinel_and_original_cause() {
+        let error = map_error(p2p::Error::Unauthorized(
+            "provider refused the actor".to_owned(),
+        ));
+        assert_eq!(error.to_string(), crate::MANAGE_UNAUTHORIZED);
+        let crate::Error::ManagementDenied(source) = error else {
+            panic!("expected a management denial")
+        };
+        assert!(
+            matches!(source.cause(), p2p::Error::Unauthorized(reason) if reason == "provider refused the actor")
+        );
+    }
+
+    #[test]
+    fn management_transport_failure_keeps_its_message_and_type() {
+        let error = map_error(p2p::Error::ResponseTimeout);
+        assert_eq!(error.to_string(), "response timeout");
+        let crate::Error::Network(source) = error else {
+            panic!("expected a network cause")
+        };
+        assert!(matches!(source.cause(), p2p::Error::ResponseTimeout));
     }
 }

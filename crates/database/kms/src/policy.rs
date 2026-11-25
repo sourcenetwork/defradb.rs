@@ -51,7 +51,7 @@ pub trait AccessPolicy: MaybeSendSync {
 pub trait NodeAcpRead: MaybeSendSync {
     /// Check whether `actor` holds the named node-level permission.
     /// Permission strings match NAC's internal names (e.g. `"read-document"`).
-    async fn check_node_permission(&self, actor: &Did, permission: &str) -> acp::Result<bool>;
+    async fn check_node_permission(&self, actor: &Did, permission: &str) -> Result<bool>;
 }
 
 /// Resolves a document's collection metadata for ACP policy checks.

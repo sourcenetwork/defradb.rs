@@ -115,7 +115,7 @@ where
     /// record.
     pub(super) async fn each_edge<F>(&self, m: usize, id: NodeId, mut visit: F) -> Result<bool>
     where
-        F: FnMut(NodeId, Cow<'_, [u8]>),
+        F: EachEdgeCallback,
     {
         if self.params.resident_codes {
             let Some((record, _)) = self.record(m, id).await? else {
@@ -277,4 +277,12 @@ where
             )
             .await
     }
+}
+
+pub(super) trait EachEdgeCallback: FnMut(NodeId, Cow<'_, [u8]>) {}
+
+impl<CallbackImplementation> EachEdgeCallback for CallbackImplementation
+where
+    CallbackImplementation: FnMut(NodeId, Cow<'_, [u8]>) + ?Sized,
+{
 }

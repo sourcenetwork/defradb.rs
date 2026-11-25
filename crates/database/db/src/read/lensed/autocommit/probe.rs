@@ -3,12 +3,16 @@
 use rapidhash::RapidHashSet;
 use storage::corekv::Store;
 
+use crate::error::storage_query_error;
 use crate::index::IndexManager;
 use query::planner::index_selection::IndexScanParams;
 
 use super::LensedAutoCommitFetcher;
 
-impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
+impl<S> LensedAutoCommitFetcher<S>
+where
+    S: Store + 'static,
+{
     /// Count the index entries `params` would visit, stopping at `cap`.
     pub(super) async fn estimate_index_scan_inner(
         &self,
@@ -54,15 +58,12 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
                 usize::try_from(cap).unwrap_or(usize::MAX),
             )
             .await
-            .map(Some)
-            .map_err(|e| e.to_string()),
+            .map(Some),
             Ok(None) => Ok(None),
-            Err(e) => Err(e.to_string()),
+            Err(e) => Err(e),
         };
         let _ = txn.discard();
-        let count = count.map_err(|e| {
-            query::error::QueryError::execution(format!("index count error: {}", e))
-        })?;
+        let count = count.map_err(|e| storage_query_error(e, "index count error"))?;
         Ok(count.map(|count| count as u64))
     }
 

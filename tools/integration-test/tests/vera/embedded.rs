@@ -39,7 +39,7 @@ impl Embedded {
         panic!("embedded Vera node: {last:?}");
     }
 
-    async fn start_once() -> Result<Self, vera_embedded::HostError> {
+    async fn start_once() -> vera_embedded::Result<Self> {
         let directory = tempfile::tempdir().expect("directory");
         // A port that was free a moment ago; the node binds it next.
         let rpc = std::net::TcpListener::bind("127.0.0.1:0")

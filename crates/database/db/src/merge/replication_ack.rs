@@ -21,18 +21,18 @@ pub async fn replication_acknowledged<S>(
     peer_id: &str,
     collection_name: &str,
     doc_ids: &[String],
-) -> Result<Vec<bool>, String>
+) -> crate::Result<Vec<bool>>
 where
     S: Store + 'static,
 {
-    acknowledged_heads(
+    Ok(acknowledged_heads(
         db,
         peer_id,
         collection_name,
         doc_ids,
         AcknowledgmentScope::Pushed,
     )
-    .await
+    .await?)
 }
 
 /// Checks only the selected documents' current composite heads, including in
@@ -43,18 +43,18 @@ pub async fn document_heads_acknowledged<S>(
     peer_id: &str,
     collection_name: &str,
     doc_ids: &[String],
-) -> Result<Vec<bool>, String>
+) -> crate::Result<Vec<bool>>
 where
     S: Store + 'static,
 {
-    acknowledged_heads(
+    Ok(acknowledged_heads(
         db,
         peer_id,
         collection_name,
         doc_ids,
         AcknowledgmentScope::Document,
     )
-    .await
+    .await?)
 }
 
 #[derive(Clone, Copy)]

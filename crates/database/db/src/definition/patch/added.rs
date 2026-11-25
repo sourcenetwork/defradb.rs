@@ -25,23 +25,20 @@ impl<S: Store> crate::database::DB<S> {
             let systemstore = txn.systemstore()?;
             systemstore
                 .set(&CollectionKey::new(version_id).bytes(), &data)
-                .await
-                .map_err(Error::Storage)?;
+                .await?;
             systemstore
                 .set(
                     &CollectionVersionKey::new(&version.collection_id, version_id).bytes(),
                     b"1",
                 )
-                .await
-                .map_err(Error::Storage)?;
+                .await?;
             if version.is_active {
                 systemstore
                     .set(
                         &CollectionNameKey::new(&version.name).bytes(),
                         version_id.as_bytes(),
                     )
-                    .await
-                    .map_err(Error::Storage)?;
+                    .await?;
             }
         }
 

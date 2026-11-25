@@ -3,12 +3,36 @@
 use thiserror::Error;
 
 /// Result type alias for ACP operations
-pub type Result<T> = std::result::Result<T, Error>;
+pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// ACP-specific error types
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Error {
+    #[error("a NAC write returned an unknown value")]
+    ScopeValueType,
+
+    #[error("a NAC write refused with an unknown error")]
+    ScopeRefusalType,
+
+    #[error("{0}")]
+    Delegation(#[source] Box<dyn std::error::Error + Send + Sync>),
+
+    #[error(transparent)]
+    Scope(zanzibar::Error),
+
+    #[error("{0}")]
+    PolicyValidation(String),
+
+    #[error("{0}")]
+    PolicyLookup(String),
+
+    #[error("{0}")]
+    RemotePolicy(#[source] Box<dyn std::error::Error + Send + Sync>),
+
+    #[error("invalid policy YAML: {0}")]
+    PolicyYaml(#[source] serde_yaml::Error),
+
     #[error("a different policy already exists under ID {0}")]
     PolicyAlreadyExists(String),
 
@@ -129,12 +153,16 @@ pub enum Error {
     /// confirm its acting DID's authority: an owed delete denies its subject
     /// from the commit on, so it is never taken on an unchecked word. The
     /// same call succeeds once the provider answers.
-    #[error("cannot check {actor}'s authority to revoke on {object} while the ACP provider is unavailable; try again")]
+    #[error(
+        "cannot check {actor}'s authority to revoke on {object} while the ACP provider is unavailable; try again"
+    )]
     OwedCheckUnavailable { actor: String, object: String },
 
     /// One acting DID already owes the provider as many relationship changes
     /// as one may hold unsettled; staging resumes as they settle.
-    #[error("{unsettled} ACP changes by {actor} are owed to the provider, at the limit of {limit} for one actor")]
+    #[error(
+        "{unsettled} ACP changes by {actor} are owed to the provider, at the limit of {limit} for one actor"
+    )]
     OwedChangesPerActor {
         actor: String,
         unsettled: u64,
@@ -219,7 +247,9 @@ pub enum Error {
     ResourceNotFound(String),
 
     /// Invalid EntitySet subject reference
-    #[error("invalid EntitySet reference: resource '{resource}' relation '{relation}' does not exist in policy")]
+    #[error(
+        "invalid EntitySet reference: resource '{resource}' relation '{relation}' does not exist in policy"
+    )]
     InvalidEntitySetReference { resource: String, relation: String },
 
     /// Subject restriction violation
@@ -231,11 +261,15 @@ pub enum Error {
     DpiMissingOwner { resource: String },
 
     /// DPI compliance violation: expression doesn't include owner access
-    #[error("DPI violation: permission '{relation}' on resource '{resource}' must include 'owner' in its expression")]
+    #[error(
+        "DPI violation: permission '{relation}' on resource '{resource}' must include 'owner' in its expression"
+    )]
     DpiExpressionMissingOwner { resource: String, relation: String },
 
     /// DPI compliance violation: disallowed operation
-    #[error("DPI violation: resource '{resource}' relation '{relation}' uses disallowed operation '{operation}'")]
+    #[error(
+        "DPI violation: resource '{resource}' relation '{relation}' uses disallowed operation '{operation}'"
+    )]
     DpiDisallowedOperation {
         resource: String,
         relation: String,
@@ -286,6 +320,11 @@ impl From<zanzibar::error::Error> for Error {
 }
 
 impl Error {
+    /// Whether this scope lost its commit to another transaction.
+    pub fn is_conflict(&self) -> bool {
+        matches!(self, Self::Scope(source) if source.is_conflict())
+    }
+
     /// Create a storage read error with context.
     pub fn storage_read(operation: impl Into<String>, err: impl std::fmt::Display) -> Self {
         Self::StorageRead {
@@ -322,6 +361,15 @@ impl Error {
 #[cfg(test)]
 mod tests {
     use super::Error;
+
+    #[test]
+    fn scope_wrapper_preserves_conflict_classification_and_text() {
+        let error = Error::Scope(zanzibar::Error::TransactionConflict("race".into()));
+        assert!(error.is_conflict());
+        assert_eq!(error.to_string(), "transaction conflict: race");
+        assert!(!Error::Scope(zanzibar::Error::InvalidPolicy("invalid".into())).is_conflict());
+        assert!(!Error::InvalidPolicy("invalid".into()).is_conflict());
+    }
 
     #[test]
     fn json_errors_preserve_their_type() {

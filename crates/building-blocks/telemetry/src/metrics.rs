@@ -522,7 +522,7 @@ pub(crate) fn uninstall(installation: u64) {
 }
 
 #[cfg(feature = "otlp")]
-fn with_instruments(record: impl FnOnce(&Instruments)) {
+fn with_instruments(record: impl WithInstrumentsCallback) {
     let Some(registry) = INSTRUMENTS.get() else {
         return;
     };
@@ -530,6 +530,15 @@ fn with_instruments(record: impl FnOnce(&Instruments)) {
     if let Some((_, metrics)) = guard.last() {
         record(metrics);
     }
+}
+
+#[cfg(feature = "otlp")]
+trait WithInstrumentsCallback: FnOnce(&Instruments) {}
+
+#[cfg(feature = "otlp")]
+impl<CallbackImplementation> WithInstrumentsCallback for CallbackImplementation where
+    CallbackImplementation: FnOnce(&Instruments) + ?Sized
+{
 }
 
 #[cfg(test)]

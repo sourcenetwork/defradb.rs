@@ -225,7 +225,9 @@ where
                 .run_as(transaction_context, &handle, None, job)
                 .await?
             {
-                Err(query::TransactionError::NeedsInput(request)) => inputs
+                Err(query::QueryError::Transaction(query::TransactionError::NeedsInput(
+                    request,
+                ))) => inputs
                     .answer_wave(&request, |wave| {
                         self.registry
                             .db()

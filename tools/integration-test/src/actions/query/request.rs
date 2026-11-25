@@ -85,7 +85,7 @@ impl Op for Request {
         &self.expected_extensions
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.check_arguments(state)?;
         let node = state.node_on(self.common.node())?;
         let response = state.block_on(
@@ -119,7 +119,7 @@ impl Request {
     /// value or as its shortest decimal (Go's and defradb.rs's Float32
     /// rendering). That is the most a JSON answer can show of Go's
     /// `[]float32` assignability check.
-    fn typed(&self, envelope: Value) -> Result<Value, Failure> {
+    fn typed(&self, envelope: Value) -> crate::Result<Value> {
         let Some(types) = self.result_types.as_ref().and_then(Value::as_object) else {
             return Ok(envelope);
         };
@@ -163,7 +163,7 @@ impl Request {
     }
 
     /// Fails on the arguments no client supports yet.
-    fn check_arguments(&self, state: &State) -> Result<Option<u64>, Failure> {
+    fn check_arguments(&self, state: &State) -> crate::Result<Option<u64>> {
         let identity = self.common.acting_identity(Self::name(), state)?;
         if self.expected_error_code.is_some() && state.node(self.common.node())?.is_go() {
             return Err(Failure::unsupported(format!(

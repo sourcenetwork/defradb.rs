@@ -13,7 +13,14 @@ pub enum Error {
     /// An AccessPolicy denied the release. `reason` carries a human-readable
     /// explanation suitable for debug logs (not for end users).
     #[error("access denied: {reason}")]
-    AccessDenied { reason: String },
+    AccessDenied {
+        reason: String,
+        #[source]
+        source: Option<std::sync::Arc<acp::Error>>,
+    },
+
+    #[error("internal invariant violated: acp backend: {0}")]
+    AcpBackend(#[source] std::sync::Arc<acp::Error>),
 
     /// No KeyTransport is configured, so remote fetch is impossible.
     #[error("no transport configured")]
@@ -50,6 +57,12 @@ pub enum Error {
     Remote(String),
 }
 
+impl From<acp::Error> for Error {
+    fn from(source: acp::Error) -> Self {
+        crate::nac_dac_policy::classify_acp_error(source)
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[cfg(test)]
@@ -61,10 +74,60 @@ mod tests {
         assert_eq!(Error::KeyUnavailable.to_string(), "key unavailable");
         assert_eq!(
             Error::AccessDenied {
-                reason: "no read grant".into()
+                reason: "no read grant".into(),
+                source: None
             }
             .to_string(),
             "access denied: no read grant"
+        );
+    }
+}
+
+#[cfg(test)]
+mod acp_causes {
+    use super::Error;
+
+    #[test]
+    fn denial_classification_keeps_its_typed_cause_when_cloned() {
+        let error = Error::from(acp::Error::PermissionDenied("read".into()));
+        assert!(
+            matches!(&error, Error::AccessDenied { source: Some(cause), .. }
+            if matches!(cause.as_ref(), acp::Error::PermissionDenied(_)))
+        );
+        assert_eq!(error.to_string(), "access denied: permission denied: read");
+        assert_eq!(
+            std::error::Error::source(&error).unwrap().to_string(),
+            "permission denied: read"
+        );
+        let cloned = error.clone();
+        let (
+            Error::AccessDenied {
+                source: Some(first),
+                ..
+            },
+            Error::AccessDenied {
+                source: Some(second),
+                ..
+            },
+        ) = (&error, &cloned)
+        else {
+            panic!("denial keeps its ACP cause");
+        };
+        assert!(std::sync::Arc::ptr_eq(first, second));
+    }
+
+    #[test]
+    fn a_backend_failure_keeps_its_internal_context_and_typed_cause() {
+        let error = Error::from(acp::Error::Storage("offline".into()));
+        assert!(matches!(&error, Error::AcpBackend(cause)
+            if matches!(cause.as_ref(), acp::Error::Storage(_))));
+        assert_eq!(
+            error.to_string(),
+            "internal invariant violated: acp backend: storage error: offline"
+        );
+        assert_eq!(
+            std::error::Error::source(&error).unwrap().to_string(),
+            "storage error: offline"
         );
     }
 }

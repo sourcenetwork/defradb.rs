@@ -42,7 +42,7 @@ where
     S: Store,
 {
     let key = key(&schema.version_id);
-    let mut ids: PartIds = match systemstore.get(&key).await.map_err(Error::Storage)? {
+    let mut ids: PartIds = match systemstore.get(&key).await.map_err(Error::from)? {
         Some(bytes) => serde_json::from_slice(&bytes).map_err(invalid)?,
         None => BTreeMap::new(),
     };
@@ -70,7 +70,7 @@ where
     systemstore
         .set(&key, &serde_json::to_vec(&ids).map_err(invalid)?)
         .await
-        .map_err(Error::Storage)
+        .map_err(Error::from)
 }
 
 /// The decoded part-ID map of one collection version, once it is complete.
@@ -99,7 +99,7 @@ impl Collection {
         let Some(bytes) = system
             .get(&key(self.version_id()))
             .await
-            .map_err(Error::Storage)?
+            .map_err(Error::from)?
         else {
             return Ok(None);
         };

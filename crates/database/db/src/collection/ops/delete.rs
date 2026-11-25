@@ -67,14 +67,14 @@ where
         systemstore
             .delete(&collection_key.bytes())
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
 
         // 2. Delete the name mapping from /collection/name/{name}
         let name_key = CollectionNameKey::new(name);
         systemstore
             .delete(&name_key.bytes())
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
 
         crate::document_projection::project_document(&(txn.datastore()?), name, "").await?;
 
@@ -83,7 +83,7 @@ where
         systemstore
             .delete(&version_index_key.bytes())
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
 
         // Remove from transaction's cache
         txn.uncache_collection(name);

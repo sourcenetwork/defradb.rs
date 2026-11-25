@@ -72,7 +72,7 @@ where
 
         let processed = self
             .fetcher
-            .process_document(
+            .process_document_query(
                 doc,
                 &self.collection,
                 self.has_migrations,

@@ -239,7 +239,7 @@ where
         }
 
         let cid_offset = HeadstorePriorityKey::cid_offset(doc_short_id);
-        let mut iter = headstore.iterator(opts).await.map_err(Error::Storage)?;
+        let mut iter = headstore.iterator(opts).await.map_err(Error::from)?;
         let mut commits = Vec::new();
         let mut visited = RapidHashSet::new();
 
@@ -424,9 +424,7 @@ where
         };
 
         let opts = IterOptions::new().with_prefix(doc_prefix);
-        let mut iter = crate::block::heads::document::iterator(&headstore, opts)
-            .await
-            .map_err(Error::Storage)?;
+        let mut iter = crate::block::heads::document::iterator(&headstore, opts).await?;
 
         while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
             // Key: /d/{short_id uvarint}/{field}/{cid} — the short-ID segment

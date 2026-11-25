@@ -17,12 +17,12 @@ const SEND: &str = "vera_sendNativeTx";
 const RECEIPT: &str = "vera_getReceiptProof";
 
 impl RpcTransport for EmbeddedTransport {
-    fn call<'a>(
-        &'a self,
-        method: &'a str,
+    fn call<'request>(
+        &'request self,
+        method: &'request str,
         params: Value,
         max_bytes: usize,
-    ) -> MaybeBoxFuture<'a, Result<Value, ClientError>> {
+    ) -> MaybeBoxFuture<'request, vera::Result<Value>> {
         Box::pin(async move {
             let deadline = self.request_timeout;
             match method {
@@ -43,11 +43,11 @@ impl RpcTransport for EmbeddedTransport {
                         Some(submission) => receipt(self.rpc.sent(), &submission, answer),
                         None => answer,
                     }
-                    .map_err(client_error)
+                    .map_err(|failure| client_error(failure).into())
                 }
                 _ => call(self, method, params, max_bytes, deadline)
                     .await
-                    .map_err(client_error),
+                    .map_err(|failure| client_error(failure).into()),
             }
         })
     }

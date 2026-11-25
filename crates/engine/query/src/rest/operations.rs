@@ -204,7 +204,61 @@ where
         }))
     }
 
-    fn with_transaction(&self, handle: TransactionHandle) -> RestResult<Arc<dyn RestOperations>> {
+    fn with_transaction(
+        &self,
+        handle: TransactionHandle,
+    ) -> crate::Result<Arc<dyn RestOperations>> {
+        self.with_transaction_rest(handle)
+            .map_err(crate::error::QueryError::from)
+    }
+
+    async fn list_collections(&self) -> crate::Result<Vec<String>> {
+        self.list_collections_rest()
+            .await
+            .map_err(crate::error::QueryError::from)
+    }
+
+    async fn get_collection_doc_ids(
+        &self,
+        collection: &str,
+        identity: Option<&Did>,
+    ) -> crate::Result<Vec<String>> {
+        self.get_collection_doc_ids_rest(collection, identity)
+            .await
+            .map_err(crate::error::QueryError::from)
+    }
+
+    async fn get_collection_doc_ids_page(
+        &self,
+        collection: &str,
+        pagination: CollectionDocIdsPagination,
+        identity: Option<&Did>,
+    ) -> crate::Result<CollectionDocIdsPage> {
+        self.get_collection_doc_ids_page_rest(collection, pagination, identity)
+            .await
+            .map_err(crate::error::QueryError::from)
+    }
+
+    async fn get_document(
+        &self,
+        collection: &str,
+        doc_id: &str,
+        identity: Option<&Did>,
+    ) -> crate::Result<Option<JsonValue>> {
+        self.get_document_rest(collection, doc_id, identity)
+            .await
+            .map_err(crate::error::QueryError::from)
+    }
+}
+impl<F, R> RestOperationsImpl<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry + 'static,
+{
+    fn with_transaction_rest(
+        &self,
+        handle: TransactionHandle,
+    ) -> RestResult<Arc<dyn RestOperations>> {
         let provider = self.runner.transaction_collection_provider(&handle)?;
         Ok(Arc::new(Self {
             runner: self.runner.clone(),
@@ -212,7 +266,7 @@ where
         }))
     }
 
-    async fn list_collections(&self) -> RestResult<Vec<String>> {
+    async fn list_collections_rest(&self) -> RestResult<Vec<String>> {
         if let Some((_, provider)) = &self.transaction {
             let mut names = provider.list_collections().await?;
             names.sort();
@@ -224,7 +278,7 @@ where
             .map_err(|e| RestError::internal(e.to_string()))
     }
 
-    async fn get_collection_doc_ids(
+    async fn get_collection_doc_ids_rest(
         &self,
         collection: &str,
         identity: Option<&Did>,
@@ -242,7 +296,7 @@ where
         self.extract_doc_ids(&result, collection)
     }
 
-    async fn get_collection_doc_ids_page(
+    async fn get_collection_doc_ids_page_rest(
         &self,
         collection: &str,
         pagination: CollectionDocIdsPagination,
@@ -281,7 +335,7 @@ where
         })
     }
 
-    async fn get_document(
+    async fn get_document_rest(
         &self,
         collection: &str,
         doc_id: &str,

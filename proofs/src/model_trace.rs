@@ -70,7 +70,7 @@ impl Logged {
 }
 
 /// Every event the nodes logged, in time order; ties keep log order.
-pub fn read(nodes: &[NodeLog]) -> Result<Vec<Logged>> {
+pub fn read(nodes: &[NodeLog]) -> crate::Result<Vec<Logged>> {
     let mut events = Vec::new();
     for node in nodes {
         let text = std::fs::read_to_string(&node.log).map_err(|source| Error::Io {
@@ -156,7 +156,7 @@ impl Trace {
         doc: &str,
         events: &[Logged],
         bounds: Bounds,
-    ) -> Result<Self> {
+    ) -> crate::Result<Self> {
         let mut peers = BTreeMap::new();
         for event in events.iter().filter(|event| event.kind() == "Crash") {
             if let Some(id) = event.str("node") {
@@ -165,7 +165,7 @@ impl Trace {
         }
         for node in nodes {
             if !peers.values().any(|name| *name == node.name) {
-                return Err(Error::NoStart(node.name.clone()));
+                return Err(Error::NoStart(node.name.clone()).into());
             }
         }
 
@@ -188,7 +188,7 @@ impl Trace {
             parent_cids.insert(name, strings(event.fields.get("parents")));
         }
         if heads.is_empty() {
-            return Err(Error::NoCommit(doc.to_string()));
+            return Err(Error::NoCommit(doc.to_string()).into());
         }
         let mut parents = BTreeMap::new();
         for (name, cids) in parent_cids {
@@ -541,7 +541,7 @@ where
 /// A TLA+ function over the heads, from each head's value.
 fn by_head<F>(heads: &[(String, String)], value: F) -> String
 where
-    F: Fn(&str) -> String,
+    F: ByHeadCallback,
 {
     let arms = heads
         .iter()
@@ -605,7 +605,7 @@ pub fn replay(
     name: &str,
     trace: &Trace,
     story: &str,
-) -> Result<Verdict> {
+) -> crate::Result<Verdict> {
     let io = |path: &Path| {
         let path = path.to_path_buf();
         move |source| Error::Io { path, source }
@@ -639,6 +639,13 @@ pub fn replay(
         accepted: run.status.success() && accepts(&output, trace.steps.len()),
         output,
     })
+}
+
+trait ByHeadCallback: Fn(&str) -> String {}
+
+impl<CallbackImplementation> ByHeadCallback for CallbackImplementation where
+    CallbackImplementation: Fn(&str) -> String + ?Sized
+{
 }
 
 #[cfg(test)]
@@ -713,7 +720,7 @@ mod tests {
         let events: Vec<_> = two_node().into_iter().skip(1).collect();
         let error = Trace::abstracted(&nodes(), &[("a", "b")], "d", &events, Bounds::default())
             .expect_err("a has no start");
-        assert!(matches!(error, Error::NoStart(name) if name == "a"));
+        assert!(matches!(error, crate::Error::Trace(Error::NoStart(name)) if name == "a"));
     }
 
     #[test]

@@ -122,7 +122,7 @@ pub struct ProtocolSpec {
 }
 
 impl ProtocolSpec {
-    fn priority(&self) -> Result<Priority, Failure> {
+    fn priority(&self) -> crate::Result<Priority> {
         match self.priority.as_deref().unwrap_or("sync") {
             "control" => Ok(Priority::Control),
             "replication" => Ok(Priority::Replication),
@@ -133,7 +133,7 @@ impl ProtocolSpec {
     }
 
     /// The protocol this spec names.
-    pub fn protocol(&self) -> Result<StreamProtocol, Failure> {
+    pub fn protocol(&self) -> crate::Result<StreamProtocol> {
         let priority = self.priority()?;
         let share = defra_pinc::peer_share_bytes(priority);
         Ok(StreamProtocol {
@@ -165,7 +165,7 @@ pub struct StreamNodeSpec {
 }
 
 /// Build an in-process node as `spec` says, its handlers bound to it.
-pub fn build(spec: &StreamNodeSpec) -> Result<Arc<Node>, String> {
+pub fn build(spec: &StreamNodeSpec) -> crate::Result<Arc<Node>> {
     if spec
         .protocols
         .iter()
@@ -190,13 +190,13 @@ pub fn build(spec: &StreamNodeSpec) -> Result<Arc<Node>, String> {
             behaviour: protocol.handler,
             node: Arc::clone(&slot),
         });
-        let built = protocol.protocol().map_err(|failure| failure.message)?;
+        let built = protocol.protocol()?;
         builder = builder.with_stream_protocol(built, handler);
     }
     let node = Arc::new(
         workers::block_on(builder.build())
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?,
+            .map_err(|error| Failure::operation(error.to_string()))?
+            .map_err(|error| Failure::operation(error.to_string()))?,
     );
     let _ = slot.set(Arc::downgrade(&node));
     Ok(node)
@@ -301,7 +301,7 @@ impl KeptStreams {
     }
 
     /// Take stream `name` out, to read it to its end.
-    pub fn take(&self, name: &str) -> Result<KeptStream, Failure> {
+    pub fn take(&self, name: &str) -> crate::Result<KeptStream> {
         self.0
             .get(name)
             .and_then(|slot| slot.pop())
@@ -310,7 +310,7 @@ impl KeptStreams {
 }
 
 /// The in-process node `name` runs, or `unsupported` under another client.
-pub fn in_process(state: &State, name: &str, op: &str) -> Result<Arc<Node>, Failure> {
+pub fn in_process(state: &State, name: &str, op: &str) -> crate::Result<Arc<Node>> {
     state.node(name)?.node.clone().ok_or_else(|| {
         Failure::unsupported(format!(
             "{op}: stream protocols are an embedder API with no HTTP, CLI or Go surface"
@@ -319,7 +319,7 @@ pub fn in_process(state: &State, name: &str, op: &str) -> Result<Arc<Node>, Fail
 }
 
 /// Node `node`'s pinc peer ID.
-pub fn peer_id(state: &State, node: &Node) -> Result<String, Failure> {
+pub fn peer_id(state: &State, node: &Node) -> crate::Result<String> {
     let system = node
         .p2p_system()
         .ok_or_else(|| Failure::operation("the node has no P2P".into()))?;
@@ -329,7 +329,7 @@ pub fn peer_id(state: &State, node: &Node) -> Result<String, Failure> {
 }
 
 /// An address node `node` can be dialled at, once pinc has one.
-pub fn address(state: &State, node: &Node) -> Result<String, Failure> {
+pub fn address(state: &State, node: &Node) -> crate::Result<String> {
     let system = node
         .p2p_system()
         .ok_or_else(|| Failure::operation("the node has no P2P".into()))?;

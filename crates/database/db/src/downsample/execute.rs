@@ -34,8 +34,7 @@ where
             &headstore,
             IterOptions::new().with_prefix(HeadstoreDocKey::document_prefix(doc_ref.doc_short_id)),
         )
-        .await
-        .map_err(Error::Storage)?;
+        .await?;
 
         let mut max_priority = 0;
         while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
@@ -97,7 +96,7 @@ where
         let Some(doc_id) = datastore
             .get(&target_collection.series_key(series_doc_id))
             .await
-            .map_err(Error::Storage)?
+            .map_err(Error::from)?
         else {
             return Ok(None);
         };

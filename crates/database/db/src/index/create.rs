@@ -517,7 +517,9 @@ where
                 )
                 .await
                 .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
-            let (io, callbacks) = txn.into_retry_attempt()?;
+            let (io, callbacks) = txn
+                .into_retry_attempt()
+                .map_err(crate::error::retry_io_error)?;
             retry.finish_attempt_io(io, callbacks)?;
             Ok(Box::new(definition) as RetryAttemptValue)
         })

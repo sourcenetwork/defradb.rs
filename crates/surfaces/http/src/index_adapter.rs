@@ -63,7 +63,7 @@ where
         vector: Option<schema::VectorIndexDescription>,
         fulltext: Option<schema::FullTextIndexDescription>,
         build_in_background: bool,
-    ) -> Result<IndexInfo, String> {
+    ) -> crate::Result<IndexInfo> {
         let indexed_fields = fields
             .into_iter()
             .map(|name| IndexedFieldDescription {
@@ -84,11 +84,11 @@ where
                 !build_in_background,
             )
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| crate::HttpError::Database(Arc::new(error)))?;
         let collection_id = self
             .database
             .require_collection(collection)
-            .map_err(|error| error.to_string())?
+            .map_err(crate::HttpError::from)?
             .collection_id()
             .to_string();
 
@@ -100,12 +100,12 @@ where
         ))
     }
 
-    async fn list_indexes(&self, collection: Option<&str>) -> Result<Vec<IndexInfo>, String> {
+    async fn list_indexes(&self, collection: Option<&str>) -> crate::Result<Vec<IndexInfo>> {
         let listings = self
             .database
             .list_indexes_as(&self.context(), collection)
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| crate::HttpError::Database(Arc::new(error)))?;
         Ok(listings
             .into_iter()
             .flat_map(|listing| {
@@ -124,11 +124,11 @@ where
             .collect())
     }
 
-    async fn delete_index(&self, collection: &str, name: &str) -> Result<(), String> {
+    async fn delete_index(&self, collection: &str, name: &str) -> crate::Result<()> {
         self.database
             .drop_index_as(&self.context(), collection, name)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| crate::HttpError::Database(Arc::new(error)))
     }
 }
 

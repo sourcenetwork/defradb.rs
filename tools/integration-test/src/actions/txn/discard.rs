@@ -32,7 +32,7 @@ impl Op for TxnDiscard {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         let id = self.id(state)?;
         let (node, scope) = (
@@ -48,7 +48,7 @@ impl Op for TxnDiscard {
 
 impl TxnDiscard {
     /// The ID of the transaction the action names.
-    fn id(&self, state: &State) -> Result<TxnId, Failure> {
+    fn id(&self, state: &State) -> crate::Result<TxnId> {
         state
             .txns
             .get(self.txn)
@@ -85,7 +85,7 @@ impl CliRun for TxnDiscard {
             let identity = action.common.client_identity(Self::name())?;
             let id = action.id(state)?.to_string();
             state
-                .defra_client_as(
+                .defra_client_as_harness(
                     action.common.node(),
                     None,
                     identity,

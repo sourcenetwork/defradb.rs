@@ -27,16 +27,16 @@ impl QueryExecutor for DenyingExecutor {
         self.execute(request).await
     }
 
-    async fn begin_txn(&self, _readonly: bool) -> Result<TransactionHandle, TransactionError> {
-        Err(TransactionError::not_supported("test executor"))
+    async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
+        Err(TransactionError::not_supported("test executor").into())
     }
 
-    async fn commit_txn(&self, _handle: &TransactionHandle) -> Result<(), TransactionError> {
-        Err(TransactionError::not_supported("test executor"))
+    async fn commit_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+        Err(TransactionError::not_supported("test executor").into())
     }
 
-    async fn discard_txn(&self, _handle: &TransactionHandle) -> Result<(), TransactionError> {
-        Err(TransactionError::not_supported("test executor"))
+    async fn discard_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+        Err(TransactionError::not_supported("test executor").into())
     }
 
     fn abandon_txn(&self, _handle: &TransactionHandle) {}
@@ -46,10 +46,12 @@ impl QueryExecutor for DenyingExecutor {
     }
 }
 
+type StreamOpeningError = fn() -> QueryError;
+
 /// The executor a stream runs on: the open check (the subscription itself,
 /// run as a plain request) answers with the error its second field makes,
 /// and every scoped query goes to the first.
-struct Streams<E>(E, fn() -> QueryError);
+struct Streams<E>(E, StreamOpeningError);
 
 /// The open check answers that it needs a stream, as the real executor does
 /// for a valid subscription.
@@ -77,15 +79,15 @@ where
         self.execute(request).await
     }
 
-    async fn begin_txn(&self, readonly: bool) -> Result<TransactionHandle, TransactionError> {
+    async fn begin_txn(&self, readonly: bool) -> query::Result<TransactionHandle> {
         self.0.begin_txn(readonly).await
     }
 
-    async fn commit_txn(&self, handle: &TransactionHandle) -> Result<(), TransactionError> {
+    async fn commit_txn(&self, handle: &TransactionHandle) -> query::Result<()> {
         self.0.commit_txn(handle).await
     }
 
-    async fn discard_txn(&self, handle: &TransactionHandle) -> Result<(), TransactionError> {
+    async fn discard_txn(&self, handle: &TransactionHandle) -> query::Result<()> {
         self.0.discard_txn(handle).await
     }
 

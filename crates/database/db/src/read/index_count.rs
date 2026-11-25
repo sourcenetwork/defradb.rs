@@ -4,9 +4,10 @@
 //! bounds returned keys and empty probes, including across IN and OR branches.
 
 use query::planner::index_selection::IndexScanType;
-use storage::corekv::{MaybeSend, Reader, Result};
+use storage::corekv::{MaybeSend, Reader};
 use storage::index::IndexIterator;
 
+use crate::error::Result;
 use crate::index::manager::IndexRead;
 
 /// Count the entries `scan` would visit on `index`, stopping at `cap`.

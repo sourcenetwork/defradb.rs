@@ -229,10 +229,11 @@ where
             return self.staging.insert(id, vector).await;
         };
         if vector.len() != trained.dimensions as usize {
-            return Err(Error::VectorDimensionMismatch {
+            return Err(crate::index::error::VectorDimensionMismatch {
                 indexed: trained.dimensions as usize,
                 got: vector.len(),
-            });
+            }
+            .into());
         }
         self.staging.insert(id, vector).await?;
         let pq = self.quantizer(&trained).await?;

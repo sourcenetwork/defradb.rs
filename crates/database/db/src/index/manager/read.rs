@@ -15,7 +15,7 @@ use super::live::LiveDocs;
 use super::{IndexManager, IndexType};
 use crate::collection::Collection;
 use crate::index::deferred::Frame;
-use crate::index::error::{Error, Result};
+use crate::index::error::Result;
 
 /// An index as a read sees it.
 pub struct IndexRead<'a> {
@@ -64,8 +64,7 @@ impl IndexManager {
                 &Frame::new(&prefix, doc),
                 datastore
                     .get_parts(&record, &[])
-                    .await
-                    .map_err(Error::Storage)?
+                    .await?
                     .as_deref(),
             )?);
             if let Some(live) = live_docs.get(doc).await? {
@@ -99,11 +98,7 @@ impl IndexRead<'_> {
         self.index
     }
 
-    pub async fn get<R>(
-        &self,
-        txn: &R,
-        values: &[NormalValue],
-    ) -> storage::corekv::Result<ExactMatchIterator>
+    pub async fn get<R>(&self, txn: &R, values: &[NormalValue]) -> Result<ExactMatchIterator>
     where
         R: Reader + MaybeSend,
     {
@@ -117,7 +112,7 @@ impl IndexRead<'_> {
         }
     }
 
-    pub async fn scan<R>(&self, txn: &R, reverse: bool) -> storage::corekv::Result<RangeIterator>
+    pub async fn scan<R>(&self, txn: &R, reverse: bool) -> Result<RangeIterator>
     where
         R: Reader + MaybeSend,
     {
@@ -136,7 +131,7 @@ impl IndexRead<'_> {
         txn: &R,
         prefix_values: &[NormalValue],
         reverse: bool,
-    ) -> storage::corekv::Result<RangeIterator>
+    ) -> Result<RangeIterator>
     where
         R: Reader + MaybeSend,
     {
@@ -157,7 +152,7 @@ impl IndexRead<'_> {
         lower: Bound,
         upper: Bound,
         reverse: bool,
-    ) -> storage::corekv::Result<RangeIterator>
+    ) -> Result<RangeIterator>
     where
         R: Reader + MaybeSend,
     {

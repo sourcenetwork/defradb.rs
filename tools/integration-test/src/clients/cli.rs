@@ -36,13 +36,34 @@ impl State {
         name: &str,
         txn: Option<usize>,
         args: &[&str],
+    ) -> crate::Result<Value> {
+        self.defra_client_on_harness(name, txn, args)
+            .map_err(crate::Error::operation)
+    }
+
+    pub(crate) fn defra_client_on_harness(
+        &self,
+        name: &str,
+        txn: Option<usize>,
+        args: &[&str],
     ) -> Result<Value, String> {
-        self.defra_client_as(name, txn, None, args)
+        self.defra_client_as_harness(name, txn, None, args)
     }
 
     /// [`State::defra_client_on`] as client identity `identity` when the
     /// action names one.
     pub fn defra_client_as(
+        &self,
+        name: &str,
+        txn: Option<usize>,
+        identity: Option<u64>,
+        args: &[&str],
+    ) -> crate::Result<Value> {
+        self.defra_client_as_harness(name, txn, identity, args)
+            .map_err(crate::Error::operation)
+    }
+
+    pub(crate) fn defra_client_as_harness(
         &self,
         name: &str,
         txn: Option<usize>,
@@ -93,7 +114,7 @@ impl State {
         identity: Option<u64>,
         args: &[&str],
     ) -> Result<Output, String> {
-        let url = self.url_on(name).map_err(|failure| failure.message)?;
+        let url = self.url_on(name).map_err(|failure| failure.to_string())?;
         let txn = self.txn_id(txn);
         let key = identity.map(crate::scenario::identity::private_key_hex);
         let mut all = Vec::with_capacity(args.len() + 4);

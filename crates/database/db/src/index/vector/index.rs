@@ -295,13 +295,13 @@ impl VectorIndex {
     /// accumulated. Called after a bulk load lands a whole corpus at once,
     /// where asking on every write the way [`save`](Self::save) does would
     /// repeat the same question for every document instead of once at the end.
-    pub async fn build_if_needed<T>(&self, txn: &mut T) -> storage::corekv::Result<()>
+    pub async fn build_if_needed<T>(&self, txn: &mut T) -> crate::Result<()>
     where
         T: Reader + Writer + MaybeSend,
     {
-        let mut engine = self.engine(txn).map_err(into_storage)?;
-        if engine.kind() != EngineKind::Hnsw && engine.should_build().await.map_err(into_storage)? {
-            engine.build().await.map_err(into_storage)?;
+        let mut engine = self.engine(txn)?;
+        if engine.kind() != EngineKind::Hnsw && engine.should_build().await? {
+            engine.build().await?;
         }
         Ok(())
     }
@@ -311,26 +311,16 @@ impl VectorIndex {
     /// how many pending entries it applied, or `None` when it did nothing so an
     /// idle sweep discards rather than commits. The caller subtracts the count
     /// from the backlog only after the transaction commits.
-    pub async fn rebuild_if_due<T>(&self, txn: &mut T) -> storage::corekv::Result<Option<usize>>
+    pub async fn rebuild_if_due<T>(&self, txn: &mut T) -> crate::Result<Option<usize>>
     where
         T: Reader + Writer + MaybeSend,
     {
-        if !self
-            .engine(txn)
-            .map_err(into_storage)?
-            .should_build()
-            .await
-            .map_err(into_storage)?
-        {
+        if !self.engine(txn)?.should_build().await? {
             return Ok(None);
         }
         // A rebuild clears the build it reads, pending entries included.
-        let applied = self.apply_all_pending(txn).await.map_err(into_storage)?;
-        self.engine(txn)
-            .map_err(into_storage)?
-            .build()
-            .await
-            .map_err(into_storage)?;
+        let applied = self.apply_all_pending(txn).await?;
+        self.engine(txn)?.build().await?;
         Ok(Some(applied))
     }
 
@@ -581,12 +571,10 @@ impl CollectionIndex for VectorIndex {
     }
 }
 
-/// `CollectionIndex` speaks the storage error type; the vector stack has its
-/// own. A storage error that came in through the port is unwrapped rather than
-/// wrapped twice.
+/// `CollectionIndex` retains its storage error and unprefixed vector detail.
 fn into_storage(error: Error) -> storage::corekv::Error {
     match error {
         Error::Storage(inner) => inner,
-        other => storage::corekv::Error::Other(other.to_string()),
+        other => storage::corekv::Error::Other(crate::index::error::detail(&other).to_string()),
     }
 }

@@ -74,7 +74,7 @@ where
         let mut processed_docs = Vec::with_capacity(docs.len());
         for doc in docs {
             let processed = self
-                .process_document(doc, &collection, has_migrations, &preloaded_history)
+                .process_document_query(doc, &collection, has_migrations, &preloaded_history)
                 .await?
                 .document;
             processed_docs.push(processed);
@@ -133,7 +133,7 @@ where
         let mut processed_docs = Vec::with_capacity(docs_with_status.len());
         for (doc, is_deleted) in docs_with_status {
             let processed = self
-                .process_document(doc, &collection, has_migrations, &preloaded_history)
+                .process_document_query(doc, &collection, has_migrations, &preloaded_history)
                 .await?
                 .document;
             processed_docs.push((processed, is_deleted));
@@ -207,7 +207,7 @@ where
         let mut processed_docs = Vec::with_capacity(docs.len());
         for doc in docs {
             let processed = self
-                .process_document(doc, &collection, has_migrations, &preloaded_history)
+                .process_document_query(doc, &collection, has_migrations, &preloaded_history)
                 .await?
                 .document;
             processed_docs.push(processed);
@@ -259,7 +259,7 @@ where
         let mut processed_docs = Vec::new();
         for doc in all_docs {
             let processed = self
-                .process_document(doc, &collection, has_migrations, &preloaded_history)
+                .process_document_query(doc, &collection, has_migrations, &preloaded_history)
                 .await?
                 .document;
             let is_match = processed

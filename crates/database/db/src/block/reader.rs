@@ -14,7 +14,7 @@ pub async fn read_document_for_se<S>(
     db: &crate::database::DB<S>,
     collection_id: &str,
     doc_id: &str,
-) -> Result<Option<Document>, String>
+) -> crate::Result<Option<Document>>
 where
     S: storage::corekv::Store,
 {
@@ -97,7 +97,7 @@ where
 pub async fn read_latest_composite_block<S>(
     db: &crate::database::DB<S>,
     doc_id: &str,
-) -> Result<BlockResult, String>
+) -> crate::Result<BlockResult>
 where
     S: storage::corekv::Store,
 {

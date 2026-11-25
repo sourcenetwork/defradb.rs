@@ -32,7 +32,7 @@ where
             context.block.heads.as_deref().unwrap_or_default(),
         )
         .await
-        .map_err(storage_error)?;
+        .map_err(MergeError::from_storage_boundary)?;
 
         if let Some(links) = &context.block.links {
             for link in links {
@@ -63,7 +63,7 @@ where
                         .unwrap_or_default(),
                 )
                 .await
-                .map_err(storage_error)?;
+                .map_err(MergeError::from_storage_boundary)?;
                 if published {
                     for other in others {
                         write.add(
@@ -76,7 +76,7 @@ where
         }
         crate::block::heads::document::commit(headstore, context.doc_short_id, &write)
             .await
-            .map_err(storage_error)?;
+            .map_err(MergeError::from_storage_boundary)?;
         state.reads.wrote_heads(context.doc_short_id, &write);
         Ok(())
     }

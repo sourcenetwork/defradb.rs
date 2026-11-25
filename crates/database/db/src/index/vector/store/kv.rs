@@ -15,7 +15,10 @@ use storage::keys::datastore::{
     vector_epoch_prefix, vector_pending_log, VectorAuxKey, VectorIndexKey,
 };
 
-use super::{Meta, Node, NodeId, VectorNodeStore};
+use super::{
+    IterateAuxCallback, IterateNodesCallback, IteratePendingLogCallback, Meta, Node, NodeId,
+    VectorNodeStore, WriteAuxFromNodesCallback,
+};
 use crate::index::error::Result;
 use crate::index::vector::codec::{decode_meta, decode_node, encode_meta, encode_node};
 
@@ -183,7 +186,7 @@ where
     /// The prefix stops at this epoch's node discriminator.
     async fn iterate_nodes<F>(&self, mut visit: F) -> Result<()>
     where
-        F: FnMut(Node) -> Result<()> + MaybeSend,
+        F: IterateNodesCallback + MaybeSend,
     {
         let mut iter = self
             .txn
@@ -267,7 +270,7 @@ where
 
     async fn write_aux_from_nodes<F>(&mut self, kind: u8, mut encode: F) -> Result<u64>
     where
-        F: FnMut(Node) -> Result<(Vec<u8>, Vec<u8>)> + MaybeSend,
+        F: WriteAuxFromNodesCallback + MaybeSend,
     {
         let mut iter = self
             .txn
@@ -292,7 +295,7 @@ where
     /// kind.
     async fn iterate_aux<F>(&self, kind: u8, key_prefix: &[u8], mut visit: F) -> Result<()>
     where
-        F: FnMut(&[u8], &[u8]) -> Result<()> + MaybeSend,
+        F: IterateAuxCallback + MaybeSend,
     {
         self.iterate_aux_while(kind, key_prefix, |key, value| {
             visit(key, value).map(|()| ControlFlow::Continue(()))
@@ -353,7 +356,7 @@ where
     /// visits the oldest entry held first.
     async fn iterate_pending_log<F>(&self, mut visit: F) -> Result<()>
     where
-        F: FnMut(u64, &[u8]) -> Result<ControlFlow<()>> + MaybeSend,
+        F: IteratePendingLogCallback + MaybeSend,
     {
         let log = self.pending_log_keys();
         let mut iter = self

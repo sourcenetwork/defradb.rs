@@ -227,7 +227,7 @@ where
         doc_id: &str,
         relation: &str,
         delete: bool,
-    ) -> acp::Result<bool> {
+    ) -> query::Result<bool> {
         let txn = &*self
             .shared_txn()
             .map_err(|error| acp::Error::Storage(error.to_string()))?;
@@ -239,6 +239,7 @@ where
                 view, actor, target, policy_id, resource, doc_id, relation, delete,
             )
             .await
+            .map_err(query::error::QueryError::from)
     }
 
     async fn check_verified_node_permission(
@@ -328,7 +329,7 @@ where
         )
         .await
         .map_err(|error| match error {
-            crate::nac::Error::PermissionDenied => {
+            crate::Error::Nac(crate::nac::Error::PermissionDenied) => {
                 query::QueryError::permission_denied(error.to_string())
             }
             other => query::QueryError::execution(other.to_string()),
@@ -628,11 +629,11 @@ where
         field_name: &str,
         query: &str,
     ) -> query::error::Result<rapidhash::RapidHashMap<String, f64>> {
-        use crate::collection::loader::get_collection_with_lazy_load;
+        use crate::collection::loader::get_collection_with_lazy_load_query;
         use crate::index::IndexManager;
 
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         let short_id = collection.resolved_root_id();
         let index_manager = IndexManager::from_indexes(
@@ -685,7 +686,7 @@ where
         prefix_values: &[document::NormalValue],
     ) -> query::error::Result<Option<Vec<query::fetcher::IndexScanEntry>>> {
         let (collection, datastore, systemstore) =
-            crate::collection::loader::get_collection_with_lazy_load(
+            crate::collection::loader::get_collection_with_lazy_load_query(
                 &*self.shared_txn()?,
                 collection_name,
             )
@@ -744,11 +745,12 @@ where
         k: usize,
         effort: Option<usize>,
     ) -> query::error::Result<query::fetcher::VectorCandidates> {
-        let (collection, datastore, _) = crate::collection::loader::get_collection_with_lazy_load(
-            &*self.shared_txn()?,
-            collection_name,
-        )
-        .await?;
+        let (collection, datastore, _) =
+            crate::collection::loader::get_collection_with_lazy_load_query(
+                &*self.shared_txn()?,
+                collection_name,
+            )
+            .await?;
         let codes = self.shared_txn()?.vector_codes().clone();
 
         crate::read::vector::search_vector_index(

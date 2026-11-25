@@ -18,8 +18,8 @@ pub(super) struct ServerSetup {
     /// Closed last: it stops the worker pool, then closes the store.
     pub database: Arc<db::DB<storage::DynStore>>,
     pub p2p_tasks: Option<P2PTasks>,
-    pub downsample_task: Option<workers::Background>,
-    pub vector_rebuild_task: Option<workers::Background>,
+    pub downsample_task: Option<db::Background>,
+    pub vector_rebuild_task: Option<db::Background>,
     pub deferred_index_task: Option<workers::Background>,
     #[cfg(feature = "vera")]
     pub refused_create_cleanup: Option<workers::Background>,
@@ -45,8 +45,8 @@ pub struct Node {
     /// The database, whose close stops the worker pool and then the store.
     pub(super) database: Arc<db::DB<storage::DynStore>>,
     pub(super) p2p_tasks: Option<P2PTasks>,
-    pub(super) downsample_task: Option<workers::Background>,
-    pub(super) vector_rebuild_task: Option<workers::Background>,
+    pub(super) downsample_task: Option<db::Background>,
+    pub(super) vector_rebuild_task: Option<db::Background>,
     pub(super) deferred_index_task: Option<workers::Background>,
     #[cfg(feature = "vera")]
     pub(super) refused_create_cleanup: Option<workers::Background>,

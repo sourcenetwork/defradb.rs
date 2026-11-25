@@ -123,6 +123,9 @@ pub enum Error {
     #[error("invalid config: {0}")]
     InvalidConfig(String),
 
+    #[error("invalid config: {0}")]
+    InvalidRetrySchedule(#[source] storage::Error),
+
     #[error("invalid ACP type: {0}")]
     InvalidAcpType(String),
 
@@ -131,6 +134,9 @@ pub enum Error {
 
     #[error("P2P error: {0}")]
     P2P(#[from] p2p::Error),
+
+    #[error("P2P error: {0}")]
+    P2PAdapter(#[from] defra_p2p_adapter::Error),
 
     #[error("crypto error: {0}")]
     Crypto(#[from] crypto::Error),
@@ -146,6 +152,9 @@ pub enum Error {
 
     #[error("JSON serialization error: {0}")]
     JsonSerialization(#[from] serde_json::Error),
+
+    #[error(transparent)]
+    Schema(schema::SchemaError),
 
     #[error("invalid API address '{0}': {1}")]
     InvalidApiAddress(String, String),
@@ -170,16 +179,19 @@ pub enum Error {
     InvalidIdentity(String),
 
     #[error("HTTP request failed: {0}")]
-    HttpRequest(#[from] net::http::Error),
+    HttpRequest(#[from] net::Error),
 
     /// A write that was sent and got no answer (a timeout, a connection
     /// closed mid-reply): it may have committed. The same text as
     /// [`Error::HttpRequest`].
     #[error("HTTP request failed: {0}")]
-    Unanswered(net::http::Error),
+    Unanswered(#[source] net::Error),
 
     #[error("server returned error: {0}")]
     Server(String),
+
+    #[error("server returned error: {0}")]
+    DatabaseServer(#[source] db::Error),
 
     /// The server's refusal with the stable code its body carries, and the
     /// commit outcome when it says what the commit did. Printed as
@@ -193,6 +205,9 @@ pub enum Error {
 
     #[error(transparent)]
     Documents(#[from] query::documents::Error),
+
+    #[error(transparent)]
+    Query(query::QueryError),
 
     #[error("failed to read file {path}: {source}")]
     ReadFile {
@@ -289,5 +304,23 @@ mod tests {
             refused.code(),
             Some(query::executor::UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE)
         );
+    }
+}
+
+impl From<schema::SchemaError> for Error {
+    fn from(error: schema::SchemaError) -> Self {
+        match error {
+            schema::SchemaError::JsonValue(cause) => Self::JsonSerialization(cause),
+            cause => Self::Schema(cause),
+        }
+    }
+}
+
+impl From<query::QueryError> for Error {
+    fn from(error: query::QueryError) -> Self {
+        match error {
+            query::QueryError::Documents(source) => Self::Documents(source),
+            source => Self::Query(source),
+        }
     }
 }

@@ -5,7 +5,7 @@ use std::ptr;
 
 mod node_init_options;
 
-pub use node_init_options::NodeInitOptions;
+pub use node_init_options::{NodeInitOptions, ReplicationFilterCallback};
 
 /// FFI result type matching Go's Result struct.
 ///
@@ -103,6 +103,15 @@ impl DefraResult {
             _reserved0: 0,
             error: empty_c_string(),
             value: sanitize_to_cstring(id, "0").into_raw(),
+        }
+    }
+}
+
+impl From<crate::Error> for DefraResult {
+    fn from(error: crate::Error) -> Self {
+        match error {
+            crate::Error::Message(message) => Self::error(message),
+            error => Self::error(error.to_string()),
         }
     }
 }

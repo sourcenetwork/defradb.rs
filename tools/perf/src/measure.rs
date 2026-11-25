@@ -90,7 +90,7 @@ pub fn min_max(samples: &[f64]) -> (f64, f64) {
 /// a repeated measurement should always report through here.
 pub fn repeat<F>(name: impl Into<String>, reps: usize, mut f: F) -> Row
 where
-    F: FnMut() -> f64,
+    F: RepeatCallback,
 {
     assert!(reps > 0, "a measurement needs at least one repetition");
     let mut samples: Vec<f64> = (0..reps).map(|_| f()).collect();
@@ -101,7 +101,7 @@ where
 /// Operations per second from a closure that performs `ops` operations.
 pub fn ops_per_s<F>(ops: u64, mut f: F) -> f64
 where
-    F: FnMut(),
+    F: OpsPerSCallback,
 {
     let start = Instant::now();
     f();
@@ -185,7 +185,7 @@ pub fn taken() -> Allocs {
 /// Allocations attributable to one operation, averaged over `ops` of them.
 pub fn per_op<F>(ops: u64, mut f: F) -> f64
 where
-    F: FnMut(),
+    F: OpsPerSCallback,
 {
     assert!(
         ops > 0,
@@ -194,4 +194,18 @@ where
     reset();
     f();
     taken().count as f64 / ops as f64
+}
+
+pub trait RepeatCallback: FnMut() -> f64 {}
+
+impl<CallbackImplementation> RepeatCallback for CallbackImplementation where
+    CallbackImplementation: FnMut() -> f64 + ?Sized
+{
+}
+
+pub trait OpsPerSCallback: FnMut() {}
+
+impl<CallbackImplementation> OpsPerSCallback for CallbackImplementation where
+    CallbackImplementation: FnMut() + ?Sized
+{
 }

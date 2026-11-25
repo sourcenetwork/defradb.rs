@@ -1,6 +1,6 @@
 //! Error types for the WASM client.
 //!
-//! All errors are converted to JsError for JavaScript interop.
+//! Errors cross the JavaScript boundary as strings.
 
 use thiserror::Error;
 use wasm_bindgen::JsValue;
@@ -12,11 +12,19 @@ pub type Result<T> = std::result::Result<T, WasmError>;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum WasmError {
+    #[cfg(target_arch = "wasm32")]
+    #[error("Storage error: Failed to start the worker: {0}")]
+    WorkerStart(#[source] edge::EdgeError),
+
+    #[error("Verification error: {0}")]
+    Crypto(#[from] crypto::Error),
+
     #[error("Storage error: {0}")]
     Storage(String),
 
+    #[cfg(target_arch = "wasm32")]
     #[error("Schema error: {0}")]
-    Schema(String),
+    Schema(#[source] Box<db::Error>),
 
     #[error("Query error: {0}")]
     Query(String),

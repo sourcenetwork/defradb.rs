@@ -162,7 +162,7 @@ where
         merge: F,
     ) -> Result<T, H::Error>
     where
-        F: FnOnce(Arc<H>) -> Fut + Send + 'static,
+        F: OnPoolCallback<H, T, Fut> + Send + 'static,
         Fut: std::future::Future<Output = Result<T, H::Error>> + 'static,
         T: Send + 'static,
     {
@@ -317,6 +317,25 @@ mod batch_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../../tests/merge/pooled_admission.rs"]
 mod admission_tests;
+
+trait OnPoolCallback<H, T, Fut>: FnOnce(Arc<H>) -> Fut
+where
+    H: MergeHandler + 'static,
+    H::Error: From<workers::Error> + Send,
+    Fut: std::future::Future<Output = Result<T, H::Error>> + 'static,
+    T: Send + 'static,
+{
+}
+
+impl<CallbackImplementation, H, T, Fut> OnPoolCallback<H, T, Fut> for CallbackImplementation
+where
+    H: MergeHandler + 'static,
+    H::Error: From<workers::Error> + Send,
+    Fut: std::future::Future<Output = Result<T, H::Error>> + 'static,
+    T: Send + 'static,
+    CallbackImplementation: FnOnce(Arc<H>) -> Fut + ?Sized,
+{
+}
 
 #[cfg(test)]
 mod tests {

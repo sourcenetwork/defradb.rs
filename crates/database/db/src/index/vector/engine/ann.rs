@@ -33,7 +33,7 @@ impl Admit for AdmitAll {
 
 impl<F> Admit for F
 where
-    F: Fn(NodeId) -> bool + MaybeSendSync,
+    F: FCallback + MaybeSendSync,
 {
     fn admits(&self, id: NodeId) -> bool {
         self(id)
@@ -209,4 +209,11 @@ impl PartialOrd for Candidate {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
+}
+
+trait FCallback: Fn(NodeId) -> bool {}
+
+impl<CallbackImplementation> FCallback for CallbackImplementation where
+    CallbackImplementation: Fn(NodeId) -> bool + ?Sized
+{
 }

@@ -168,7 +168,7 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                     &collections,
                     &existing,
                 )
-                .map_err(Error::Other)?;
+                .map_err(Error::SchemaValidation)?;
 
                 let mut finalized = Vec::new();
                 for collection in collections {

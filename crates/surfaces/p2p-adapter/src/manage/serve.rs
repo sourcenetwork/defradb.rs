@@ -83,7 +83,8 @@ async fn authorize_and_apply(
     request: &ManageRequest,
 ) -> Result<(), String> {
     let audience = ops.local_peer_id().await.map_err(|e| e.to_string())?;
-    let actor = verify_actor_token(&request.auth_token, &audience)?;
+    let actor =
+        verify_actor_token(&request.auth_token, &audience).map_err(|error| error.to_string())?;
     if !nac
         .check_permission(&actor, request.op.permission())
         .await
@@ -202,7 +203,8 @@ pub async fn build_manage_query_reply(
     let mid = request.message_id.clone();
     let run = async {
         let audience = ops.local_peer_id().await.map_err(|e| e.to_string())?;
-        let actor = verify_actor_token(&request.auth_token, &audience)?;
+        let actor = verify_actor_token(&request.auth_token, &audience)
+            .map_err(|error| error.to_string())?;
         if !nac
             .check_permission(&actor, request.op.permission())
             .await

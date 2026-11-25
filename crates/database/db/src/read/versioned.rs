@@ -596,7 +596,7 @@ where
         let data = blockstore
             .get(&key)
             .await
-            .map_err(Error::Storage)?
+            .map_err(Error::from)?
             .ok_or_else(|| Error::Serialization(BLOCK_NOT_FOUND.to_string()))?;
 
         Block::from_dag_cbor(&data)
@@ -751,27 +751,20 @@ where
         let encryption_key = encryption_cid.to_bytes();
         let encstore = txn.encstore()?;
         let blockstore = txn.blockstore()?;
-        let encryption_data = if let Some(data) = encstore
-            .get(&encryption_key)
-            .await
-            .map_err(Error::Storage)?
-        {
-            data
-        } else {
-            match blockstore
-                .get(&encryption_key)
-                .await
-                .map_err(Error::Storage)?
-            {
-                Some(data) => data,
-                None => {
-                    return Ok(Err(format!(
-                        "encryption block {} is unavailable",
-                        encryption_cid
-                    )))
+        let encryption_data =
+            if let Some(data) = encstore.get(&encryption_key).await.map_err(Error::from)? {
+                data
+            } else {
+                match blockstore.get(&encryption_key).await.map_err(Error::from)? {
+                    Some(data) => data,
+                    None => {
+                        return Ok(Err(format!(
+                            "encryption block {} is unavailable",
+                            encryption_cid
+                        )))
+                    }
                 }
-            }
-        };
+            };
         let encryption = Encryption::from_dag_cbor(&encryption_data)
             .map_err(|e| Error::Serialization(format!("failed to decode encryption block: {e}")))?;
         Ok(encryption

@@ -30,7 +30,7 @@ pub trait SeQueryTransport: Send + Sync {
         &self,
         collection_id: &str,
         eq_conditions: Vec<(String, JsonValue)>,
-    ) -> std::result::Result<Vec<String>, String>;
+    ) -> crate::Result<Vec<String>>;
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -63,7 +63,6 @@ pub(super) async fn query_with_prepared_inputs(
     transport
         .query_doc_ids(&input.collection_id, input.eq_conditions)
         .await
-        .map_err(crate::error::QueryError::execution)
 }
 
 impl<F, R> super::QueryRunner<F, R>
@@ -97,12 +96,59 @@ mod retry_tests {
     impl SeQueryTransport for Transport {
         async fn query_doc_ids(
             &self,
+            collection_id: &str,
+            conditions: Vec<(String, JsonValue)>,
+        ) -> crate::Result<Vec<String>> {
+            self.query_doc_ids_message(collection_id, conditions)
+                .await
+                .map_err(crate::error::QueryError::execution)
+        }
+    }
+    impl Transport {
+        async fn query_doc_ids_message(
+            &self,
             _: &str,
             _: Vec<(String, JsonValue)>,
         ) -> Result<Vec<String>, String> {
             self.0.fetch_add(1, Ordering::SeqCst);
             Ok(vec!["doc1".into()])
         }
+    }
+
+    struct MissingCollection;
+
+    #[async_trait]
+    impl SeQueryTransport for MissingCollection {
+        async fn query_doc_ids(
+            &self,
+            _: &str,
+            _: Vec<(String, JsonValue)>,
+        ) -> crate::Result<Vec<String>> {
+            Err(crate::error::QueryError::CollectionNotFound(
+                "users".to_owned(),
+            ))
+        }
+    }
+
+    #[test]
+    fn owned_transport_failure_keeps_its_variant() {
+        workers::block_on(async {
+            let error = query_with_prepared_inputs(
+                &MissingCollection,
+                None,
+                PreparedEncryptedSearch {
+                    collection_id: "users".to_owned(),
+                    eq_conditions: Vec::new(),
+                    caller_identity: None,
+                },
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                matches!(error, crate::error::QueryError::CollectionNotFound(name) if name == "users")
+            );
+        })
+        .expect("transport callback completed");
     }
 
     #[test]

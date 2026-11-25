@@ -83,7 +83,7 @@ pub async fn export(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Json(request): Json<ExportRequest>,
-) -> Result<Response, HttpError> {
+) -> crate::Result<Response> {
     require_permission(&state, &identity, NodePermission::DocumentRead).await?;
 
     if !state.dev_mode {
@@ -162,7 +162,7 @@ pub async fn import(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     body: Bytes,
-) -> Result<StatusCode, HttpError> {
+) -> crate::Result<StatusCode> {
     require_permission(&state, &identity, NodePermission::DocumentUpdate).await?;
 
     if !state.dev_mode {

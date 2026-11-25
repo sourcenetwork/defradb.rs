@@ -37,16 +37,16 @@ pub struct IdentityState {
 impl IdentityState {
     /// The state of `identity`, which holds its key in the signing store under
     /// its DID, which is how a request names the identity that signs it.
-    pub fn register(identity: &RawIdentity) -> Result<Self, String> {
+    pub fn register(identity: &RawIdentity) -> crate::Result<Self> {
         let did = identity
             .did()
-            .map_err(|error| format!("failed to derive DID: {}", error))?
+            .map_err(crate::Error::IdentityDid)?
             .to_string();
         let key_type = match identity.key_type() {
             crypto::KeyType::Ed25519 => SigningKeyType::Ed25519,
             crypto::KeyType::Secp256k1 => SigningKeyType::Secp256k1,
             crypto::KeyType::Secp256r1 => SigningKeyType::Secp256r1,
-            other => return Err(format!("unsupported identity key type: {}", other)),
+            other => return Err(crate::Error::UnsupportedIdentityKeyType(other)),
         };
         let private_key = Zeroizing::new(identity.private_key_bytes());
         let public_key_bytes = identity.public_key_bytes();
@@ -62,8 +62,7 @@ impl IdentityState {
                 remote_signer: None,
                 signing_authorization: None,
             },
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
 
         Ok(Self {
             did,

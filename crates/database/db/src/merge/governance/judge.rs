@@ -321,7 +321,7 @@ where
             .collect();
         let mut visited = rapidhash::RapidHashSet::default();
         while let Some((ancestor, depth)) = pending.pop() {
-            self.ensure_merge_depth(cid, depth)?;
+            self.ensure_merge_depth_merge(cid, depth)?;
             if !visited.insert(ancestor) {
                 continue;
             }

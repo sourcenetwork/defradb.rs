@@ -4,6 +4,9 @@ mod provider;
 mod tuning;
 pub mod vera_rs;
 
+/// A result from a Vera provider operation.
+pub type Result<Value, Error = ProviderError> = std::result::Result<Value, Error>;
+
 pub use acp::PolicyNonce;
 pub use dac::VeraDocumentACP;
 pub use provider::{

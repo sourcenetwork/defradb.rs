@@ -26,7 +26,7 @@ where
         let data = blockstore
             .get(&key)
             .await
-            .map_err(Error::Storage)?
+            .map_err(Error::from)?
             .ok_or_else(|| {
                 Error::Serialization("cid either does not exist or belong to document".to_string())
             })?;
@@ -54,7 +54,7 @@ where
         let data = blockstore
             .get(&key)
             .await
-            .map_err(Error::Storage)?
+            .map_err(Error::from)?
             .ok_or_else(|| Error::Serialization("signature block not found".to_string()))?;
 
         Signature::from_dag_cbor(&data)

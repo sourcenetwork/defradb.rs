@@ -187,10 +187,11 @@ impl inputs::Source for Embeddings {
                 &texts,
                 EMBEDDING_TIMEOUT,
             )
-            .await?;
+            .await
+            .map_err(embedding_error)?;
             Ok(vectors
                 .into_iter()
-                .map(|vector| vector.map(Arc::from))
+                .map(|vector| vector.map(Arc::from).map_err(embedding_error))
                 .collect())
         })
     }

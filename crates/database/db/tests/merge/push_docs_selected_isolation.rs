@@ -53,7 +53,7 @@ async fn select<S>(
     transport: &ConnectedPeerTransport,
     peer: &PeerId,
     docs: &[(String, String)],
-) -> Result<(), String>
+) -> db::Result<()>
 where
     S: Store + 'static,
 {
@@ -160,8 +160,8 @@ fn selected_receiver_hint_does_not_change_replication_schedule() {
         let error = select(&db, &transport, &peer, &docs[..1])
             .await
             .unwrap_err();
-        assert!(error.contains(&docs[0].1), "{error}");
-        assert!(error.contains("45000"), "{error}");
+        assert!(error.to_string().contains(&docs[0].1), "{error}");
+        assert!(error.to_string().contains("45000"), "{error}");
         assert_eq!(
             before,
             db.peerstore().get_retry_info(peer.as_str()).await.unwrap()
@@ -196,7 +196,10 @@ fn unavailable_selection_identifies_document_and_collection() {
             .await
             .unwrap_err();
             assert!(
-                error.contains(&format!("{collection}/missing-id")) && error.contains(reason),
+                error
+                    .to_string()
+                    .contains(&format!("{collection}/missing-id"))
+                    && error.to_string().contains(reason),
                 "{error}"
             );
         }
@@ -218,8 +221,13 @@ fn authority_write_failure_prevents_any_head_hint() {
         let (sent, received) = regolith::sync::bounded(8);
         let transport =
             ConnectedPeerTransport::new("sender", peer.as_str()).with_replies(true, sent);
-        let error = select(&db, &transport, &peer, &docs).await.unwrap_err();
-        assert!(error.contains("authority unavailable"), "{error}");
+        let error = select(&db, &transport, &peer, &docs)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("authority unavailable"),
+            "{error}"
+        );
         assert!(received.try_recv().is_none());
     })
     .unwrap();
@@ -260,7 +268,10 @@ fn acknowledgement_failure_still_joins_and_records_other_started_send() {
                 })
             }));
         let result = select(&db, &transport, &peer, &docs).await;
-        assert!(result.unwrap_err().contains("first acknowledgement failed"));
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("first acknowledgement failed"));
         assert_eq!(writes.load(Ordering::SeqCst), 2);
         let ids: Vec<_> = docs.iter().map(|(_, id)| id.clone()).collect();
         let observed = document_heads_acknowledged(&db, peer.as_str(), "Note", &ids)

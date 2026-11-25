@@ -60,7 +60,7 @@ impl Op for AddDoc {
         self.expected_error_code.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.check_arguments(state)?;
         let (node, scope, options) = (
             state.node_on(self.common.node())?,
@@ -96,7 +96,7 @@ impl Op for AddDoc {
 
 impl AddDoc {
     /// The identity the add acts as.
-    fn check_arguments(&self, state: &State) -> Result<Option<u64>, Failure> {
+    fn check_arguments(&self, state: &State) -> crate::Result<Option<u64>> {
         self.common.acting_identity(Self::name(), state)
     }
 
@@ -114,7 +114,7 @@ impl AddDoc {
 }
 
 /// The ID of the one document an add returned.
-fn first(ids: Vec<String>) -> Result<String, Failure> {
+fn first(ids: Vec<String>) -> crate::Result<String> {
     ids.into_iter()
         .next()
         .ok_or_else(|| Failure::operation(DocumentsError::DocumentNotFound.to_string()))
@@ -214,7 +214,7 @@ impl CliRun for AddDoc {
                 args.extend(["--encrypt-fields", &fields]);
             }
             let printed = state
-                .defra_client_as(action.common.node(), action.txn, identity, &args)
+                .defra_client_as_harness(action.common.node(), action.txn, identity, &args)
                 .map_err(Failure::operation)?;
             let ids: Vec<String> = serde_json::from_value(printed)
                 .map_err(|e| Failure::operation(format!("defra client printed no IDs: {e}")))?;

@@ -11,7 +11,9 @@ use storage::corekv::{OnCommit, Store};
 
 use crate::block::builder::write_delete_block_with_inputs;
 use crate::block::builder::DocRef;
-use crate::collection::loader::{get_collection_with_index_manager, get_collection_with_lazy_load};
+use crate::collection::loader::{
+    get_collection_with_index_manager_query, get_collection_with_lazy_load_query,
+};
 use crate::collection::Collection;
 use crate::database::DB;
 use crate::event::emission::{register_update_event_callback, FollowedParent};
@@ -349,7 +351,7 @@ where
             .map_err(|e| query::error::QueryError::permission_denied(e.to_string()))?;
 
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
         let datastore =
             crate::txn::bind_projection(datastore, context, Some(&self.prepared_inputs));
         self.db
@@ -469,7 +471,7 @@ where
             .map_err(|e| query::error::QueryError::permission_denied(e.to_string()))?;
 
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
         let datastore =
             crate::txn::bind_projection(datastore, context, Some(&self.prepared_inputs));
         self.db
@@ -644,7 +646,7 @@ where
             .map_err(|e| query::error::QueryError::permission_denied(e.to_string()))?;
 
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
         let datastore =
             crate::txn::bind_projection(datastore, context, Some(&self.prepared_inputs));
         self.db
@@ -787,7 +789,7 @@ where
 
     async fn exists(&self, collection_name: &str, doc_id: &DocID) -> query::error::Result<bool> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         collection
             .exists_by_doc_id(&datastore, &systemstore, doc_id)
@@ -801,7 +803,7 @@ where
         doc_id: &DocID,
     ) -> query::error::Result<Option<Document>> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         collection
             .get_by_doc_id(&datastore, &systemstore, doc_id)
@@ -817,7 +819,7 @@ where
         doc_id: &DocID,
     ) -> query::error::Result<bool> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
         collection
             .is_deleted_by_doc_id(&datastore, &systemstore, doc_id)
             .await

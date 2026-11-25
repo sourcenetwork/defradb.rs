@@ -41,7 +41,7 @@ pub async fn serve<S, B>(
     tls: Option<TlsAcceptor>,
     service: S,
     edge: Edge,
-) -> io::Result<()>
+) -> crate::Result<()>
 where
     S: Service<Request<Incoming>, Response = Response<B>> + Clone + Send + 'static,
     S::Future: Send + 'static,

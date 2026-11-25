@@ -18,7 +18,10 @@ fn a_config_carries_the_definitions_version() {
 fn a_version_this_build_lacks_is_refused() {
     for version in [0, 2, u32::MAX] {
         let error = ChunkConfig::new(version, 64, 0).unwrap_err();
-        assert_eq!(error, UnknownSplitterVersion { version });
+        assert_eq!(
+            error,
+            chunk_split::Error::UnknownSplitterVersion(UnknownSplitterVersion { version })
+        );
         let message = error.to_string();
         assert!(
             message.contains(&format!("version {version} ")),

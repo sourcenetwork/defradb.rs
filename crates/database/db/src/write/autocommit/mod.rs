@@ -198,6 +198,14 @@ where
 
     pub async fn new_batch_components(
         &self,
+    ) -> crate::Result<(Arc<BatchMutator<S>>, Arc<LensedDocFetcher<S>>)> {
+        self.new_batch_components_query()
+            .await
+            .map_err(crate::Error::QueryBoundary)
+    }
+
+    pub(crate) async fn new_batch_components_query(
+        &self,
     ) -> query::error::Result<(Arc<BatchMutator<S>>, Arc<LensedDocFetcher<S>>)> {
         let txn = Arc::new(self.new_mutation_txn().await?);
         let acp_registration_projection = txn.acp_registration_projection();

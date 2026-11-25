@@ -1765,7 +1765,9 @@ pub(super) mod tests {
         assert_eq!(manager.diagnostics().snapshot().already_merged_fast_path, 1);
         assert!(matches!(
             events.try_recv(),
-            Err(crate::rt::mpsc::error::TryRecvError::Empty)
+            Err(crate::Error::EventReceive(
+                crate::rt::mpsc::error::TryRecvError::Empty
+            ))
         ));
     }
 

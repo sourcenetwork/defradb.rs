@@ -17,7 +17,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use defra_core::thread_bounds::MaybeSend;
-use edge::{Edge, EdgeError};
+use edge::Edge;
 use futures::future::select;
 use regolith::sync::Event;
 
@@ -92,10 +92,12 @@ impl TrackedTask {
 }
 
 impl Future for TrackedTask {
-    type Output = Result<(), EdgeError>;
+    type Output = crate::Result<()>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        Pin::new(&mut self.handle).poll(cx)
+        Pin::new(&mut self.handle)
+            .poll(cx)
+            .map_err(crate::Error::from)
     }
 }
 

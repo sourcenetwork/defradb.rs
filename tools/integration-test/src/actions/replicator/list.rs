@@ -33,7 +33,7 @@ impl Op for ListReplicators {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
 
         let node = state.node_on(self.common.node())?;
@@ -86,7 +86,7 @@ impl CliRun for ListReplicators {
             let identity = action.common.client_identity(Self::name())?;
 
             let printed = state
-                .defra_client_as(
+                .defra_client_as_harness(
                     action.common.node(),
                     None,
                     identity,

@@ -253,7 +253,7 @@ where
                         .bytes(),
                     )
                     .await
-                    .map_err(Error::Storage)?
+                    .map_err(Error::from)?
                     .and_then(|value| decode_progress(&value));
                 pending.push((execution, progress));
             }
@@ -567,7 +567,7 @@ async fn index_batch(
                 &encode_progress(plan.fence, id),
             )
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
     }
     Ok(batch)
 }

@@ -46,7 +46,7 @@ where
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn run<T, F, Fut>(&self, call: F) -> Result<T>
     where
-        F: FnOnce(Self) -> Fut + Send + 'static,
+        F: PeerstoreCall<S, Fut> + Send + 'static,
         Fut: Future<Output = Result<T>> + 'static,
         T: Send + 'static,
     {
@@ -64,11 +64,25 @@ where
     #[cfg(target_arch = "wasm32")]
     pub async fn run<T, F, Fut>(&self, call: F) -> Result<T>
     where
-        F: FnOnce(Self) -> Fut,
+        F: PeerstoreCall<S, Fut>,
         Fut: Future<Output = Result<T>>,
     {
         call(self.clone()).await
     }
+}
+
+/// A call that owns a peerstore for its returned value.
+pub trait PeerstoreCall<S, Output>: FnOnce(Peerstore<S>) -> Output
+where
+    S: Store,
+{
+}
+
+impl<Call, S, Output> PeerstoreCall<S, Output> for Call
+where
+    S: Store,
+    Call: FnOnce(Peerstore<S>) -> Output + ?Sized,
+{
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

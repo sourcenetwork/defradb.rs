@@ -41,9 +41,6 @@ use storage::corekv::TransactionConflict;
 
 use crate::mapper::Filter;
 
-#[cfg(test)]
-mod tests;
-
 /// Which run of a write is deciding.
 ///
 /// Of two concurrent writes of one field the first to commit wins, and the
@@ -120,7 +117,7 @@ impl Run {
     ) -> RapidHashSet<String>
     where
         I: IntoIterator<Item = &'a IndexDescription>,
-        F: Fn(&str) -> bool,
+        F: WrittenCallback,
     {
         let merged = |name: &str| {
             self == Self::AfterLostPart
@@ -189,7 +186,7 @@ pub fn written<'a, I, F>(
 ) -> RapidHashSet<String>
 where
     I: IntoIterator<Item = &'a IndexDescription>,
-    F: Fn(&str) -> bool,
+    F: WrittenCallback,
 {
     Run::First.written(crdts, collection, indexes, modified, is_increment)
 }
@@ -221,3 +218,13 @@ fn stored_part(field: &FieldDescription) -> bool {
 fn field<'a>(collection: &'a CollectionVersion, name: &str) -> Option<&'a FieldDescription> {
     collection.fields.iter().find(|field| field.name == name)
 }
+
+pub trait WrittenCallback: Fn(&str) -> bool {}
+
+impl<CallbackImplementation> WrittenCallback for CallbackImplementation where
+    CallbackImplementation: Fn(&str) -> bool + ?Sized
+{
+}
+
+#[cfg(test)]
+mod tests;

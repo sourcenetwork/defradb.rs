@@ -31,6 +31,13 @@ pub trait ZanzibarStore: MaybeSendSync {
     /// wins; a lost commit runs it again, `max_attempts` tries in all. The
     /// inner result is the winning try's value or the refusal that ended it.
     /// A store already bound to a caller's transaction returns `None`.
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(
+            crate_result,
+            reason = "dyn-compatible extension forwards caller-owned values and refusals unchanged; store failures use the Zanzibar Result"
+        )
+    )]
     async fn transact(
         &self,
         _max_attempts: u32,

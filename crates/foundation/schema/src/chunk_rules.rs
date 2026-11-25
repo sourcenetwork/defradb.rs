@@ -99,7 +99,11 @@ impl fmt::Display for ChunkSettingsChange {
 }
 
 /// Refuses a `maxChars` below [`MIN_CHUNK_MAX_CHARS`]. `field` is written `Type.field`.
-pub fn ensure_chunk_max_chars(field: &str, max_chars: u32) -> Result<(), ChunkSettingsError> {
+pub fn ensure_chunk_max_chars(field: &str, max_chars: u32) -> crate::Result<()> {
+    validate_chunk_max_chars(field, max_chars).map_err(Into::into)
+}
+
+fn validate_chunk_max_chars(field: &str, max_chars: u32) -> Result<(), ChunkSettingsError> {
     if max_chars < MIN_CHUNK_MAX_CHARS {
         return Err(ChunkSettingsError::MaxCharsTooSmall {
             field: field.to_string(),
@@ -158,13 +162,14 @@ fn sorted_by_name(fields: &[ChunkedField]) -> Vec<&ChunkedField> {
 pub fn ensure_chunk_settings_kept(
     previous: &CollectionVersion,
     next: &CollectionVersion,
-) -> Result<(), ChunkSettingsError> {
+) -> crate::Result<()> {
     match chunk_settings_change(previous, next) {
         Some(changed) => Err(ChunkSettingsError::Changed {
             collection: next.name.clone(),
             version_id: next.version_id.clone(),
             changed,
-        }),
+        }
+        .into()),
         None => Ok(()),
     }
 }
@@ -177,7 +182,7 @@ pub fn chunk_settings_errors(version: &CollectionVersion) -> Vec<ChunkSettingsEr
     let mut seen = RapidHashSet::with_capacity(version.chunked_fields.len());
     for chunked in &version.chunked_fields {
         let field = format!("{}.{}", version.name, chunked.field_name);
-        if let Err(error) = ensure_chunk_max_chars(&field, chunked.max_chars) {
+        if let Err(error) = validate_chunk_max_chars(&field, chunked.max_chars) {
             errors.push(error);
         }
         if !seen.insert(chunked.field_name.as_str()) {
@@ -235,7 +240,7 @@ pub fn chunk_settings_errors(version: &CollectionVersion) -> Vec<ChunkSettingsEr
 pub fn ensure_chunk_parent(
     parent: &CollectionVersion,
     chunks: &CollectionVersion,
-) -> Result<(), ChunkSettingsError> {
+) -> crate::Result<()> {
     let Some(named) = &chunks.chunk_of else {
         return Ok(());
     };
@@ -246,5 +251,6 @@ pub fn ensure_chunk_parent(
         collection: chunks.name.clone(),
         parent: named.collection.clone(),
         parent_field: named.field_name.clone(),
-    })
+    }
+    .into())
 }

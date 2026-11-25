@@ -41,8 +41,20 @@ pub async fn check_doc_permission(
     collection: &CollectionVersion,
     doc_id: &str,
     node_identity: Option<&Did>,
+) -> crate::Result<bool> {
+    check_doc_permission_acp(acp, identity, permission, collection, doc_id, node_identity)
+        .await
+        .map_err(crate::Error::DocumentAcp)
+}
+pub(crate) async fn check_doc_permission_acp(
+    acp: &dyn DocumentACP,
+    identity: &Identity,
+    permission: DocumentPermission,
+    collection: &CollectionVersion,
+    doc_id: &str,
+    node_identity: Option<&Did>,
 ) -> acp::Result<bool> {
-    check_doc_permission_as(
+    check_doc_permission_as_acp(
         &defra_core::RequestContext::ambient(),
         acp,
         identity,
@@ -68,6 +80,27 @@ pub async fn check_doc_permission(
 /// 4. Document is unregistered (public) — handled inside the backend
 /// 5. Identity has the required relation/permission — handled by the backend
 pub async fn check_doc_permission_as(
+    context: &defra_core::RequestContext,
+    acp: &dyn DocumentACP,
+    identity: &Identity,
+    permission: DocumentPermission,
+    collection: &CollectionVersion,
+    doc_id: &str,
+    node_identity: Option<&Did>,
+) -> crate::Result<bool> {
+    check_doc_permission_as_acp(
+        context,
+        acp,
+        identity,
+        permission,
+        collection,
+        doc_id,
+        node_identity,
+    )
+    .await
+    .map_err(crate::Error::DocumentAcp)
+}
+pub(crate) async fn check_doc_permission_as_acp(
     context: &defra_core::RequestContext,
     acp: &dyn DocumentACP,
     identity: &Identity,
@@ -122,6 +155,16 @@ pub async fn register_doc_if_needed(
     identity: Option<&Did>,
     collection: &CollectionVersion,
     doc_id: &str,
+) -> crate::Result<()> {
+    register_doc_if_needed_acp(acp, identity, collection, doc_id)
+        .await
+        .map_err(crate::Error::DocumentAcp)
+}
+pub(crate) async fn register_doc_if_needed_acp(
+    acp: &dyn DocumentACP,
+    identity: Option<&Did>,
+    collection: &CollectionVersion,
+    doc_id: &str,
 ) -> acp::Result<()> {
     // Only register if collection has policy AND identity is provided
     let (policy, did) = match (&collection.policy, identity) {
@@ -147,6 +190,15 @@ pub async fn register_doc_if_needed(
 /// fails closed (mirrors Go's `bridgeDocumentACP.RegisterDocObject`, which
 /// no-ops only when the existing owner equals the caller and otherwise errors).
 pub async fn register_collection_if_needed(
+    acp: &dyn DocumentACP,
+    identity: Option<&Did>,
+    collection: &CollectionVersion,
+) -> crate::Result<()> {
+    register_collection_if_needed_acp(acp, identity, collection)
+        .await
+        .map_err(crate::Error::DocumentAcp)
+}
+pub(crate) async fn register_collection_if_needed_acp(
     acp: &dyn DocumentACP,
     identity: Option<&Did>,
     collection: &CollectionVersion,
@@ -218,6 +270,15 @@ pub async fn collection_to_register<'a>(
 /// its history is gone from the node. A delete keeps them: they still decide
 /// who reads the history the node retains.
 pub async fn unregister_doc_if_needed(
+    acp: &dyn DocumentACP,
+    collection: &CollectionVersion,
+    doc_id: &str,
+) -> crate::Result<()> {
+    unregister_doc_if_needed_acp(acp, collection, doc_id)
+        .await
+        .map_err(crate::Error::DocumentAcp)
+}
+pub(crate) async fn unregister_doc_if_needed_acp(
     acp: &dyn DocumentACP,
     collection: &CollectionVersion,
     doc_id: &str,
@@ -312,8 +373,37 @@ impl AcpContext {
         permission: DocumentPermission,
         collection: &CollectionVersion,
         doc_id: &str,
+    ) -> crate::Result<bool> {
+        self.check_permission_acp(permission, collection, doc_id)
+            .await
+            .map_err(crate::Error::DocumentAcp)
+    }
+
+    /// Register a document after creation.
+    pub async fn register_doc(
+        &self,
+        collection: &CollectionVersion,
+        doc_id: &str,
+    ) -> crate::Result<()> {
+        self.register_doc_acp(collection, doc_id)
+            .await
+            .map_err(crate::Error::DocumentAcp)
+    }
+
+    /// Register a branchable collection after creation.
+    pub async fn register_collection(&self, collection: &CollectionVersion) -> crate::Result<()> {
+        self.register_collection_acp(collection)
+            .await
+            .map_err(crate::Error::DocumentAcp)
+    }
+
+    pub(crate) async fn check_permission_acp(
+        &self,
+        permission: DocumentPermission,
+        collection: &CollectionVersion,
+        doc_id: &str,
     ) -> acp::Result<bool> {
-        check_doc_permission(
+        check_doc_permission_acp(
             self.acp.as_ref(),
             &self.identity,
             permission,
@@ -324,18 +414,19 @@ impl AcpContext {
         .await
     }
 
-    /// Register a document after creation.
-    pub async fn register_doc(
+    pub(crate) async fn register_doc_acp(
         &self,
         collection: &CollectionVersion,
         doc_id: &str,
     ) -> acp::Result<()> {
-        register_doc_if_needed(self.acp.as_ref(), self.identity.did(), collection, doc_id).await
+        register_doc_if_needed_acp(self.acp.as_ref(), self.identity.did(), collection, doc_id).await
     }
 
-    /// Register a branchable collection after creation.
-    pub async fn register_collection(&self, collection: &CollectionVersion) -> acp::Result<()> {
-        register_collection_if_needed(self.acp.as_ref(), self.identity.did(), collection).await
+    pub(crate) async fn register_collection_acp(
+        &self,
+        collection: &CollectionVersion,
+    ) -> acp::Result<()> {
+        register_collection_if_needed_acp(self.acp.as_ref(), self.identity.did(), collection).await
     }
 }
 
