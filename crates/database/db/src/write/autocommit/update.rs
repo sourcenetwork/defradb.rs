@@ -320,10 +320,13 @@ where
                 &attempt.context,
                 attempt.prepared_inputs.as_ref(),
             );
-            datastore
-                .project_document(&attempt.collection_name, &attempt.canonical_doc_id)
-                .await
-                .map_err(|error| crate::error::index_write_query_error("update", error.into()))?;
+            crate::document_projection::project_document(
+                &datastore,
+                &attempt.collection_name,
+                &attempt.canonical_doc_id,
+            )
+            .await
+            .map_err(|error| crate::error::index_write_query_error("update", error))?;
             drop(datastore);
             // Nothing to write; the attempt still commits its reads, so a
             // concurrent change of a compared field runs it again.

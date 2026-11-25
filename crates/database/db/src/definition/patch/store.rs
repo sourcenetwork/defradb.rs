@@ -559,13 +559,9 @@ where
         })))?;
         if new_schema.is_active {
             let view = txn.datastore()?;
-            view.project_document(actual_name, "")
-                .await
-                .map_err(Error::Storage)?;
+            crate::document_projection::project_document(&view, actual_name, "").await?;
             if new_schema.name != actual_name {
-                view.project_document(&new_schema.name, "")
-                    .await
-                    .map_err(Error::Storage)?;
+                crate::document_projection::project_document(&view, &new_schema.name, "").await?;
             }
         }
         // Cross-collection one-to-one index creation.

@@ -17,33 +17,11 @@ pub enum GenesisReadAccess {
     Public,
 }
 
-/// A trusted host projection run inside the document's transaction. An error
-/// rejects the mutation and its staged projection. The host must stage all
-/// effects through this view, validate every read its decision depends on,
-/// and use native authorization for ACP changes. A transaction may call the
-/// projector more than once as it writes or merges documents.
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-pub trait DocumentMutationProjector: storage::corekv::MaybeSendSync {
-    fn genesis_read_access(
-        &self,
-        _collection: &str,
-        _policy: &str,
-        _resource: &str,
-    ) -> Option<GenesisReadAccess> {
-        None
-    }
+/// Owner metadata installed before namespace views are lent. Every view borrows
+/// the same context; its owning layer interprets it and owns fallible operations.
+pub trait OwnerContext: std::any::Any + storage::corekv::MaybeSendSync {}
 
-    /// Reconcile existing documents on startup before network service begins.
-    async fn reconcile(&self, view: &NamespaceView) -> Result<()>;
-
-    async fn project(&self, view: &NamespaceView, collection: &str, doc_id: &str) -> Result<()>;
-
-    /// Reconcile dependent sources after a trusted host source change.
-    async fn source_changed(&self, _view: &NamespaceView) -> Result<()> {
-        Ok(())
-    }
-}
+impl<Context> OwnerContext for Context where Context: std::any::Any + storage::corekv::MaybeSendSync {}
 
 pub trait ProjectionAcpInputs: storage::corekv::MaybeSendSync {
     fn get(&self, request: &[u8]) -> Option<Arc<[u8]>>;
@@ -81,7 +59,7 @@ pub struct SharedTxn {
     queued: QueuedCallbacks,
     /// The CRDT types of the node whose store the transaction runs on.
     crdts: storage::Crdts,
-    projector: Option<Arc<dyn DocumentMutationProjector>>,
+    owner_context: Option<Arc<dyn OwnerContext>>,
     node_access_writes: Option<Arc<dyn NodeAccessWrites>>,
     /// Whether the scans opened now validate their range at commit.
     scans_validated: AtomicBool,
@@ -190,15 +168,15 @@ impl SharedTxn {
             queued: QueuedCallbacks::new(txn.is_readonly()),
             txn: Some(txn),
             crdts,
-            projector: None,
+            owner_context: None,
             node_access_writes: None,
             scans_validated: AtomicBool::new(false),
             catalog_writes: AtomicU64::new(0),
         })
     }
 
-    pub(crate) fn set_document_projector(&mut self, projector: Arc<dyn DocumentMutationProjector>) {
-        self.projector = Some(projector);
+    pub(crate) fn set_owner_context(&mut self, context: Arc<dyn OwnerContext>) {
+        self.owner_context = Some(context);
     }
 
     pub(crate) fn set_node_access_writes(&mut self, writes: Arc<dyn NodeAccessWrites>) {
@@ -439,37 +417,11 @@ impl NamespaceView {
         }
     }
 
-    pub fn genesis_read_access(
-        &self,
-        collection: &str,
-        policy: &str,
-        resource: &str,
-    ) -> Option<GenesisReadAccess> {
-        self.txn
-            .projector
-            .as_ref()?
-            .genesis_read_access(collection, policy, resource)
+    /// The immutable owner context shared by this transaction's namespace views.
+    pub fn owner_context(&self) -> Option<&dyn OwnerContext> {
+        self.txn.owner_context.as_deref()
     }
 
-    pub fn has_document_projector(&self) -> bool {
-        self.txn.projector.is_some()
-    }
-
-    /// Reconcile trusted host sources on this view's transaction.
-    pub async fn project_host_source_change(&self) -> Result<()> {
-        if let Some(projector) = &self.txn.projector {
-            projector.source_changed(self).await?;
-        }
-        Ok(())
-    }
-
-    /// Run the trusted document projector inside this view's transaction.
-    pub async fn project_document(&self, collection: &str, doc_id: &str) -> Result<()> {
-        if let Some(projector) = &self.txn.projector {
-            projector.project(self, collection, doc_id).await?;
-        }
-        Ok(())
-    }
     pub async fn merge(&self, key: &[u8], operand: &[u8]) -> Result<()> {
         self.txn.merge(self.namespace, key, operand).await
     }

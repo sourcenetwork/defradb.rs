@@ -666,10 +666,13 @@ where
                 .await
                 .map_err(crate::error::commit_query_error)?
         {
-            datastore
-                .project_document(collection_name, &canonical_doc_id.to_string())
-                .await
-                .map_err(|error| crate::error::index_write_query_error("update", error.into()))?;
+            crate::document_projection::project_document(
+                &datastore,
+                collection_name,
+                &canonical_doc_id.to_string(),
+            )
+            .await
+            .map_err(|error| crate::error::index_write_query_error("update", error))?;
             doc.clear_write_preparation();
             return Ok(UpdateResult::new(doc, 0));
         }

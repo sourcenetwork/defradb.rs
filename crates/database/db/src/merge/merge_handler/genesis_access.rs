@@ -1,6 +1,6 @@
 //! The read access a verified, signed document genesis grants when this node
 //! registers the document for the first time. The host opts a collection in
-//! through `DocumentMutationProjector::genesis_read_access`; the model is
+//! through the document projection's genesis access hook; the model is
 //! `proofs/tla/GenesisReadAccess.tla` with `proofs/lean/EnrollmentGenesis.lean`.
 
 use datastore::multistore::GenesisReadAccess;

@@ -281,7 +281,7 @@ where
     /// Work commits owe, and how it stands (`crate::owed`).
     pub(crate) owed: crate::owed::Owed,
     pub(crate) reindex_settlements: crate::definition::migration::Settlements,
-    document_projector: regolith::sync::OnceCell<Arc<dyn datastore::DocumentMutationProjector>>,
+    document_projector: regolith::sync::OnceCell<Arc<crate::document_projection::BoundProjection>>,
     /// The actor and document ACP the installed projector was bound to.
     projection_binding: regolith::sync::OnceCell<ProjectionBinding>,
     /// Event bus for subscription notifications.
@@ -905,7 +905,7 @@ where
     /// database-scoped caches shared with ordinary transactions.
     pub(crate) fn new_db_txn(&self, mut basic_txn: BasicTxn) -> DbTxn<S> {
         if let Some(projector) = self.document_projector.get() {
-            basic_txn.set_document_projector(Arc::clone(projector));
+            basic_txn.set_owner_context(projector.clone());
         }
         if let Some(writes) = self.node_access_writes.get() {
             basic_txn.set_node_access_writes(Arc::clone(writes));
@@ -927,7 +927,7 @@ where
     {
         let (bound_did, bound_acp) = (node_did.clone(), Arc::clone(&document_acp));
         #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-        let bound: Arc<dyn datastore::DocumentMutationProjector> =
+        let bound: Arc<crate::document_projection::BoundProjection> =
             Arc::new(crate::document_projection::BoundProjection::new(
                 projector,
                 document_acp,
@@ -991,7 +991,7 @@ where
             };
             match result {
                 Ok(()) => return txn.commit().await,
-                Err(storage::Error::ProjectionAcpInput(request)) => {
+                Err(Error::Storage(storage::Error::ProjectionAcpInput(request))) => {
                     txn.discard()?;
                     let request = query::prepared::PreparedInputRequest::new(
                         query::prepared::PreparedInputKind::ProjectionAcp,
@@ -1006,7 +1006,7 @@ where
                         .await
                         .map_err(|error| Error::Other(error.to_string()))?;
                 }
-                Err(error) => return Err(Error::Storage(error)),
+                Err(error) => return Err(error),
             }
         }
     }

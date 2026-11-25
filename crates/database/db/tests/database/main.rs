@@ -8,4 +8,5 @@ mod client_block;
 mod client_import;
 mod db;
 mod encryption;
+mod projection_context;
 mod storage_stats;

@@ -42,8 +42,13 @@ pub(crate) async fn stage_genesis_reader(
     let Some(policy) = collection.schema().policy.as_ref() else {
         return Ok(());
     };
-    let access =
-        datastore.genesis_read_access(collection.name(), &policy.id, &policy.resource_name);
+    let access = crate::document_projection::genesis_read_access(
+        datastore,
+        collection.name(),
+        &policy.id,
+        &policy.resource_name,
+    )
+    .map_err(crate::error::commit_query_error)?;
     let immutable = |field: &str| {
         collection
             .schema()

@@ -204,11 +204,11 @@ impl BasicTxn {
             .set_node_access_writes(writes);
     }
 
-    /// Install the host projector before any namespace view is lent.
-    pub fn set_document_projector(&mut self, projector: Arc<dyn crate::DocumentMutationProjector>) {
+    /// Install owner metadata before any namespace view is lent.
+    pub fn set_owner_context(&mut self, context: Arc<dyn crate::OwnerContext>) {
         Arc::get_mut(&mut self.shared_txn)
-            .expect("projector is installed before transaction views are created")
-            .set_document_projector(projector);
+            .expect("owner context is installed before transaction views are created")
+            .set_owner_context(context);
     }
 
     pub fn set_savepoint(&mut self) -> Result<()> {
