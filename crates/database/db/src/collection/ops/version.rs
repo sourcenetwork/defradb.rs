@@ -236,10 +236,7 @@ where
             (target_schema, name)
         };
 
-        txn.datastore()?
-            .project_document(&name, "")
-            .await
-            .map_err(Error::Storage)?;
+        crate::document_projection::project_document(&(txn.datastore()?), &name, "").await?;
 
         let collection =
             Collection::load_index_actions(target_schema.clone(), &txn.systemstore()?).await?;
@@ -501,10 +498,7 @@ where
             if txn.is_explicit() {
                 txn.uncache_collection(&name);
             }
-            txn.datastore()?
-                .project_document(&name, "")
-                .await
-                .map_err(Error::Storage)?;
+            crate::document_projection::project_document(&txn.datastore()?, &name, "").await?;
         }
 
         // 4. Delete IPLD blocks from blockstore (collection CID + field CIDs)

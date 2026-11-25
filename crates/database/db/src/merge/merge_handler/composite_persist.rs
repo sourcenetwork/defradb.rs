@@ -445,10 +445,13 @@ where
             );
         }
 
-        datastore
-            .project_document(collection.name(), context.doc_id_str)
-            .await
-            .map_err(|error| MergeError::Database(crate::error::Error::Storage(error)))?;
+        crate::document_projection::project_document(
+            datastore,
+            collection.name(),
+            context.doc_id_str,
+        )
+        .await
+        .map_err(MergeError::Database)?;
         Ok(None)
     }
 
@@ -552,10 +555,13 @@ where
             .await
             .map_err(|e| MergeError::Database(crate::error::Error::Storage(e)))?;
 
-        datastore
-            .project_document(collection.name(), context.doc_id_str)
-            .await
-            .map_err(|e| MergeError::Database(crate::error::Error::Storage(e)))?;
+        crate::document_projection::project_document(
+            datastore,
+            collection.name(),
+            context.doc_id_str,
+        )
+        .await
+        .map_err(MergeError::Database)?;
 
         if context.mode.is_standalone() {
             tracing::info!(

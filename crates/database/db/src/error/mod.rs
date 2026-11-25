@@ -10,6 +10,11 @@ pub enum Error {
     #[error("datastore error: {0}")]
     Datastore(#[from] datastore::Error),
 
+    #[error(
+        "transaction owner context cannot be used for database projection; create the transaction through DB::new_txn"
+    )]
+    ForeignProjectionOwner,
+
     #[error("schema error: {0}")]
     Schema(#[from] schema::SchemaError),
 

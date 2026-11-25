@@ -154,14 +154,23 @@ where
                     if link_name == IMMUTABLE_LINK_NAME
                         && payload.collection_version_id == context.payload.collection_version_id
                     {
-                        state.genesis_reader = context.collection.as_ref().and_then(|collection| {
-                            let binding = collection.schema().policy.as_ref()?;
+                        let binding = context.collection.as_ref().and_then(|collection| {
+                            collection
+                                .schema()
+                                .policy
+                                .as_ref()
+                                .map(|binding| (collection, binding))
+                        });
+                        state.genesis_reader = if let Some((collection, binding)) = binding {
+                            let access = crate::document_projection::genesis_read_access(
+                                datastore,
+                                collection.name(),
+                                &binding.id,
+                                &binding.resource_name,
+                            )
+                            .map_err(MergeError::Database)?;
                             super::genesis_access::genesis_reader(
-                                datastore.genesis_read_access(
-                                    collection.name(),
-                                    &binding.id,
-                                    &binding.resource_name,
-                                ),
+                                access,
                                 |field| {
                                     payload
                                         .fields
@@ -171,7 +180,9 @@ where
                                 },
                                 self.db.node_did().as_ref(),
                             )
-                        });
+                        } else {
+                            None
+                        };
                     }
                     state
                         .immutable_block_fields

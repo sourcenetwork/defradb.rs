@@ -36,7 +36,7 @@ pub(crate) fn bind_projection(
     context: &defra_core::RequestContext,
     inputs: Option<&query::prepared::PreparedInputMemo>,
 ) -> NamespaceView {
-    if !view.has_document_projector() {
+    if !crate::document_projection::has_document_projector(&view) {
         return view;
     }
     view.with_projection_context(context)
@@ -470,7 +470,7 @@ where
             .as_ref()
             .map(|t| {
                 let view = t.datastore();
-                if view.has_document_projector() {
+                if crate::document_projection::has_document_projector(&view) {
                     view.with_projection_staged(self.owed_staged().shared())
                 } else {
                     view

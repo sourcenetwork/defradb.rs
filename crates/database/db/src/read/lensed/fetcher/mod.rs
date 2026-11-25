@@ -373,19 +373,20 @@ where
         let view = txn
             .datastore()
             .map_err(|error| query::QueryError::execution(error.to_string()))?;
-        crate::txn::bind_projection(view, actor, Some(inputs))
-            .project_host_source_change()
+        let view = crate::txn::bind_projection(view, actor, Some(inputs));
+        crate::document_projection::project_host_source_change(&view)
             .await
             .map_err(|error| match error {
-                storage::corekv::Error::ProjectionAcpInput(request) => {
+                crate::Error::Storage(storage::corekv::Error::ProjectionAcpInput(request)) => {
                     query::QueryError::NeedsInput(query::prepared::PreparedInputRequest::new(
                         query::prepared::PreparedInputKind::ProjectionAcp,
                         request.into_bytes(),
                     ))
                 }
-                storage::corekv::Error::ProjectionPermissionDenied => {
-                    query::QueryError::permission_denied(error.to_string())
-                }
+                crate::Error::Storage(
+                    source @ storage::corekv::Error::ProjectionPermissionDenied,
+                ) => query::QueryError::permission_denied(source.to_string()),
+                crate::Error::Storage(source) => query::QueryError::execution(source.to_string()),
                 other => query::QueryError::execution(other.to_string()),
             })
     }

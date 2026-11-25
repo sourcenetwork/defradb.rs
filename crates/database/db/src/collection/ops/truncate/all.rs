@@ -168,10 +168,8 @@ where
                         "document short ID {doc_short_id} has no canonical DocID"
                     ))
                 })?;
-            datastore
-                .project_document(collection.name(), &doc_id)
-                .await
-                .map_err(Error::Storage)?;
+            crate::document_projection::project_document(&datastore, collection.name(), &doc_id)
+                .await?;
             crate::block::cleanup::delete_owned_dag(
                 &blockstore,
                 &systemstore,
