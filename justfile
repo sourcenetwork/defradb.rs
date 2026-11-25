@@ -167,6 +167,11 @@ setup-cargo-tools:
     fi
     echo "wasm-bindgen-cli: $wb_version (matched to Cargo.lock)"
 
+# The lint compiler is pinned independently of the application toolchain.
+[group('setup')]
+setup-code-shape: setup-rust setup-jq
+    .github/scripts/code-shape.sh setup
+
 # protoc, required by crates/building-blocks/orbis's build.rs (proto/orbis.proto via tonic-prost-build).
 [doc("protoc, required by crates/building-blocks/orbis's build.rs.")]
 [group('setup')]
@@ -755,12 +760,13 @@ fmt:
 fmt-check:
     cargo fmt --all -- --check
 
-# Check the compiler fixtures before the workspace cleanup rolls out.
+# Code-shape jobs use the same runner locally and in CI.
+[doc("Code-shape checks; mode is native, wasm or tools, matching CI.")]
 [group('check')]
-lint-code-shape:
-    .github/scripts/code-shape.sh preview
+lint-code-shape mode='native':
+    .github/scripts/code-shape.sh {{ mode }}
 
-# Every lint and feature check CI runs, in the same order.
+# Clippy and feature checks.
 [group('check')]
 lint: lint-all-targets
     cargo clippy -p integration-test --features generator --bin gen_scenarios --tests -- -D warnings
