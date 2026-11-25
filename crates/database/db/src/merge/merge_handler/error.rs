@@ -66,7 +66,7 @@ pub enum MergeError {
 
     /// Database error.
     #[error("database error: {0}")]
-    Database(#[from] crate::error::Error),
+    Database(#[source] crate::error::Error),
 
     /// Storage error.
     #[error("storage error: {0}")]
@@ -121,6 +121,15 @@ pub enum MergeError {
 }
 
 impl MergeError {
+    pub(crate) fn from_storage_boundary(error: crate::Error) -> Self {
+        match error {
+            crate::Error::Storage(source) | crate::Error::SeArtifactStorage(source) => {
+                Self::Storage(source.to_string())
+            }
+            other => Self::Database(other),
+        }
+    }
+
     /// Construct a `DepthExceeded` error.
     pub(crate) fn depth_exceeded(cid: &Cid, depth: usize) -> Self {
         MergeError::DepthExceeded { cid: *cid, depth }
@@ -136,7 +145,9 @@ impl MergeError {
             MergeError::Storage(_) | MergeError::AdmissionTimedOut => false,
             MergeError::Database(error) => !matches!(
                 error,
-                crate::error::Error::Storage(_) | crate::error::Error::Datastore(_)
+                crate::error::Error::Storage(_)
+                    | crate::error::Error::SeArtifactStorage(_)
+                    | crate::error::Error::Datastore(_)
             ),
             error => !error.needs_key(),
         }
@@ -234,5 +245,14 @@ mod tests {
         );
         assert!(!error.to_string().contains("secret"));
         assert_eq!(error.disposition(), MergeErrorDisposition::Retryable);
+    }
+}
+
+impl From<crate::Error> for MergeError {
+    fn from(error: crate::Error) -> Self {
+        match error {
+            crate::Error::Merge(error) => *error,
+            error => Self::Database(error),
+        }
     }
 }

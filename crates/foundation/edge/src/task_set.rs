@@ -9,7 +9,6 @@ use std::time::Duration;
 use defra_core::thread_bounds::MaybeSend;
 use futures::stream::{FuturesUnordered, StreamExt};
 
-use crate::error::EdgeError;
 use crate::handle::Edge;
 use crate::task::Task;
 
@@ -47,7 +46,7 @@ where
     /// holds none. A task the runtime's shutdown cut off ends as
     /// [`EdgeError::Closed`], one stopped by [`abort_all`](Self::abort_all)
     /// as [`EdgeError::Cancelled`]. Dropping the wait loses no task.
-    pub async fn join_next(&mut self) -> Option<Result<T, EdgeError>> {
+    pub async fn join_next(&mut self) -> Option<crate::Result<T>> {
         self.tasks.next().await
     }
 
@@ -74,7 +73,7 @@ where
 struct Owned<T>(Task<T>);
 
 impl<T> Future for Owned<T> {
-    type Output = Result<T, EdgeError>;
+    type Output = crate::Result<T>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         Pin::new(&mut self.get_mut().0).poll(cx)

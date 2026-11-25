@@ -5,7 +5,7 @@ use std::sync::Arc;
 use acp::{Policy, RemotePolicies, StorePolicyOptions, ZanzibarStore};
 use async_trait::async_trait;
 
-use super::error::DacPolicyError;
+use super::error::{DacPolicyCause, DacPolicyError};
 
 /// A node's DAC policies: its local Zanzibar store, or a remote ACP (Vera)
 /// that owns them, with each one the node uses copied into a local store so
@@ -74,42 +74,51 @@ impl DacPolicies {
 
     /// The policy `policy_id`: the local copy, or the remote ACP's, which is
     /// then kept locally. `Ok(None)` when neither has it.
-    pub async fn get(&self, policy_id: &str) -> Result<Option<Policy>, DacPolicyError> {
-        let lookup = |message: String| DacPolicyError::Lookup {
-            message,
+    pub async fn get(&self, policy_id: &str) -> crate::Result<Option<Policy>> {
+        let lookup = |source: DacPolicyCause| DacPolicyError::Lookup {
+            source,
             policy_id: policy_id.to_owned(),
         };
         if let Some(policy) = self
             .store
             .get_policy(policy_id)
             .await
-            .map_err(|e| lookup(e.to_string()))?
+            .map_err(|source| lookup(acp::Error::Scope(source).into()))?
         {
             return Ok(Some(policy));
         }
         let Some(remote) = &self.remote else {
             return Ok(None);
         };
-        let Some(policy) = remote.get_policy(policy_id).await.map_err(lookup)? else {
+        let Some(policy) = remote
+            .get_policy(policy_id)
+            .await
+            .map_err(|source| lookup(source.into()))?
+        else {
             return Ok(None);
         };
-        self.keep(&policy).await.map_err(lookup)?;
+        self.keep(&policy)
+            .await
+            .map_err(|message| lookup(message.into()))?;
         Ok(Some(policy))
     }
 
     /// Every policy the node holds locally.
-    pub async fn list(&self) -> Result<Vec<Policy>, DacPolicyError> {
-        self.store
+    pub async fn list(&self) -> crate::Result<Vec<Policy>> {
+        Ok(self
+            .store
             .list_policies()
             .await
-            .map_err(|e| DacPolicyError::List(e.to_string()))
+            .map_err(|e| DacPolicyError::List(e.to_string()))?)
     }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl acp::PolicyLookup for DacPolicies {
-    async fn get_policy(&self, policy_id: &str) -> Result<Option<Policy>, String> {
-        self.get(policy_id).await.map_err(|e| e.to_string())
+    async fn get_policy(&self, policy_id: &str) -> acp::Result<Option<Policy>> {
+        self.get(policy_id)
+            .await
+            .map_err(|error| acp::Error::PolicyLookup(error.to_string()))
     }
 }

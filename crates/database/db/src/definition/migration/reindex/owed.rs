@@ -77,7 +77,7 @@ pub(super) async fn read_owed(
     systemstore
         .get(&owed_key(collection_id))
         .await
-        .map_err(Error::Storage)?
+        .map_err(Error::from)?
         .map(|bytes| {
             serde_json::from_slice(&bytes)
                 .map_err(|error| Error::Other(format!("invalid owed reindex record: {error}")))
@@ -91,7 +91,7 @@ pub(crate) async fn reindex_owed(systemstore: &NamespaceView, collection_id: &st
     systemstore
         .has(&owed_key(collection_id))
         .await
-        .map_err(Error::Storage)
+        .map_err(Error::from)
 }
 
 /// The reindex owed to `collection_id` as index statuses see it: `None` when
@@ -268,7 +268,7 @@ pub(super) async fn clear_owed_reindex(
         systemstore
             .delete(&owed_key(collection_id))
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
         super::progress::clear(systemstore, collection_id).await?;
         publish_reindex_owed(systemstore, collections, collection_id, false, None).await?;
     }
@@ -298,7 +298,7 @@ async fn publish_reindex_owed(
             });
         })))
         .await
-        .map_err(Error::Storage)
+        .map_err(Error::from)
 }
 
 /// What one settle pass did.
@@ -337,7 +337,7 @@ where
                         .with_keys_only(true),
                 )
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
             while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
                 if let Some(id) = pair.key.strip_prefix(OWED_PREFIX) {
                     collection_ids.push(String::from_utf8_lossy(id).into_owned());

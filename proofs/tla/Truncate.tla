@@ -79,6 +79,7 @@
 \*   DB::truncate_metadata_in    (all.rs) the view cache and `/se/` prefix cleared
 \*   store_artifacts, build_reply (crates/database/db/src/merge/se/serve.rs)
 \*                              received search records written and served through the datastore view
+\* DB::truncate_collection_as owns errors; truncate_collection_as_checked keeps this same sequence.
 EXTENDS Naturals, FiniteSets   \* numbers to compare, and Cardinality to count documents
 
 CONSTANTS

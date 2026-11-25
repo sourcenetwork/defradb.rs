@@ -236,6 +236,18 @@ where
         collection: &Collection,
         has_migrations: bool,
         preloaded_history: &Option<RapidHashMap<String, TargetedHistoryLink>>,
+    ) -> crate::Result<MigrationOutcome> {
+        self.process_document_query(doc, collection, has_migrations, preloaded_history)
+            .await
+            .map_err(crate::Error::QueryBoundary)
+    }
+
+    pub(crate) async fn process_document_query(
+        &self,
+        doc: Document,
+        collection: &Collection,
+        has_migrations: bool,
+        preloaded_history: &Option<RapidHashMap<String, TargetedHistoryLink>>,
     ) -> query::error::Result<MigrationOutcome> {
         let target_version_id = &collection.schema().version_id;
 

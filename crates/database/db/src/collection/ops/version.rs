@@ -68,7 +68,7 @@ where
             let target_bytes = systemstore
                 .get(&collection_key.bytes())
                 .await
-                .map_err(Error::Storage)?
+                .map_err(Error::from)?
                 .ok_or(Error::CollectionVersionNotFound(version_id.to_string()))?;
 
             let mut target_schema: CollectionVersion = serde_json::from_slice(&target_bytes)
@@ -155,14 +155,14 @@ where
             systemstore
                 .set(&collection_key.bytes(), &target_data)
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
 
             // Update the name pointer to point to this version
             let name_key = CollectionNameKey::new(&name);
             systemstore
                 .set(&name_key.bytes(), version_id.as_bytes())
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
             crate::definition::migration::owe_reindex(
                 &systemstore,
                 &self.collections,
@@ -174,7 +174,7 @@ where
             // Find and deactivate other versions with the same collection_id
             let version_prefix = CollectionVersionKey::collection_prefix(&collection_id);
             let opts = IterOptions::new().with_prefix(version_prefix);
-            let mut iter = systemstore.iterator(opts).await.map_err(Error::Storage)?;
+            let mut iter = systemstore.iterator(opts).await.map_err(Error::from)?;
 
             while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
                 // Extract version_id from key: /collection/version/{collection_id}/{version_id}
@@ -186,7 +186,7 @@ where
                         if let Some(other_bytes) = systemstore
                             .get(&other_key.bytes())
                             .await
-                            .map_err(Error::Storage)?
+                            .map_err(Error::from)?
                         {
                             let other = serde_json::from_slice::<CollectionVersion>(&other_bytes);
                             if let Ok(other_schema) = &other {
@@ -214,7 +214,7 @@ where
                                     systemstore
                                         .set(&other_key.bytes(), &other_data)
                                         .await
-                                        .map_err(Error::Storage)?;
+                                        .map_err(Error::from)?;
                                 }
                                 Ok(_) => {}
                                 // The name now points at the version being activated,
@@ -315,7 +315,7 @@ where
         {
             let systemstore = txn.systemstore()?;
             let opts = IterOptions::new().with_prefix(prefix).with_validation(true);
-            let mut iter = systemstore.iterator(opts).await.map_err(Error::Storage)?;
+            let mut iter = systemstore.iterator(opts).await.map_err(Error::from)?;
 
             while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
                 match serde_json::from_slice::<CollectionVersion>(&pair.value) {
@@ -412,7 +412,7 @@ where
             let target_bytes = systemstore
                 .get(&collection_key.bytes())
                 .await
-                .map_err(Error::Storage)?
+                .map_err(Error::from)?
                 .ok_or(Error::CollectionVersionNotFound(version_id.to_string()))?;
             let mut schema =
                 serde_json::from_slice::<CollectionVersion>(&target_bytes).map_err(|e| {
@@ -475,14 +475,14 @@ where
             systemstore
                 .delete(&collection_key.bytes())
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
 
             // 2. Delete /collection/version/{collection_id}/{version_id}
             let version_index_key = CollectionVersionKey::new(&collection_id, version_id);
             systemstore
                 .delete(&version_index_key.bytes())
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
 
             // 3. If version was active, delete /collection/name/{name}
             if target_schema.is_active {
@@ -490,7 +490,7 @@ where
                 systemstore
                     .delete(&name_key.bytes())
                     .await
-                    .map_err(Error::Storage)?;
+                    .map_err(Error::from)?;
             }
         }
 
@@ -754,7 +754,7 @@ where
             };
 
             let opts = IterOptions::new().with_prefix(prefix);
-            let mut iter = datastore.iterator(opts).await.map_err(Error::Storage)?;
+            let mut iter = datastore.iterator(opts).await.map_err(Error::from)?;
             let has_any = iter.next().await.map_err(Error::Storage)?.is_some();
             iter.close().await.map_err(Error::Storage)?;
             has_any

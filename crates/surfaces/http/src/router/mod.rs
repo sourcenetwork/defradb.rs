@@ -1,11 +1,13 @@
 //! Router configuration and route definitions.
 
 mod collection_refusal;
+mod permission_failure;
 #[cfg(feature = "server")]
 mod routes;
 #[cfg(feature = "server")]
 mod state;
 mod traits;
+pub use permission_failure::PermissionFailure;
 
 pub use collection_refusal::CollectionRefusal;
 #[cfg_attr(not(feature = "server"), allow(unused_imports))]

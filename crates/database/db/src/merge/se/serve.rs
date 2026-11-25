@@ -16,7 +16,7 @@ use p2p::message::{QuerySEArtifactsReply, QuerySEArtifactsRequest};
 use p2p::transport::{P2PTransport, PeerId};
 use storage::corekv::Store;
 
-use super::receive_and_store;
+use super::receiver::receive_and_store_se as receive_and_store;
 
 /// Runs `work` on `pool` when the node has one, so a peer's SE request reads
 /// and writes storage on a worker, never on the network thread that took it.
@@ -27,7 +27,7 @@ async fn on_pool<S, T, F, Fut>(
 ) -> std::result::Result<T, String>
 where
     S: Store + 'static,
-    F: FnOnce(Arc<S>) -> Fut + MaybeSend + 'static,
+    F: OnPoolCallback<S, T, Fut> + MaybeSend + 'static,
     Fut: Future<Output = std::result::Result<T, String>> + 'static,
     T: MaybeSend + 'static,
 {
@@ -46,7 +46,7 @@ where
         work(store).await
     }
 }
-use super::storage::{fetch_doc_ids, FieldQuery};
+use super::storage::{fetch_doc_ids_se as fetch_doc_ids, FieldQuery};
 
 /// Handle an inbound `QuerySEArtifactsRequest` on the serving (replicator) node.
 ///
@@ -201,4 +201,21 @@ where
     );
 
     result.doc_ids
+}
+
+trait OnPoolCallback<S, T, Fut>: FnOnce(Arc<S>) -> Fut
+where
+    S: Store + 'static,
+    Fut: Future<Output = std::result::Result<T, String>> + 'static,
+    T: MaybeSend + 'static,
+{
+}
+
+impl<CallbackImplementation, S, T, Fut> OnPoolCallback<S, T, Fut> for CallbackImplementation
+where
+    S: Store + 'static,
+    Fut: Future<Output = std::result::Result<T, String>> + 'static,
+    T: MaybeSend + 'static,
+    CallbackImplementation: FnOnce(Arc<S>) -> Fut + ?Sized,
+{
 }

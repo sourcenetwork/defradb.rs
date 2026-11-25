@@ -13,9 +13,9 @@ pub struct ParsedDocId {
 }
 
 impl ParsedDocId {
-    pub fn new(version: u16, uuid: Uuid) -> Result<Self, DocIdFormatError> {
+    pub fn new(version: u16, uuid: Uuid) -> crate::Result<Self> {
         if version != DOC_ID_V0 {
-            return Err(DocIdFormatError::InvalidVersion(version));
+            return Err(DocIdFormatError::InvalidVersion(version).into());
         }
 
         Ok(Self { version, uuid })
@@ -24,23 +24,23 @@ impl ParsedDocId {
     /// Parse a DocID from its string representation.
     ///
     /// Format: `{base32(version)}-{uuid}`
-    pub fn from_string(s: &str) -> Result<Self, DocIdFormatError> {
+    pub fn from_string(s: &str) -> crate::Result<Self> {
         let parts: Vec<&str> = s.splitn(2, '-').collect();
         if parts.len() != 2 {
-            return Err(DocIdFormatError::Malformed);
+            return Err(DocIdFormatError::Malformed.into());
         }
 
         let version_str = parts[0];
         let uuid_str = parts[1];
 
-        let (_, version_bytes) = multibase::decode(version_str)?;
+        let (_, version_bytes) = multibase::decode(version_str).map_err(DocIdFormatError::from)?;
         if version_bytes.is_empty() {
-            return Err(DocIdFormatError::Malformed);
+            return Err(DocIdFormatError::Malformed.into());
         }
 
         let version = read_uvarint(&version_bytes).ok_or(DocIdFormatError::Malformed)?;
         if version != DOC_ID_V0 as u64 {
-            return Err(DocIdFormatError::InvalidVersion(version as u16));
+            return Err(DocIdFormatError::InvalidVersion(version as u16).into());
         }
 
         let uuid = parse_uuid(uuid_str)?;
@@ -52,19 +52,19 @@ impl ParsedDocId {
     }
 
     /// Parse a DocID from its binary form.
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, DocIdFormatError> {
+    pub fn from_bytes(bytes: &[u8]) -> crate::Result<Self> {
         if bytes.len() < 17 {
-            return Err(DocIdFormatError::Malformed);
+            return Err(DocIdFormatError::Malformed.into());
         }
 
         let version = read_uvarint(bytes).ok_or(DocIdFormatError::Malformed)?;
         if version != DOC_ID_V0 as u64 {
-            return Err(DocIdFormatError::InvalidVersion(version as u16));
+            return Err(DocIdFormatError::InvalidVersion(version as u16).into());
         }
 
         let uuid_start = varint_size(version);
         if bytes.len() < uuid_start + 16 {
-            return Err(DocIdFormatError::Malformed);
+            return Err(DocIdFormatError::Malformed.into());
         }
 
         let uuid_bytes: [u8; 16] = bytes[uuid_start..uuid_start + 16]
@@ -105,7 +105,7 @@ impl fmt::Display for ParsedDocId {
     }
 }
 
-pub fn validate_doc_id_str(s: &str) -> Result<(), DocIdFormatError> {
+pub fn validate_doc_id_str(s: &str) -> crate::Result<()> {
     ParsedDocId::from_string(s).map(|_| ())
 }
 

@@ -166,21 +166,21 @@ where
 
 pub async fn load_persisted_collections<B, T>(
     coordinator: &Arc<SyncCoordinator<B, T>>,
-) -> Result<usize, String>
+) -> crate::Result<usize>
 where
     B: Blockstore + 'static,
     T: P2PTransport,
 {
-    coordinator
+    Ok(coordinator
         .load_p2p_collections()
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?)
 }
 
 pub async fn load_document_head_blocks<S>(
     db: &Arc<DB<S>>,
     doc_id: &str,
-) -> Result<Vec<(Cid, Bytes)>, String>
+) -> crate::Result<Vec<(Cid, Bytes)>>
 where
     S: Store + 'static,
 {

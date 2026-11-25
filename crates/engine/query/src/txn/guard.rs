@@ -28,10 +28,12 @@ use super::TransactionHandle;
 /// use query::{QueryExecutor, QueryRequest, TransactionGuard};
 /// use query::error::TransactionError;
 ///
-/// async fn batch_operations<E: QueryExecutor>(
+/// async fn batch_operations<E>(
 ///     executor: &E,
 ///     queries: Vec<QueryRequest>,
-/// ) -> Result<Vec<QueryResponse>, TransactionError> {
+/// ) -> query::Result<Vec<QueryResponse>>
+/// where E: QueryExecutor,
+/// {
 ///     let guard = TransactionGuard::begin_as(executor, RequestContext::default(), false).await?;
 ///     let mut responses = Vec::new();
 ///
@@ -39,7 +41,7 @@ use super::TransactionHandle;
 ///         let resp = guard.execute(query).await;
 ///         if resp.has_errors() {
 ///             guard.discard().await?;  // Consumes guard, rolls back transaction
-///             return Err(TransactionError::execution("query failed"));
+///             return Err(TransactionError::execution("query failed").into());
 ///         }
 ///         responses.push(resp);
 ///     }
@@ -68,10 +70,7 @@ where
     /// [`RequestContext::ambient`].
     ///
     /// Dropping the returned guard abandons the transaction.
-    pub async fn begin(
-        executor: &'a E,
-        readonly: bool,
-    ) -> std::result::Result<Self, TransactionError> {
+    pub async fn begin(executor: &'a E, readonly: bool) -> crate::Result<Self> {
         let handle = executor.begin_txn(readonly).await?;
         Ok(Self {
             executor,
@@ -88,7 +87,7 @@ where
         executor: &'a E,
         context: RequestContext,
         readonly: bool,
-    ) -> std::result::Result<Self, TransactionError> {
+    ) -> crate::Result<Self> {
         let handle = executor.begin_txn_as(&context, readonly).await?;
         Ok(Self {
             executor,
@@ -139,7 +138,7 @@ where
     /// A commit that fails, a retryable refusal included, leaves the
     /// transaction to the guard, whose drop abandons it: nothing is committed,
     /// and the caller runs the transaction again in a new one.
-    pub async fn commit(mut self) -> std::result::Result<(), TransactionError> {
+    pub async fn commit(mut self) -> crate::Result<()> {
         let handle = self
             .handle
             .as_ref()
@@ -155,7 +154,7 @@ where
     /// Discard the transaction and consume the guard.
     ///
     /// After calling this, the guard cannot be used again (compile-time enforced).
-    pub async fn discard(mut self) -> std::result::Result<(), TransactionError> {
+    pub async fn discard(mut self) -> crate::Result<()> {
         let handle = self
             .handle
             .as_ref()

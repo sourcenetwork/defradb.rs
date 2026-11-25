@@ -18,6 +18,44 @@ use thiserror::Error;
 #[derive(Debug, Clone, Error)]
 #[non_exhaustive]
 pub enum HttpError {
+    #[error("{0}")]
+    Acp(#[source] std::sync::Arc<acp::Error>),
+    #[error("{0}")]
+    ClientSigning(#[source] std::sync::Arc<crate::client_signed_create::ClientSignedCreateError>),
+    #[error("{0}")]
+    Identity(#[source] std::sync::Arc<crate::identity_extractor::IdentityExtractionError>),
+    #[error("{0}")]
+    Collection(#[from] crate::router::CollectionRefusal),
+    #[error("{0}")]
+    DocumentAcp(#[source] std::sync::Arc<db::DocAcpError>),
+    #[error("{0}")]
+    EncryptedIndex(#[source] std::sync::Arc<db::EncryptedIndexError>),
+    #[error("{0}")]
+    InternalOperation(#[source] Box<HttpError>),
+    #[error("{}", .0.caller_message())]
+    Worker(#[source] workers::Error),
+    #[error("{0}")]
+    Operation(String),
+    #[error("{0}")]
+    Database(#[source] std::sync::Arc<DbError>),
+    #[error("{}", http_error_from_query_error(.0.as_ref()))]
+    Query(#[source] std::sync::Arc<QueryError>),
+    // Typed shared causes preserve this error's existing Clone contract.
+    #[error("{0}")]
+    Io(#[source] std::sync::Arc<std::io::Error>),
+
+    #[error("{0}")]
+    Network(#[source] std::sync::Arc<net::Error>),
+
+    #[error("{}", http_error_from_backend_message(.0.to_string()))]
+    Peer(#[from] defra_p2p_adapter::Error),
+
+    #[error("{prefix}: {0}", prefix = management_error_prefix(.0))]
+    Management(#[source] defra_p2p_adapter::Error),
+
+    #[error("internal error: {0}")]
+    P2pInternal(#[source] defra_p2p_adapter::Error),
+
     #[error("invalid request: {0}")]
     BadRequest(String),
 
@@ -136,6 +174,67 @@ impl HttpError {
         Option<WriteOutcome>,
     ) {
         let (status, message) = match self {
+            HttpError::ClientSigning(source) => {
+                return http_error_from_backend_message(source.to_string()).wire_parts();
+            }
+            HttpError::Identity(source) => (StatusCode::FORBIDDEN, source.to_string()),
+            HttpError::Acp(source) => (StatusCode::INTERNAL_SERVER_ERROR, source.to_string()),
+            HttpError::Collection(source) => {
+                return collection_refused(source).wire_parts();
+            }
+            HttpError::DocumentAcp(source) => {
+                return http_error_from_backend_message(source.to_string()).wire_parts();
+            }
+            HttpError::EncryptedIndex(source) => {
+                return http_error_from_backend_message(source.to_string()).wire_parts();
+            }
+            HttpError::InternalOperation(source) => {
+                (StatusCode::INTERNAL_SERVER_ERROR, source.to_string())
+            }
+            HttpError::Worker(source) => {
+                return http_error_from_backend_message(source.caller_message().to_owned())
+                    .wire_parts();
+            }
+            HttpError::Operation(message) => (StatusCode::INTERNAL_SERVER_ERROR, message.clone()),
+            HttpError::Database(source) => {
+                return http_status_from_db_error(source.as_ref()).wire_parts();
+            }
+            HttpError::Query(source) => {
+                return http_error_from_query_error(source.as_ref()).wire_parts();
+            }
+            HttpError::Io(source) => (StatusCode::INTERNAL_SERVER_ERROR, source.to_string()),
+            HttpError::Network(source) => (StatusCode::INTERNAL_SERVER_ERROR, source.to_string()),
+            HttpError::P2pInternal(source) => {
+                use defra_p2p_adapter::P2PError;
+
+                match source {
+                    P2PError::Peer(cause) => {
+                        return http_error_from_backend_message(cause.to_string()).wire_parts();
+                    }
+                    P2PError::InvalidInput(message) => (StatusCode::BAD_REQUEST, message.clone()),
+                    P2PError::NotFound(message) => (StatusCode::NOT_FOUND, message.clone()),
+                    P2PError::Unauthorized(message) => (StatusCode::UNAUTHORIZED, message.clone()),
+                    P2PError::Unsupported(message) => {
+                        (StatusCode::NOT_IMPLEMENTED, message.clone())
+                    }
+                    P2PError::Transport(message) | P2PError::Internal(message) => {
+                        (StatusCode::INTERNAL_SERVER_ERROR, message.clone())
+                    }
+                    cause => (StatusCode::INTERNAL_SERVER_ERROR, cause.to_string()),
+                }
+            }
+            HttpError::Management(source) => {
+                let message = source.to_string();
+                let status = if message == crate::router::MANAGE_UNAUTHORIZED {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::BAD_REQUEST
+                };
+                (status, message)
+            }
+            HttpError::Peer(source) => {
+                return http_error_from_backend_message(source.to_string()).wire_parts();
+            }
             HttpError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg.clone()),
             HttpError::NotFound(msg) => (StatusCode::NOT_FOUND, msg.clone()),
             HttpError::Conflict(msg) | HttpError::UniqueViolation(msg) => {
@@ -194,6 +293,14 @@ enum ErrorStatus {
     TransactionConflict,
     UnprocessableEntity,
     ServiceUnavailable,
+}
+
+fn management_error_prefix(source: &defra_p2p_adapter::Error) -> &'static str {
+    if source.to_string() == crate::router::MANAGE_UNAUTHORIZED {
+        "forbidden"
+    } else {
+        "invalid request"
+    }
 }
 
 fn http_error_from_status(status: ErrorStatus, message: String) -> HttpError {
@@ -327,6 +434,9 @@ fn http_error_from_query_error(err: &QueryError) -> HttpError {
     let message = err.to_string();
 
     match err {
+        QueryError::Rest(source) => HttpError::from(source.as_ref().clone()),
+        QueryError::Transaction(source) => http_error_from_transaction_error(source),
+        QueryError::Documents(source) => write_refused(source),
         QueryError::CollectionNotFound(_) | QueryError::DocumentNotFound(_) => {
             HttpError::NotFound(message)
         }
@@ -353,6 +463,15 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
     let message = err.to_string();
 
     match err {
+        DbError::Transaction(source) | DbError::QueryBoundary(source) => {
+            http_error_from_query_error(source)
+        }
+        DbError::AddCollection(source) => collection_status(source.code(), message),
+        DbError::NotAuthorized { .. } => HttpError::Unauthorized(message),
+        DbError::View(_) | DbError::Backup(_) => http_error_from_backend_message(message),
+        DbError::DocumentAcp(_) | DbError::DacPolicy(_) | DbError::NodeAcp(_) | DbError::Nac(_) => {
+            http_error_from_backend_message(message)
+        }
         DbError::CollectionNotFound(_)
         | DbError::CollectionVersionNotFound(_)
         | DbError::DocumentNotFound(_)
@@ -363,7 +482,9 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
         DbError::Storage(source) if source.is_txn_conflict() => HttpError::TransactionConflict,
         error if error.is_unique_constraint_violation() => HttpError::UniqueViolation(message),
         DbError::InvalidPatch(_)
+        | DbError::InvalidSchemaPatch(_)
         | DbError::InvalidDocument(_)
+        | DbError::VectorDimensionMismatch(_)
         | DbError::InvalidCollectionName(_)
         | DbError::CollectionVersionIDEmpty
         | DbError::ExplicitTxnMustUseForce
@@ -373,24 +494,71 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
         DbError::Other(message) | DbError::Acp(message) | DbError::Lens(message) => {
             http_error_from_backend_message(message.clone())
         }
+        DbError::VectorEntryPointNotFound { .. }
+        | DbError::DiskAnnCodeLength { .. }
+        | DbError::DiskAnnCodeSlots { .. } => http_error_from_backend_message(message),
         _ => HttpError::BadRequest(message),
     }
 }
 
 /// A peer operation's refusal, with Go's status for it and its text unchanged.
-pub(crate) fn peer_refused(error: defra_p2p_adapter::peer::Error) -> HttpError {
-    http_error_from_backend_message(error.to_string())
+pub(crate) fn peer_refused(error: impl Into<defra_p2p_adapter::Error>) -> HttpError {
+    HttpError::Peer(error.into())
+}
+
+impl From<std::io::Error> for HttpError {
+    fn from(source: std::io::Error) -> Self {
+        Self::Io(std::sync::Arc::new(source))
+    }
+}
+
+impl From<net::Error> for HttpError {
+    fn from(source: net::Error) -> Self {
+        Self::Network(std::sync::Arc::new(source))
+    }
 }
 
 /// A refused add-collection request: its code when it has one, otherwise the
 /// status its message names.
-pub(crate) fn collection_refused(refusal: crate::router::CollectionRefusal) -> HttpError {
-    match refusal.code {
-        Some(code) => HttpError::Refused {
-            message: refusal.message,
-            code,
-        },
-        None => http_error_from_backend_message(refusal.message),
+fn collection_refused(refusal: &crate::router::CollectionRefusal) -> HttpError {
+    collection_status(refusal.code, refusal.message.clone())
+}
+
+fn collection_status(code: Option<&'static str>, message: String) -> HttpError {
+    match code {
+        Some(code) => HttpError::Refused { message, code },
+        None => http_error_from_backend_message(message),
+    }
+}
+
+/// A document write's refusal, with Go's status, code and unmodified text.
+pub(crate) fn document_refused(error: &query::documents::Error) -> HttpError {
+    use query::documents::Error;
+
+    let message = || error.to_string();
+    match error {
+        Error::DocumentNotFound => HttpError::NotFound(message()),
+        Error::Conflict => HttpError::TransactionConflict,
+        Error::UniqueViolation(_) => HttpError::UniqueViolation(message()),
+        Error::Request(_)
+        | Error::SecondaryRelation(_)
+        | Error::CollectionNotFound
+        | Error::Backend(_) => http_error_from_backend_message(message()),
+        Error::StorageFull(_) => HttpError::StorageFull(message()),
+        Error::AlreadyExists(_) => HttpError::DocumentAlreadyExists(message()),
+        Error::Deleted(_) => HttpError::DocumentDeleted(message()),
+        Error::Commit(error, outcome) => document_refused(error).with_commit_outcome(*outcome),
+    }
+}
+
+/// Preserve a write's decision about whether its commit landed
+/// (`defra.txn.commit_outcome`).
+pub(crate) fn write_refused(error: &query::documents::Error) -> HttpError {
+    let mapped = document_refused(error);
+    if error.is_known_aborted() {
+        mapped.write_aborted()
+    } else {
+        mapped
     }
 }
 
@@ -419,41 +587,70 @@ pub(crate) fn pool_failure(route: &str, error: workers::Error) -> HttpError {
     }
 }
 
+pub(crate) fn http_error_from_operation(source: HttpError) -> HttpError {
+    match source {
+        HttpError::Operation(message) => http_error_from_backend_message(message),
+        source => source,
+    }
+}
+
 impl From<DbError> for HttpError {
     fn from(err: DbError) -> Self {
-        http_status_from_db_error(&err)
+        match err {
+            DbError::QueryBoundary(source) | DbError::Transaction(source) => {
+                Self::Query(std::sync::Arc::new(source))
+            }
+            source @ (DbError::AddCollection(_) | DbError::View(_) | DbError::Backup(_)) => {
+                Self::Database(std::sync::Arc::new(source))
+            }
+            source => http_status_from_db_error(&source),
+        }
+    }
+}
+
+fn http_error_from_transaction_error(err: &TransactionError) -> HttpError {
+    let message = || err.to_string();
+    let mapped = match err {
+        TransactionError::NotFound(_) => HttpError::NotFound(message()),
+        TransactionError::AlreadyFinalized(_) => HttpError::Conflict(message()),
+        TransactionError::Execution(message)
+        | TransactionError::CommitRefused(message)
+        | TransactionError::CommitUncertain(message)
+        | TransactionError::Operation(message) => http_error_from_backend_message(message.clone()),
+        TransactionError::Storage(cause) if cause.is_storage_full() => {
+            HttpError::StorageFull(message())
+        }
+        TransactionError::Storage(_) => HttpError::Internal(message()),
+        TransactionError::Conflict(_) => HttpError::TransactionConflict,
+        TransactionError::LockPoisoned(_) | TransactionError::NeedsInput(_) => {
+            HttpError::Internal(message())
+        }
+        TransactionError::NotSupported(_) => HttpError::BadRequest(message()),
+        TransactionError::UnsupportedFieldType(refusals) => {
+            collection_status(Some(refusals.code()), message())
+        }
+    };
+    match err.commit_outcome() {
+        Some(outcome) if WriteOutcome::of_commit(outcome).is_some() => {
+            mapped.with_commit_outcome(outcome)
+        }
+        _ => mapped,
     }
 }
 
 impl From<TransactionError> for HttpError {
-    /// A transaction error that ended a commit carries its typed outcome; it
-    /// decides the wire value, so a commit failure is classified once, where
-    /// the commit answered (`defra.txn.commit_outcome`). Every other variant
-    /// keeps the status its own kind names.
     fn from(err: TransactionError) -> Self {
-        let outcome = err.commit_outcome();
-        let message = err.to_string();
-        let mapped = match err {
-            TransactionError::NotFound(_) => HttpError::NotFound(message),
-            TransactionError::AlreadyFinalized(_) => HttpError::Conflict(message),
-            TransactionError::Execution(message)
-            | TransactionError::CommitRefused(message)
-            | TransactionError::CommitUncertain(message)
-            | TransactionError::Operation(message) => http_error_from_backend_message(message),
-            TransactionError::Storage(cause) if cause.is_storage_full() => {
-                HttpError::StorageFull(message)
+        http_error_from_transaction_error(&err)
+    }
+}
+
+impl From<QueryError> for HttpError {
+    fn from(err: QueryError) -> Self {
+        match err {
+            source @ (QueryError::Rest(_) | QueryError::Documents(_)) => {
+                Self::Query(std::sync::Arc::new(source))
             }
-            TransactionError::Storage(_) => HttpError::Internal(message),
-            TransactionError::Conflict(_) => HttpError::TransactionConflict,
-            TransactionError::LockPoisoned(_) | TransactionError::NeedsInput(_) => {
-                HttpError::Internal(message)
-            }
-            TransactionError::NotSupported(_) => HttpError::BadRequest(message),
-            TransactionError::UnsupportedFieldType(refusals) => collection_refused(refusals.into()),
-        };
-        match outcome.map(WriteOutcome::of_commit) {
-            Some(Some(_)) => mapped.with_commit_outcome(outcome.expect("checked above")),
-            _ => mapped,
+            source => http_error_from_query_error(&source),
         }
     }
 }
@@ -485,6 +682,67 @@ pub type Result<T> = std::result::Result<T, HttpError>;
 
 #[cfg(test)]
 mod tests {
+
+    #[nuclei::test]
+    async fn typed_delegation_failure_keeps_the_original_forbidden_response() {
+        use crate::identity_extractor::IdentityExtractionError;
+        use axum::response::IntoResponse;
+        use std::sync::Arc;
+        let source = Arc::new(db::Error::DatabaseClosed);
+        let legacy =
+            IdentityExtractionError::TokenVerificationFailed(source.to_string()).into_response();
+        let error = super::HttpError::from(IdentityExtractionError::Delegation(
+            super::HttpError::Database(Arc::clone(&source)),
+        ));
+        assert!(
+            matches!(&error, super::HttpError::Identity(identity) if matches!(identity.as_ref(), IdentityExtractionError::Delegation(super::HttpError::Database(cause)) if Arc::ptr_eq(cause, &source)))
+        );
+        let response = error.into_response();
+        assert_eq!(response.status(), legacy.status());
+        assert_eq!(
+            axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap(),
+            axum::body::to_bytes(legacy.into_body(), 4096)
+                .await
+                .unwrap()
+        );
+    }
+
+    #[nuclei::test]
+    async fn owned_rest_errors_keep_the_source_and_legacy_http_response() {
+        use axum::response::IntoResponse;
+        let cases = [
+            query::rest::RestError::CollectionNotFound("Users".to_owned()),
+            query::rest::RestError::DocumentNotFound("doc".to_owned()),
+            query::rest::RestError::InvalidDocId("bad".to_owned()),
+            query::rest::RestError::InvalidInput("invalid body".to_owned()),
+            query::rest::RestError::PermissionDenied("refused".to_owned()),
+            query::rest::RestError::TransactionConflict,
+            query::rest::RestError::Internal("backend unavailable".to_owned()),
+            query::rest::RestError::Internal("document not found".to_owned()),
+        ];
+        for cause in cases {
+            let legacy = super::HttpError::from(cause.clone()).into_response();
+            let expected_status = legacy.status();
+            let expected = axum::body::to_bytes(legacy.into_body(), 4096)
+                .await
+                .unwrap();
+            let error = super::HttpError::from(query::error::QueryError::from(cause));
+            assert!(
+                matches!(&error, super::HttpError::Query(source) if matches!(source.as_ref(), query::error::QueryError::Rest(_)))
+            );
+            let response = error.into_response();
+            assert_eq!(response.status(), expected_status);
+            assert_eq!(
+                axum::body::to_bytes(response.into_body(), 4096)
+                    .await
+                    .unwrap(),
+                expected
+            );
+        }
+    }
+
     use super::*;
 
     fn status(error: HttpError) -> StatusCode {
@@ -583,6 +841,48 @@ mod tests {
         }
     }
 
+    #[nuclei::test]
+    async fn peer_errors_keep_their_cause_status_and_message() {
+        use defra_p2p_adapter::peer::Error as PeerError;
+        use std::error::Error as _;
+
+        let cases = [
+            (
+                PeerError::NoP2P,
+                StatusCode::BAD_REQUEST,
+                "no p2p system configured",
+            ),
+            (
+                PeerError::NotAuthorized("not authorized to perform operation".into()),
+                StatusCode::UNAUTHORIZED,
+                "not authorized to perform operation",
+            ),
+            (
+                PeerError::Request("document not found or not authorized".into()),
+                StatusCode::NOT_FOUND,
+                "document not found or not authorized",
+            ),
+        ];
+        for (cause, expected_status, message) in cases {
+            let cause = defra_p2p_adapter::Error::from(cause);
+            let error = peer_refused(cause.clone());
+            assert_eq!(
+                error
+                    .source()
+                    .and_then(|source| source.downcast_ref::<defra_p2p_adapter::Error>()),
+                Some(&cause),
+            );
+            let response = error.into_response();
+            assert_eq!(response.status(), expected_status);
+            let bytes = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["error"], message);
+            assert!(body.get("code").is_none());
+        }
+    }
+
     #[test]
     fn rest_document_not_found_maps_to_404() {
         assert_eq!(
@@ -606,23 +906,24 @@ mod tests {
     #[nuclei::test]
     async fn transaction_conflicts_preserve_the_client_retry_contract() {
         let errors = [
-            HttpError::from(DbError::Storage(storage::Error::TxnConflict)),
-            http_error_from_query_error(&QueryError::transaction_conflict("diagnostic context")),
-            HttpError::from(RestError::from(QueryError::transaction_conflict(
-                "write aborted",
-            ))),
-            HttpError::from(TransactionError::execution(
+            (HttpError::from(DbError::Storage(storage::Error::TxnConflict)), None),
+            (http_error_from_query_error(&QueryError::transaction_conflict("diagnostic context")), None),
+            (HttpError::from(RestError::from(QueryError::transaction_conflict("write aborted"))), None),
+            (HttpError::from(TransactionError::execution(
                 "commit error: datastore error: storage error: transaction conflict. Please retry",
-            )),
+            )), None),
+            (HttpError::from(QueryError::from(TransactionError::conflict("changed"))), Some("aborted")),
+            (HttpError::from(DbError::Transaction(TransactionError::conflict("changed").into())), Some("aborted")),
         ];
-        for error in errors {
+        for (error, outcome) in errors {
             let response = error.into_response();
             assert_eq!(response.status(), StatusCode::CONFLICT);
             let body = axum::body::to_bytes(response.into_body(), 1024)
                 .await
                 .unwrap();
             let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(value, serde_json::json!({"error": TXN_CONFLICT_MESSAGE}));
+            assert_eq!(value["error"], TXN_CONFLICT_MESSAGE);
+            assert_eq!(value.get("outcome").and_then(|v| v.as_str()), outcome);
         }
         assert!(matches!(
             http_error_from_backend_message("unique constraint violation".into()),
@@ -639,6 +940,10 @@ mod tests {
         let cases = [
             (TransactionError::not_found("1"), StatusCode::NOT_FOUND),
             (
+                TransactionError::Storage(storage::Error::UniqueConstraintViolation),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+            (
                 TransactionError::execution(
                     "No sets or deletes are allowed in a read-only transaction",
                 ),
@@ -652,10 +957,22 @@ mod tests {
                 TransactionError::execution("transaction conflict. Please retry"),
                 StatusCode::CONFLICT,
             ),
+            (
+                TransactionError::NeedsInput(query::prepared::PreparedInputRequest::new(
+                    query::prepared::PreparedInputKind::KmsKey,
+                    b"pending transaction input".as_slice(),
+                )),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
         ];
 
         for (error, expected) in cases {
-            assert_eq!(status(HttpError::from(error)), expected);
+            let error = QueryError::from(error);
+            assert_eq!(status(http_error_from_query_error(&error)), expected);
+            assert_eq!(
+                status(HttpError::from(DbError::Transaction(error))),
+                expected
+            );
         }
     }
 
@@ -694,7 +1011,8 @@ mod storage_failure_tests {
                 std::io::ErrorKind::StorageFull,
                 "localized failure",
             ));
-            let response = HttpError::from(TransactionError::Storage(cause)).into_response();
+            let response =
+                HttpError::from(QueryError::from(TransactionError::Storage(cause))).into_response();
             assert_eq!(response.status(), StatusCode::INSUFFICIENT_STORAGE);
             let bytes = axum::body::to_bytes(response.into_body(), 4096)
                 .await
@@ -712,7 +1030,7 @@ mod storage_failure_tests {
                 message: "NonNull fields are not currently supported".into(),
                 code: Some(query::sdl_parse::UNSUPPORTED_FIELD_TYPE_ERROR_CODE),
             };
-            let response = collection_refused(refusal).into_response();
+            let response = HttpError::from(refusal).into_response();
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
             let bytes = axum::body::to_bytes(response.into_body(), 4096)
                 .await
@@ -765,9 +1083,14 @@ mod storage_failure_tests {
 
     #[test]
     fn a_unique_violation_naming_its_writer_is_a_conflict_with_its_code() {
-        let (status, body) = wire(HttpError::from(DbError::UniqueViolation(VIOLATION.into())));
+        let error = DbError::UniqueViolation {
+            doc_id: "writer".into(),
+            fields: ", name: Alice".into(),
+        };
+        let message = error.to_string();
+        let (status, body) = wire(HttpError::from(error));
         assert_eq!(status, StatusCode::CONFLICT);
-        assert_eq!(body["error"], VIOLATION);
+        assert_eq!(body["error"], message);
         assert_eq!(
             body["code"],
             query::executor::UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE
@@ -906,5 +1229,128 @@ mod document_collision_tests {
             answer(http_error_from_backend_message(deleted)).0,
             StatusCode::BAD_REQUEST
         );
+    }
+
+    #[test]
+    fn vector_errors_keep_their_status_and_message() {
+        let dimensions = db::index::error::VectorDimensionMismatch { indexed: 4, got: 3 };
+        assert!(matches!(
+            HttpError::from(DbError::from(dimensions)),
+            HttpError::UnprocessableEntity(message) if message ==
+                "invalid document: vector index holds 4-dimension vectors, got 3"
+        ));
+        assert!(matches!(
+            HttpError::from(DbError::VectorEntryPointNotFound { entry_point: 7 }),
+            HttpError::BadRequest(message) if message ==
+                "vector index entry point 7 is not in the store"
+        ));
+    }
+
+    #[test]
+    fn query_document_errors_keep_the_document_route_status() {
+        let cases = [
+            (
+                query::documents::Error::DocumentNotFound,
+                StatusCode::NOT_FOUND,
+            ),
+            (query::documents::Error::Conflict, StatusCode::CONFLICT),
+            (
+                query::documents::Error::Deleted("doc".into()),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                query::documents::Error::Request("not authorized".into()),
+                StatusCode::UNAUTHORIZED,
+            ),
+        ];
+        for (cause, expected) in cases {
+            assert_eq!(
+                HttpError::from(QueryError::from(cause))
+                    .into_response()
+                    .status(),
+                expected
+            );
+        }
+    }
+}
+
+pub(crate) fn internal_operation(source: HttpError) -> HttpError {
+    match source {
+        HttpError::Operation(message) => HttpError::Internal(message),
+        source @ (HttpError::Database(_)
+        | HttpError::DocumentAcp(_)
+        | HttpError::EncryptedIndex(_)
+        | HttpError::Worker(_)) => HttpError::InternalOperation(Box::new(source)),
+        source => source,
+    }
+}
+
+impl From<crate::identity_extractor::IdentityExtractionError> for HttpError {
+    fn from(source: crate::identity_extractor::IdentityExtractionError) -> Self {
+        Self::Identity(std::sync::Arc::new(source))
+    }
+}
+
+impl From<crate::client_signed_create::ClientSignedCreateError> for HttpError {
+    fn from(source: crate::client_signed_create::ClientSignedCreateError) -> Self {
+        Self::ClientSigning(std::sync::Arc::new(source))
+    }
+}
+
+impl From<acp::Error> for HttpError {
+    fn from(source: acp::Error) -> Self {
+        Self::Acp(std::sync::Arc::new(source))
+    }
+}
+
+#[cfg(test)]
+mod query_boundary_tests {
+    use super::*;
+
+    fn cause(kind: u8) -> QueryError {
+        match kind {
+            0 => QueryError::permission_denied("fixture refusal"),
+            1 => QueryError::transaction_conflict("fixture conflict"),
+            2 => QueryError::transaction_retry_exhausted("fixture exhaustion"),
+            3 => QueryError::Storage(storage::Error::from(std::io::Error::new(
+                std::io::ErrorKind::StorageFull,
+                "fixture full",
+            ))),
+            4 => QueryError::from(RestError::CollectionNotFound("fixture missing".into())),
+            5 => QueryError::NeedsInput(query::prepared::PreparedInputRequest::new(
+                query::prepared::PreparedInputKind::KmsKey,
+                b"exact HTTP fixture request".as_slice(),
+            )),
+            _ => unreachable!(),
+        }
+    }
+
+    #[nuclei::test]
+    async fn owning_query_errors_keep_the_same_http_response() {
+        for kind in 0..6 {
+            let direct = HttpError::from(cause(kind)).into_response();
+            let owned = HttpError::from(DbError::QueryBoundary(cause(kind)));
+            let source = std::error::Error::source(&owned)
+                .and_then(|source| source.downcast_ref::<std::sync::Arc<QueryError>>())
+                .map(std::sync::Arc::as_ref)
+                .expect("the HTTP facade retains its original typed query cause");
+            assert_eq!(
+                std::mem::discriminant(source),
+                std::mem::discriminant(&cause(kind))
+            );
+            if let QueryError::NeedsInput(request) = source {
+                match cause(kind) {
+                    QueryError::NeedsInput(expected) => assert_eq!(request, &expected),
+                    _ => unreachable!(),
+                }
+            }
+            let owned = owned.into_response();
+            assert_eq!(owned.status(), direct.status());
+            let direct = axum::body::to_bytes(direct.into_body(), 4096)
+                .await
+                .unwrap();
+            let owned = axum::body::to_bytes(owned.into_body(), 4096).await.unwrap();
+            assert_eq!(owned, direct);
+        }
     }
 }

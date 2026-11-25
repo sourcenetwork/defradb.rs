@@ -1,5 +1,26 @@
 use crate::error::Error;
 
+/// A policy refusal supplied by a provider or an existing local message.
+#[derive(Debug, thiserror::Error)]
+pub enum DacPolicyCause {
+    #[error("{0}")]
+    Message(String),
+    #[error("{0}")]
+    Acp(#[source] Box<acp::Error>),
+}
+
+impl From<String> for DacPolicyCause {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
+impl From<acp::Error> for DacPolicyCause {
+    fn from(source: acp::Error) -> Self {
+        Self::Acp(Box::new(source))
+    }
+}
+
 /// Why a DAC policy operation was refused or failed. Each refusal Go's
 /// DefraDB has carries Go's text.
 #[derive(Debug, thiserror::Error)]
@@ -14,9 +35,10 @@ pub enum DacPolicyError {
     #[error("policy data can not be empty")]
     DataEmpty,
     /// The ACP refused or failed to store the policy.
-    #[error("failed to add policy with acp: {message}. Type: {acp}, CreatorID: {creator}")]
+    #[error("failed to add policy with acp: {source}. Type: {acp}, CreatorID: {creator}")]
     AddFailed {
-        message: String,
+        #[source]
+        source: DacPolicyCause,
         acp: &'static str,
         creator: String,
     },
@@ -29,21 +51,25 @@ pub enum DacPolicyError {
     #[error("a policy nonce makes a remote ACP's policy ID; the local ACP numbers its policies")]
     NonceNeedsRemoteAcp,
     /// The policy store could not be read for policy `policy_id`.
-    #[error("policy validation failed with acp: {message}. PolicyID: {policy_id}")]
-    Lookup { message: String, policy_id: String },
+    #[error("policy validation failed with acp: {source}. PolicyID: {policy_id}")]
+    Lookup {
+        #[source]
+        source: DacPolicyCause,
+        policy_id: String,
+    },
     /// The policy store could not be listed.
     #[error("failed to list policies: {0}")]
     List(String),
     /// The policy or resource a collection names does not satisfy Go's
     /// resource interface.
     #[error("{0}")]
-    ResourceInterface(String),
+    ResourceInterface(#[source] acp::Error),
     /// The node's ACP has no light client.
     #[error("ACP light client status is not available for this ACP backend")]
     NoLightClient,
     /// The light client could not report its status.
     #[error("failed to get ACP light client status: {0}")]
-    LightClient(String),
+    LightClient(#[source] DacPolicyCause),
     #[error("certified assignment discovery requires the subject's identity")]
     AssignmentSubject,
     #[error("failed to read certified assignments: {0}")]

@@ -48,7 +48,7 @@ pub use multistore::{
     NamespaceView, NodeAccessWrites, OwnerContext, RootView, SharedTxn, WeakNamespaceView,
 };
 pub use traits::Txn;
-pub use transact::transact;
+pub use transact::{transact, TransactCallback, TransactFuture};
 pub use txn::BasicTxn;
 
 // Re-export storage types for convenience

@@ -68,7 +68,7 @@ impl Op for AddCollection {
         }
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         let (node, scope) = (
             state.node_on(self.common.node())?,
@@ -91,7 +91,7 @@ impl Op for AddCollection {
 impl AddCollection {
     /// The collections an HTTP or CLI add printed, as the in-process add
     /// returns them, when the action checks them.
-    fn printed(&self, output: Value) -> Result<Value, Failure> {
+    fn printed(&self, output: Value) -> crate::Result<Value> {
         if self.expected_results.is_null() {
             return Ok(json!({}));
         }
@@ -102,7 +102,7 @@ impl AddCollection {
 
     /// The refusal of an add posted straight to the HTTP API, after its status
     /// is checked: the client reports a refusal without one.
-    fn refused_with(&self, state: &State, expected: u16) -> Result<Value, Failure> {
+    fn refused_with(&self, state: &State, expected: u16) -> crate::Result<Value> {
         self.common.plain(Self::name())?;
         let query = if self.if_missing {
             "?if-missing=true"
@@ -141,7 +141,7 @@ impl AddCollection {
     }
 
     /// Fails on the Rust-only directives and options a Go node does not know.
-    fn check_go(&self, state: &State) -> Result<(), Failure> {
+    fn check_go(&self, state: &State) -> crate::Result<()> {
         let go = state.node(self.common.node())?.is_go();
         if go && self.if_missing {
             return Err(Failure::unsupported(format!(
@@ -200,7 +200,7 @@ impl CliRun for AddCollection {
                 args.push("--if-missing");
             }
             state
-                .defra_client_as(action.common.node(), action.txn, identity, &args)
+                .defra_client_as_harness(action.common.node(), action.txn, identity, &args)
                 .map_err(Failure::operation)
                 .and_then(|output| action.printed(output))
         });

@@ -23,14 +23,14 @@ where
     /// record only shows the failure, so one that cannot be written is
     /// reported and the rebuild's own error stands.
     pub(super) async fn record_failure(&self, collection_id: &str, token: u64, error: &Error) {
-        let Error::ReindexUniqueViolation { index_id, message } = error else {
+        let Error::RebuildUniqueViolation { index_id, .. } = error else {
             return;
         };
         let attempt = RecordFailureAttempt {
             collection_id: collection_id.to_owned(),
             token,
             index: *index_id,
-            reason: message.clone(),
+            reason: error.to_string(),
             collections: Arc::clone(&self.collections),
             crdts: self.crdts().clone(),
         };

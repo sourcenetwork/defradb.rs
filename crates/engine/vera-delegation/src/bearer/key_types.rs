@@ -92,10 +92,11 @@ async fn a_signer_whose_algorithm_and_key_disagree_issues_nothing() {
             DelegationAlgorithm::Es256
         }
 
-        fn sign<'a>(
-            &'a self,
-            signing_input: &'a [u8],
-        ) -> defra_core::thread_bounds::MaybeBoxFuture<'a, Result<Vec<u8>, SignerError>> {
+        fn sign<'request>(
+            &'request self,
+            signing_input: &'request [u8],
+        ) -> defra_core::thread_bounds::MaybeBoxFuture<'request, Result<Vec<u8>, SignerError>>
+        {
             self.0.sign(signing_input)
         }
     }

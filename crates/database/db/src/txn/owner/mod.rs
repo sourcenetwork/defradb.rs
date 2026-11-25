@@ -22,8 +22,6 @@ mod actor;
 mod id;
 mod idle;
 mod table;
-#[cfg(test)]
-mod tests;
 
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
@@ -103,7 +101,7 @@ impl Outcome {
 
     /// The outcome a finished commit attempt leaves: committed, aborted, or
     /// indeterminate when its error says the commit may have landed.
-    pub(crate) fn of<T>(result: &Result<T, query::TransactionError>) -> Self {
+    pub(crate) fn of<T>(result: &query::Result<T>) -> Self {
         match result {
             Ok(_) => Outcome::Committed,
             Err(error) => match error.commit_outcome() {
@@ -412,7 +410,7 @@ where
         make: F,
     ) -> Result<Fut::Output, Unavailable>
     where
-        F: FnOnce() -> Fut + Send + 'static,
+        F: workers::TaskFactory<Future = Fut> + Send + 'static,
         Fut: Future + 'static,
         Fut::Output: Send + 'static,
     {
@@ -429,7 +427,7 @@ where
         make: F,
     ) -> Result<Fut::Output, Unavailable>
     where
-        F: FnOnce() -> Fut + 'static,
+        F: workers::TaskFactory<Future = Fut> + 'static,
         Fut: Future + 'static,
     {
         Ok(make().await)
@@ -444,7 +442,7 @@ where
         make: F,
     ) -> Result<Fut::Output, Unavailable>
     where
-        F: FnOnce() -> Fut + MaybeSend + 'static,
+        F: workers::TaskFactory<Future = Fut> + MaybeSend + 'static,
         Fut: Future + 'static,
         Fut::Output: MaybeSend + 'static,
     {
@@ -465,7 +463,7 @@ where
         open: O,
     ) -> Result<Result<TxnId, E>, Unavailable>
     where
-        O: FnOnce(TxnId) -> Fut + MaybeSend + 'static,
+        O: BeginCallback<T, Fut, E> + MaybeSend + 'static,
         Fut: Future<Output = Result<T, E>> + 'static,
         E: MaybeSend + 'static,
     {
@@ -527,7 +525,7 @@ where
     pub(crate) async fn run<R, W>(&self, id: TxnId, key: &K, work: W) -> Result<R, Unavailable>
     where
         R: MaybeSend + 'static,
-        W: for<'t> FnOnce(&'t mut T) -> LocalBoxFuture<'t, R> + MaybeSend + 'static,
+        W: RunCallback<T, R> + MaybeSend + 'static,
     {
         // Early, for a caller turned away without a hop; `send` decides.
         if !self.table(id).runs(id, key) {
@@ -759,7 +757,7 @@ where
     ) -> Result<R, Unavailable>
     where
         R: MaybeSend + 'static,
-        B: FnOnce(regolith::sync::UnboundedSender<R>) -> Message<T> + MaybeSend + 'static,
+        B: SendCallback<T, R> + MaybeSend + 'static,
     {
         let shared = Arc::downgrade(&self.shared);
         let owner = id.owner(self.workers());
@@ -903,3 +901,69 @@ where
     drop(n0_future::task::spawn(actor));
     Ok(())
 }
+
+pub(crate) trait BeginCallback<T, Fut, E>: FnOnce(TxnId) -> Fut
+where
+    T: MaybeSend + 'static,
+    Fut: Future<Output = Result<T, E>> + 'static,
+    E: MaybeSend + 'static,
+{
+}
+
+impl<CallbackImplementation, T, Fut, E> BeginCallback<T, Fut, E> for CallbackImplementation
+where
+    T: MaybeSend + 'static,
+    Fut: Future<Output = Result<T, E>> + 'static,
+    E: MaybeSend + 'static,
+    CallbackImplementation: FnOnce(TxnId) -> Fut + ?Sized,
+{
+}
+
+pub(crate) trait RunCallback<T, R>:
+    for<'input> FnOnce(&'input mut T) -> LocalBoxFuture<'input, R>
+where
+    T: MaybeSend + 'static,
+    R: MaybeSend + 'static,
+{
+}
+
+impl<CallbackImplementation, T, R> RunCallback<T, R> for CallbackImplementation
+where
+    T: MaybeSend + 'static,
+    R: MaybeSend + 'static,
+    CallbackImplementation: for<'input> FnOnce(&'input mut T) -> LocalBoxFuture<'input, R> + ?Sized,
+{
+}
+
+pub(crate) trait FinishCallback<T, R>: FnOnce(T) -> LocalBoxFuture<'static, R>
+where
+    T: MaybeSend + 'static,
+    R: MaybeSend + 'static,
+{
+}
+
+impl<CallbackImplementation, T, R> FinishCallback<T, R> for CallbackImplementation
+where
+    T: MaybeSend + 'static,
+    R: MaybeSend + 'static,
+    CallbackImplementation: FnOnce(T) -> LocalBoxFuture<'static, R> + ?Sized,
+{
+}
+
+trait SendCallback<T, R>: FnOnce(regolith::sync::UnboundedSender<R>) -> Message<T>
+where
+    T: MaybeSend + 'static,
+    R: MaybeSend + 'static,
+{
+}
+
+impl<CallbackImplementation, T, R> SendCallback<T, R> for CallbackImplementation
+where
+    T: MaybeSend + 'static,
+    R: MaybeSend + 'static,
+    CallbackImplementation: FnOnce(regolith::sync::UnboundedSender<R>) -> Message<T> + ?Sized,
+{
+}
+
+#[cfg(test)]
+mod tests;

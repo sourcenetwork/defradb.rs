@@ -171,7 +171,10 @@ where
 {
     let found = crate::block::heads::live_collection_heads(head_reader, collection_short_id)
         .await
-        .map_err(|error| format!("failed to read collection heads: {error}"))?;
+        .map_err(|error| {
+            let error = crate::error::storage_detail(&error);
+            format!("failed to read collection heads: {error}")
+        })?;
     Ok(found.live)
 }
 
@@ -217,7 +220,7 @@ pub async fn complete_document_retry_if_current<S>(
     doc_short_id: u64,
     attempted_heads: &[Cid],
     marker_generation: u64,
-) -> Result<(), String>
+) -> crate::Result<()>
 where
     S: storage::corekv::Store,
 {
@@ -231,9 +234,11 @@ where
     let mut current_heads = load_latest_composite_head_cids(&heads, &blocks, doc_short_id).await;
     current_heads.sort_unstable();
     if current_heads != attempted_heads {
-        return Err("document heads changed during retry; retaining dirty marker".to_string());
+        return Err(crate::Error::Other(
+            "document heads changed during retry; retaining dirty marker".to_string(),
+        ));
     }
-    peerstore
+    Ok(peerstore
         .complete_retry_scope(
             peer_id,
             doc_id,
@@ -248,7 +253,9 @@ where
         .await
         .map_err(|error| format!("failed to clear current document retry marker: {error}"))?
         .then_some(())
-        .ok_or_else(|| "document retry marker changed during replay; retaining dirty marker".into())
+        .ok_or_else(|| {
+            String::from("document retry marker changed during replay; retaining dirty marker")
+        })?)
 }
 
 pub(crate) async fn complete_document_retry_if_absent<S>(
@@ -286,7 +293,9 @@ where
         .await
         .map_err(|error| format!("failed to clear absent document retry marker: {error}"))?
         .then_some(())
-        .ok_or_else(|| "document retry marker changed during replay; retaining dirty marker".into())
+        .ok_or_else(|| {
+            String::from("document retry marker changed during replay; retaining dirty marker")
+        })
 }
 
 pub(crate) async fn complete_collection_retry_if_current<S>(

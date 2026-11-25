@@ -562,7 +562,7 @@ fn truncating_a_missing_collection_names_it() {
 
         assert!(matches!(
             error,
-            TruncateError::Db(db::Error::CollectionNotFound(name)) if name == "Users"
+            db::Error::CollectionNotFound(name) if name == "Users"
         ));
     })
     .unwrap()

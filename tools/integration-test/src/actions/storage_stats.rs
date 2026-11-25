@@ -88,7 +88,7 @@ impl Op for StorageStats {
                     Some(_) => return Err(Failure::unsupported("malformed versions under CLI")),
                 };
                 state
-                    .defra_client_as(self.common.node(), self.txn, identity, args)
+                    .defra_client_as_harness(self.common.node(), self.txn, identity, args)
                     .map_err(Failure::operation)?
             }
             client => {

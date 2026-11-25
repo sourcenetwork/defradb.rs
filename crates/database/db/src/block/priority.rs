@@ -20,11 +20,11 @@ where
             headstore
                 .get(COMMIT_PRIORITY_INDEX_MARKER_KEY)
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
             headstore
                 .get(COMMIT_PRIORITY_INDEX_MARKER_KEY)
                 .await
-                .map_err(Error::Storage)?
+                .map_err(Error::from)?
                 .is_some()
         };
         let _ = read_txn.discard();
@@ -48,8 +48,7 @@ where
                 &headstore,
                 IterOptions::new().with_prefix(b"/d/".to_vec()),
             )
-            .await
-            .map_err(Error::Storage)?;
+            .await?;
 
             // Deltas no longer carry docIDs (Go #4838): the doc short ID is
             // recovered from the head key ("/d/{short_id uvarint}/...") and
@@ -75,10 +74,8 @@ where
                     continue;
                 }
 
-                let Some(block_bytes) = blockstore
-                    .get(&cid.to_bytes())
-                    .await
-                    .map_err(Error::Storage)?
+                let Some(block_bytes) =
+                    blockstore.get(&cid.to_bytes()).await.map_err(Error::from)?
                 else {
                     continue;
                 };
@@ -90,7 +87,7 @@ where
                 headstore
                     .set(&key.bytes(), &[])
                     .await
-                    .map_err(Error::Storage)?;
+                    .map_err(Error::from)?;
                 indexed_count += 1;
 
                 if let Some(heads) = &block.heads {
@@ -108,7 +105,7 @@ where
             headstore
                 .set(COMMIT_PRIORITY_INDEX_MARKER_KEY, b"1")
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
         }
 
         write_txn.commit().await?;

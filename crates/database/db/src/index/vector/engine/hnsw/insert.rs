@@ -46,10 +46,11 @@ where
         };
 
         if vector.len() != entry.vector.len() {
-            return Err(Error::VectorDimensionMismatch {
+            return Err(crate::index::error::VectorDimensionMismatch {
                 indexed: entry.vector.len(),
                 got: vector.len(),
-            });
+            }
+            .into());
         }
 
         // Descend from the top, keeping only the closest node found so far,

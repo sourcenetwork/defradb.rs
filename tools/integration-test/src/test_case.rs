@@ -98,14 +98,14 @@ impl State {
     }
 
     /// The running node `name`.
-    pub fn node(&self, name: &str) -> Result<Arc<TestNode>, Failure> {
+    pub fn node(&self, name: &str) -> crate::Result<Arc<TestNode>> {
         self.slot(name)
             .and_then(|slot| slot.node.clone())
             .ok_or_else(|| Failure::operation(format!("node {name} is not running")))
     }
 
     /// The running node `name` as the in-process client calls it.
-    pub fn node_on(&self, name: &str) -> Result<Arc<Node>, Failure> {
+    pub fn node_on(&self, name: &str) -> crate::Result<Arc<Node>> {
         self.node(name)?.node.clone().ok_or_else(|| {
             Failure::operation(format!(
                 "node {name} has no in-process node: this client reaches it by URL"
@@ -114,7 +114,7 @@ impl State {
     }
 
     /// The URL the HTTP and CLI clients reach the running node `name` at.
-    pub fn url_on(&self, name: &str) -> Result<String, Failure> {
+    pub fn url_on(&self, name: &str) -> crate::Result<String> {
         self.node(name)?.url.clone().ok_or_else(|| {
             Failure::operation(format!(
                 "node {name} has no URL: this client calls it in-process"
@@ -139,7 +139,7 @@ impl State {
 
     /// The client seed that acts as node `name`'s identity, as an
     /// `identityNode` argument asks.
-    pub fn node_as_client(&self, op: &str, name: &str) -> Result<u64, Failure> {
+    pub fn node_as_client(&self, op: &str, name: &str) -> crate::Result<u64> {
         self.node_identity_of(name)
             .and_then(|seed| crate::scenario::identity::NODE_IDENTITY_BASE.checked_add(seed))
             .ok_or_else(|| {
@@ -161,7 +161,7 @@ impl State {
         self.stop_node(name, false);
         let spec = self
             .with_action_gate(name, spec)
-            .unwrap_or_else(|error| panic!("{}", error.message));
+            .unwrap_or_else(|error| panic!("{error}"));
         let node = Arc::new(TestNode::start(self.client_type(), spec.clone()));
         let slot = Slot {
             spec,
@@ -181,8 +181,7 @@ impl State {
     /// start is refused.
     fn start_stopped(&mut self, name: &str, spec: NodeSpec) -> Result<(), Failure> {
         let spec = self.with_action_gate(name, spec)?;
-        let node =
-            TestNode::try_start(self.client_type(), spec.clone()).map_err(Failure::operation)?;
+        let node = TestNode::try_start(self.client_type(), spec.clone())?;
         let slot = Slot {
             spec,
             node: Some(Arc::new(node)),
@@ -234,9 +233,9 @@ impl State {
         enable_nac: bool,
         owner: Option<u64>,
         configure: C,
-    ) -> Result<(), Failure>
+    ) -> crate::Result<()>
     where
-        C: FnOnce(&mut NodeSpec),
+        C: StartNodeWithNacCallback,
     {
         let mut spec = self
             .slot(name)
@@ -254,7 +253,7 @@ impl State {
 
     /// Start the in-process stream node `name` as `spec` says, failing with
     /// the builder's error, closing any node of that name first.
-    pub fn start_stream_node(&mut self, name: &str, spec: NodeSpec) -> Result<(), String> {
+    pub fn start_stream_node(&mut self, name: &str, spec: NodeSpec) -> crate::Result<()> {
         self.stop_node(name, false);
         let node = Arc::new(TestNode::start_stream(spec.clone())?);
         let slot = Slot {
@@ -274,7 +273,7 @@ impl State {
         if let Some(node) = slot.node {
             if keep && spec.network {
                 spec.listen = node
-                    .peer_info()
+                    .peer_info_harness()
                     .unwrap_or_default()
                     .iter()
                     .map(|address| address.split("/p2p/").next().unwrap_or(address).to_owned())
@@ -319,7 +318,7 @@ impl State {
     /// Restart node `name`: start it again when it is stopped; stop and start
     /// it when it keeps its data; leave an in-memory node as it is, as Go's
     /// harness does.
-    pub fn restart_node(&mut self, name: &str) -> Result<(), Failure> {
+    pub fn restart_node(&mut self, name: &str) -> crate::Result<()> {
         let (running, persistent) = self
             .slot(name)
             .map(|slot| (slot.node.is_some(), slot.spec.dir.is_some()))
@@ -674,4 +673,11 @@ fn active_client_types() -> Vec<ClientType> {
         ClientType::names()
     );
     active.into_iter().cloned().collect()
+}
+
+pub trait StartNodeWithNacCallback: FnOnce(&mut NodeSpec) {}
+
+impl<CallbackImplementation> StartNodeWithNacCallback for CallbackImplementation where
+    CallbackImplementation: FnOnce(&mut NodeSpec) + ?Sized
+{
 }

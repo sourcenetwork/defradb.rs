@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
-use storage::corekv::{IterOptions, Reader, Store, Writer};
 #[cfg(not(target_arch = "wasm32"))]
-use storage::corekv::{RetryAttemptError, RetryAttemptValue, RetryOptions};
+use storage::corekv::RetryOptions;
+use storage::corekv::{IterOptions, Reader, Store, Writer};
 use storage::namespace::{Namespace, NamespacedStore};
 #[cfg(not(target_arch = "wasm32"))]
 use storage::RegolithStore;
@@ -86,8 +86,9 @@ where
 #[cfg(not(target_arch = "wasm32"))]
 impl PersistentZanzibarStore<RegolithStore> {
     /// Open a persistent store at the given path.
-    pub fn open(path: &std::path::Path) -> Result<Self> {
-        let store = RegolithStore::open(path).map_err(|e| Error::Serialization(e.to_string()))?;
+    pub fn open(path: &std::path::Path) -> crate::Result<Self> {
+        let store = RegolithStore::open(path)
+            .map_err(|e| crate::Error::Scope(Error::Serialization(e.to_string())))?;
         Ok(Self::from_store(Arc::new(store)))
     }
 }
@@ -154,8 +155,8 @@ where
                 let tried = attempt(scope);
                 Box::pin(async move {
                     match tried.await {
-                        Ok(value) => Ok(Box::new(value) as RetryAttemptValue),
-                        Err(refusal) => Err(RetryAttemptError::Abort(refusal)),
+                        Ok(value) => Ok(value),
+                        Err(refusal) => Err(datastore::Error::Abort(refusal)),
                     }
                 })
             },
@@ -163,14 +164,16 @@ where
         .await;
         match won {
             Ok(value) => Ok(Some(Ok(value))),
-            Err(RetryAttemptError::Abort(refusal)) => Ok(Some(Err(refusal))),
-            Err(RetryAttemptError::Exhausted(conflict)) => {
-                Err(Error::TransactionConflict(conflict.to_string()))
-            }
-            Err(RetryAttemptError::Storage(error)) if error.is_txn_conflict() => {
-                Err(Error::TransactionConflict(error.to_string()))
-            }
-            Err(RetryAttemptError::Storage(error)) => Err(Error::Serialization(error.to_string())),
+            Err(error) => match error.into_abort() {
+                Ok(refusal) => Ok(Some(Err(refusal))),
+                Err(datastore::Error::Exhausted(conflict)) => {
+                    Err(Error::TransactionConflict(conflict.to_string()))
+                }
+                Err(datastore::Error::Engine(source)) if source.is_txn_conflict() => {
+                    Err(Error::TransactionConflict(source.to_string()))
+                }
+                Err(other) => Err(Error::Serialization(other.to_string())),
+            },
         }
     }
 

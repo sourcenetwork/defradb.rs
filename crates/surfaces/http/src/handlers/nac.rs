@@ -7,7 +7,7 @@
 
 use axum::{extract::State, http::HeaderMap, response::IntoResponse, Json};
 
-use crate::error::{http_error_from_backend_message, HttpError};
+use crate::error::{http_error_from_operation, HttpError};
 use crate::identity_extractor::ExtractIdentity;
 use crate::router::AppState;
 
@@ -34,7 +34,7 @@ pub async fn change_source_permission(
     identity: ExtractIdentity,
     headers: HeaderMap,
     Json(body): Json<query::txn::SourcePermission>,
-) -> Result<Json<SourcePermissionResponse>, HttpError> {
+) -> crate::Result<Json<SourcePermissionResponse>> {
     let context = super::txn_header::txn_context(&identity, &headers)?
         .ok_or_else(|| HttpError::BadRequest("x-defradb-tx is required".into()))?
         .with_dac_bypass(false);
@@ -88,7 +88,7 @@ pub async fn enable(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Json(body): Json<EnableNacRequest>,
-) -> Result<impl IntoResponse, HttpError> {
+) -> crate::Result<impl IntoResponse> {
     let nac = state.require_nac()?;
 
     let owner = identity::Did::new(&body.owner_did)
@@ -112,7 +112,7 @@ pub async fn enable(
 
     nac.enable(&owner).await.map_err(|e| {
         tracing::warn!(error = %e, "NAC enable operation failed");
-        http_error_from_backend_message(e)
+        http_error_from_operation(e)
     })?;
 
     Ok(axum::http::StatusCode::OK.into_response())
@@ -121,7 +121,7 @@ pub async fn enable(
 pub async fn get_status(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-) -> Result<Json<NacStatusResult>, HttpError> {
+) -> crate::Result<Json<NacStatusResult>> {
     let status = state.executor.nac_status_as(&identity.context()).await?;
     Ok(Json(NacStatusResult {
         status: status.to_string(),
@@ -141,7 +141,7 @@ pub async fn explain_subject(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     axum::extract::Query(query): axum::extract::Query<ExplainQuery>,
-) -> Result<Json<Vec<acp::nac::PermissionProvenance>>, HttpError> {
+) -> crate::Result<Json<Vec<acp::nac::PermissionProvenance>>> {
     Ok(Json(
         state
             .executor
@@ -156,7 +156,7 @@ pub async fn go_add_relationship(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Json(body): Json<GoNacRelationshipRequest>,
-) -> Result<Json<AddActorRelationshipResult>, HttpError> {
+) -> crate::Result<Json<AddActorRelationshipResult>> {
     Ok(Json(add_relationship(&state, &identity, &body).await?))
 }
 
@@ -169,7 +169,7 @@ pub async fn go_add_relationships(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Json(bodies): Json<Vec<GoNacRelationshipRequest>>,
-) -> Result<Json<Vec<AddActorRelationshipResult>>, HttpError> {
+) -> crate::Result<Json<Vec<AddActorRelationshipResult>>> {
     bodies.iter().try_for_each(validate_add_relationship)?;
     let mut results = Vec::with_capacity(bodies.len());
     for body in &bodies {
@@ -184,7 +184,7 @@ pub async fn go_add_relationships(
 /// first (NAC set up, the caller's permission, NAC on, an identity), so the
 /// batch route, which Go does not have, reports an entry's own error first;
 /// the single routes keep Go's order.
-fn validate_add_relationship(body: &GoNacRelationshipRequest) -> Result<(), HttpError> {
+fn validate_add_relationship(body: &GoNacRelationshipRequest) -> crate::Result<()> {
     if body.target_actor.is_empty() {
         return Err(HttpError::BadRequest(
             "acp relationship target actor must not be empty".to_string(),
@@ -205,7 +205,7 @@ async fn add_relationship(
     state: &AppState,
     identity: &ExtractIdentity,
     body: &GoNacRelationshipRequest,
-) -> Result<AddActorRelationshipResult, HttpError> {
+) -> crate::Result<AddActorRelationshipResult> {
     let existed_already = state
         .executor
         .add_nac_actor_relationship_as(&identity.context(), &body.relation, &body.target_actor)
@@ -219,7 +219,7 @@ pub async fn go_remove_relationship(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Json(body): Json<GoNacRelationshipRequest>,
-) -> Result<Json<DeleteActorRelationshipResult>, HttpError> {
+) -> crate::Result<Json<DeleteActorRelationshipResult>> {
     let record_found = state
         .executor
         .delete_nac_actor_relationship_as(&identity.context(), &body.relation, &body.target_actor)
@@ -231,7 +231,7 @@ pub async fn go_remove_relationship(
 pub async fn disable(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-) -> Result<Json<()>, HttpError> {
+) -> crate::Result<Json<()>> {
     state.executor.disable_nac_as(&identity.context()).await?;
     Ok(Json(()))
 }
@@ -240,7 +240,7 @@ pub async fn disable(
 pub async fn re_enable(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-) -> Result<Json<()>, HttpError> {
+) -> crate::Result<Json<()>> {
     state.executor.re_enable_nac_as(&identity.context()).await?;
     Ok(Json(()))
 }

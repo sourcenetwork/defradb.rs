@@ -60,6 +60,7 @@ impl RestError {
 impl From<QueryError> for RestError {
     fn from(err: QueryError) -> Self {
         match err {
+            QueryError::Rest(source) => *source,
             QueryError::TransactionConflict(_) => Self::TransactionConflict,
             QueryError::Storage(source) if source.is_txn_conflict() => Self::TransactionConflict,
             // Not found errors

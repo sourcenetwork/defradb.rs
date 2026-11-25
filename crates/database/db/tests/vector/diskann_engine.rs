@@ -353,7 +353,7 @@ impl VectorNodeStore for Counting {
     }
     async fn iterate_nodes<F>(&self, visit: F) -> db::index::error::Result<()>
     where
-        F: FnMut(db::index::vector::store::Node) -> db::index::error::Result<()> + Send,
+        F: db::index::vector::store::IterateNodesCallback + Send,
     {
         self.inner.iterate_nodes(visit).await
     }
@@ -390,8 +390,7 @@ impl VectorNodeStore for Counting {
         encode: F,
     ) -> db::index::error::Result<u64>
     where
-        F: FnMut(db::index::vector::store::Node) -> db::index::error::Result<(Vec<u8>, Vec<u8>)>
-            + Send,
+        F: db::index::vector::store::WriteAuxFromNodesCallback + Send,
     {
         self.inner.write_aux_from_nodes(kind, encode).await
     }
@@ -412,7 +411,7 @@ impl VectorNodeStore for Counting {
     }
     async fn iterate_pending_log<F>(&self, visit: F) -> db::index::error::Result<()>
     where
-        F: FnMut(u64, &[u8]) -> db::index::error::Result<std::ops::ControlFlow<()>> + Send,
+        F: db::index::vector::store::IteratePendingLogCallback + Send,
     {
         self.inner.iterate_pending_log(visit).await
     }
@@ -433,7 +432,7 @@ impl VectorNodeStore for Counting {
         visit: F,
     ) -> db::index::error::Result<()>
     where
-        F: FnMut(&[u8], &[u8]) -> db::index::error::Result<()> + Send,
+        F: db::index::vector::store::IterateAuxCallback + Send,
     {
         self.inner.iterate_aux(kind, key_prefix, visit).await
     }

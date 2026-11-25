@@ -76,6 +76,17 @@ where
         data: &[u8],
         encryption_cid: Option<&Cid>,
         metadata: Option<&BlockMetadata<'_>>,
+    ) -> crate::Result<Vec<u8>> {
+        self.decrypt_block_data_merge(data, encryption_cid, metadata)
+            .await
+            .map_err(crate::Error::from)
+    }
+
+    pub(crate) async fn decrypt_block_data_merge(
+        &self,
+        data: &[u8],
+        encryption_cid: Option<&Cid>,
+        metadata: Option<&BlockMetadata<'_>>,
     ) -> std::result::Result<Vec<u8>, MergeError> {
         self.decrypt_block_data_from(data, encryption_cid, metadata, false)
             .await

@@ -540,10 +540,7 @@ impl IndexManager {
     pub async fn delete_index(&mut self, datastore: &NamespaceView, name: &str) -> Result<bool> {
         match self.indexes.remove(name) {
             Some(index) => {
-                index
-                    .remove_all(&mut datastore.clone())
-                    .await
-                    .map_err(Error::Storage)?;
+                index.remove_all(&mut datastore.clone()).await?;
                 Ok(true)
             }
             None => Ok(false),
@@ -575,7 +572,7 @@ impl IndexManager {
                 &next_id.to_be_bytes(),
             )
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
 
         Ok(next_id)
     }
@@ -688,7 +685,6 @@ impl IndexManager {
         self.index_named(index_name)?
             .build_if_needed(&mut datastore.clone())
             .await
-            .map_err(Error::Storage)
     }
 
     fn index_named(&self, index_name: &str) -> Result<&IndexType> {
@@ -784,8 +780,7 @@ impl IndexManager {
                 for old_values in &old_value_sets {
                     index
                         .delete(&mut mutable_datastore, doc_short_id, old_values)
-                        .await
-                        .map_err(Error::Storage)?;
+                        .await?;
                 }
                 for new_values in &new_value_sets {
                     conflicts.extend(
@@ -902,8 +897,7 @@ impl IndexManager {
                 for old_values in &old_value_sets {
                     index
                         .delete(&mut mutable_datastore, doc_short_id, old_values)
-                        .await
-                        .map_err(Error::Storage)?;
+                        .await?;
                 }
                 for new_values in &new_value_sets {
                     self.save_local_unique_validated(
@@ -982,8 +976,7 @@ impl IndexManager {
             for old_values in &old_value_sets {
                 index
                     .delete(&mut mutable_datastore, doc_short_id, old_values)
-                    .await
-                    .map_err(Error::Storage)?;
+                    .await?;
             }
             for new_values in &new_value_sets {
                 self.save_local_unique_validated(
@@ -1024,8 +1017,7 @@ impl IndexManager {
             for values in &value_sets {
                 index
                     .delete(&mut mutable_datastore, doc_short_id, values)
-                    .await
-                    .map_err(Error::Storage)?;
+                    .await?;
             }
         }
 
@@ -1052,7 +1044,7 @@ pub(crate) async fn index_id_floor(
 ) -> Result<u32> {
     let key = IndexIDSequenceKey::new(collection_short_id.to_string());
     Ok(
-        match datastore.get(&key.bytes()).await.map_err(Error::Storage)? {
+        match datastore.get(&key.bytes()).await.map_err(Error::from)? {
             Some(bytes) if bytes.len() == 4 => {
                 u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
             }
@@ -1085,5 +1077,5 @@ pub(crate) async fn retire_index_id(
             &index_id.to_be_bytes(),
         )
         .await
-        .map_err(Error::Storage)
+        .map_err(Error::from)
 }

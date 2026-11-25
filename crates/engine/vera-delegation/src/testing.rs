@@ -78,10 +78,10 @@ impl DelegationSigner for Recording {
         self.key.algorithm()
     }
 
-    fn sign<'a>(
-        &'a self,
-        signing_input: &'a [u8],
-    ) -> MaybeBoxFuture<'a, Result<Vec<u8>, SignerError>> {
+    fn sign<'request>(
+        &'request self,
+        signing_input: &'request [u8],
+    ) -> MaybeBoxFuture<'request, Result<Vec<u8>, SignerError>> {
         Box::pin(async move {
             let answer = self.answer(signing_input).await;
             self.signed.push((

@@ -37,6 +37,15 @@ pub fn validate_resource_interface(
     policy_id: &str,
     resource_name: &str,
     maybe_policy: Option<&Policy>,
+) -> crate::Result<()> {
+    validate_resource_interface_detail(policy_id, resource_name, maybe_policy)
+        .map_err(crate::Error::PolicyValidation)
+}
+
+fn validate_resource_interface_detail(
+    policy_id: &str,
+    resource_name: &str,
+    maybe_policy: Option<&Policy>,
 ) -> Result<(), String> {
     if policy_id.is_empty() {
         return Err("policyID must not be empty".to_string());
@@ -149,20 +158,24 @@ mod tests {
     #[test]
     fn empty_policy_id_errors() {
         let err = validate_resource_interface("", "users", None).unwrap_err();
-        assert!(err.contains("policyID must not be empty"));
+        assert!(err.to_string().contains("policyID must not be empty"));
     }
 
     #[test]
     fn empty_resource_errors() {
         let err = validate_resource_interface("pid", "", None).unwrap_err();
-        assert!(err.contains("resource name must not be empty"));
+        assert!(err.to_string().contains("resource name must not be empty"));
     }
 
     #[test]
     fn missing_policy_errors_with_go_message() {
         let err = validate_resource_interface("pid", "users", None).unwrap_err();
-        assert!(err.contains("does not exist with acp"), "got: {}", err);
-        assert!(err.contains("pid"));
+        assert!(
+            err.to_string().contains("does not exist with acp"),
+            "got: {}",
+            err
+        );
+        assert!(err.to_string().contains("pid"));
     }
 
     #[test]
@@ -170,33 +183,46 @@ mod tests {
         let policy = policy_with_perms("pid", "users", &["read", "update", "delete"]);
         let err = validate_resource_interface("pid", "doesNotExist", Some(&policy)).unwrap_err();
         assert!(
-            err.contains("resource does not exist on the specified policy"),
+            err.to_string()
+                .contains("resource does not exist on the specified policy"),
             "got: {}",
             err
         );
-        assert!(err.contains("doesNotExist"));
+        assert!(err.to_string().contains("doesNotExist"));
     }
 
     #[test]
     fn missing_read_perm_errors() {
         let policy = policy_with_perms("pid", "users", &["update", "delete"]);
         let err = validate_resource_interface("pid", "users", Some(&policy)).unwrap_err();
-        assert!(err.contains("missing required permission"), "got: {}", err);
-        assert!(err.contains("Permission: read"));
+        assert!(
+            err.to_string().contains("missing required permission"),
+            "got: {}",
+            err
+        );
+        assert!(err.to_string().contains("Permission: read"));
     }
 
     #[test]
     fn missing_update_perm_errors() {
         let policy = policy_with_perms("pid", "users", &["read", "delete"]);
         let err = validate_resource_interface("pid", "users", Some(&policy)).unwrap_err();
-        assert!(err.contains("Permission: update"), "got: {}", err);
+        assert!(
+            err.to_string().contains("Permission: update"),
+            "got: {}",
+            err
+        );
     }
 
     #[test]
     fn missing_delete_perm_errors() {
         let policy = policy_with_perms("pid", "users", &["read", "update"]);
         let err = validate_resource_interface("pid", "users", Some(&policy)).unwrap_err();
-        assert!(err.contains("Permission: delete"), "got: {}", err);
+        assert!(
+            err.to_string().contains("Permission: delete"),
+            "got: {}",
+            err
+        );
     }
 
     #[test]

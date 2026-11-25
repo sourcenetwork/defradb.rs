@@ -51,17 +51,17 @@ where
     async fn find_collection_by_id(
         &self,
         collection_id: &str,
-    ) -> Result<Option<schema::CollectionVersion>, String> {
+    ) -> crate::Result<Option<schema::CollectionVersion>> {
         self.database
             .find_collection_by_id(collection_id)
             .map(|opt| opt.map(|c| c.schema().clone()))
-            .map_err(|e| format!("{}", e))
+            .map_err(crate::HttpError::from)
     }
 
     async fn get_collection_by_version_id(
         &self,
         version_id: &str,
-    ) -> Result<Option<schema::CollectionVersion>, String> {
+    ) -> crate::Result<Option<schema::CollectionVersion>> {
         // A version the cache does not hold is read from the store: on the
         // pool, for a caller on the network edge (an event stream).
         let (database, version_id) = (Arc::clone(&self.database), version_id.to_owned());
@@ -71,10 +71,10 @@ where
                 .get_collection_by_version_id_full(&version_id)
                 .await
                 .map(|opt| opt.map(|c| c.schema().clone()))
-                .map_err(|e| format!("{}", e))
+                .map_err(crate::HttpError::from)
         })
         .await
-        .map_err(|error| error.report("collection version read").to_string())?
+        .map_err(|error| crate::error::pool_failure("collection version read", error))?
     }
 }
 
@@ -93,14 +93,63 @@ where
         }))
     }
 
-    async fn list_actions(&self) -> Result<Vec<defra_core::ActionExecution>, String> {
+    async fn list_actions(&self) -> crate::Result<Vec<defra_core::ActionExecution>> {
+        self.list_actions_message()
+            .await
+            .map_err(crate::HttpError::Operation)
+    }
+
+    async fn purge(&self) -> crate::Result<()> {
+        self.purge_message()
+            .await
+            .map_err(crate::HttpError::Operation)
+    }
+
+    async fn get_collection_by_name(
+        &self,
+        name: &str,
+    ) -> crate::Result<Option<schema::CollectionVersion>> {
+        self.get_collection_by_name_message(name)
+            .await
+            .map_err(crate::HttpError::Operation)
+    }
+
+    async fn has_collection(&self, name: &str) -> crate::Result<bool> {
+        self.has_collection_message(name)
+            .await
+            .map_err(crate::HttpError::Operation)
+    }
+
+    async fn delete_collection_versions(&self, version_ids: Vec<String>) -> crate::Result<()> {
+        self.delete_collection_versions_message(version_ids)
+            .await
+            .map_err(crate::HttpError::Operation)
+    }
+
+    async fn delete_collection(&self, name: &str) -> crate::Result<()> {
+        self.delete_collection_message(name)
+            .await
+            .map_err(crate::HttpError::Operation)
+    }
+
+    async fn delete_collections(&self, names: Vec<String>, active_only: bool) -> crate::Result<()> {
+        self.delete_collections_message(names, active_only)
+            .await
+            .map_err(crate::HttpError::Operation)
+    }
+}
+impl<S> CollectionManagementAdapter<S>
+where
+    S: Store + 'static,
+{
+    async fn list_actions_message(&self) -> Result<Vec<defra_core::ActionExecution>, String> {
         self.database
             .list_actions_as(&self.context())
             .await
             .map_err(|error| error.to_string())
     }
 
-    async fn purge(&self) -> Result<(), String> {
+    async fn purge_message(&self) -> Result<(), String> {
         let collections = self
             .database
             .list_collections()
@@ -120,21 +169,24 @@ where
             .map_err(|e| format!("{}", e))
     }
 
-    async fn delete_collection_versions(&self, version_ids: Vec<String>) -> Result<(), String> {
+    async fn delete_collection_versions_message(
+        &self,
+        version_ids: Vec<String>,
+    ) -> Result<(), String> {
         self.database
             .delete_collection_versions_batch_as(&self.context(), version_ids)
             .await
             .map_err(|e| format!("{}", e))
     }
 
-    async fn delete_collection(&self, name: &str) -> Result<(), String> {
+    async fn delete_collection_message(&self, name: &str) -> Result<(), String> {
         self.database
             .delete_collection_as(&self.context(), name)
             .await
             .map_err(|e| format!("{}", e))
     }
 
-    async fn delete_collections(
+    async fn delete_collections_message(
         &self,
         names: Vec<String>,
         active_only: bool,

@@ -170,7 +170,11 @@ async fn a_signature_vera_rs_would_refuse_is_never_sent() {
             provider.create_policy("name: test", None).await.map(drop),
         ] {
             assert!(
-                matches!(&refused, Err(ProviderError::Config(said)) if said.contains(reason)),
+                matches!(
+                    &refused,
+                    Err(ProviderError::Bearer(super::bearer::BearerError::Signer(cause)))
+                        if cause.to_string().contains(reason)
+                ),
                 "{returns:?}: {refused:?}"
             );
         }

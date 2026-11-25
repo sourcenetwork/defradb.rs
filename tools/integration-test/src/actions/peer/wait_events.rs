@@ -61,18 +61,18 @@ impl Op for WaitForPeersEvents {
     fn expected_error(&self) -> Option<&str> {
         self.expected_error.as_deref()
     }
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         self.common.plain(Self::name())?;
         let node = state.node(self.common.node())?;
         if self.start {
-            node.watch().map_err(Failure::unsupported)?;
+            node.watch_harness().map_err(Failure::unsupported)?;
             return Ok(json!({}));
         }
         let deadline = Duration::from_millis(self.millis.unwrap_or(5000));
         if let Some(count) = self.gossip_dropped {
-            let events = node.events().map_err(Failure::operation)?;
+            let events = node.events_harness().map_err(Failure::operation)?;
             let dropped = state
-                .block_on(events.gossip_dropped(count, deadline))
+                .block_on(events.gossip_dropped_harness(count, deadline))
                 .map_err(Failure::operation)?;
             let peers: RapidHashSet<&str> =
                 dropped.iter().map(|event| event.peer_id.as_str()).collect();
@@ -131,9 +131,9 @@ impl Op for WaitForPeersEvents {
             EventType::Joined => "JOINED",
             EventType::Left => "LEFT",
         };
-        let events = node.events().map_err(Failure::operation)?;
+        let events = node.events_harness().map_err(Failure::operation)?;
         state
-            .block_on(events.topics(wanted, kind, deadline))
+            .block_on(events.topics_harness(wanted, kind, deadline))
             .map_err(Failure::operation)?;
         Ok(json!({}))
     }

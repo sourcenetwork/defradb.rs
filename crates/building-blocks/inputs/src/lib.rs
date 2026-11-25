@@ -50,5 +50,9 @@ pub use service::Service;
 pub use source::{Answers, Source};
 pub use stats::{Histogram, Stats};
 
+/// A service result retaining the source's error as its cause.
+pub type Result<Value, Cause = crate::embeddings::EmbeddingCallError> =
+    std::result::Result<Value, Error<Cause>>;
+
 #[cfg(test)]
 mod tests;

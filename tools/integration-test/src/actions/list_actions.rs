@@ -41,7 +41,7 @@ impl Op for ListActions {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         if let Some(staged) = self.staged(state) {
             return staged;
@@ -61,7 +61,7 @@ impl Op for ListActions {
 }
 
 impl ListActions {
-    fn staged(&self, state: &State) -> Option<Result<Value, Failure>> {
+    fn staged(&self, state: &State) -> Option<crate::Result<Value>> {
         if self.listen {
             return Some(self.listen(state).map(|()| json!({})));
         }
@@ -89,10 +89,10 @@ impl ListActions {
     }
 
     /// Go's `action.events.start`: record the node's action events from now.
-    fn listen(&self, state: &State) -> Result<(), Failure> {
+    fn listen(&self, state: &State) -> crate::Result<()> {
         state
             .node(self.common.node())?
-            .listen_actions()
+            .listen_actions_harness()
             .map(drop)
             .map_err(Failure::unsupported)
     }
@@ -126,7 +126,7 @@ impl CliRun for ListActions {
             }
             action.list(state, || {
                 state
-                    .defra_client_as(action.common.node(), None, identity, &["action", "list"])
+                    .defra_client_as_harness(action.common.node(), None, identity, &["action", "list"])
                     .map(|actions| json!({ "actions": actions }))
                     .map_err(Failure::operation)
             })

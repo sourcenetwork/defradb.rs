@@ -172,7 +172,7 @@ where
         let mut se_iter = datastore
             .iterator(IterOptions::new().with_prefix(se_prefix))
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
         let mut se_keys = Vec::new();
         while let Some(pair) = se_iter.next().await.map_err(Error::Storage)? {
             if extract_last_path_segment_str(&pair.key)
@@ -183,7 +183,7 @@ where
         }
         se_iter.close().await.map_err(Error::Storage)?;
         for key in se_keys {
-            datastore.delete(&key).await.map_err(Error::Storage)?;
+            datastore.delete(&key).await.map_err(Error::from)?;
         }
 
         for (doc_short_id, canonical_doc_id, aliases) in &targets {
@@ -209,7 +209,7 @@ where
                 collection.version_key(doc_short_id),
                 PrimaryDataStoreKey::new(collection.resolved_root_id(), doc_short_id).bytes(),
             ] {
-                datastore.delete(&key).await.map_err(Error::Storage)?;
+                datastore.delete(&key).await.map_err(Error::from)?;
             }
             for instance_type in [
                 InstanceType::Value,
@@ -228,20 +228,18 @@ where
             }
 
             crate::document_projection::project_document(
-                &datastore,
+                &(datastore),
                 collection.name(),
                 &canonical_doc_id.to_string(),
             )
             .await?;
 
-            let heads = crate::block::heads::document::load(&headstore, doc_short_id)
-                .await
-                .map_err(Error::Storage)?;
+            let heads = crate::block::heads::document::load(&headstore, doc_short_id).await?;
             let block_cids = crate::block::heads::document::live_cids(&heads);
             headstore
                 .delete(&crate::block::heads::document::set_key(doc_short_id))
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
             delete_prefix(
                 &headstore,
                 HeadstorePriorityKey::document_prefix(doc_short_id),

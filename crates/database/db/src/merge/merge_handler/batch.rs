@@ -193,9 +193,7 @@ where
             }
         }
 
-        let (io, callbacks) = txn
-            .into_retry_attempt()
-            .map_err(crate::error::Error::Storage)?;
+        let (io, callbacks) = txn.into_retry_attempt().map_err(MergeError::Database)?;
         retry
             .finish_attempt_io(io, callbacks)
             .map_err(|error| MergeError::Database(crate::error::Error::Storage(error)))?;
@@ -274,7 +272,7 @@ where
                 return Vec::new();
             }
 
-            match self.try_batch_merge(blocks).await {
+            match self.try_batch_merge_merge(blocks).await {
                 Ok(results) => results,
                 Err(e) => {
                     if blocks.len() == 1 {
@@ -300,6 +298,21 @@ where
     /// If any block fails, the entire transaction is rolled back and the caller
     /// should fall back to per-block processing.
     pub async fn try_batch_merge(
+        &self,
+        blocks: &[MergeBlock],
+    ) -> crate::Result<Vec<crate::Result<MergeOutcome>>> {
+        self.try_batch_merge_merge(blocks)
+            .await
+            .map(|results| {
+                results
+                    .into_iter()
+                    .map(|result| result.map_err(crate::Error::from))
+                    .collect()
+            })
+            .map_err(crate::Error::from)
+    }
+
+    pub(crate) async fn try_batch_merge_merge(
         &self,
         blocks: &[MergeBlock],
     ) -> Result<Vec<Result<MergeOutcome, MergeError>>, MergeError> {
@@ -481,7 +494,9 @@ where
         // set verified_creator from the cryptographic verification result.
         let mut metadata = metadata.clone();
         if !metadata.is_recovery {
-            let verified = self.verify_block_signature(cid, &block, block_data).await?;
+            let verified = self
+                .verify_block_signature_merge(cid, &block, block_data)
+                .await?;
             metadata.verified_creator = verified;
         }
 
@@ -527,7 +542,11 @@ where
         let effective_block = match block.delta.field() {
             Some(delta) if block.encryption.is_some() => {
                 match self
-                    .decrypt_block_data(delta.data, block.encryption.as_ref(), Some(&metadata))
+                    .decrypt_block_data_merge(
+                        delta.data,
+                        block.encryption.as_ref(),
+                        Some(&metadata),
+                    )
                     .await
                 {
                     Ok(decrypted_data) => {
@@ -600,7 +619,7 @@ where
                 };
                 let mut ds = datastore.clone();
                 let result = self
-                    .merge_field_in_txn(
+                    .merge_field_in_txn_merge(
                         &mut ds,
                         headstore,
                         cid,
@@ -629,7 +648,7 @@ where
             )),
             CrdtDelta::CollectionDefinition(payload) => {
                 // CollectionDefinition uses its own txn (rare, not worth batching)
-                self.process_collection_definition_delta(cid, &block, payload, &metadata)
+                self.process_collection_definition_delta_merge(cid, &block, payload, &metadata)
                     .await
             }
             CrdtDelta::Immutable(_) => Ok(MergeOutcome::terminal_skip(

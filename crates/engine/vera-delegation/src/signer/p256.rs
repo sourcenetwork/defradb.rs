@@ -34,10 +34,10 @@ impl DelegationSigner for P256Signer {
         DelegationAlgorithm::Es256
     }
 
-    fn sign<'a>(
-        &'a self,
-        signing_input: &'a [u8],
-    ) -> MaybeBoxFuture<'a, Result<Vec<u8>, SignerError>> {
+    fn sign<'request>(
+        &'request self,
+        signing_input: &'request [u8],
+    ) -> MaybeBoxFuture<'request, Result<Vec<u8>, SignerError>> {
         let digest = Sha256::digest(signing_input);
         // P-256 signing does not pick the lower `s`; vera.rs accepts no other.
         let signature = PrehashSigner::<Signature>::sign_prehash(&self.key, digest.as_ref())

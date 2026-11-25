@@ -129,7 +129,7 @@ mod tests {
                 let peer = PeerId::new("peer-1".to_string());
                 let started = web_time::Instant::now();
                 for _ in 0..2 {
-                    gate.send_pushlog(&peer, async { Ok(PushLogReply::success("message")) })
+                    gate.send_pushlog_merge(&peer, async { Ok(PushLogReply::success("message")) })
                         .await
                         .unwrap();
                 }

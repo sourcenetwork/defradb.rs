@@ -15,7 +15,7 @@ use crate::scenario::ScenarioError;
 
 const MAX_VISITS: u64 = 1_000_000;
 
-type Next<'n> = &'n dyn Fn(Bindings) -> bool;
+type Next<'continuation> = &'continuation dyn Fn(Bindings) -> bool;
 
 pub fn match_relational(
     expected: &Value,

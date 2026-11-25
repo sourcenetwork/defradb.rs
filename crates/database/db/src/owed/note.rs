@@ -47,7 +47,7 @@ pub(crate) async fn owe(
     target: Target,
     item: u64,
     asks: Option<&Asks>,
-) -> storage::corekv::Result<()> {
+) -> datastore::Result<()> {
     datastore.append(log, &item_bytes(item), None).await?;
     match asks {
         Some(asks) => ask(datastore, target, asks, || {}).await,
@@ -62,7 +62,7 @@ pub(crate) async fn ask<F>(
     target: Target,
     asks: &Asks,
     counted: F,
-) -> storage::corekv::Result<()>
+) -> datastore::Result<()>
 where
     F: FnOnce() + Send + Sync + 'static,
 {

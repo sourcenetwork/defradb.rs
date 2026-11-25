@@ -6,7 +6,11 @@ use super::ParsedPolicy;
 /// 1. Local expressions cannot reference `owner`; TTU targets may reference it
 /// 2. Expressions can use Zanzibar operators, including TTU (`->`)
 /// 3. Direct relation references and TTU tuple relations must exist in the same resource
-pub fn validate_policy_expressions(policy: &ParsedPolicy) -> Result<(), String> {
+pub fn validate_policy_expressions(policy: &ParsedPolicy) -> crate::Result<()> {
+    validate_policy_expressions_detail(policy).map_err(crate::Error::PolicyValidation)
+}
+
+fn validate_policy_expressions_detail(policy: &ParsedPolicy) -> Result<(), String> {
     for resource in &policy.resources {
         // 'owner' is a reserved relation name, auto-injected by the system
         for relation in &resource.relations {
@@ -163,7 +167,10 @@ resources:
         let policy = parse_policy_yaml(yaml).unwrap();
         let result = validate_policy_expressions(&policy);
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("reserved relation name"));
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("reserved relation name"));
     }
 
     #[test]

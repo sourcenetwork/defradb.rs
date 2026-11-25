@@ -6,7 +6,7 @@ use storage::corekv::Store;
 use storage::index::{IndexIterator, SimpleIndex};
 
 use super::view::DbMergeView;
-use crate::collection::loader::load_collection_from_systemstore;
+use crate::collection::loader::load_collection_from_systemstore_query;
 use crate::collection::Collection;
 
 impl<S, B> DbMergeView<'_, S, B>
@@ -39,7 +39,7 @@ where
             None => {
                 // The definition as the snapshot holds it: an index defined or
                 // still backfilling after the snapshot opened is incomplete on it.
-                let index = load_collection_from_systemstore(&systemstore, collection.name())
+                let index = load_collection_from_systemstore_query(&systemstore, collection.name())
                     .await
                     .map_err(|error| error.to_string())?
                     .and_then(|stored| {

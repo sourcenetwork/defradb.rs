@@ -128,7 +128,7 @@ where
     #[cfg(not(target_arch = "wasm32"))]
     async fn on_pool<T, F, Fut>(&self, call: F) -> Result<T>
     where
-        F: FnOnce(InternalBlockstore<S>) -> Fut + Send + 'static,
+        F: BlockstoreCall<S, Fut> + Send + 'static,
         Fut: std::future::Future<Output = Result<T>> + 'static,
         T: Send + 'static,
     {
@@ -146,7 +146,7 @@ where
     #[cfg(target_arch = "wasm32")]
     async fn on_pool<T, F, Fut>(&self, call: F) -> Result<T>
     where
-        F: FnOnce(InternalBlockstore<S>) -> Fut,
+        F: BlockstoreCall<S, Fut>,
         Fut: std::future::Future<Output = Result<T>>,
     {
         call(self.store.clone()).await
@@ -398,3 +398,16 @@ where
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "placed_tests.rs"]
 mod placed_tests;
+
+trait BlockstoreCall<S, Output>: FnOnce(InternalBlockstore<S>) -> Output
+where
+    S: Store,
+{
+}
+
+impl<Call, S, Output> BlockstoreCall<S, Output> for Call
+where
+    S: Store,
+    Call: FnOnce(InternalBlockstore<S>) -> Output + ?Sized,
+{
+}

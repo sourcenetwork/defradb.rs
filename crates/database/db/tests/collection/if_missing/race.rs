@@ -175,7 +175,10 @@ fn an_add_that_loses_to_another_definition_is_told_it_differs() {
             .await
             .unwrap_err();
 
-        assert!(matches!(error, Error::DefinitionDiffers(_)), "{error:?}");
+        assert!(
+            matches!(error, db::Error::AddCollection(AddCollectionError::DefinitionDiffers(_))),
+            "{error:?}"
+        );
         assert_eq!(
             db.list_collections().unwrap(),
             ["Users"],
@@ -319,7 +322,7 @@ fn without_the_option_a_lost_commit_is_a_conflict() {
             .await
             .unwrap_err();
 
-        assert!(matches!(error, Error::Create(_)), "{error:?}");
+        assert!(matches!(error, db::Error::AddCollection(AddCollectionError::Create(_))), "{error:?}");
         assert!(
             error.to_string().contains("transaction conflict"),
             "{error}"

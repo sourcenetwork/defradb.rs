@@ -106,7 +106,7 @@ pub async fn go_list_all_encrypted_indexes(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     headers: HeaderMap,
-) -> Result<Json<std::collections::BTreeMap<String, Vec<EncryptedIndexInfo>>>, HttpError> {
+) -> crate::Result<Json<std::collections::BTreeMap<String, Vec<EncryptedIndexInfo>>>> {
     require_permission(&state, &identity, NodePermission::EncryptedIndexListAll).await?;
 
     let client = state.require_encrypted_index()?;

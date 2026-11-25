@@ -178,7 +178,7 @@ pub struct TestNode {
 
 impl TestNode {
     /// Start the in-process stream node `spec.stream` describes.
-    pub fn start_stream(spec: NodeSpec) -> Result<Self, String> {
+    pub fn start_stream(spec: NodeSpec) -> crate::Result<Self> {
         let stream = spec.stream.clone().unwrap_or_default();
         let node = crate::actions::stream::build(&stream)?;
         Ok(Self::new(
@@ -191,16 +191,17 @@ impl TestNode {
     }
 
     pub fn start(client_type: ClientType, spec: NodeSpec) -> Self {
-        Self::try_start(client_type, spec).unwrap_or_else(|error| panic!("start node: {error}"))
+        Self::try_start(client_type, spec)
+            .unwrap_or_else(|error| panic!("start node: {error}"))
     }
 
     /// [`TestNode::start`], failing with the node builder's error.
-    pub fn try_start(client_type: ClientType, spec: NodeSpec) -> Result<Self, String> {
+    pub fn try_start(client_type: ClientType, spec: NodeSpec) -> crate::Result<Self> {
         if spec.stream.is_some() {
             return Self::start_stream(spec);
         }
         if spec.own_process && matches!(client_type, ClientType::RustHttp | ClientType::Cli) {
-            return Self::start_process(spec);
+            return Self::start_process(spec).map_err(crate::Error::operation);
         }
         let listen = match spec.listen.first() {
             Some(address) => address.clone(),
@@ -212,7 +213,7 @@ impl TestNode {
         };
         match client_type {
             ClientType::InProcess => {
-                let node = Arc::new(build(&spec, &listen, None)?);
+                let node = Arc::new(build(&spec, &listen, None).map_err(crate::Error::operation)?);
                 Ok(Self::new(
                     Some(node.clone()),
                     None,
@@ -244,13 +245,14 @@ impl TestNode {
                 if let Some(bound) = spec.commit_timeout {
                     config = config.with_commit_timeout(bound);
                 }
-                let node = Arc::new(build(&spec, &listen, Some(config))?);
+                let node =
+                    Arc::new(build(&spec, &listen, Some(config)).map_err(crate::Error::operation)?);
                 Ok(Self::new(None, Some(url), spec, Some(node), Vec::new()))
             }
             ClientType::GoHttp => {
                 let binary = if spec.action_gate.is_some() {
                     crate::client_type::go_action_gate_binary()
-                        .map_err(|error| error.to_string())?
+                        .map_err(|error| crate::Error::operation(error.to_string()))?
                 } else {
                     go_binary().unwrap_or_else(|error| panic!("{error}"))
                 };
@@ -270,7 +272,8 @@ impl TestNode {
                         .and_then(crate::action_gate::TestActionGate::go_dir)
                         .map(std::path::Path::to_owned),
                 };
-                let node = GoNode::start(&binary, &options).map_err(|error| error.to_string())?;
+                let node = GoNode::start(&binary, &options)
+                    .map_err(|error| crate::Error::operation(error.to_string()))?;
                 let url = node.api_url().to_owned();
                 Ok(Self::new(None, Some(url), spec, None, vec![Arc::new(node)]))
             }
@@ -338,7 +341,11 @@ impl TestNode {
 
     /// Start recording the node's update, merge, topic, peer disconnection,
     /// peer exchange and replicator replay completion events.
-    pub fn watch(&self) -> Result<(), String> {
+    pub fn watch(&self) -> crate::Result<()> {
+        self.watch_harness().map_err(crate::Error::operation)
+    }
+
+    pub(crate) fn watch_harness(&self) -> Result<(), String> {
         let node = self
             .embedded
             .as_ref()
@@ -360,7 +367,12 @@ impl TestNode {
 
     /// Start recording the node's collection action events, as Go's
     /// `action.events.start` does; recording again keeps the first record.
-    pub fn listen_actions(&self) -> Result<Arc<ActionEvents>, String> {
+    pub fn listen_actions(&self) -> crate::Result<Arc<ActionEvents>> {
+        self.listen_actions_harness()
+            .map_err(crate::Error::operation)
+    }
+
+    pub(crate) fn listen_actions_harness(&self) -> Result<Arc<ActionEvents>, String> {
         if let Some(actions) = self.actions.load_clone() {
             return Ok(actions);
         }
@@ -379,7 +391,11 @@ impl TestNode {
         self.actions.load_clone()
     }
 
-    pub fn events(&self) -> Result<Arc<Events>, String> {
+    pub fn events(&self) -> crate::Result<Arc<Events>> {
+        self.events_harness().map_err(crate::Error::operation)
+    }
+
+    pub(crate) fn events_harness(&self) -> Result<Arc<Events>, String> {
         self.events
             .load_clone()
             .ok_or_else(|| "no events recorded: WaitForPeersEvents { start } did not run".into())
@@ -389,7 +405,7 @@ impl TestNode {
     /// `deadline`, as Go's harness does after adding a replicator.
     pub fn replicator_completed<F, T, E>(&self, action: F, deadline: Duration) -> Result<T, E>
     where
-        F: FnOnce() -> Result<T, E>,
+        F: ReplicatorCompletedCallback<T, E>,
     {
         let Some(node) = &self.embedded else {
             return action();
@@ -414,7 +430,11 @@ impl TestNode {
 
     /// The node's P2P addresses, as Go's `PeerInfo` lists them: the test's
     /// own view of the node, whichever client the test runs through.
-    pub fn peer_info(&self) -> Result<Vec<String>, String> {
+    pub fn peer_info(&self) -> crate::Result<Vec<String>> {
+        self.peer_info_harness().map_err(crate::Error::operation)
+    }
+
+    pub(crate) fn peer_info_harness(&self) -> Result<Vec<String>, String> {
         // The node's NAC owner may read it once NAC is on.
         let owner = self.spec.nac_owner;
         match (&self.embedded, &self.url) {
@@ -571,10 +591,12 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
         let system = node
             .p2p_system()
             .ok_or("searchable encryption needs a node with P2P")?;
-        system.set_replicator_push_options(defra_node::ReplicatorPushOptions {
-            se_encryption_key: Some(defra_node::Zeroizing::new(key.to_vec())),
-            se_identity_pubkey: None,
-        })?;
+        system
+            .set_replicator_push_options(defra_node::ReplicatorPushOptions {
+                se_encryption_key: Some(defra_node::Zeroizing::new(key.to_vec())),
+                se_identity_pubkey: None,
+            })
+            .map_err(|error| error.to_string())?;
     }
     Ok(node)
 }
@@ -794,7 +816,7 @@ impl Events {
 
     fn update<F>(&self, change: F)
     where
-        F: FnOnce(&mut EventLog),
+        F: UpdateCallback,
     {
         let mut log = self.log.load_clone();
         change(&mut log);
@@ -876,6 +898,16 @@ impl Events {
         &self,
         keys: &[&str],
         deadline: Duration,
+    ) -> crate::Result<Vec<String>> {
+        self.next_updates_harness(keys, deadline)
+            .await
+            .map_err(crate::Error::operation)
+    }
+
+    pub(crate) async fn next_updates_harness(
+        &self,
+        keys: &[&str],
+        deadline: Duration,
     ) -> Result<Vec<String>, String> {
         let mut heads: RapidHashMap<String, String> = RapidHashMap::new();
         while heads.len() < keys.len() {
@@ -895,7 +927,17 @@ impl Events {
 
     /// Wait until a searchable-encryption artifact arrived for each of
     /// `doc_ids`, as Go's `WaitForSESync` waits for `SEArtifactReceived`.
-    pub async fn se_synced(&self, doc_ids: &[String], deadline: Duration) -> Result<(), String> {
+    pub async fn se_synced(&self, doc_ids: &[String], deadline: Duration) -> crate::Result<()> {
+        self.se_synced_harness(doc_ids, deadline)
+            .await
+            .map_err(crate::Error::operation)
+    }
+
+    pub(crate) async fn se_synced_harness(
+        &self,
+        doc_ids: &[String],
+        deadline: Duration,
+    ) -> Result<(), String> {
         loop {
             let log = self.log.load_clone();
             let missing: Vec<&String> = doc_ids
@@ -913,7 +955,18 @@ impl Events {
 
     /// Wait until `doc_id` has merged `head`, or already holds it as its
     /// newest head.
-    pub async fn merged(&self, doc_id: &str, head: &str, deadline: Duration) -> Result<(), String> {
+    pub async fn merged(&self, doc_id: &str, head: &str, deadline: Duration) -> crate::Result<()> {
+        self.merged_harness(doc_id, head, deadline)
+            .await
+            .map_err(crate::Error::operation)
+    }
+
+    pub(crate) async fn merged_harness(
+        &self,
+        doc_id: &str,
+        head: &str,
+        deadline: Duration,
+    ) -> Result<(), String> {
         let key = (doc_id.to_owned(), head.to_owned());
         loop {
             let log = self.log.load_clone();
@@ -929,6 +982,16 @@ impl Events {
 
     /// The next `count` gossip heads the node dropped past a deferral budget.
     pub async fn gossip_dropped(
+        &self,
+        count: usize,
+        deadline: Duration,
+    ) -> crate::Result<Vec<events::P2PGossipHeadDroppedData>> {
+        self.gossip_dropped_harness(count, deadline)
+            .await
+            .map_err(crate::Error::operation)
+    }
+
+    pub(crate) async fn gossip_dropped_harness(
         &self,
         count: usize,
         deadline: Duration,
@@ -1028,6 +1091,17 @@ impl Events {
     /// consuming the topic events before it.
     pub async fn topics(
         &self,
+        wanted: RapidHashSet<(String, String)>,
+        kind: &str,
+        deadline: Duration,
+    ) -> crate::Result<()> {
+        self.topics_harness(wanted, kind, deadline)
+            .await
+            .map_err(crate::Error::operation)
+    }
+
+    pub(crate) async fn topics_harness(
+        &self,
         mut wanted: RapidHashSet<(String, String)>,
         kind: &str,
         deadline: Duration,
@@ -1057,4 +1131,18 @@ impl Events {
 pub fn peer_id(address: &str) -> &str {
     let id = address.rsplit("/p2p/").next().unwrap_or(address);
     id.split('@').next().unwrap_or(id)
+}
+
+pub trait ReplicatorCompletedCallback<T, E>: FnOnce() -> Result<T, E> {}
+
+impl<CallbackImplementation, T, E> ReplicatorCompletedCallback<T, E> for CallbackImplementation where
+    CallbackImplementation: FnOnce() -> Result<T, E> + ?Sized
+{
+}
+
+trait UpdateCallback: FnOnce(&mut EventLog) {}
+
+impl<CallbackImplementation> UpdateCallback for CallbackImplementation where
+    CallbackImplementation: FnOnce(&mut EventLog) + ?Sized
+{
 }

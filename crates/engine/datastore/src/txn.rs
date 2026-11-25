@@ -175,11 +175,14 @@ impl Txn for AttemptScopedTxn {
 
 impl BasicTxn {
     /// Create a new BasicTxn from a store.
-    pub async fn new<S>(store: &S, id: u64, readonly: bool) -> storage::corekv::Result<Self>
+    pub async fn new<S>(store: &S, id: u64, readonly: bool) -> crate::Result<Self>
     where
         S: Store,
     {
-        let txn = store.new_txn(readonly).await?;
+        let txn = store
+            .new_txn(readonly)
+            .await
+            .map_err(crate::Error::Engine)?;
         Ok(Self::from_txn(txn, id, readonly, store.crdts().clone()))
     }
 
@@ -278,7 +281,12 @@ impl BasicTxn {
 
     /// Drop all namespace views and recover the restricted IO capability plus
     /// callbacks for the store to attach to the winning commit.
-    pub fn into_retry_attempt(
+    pub fn into_retry_attempt(self) -> crate::Result<(Box<dyn RetryAttemptIO>, TxnCallbacks)> {
+        self.into_retry_attempt_engine()
+            .map_err(crate::Error::Engine)
+    }
+
+    pub(crate) fn into_retry_attempt_engine(
         self,
     ) -> storage::corekv::Result<(Box<dyn RetryAttemptIO>, TxnCallbacks)> {
         let Self {

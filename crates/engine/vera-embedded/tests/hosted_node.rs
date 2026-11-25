@@ -117,10 +117,12 @@ async fn a_stopped_nodes_deployment_is_reopened_by_the_next() {
             4096
         )
         .await,
-        Err(vera::vera_rs::ClientError::Transport {
-            retryable: false,
-            ..
-        })
+        Err(vera::ProviderError::Client(
+            vera::vera_rs::ClientError::Transport {
+                retryable: false,
+                ..
+            }
+        ))
     ));
 
     let second = HostedNode::start(config(directory.path()), &edge)
@@ -144,7 +146,7 @@ async fn a_start_over_a_held_directory_fails_at_its_deadline() {
     assert!(
         matches!(
             &refused,
-            Err(vera_embedded::HostError::StartElapsed { directory: named, .. })
+            Err(vera_embedded::Error::Host(vera_embedded::HostError::StartElapsed { directory: named, .. }))
                 if named == directory.path()
         ),
         "a start over a held directory fails at its deadline, got {refused:?}"
@@ -168,7 +170,12 @@ fn an_operator_policy_the_node_would_refuse_fails_the_start() {
     let refused = edge
         .block_on(HostedNode::start(config, &edge))
         .expect("the network runtime runs the start");
-    assert!(matches!(refused, Err(vera_embedded::HostError::Start(_))));
+    assert!(matches!(
+        refused,
+        Err(vera_embedded::Error::Host(vera_embedded::HostError::Start(
+            _
+        )))
+    ));
 }
 
 fn now() -> u64 {

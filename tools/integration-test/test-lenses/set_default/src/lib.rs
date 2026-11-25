@@ -1,11 +1,48 @@
 use std::cell::{BorrowError, BorrowMutError, Ref, RefCell, RefMut};
-use std::error::Error;
 
 use lens_sdk::error::LensError;
 use lens_sdk::StreamOption;
 use serde::Deserialize;
 
-lens_sdk::define!(PARAMETERS: Parameters, try_transform, try_inverse);
+lens_sdk::define!(PARAMETERS: Parameters, sdk_transform, sdk_inverse);
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Parameters(#[from] BorrowError),
+    #[error(transparent)]
+    Lens(#[from] LensError),
+    #[error(transparent)]
+    Sdk(#[from] lens_sdk::error::Error),
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+#[cfg_attr(
+    dylint_lib = "defra_code_shape",
+    expect(
+        erased_error_signature,
+        reason = "lens_sdk::next requires this exact boxed-error callback signature"
+    )
+)]
+fn sdk_transform(
+    rows: &mut dyn Iterator<Item = lens_sdk::Result<Option<Row>>>,
+) -> std::result::Result<StreamOption<Row>, Box<dyn std::error::Error>> {
+    try_transform(rows).map_err(Into::into)
+}
+
+#[cfg_attr(
+    dylint_lib = "defra_code_shape",
+    expect(
+        erased_error_signature,
+        reason = "lens_sdk::next requires this exact boxed-error callback signature"
+    )
+)]
+fn sdk_inverse(
+    rows: &mut dyn Iterator<Item = lens_sdk::Result<Option<Row>>>,
+) -> std::result::Result<StreamOption<Row>, Box<dyn std::error::Error>> {
+    try_inverse(rows).map_err(Into::into)
+}
 
 #[derive(Deserialize, Clone)]
 pub struct Parameters {
@@ -22,11 +59,11 @@ struct ParameterSlot(RefCell<Option<Parameters>>);
 unsafe impl Sync for ParameterSlot {}
 
 impl ParameterSlot {
-    fn read(&self) -> Result<Ref<'_, Option<Parameters>>, BorrowError> {
+    fn read(&self) -> std::result::Result<Ref<'_, Option<Parameters>>, BorrowError> {
         self.0.try_borrow()
     }
 
-    fn write(&self) -> Result<RefMut<'_, Option<Parameters>>, BorrowMutError> {
+    fn write(&self) -> std::result::Result<RefMut<'_, Option<Parameters>>, BorrowMutError> {
         self.0.try_borrow_mut()
     }
 }
@@ -35,7 +72,7 @@ static PARAMETERS: ParameterSlot = ParameterSlot(RefCell::new(None));
 
 fn try_transform(
     iter: &mut dyn Iterator<Item = lens_sdk::Result<Option<Row>>>,
-) -> Result<StreamOption<Row>, Box<dyn Error>> {
+) -> Result<StreamOption<Row>> {
     let params = PARAMETERS
         .read()?
         .clone()
@@ -57,7 +94,7 @@ fn try_transform(
 
 fn try_inverse(
     iter: &mut dyn Iterator<Item = lens_sdk::Result<Option<Row>>>,
-) -> Result<StreamOption<Row>, Box<dyn Error>> {
+) -> Result<StreamOption<Row>> {
     let params = PARAMETERS
         .read()?
         .clone()

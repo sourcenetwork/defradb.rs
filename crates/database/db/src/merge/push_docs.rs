@@ -89,7 +89,7 @@ pub async fn push_existing_docs<S, T>(
     se_options: PushExistingDocsSeOptions<'_>,
     matcher: &dyn p2p::replicator::ReplicationFilterMatcher,
     car_authority: &p2p::sync::HeadHintCarAuthority,
-) -> Result<(), String>
+) -> crate::Result<()>
 where
     S: Store + 'static,
     T: P2PTransport,
@@ -139,13 +139,13 @@ pub async fn push_existing_docs_by_id<S, T>(
     matcher: &dyn p2p::replicator::ReplicationFilterMatcher,
     car_authority: &p2p::sync::HeadHintCarAuthority,
     stop: &SelectedPushStop,
-) -> Result<(), String>
+) -> crate::Result<()>
 where
     S: Store + 'static,
     T: P2PTransport,
 {
     let collections = unique_collection_names(docs);
-    push_existing_docs_with_config_and_allowlist(
+    Ok(push_existing_docs_with_config_and_allowlist(
         transport,
         db,
         document_acp,
@@ -159,7 +159,7 @@ where
         Some(docs),
         stop,
     )
-    .await
+    .await?)
 }
 
 /// Push existing documents with explicit replay limits.
@@ -175,12 +175,12 @@ pub async fn push_existing_docs_with_config<S, T>(
     replay_config: ReplayPushConfig,
     matcher: &dyn p2p::replicator::ReplicationFilterMatcher,
     car_authority: &p2p::sync::HeadHintCarAuthority,
-) -> Result<(), String>
+) -> crate::Result<()>
 where
     S: Store + 'static,
     T: P2PTransport,
 {
-    push_existing_docs_with_config_and_allowlist(
+    Ok(push_existing_docs_with_config_and_allowlist(
         transport,
         db,
         document_acp,
@@ -194,7 +194,7 @@ where
         None,
         &SelectedPushStop::new(),
     )
-    .await
+    .await?)
 }
 
 /// Push existing documents, optionally restricted to an allowlist of
@@ -670,9 +670,9 @@ where
                                         &t, &gate, &deadline, &task_stop, &peer_key, &req,
                                     ).await
                                 } else {
-                                    gate.send_pushlog_with_admission(
+                                    gate.send_pushlog_with_admission_merge(
                                         &peer_key,
-                                        super::push_docs_replay::check_retry_admission(&retry_store, &pid),
+                                        super::push_docs_replay::check_retry_admission_merge(&retry_store, &pid),
                                         t.send_two_stream_request(&pid, req),
                                     ).await
                                 };
@@ -883,7 +883,8 @@ where
                 *incarnation,
                 &owned_replay_failures,
             )
-            .await?;
+            .await
+            .map_err(|error| error.to_string())?;
         }
         PushOwnership::Selected(pending) if !pending.is_empty() => {
             let mut reasons: Vec<_> = pending
@@ -1003,7 +1004,7 @@ where
                     .map(|(k, v)| (k.clone(), v.value().clone()))
                     .collect();
 
-                match coordinator.generate_artifacts(
+                match coordinator.generate_artifacts_se(
                     collection.collection_id(),
                     doc_id,
                     encrypted_indexes,
@@ -1065,7 +1066,7 @@ pub async fn retry_doc<S, T>(
     replicator: &p2p::ReplicatorInfo,
     matcher: &dyn p2p::replicator::ReplicationFilterMatcher,
     car_authority: &p2p::sync::HeadHintCarAuthority,
-) -> Result<(), String>
+) -> crate::Result<()>
 where
     S: Store + 'static,
     T: P2PTransport,
@@ -1086,14 +1087,16 @@ where
         {
             Some(doc_ref) => doc_ref.doc_short_id,
             None => {
-                return crate::merge::push_docs_common::complete_document_retry_if_absent(
-                    db,
-                    peer_id.as_str(),
-                    doc_id,
-                    collection_id,
-                    marker_generation,
-                )
-                .await;
+                return Ok(
+                    crate::merge::push_docs_common::complete_document_retry_if_absent(
+                        db,
+                        peer_id.as_str(),
+                        doc_id,
+                        collection_id,
+                        marker_generation,
+                    )
+                    .await?,
+                );
             }
         }
     };
@@ -1358,15 +1361,17 @@ where
                 block_data,
             );
             if p2p::signing::sign_with_transport(transport, &mut request).is_err() {
-                return Err(format!(
+                return Err(crate::Error::Other(format!(
                     "failed to sign replay block after {successful_blocks} successful block(s)"
-                ));
+                )));
             }
             if super::push_docs_replay::remaining_retry_after(&db.peerstore(), peer_id)
                 .await?
                 .is_some()
             {
-                return Err(p2p::error::RATE_LIMITED_MESSAGE.to_string());
+                return Err(crate::Error::Other(
+                    p2p::error::RATE_LIMITED_MESSAGE.to_string(),
+                ));
             }
             let sent =
                 super::push_docs_network::send_pushlog(self.network, transport, peer_id, request);
@@ -1374,13 +1379,13 @@ where
                 Ok(reply) if reply.err_message.is_some() => {
                     super::push_docs_replay::persist_retry_after(&db.peerstore(), peer_id, &reply)
                         .await?;
-                    return Err(format!(
+                    return Err(crate::Error::Other(format!(
                         "peer rejected replay after {successful_blocks} successful block(s): {}",
                         reply
                             .err_message
                             .as_deref()
                             .unwrap_or("unknown pushlog error")
-                    ));
+                    )));
                 }
                 Ok(_) => {
                     successful_blocks += 1;
@@ -1396,9 +1401,9 @@ where
                     } else {
                         "replay push failed"
                     };
-                    return Err(format!(
+                    return Err(crate::Error::Other(format!(
                         "{prefix} after {successful_blocks} successful block(s): {error}"
-                    ));
+                    )));
                 }
             }
         }
@@ -1418,7 +1423,7 @@ pub async fn retry_collection_commit<S, T>(
     collection_id: &str,
     marker_generation: u64,
     car_authority: &p2p::sync::HeadHintCarAuthority,
-) -> Result<(), String>
+) -> crate::Result<()>
 where
     S: Store + 'static,
     T: P2PTransport,
@@ -1456,40 +1461,50 @@ where
             block_data,
         );
         if p2p::signing::sign_with_transport(transport, &mut request).is_err() {
-            return Err(format!("failed to sign current collection head {cid}"));
+            return Err(crate::Error::Other(format!(
+                "failed to sign current collection head {cid}"
+            )));
         }
         if super::push_docs_replay::remaining_retry_after(&db.peerstore(), peer_id)
             .await?
             .is_some()
         {
-            return Err(p2p::error::RATE_LIMITED_MESSAGE.to_string());
+            return Err(crate::Error::Other(
+                p2p::error::RATE_LIMITED_MESSAGE.to_string(),
+            ));
         }
         let sent = super::push_docs_network::send_pushlog(&network, transport, peer_id, request);
         match sent.await {
             Ok(reply) if reply.err_message.is_some() => {
                 super::push_docs_replay::persist_retry_after(&db.peerstore(), peer_id, &reply)
                     .await?;
-                return Err(format!(
+                return Err(crate::Error::Other(format!(
                     "peer rejected current collection head {cid}: {}",
                     reply
                         .err_message
                         .as_deref()
                         .unwrap_or("unknown pushlog error")
-                ));
+                )));
             }
             Ok(_) => {}
-            Err(error) => return Err(format!("collection head {cid} push failed: {error}")),
+            Err(error) => {
+                return Err(crate::Error::Other(format!(
+                    "collection head {cid} push failed: {error}"
+                )))
+            }
         }
     }
     drop(txn);
-    crate::merge::push_docs_common::complete_collection_retry_if_current(
-        db,
-        peer_id.as_str(),
-        collection_id,
-        &heads,
-        marker_generation,
+    Ok(
+        crate::merge::push_docs_common::complete_collection_retry_if_current(
+            db,
+            peer_id.as_str(),
+            collection_id,
+            &heads,
+            marker_generation,
+        )
+        .await?,
     )
-    .await
 }
 
 #[cfg(test)]

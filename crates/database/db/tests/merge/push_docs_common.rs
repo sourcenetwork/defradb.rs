@@ -195,7 +195,7 @@ fn stale_retry_heads_cannot_clear_a_newer_document_marker() {
         )
         .await
         .unwrap_err();
-        assert!(error.contains("heads changed"));
+        assert!(error.to_string().contains("heads changed"));
         assert_eq!(
             peerstore.get_retry_documents(peer_id).await.unwrap().len(),
             1

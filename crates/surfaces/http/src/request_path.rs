@@ -28,7 +28,7 @@ impl Server {
         state: AppState,
         identity: ExtractIdentity,
         headers: &HeaderMap,
-    ) -> Result<Self, HttpError> {
+    ) -> crate::Result<Self> {
         let txn = txn_id_from_headers(headers)?
             .map(|id| {
                 id.parse()

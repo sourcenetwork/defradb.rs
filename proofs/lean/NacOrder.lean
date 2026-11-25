@@ -25,6 +25,21 @@ includes the P2P adapter's gate, crates/surfaces/p2p-adapter/src/pinc.rs
 the `get-p2p-peer-info` reads among them. The Rust checks are the testo
 scenarios `acp::nac::{add,update,delete}_document`,
 `update_document_with_filter`, `truncate_collection` and `get_p2p_peer_info`.
+HTTP operation implementations keep their original decisions in private
+_message helpers. Their trait methods wrap only the existing message into
+HttpError::Operation; the route unwraps that relay before its original status
+classifier. The caller, transaction binding, authority, permission order and
+side effects are unchanged. This model continues to own those decisions.
+NodeACP::transact in crates/engine/acp/src/nac/node_acp/transaction.rs owns only
+the outer ACP error and forwards the caller's typed value or refusal. The
+same callback, future and payload boxes move from crates/database/db/src/nac/write.rs
+NacManager::in_write to that facade, once each. ZanzibarStore::transact keeps
+its dyn-compatible caller-owned boxes. Downcasts happen without a new await.
+A bad committed value becomes ScopeValueType: the DB's armed RefreshGuard
+still withdraws the edge snapshot. A bad refusal becomes ScopeRefusalType:
+the DB disarms the guard as before, since nothing committed. Other errors,
+conflicts, no-scope outcomes, reload, publication and refresh are unchanged.
+No retry, store call, callback, transaction or authority decision moves.
 -/
 
 namespace NacOrder

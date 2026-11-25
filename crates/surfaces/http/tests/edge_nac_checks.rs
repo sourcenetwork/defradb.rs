@@ -32,7 +32,7 @@ impl NodeAcpOperations for Counting {
         &self,
         identity: &identity::Did,
         permission: NodePermission,
-    ) -> Result<bool, String> {
+    ) -> defra_http::Result<bool> {
         self.single.fetch_add(1, Ordering::SeqCst);
         self.inner.check_permission(identity, permission).await
     }
@@ -50,11 +50,10 @@ impl NodeAcpOperations for Counting {
         self.inner.get_status().await
     }
 
-    async fn enable(&self, owner: &identity::Did) -> Result<(), String> {
+    async fn enable(&self, owner: &identity::Did) -> defra_http::Result<()> {
         self.inner.enable(owner).await
     }
 }
-
 /// Posts a document as a caller holding `grants`, returning the status, the
 /// body and the calls the edge made: (batched, single).
 async fn add_document(grants: &[NodePermission]) -> (StatusCode, String, usize, usize) {

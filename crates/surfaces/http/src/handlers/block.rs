@@ -37,7 +37,7 @@ pub async fn signed_block(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Query(params): Query<SignedBlockParams>,
-) -> Result<Json<SignedBlockResponse>, HttpError> {
+) -> crate::Result<Json<SignedBlockResponse>> {
     require_permission(&state, &identity, NodePermission::SignatureVerify).await?;
     let (block_bytes, signature_bytes) = state
         .require_block()?
@@ -61,7 +61,7 @@ pub async fn verify_signature(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Query(params): Query<VerifySignatureParams>,
-) -> Result<StatusCode, HttpError> {
+) -> crate::Result<StatusCode> {
     require_permission(&state, &identity, NodePermission::SignatureVerify).await?;
 
     let client = state.require_block()?;

@@ -23,7 +23,8 @@ pub mod mpsc {
         use std::fmt;
 
         /// The receiver is gone; the value comes back.
-        #[derive(PartialEq, Eq, Clone, Copy)]
+        #[derive(PartialEq, Eq, Clone, Copy, thiserror::Error)]
+        #[error("channel closed")]
         pub struct SendError<T>(pub T);
 
         impl<T> fmt::Debug for SendError<T> {
@@ -32,20 +33,14 @@ pub mod mpsc {
             }
         }
 
-        impl<T> fmt::Display for SendError<T> {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("channel closed")
-            }
-        }
-
-        impl<T> std::error::Error for SendError<T> {}
-
         /// A send that never waits could not complete.
-        #[derive(PartialEq, Eq, Clone, Copy)]
+        #[derive(PartialEq, Eq, Clone, Copy, thiserror::Error)]
         pub enum TrySendError<T> {
             /// The channel is full.
+            #[error("no available capacity")]
             Full(T),
             /// The receiver is gone.
+            #[error("channel closed")]
             Closed(T),
         }
 
@@ -67,36 +62,16 @@ pub mod mpsc {
             }
         }
 
-        impl<T> fmt::Display for TrySendError<T> {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                match self {
-                    Self::Full(_) => f.write_str("no available capacity"),
-                    Self::Closed(_) => f.write_str("channel closed"),
-                }
-            }
-        }
-
-        impl<T> std::error::Error for TrySendError<T> {}
-
         /// A receive that never waits found nothing.
-        #[derive(PartialEq, Eq, Clone, Copy, Debug)]
+        #[derive(PartialEq, Eq, Clone, Copy, Debug, thiserror::Error)]
         pub enum TryRecvError {
             /// Nothing queued, senders remain.
+            #[error("receiving on an empty channel")]
             Empty,
             /// Nothing queued, no sender remains.
+            #[error("receiving on a closed channel")]
             Disconnected,
         }
-
-        impl fmt::Display for TryRecvError {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                match self {
-                    Self::Empty => f.write_str("receiving on an empty channel"),
-                    Self::Disconnected => f.write_str("receiving on a closed channel"),
-                }
-            }
-        }
-
-        impl std::error::Error for TryRecvError {}
     }
 
     use error::{SendError, TryRecvError, TrySendError};
@@ -113,6 +88,13 @@ pub mod mpsc {
     impl<T> Sender<T> {
         /// Waits for room, then queues `value`. Dropping the future before it
         /// completes drops the value.
+        #[cfg_attr(
+            all(dylint_lib = "defra_code_shape", not(test)),
+            expect(
+                crate_result,
+                reason = "mirrors nuclei Sender::send and returns the caller's unsent T"
+            )
+        )]
         pub fn send(&self, value: T) -> impl Future<Output = Result<(), SendError<T>>> + '_ {
             // futures keeps one waker per sender: two tasks waiting on a shared one would
             // overwrite each other's, so each send waits on a sender of its own.
@@ -135,6 +117,13 @@ pub mod mpsc {
         }
 
         /// Queues `value` if there is room now.
+        #[cfg_attr(
+            all(dylint_lib = "defra_code_shape", not(test)),
+            expect(
+                crate_result,
+                reason = "mirrors nuclei Sender::try_send and returns the caller's unsent T"
+            )
+        )]
         pub fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
             self.0.borrow_mut().try_send(value).map_err(|error| {
                 let full = error.is_full();
@@ -148,6 +137,13 @@ pub mod mpsc {
         }
 
         /// Takes a slot now if there is room, to send into later.
+        #[cfg_attr(
+            all(dylint_lib = "defra_code_shape", not(test)),
+            expect(
+                crate_result,
+                reason = "mirrors nuclei Sender::try_reserve and its typed capacity status"
+            )
+        )]
         pub fn try_reserve(&self) -> Result<Permit<'_, T>, TrySendError<()>> {
             let mut cx = Context::from_waker(noop_waker_ref());
             match self.0.borrow_mut().poll_ready(&mut cx) {
@@ -204,6 +200,13 @@ pub mod mpsc {
         }
 
         /// The next message if one is queued now.
+        #[cfg_attr(
+            all(dylint_lib = "defra_code_shape", not(test)),
+            expect(
+                crate_result,
+                reason = "mirrors nuclei channel try_recv and its typed empty or closed status"
+            )
+        )]
         pub fn try_recv(&mut self) -> Result<T, TryRecvError> {
             self.0.try_recv().map_err(|error| match error {
                 fmpsc::TryRecvError::Empty => TryRecvError::Empty,
@@ -231,44 +234,33 @@ pub mod oneshot {
 
     /// The error types of the channel.
     pub mod error {
-        use std::fmt;
-
         /// The sender was dropped without sending.
-        #[derive(Debug, Eq, PartialEq, Clone)]
+        #[derive(Debug, Eq, PartialEq, Clone, thiserror::Error)]
+        #[error("channel closed")]
         pub struct RecvError(pub(super) ());
 
-        impl fmt::Display for RecvError {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("channel closed")
-            }
-        }
-
-        impl std::error::Error for RecvError {}
-
         /// A receive that never waits found nothing.
-        #[derive(Debug, Eq, PartialEq, Clone)]
+        #[derive(Debug, Eq, PartialEq, Clone, thiserror::Error)]
         pub enum TryRecvError {
             /// Nothing sent yet.
+            #[error("channel empty")]
             Empty,
             /// The sender is gone, or the value was already received.
+            #[error("channel closed")]
             Closed,
         }
-
-        impl fmt::Display for TryRecvError {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                match self {
-                    Self::Empty => f.write_str("channel empty"),
-                    Self::Closed => f.write_str("channel closed"),
-                }
-            }
-        }
-
-        impl std::error::Error for TryRecvError {}
     }
 
     use error::{RecvError, TryRecvError};
 
     /// A channel for one value.
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(
+            crate_result,
+            reason = "mirrors nuclei oneshot::channel and its receiver completion status"
+        )
+    )]
     pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
         let (tx, rx) = foneshot::channel();
         (Sender(tx), Receiver(rx))
@@ -301,6 +293,13 @@ pub mod oneshot {
 
     impl<T> Receiver<T> {
         /// The value if it was sent already.
+        #[cfg_attr(
+            all(dylint_lib = "defra_code_shape", not(test)),
+            expect(
+                crate_result,
+                reason = "mirrors nuclei channel try_recv and its typed empty or closed status"
+            )
+        )]
         pub fn try_recv(&mut self) -> Result<T, TryRecvError> {
             match self.0.try_recv() {
                 Ok(Some(value)) => Ok(value),

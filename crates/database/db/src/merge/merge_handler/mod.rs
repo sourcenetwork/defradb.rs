@@ -359,7 +359,12 @@ where
     }
 
     /// Enforce the same parent-chain depth policy for every merge traversal.
-    pub fn ensure_merge_depth(
+    pub fn ensure_merge_depth(&self, cid: &Cid, depth: usize) -> crate::Result<()> {
+        self.ensure_merge_depth_merge(cid, depth)
+            .map_err(crate::Error::from)
+    }
+
+    pub(crate) fn ensure_merge_depth_merge(
         &self,
         cid: &Cid,
         depth: usize,

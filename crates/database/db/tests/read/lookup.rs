@@ -176,3 +176,70 @@ fn an_unknown_collection_is_an_error() {
     })
     .unwrap()
 }
+
+#[test]
+fn a_query_vector_width_error_keeps_its_engine_detail() {
+    workers::block_on(async {
+        let (db, index_id) = populated().await;
+        let fetcher = DbDocFetcher::new(db.new_txn(true).await.unwrap());
+        let error = fetcher
+            .vector_search(COLLECTION, index_id, &[1.0, 0.0], 5, None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "vector search: vector index holds 4-dimension vectors, got 2"
+        );
+    })
+    .unwrap();
+}
+
+fn unsupported_scan() -> query::planner::index_selection::IndexScanParams {
+    use query::planner::index_selection::{IndexScanParams, IndexScanType};
+    IndexScanParams {
+        index_name: "by_embedding".into(),
+        scan_type: IndexScanType::PrefixScan {
+            prefix_values: Vec::new(),
+            reverse: false,
+        },
+        limit: None,
+        offset: 0,
+        value_filter: None,
+        cursor_seek: None,
+    }
+}
+
+#[test]
+fn index_read_errors_keep_their_existing_context() {
+    workers::block_on(async {
+        let (db, _) = populated().await;
+        let fetchers: [Box<dyn DocFetcher>; 3] = [
+            Box::new(DbDocFetcher::new(db.new_txn(true).await.unwrap())),
+            Box::new(db::LensedDocFetcher::new(db.clone(), db.new_txn(true).await.unwrap(),
+                Arc::new(lens::MemoryTransformStore::new()))),
+            Box::new(db::LensedAutoCommitFetcher::new(db)),
+        ];
+        for fetcher in fetchers {
+            let error = fetcher.get_by_index_scan(COLLECTION, &unsupported_scan()).await
+                .expect_err("a vector index has no ordered entries");
+            assert_eq!(error.to_string(), "index error: scan_prefix is not supported on full-text or vector indexes: neither stores entries in key order");
+        }
+    }).unwrap();
+}
+
+#[test]
+fn streaming_index_errors_keep_their_unprefixed_detail() {
+    workers::block_on(async {
+        let (db, _) = populated().await;
+        let fetchers: [Box<dyn DocFetcher>; 2] = [
+            Box::new(db::LensedDocFetcher::new(db.clone(), db.new_txn(true).await.unwrap(),
+                Arc::new(lens::MemoryTransformStore::new()))),
+            Box::new(db::LensedAutoCommitFetcher::new(db)),
+        ];
+        for fetcher in fetchers {
+            let error = fetcher.stream_index_scan(COLLECTION, &unsupported_scan(), false).await
+                .err().expect("a vector index has no ordered stream");
+            assert_eq!(error.to_string(), "scan_prefix is not supported on full-text or vector indexes: neither stores entries in key order");
+        }
+    }).unwrap();
+}

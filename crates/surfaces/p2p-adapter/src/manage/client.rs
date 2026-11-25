@@ -66,6 +66,17 @@ where
         peer_id: &PeerId,
         op: ManageMutateOp,
         auth_token: Vec<u8>,
+    ) -> crate::Result<ManageReply> {
+        self.manage_network(peer_id, op, auth_token)
+            .await
+            .map_err(crate::Error::from)
+    }
+
+    pub(super) async fn manage_network(
+        &self,
+        peer_id: &PeerId,
+        op: ManageMutateOp,
+        auth_token: Vec<u8>,
     ) -> Result<ManageReply, Error> {
         let mut req = ManageRequest::new(op, auth_token);
 
@@ -87,6 +98,17 @@ where
     /// Send a read-only query op to `peer_id`. Same correlation + error mapping
     /// as [`ManageClient::manage`].
     pub async fn manage_query(
+        &self,
+        peer_id: &PeerId,
+        op: ManageQueryOp,
+        auth_token: Vec<u8>,
+    ) -> crate::Result<ManageQueryReply> {
+        self.manage_query_network(peer_id, op, auth_token)
+            .await
+            .map_err(crate::Error::from)
+    }
+
+    pub(super) async fn manage_query_network(
         &self,
         peer_id: &PeerId,
         op: ManageQueryOp,

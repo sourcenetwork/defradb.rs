@@ -180,7 +180,10 @@ fn malformed_v015_store_rolls_back_the_entire_migration() -> Result<()> {
             let database = db::DB::from_arc(Arc::clone(&store))?;
             let txn = database.new_txn(false).await?;
             let cid = LAST_LEGACY_COMPOSITE_HEAD.parse::<Cid>()?;
-            txn.blockstore()?.delete(&cid.to_bytes()).await?;
+            txn.blockstore()?
+                .delete(&cid.to_bytes())
+                .await
+                .map_err(db::Error::from)?;
             txn.commit().await?;
         }
 
@@ -201,20 +204,32 @@ fn malformed_v015_store_rolls_back_the_entire_migration() -> Result<()> {
         {
             let systemstore = txn.systemstore()?;
             assert!(
-                !systemstore.has(MIGRATION_MARKER).await?,
+                !systemstore
+                    .has(MIGRATION_MARKER)
+                    .await
+                    .map_err(db::Error::from)?,
                 "failed migration published its completion marker"
             );
             assert!(
-                !systemstore.has(b"/d/s/\x01").await?,
+                !systemstore
+                    .has(b"/d/s/\x01")
+                    .await
+                    .map_err(db::Error::from)?,
                 "failed migration leaked a short-ID mapping"
             );
             assert!(
-                !systemstore.has(b"/seq/doc").await?,
+                !systemstore
+                    .has(b"/seq/doc")
+                    .await
+                    .map_err(db::Error::from)?,
                 "failed migration advanced the short-ID sequence"
             );
             let legacy_key = format!("/d/{TASK_COLLECTION_ID}/{LAST_LEGACY_TASK_ID}");
             assert!(
-                txn.datastore()?.has(legacy_key.as_bytes()).await?,
+                txn.datastore()?
+                    .has(legacy_key.as_bytes())
+                    .await
+                    .map_err(db::Error::from)?,
                 "failed migration deleted a legacy document"
             );
         }

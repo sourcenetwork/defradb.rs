@@ -92,14 +92,14 @@ impl std::fmt::Debug for AppStateFields {
 
 impl AppState {
     /// Get P2P operations or return ServiceUnavailable error.
-    pub fn require_p2p(&self) -> Result<&Arc<dyn P2POperations>, crate::error::HttpError> {
+    pub fn require_p2p(&self) -> crate::Result<&Arc<dyn P2POperations>> {
         self.p2p
             .as_ref()
             .ok_or_else(|| crate::error::peer_refused(defra_p2p_adapter::peer::Error::NoP2P))
     }
 
     /// Get the management requester or return ServiceUnavailable error.
-    pub fn require_manage(&self) -> Result<&Arc<dyn ManageRequester>, crate::error::HttpError> {
+    pub fn require_manage(&self) -> crate::Result<&Arc<dyn ManageRequester>> {
         self.manage.as_ref().ok_or_else(|| {
             crate::error::HttpError::ServiceUnavailable(
                 "P2P management is not enabled. Start the server with P2P enabled to use this feature.".into()
@@ -108,7 +108,7 @@ impl AppState {
     }
 
     /// Get index operations or return ServiceUnavailable error.
-    pub fn require_index(&self) -> Result<&Arc<dyn IndexOperations>, crate::error::HttpError> {
+    pub fn require_index(&self) -> crate::Result<&Arc<dyn IndexOperations>> {
         self.index.as_ref().ok_or_else(|| {
             crate::error::HttpError::ServiceUnavailable(
                 "Index operations are not enabled. Start the server with indexing enabled to use this feature.".into()
@@ -154,7 +154,7 @@ impl AppState {
     /// Get collection management operations or return ServiceUnavailable error.
     pub fn require_collection_mgmt(
         &self,
-    ) -> Result<&Arc<dyn CollectionManagementOperations>, crate::error::HttpError> {
+    ) -> crate::Result<&Arc<dyn CollectionManagementOperations>> {
         self.collection_mgmt.as_ref().ok_or_else(|| {
             crate::error::HttpError::ServiceUnavailable(
                 "Collection management operations are not enabled.".into(),
@@ -190,7 +190,7 @@ impl AppState {
     }
 
     /// Get NAC operations or return ServiceUnavailable error.
-    pub fn require_nac(&self) -> Result<&Arc<dyn NodeAcpOperations>, crate::error::HttpError> {
+    pub fn require_nac(&self) -> crate::Result<&Arc<dyn NodeAcpOperations>> {
         self.nac.as_ref().ok_or_else(|| {
             crate::error::HttpError::ServiceUnavailable(
                 "NAC (Node Access Control) is not enabled. Start the server with --node-acp-enable to use this feature.".into()

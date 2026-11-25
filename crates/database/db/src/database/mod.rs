@@ -15,11 +15,14 @@ use identity::{Identity, RawIdentity};
 use kovan_map::HopscotchMap;
 use lens::TransformStore;
 use rapidhash::fast::RandomState;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use storage::corekv::{Key, Store};
 
 pub mod action;
+mod background;
+pub use background::Background;
 pub mod replication;
 pub(crate) mod spawn;
 pub mod storage_stats;
@@ -858,7 +861,7 @@ where
         let id = self.next_txn_id();
         let basic_txn = BasicTxn::new(&*self.store, id, readonly)
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
         Ok(self.new_db_txn(basic_txn).on_store(Arc::clone(&self.store)))
     }
 
@@ -887,8 +890,8 @@ where
     /// every handle it made of it before it returns.
     pub(crate) async fn read_lent<T, F, Fut>(&self, read: F) -> Result<T>
     where
-        F: FnOnce(crate::txn::LentTxn<S>) -> Fut,
-        Fut: std::future::Future<Output = T>,
+        F: ReadLentCallback<S, T, Fut>,
+        Fut: Future<Output = T>,
     {
         let txn = Arc::new(self.new_txn(true).await?);
         let output = read(Arc::clone(&txn)).await;
@@ -1042,7 +1045,7 @@ where
     /// If the function returns Err, the transaction is discarded.
     pub async fn with_txn<F, T>(&self, readonly: bool, f: F) -> Result<T>
     where
-        F: FnOnce(&DbTxn<S>) -> Result<T>,
+        F: WithTxnCallback<S, T>,
     {
         let txn = self.new_txn(readonly).await?;
         let result = f(&txn);
@@ -1071,8 +1074,8 @@ where
     /// If the function returns Err, the transaction is discarded.
     pub async fn with_txn_async<F, Fut, T>(&self, readonly: bool, f: F) -> Result<T>
     where
-        F: FnOnce(DbTxn<S>) -> Fut,
-        Fut: std::future::Future<Output = (DbTxn<S>, Result<T>)>,
+        F: WithTxnAsyncCallback<S, Fut, T>,
+        Fut: Future<Output = (DbTxn<S>, Result<T>)>,
     {
         let txn = self.new_txn(readonly).await?;
         let (txn, result) = f(txn).await;
@@ -1124,7 +1127,11 @@ where
 
     /// The pool this database's pool work runs on: its own, else the
     /// process's default pool ([`workers::default_pool`]).
-    pub fn pool_or_default(&self) -> std::result::Result<workers::Pool, workers::Error> {
+    pub fn pool_or_default(&self) -> Result<workers::Pool> {
+        Ok(self.resolve_pool()?)
+    }
+
+    pub(crate) fn resolve_pool(&self) -> workers::Result<workers::Pool> {
         self.options
             .pool
             .clone()
@@ -1231,6 +1238,49 @@ mod close_tests;
 pub(crate) struct ProjectionBinding {
     pub(crate) node_did: identity::Did,
     pub(crate) document_acp: Arc<dyn acp::DocumentACP>,
+}
+
+pub(crate) trait ReadLentCallback<S, T, Fut>: FnOnce(crate::txn::LentTxn<S>) -> Fut
+where
+    S: Store,
+    Fut: Future<Output = T>,
+{
+}
+
+impl<CallbackImplementation, S, T, Fut> ReadLentCallback<S, T, Fut> for CallbackImplementation
+where
+    S: Store,
+    Fut: Future<Output = T>,
+    CallbackImplementation: FnOnce(crate::txn::LentTxn<S>) -> Fut + ?Sized,
+{
+}
+
+pub trait WithTxnCallback<S, T>: FnOnce(&DbTxn<S>) -> Result<T>
+where
+    S: Store,
+{
+}
+
+impl<CallbackImplementation, S, T> WithTxnCallback<S, T> for CallbackImplementation
+where
+    S: Store,
+    CallbackImplementation: FnOnce(&DbTxn<S>) -> Result<T> + ?Sized,
+{
+}
+
+pub trait WithTxnAsyncCallback<S, Fut, T>: FnOnce(DbTxn<S>) -> Fut
+where
+    S: Store,
+    Fut: Future<Output = (DbTxn<S>, Result<T>)>,
+{
+}
+
+impl<CallbackImplementation, S, Fut, T> WithTxnAsyncCallback<S, Fut, T> for CallbackImplementation
+where
+    S: Store,
+    Fut: Future<Output = (DbTxn<S>, Result<T>)>,
+    CallbackImplementation: FnOnce(DbTxn<S>) -> Fut + ?Sized,
+{
 }
 
 #[cfg(test)]

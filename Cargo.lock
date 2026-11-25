@@ -5828,6 +5828,7 @@ dependencies = [
  "lens",
  "nuclei",
  "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -8231,6 +8232,7 @@ dependencies = [
  "rapidhash",
  "schema",
  "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -12389,6 +12391,7 @@ dependencies = [
  "libc",
  "rapidhash",
  "regolith",
+ "thiserror 2.0.21",
  "tracing",
 ]
 

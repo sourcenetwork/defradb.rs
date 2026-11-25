@@ -19,7 +19,7 @@ use kms::{
 async fn on_pool<S, T, F, Fut>(db: Arc<crate::DB<S>>, read: F) -> kms::Result<T>
 where
     S: storage::corekv::Store + Send + Sync + 'static,
-    F: FnOnce(Arc<crate::DB<S>>) -> Fut + MaybeSend + 'static,
+    F: OnPoolCallback<S, T, Fut> + MaybeSend + 'static,
     Fut: Future<Output = kms::Result<T>> + 'static,
     T: MaybeSend + 'static,
 {
@@ -267,18 +267,36 @@ impl NodeAcpRead for DbNodeAcpRead {
         &self,
         identity: &identity::Did,
         permission: &str,
-    ) -> acp::Result<bool> {
+    ) -> kms::Result<bool> {
         let perm = match permission {
             "read-document" => acp::nac::NodePermission::DocumentRead,
             other => {
                 return Err(acp::Error::PermissionDenied(format!(
                     "unknown node permission {other}"
-                )))
+                ))
+                .into())
             }
         };
         self.nac
             .check_permission(identity, perm)
             .await
-            .map_err(|e| acp::Error::Storage(e.to_string()))
+            .map_err(|e| kms::Error::from(acp::Error::Storage(e.to_string())))
     }
+}
+
+trait OnPoolCallback<S, T, Fut>: FnOnce(Arc<crate::DB<S>>) -> Fut
+where
+    S: storage::corekv::Store + Send + Sync + 'static,
+    Fut: Future<Output = kms::Result<T>> + 'static,
+    T: MaybeSend + 'static,
+{
+}
+
+impl<CallbackImplementation, S, T, Fut> OnPoolCallback<S, T, Fut> for CallbackImplementation
+where
+    S: storage::corekv::Store + Send + Sync + 'static,
+    Fut: Future<Output = kms::Result<T>> + 'static,
+    T: MaybeSend + 'static,
+    CallbackImplementation: FnOnce(Arc<crate::DB<S>>) -> Fut + ?Sized,
+{
 }

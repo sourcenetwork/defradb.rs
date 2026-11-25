@@ -181,9 +181,7 @@ where
                 })))?;
             }
         }
-        let (io, callbacks) = txn
-            .into_retry_attempt()
-            .map_err(crate::error::Error::Storage)?;
+        let (io, callbacks) = txn.into_retry_attempt().map_err(MergeError::Database)?;
         retry
             .finish_attempt_io(io, callbacks)
             .map_err(|error| MergeError::Database(crate::error::Error::Storage(error)))?;

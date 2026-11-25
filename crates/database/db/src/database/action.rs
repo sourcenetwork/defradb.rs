@@ -132,7 +132,7 @@ fn action_record_keys(collection_id: &str, action: Action, subject: &str) -> [Ve
 
 async fn delete_keys(systemstore: &datastore::NamespaceView, keys: &[Vec<u8>]) -> Result<()> {
     for key in keys {
-        systemstore.delete(key).await.map_err(Error::Storage)?;
+        systemstore.delete(key).await.map_err(Error::from)?;
     }
     Ok(())
 }
@@ -178,11 +178,11 @@ pub(crate) async fn stage_action_failure(
     systemstore
         .set(&status_key, &encode_status(ActionStatus::ERRORED))
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
     systemstore
         .set(&reason_key, reason.as_bytes())
         .await
-        .map_err(Error::Storage)
+        .map_err(Error::from)
 }
 
 impl Drop for ActionExecutionLease {
@@ -400,7 +400,7 @@ pub(crate) async fn action_executions(
     let mut iter = systemstore
         .iterator(IterOptions::new().with_prefix(ActionStatusKey::prefix()))
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
     let pairs = iter.collect_all().await.map_err(Error::Storage)?;
     iter.close().await.map_err(Error::Storage)?;
 
@@ -441,7 +441,7 @@ async fn action_reason(
     Ok(systemstore
         .get_parts(&reason_key, &[])
         .await
-        .map_err(Error::Storage)?
+        .map_err(Error::from)?
         .map(|value| String::from_utf8_lossy(&value).into_owned())
         .unwrap_or_default())
 }
@@ -500,7 +500,7 @@ async fn index_action_records(
             )),
         )
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
     let pairs = iter.collect_all().await.map_err(Error::Storage)?;
     iter.close().await.map_err(Error::Storage)?;
 

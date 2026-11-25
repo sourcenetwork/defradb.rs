@@ -6,7 +6,7 @@ use query::runner::FetchByIdsResult;
 use storage::corekv::Store;
 use tracing::{debug, trace};
 
-use crate::collection::loader::get_collection_with_lazy_load;
+use crate::collection::loader::get_collection_with_lazy_load_query;
 
 use super::LensedDocFetcher;
 
@@ -22,7 +22,7 @@ where
         deciding_on: Option<&rapidhash::RapidHashSet<String>>,
     ) -> query::error::Result<Vec<Document>> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         // Check if collection has migrations by loading full version history (matching Go)
         let (_, has_migrations) = self.load_versions_and_check_migrations(&collection).await?;
@@ -68,7 +68,7 @@ where
         let mut processed_docs = Vec::with_capacity(docs.len());
         for doc in docs {
             let processed = self
-                .process_document(doc, &collection, &datastore, has_migrations)
+                .process_document_query(doc, &collection, &datastore, has_migrations)
                 .await?;
             processed_docs.push(processed);
         }
@@ -91,7 +91,7 @@ where
         show_deleted: bool,
     ) -> query::error::Result<Vec<(Document, bool)>> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         // Check if collection has migrations by loading full version history (matching Go)
         let (_, has_migrations) = self.load_versions_and_check_migrations(&collection).await?;
@@ -105,7 +105,7 @@ where
         let mut processed_docs = Vec::with_capacity(docs_with_status.len());
         for (doc, is_deleted) in docs_with_status {
             let processed = self
-                .process_document(doc, &collection, &datastore, has_migrations)
+                .process_document_query(doc, &collection, &datastore, has_migrations)
                 .await?;
             processed_docs.push((processed, is_deleted));
         }
@@ -129,7 +129,7 @@ where
         fields: &rapidhash::RapidHashSet<String>,
     ) -> query::error::Result<Option<FetchByIdsResult>> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
         let storage_error = |error: crate::error::Error| {
             query::error::QueryError::execution(format!("storage error: {error}"))
         };
@@ -197,7 +197,7 @@ where
         projection: Option<&rapidhash::RapidHashSet<String>>,
     ) -> query::error::Result<FetchByIdsResult> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         let mut docs = Vec::new();
         let mut missing_ids = Vec::new();
@@ -284,7 +284,7 @@ where
         let mut processed_docs = Vec::with_capacity(docs.len());
         for doc in docs {
             let processed = self
-                .process_document(doc, collection, datastore, has_migrations)
+                .process_document_query(doc, collection, datastore, has_migrations)
                 .await?;
             processed_docs.push(processed);
         }
@@ -308,7 +308,7 @@ where
         value: &str,
     ) -> query::error::Result<Vec<Document>> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         // Check if collection has migrations by loading full version history (matching Go)
         let (_, has_migrations) = self.load_versions_and_check_migrations(&collection).await?;
@@ -340,7 +340,7 @@ where
         let mut processed_docs = Vec::new();
         for doc in all_docs {
             let processed = self
-                .process_document(doc, &collection, &datastore, has_migrations)
+                .process_document_query(doc, &collection, &datastore, has_migrations)
                 .await?;
             let is_match = processed
                 .get(field_name)

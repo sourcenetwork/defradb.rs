@@ -128,7 +128,7 @@ impl BlockSyncCompletionTracker {
 
     /// Apply `f` to a copy of the state and publish it. `f` may run more than
     /// once under contention, so it must stay pure.
-    fn update<R>(&self, mut f: impl FnMut(&mut BlockSyncCompletionState) -> R) -> R {
+    fn update<R>(&self, mut f: impl UpdateCallback<R>) -> R {
         loop {
             let current = self.state.load();
             let mut next = BlockSyncCompletionState::clone(&current);
@@ -321,6 +321,13 @@ where
 
         Ok(true)
     }
+}
+
+trait UpdateCallback<R>: FnMut(&mut BlockSyncCompletionState) -> R {}
+
+impl<CallbackImplementation, R> UpdateCallback<R> for CallbackImplementation where
+    CallbackImplementation: FnMut(&mut BlockSyncCompletionState) -> R + ?Sized
+{
 }
 
 #[cfg(test)]

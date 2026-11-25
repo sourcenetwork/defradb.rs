@@ -12,6 +12,9 @@ mod lifecycle;
 mod operations;
 mod snapshot;
 mod source;
+mod transaction;
+
+pub use transaction::ScopeTry;
 
 use std::sync::Arc;
 use storage::corekv::MaybeSendSync;
@@ -91,17 +94,8 @@ where
     pub async fn begin_scope(
         &self,
         readonly: bool,
-    ) -> zanzibar::error::Result<Option<Box<dyn zanzibar::store::ZanzibarScope>>> {
-        self.store.begin_scope(readonly).await
-    }
-
-    /// [`ZanzibarStore::transact`] on this NodeACP's store.
-    pub async fn transact(
-        &self,
-        max_attempts: u32,
-        attempt: zanzibar::store::ScopeAttempt,
-    ) -> zanzibar::error::Result<Option<zanzibar::store::ScopeOutcome>> {
-        self.store.transact(max_attempts, attempt).await
+    ) -> crate::Result<Option<Box<dyn zanzibar::store::ZanzibarScope>>> {
+        self.store.begin_scope(readonly).await.map_err(Error::Scope)
     }
 
     /// Take the status and owner a committed write left, as read by the
@@ -157,7 +151,8 @@ where
         let configured = if self.engine.snapshot().lookup.has_policy(NODE_POLICY_ID) {
             self.store.has_policy(NODE_POLICY_ID).await?
         } else if let Some(policy) = self.store.get_policy(NODE_POLICY_ID).await? {
-            validate_node_policy(&policy).map_err(Error::InvalidPolicy)?;
+            validate_node_policy(&policy)
+                .map_err(|error| Error::InvalidPolicy(error.to_string()))?;
             self.engine.edit(|engine| engine.add_policy(&policy));
             true
         } else {

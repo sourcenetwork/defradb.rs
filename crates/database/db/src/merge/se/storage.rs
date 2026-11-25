@@ -45,7 +45,15 @@ impl FieldQuery {
 ///
 /// * `store` - The datastore to write to
 /// * `artifacts` - Artifacts to store
-pub async fn store_artifacts<S>(store: &mut S, artifacts: &[Artifact]) -> Result<()>
+pub async fn store_artifacts<S>(store: &mut S, artifacts: &[Artifact]) -> crate::Result<()>
+where
+    S: Writer,
+{
+    store_artifacts_se(store, artifacts)
+        .await
+        .map_err(crate::Error::SeArtifactStorage)
+}
+pub(crate) async fn store_artifacts_se<S>(store: &mut S, artifacts: &[Artifact]) -> Result<()>
 where
     S: Writer,
 {
@@ -79,6 +87,18 @@ where
 ///
 /// Document IDs that match all queries.
 pub async fn fetch_doc_ids<S>(
+    store: &S,
+    collection_id: &str,
+    queries: &[FieldQuery],
+) -> crate::Result<Vec<String>>
+where
+    S: Reader,
+{
+    fetch_doc_ids_se(store, collection_id, queries)
+        .await
+        .map_err(crate::Error::SeArtifactStorage)
+}
+pub(crate) async fn fetch_doc_ids_se<S>(
     store: &S,
     collection_id: &str,
     queries: &[FieldQuery],

@@ -294,7 +294,10 @@ pub(crate) fn validate_select(select: &Select, collection: &CollectionVersion) -
     Ok(())
 }
 
-fn validate_filter_fields(filter: &Filter, field_exists: &dyn Fn(&str) -> bool) -> Result<()> {
+fn validate_filter_fields(
+    filter: &Filter,
+    field_exists: &dyn ValidateFilterFieldsCallback,
+) -> Result<()> {
     for key in filter.conditions().keys() {
         // Skip logical operators and special filter directives
         if key == "_and" || key == "_or" || key == "_not" || key == "_alias" {

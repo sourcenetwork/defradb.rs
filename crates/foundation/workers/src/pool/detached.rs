@@ -11,7 +11,6 @@
 use std::future::Future;
 
 use super::{default_pool, Pool, Submit, Target};
-use crate::Error;
 
 /// Runs the future `make` builds to its end: on the calling worker when
 /// called on one; otherwise on `pool`, or on the process's default pool
@@ -31,9 +30,9 @@ pub fn spawn<F, Fut>(
     pool: Option<&Pool>,
     name: &'static str,
     make: F,
-) -> Result<crate::Completion<Fut::Output>, Error>
+) -> crate::Result<crate::Completion<Fut::Output>>
 where
-    F: FnOnce() -> Fut + Send + 'static,
+    F: crate::TaskFactory<Future = Fut> + Send + 'static,
     Fut: Future + 'static,
     Fut::Output: Send + 'static,
 {
@@ -69,9 +68,9 @@ pub async fn run_on<F, Fut>(
     pool: Option<&Pool>,
     target: Target,
     make: F,
-) -> Result<Fut::Output, Error>
+) -> crate::Result<Fut::Output>
 where
-    F: FnOnce() -> Fut + Send + 'static,
+    F: crate::TaskFactory<Future = Fut> + Send + 'static,
     Fut: Future + 'static,
     Fut::Output: Send + 'static,
 {
@@ -94,9 +93,9 @@ where
 /// # Ok(())
 /// # }
 /// ```
-pub fn spawn_detached<F, Fut>(pool: Option<&Pool>, name: &'static str, make: F) -> Result<(), Error>
+pub fn spawn_detached<F, Fut>(pool: Option<&Pool>, name: &'static str, make: F) -> crate::Result<()>
 where
-    F: FnOnce() -> Fut + Send + 'static,
+    F: crate::TaskFactory<Future = Fut> + Send + 'static,
     Fut: Future<Output = ()> + 'static,
 {
     spawn(pool, name, make).map(drop)
@@ -109,9 +108,9 @@ pub(super) fn submit_now<F, Fut>(
     target: Target,
     options: Submit,
     make: F,
-) -> Result<crate::Completion<Fut::Output>, Error>
+) -> crate::Result<crate::Completion<Fut::Output>>
 where
-    F: FnOnce() -> Fut + Send + 'static,
+    F: crate::TaskFactory<Future = Fut> + Send + 'static,
     Fut: Future + 'static,
     Fut::Output: Send + 'static,
 {
@@ -132,9 +131,9 @@ fn wait_for_room<F, Fut>(
     target: Target,
     options: Submit,
     make: F,
-) -> Result<crate::Completion<Fut::Output>, Error>
+) -> crate::Result<crate::Completion<Fut::Output>>
 where
-    F: FnOnce() -> Fut + Send + 'static,
+    F: crate::TaskFactory<Future = Fut> + Send + 'static,
     Fut: Future + 'static,
     Fut::Output: Send + 'static,
 {
@@ -148,13 +147,13 @@ fn wait_for_room<F, Fut>(
     _target: Target,
     _options: Submit,
     _make: F,
-) -> Result<crate::Completion<Fut::Output>, Error>
+) -> crate::Result<crate::Completion<Fut::Output>>
 where
-    F: FnOnce() -> Fut + Send + 'static,
+    F: crate::TaskFactory<Future = Fut> + Send + 'static,
     Fut: Future + 'static,
     Fut::Output: Send + 'static,
 {
-    Err(Error::Full)
+    Err(crate::Error::Full)
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]

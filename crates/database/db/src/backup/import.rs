@@ -54,7 +54,7 @@ pub async fn import_database<S>(
     database: &Arc<DB<S>>,
     runner: &Arc<dyn query::QueryExecutor>,
     data: &str,
-) -> Result<ImportStats, BackupError>
+) -> crate::Result<ImportStats>
 where
     S: Store + 'static,
 {
@@ -94,13 +94,16 @@ pub async fn import_database_as<S>(
     database: &Arc<DB<S>>,
     host: &dyn ImportHost,
     data: &str,
-) -> Result<ImportStats, BackupError>
+) -> crate::Result<ImportStats>
 where
     S: Store + 'static,
 {
     import(context, database, host, data)
         .await
-        .map_err(BackupError::Import)
+        .map_err(|error| match error {
+            crate::Error::Other(message) => BackupError::Import(message).into(),
+            error => error,
+        })
 }
 
 async fn import<S>(
@@ -108,19 +111,18 @@ async fn import<S>(
     database: &Arc<DB<S>>,
     host: &dyn ImportHost,
     data: &str,
-) -> Result<ImportStats, String>
+) -> crate::Result<ImportStats>
 where
     S: Store + 'static,
 {
-    let parsed: JsonValue =
-        serde_json::from_str(data).map_err(|e| format!("failed to parse JSON: {}", e))?;
+    let parsed: JsonValue = serde_json::from_str(data).map_err(BackupError::ImportJson)?;
 
     let root = match parsed.as_object() {
         Some(obj) => obj,
         None => {
-            return Err(
+            return Err(crate::Error::Other(
                 "invalid JSON: expected JSON object at root, got array or primitive".to_string(),
-            )
+            ));
         }
     };
 
@@ -171,10 +173,10 @@ where
         let docs = match docs_value.as_array() {
             Some(arr) => arr,
             None => {
-                return Err(format!(
+                return Err(crate::Error::Other(format!(
                     "invalid JSON: expected JSON array for collection '{}', got object",
                     collection_name
-                ))
+                )));
             }
         };
 
@@ -187,10 +189,10 @@ where
                         continue;
                     }
                     if !valid_field_names.contains(&key.as_str()) {
-                        return Err(format!(
+                        return Err(crate::Error::Other(format!(
                             "failed to create document in '{}': the given field does not exist. Name: {}",
                             collection_name, key
-                        ));
+                        )));
                     }
                 }
             }
@@ -259,10 +261,10 @@ where
                 Document::from_map(doc_map.clone().into_iter().collect(), schema.clone())
             {
                 save(host, database, &known, &target, &mut batch, &mut imported).await?;
-                return Err(format!(
+                return Err(crate::Error::Other(format!(
                     "failed to create document in '{}': {}",
                     collection_name, e
-                ));
+                )));
             }
 
             batch.push(Gathered {

@@ -323,7 +323,7 @@ where
     ) -> P2PResult<Vec<bool>> {
         db::merge::replication_acknowledged(&self.db, peer_id, collection_name, doc_ids)
             .await
-            .map_err(P2PError::internal)
+            .map_err(|error| P2PError::internal(error.to_string()))
     }
 
     async fn document_heads_acknowledged(
@@ -334,7 +334,7 @@ where
     ) -> P2PResult<Vec<bool>> {
         db::merge::document_heads_acknowledged(&self.db, peer_id, collection_name, doc_ids)
             .await
-            .map_err(P2PError::internal)
+            .map_err(|error| P2PError::internal(error.to_string()))
     }
 
     async fn push_existing_docs(
@@ -368,7 +368,7 @@ where
             &self.car_authority,
         )
         .await
-        .map_err(P2PError::from)
+        .map_err(|error| P2PError::from(error.to_string()))
     }
 
     async fn push_existing_docs_by_id(
@@ -395,7 +395,7 @@ where
             stop,
         )
         .await
-        .map_err(P2PError::from)
+        .map_err(|error| P2PError::from(error.to_string()))
     }
 
     async fn retry_doc(
@@ -456,7 +456,7 @@ where
             &self.car_authority,
         )
         .await
-        .map_err(P2PError::from)
+        .map_err(|error| P2PError::from(error.to_string()))
     }
 
     async fn retry_collection_commit(
@@ -474,13 +474,13 @@ where
             &self.car_authority,
         )
         .await
-        .map_err(P2PError::from)
+        .map_err(|error| P2PError::from(error.to_string()))
     }
 
     async fn load_document_head_blocks(&self, doc_id: &str) -> P2PResult<Vec<(Cid, Bytes)>> {
         db::merge::load_document_head_blocks(&self.db, doc_id)
             .await
-            .map_err(P2PError::internal)
+            .map_err(|error| P2PError::internal(error.to_string()))
     }
 
     async fn load_doc_creator_did(
@@ -590,7 +590,7 @@ where
                 collection_id,
                 filter,
             )
-            .map_err(P2PError::invalid_input)?;
+            .map_err(|error| P2PError::invalid_input(error.to_string()))?;
         }
         Ok(())
     }
