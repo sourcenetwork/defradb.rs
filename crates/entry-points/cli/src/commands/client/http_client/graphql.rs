@@ -14,12 +14,13 @@ impl HttpClient {
         &self,
         query: &str,
         variables: Option<JsonValue>,
+        operation_name: Option<String>,
         txn_id: Option<String>,
     ) -> Result<super::GraphQLResponse> {
         let request = GraphQLRequest {
             query: query.to_string(),
             variables,
-            operation_name: None,
+            operation_name,
             txn_id: None,
         };
 
