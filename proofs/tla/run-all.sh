@@ -3,7 +3,7 @@
 # Each invocation gets private TLC state and output directories. Exits non-zero
 # if any verdict does not match, including a worker that fails to run TLC.
 set -uo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")"
+cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
 
 # The runs are discovered, not listed: every top-level *.cfg here is a run of
 # <module> expecting <verdict>, one of GREEN (no error), RED (an invariant is
