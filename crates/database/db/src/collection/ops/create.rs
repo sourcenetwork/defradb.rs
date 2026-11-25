@@ -260,10 +260,7 @@ where
             .await
             .map_err(Error::Storage)?;
 
-        txn.datastore()?
-            .project_document(&name, "")
-            .await
-            .map_err(Error::Storage)?;
+        crate::document_projection::project_document(&(txn.datastore()?), &name, "").await?;
 
         // Publish the process-wide head only after this transaction commits.
         if let Ok(cid) = cid::Cid::try_from(version_id.as_str()) {

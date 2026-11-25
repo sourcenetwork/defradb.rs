@@ -227,10 +227,12 @@ where
                 .await?;
             }
 
-            datastore
-                .project_document(collection.name(), &canonical_doc_id.to_string())
-                .await
-                .map_err(Error::Storage)?;
+            crate::document_projection::project_document(
+                &datastore,
+                collection.name(),
+                &canonical_doc_id.to_string(),
+            )
+            .await?;
 
             let heads = crate::block::heads::document::load(&headstore, doc_short_id)
                 .await

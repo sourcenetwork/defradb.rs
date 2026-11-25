@@ -76,10 +76,7 @@ where
             .await
             .map_err(Error::Storage)?;
 
-        txn.datastore()?
-            .project_document(name, "")
-            .await
-            .map_err(Error::Storage)?;
+        crate::document_projection::project_document(&(txn.datastore()?), name, "").await?;
 
         // 3. Delete the version index entry from /collection/version/{collection_id}/{version_id}
         let version_index_key = CollectionVersionKey::new(&collection_id, &version_id);

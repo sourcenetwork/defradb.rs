@@ -596,11 +596,7 @@ impl BoundProjection {
             nac,
         }
     }
-}
 
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl datastore::DocumentMutationProjector for BoundProjection {
     fn genesis_read_access(
         &self,
         collection: &str,
@@ -611,7 +607,7 @@ impl datastore::DocumentMutationProjector for BoundProjection {
             .genesis_read_access(collection, policy, resource)
     }
 
-    async fn source_changed(&self, view: &NamespaceView) -> Result<()> {
+    async fn source_changed(&self, view: &NamespaceView) -> crate::Result<()> {
         self.projector
             .source_changed(&DocumentMutationContext {
                 view,
@@ -624,9 +620,10 @@ impl datastore::DocumentMutationProjector for BoundProjection {
                 reconciling: false,
             })
             .await
+            .map_err(crate::Error::from)
     }
 
-    async fn reconcile(&self, view: &NamespaceView) -> Result<()> {
+    pub(crate) async fn reconcile(&self, view: &NamespaceView) -> crate::Result<()> {
         self.projector
             .reconcile(&DocumentMutationContext {
                 view,
@@ -639,9 +636,10 @@ impl datastore::DocumentMutationProjector for BoundProjection {
                 reconciling: true,
             })
             .await
+            .map_err(crate::Error::from)
     }
 
-    async fn project(&self, view: &NamespaceView, collection: &str, doc_id: &str) -> Result<()> {
+    async fn project(&self, view: &NamespaceView, collection: &str, doc_id: &str) -> crate::Result<()> {
         self.projector
             .project(
                 &DocumentMutationContext {
@@ -674,5 +672,51 @@ impl datastore::DocumentMutationProjector for BoundProjection {
                 doc_id,
             )
             .await
+            .map_err(crate::Error::from)
     }
+}
+
+fn bound(view: &NamespaceView) -> crate::Result<Option<&BoundProjection>> {
+    match view.owner_context() {
+        None => Ok(None),
+        Some(owner) => (owner as &dyn std::any::Any)
+            .downcast_ref::<BoundProjection>()
+            .map(Some)
+            .ok_or(crate::Error::ForeignProjectionOwner),
+    }
+}
+
+pub(crate) fn genesis_read_access(
+    view: &NamespaceView,
+    collection: &str,
+    policy: &str,
+    resource: &str,
+) -> crate::Result<Option<datastore::multistore::GenesisReadAccess>> {
+    Ok(bound(view)?
+        .and_then(|projector| projector.genesis_read_access(collection, policy, resource)))
+}
+
+/// Whether this transaction has an owner context to dispatch or refuse.
+pub fn has_document_projector(view: &NamespaceView) -> bool {
+    view.owner_context().is_some()
+}
+
+/// Run the database's document projector inside this view's transaction.
+pub async fn project_document(
+    view: &NamespaceView,
+    collection: &str,
+    doc_id: &str,
+) -> crate::Result<()> {
+    if let Some(projector) = bound(view)? {
+        projector.project(view, collection, doc_id).await?;
+    }
+    Ok(())
+}
+
+/// Reconcile trusted host sources inside this view's transaction.
+pub async fn project_host_source_change(view: &NamespaceView) -> crate::Result<()> {
+    if let Some(projector) = bound(view)? {
+        projector.source_changed(view).await?;
+    }
+    Ok(())
 }

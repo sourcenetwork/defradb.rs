@@ -532,10 +532,16 @@ where
                 )
                 .await
                 .map_err(index_error)?;
-                datastore
-                    .project_document(collection.name(), &record.doc_id)
-                    .await
-                    .map_err(storage)?;
+                crate::document_projection::project_document(
+                    &datastore,
+                    collection.name(),
+                    &record.doc_id,
+                )
+                .await
+                .map_err(|error| match error {
+                    crate::Error::Storage(source) => storage(source),
+                    other => MergeError::Database(other),
+                })?;
             }
         }
         systemstore.delete(key).await.map_err(storage)?;

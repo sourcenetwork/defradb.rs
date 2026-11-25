@@ -639,10 +639,8 @@ impl Collection {
         // Store schema version
         self.store_version(datastore, doc_short_id).await?;
 
-        datastore
-            .project_document(self.name(), &doc_id.to_string())
-            .await
-            .map_err(Error::Storage)?;
+        crate::document_projection::project_document(datastore, self.name(), &doc_id.to_string())
+            .await?;
 
         Ok(doc_id)
     }
@@ -689,10 +687,8 @@ impl Collection {
         // Update schema version to current collection version
         self.store_version(datastore, doc_short_id).await?;
 
-        datastore
-            .project_document(self.name(), &doc_id.to_string())
-            .await
-            .map_err(Error::Storage)?;
+        crate::document_projection::project_document(datastore, self.name(), &doc_id.to_string())
+            .await?;
 
         Ok(())
     }
@@ -714,7 +710,7 @@ impl Collection {
             return Ok(false);
         }
 
-        let projected_id = if datastore.has_document_projector() {
+        let projected_id = if crate::document_projection::has_document_projector(datastore) {
             let systemstore = datastore.sibling(storage::namespace::Namespace::Systemstore);
             Some(
                 crate::docid::map::get_doc_id(&systemstore, doc_short_id)
@@ -745,10 +741,7 @@ impl Collection {
         self.delete_version(datastore, doc_short_id).await?;
 
         if let Some(doc_id) = projected_id {
-            datastore
-                .project_document(self.name(), &doc_id)
-                .await
-                .map_err(Error::Storage)?;
+            crate::document_projection::project_document(datastore, self.name(), &doc_id).await?;
         }
 
         Ok(true)
@@ -803,10 +796,8 @@ impl Collection {
         let doc_id = self
             .save_with_datastore_priorities(datastore, doc, doc_short_id, None)
             .await?;
-        datastore
-            .project_document(self.name(), &doc_id.to_string())
-            .await
-            .map_err(Error::Storage)?;
+        crate::document_projection::project_document(datastore, self.name(), &doc_id.to_string())
+            .await?;
         Ok(doc_id)
     }
 
