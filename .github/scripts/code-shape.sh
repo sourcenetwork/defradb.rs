@@ -11,7 +11,7 @@ if [[ "$tool_root" != /* ]]; then
 fi
 export PATH="$tool_root/bin:$PATH"
 cd "$root"
-mode="${1:-preview}"
+mode="${1:-native}"
 
 tools_installed() {
     local installed
@@ -103,23 +103,18 @@ case "$mode" in
         check_ui
         lint --workspace -- --all-targets --locked
         lint --workspace -- --all-targets --locked \
-            --features cli/iroh,cli/vera,cli/model-trace,cli/embedded-vera,cli/otel
+            --features cli/release-full,cli/model-trace,cli/embedded-vera,cli/otel,defra-node/otel,ffi/profiling,integration-test/generator
+        lint -p defra-node -- --all-targets --locked --features embedded-vera
         lint -p defra-node -- --all-targets --locked --no-default-features --features native
         lint -p defra-node -- --all-targets --locked --no-default-features --features native,p2p
         lint -p ffi -- --all-targets --locked --no-default-features --features native
-        lint -p ffi -- --all-targets --locked --no-default-features --features native,iroh
-        lint -p ffi -- --all-targets --locked --no-default-features --features native,libp2p
+        lint -p ffi -- --all-targets --locked --no-default-features --features native,p2p
         ;;
     wasm)
         check_dependencies "$root/Cargo.toml"
         lint -p defra-wasm -- --all-targets --locked --target wasm32-unknown-unknown
         lint -p defra-wasm -- --all-targets --locked --target wasm32-unknown-unknown \
             --no-default-features
-        # These constants are required to compile relay tests; no service runs during linting.
-        DEFRA_E2E_API="${DEFRA_E2E_API:-http://127.0.0.1:9181}" \
-        DEFRA_E2E_RELAY="${DEFRA_E2E_RELAY:-http://127.0.0.1:3340}" \
-        lint -p defra-wasm -- --all-targets --locked --target wasm32-unknown-unknown \
-            --features relay-e2e
         ;;
     tools)
         check_dependencies "$root/Cargo.toml"
@@ -133,6 +128,11 @@ case "$mode" in
         done
         lint --path "$library" \
             --manifest-path "$root/tools/integration-test/test-lenses/set_default/Cargo.toml" \
+            -- --all-targets --locked --target wasm32-unknown-unknown
+        manifest="$root/tools/lenses/Cargo.toml"
+        check_dependencies "$manifest"
+        cargo fmt --manifest-path "$manifest" --all -- --check
+        lint --path "$library" --workspace --manifest-path "$manifest" \
             -- --all-targets --locked --target wasm32-unknown-unknown
         ;;
     *)
