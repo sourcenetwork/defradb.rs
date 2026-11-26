@@ -114,16 +114,6 @@ where
         Ok(())
     }
 
-    async fn get_collection_by_name(
-        &self,
-        name: &str,
-    ) -> Result<Option<schema::CollectionVersion>, String> {
-        self.database
-            .get_collection(name)
-            .map(|opt| opt.map(|c| c.schema().clone()))
-            .map_err(|e| format!("{}", e))
-    }
-
     async fn has_collection(&self, name: &str) -> Result<bool, String> {
         self.database
             .has_collection(name)

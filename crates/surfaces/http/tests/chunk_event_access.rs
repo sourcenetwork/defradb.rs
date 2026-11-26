@@ -53,13 +53,6 @@ impl CollectionManagementOperations for Collections {
         Ok(())
     }
 
-    async fn get_collection_by_name(
-        &self,
-        name: &str,
-    ) -> Result<Option<schema::CollectionVersion>, String> {
-        Ok(self.0.iter().find(|c| c.name == name).cloned())
-    }
-
     async fn has_collection(&self, name: &str) -> Result<bool, String> {
         Ok(self.0.iter().any(|c| c.name == name))
     }

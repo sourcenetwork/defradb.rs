@@ -358,11 +358,6 @@ const REVIEWED: &[(&str, &str, &str)] = &[
     ("/api/v0/collections/{name}", "POST", "DocumentUpdate"),
     ("/api/v0/collections/{name}", "PATCH", "DocumentUpdate"),
     ("/api/v0/collections/{name}", "DELETE", "DocumentDelete"),
-    (
-        "/api/v0/collections/{name}/describe",
-        "GET",
-        "CollectionGet",
-    ),
     ("/api/v0/collections/{name}/exists", "GET", "CollectionGet"),
     (
         "/api/v0/collections/{name}/truncate",
