@@ -920,6 +920,7 @@ impl DocumentACP for VeraDocumentACP {
         doc_id: &str,
         new_owner: &Did,
     ) -> Result<()> {
+        self.owned_here(policy_id, "a transfer")?;
         let bearer_token = self.create_bearer_token(actor.as_str()).await?;
         let new_owner = self.canonical_actor(new_owner).to_string();
         self.admit_for(
