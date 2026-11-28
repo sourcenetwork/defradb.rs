@@ -11,7 +11,7 @@
 use async_trait::async_trait;
 use query::error::{QueryError, Result as QueryResult};
 use query::fetcher::CollectionProvider;
-use schema::CollectionVersion;
+use schema::{CollectionVersion, PolicyDescription};
 use std::sync::Arc;
 use storage::corekv::{Key, Store};
 
@@ -69,6 +69,15 @@ impl<S: Store + 'static> CollectionProvider for DbCollectionProvider<S> {
             Ok(None) => Ok(None),
             Err(e) => Err(QueryError::execution(e.to_string())),
         }
+    }
+
+    async fn effective_policy_for_version(
+        &self,
+        version: &CollectionVersion,
+    ) -> QueryResult<Option<PolicyDescription>> {
+        self.db
+            .effective_policy_for_version(version)
+            .map_err(|e| QueryError::execution(e.to_string()))
     }
 }
 
@@ -226,5 +235,14 @@ impl<S: Store + 'static> CollectionProvider for TxnCollectionProvider<S> {
             Ok(None) => Ok(None),
             Err(e) => Err(QueryError::execution(e.to_string())),
         }
+    }
+
+    async fn effective_policy_for_version(
+        &self,
+        version: &CollectionVersion,
+    ) -> QueryResult<Option<PolicyDescription>> {
+        self.db
+            .effective_policy_for_version(version)
+            .map_err(|e| QueryError::execution(e.to_string()))
     }
 }

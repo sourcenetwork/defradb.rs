@@ -169,6 +169,13 @@ A resource of a DAC policy may carry a `collection` section with one field, `cre
 
 On a field, `@policy` without `relation` does nothing, as before; `relation` with `id` or `resource` is refused (`@policy on a field takes only the relation argument; the policy is the collection's. Field: <Type>.<field>`), an empty `relation` is refused (`@policy relation must not be empty. Field: <Type>.<field>`), and `relation` on a type is refused (`@policy(relation:) binds a field and is not allowed on a type`). A governed collection's identity commits to its bindings; an ungoverned collection's identity, and that of any collection without a binding, is unchanged.
 
+# `defra.acp.bind_existing`: Bind a policy to an existing governed collection
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["acp::dac::bind_existing::binding_a_policy_keeps_existing_documents_and_protects_them", "acp::dac::bind_existing_deactivate::binding_a_policy_survives_empty_collection_deactivation"]
+
+Patching a policy onto an active, governed collection that has none creates a new, active version with the same collection ID and policy CID. Every retained document, deleted or live, keeps its DocID and is registered under the policy to the caller's DID in the version's transaction; the active policy changes only after that registration commits. The owner can read the retained document and its commit history, and an unrelated DID cannot read either. A retained document block still names the policy-less version that created it, so serving, block verification, and `_commits` resolve its policy through the active version of the same collection. Activating a stored version with a different policy is refused, so `SetActiveCollectionVersion` cannot remove the binding, including after an empty bound collection is deactivated and has no active version. An inactive collection, a version the patch would leave inactive, an ungoverned collection, a policy replacement or removal, an anonymous caller, or a document access provider that cannot join the activation transaction is refused with `adding an access control policy to an existing collection requires @governed(root:)`, `collection policy cannot be mutated.`, or a message naming the inactive version, missing identity, or transactional provider, and the collection keeps its previous policy state.
+
 # `defra.acp.create_gate.immutable_relation`: `@immutable` on a single-object relation field
 
 - **Parents:** ["defra.acp.create_gate"]
