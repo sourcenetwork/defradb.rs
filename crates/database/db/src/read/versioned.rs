@@ -412,7 +412,7 @@ impl<S: Store> VersionedFetcher<S> {
             if let Some(doc_ref) = crate::docid::map::get_doc_ref(&systemstore, &canonical).await? {
                 short_ids.push(doc_ref.doc_short_id);
             }
-        } else if collection_short_id.is_some() {
+        } else if collection_short_id.is_some() && collection.retention_max_depth.is_some() {
             let datastore = txn.datastore()?;
             for prefix in [DOC_KEY_PREFIX, DELETED_KEY_PREFIX] {
                 let mut prefix = prefix.to_vec();
