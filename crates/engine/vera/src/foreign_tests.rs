@@ -448,6 +448,10 @@ async fn no_command_under_a_foreign_policy_is_sent_anywhere() {
         node.archive_doc_object(&did("guest"), SHARED, "users", "doc")
             .await,
     );
+    refused(
+        node.transfer_doc_object(&did("guest"), SHARED, "users", "doc", &did("other"))
+            .await,
+    );
     node.unregister_doc_object(SHARED, "users", "doc")
         .await
         .expect("a delete archives nothing of a foreign policy");
