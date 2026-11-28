@@ -43,18 +43,12 @@ pub async fn health_check_all(client: &Client, urls: &[String], timeout: Duratio
 mod tests {
     use super::*;
     use std::net::TcpListener;
-    use std::sync::mpsc;
     use std::time::Instant;
 
     #[tokio::test]
     async fn timeout_bounds_a_response_that_never_arrives() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind stalled server");
         let address = listener.local_addr().expect("stalled server address");
-        let (release, released) = mpsc::channel();
-        let server = std::thread::spawn(move || {
-            let (_stream, _) = listener.accept().expect("accept health request");
-            let _ = released.recv_timeout(Duration::from_secs(3));
-        });
 
         let started = Instant::now();
         let error = health_check(
@@ -67,7 +61,5 @@ mod tests {
 
         assert!(error.to_string().contains("timed out"));
         assert!(started.elapsed() < Duration::from_secs(1));
-        release.send(()).expect("release stalled server");
-        server.join().expect("stalled server");
     }
 }

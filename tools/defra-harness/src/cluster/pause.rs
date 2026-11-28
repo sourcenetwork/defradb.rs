@@ -146,6 +146,7 @@ impl TestCluster {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::FutureExt;
     use std::process::{Child, Command};
 
     fn state(child: &Child) -> String {
@@ -220,6 +221,26 @@ mod tests {
         );
         child.kill().expect("kill");
         child.wait().expect("reap");
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_release_leaves_the_process_running() {
+        let mut child = Command::new("sleep").arg("30").spawn().expect("spawn");
+        let throttle = Throttle::start(
+            child.id(),
+            Duration::from_millis(5),
+            Duration::from_millis(500),
+        );
+        assert!(
+            wait_for_state(&child, true).await,
+            "the duty cycle must freeze the process"
+        );
+        assert!(throttle.release().now_or_never().is_none());
+        let resumed = wait_for_state(&child, false).await;
+        let _ = send(child.id(), libc::SIGCONT);
+        child.kill().expect("kill");
+        child.wait().expect("reap");
+        assert!(resumed, "a cancelled release must resume its process");
     }
 
     #[tokio::test]
