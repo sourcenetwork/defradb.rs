@@ -4,6 +4,8 @@
 //! the other.
 
 use acp::DocumentACP as _;
+use futures::future::{select, Either};
+use regolith::sync::Event;
 use std::sync::Arc;
 
 use super::tests::{acp_over, route, route_at, Answers, ACTOR, OWN, SHARED, YAML};
@@ -161,13 +163,27 @@ fn a_cancelled_caller_keeps_the_handed_off_creates_mark() {
         ..workers::Config::default()
     })
     .expect("worker pool");
+    let stop = Arc::new(Event::new());
+    let stopping = Arc::clone(&stop);
     let creating = Arc::clone(&node);
     let caller = workers::block_on(pool.submit(workers::Target::Worker(0), move || async move {
-        creating.add_policy(ACTOR, YAML, Some(nonce)).await
+        let create = Box::pin(creating.add_policy(ACTOR, YAML, Some(nonce)));
+        match select(create, Box::pin(stopping.wait())).await {
+            Either::Left((result, _)) => Some(result),
+            Either::Right((_, pending_create)) => {
+                drop(pending_create);
+                None
+            }
+        }
     }))
-    .expect("submitted create");
+    .expect("submitted create")
+    .expect("pool accepted create");
     workers::block_on(own.create_started()).expect("create started");
-    drop(caller);
+    stop.set();
+    let completed = workers::block_on(caller)
+        .expect("caller ended")
+        .expect("caller ran");
+    assert!(completed.is_none(), "caller completed before cancellation");
 
     let refused = workers::block_on(route_at(
         &node,
