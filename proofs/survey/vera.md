@@ -18,11 +18,12 @@ root advances.
 ## Candidates
 | name | kind | property | already-modeled | priority |
 |---|---|---|---|---|
-| Light-client proof cache | TLA+/Lean | cache entry trusted only if validated against current module-state-root | no (logic in external `acp-light-client` dep) | low |
+| Light-client proof cache | TLA+/Lean | trust only at the current module-state root | no (external) | low |
 
 ## Verdict
 Mostly **plumbing/glue**: tx building, ABI/JSON (de)serialization, REST/RPC IO, bearer-token
 construction. The Acp slice covers revocation once the tuple view advances.
-Unavailable ⇒ fail-closed is an assumed boundary in the Acp/Auth models. Light-client proof validation is an external-dependency boundary.
+Unavailable ⇒ fail-closed is an assumed boundary in the Acp/Auth models. The
+external `acp-light-client` dependency validates the proofs.
 
 **model_worthy: false** — no high/medium candidate that isn't already covered or external.
