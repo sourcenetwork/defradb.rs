@@ -28,6 +28,7 @@ struct Owning {
     transferred: AtomicBool,
     writes: SegQueue<String>,
     unreachable: AtomicBool,
+    foreign: AtomicBool,
     /// A grant waits for a fresh credential.
     lapsed: AtomicBool,
     /// The provider refuses every transfer.
@@ -63,6 +64,10 @@ impl Owning {
 
 #[async_trait]
 impl DocumentACP for Owning {
+    fn is_foreign_policy(&self, policy_id: &str) -> bool {
+        policy_id == "policy" && self.foreign.load(Ordering::SeqCst)
+    }
+
     async fn register_doc_object(
         &self,
         _: &Did,
@@ -425,6 +430,33 @@ fn only_the_owner_stages_a_transfer_and_only_to_one_other_actor() {
         assert!(reads(&gate, OWNER).await);
     })
     .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.foreign_policy")]
+fn a_transfer_under_a_foreign_policy_stages_nothing() {
+    workers::block_on(async {
+        let (provider, gate) = gate();
+        provider.foreign.store(true, Ordering::SeqCst);
+        let txn = gate.begin(false).await.unwrap();
+        let staged = StagedCount::new();
+        let refused = {
+            let view = txn.acpstore();
+            let outbox = gate.transaction_outbox(&view, staged.clone()).unwrap();
+            outbox
+                .stage_transfer(transfer(&did(OWNER), &did(NEW_OWNER)))
+                .await
+        };
+        assert!(
+            matches!(refused, Err(Error::ForeignPolicy { ref policy, .. }) if policy == "policy"),
+            "{refused:?}"
+        );
+        assert_eq!(staged.get(), 0);
+        txn.commit().await.unwrap();
+        assert!(gate.owed_changes_after(None).await.unwrap().is_empty());
+        assert!(provider.writes().is_empty());
+    })
+    .unwrap();
 }
 
 /// A transfer the provider refuses leaves the object its creator's on the
