@@ -37,10 +37,10 @@
             const path_to_root = "";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-d7b7b3c5.js";
+            window.path_to_searchindex_js = "searchindex-e9ed8a54.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-8198d451.js"></script>
+        <script src="toc-88eb4745.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -1102,6 +1102,100 @@ queue in arrival order on the owning worker, the worker is never blocked (other
 documents’ work interleaves freely), the idle sweep is just another message, and
 there is no mutex to hold across an await, leak on panic, or convoy under load.</p>
 </blockquote>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="what-a-unique-index-guarantees"><a class="header" href="#what-a-unique-index-guarantees">What a unique index guarantees</a></h1>
+<p>This chapter is the promise a client gets when two writers on one node race on a value a
+unique index covers (#3265). It states today’s behaviour as the guarantee; nothing here
+changes which reads are validated. Each cell says where it comes from: <strong>verified</strong> means
+a named test pins it, <strong>by regolith contract</strong> means it follows from regolith’s documented
+validation and is not tested here.</p>
+<h2 id="per-operation-and-commit-mode"><a class="header" href="#per-operation-and-commit-mode">Per operation and commit mode</a></h2>
+<p>Two writers each add, or update a different document to, the same non-nil value of a
+field with <code>@index(unique: true)</code>, a value no committed document holds yet. Exactly one
+commits. (When another document already holds it, both are refused and neither
+commits.) An autocommit loser is told of the unique violation when its retry
+budget allows at least one re-run (<code>with_max_txn_retries</code>, 5 by default); with
+none, it gets the retry-exhausted error. What the other is told:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Writer’s commit mode</th><th>The loser is told</th><th>Source</th></tr>
+</thead>
+<tbody>
+<tr><td>Autocommit create (GraphQL <code>add_*</code>)</td><td><code>can not index a doc's field(s) that violates unique index. DocID: …, &lt;field&gt;: &lt;value&gt;</code>, code <code>UNIQUE_CONSTRAINT_VIOLATION</code>; nothing stored</td><td>verified: testo <code>index::unique_refusal_code</code>, db <code>write::conflict_reasons::every_round_of_a_free_unique_race_has_one_winner_and_one_typed_refusal</code></td></tr>
+<tr><td>Autocommit update (GraphQL <code>update_*</code>)</td><td><code>failed to update index: &lt;same text&gt;. IndexName: …</code>, code <code>UNIQUE_CONSTRAINT_VIOLATION</code>; the document keeps its old value</td><td>verified: testo <code>index::unique_refusal_code::an_update_refused_by_a_unique_index_carries_its_code</code></td></tr>
+<tr><td>Explicit transaction, embedded (in-process)</td><td>the second commit fails with <code>transaction conflict. Please retry</code>; nothing it wrote stays; re-running its create meets the unique code</td><td>verified: testo <code>txn::unique_isolation</code></td></tr>
+<tr><td>Explicit transaction, HTTP</td><td>the commit fails with <code>transaction conflict. Please retry</code> and no <code>code</code>; the re-run’s mutation carries <code>UNIQUE_CONSTRAINT_VIOLATION</code></td><td>verified for the text and the re-run’s code: testo <code>txn::unique_isolation</code> (Rust HTTP client). The commit answers <code>409</code> with <code>{"error": "transaction conflict. Please retry", "outcome": "transaction_conflict_aborted"}</code> (<code>commit_error_response</code> in <code>crates/surfaces/http/src/handlers/graphql/transactions.rs</code>); that status and receipt were observed against a running node and are not pinned by a test</td></tr>
+<tr><td>Explicit transaction, CLI</td><td>the same commit text; the CLI prints messages only, so no code is shown</td><td>verified for the text: testo <code>txn::unique_isolation::the_second_commit_of_a_unique_value_is_a_conflict</code></td></tr>
+<tr><td>REST document create (<code>POST /collections/{name}</code>)</td><td><code>409</code> with the unique text and <code>"code": "UNIQUE_CONSTRAINT_VIOLATION"</code>; nothing stored</td><td>verified: testo <code>index::unique_refusal_code::a_document_add_refused_by_a_unique_index_carries_its_code</code> (the Rust HTTP client’s <code>AddDoc</code> posts to this route), plus the <code>handlers::documents</code> and <code>error</code> unit tests in <code>crates/surfaces/http</code></td></tr>
+<tr><td><code>commit</code> and <code>commit_nowait</code></td><td>identical: a commit on a worker’s queue uses <code>commit_nowait</code>, which validates exactly as <code>commit</code> does</td><td>by regolith contract: regolith v0.2.5 <code>src/transaction/nowait.rs:1-6</code>; <code>RegolithTxn::commit</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>The loser loses because the write path’s check of the unique entry
+(<code>UniqueIndex::save</code>, a <code>has</code> of the entry key) is a validated Ordinary read: a commit of
+that key after the loser’s snapshot aborts it. That validation is regolith’s
+(<code>RepeatableRead.tla</code>, <code>MC_DefraLevel_*</code>), assumed here. The race itself, in both modes, is
+modeled by <code>proofs/tla/ClientUniqueAdmission.tla</code>; the words and codes by
+<code>proofs/lean/UniqueRefusal.lean</code>.</p>
+<h2 id="scope"><a class="header" href="#scope">Scope</a></h2>
+<ul>
+<li><strong>Non-nil values only.</strong> A nil value is never checked: its entry key carries the DocID,
+so any number of documents may hold nil (verified: <code>nil_values_are_not_refused</code>). A
+filter for nil is a prefix scan of those entries and decides nothing either (verified:
+<code>a_nil_writers_filter_for_nil_decides_nothing</code>).</li>
+<li><strong>No index, no refusal.</strong> Without a unique index, a filtered read for the value is a
+plain scan that decides nothing, so both writers commit (verified:
+<code>without_an_index_both_commit</code>). This differs from Go, whose store validates the scan
+and aborts the second explicit commit with <code>transaction conflict. Please retry</code>; the
+test is listed in <code>.github/testo/divergences.txt</code>.</li>
+<li><strong>A filter read is not a decision.</strong> The house rule is that a query read is never
+validated (AGENTS.md § Reads and writes), and the unique-index equality plan keeps it:
+it reads the entry with an unvalidated <code>get_parts(key, &amp;[])</code>, so a transaction that only
+filtered for a value it does not write still commits when another writer adds that
+value, and so does one that writes nil (verified: <code>txn::unique_filter_read</code>
+<code>a_unique_eq_filter_read_does_not_fail_the_commit</code> and
+<code>a_nil_writers_unique_filter_read_does_not_fail_the_commit</code>). The model configurations
+<code>MC_ClientUniqueAdmission_Red_FilterReadDecides</code> and
+<code>MC_ClientUniqueAdmission_Red_FilterReadDecidesNil</code> plant the validated read the plan
+used before #3379 and break the rule. Go validates the read and aborts the commit; those
+tests are listed in <code>.github/testo/divergences.txt</code>.</li>
+<li><strong>One document is not a unique race.</strong> Two updates of the same document to one value
+leave one document holding it: <code>UniqueIndex::update</code> accepts an entry its own DocID
+holds, so the re-run of an autocommit update that lost finds its own document there
+and both commit (from the code, not tested here).</li>
+<li><strong>Identical documents are a DocID race.</strong> Two creates with identical content have the
+same DocID and race on the DocID mapping before any unique entry; the tests use
+documents that differ in another field.</li>
+</ul>
+<h2 id="refusal-kinds"><a class="header" href="#refusal-kinds">Refusal kinds</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Kind</th><th>Where</th><th>Message</th><th>Code</th></tr>
+</thead>
+<tbody>
+<tr><td>Transaction conflict</td><td>an explicit commit</td><td><code>transaction conflict. Please retry</code></td><td>none; HTTP <code>409</code></td></tr>
+<tr><td>Unique violation</td><td>a GraphQL mutation</td><td>the index’s text, naming the writer’s DocID and value</td><td><code>UNIQUE_CONSTRAINT_VIOLATION</code></td></tr>
+<tr><td>Unique violation</td><td>REST</td><td>the same text</td><td>HTTP <code>409</code>, <code>"code": "UNIQUE_CONSTRAINT_VIOLATION"</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>The code is additive: the message is unchanged, and Go reports no code. The CLI prints
+no code either, but a unique refusal it gets over HTTP now prints the message alone,
+without the <code>server returned error: </code> prefix it carried before: a script that matched
+that prefix must match the message instead. Changing either the
+message or the code is a breaking change for clients and goes through a requirement
+(<code>reqs/defra/txn-isolation.md</code>) first.</p>
+<h2 id="boundaries"><a class="header" href="#boundaries">Boundaries</a></h2>
+<ul>
+<li><strong>Peers.</strong> Replication does not refuse: a merge that brings a second document holding a
+value resolves the collision and publishes a <code>UniqueIndexConflict</code> event after it
+commits (<code>crates/database/db/src/merge/merge_handler/composite.rs</code>). Which document
+keeps the entry is the merge’s rule and is not part of this guarantee.</li>
+<li><strong>Backends.</strong> regolith is the only storage engine, so the guarantee holds on every
+target (server, embedded, WASM) by the same validation.</li>
+</ul>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="reads"><a class="header" href="#reads">Reads</a></h1>
 <p>defradb.rs reads through one mechanism family, chosen by a single question: <em>what does
