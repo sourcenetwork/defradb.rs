@@ -238,7 +238,7 @@ pub struct SyncStatus {
     /// Due roots deferred because none of their qualified providers is
     /// currently connected. The existing per-root clock owns the next try.
     pub pending_dag_fetch_deferred_unavailable: u64,
-    /// Useful CAR responses coalesced behind an existing local storage owner.
+    /// Fetches deferred because a peer permit or local storage owner was busy.
     /// These release the fetch lease without consuming provider-failure attempts.
     pub pending_dag_fetch_deferred_contention: u64,
     /// Fetches deferred to the per-root clock because providers answered busy.

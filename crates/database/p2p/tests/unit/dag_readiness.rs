@@ -333,7 +333,11 @@ async fn attempt(
     let context = context();
     let mut providers = ProviderRotation::new(context.providers());
     let mut state = ProviderFetchState::new(&mut providers, None, diagnostics);
-    fetch_dag_attempt(transport, blockstore, root, &context, &mut state, None).await
+    let missing = local_missing_links(blockstore.as_ref(), &root, diagnostics)
+        .await
+        .and_then(|(_, missing)| missing)
+        .filter(|missing| !missing.is_empty());
+    fetch_dag_attempt(transport, blockstore, root, &context, &mut state, missing).await
 }
 
 /// Every walk inside the selective loop reads the child, and only the final
