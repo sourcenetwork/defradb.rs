@@ -209,6 +209,11 @@ pub enum QueryError {
     #[error("{0}")]
     TransactionConflict(String),
 
+    /// A write a unique index refused: another document holds the value.
+    /// The message is the index's, unchanged.
+    #[error("{0}")]
+    UniqueViolation(String),
+
     /// Engine-owned retries reached their limit; this request is final.
     #[error("{0}")]
     TransactionRetryExhausted(String),
@@ -348,6 +353,7 @@ impl QueryError {
             | Self::NeedsInput(_)
             | Self::IndexOwed(_)
             | Self::Execution(_)
+            | Self::UniqueViolation(_)
             | Self::DocumentNotFound(_)
             | Self::Internal(_)
             | Self::WriteAuthorityUnavailable(_)
@@ -401,6 +407,14 @@ impl QueryError {
     /// Create an unknown field error
     pub fn unknown_field(name: impl Into<String>) -> Self {
         Self::UnknownField(name.into())
+    }
+
+    /// A selection names a field its type does not define, in graphql-go's
+    /// FieldsOnCorrectType words.
+    pub fn undefined_field(field: &str, type_name: &str) -> Self {
+        Self::UnknownField(format!(
+            "Cannot query field \"{field}\" on type \"{type_name}\"."
+        ))
     }
 
     /// Create a sub-selection-on-scalar error

@@ -7,7 +7,7 @@
 //! rather than a silent gap.
 //!
 //! This is a documentation/invariant test, not a code-coverage scan: the
-//! actual enforcement is exercised end-to-end by `access/enforcement.rs`
+//! actual enforcement is exercised end-to-end by `access/context_enforcement.rs`
 //! (DB-layer allow/deny) and the `integration-test` `nac`/`acp` suites.
 
 use acp::nac::NodePermission;
@@ -27,7 +27,7 @@ use acp::nac::NodePermission::*;
 /// - `NacStatus`, `NacRelationAdd`, `NacRelationDelete`: the NAC operations in
 ///   `access/nac_ops/`.
 /// - `ActionList`: `list_actions` (`action.rs`).
-/// - `MigrationSet`: raw `set_migration` (`migration/set_migration.rs`) +
+/// - `MigrationSet`: raw `set_migration` (`crates/database/db/src/definition/migration/set.rs`) +
 ///   `set_migration_in_txn` (registry).
 /// - `DocumentUpdate`: `doc_mutator` create/update, `auto_commit_mutator`
 ///   create/update/create_many/batch. (Go uses update-document for create too.)
@@ -52,16 +52,15 @@ const DB_METHOD_GATED: &[NodePermission] = &[
 /// `DB::add_lens` (commit callback from `add_lens_in_txn`), `refresh_views`
 /// (view-refresh scheduler), `gc_downsample_histories` (GC).
 ///
-/// `ViewGc`: gated in the CLI `view_adapter` (`check_node_access(ViewGc)`), but
-/// FFI `gc_downsample_histories` is NOT gated — it has no `identity_did` param
-/// and no Go/cbindings binding, so gating it requires a coordinated Go-side
-/// signature change (follow-up). The CLI path is ViewGc-gated.
+/// `ViewAdd`, `ViewRefresh` and `ViewGc` are gated by the db transaction
+/// registry methods. The raw DB helpers remain ungated for startup and
+/// scheduler callers, and every surface forwards through the gated registry.
 const ADAPTER_GATED: &[NodePermission] = &[
     LensCreate, // add_lens_in_txn gates (registry); raw DB::add_lens ungated (commit caller)
     LensList,
     ViewAdd,
     ViewRefresh, // raw refresh_views ungated (scheduler caller); adapter gates
-    ViewGc,      // CLI adapter gates; FFI gc_downsample_histories ungated — see note above
+    ViewGc,      // registry gc_downsample_views_as gates; every surface forwards
     IndexCreate,
     IndexDelete,
     IndexList,

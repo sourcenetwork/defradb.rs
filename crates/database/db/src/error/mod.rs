@@ -87,6 +87,12 @@ pub enum Error {
     #[error("{0}")]
     UniqueViolation(String),
 
+    /// A reindex that stopped because a migration gave a value of the unique
+    /// index `index_id` to two documents
+    /// ([`crate::index::Error::RebuildUniqueViolation`]).
+    #[error("{message}")]
+    ReindexUniqueViolation { index_id: u32, message: String },
+
     #[error("invalid collection name: {0}")]
     InvalidCollectionName(String),
 
@@ -227,6 +233,12 @@ impl From<crate::index::Error> for Error {
             crate::index::Error::Other(msg) => Error::Other(msg),
             other @ (crate::index::Error::UniqueViolation { .. }
             | crate::index::Error::UpdateIndex { .. }) => Error::UniqueViolation(other.to_string()),
+            other @ crate::index::Error::RebuildUniqueViolation { index_id, .. } => {
+                Error::ReindexUniqueViolation {
+                    index_id,
+                    message: other.to_string(),
+                }
+            }
         }
     }
 }
@@ -261,6 +273,7 @@ impl Error {
     pub fn is_unique_constraint_violation(&self) -> bool {
         matches!(self, Error::Storage(source) if source.is_unique_constraint_violation())
             || matches!(self, Error::UniqueViolation(_))
+            || matches!(self, Error::ReindexUniqueViolation { .. })
     }
 
     pub fn is_storage_full(&self) -> bool {
@@ -303,9 +316,11 @@ impl Error {
 
 pub fn index_write_query_error(operation: &str, error: Error) -> query::error::QueryError {
     if let Error::UniqueViolation(message) = error {
-        query::error::QueryError::execution(message)
+        query::error::QueryError::UniqueViolation(message)
     } else if error.is_unique_constraint_violation() {
-        query::error::QueryError::execution(storage::corekv::UNIQUE_CONSTRAINT_VIOLATION_MESSAGE)
+        query::error::QueryError::UniqueViolation(
+            storage::corekv::UNIQUE_CONSTRAINT_VIOLATION_MESSAGE.to_owned(),
+        )
     } else {
         storage_query_error(error, &format!("{operation} error"))
     }
