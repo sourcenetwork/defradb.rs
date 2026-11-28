@@ -21,7 +21,7 @@
 //! of the home is reported to the registry that built the provider, which
 //! re-drives what waits on the policies that home owns.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use acp_light_client::{AcpLightClient, AcpTransport, FreshnessPolicy};
@@ -56,6 +56,7 @@ pub struct ForeignProvider {
     trusted: ConsensusPublicKey,
     genesis_id: [u8; 32],
     served: Arc<AtomicU8>,
+    last_invalidation_height: Arc<AtomicU64>,
     _observer: edge::Service,
 }
 
@@ -88,11 +89,13 @@ impl ForeignProvider {
         .map(Arc::new)
         .map_err(|e| ProviderError::Config(format!("foreign light client: {e}")))?;
         let served = Arc::new(AtomicU8::new(UNCHECKED));
+        let last_invalidation_height = Arc::new(AtomicU64::new(0));
         let _observer = edge.spawn_service(edge::compat(observe(
             light_client.clone(),
             trusted,
             genesis_id,
             served.clone(),
+            Arc::clone(&last_invalidation_height),
             listener,
         )));
         Ok(Self {
@@ -101,6 +104,7 @@ impl ForeignProvider {
             trusted,
             genesis_id,
             served,
+            last_invalidation_height,
             _observer,
         })
     }
@@ -167,8 +171,8 @@ impl ForeignProvider {
                     hex::encode(self.genesis_id)
                 )))
             }
-            Err(_) => Err(ProviderError::Unavailable(format!(
-                "the foreign home did not prove that its revision descends from 0x{}",
+            Err(error) => Err(ProviderError::Unavailable(format!(
+                "the foreign home did not prove that its revision descends from 0x{}: {error}",
                 hex::encode(self.genesis_id)
             ))),
         }
@@ -233,6 +237,7 @@ async fn observe(
     trusted: ConsensusPublicKey,
     genesis_id: [u8; 32],
     served: Arc<AtomicU8>,
+    last_invalidation_height: Arc<AtomicU64>,
     listener: Arc<dyn HomeStateListener>,
 ) {
     let mut next_height = 1u64;
@@ -269,6 +274,7 @@ async fn observe(
             light_client
                 .cache()
                 .invalidate_stale(sync.module_state_root);
+            last_invalidation_height.store(sync.height, Ordering::Relaxed);
             listener.state_changed();
         }
         previous_root = Some(sync.module_state_root);
@@ -484,7 +490,7 @@ impl VeraProvider for ForeignProvider {
                 .as_ref()
                 .map_or_else(String::new, |state| format_root(state.module_state_root)),
             cache_entries: self.light_client.cache().len(),
-            last_invalidation_height: 0,
+            last_invalidation_height: self.last_invalidation_height.load(Ordering::Relaxed),
             connected: sync.is_some(),
         })
     }

@@ -148,12 +148,18 @@ mod tests {
         fn call(
             &self,
             method: &'static str,
-            _params: Value,
+            params: Value,
             _max_bytes: usize,
         ) -> futures::future::BoxFuture<'_, Result<Value, TransportError>> {
             let answer = match method {
-                "vera_getAncestryProof" => serde_json::to_value(&self.proof),
-                "vera_getLightBlock" => serde_json::to_value(&self.light),
+                "vera_getAncestryProof" => {
+                    assert_eq!(params, serde_json::json!([0, self.light.height]));
+                    serde_json::to_value(&self.proof)
+                }
+                "vera_getLightBlock" => {
+                    assert_eq!(params, serde_json::json!([self.light.height]));
+                    serde_json::to_value(&self.light)
+                }
                 _ => return async move { Err(TransportError::other(method)) }.boxed(),
             };
             async move { answer.map_err(TransportError::other) }.boxed()
@@ -232,7 +238,7 @@ mod tests {
     async fn a_revision_is_read_only_when_its_ancestry_reaches_the_configured_genesis() {
         let deployment = TestDeployment::new(7);
         let trusted = deployment.key();
-        let configured = deployment.chain(2, 0x11);
+        let configured = deployment.chain(3, 0x11);
         let configured_id = configured[0].id();
         let configured_genesis = configured_id.0 .0;
         let configured_proof = configured[0]
@@ -240,7 +246,7 @@ mod tests {
             .prove(0, &[configured[0].id(), configured[1].id()], 0)
             .expect("configured ancestry proof");
         let (configured_source, configured_state) =
-            source(&deployment, &configured[2], configured_proof.clone());
+            source(&deployment, &configured[2], configured_proof);
         let proofs = proof_client(&deployment, Arc::clone(&configured_source));
         assert!(descends_from(
             &proofs,
@@ -252,16 +258,21 @@ mod tests {
         .await
         .expect("configured ancestry"));
 
-        let reconnected = Arc::new(Source {
-            light: configured_source.light.clone(),
-            proof: configured_proof,
-        });
+        let advanced_proof = configured[0]
+            .ancestry
+            .prove(
+                0,
+                &[configured[0].id(), configured[1].id(), configured[2].id()],
+                0,
+            )
+            .expect("advanced ancestry proof");
+        let (reconnected, advanced_state) = source(&deployment, &configured[3], advanced_proof);
         assert!(descends_from(
             &proof_client(&deployment, Arc::clone(&reconnected)),
             reconnected.as_ref(),
             &trusted,
             configured_genesis,
-            &configured_state,
+            &advanced_state,
         )
         .await
         .expect("reconnected ancestry"));
