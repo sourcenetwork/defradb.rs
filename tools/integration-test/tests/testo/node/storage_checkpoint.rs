@@ -72,6 +72,17 @@ impl Action for CheckpointRoundTrip {
             assert_eq!(indexes.len(), 1);
             (expected, indexes[0].description.clone())
         });
+        #[cfg(any(unix, windows))]
+        {
+            let live = checkpoint(root.path(), &destination);
+            assert!(!live.status.success());
+            let error = String::from_utf8_lossy(&live.stderr);
+            assert!(
+                error.contains("database directory is already locked for read-write access"),
+                "{error}"
+            );
+            assert!(!destination.exists());
+        }
         state.block_on(original.stop());
         drop(original);
 
