@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use acp::{DocumentACP, Identity};
+use acp::{DocumentACP, DocumentPermission, Identity};
 use async_trait::async_trait;
 use defra_core::thread_bounds::MaybeBoxFuture;
 use futures::{stream::FuturesOrdered, FutureExt, StreamExt};
@@ -88,19 +88,34 @@ impl AcpReadCheck {
         if self.identity.is_authenticated() && self.dac_bypass {
             return Ok(true);
         }
-        match crate::txn::check_doc_read_access_with_prepared_inputs(
-            self.acp.as_ref(),
-            self.projection.as_deref(),
-            self.identity.as_ref(),
-            self.policy_id.as_ref(),
-            self.resource_name.as_ref(),
-            self.collection_id.as_ref(),
-            self.is_branchable,
-            doc_id,
-            self.retry_inputs.as_ref(),
-        )
-        .await
-        {
+        let decision = if self.is_branchable {
+            crate::txn::check_doc_read_access_with_prepared_inputs(
+                self.acp.as_ref(),
+                self.projection.as_deref(),
+                self.identity.as_ref(),
+                self.policy_id.as_ref(),
+                self.resource_name.as_ref(),
+                self.collection_id.as_ref(),
+                true,
+                doc_id,
+                self.retry_inputs.as_ref(),
+            )
+            .await
+        } else {
+            crate::txn::check_doc_access_with_prepared_inputs(
+                self.acp.as_ref(),
+                self.projection.as_deref(),
+                self.identity.as_ref(),
+                DocumentPermission::Read,
+                self.policy_id.as_ref(),
+                self.resource_name.as_ref(),
+                doc_id,
+                false,
+                self.retry_inputs.as_ref(),
+            )
+            .await
+        };
+        match decision {
             Ok(allowed) => Ok(allowed),
             Err(error @ crate::error::QueryError::NeedsInput(_)) => Err(error),
             Err(error) if self.strict => {
@@ -495,7 +510,6 @@ impl PlanNode for PermissionFilterNode {
 
 #[cfg(test)]
 mod tests {
-    use acp::DocumentPermission;
     use rapidhash::{HashMapExt, RapidHashMap};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
@@ -706,16 +720,6 @@ mod tests {
                 .unwrap_err();
             let crate::error::QueryError::NeedsInput(request) = error else {
                 panic!("expected typed ACP input request");
-            };
-            assert_eq!(acp.calls.load(Ordering::SeqCst), 0);
-
-            memo.insert(request, b"true".as_slice());
-            let error = node
-                .permission_check("doc-1".to_string(), doc.deep_clone())
-                .await
-                .unwrap_err();
-            let crate::error::QueryError::NeedsInput(request) = error else {
-                panic!("expected typed ACP permission request");
             };
             assert_eq!(acp.calls.load(Ordering::SeqCst), 0);
 

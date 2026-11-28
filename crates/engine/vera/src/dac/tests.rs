@@ -453,6 +453,41 @@ async fn delete_relationship_reports_a_missing_actor_without_writing() {
 }
 
 #[nuclei::test]
+async fn wildcard_relationship_writes_do_not_observe_an_exact_actor() {
+    let provider = Arc::new(MockProvider::new(vec![]));
+    let acp = VeraDocumentACP::new(provider.clone());
+
+    assert!(acp
+        .add_relationship(
+            &requestor(),
+            Subject::Wildcard,
+            "policy-1",
+            "users",
+            "doc-1",
+            "reader",
+            &[]
+        )
+        .await
+        .unwrap());
+    assert!(acp
+        .delete_relationship(
+            &requestor(),
+            Subject::Wildcard,
+            "policy-1",
+            "users",
+            "doc-1",
+            "reader",
+            &[]
+        )
+        .await
+        .unwrap());
+
+    assert!(provider.set_relationship_called.load(Ordering::Relaxed));
+    assert!(provider.delete_relationship_called.load(Ordering::Relaxed));
+    assert!(!provider.relationship_observed.load(Ordering::Relaxed));
+}
+
+#[nuclei::test]
 async fn add_relationship_routes_object_edge_to_subject_kind_2() {
     let provider = Arc::new(MockProvider::new(vec![]));
     let acp = VeraDocumentACP::new(provider.clone());

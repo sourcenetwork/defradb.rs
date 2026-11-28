@@ -20,12 +20,26 @@ use crate::merge::replica::{ReplicaRegistration, ReplicaStep};
 
 pub type AcpMergeError = MergeError;
 
-fn acp_object_id<'a>(collection: &'a CollectionVersion, doc_id: &'a str) -> &'a str {
-    if collection.is_branchable {
-        &collection.collection_id
-    } else {
-        doc_id
+async fn registration_exists(
+    acp: &dyn DocumentACP,
+    collection: &CollectionVersion,
+    policy: &schema::PolicyDescription,
+    doc_id: &str,
+) -> Result<bool, MergeError> {
+    let collection_id = (collection.is_branchable && collection.collection_id != doc_id)
+        .then_some(collection.collection_id.as_str());
+    for object_id in std::iter::once(doc_id).chain(collection_id) {
+        let registered = acp
+            .is_doc_registered(&policy.id, &policy.resource_name, object_id)
+            .await
+            .map_err(|error| {
+                MergeError::MergeFailed(format!("ACP registration lookup failed: {error}"))
+            })?;
+        if registered {
+            return Ok(true);
+        }
     }
+    Ok(false)
 }
 
 struct RegisterReplicatedDocAction {
@@ -483,13 +497,7 @@ impl CompositeMergeHook for AcpCompositeMergeHook {
             return Ok(None);
         };
 
-        let object_id = acp_object_id(collection, doc_id);
-        let is_registered = acp
-            .is_doc_registered(&policy.id, &policy.resource_name, object_id)
-            .await
-            .map_err(|e| {
-                MergeError::MergeFailed(format!("ACP registration lookup failed: {}", e))
-            })?;
+        let is_registered = registration_exists(acp.as_ref(), collection, policy, doc_id).await?;
         if !is_registered {
             return Ok(Some(MergeOutcome::retryable_skip(
                 "replicated protected document is not yet registered in local ACP",
@@ -539,13 +547,7 @@ impl CompositeMergeHook for AcpCompositeMergeHook {
             return Ok(None);
         }
 
-        let object_id = acp_object_id(collection, doc_id);
-        let is_registered = acp
-            .is_doc_registered(&policy.id, &policy.resource_name, object_id)
-            .await
-            .map_err(|e| {
-                MergeError::MergeFailed(format!("ACP registration lookup failed: {}", e))
-            })?;
+        let is_registered = registration_exists(acp.as_ref(), collection, policy, doc_id).await?;
 
         if is_registered {
             return Ok(None);

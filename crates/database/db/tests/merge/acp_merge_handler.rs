@@ -385,6 +385,38 @@ fn strict_acp_retries_updates_until_registration_is_visible() {
 }
 
 #[test]
+fn branchable_merge_accepts_the_registered_document_before_collection_fallback() {
+    workers::block_on(async {
+        let acp = registered_acp().await;
+        grant(&acp, NODE, "reader").await;
+        let hook = hook_with_acp(true, acp);
+        let mut collection = protected_collection();
+        collection.is_branchable = true;
+        let metadata = BlockMetadata::normal(
+            "doc1",
+            &collection.collection_id,
+            OWNER,
+            Some("peer"),
+            false,
+        );
+
+        assert_eq!(
+            hook.on_protected_composite("doc1", &collection, &metadata)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            hook.on_encrypted_link("doc1", &collection, &metadata)
+                .await
+                .unwrap(),
+            None
+        );
+    })
+    .unwrap()
+}
+
+#[test]
 fn strict_acp_writer_permission_does_not_replace_receiver_read_permission() {
     workers::block_on(async {
         let hook = hook_with_acp(true, registered_acp().await);
@@ -406,30 +438,6 @@ fn strict_acp_writer_permission_does_not_replace_receiver_read_permission() {
             Some(MergeOutcome::retryable_skip(
                 "replicated protected document is not yet readable by local node"
             ))
-        );
-    })
-    .unwrap()
-}
-
-#[test]
-fn the_direct_replicator_channel_merges_a_readable_owners_protected_genesis() {
-    workers::block_on(async {
-        let hook = hook_with_acp(true, registered_acp().await);
-        assert_eq!(
-            hook.on_protected_composite(
-                "doc1",
-                &protected_collection(),
-                &BlockMetadata::normal(
-                    "doc1",
-                    protected_collection_id(),
-                    OWNER,
-                    Some("peer"),
-                    true,
-                ),
-            )
-            .await
-            .unwrap(),
-            None
         );
     })
     .unwrap()

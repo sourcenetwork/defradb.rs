@@ -274,6 +274,28 @@ impl VeraDocumentACP {
             None => Ok(acp::OwedAuthority::Delegation { token }),
         }
     }
+    async fn actor_relationship_already_matches(
+        &self,
+        observation: acp::ActorRelationshipObservation<'_>,
+        present: bool,
+    ) -> Result<bool> {
+        if observation.target.is_wildcard() {
+            return Ok(false);
+        }
+        match self.observe_actor_relationship(observation).await {
+            Ok(observed) => Ok(observed == present),
+            Err(acp::Error::UnsupportedRelationshipListing) => Ok(false),
+            Err(acp::Error::NotManager { .. }) => Err(acp::Error::NotManager {
+                operation: if present {
+                    "add relationship"
+                } else {
+                    "delete relationship"
+                }
+                .into(),
+            }),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 fn did_to_subject(target: &Did) -> SubjectRef {
@@ -520,7 +542,10 @@ impl DocumentACP for VeraDocumentACP {
                 .await
         })
         .await
-        .map_err(provider_err)
+        .map_err(|error| match error {
+            ProviderError::Unsupported(_) => acp::Error::UnsupportedRelationshipListing,
+            other => provider_err(other),
+        })
     }
 
     /// The provider's journal, when its worker keeps one, behind this ACP
@@ -718,21 +743,6 @@ impl DocumentACP for VeraDocumentACP {
         relation: &str,
         _managing_relations: &[String],
     ) -> Result<bool> {
-        match self
-            .observe_actor_relationship(acp::ActorRelationshipObservation {
-                requester: requestor,
-                target,
-                policy: policy_id,
-                resource: resource_name,
-                document: doc_id,
-                relation,
-            })
-            .await
-        {
-            Ok(true) => return Ok(false),
-            Ok(false) | Err(acp::Error::UnsupportedRelationshipListing) => {}
-            Err(error) => return Err(error),
-        }
         let bearer_token = self.create_bearer_token(requestor.as_str()).await?;
         let subject = did_to_subject(target);
         self.admit_for(
@@ -748,6 +758,22 @@ impl DocumentACP for VeraDocumentACP {
                 },
             },
         )?;
+        if self
+            .actor_relationship_already_matches(
+                acp::ActorRelationshipObservation {
+                    requester: requestor,
+                    target,
+                    policy: policy_id,
+                    resource: resource_name,
+                    document: doc_id,
+                    relation,
+                },
+                true,
+            )
+            .await?
+        {
+            return Ok(false);
+        }
         let [policy, resource, doc, relation] = owned([policy_id, resource_name, doc_id, relation]);
         let result = self
             .remote(move |provider| async move {
@@ -837,21 +863,6 @@ impl DocumentACP for VeraDocumentACP {
         relation: &str,
         _managing_relations: &[String],
     ) -> Result<bool> {
-        match self
-            .observe_actor_relationship(acp::ActorRelationshipObservation {
-                requester: requestor,
-                target,
-                policy: policy_id,
-                resource: resource_name,
-                document: doc_id,
-                relation,
-            })
-            .await
-        {
-            Ok(false) => return Ok(false),
-            Ok(true) | Err(acp::Error::UnsupportedRelationshipListing) => {}
-            Err(error) => return Err(error),
-        }
         let bearer_token = self.create_bearer_token(requestor.as_str()).await?;
         let subject = did_to_subject(target);
         self.admit_for(
@@ -867,6 +878,22 @@ impl DocumentACP for VeraDocumentACP {
                 },
             },
         )?;
+        if self
+            .actor_relationship_already_matches(
+                acp::ActorRelationshipObservation {
+                    requester: requestor,
+                    target,
+                    policy: policy_id,
+                    resource: resource_name,
+                    document: doc_id,
+                    relation,
+                },
+                false,
+            )
+            .await?
+        {
+            return Ok(false);
+        }
         let [policy, resource, doc, relation] = owned([policy_id, resource_name, doc_id, relation]);
         let result = self
             .remote(move |provider| async move {
