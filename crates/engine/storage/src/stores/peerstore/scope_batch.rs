@@ -6,8 +6,9 @@
 //! one each (#3471). Each record is the attempt its single call runs, applied
 //! in order on the same transaction, so it sees what the records before it
 //! wrote, as it would have seen their commits. If that transaction fails,
-//! nothing of it is written and each record runs as its own single call, in
-//! order, so an error costs only the record whose own call fails.
+//! nothing of it is written and each prepared record retries in order, retaining
+//! its captured incarnation and generation, so an error costs only its record.
+//! If preparation fails, each record instead uses its single-record API.
 
 use std::ops::RangeInclusive;
 
@@ -50,11 +51,12 @@ pub enum ScopeOutcome {
 /// What [`Peerstore::record_scopes`] did with a run.
 #[derive(Debug)]
 pub struct ScopeRun {
-    /// Each record's outcome, in the order given: what its single call
-    /// returns.
+    /// Each record's outcome, in the order given.
     pub outcomes: Vec<Result<ScopeOutcome>>,
-    /// The error preparing or committing the shared transaction, if any.
-    /// The outcomes then come from individual transactions.
+    /// The error preparing, applying, or committing the shared transaction, if any.
+    /// On preparation failure the single-record APIs run; otherwise each prepared
+    /// step retries separately with its captured values. A no-marker step returns
+    /// without a transaction.
     pub shared_error: Option<Error>,
 }
 

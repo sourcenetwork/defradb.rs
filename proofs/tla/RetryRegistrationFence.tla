@@ -277,7 +277,7 @@ ACT_RegistrationCannotCrossFence ==
 \* Each listed peer is decided on its own; exactly the registered ones are queued.
 INV_FanOutPeerLocal ==
   phase = "done" => \A p \in listed : outcome[p] # "none"                \* every peer decided
-                                      /\ (p \in queued <=> outcome[p] = "registered") \* queued iff landed
+                                      /\ (p \in queued <=> outcome[p] = "registered") \* queued iff registered or already owed
 
 \* The write always finishes.
 LIVE_FanOutDecides == <>(phase = "done")
