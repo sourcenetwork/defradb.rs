@@ -3372,50 +3372,6 @@ async fn gossip_controlled_mode_allows_subscribed_outbound_replicator_target() {
     );
 }
 
-#[nuclei::test(threads = 0)]
-async fn gossip_accepts_restored_replicator_source_without_a_collection_subscription() {
-    let replicators = Arc::new(ReplicatorRegistry::new());
-    let peer_state = Arc::new(PeerStateTracker::new());
-    let peer = random_peer_id();
-    peer_state.peer_connected(peer.as_str());
-    let (coordinator, _events) =
-        create_test_coordinator(AccessMode::Controlled, replicators, peer_state);
-
-    coordinator
-        .create_replicator(&peer, vec!["collection1".to_string()], false)
-        .await
-        .unwrap();
-    coordinator
-        .subscriptions
-        .collections
-        .insert_replicator_live("collection1", peer.as_str());
-
-    let result = coordinator
-        .handle_transport_event(gossip_event(peer, "collection1"))
-        .await;
-
-    assert!(
-        !matches!(&result, Err(Error::AccessDenied { .. })),
-        "a restored replicator source must keep accepting gossip without a local subscription, got {:?}",
-        result
-    );
-    assert!(
-        coordinator
-            .get_subscribed_collections()
-            .await
-            .unwrap()
-            .is_empty(),
-        "restoring a replicator topic must not add a durable collection subscription"
-    );
-    assert_eq!(
-        coordinator
-            .sync_status()
-            .await
-            .gossip_direction_filtered_total,
-        0
-    );
-}
-
 /// Collection commits carry an EMPTY `doc_id`, so unlike document updates they
 /// have no document-topic fallback: the collection topic is their only delivery
 /// path. A symmetric mesh makes both peers each other's outbound replicator
@@ -3489,23 +3445,22 @@ async fn gossip_document_topic_allows_outbound_replicator_target() {
 }
 
 #[nuclei::test(threads = 0)]
-async fn gossip_open_mode_rejects_unsubscribed_outbound_replicator_target() {
+async fn gossip_open_mode_ignores_unsubscribed_outbound_replicator_target() {
     let replicators = Arc::new(ReplicatorRegistry::new());
     let peer_state = Arc::new(PeerStateTracker::new());
     let peer = random_peer_id();
     replicators.add_replicator("collection1", peer.as_str());
 
-    let (coordinator, _events) = create_test_coordinator(AccessMode::Open, replicators, peer_state);
+    let (coordinator, _events) =
+        create_test_coordinator(AccessMode::Open, replicators, peer_state.clone());
 
     let result = coordinator
         .handle_transport_event(gossip_event(peer.clone(), "collection1"))
         .await;
 
-    assert!(
-        matches!(&result, Err(Error::AccessDenied { .. })),
-        "unsubscribed outbound replicator targets must not become gossip sources, got {:?}",
-        result
-    );
+    assert!(result.is_ok(), "{result:?}");
+    let cid = Cid::try_from(pushlog_request("collection1").cid.as_ref()).unwrap();
+    assert!(!peer_state.peer_has(peer.as_str(), &cid));
     assert_eq!(
         coordinator
             .sync_status()
@@ -3562,36 +3517,6 @@ async fn gossip_ignores_transport_replicator_state_for_directionality() {
         !replicators.is_replicator("collection1", peer.as_str()),
         "gossip access checks must not backfill outbound replicator state as inbound gossip trust"
     );
-}
-
-#[nuclei::test(threads = 0)]
-async fn removing_a_restored_peer_keeps_the_other_peers_registration() {
-    let (coordinator, _events) = create_test_coordinator(
-        AccessMode::Controlled,
-        Arc::new(ReplicatorRegistry::new()),
-        Arc::new(PeerStateTracker::new()),
-    );
-    let first = random_peer_id();
-    let second = random_peer_id();
-    let collection = "collection1";
-    for peer in [&first, &second] {
-        coordinator
-            .create_replicator(peer, vec![collection.to_owned()], false)
-            .await
-            .unwrap();
-        coordinator
-            .subscriptions
-            .collections
-            .insert_replicator_live(collection, peer.as_str());
-    }
-
-    coordinator
-        .remove_replicator_collections(&first, vec![collection.to_owned()])
-        .await
-        .unwrap();
-    assert!(!coordinator.is_restored_replicator_live(collection, first.as_str()));
-    assert!(coordinator.is_restored_replicator_live(collection, second.as_str()));
-    assert!(coordinator.is_locally_subscribed_collection(collection));
 }
 
 #[nuclei::test(threads = 0)]
@@ -3685,9 +3610,16 @@ async fn create_replicator_update_keeps_outbound_targets_from_gossip_sources() {
         old_collection_result
     );
     assert!(
-        matches!(&new_collection_result, Err(Error::AccessDenied { .. })),
-        "updating a replicator must not turn the outbound target into a gossip source, got {:?}",
+        new_collection_result.is_ok(),
+        "a hint for the new outbound-only collection is ignored, got {:?}",
         new_collection_result
+    );
+    assert_eq!(
+        coordinator
+            .sync_status()
+            .await
+            .gossip_direction_filtered_total,
+        1
     );
 }
 

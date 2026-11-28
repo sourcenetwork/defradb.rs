@@ -133,11 +133,6 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
 
         self.runtime.transport.delete_replicator(peer_id).await?;
         self.access.replicators.remove_peer(peer_id.as_str());
-        for collection_id in &removed_collections {
-            self.subscriptions
-                .collections
-                .forget_replicator(collection_id, peer_id.as_str());
-        }
         tracing::info!(peer_id = %peer_id, "Deleted replicator");
 
         self.unsubscribe_orphaned_collections(&removed_collections)
@@ -160,11 +155,6 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
 
             self.runtime.transport.delete_replicator(peer_id).await?;
             self.access.replicators.remove_peer(peer_id.as_str());
-            for collection_id in &removed_collections {
-                self.subscriptions
-                    .collections
-                    .forget_replicator(collection_id, peer_id.as_str());
-            }
             tracing::info!(peer_id = %peer_id, "Deleted replicator (empty collections = delete all)");
 
             self.unsubscribe_orphaned_collections(&removed_collections)
@@ -183,9 +173,6 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             self.access
                 .replicators
                 .remove_replicator(collection_id, peer_id.as_str());
-            self.subscriptions
-                .collections
-                .forget_replicator(collection_id, peer_id.as_str());
         }
 
         if fully_deleted {
