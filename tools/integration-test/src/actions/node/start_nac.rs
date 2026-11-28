@@ -1,3 +1,4 @@
+use crate::client_type::ClientType;
 use crate::scenario::{Common, Failure, Op};
 use crate::test_case::State;
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,13 @@ impl Op for Start {
     }
 
     fn run_mut(&self, state: &mut State) -> Result<Value, Failure> {
+        if self.default_identity_seed.is_some() && state.client_type() == ClientType::GoHttp {
+            return Err(Failure::unsupported(format!(
+                "{} argument defaultIdentitySeed under {:?}",
+                Self::name(),
+                state.client_type()
+            )));
+        }
         let owner = self.common.client_identity(Self::name())?;
         let (node_identity, default_identity, signing) = (
             self.node_identity_seed,
