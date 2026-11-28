@@ -175,7 +175,11 @@ fn unbound_document_authorization_fails_without_writing() {
         let unbound = std::sync::Arc::new(acp::LocalDocumentACP::new(std::sync::Arc::new(
             acp::MemoryAcpStore::new(),
         )));
-        let ops = super::acp_ops::DbAcpOps::new(node.txn_registry.clone(), unbound);
+        let ops = super::acp_ops::DbAcpOps::new(
+            node.database().clone(),
+            node.txn_registry.clone(),
+            unbound,
+        );
         let owner = actor(OWNER);
         let handle = node.runner().begin_txn_as(&owner, false).await.unwrap();
         let tx = owner
@@ -476,7 +480,11 @@ fn transaction_admission_matches_executed_lean_model() {
             acp::MemoryAcpStore::new(),
         )));
         let unbound_stages_owed = acp::DocumentACP::stages_relationship_changes(&*unbound);
-        let ops = super::acp_ops::DbAcpOps::new(node.txn_registry.clone(), unbound);
+        let ops = super::acp_ops::DbAcpOps::new(
+            node.database().clone(),
+            node.txn_registry.clone(),
+            unbound,
+        );
         let handle = node.runner().begin_txn_as(&owner, false).await.unwrap();
         let tx = owner
             .clone()
@@ -654,4 +662,58 @@ fn owed_staging_cases() -> Vec<serde_json::Value> {
         results
     })
     .unwrap()
+}
+
+#[test]
+fn relationship_observation_uses_the_named_transactions_schema() {
+    workers::block_on(async {
+        let node = Node::builder().build().await.unwrap();
+        let owner = Did::new(OWNER).unwrap();
+        let caller = node.with_identity(owner.clone());
+        let policy = caller.add_dac_policy(POLICY, None).await.unwrap();
+        let context = actor(OWNER);
+        let handle = node.runner().begin_txn_as(&context, true).await.unwrap();
+        let tx = context
+            .clone()
+            .with_txn(Some(handle.as_str().parse().unwrap()));
+
+        caller
+            .add_collection(&format!(
+                "type Record @policy(id: \"{policy}\", resource: \"rows\") {{ pending: Boolean }}"
+            ))
+            .await
+            .unwrap();
+        let created = node
+            .execute_request(
+                query::QueryRequest::new(
+                    "mutation { add_Record(input: {pending: true}) { _docID } }",
+                )
+                .with_identity(Some(owner)),
+            )
+            .await;
+        assert!(!created.has_errors(), "{:?}", created.errors);
+        let data = created.data.unwrap();
+        let doc = data["add_Record"][0]["_docID"].as_str().unwrap();
+        caller
+            .add_dac_actor_relationship("Record", doc, "reader", READER)
+            .await
+            .unwrap();
+        assert!(caller
+            .observe_dac_actor_relationship("Record", doc, "reader", READER)
+            .await
+            .unwrap());
+
+        let refused = node
+            .core()
+            .observe_dac_actor_relationship(&tx, "Record", doc, "reader", READER)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.to_string(), "collection 'Record' does not exist");
+        node.runner()
+            .discard_txn_as(&context, &handle)
+            .await
+            .unwrap();
+        node.shutdown().await.unwrap();
+    })
+    .unwrap();
 }

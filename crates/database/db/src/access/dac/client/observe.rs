@@ -12,19 +12,21 @@ use super::{DocumentRelationships, Result};
 pub(super) struct Observation {
     pub(super) requester: Did,
     pub(super) target: Did,
-    pub(super) policy: String,
-    pub(super) resource: String,
+    pub(super) collection: String,
     pub(super) document: String,
     pub(super) relation: String,
 }
 
 impl Observation {
-    pub(super) fn borrowed(&self) -> acp::ActorRelationshipObservation<'_> {
+    fn borrowed<'a>(
+        &'a self,
+        binding: &'a schema::PolicyDescription,
+    ) -> acp::ActorRelationshipObservation<'a> {
         acp::ActorRelationshipObservation {
             requester: &self.requester,
             target: &self.target,
-            policy: &self.policy,
-            resource: &self.resource,
+            policy: &binding.id,
+            resource: &binding.resource_name,
             document: &self.document,
             relation: &self.relation,
         }
@@ -36,9 +38,9 @@ where
     S: Store + 'static,
 {
     /// Observe a relationship as the transaction `context` names sees it. A
-    /// document ACP that joins the transaction reads its writes; an external
-    /// provider answers at the edge, before the turn, and its answer stands
-    /// only when the transaction sees no change of the tuple owed to it.
+    /// document ACP that joins the transaction reads its writes. An external
+    /// provider answers outside the transaction turn. The answer stands only
+    /// while the binding is unchanged and the tuple has no unsettled change.
     pub(super) async fn observe_in_txn(
         &self,
         context: &RequestContext,
@@ -52,26 +54,44 @@ where
         let remote = if provider.supports_transactions() {
             None
         } else {
-            Some(
-                provider
-                    .observe_actor_relationship(observation.borrowed())
-                    .await?,
-            )
+            let collection = observation.collection.clone();
+            let lookup = txn_job(move |turn| {
+                Box::pin(async move {
+                    let fetcher = turn.context()?.doc_fetcher();
+                    Self::collection_policy_in_txn(fetcher.as_ref(), &collection).await
+                })
+            });
+            let binding = self
+                .registry
+                .run_as(context, &handle, None, lookup)
+                .await??;
+            let present = provider
+                .observe_actor_relationship(observation.borrowed(&binding.1))
+                .await?;
+            Some((binding, present))
         };
         let job = txn_job(move |turn| {
             Box::pin(async move {
-                let ctx = turn.context()?;
-                let fetcher = ctx.doc_fetcher();
-                let Some(present) = remote else {
+                let fetcher = turn.context()?.doc_fetcher();
+                let binding =
+                    Self::collection_policy_in_txn(fetcher.as_ref(), &observation.collection)
+                        .await?;
+                let Some((observed_binding, present)) = remote else {
                     let acp = fetcher.transaction_acp(provider).await?.ok_or_else(|| {
                         query::QueryError::execution(
                             "transaction-bound document authorization is unavailable",
                         )
                     })?;
                     return Ok(acp
-                        .observe_actor_relationship(observation.borrowed())
+                        .observe_actor_relationship(observation.borrowed(&binding.1))
                         .await?);
                 };
+                if observed_binding != binding {
+                    return Err(query::QueryError::execution(
+                        "the transaction's collection policy changed during observation",
+                    )
+                    .into());
+                }
                 let outbox = fetcher.transaction_outbox(provider).await?.ok_or_else(|| {
                     query::QueryError::execution(
                         "transaction-bound document authorization is unavailable",
@@ -79,8 +99,8 @@ where
                 })?;
                 let unsettled = outbox
                     .relationship_unsettled(
-                        &observation.policy,
-                        &observation.resource,
+                        &binding.1.id,
+                        &binding.1.resource_name,
                         &observation.document,
                         &observation.relation,
                         &observation.target,

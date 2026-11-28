@@ -163,13 +163,9 @@ where
                 let result = async {
                     let ctx = turn.context()?;
                     let fetcher = ctx.doc_fetcher();
-                    let collection_provider = ctx.collection_provider().ok_or_else(|| {
-                        query::QueryError::execution("transaction-bound schema is unavailable")
-                    })?;
                     let (actor, resolved) = relationships
                         .requestor_in_txn(
                             fetcher.as_ref(),
-                            collection_provider.as_ref(),
                             change,
                             &identity,
                             &collection,

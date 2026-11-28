@@ -4,7 +4,7 @@
 
 use acp::nac::NodePermission;
 use identity::Did;
-use query::{CollectionProvider, DocFetcher};
+use query::DocFetcher;
 use storage::corekv::Store;
 
 use super::{DocAcpError, DocumentRelationships, Result};
@@ -141,7 +141,6 @@ where
     pub(super) async fn requestor_in_txn(
         &self,
         fetcher: &dyn DocFetcher,
-        collections: &dyn CollectionProvider,
         change: ChangeKind,
         identity: &str,
         collection: &str,
@@ -166,18 +165,7 @@ where
         if collection.is_empty() {
             return Err(DocAcpError::CollectionNameEmpty);
         }
-        let definition = collections
-            .get_collection(collection)
-            .await
-            .map_err(|error| DocAcpError::CollectionLookup {
-                collection: collection.to_owned(),
-                source: crate::Error::Query(error),
-            })?
-            .ok_or_else(|| DocAcpError::CollectionMissing(collection.to_owned()))?;
-        let policy = definition
-            .policy
-            .as_ref()
-            .ok_or(DocAcpError::CollectionWithoutPolicy)?;
+        let (collection_id, policy) = Self::collection_policy_in_txn(fetcher, collection).await?;
         let [_, relation, target] = required;
         let wrap = change.wrap();
         let did = match did {
@@ -197,14 +185,28 @@ where
             .ok_or_else(|| DocAcpError::PolicyNotFound(policy.id.clone()))
             .map_err(wrap)?;
         let resolved = self
-            .relationship_target(
-                (definition.collection_id.clone(), policy.clone()),
-                relation,
-                target,
-                &loaded,
-            )
+            .relationship_target((collection_id, policy), relation, target, &loaded)
             .map_err(wrap)?;
         Ok((did, resolved))
+    }
+
+    pub(super) async fn collection_policy_in_txn(
+        fetcher: &dyn DocFetcher,
+        collection: &str,
+    ) -> Result<(String, schema::PolicyDescription)> {
+        let definition = fetcher
+            .transaction_collection(collection)
+            .await
+            .map_err(|error| DocAcpError::CollectionLookup {
+                collection: collection.to_owned(),
+                source: crate::Error::Query(error),
+            })?
+            .ok_or_else(|| DocAcpError::CollectionMissing(collection.to_owned()))?;
+        let policy = definition
+            .policy
+            .as_ref()
+            .ok_or(DocAcpError::CollectionWithoutPolicy)?;
+        Ok((definition.collection_id.clone(), policy.clone()))
     }
 
     /// The collection ID and policy of collection `collection`, which a

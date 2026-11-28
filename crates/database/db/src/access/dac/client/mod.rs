@@ -81,7 +81,9 @@ where
     }
 
     /// Give `relationship.target` the relation, `identity` asking. Go's
-    /// `AddDACActorRelationship`; whether the relationship existed already.
+    /// `AddDACActorRelationship` reports whether an applied relation existed.
+    /// A staged add returns `false`. Use [`Self::change_as`] to distinguish
+    /// a staged change from an applied one.
     pub async fn add_as(
         &self,
         context: &RequestContext,
@@ -106,7 +108,9 @@ where
     }
 
     /// Take the relation from `relationship.target`, `identity` asking. Go's
-    /// `DeleteDACActorRelationship`; whether the relationship was there.
+    /// `DeleteDACActorRelationship` reports whether an applied relation
+    /// was present. A staged delete returns `true`. Use [`Self::change_as`]
+    /// to distinguish a staged change from an applied one.
     pub async fn delete_as(
         &self,
         context: &RequestContext,
@@ -199,7 +203,6 @@ where
     ) -> Result<bool> {
         let requester = Did::new(identity).map_err(DocAcpError::InvalidIdentityDid)?;
         let target = Did::new(relationship.target).map_err(DocAcpError::InvalidIdentityDid)?;
-        let (_, binding) = self.collection_policy(relationship.collection)?;
         if context.txn().is_some() {
             return self
                 .observe_in_txn(
@@ -207,14 +210,14 @@ where
                     Observation {
                         requester,
                         target,
-                        policy: binding.id,
-                        resource: binding.resource_name,
+                        collection: relationship.collection.to_owned(),
                         document: relationship.doc_id.to_owned(),
                         relation: relationship.relation.to_owned(),
                     },
                 )
                 .await;
         }
+        let (_, binding) = self.collection_policy(relationship.collection)?;
         Ok(acp::bound_to_request(&self.provider, context)
             .observe_actor_relationship(acp::ActorRelationshipObservation {
                 requester: &requester,
