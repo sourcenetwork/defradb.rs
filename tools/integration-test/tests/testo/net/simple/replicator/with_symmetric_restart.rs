@@ -2,7 +2,7 @@
 
 use integration_test::actions::{
     AddCollection, AddDoc, AddReplicator, ConnectPeers, ListP2PCollections, NewNode, Request,
-    Restart, UpdateDoc, WaitForPeersEvents,
+    Restart, UpdateDoc,
 };
 use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
@@ -23,7 +23,9 @@ fn a_restarted_replicator_target_keeps_accepting_its_peers_updates() {
     let read = "query { Item { counter } }";
     TestCase {
         id: integration_test::scenario_id!(),
-        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp]),
+        // The pinned Go node does not deliver the initial push in this setup
+        // with only replicators and no collection subscriptions.
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
         actions: vec![
             NewNode {
                 network: true,
@@ -51,20 +53,9 @@ fn a_restarted_replicator_target_keeps_accepting_its_peers_updates() {
                 ..Default::default()
             }
             .into(),
-            WaitForPeersEvents {
-                start: true,
-                common: on("db0"),
-                ..Default::default()
-            }
-            .into(),
-            WaitForPeersEvents {
-                start: true,
-                common: on("db1"),
-                ..Default::default()
-            }
-            .into(),
             AddReplicator {
                 target: "db1".into(),
+                collections: vec!["Item".into()],
                 common: on("db0"),
                 ..Default::default()
             }
@@ -77,6 +68,7 @@ fn a_restarted_replicator_target_keeps_accepting_its_peers_updates() {
             .into(),
             AddReplicator {
                 target: "db0".into(),
+                collections: vec!["Item".into()],
                 common: on("db1"),
                 ..Default::default()
             }
@@ -125,12 +117,6 @@ fn a_restarted_replicator_target_keeps_accepting_its_peers_updates() {
             }
             .into(),
             Restart {
-                common: on("db1"),
-                ..Default::default()
-            }
-            .into(),
-            WaitForPeersEvents {
-                start: true,
                 common: on("db1"),
                 ..Default::default()
             }
