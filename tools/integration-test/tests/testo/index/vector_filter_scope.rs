@@ -160,16 +160,22 @@ fn scalar_filtered_children_page_per_parent() {
             );
         }
     }
+    let scalar_filter = "{keep: {_eq: true}}";
+    let child_query = |filter: &str| {
+        format!(
+            "{{ Owner(order: {{name: ASC}}) {{ name notes(filter: {filter}, order: {{_alias: {{sim: DESC}}}}, offset: 1, limit: 1) {{ title sim: SIMILARITY(embedding: {{vector: [1, 0, 0]}}) }} }} }}"
+        )
+    };
     for (filter, first_page) in [
         (
-            "{keep: {_eq: true}}",
+            scalar_filter,
             json!([{"title": "a-second", "sim": score(10)}]),
         ),
         ("{keep: {_eq: true}, _alias: {sim: {_lt: 11}}}", json!([])),
     ] {
         case.actions.push(
             Request {
-                request: format!("{{ Owner(order: {{name: ASC}}) {{ name notes(filter: {filter}, order: {{_alias: {{sim: DESC}}}}, offset: 1, limit: 1) {{ title sim: SIMILARITY(embedding: {{vector: [1, 0, 0]}}) }} }} }}").into(),
+                request: child_query(filter).into(),
                 expected_data: json!({"Owner": [
                     {"name": "a", "notes": first_page},
                     {"name": "b", "notes": [{"title": "b-second", "sim": score(1)}]}
@@ -180,5 +186,21 @@ fn scalar_filtered_children_page_per_parent() {
             .into(),
         );
     }
+    case.actions.push(
+        Request {
+            request: format!(
+                "query @explain(type: execute) {}",
+                child_query(scalar_filter)
+            )
+            .into(),
+            expected_data: m::explain_scan_at(
+                json!({"indexFetches": m::positive()}),
+                json!(["subType"]),
+            ),
+            expected_extensions: no_warning(),
+            ..Default::default()
+        }
+        .into(),
+    );
     case.execute();
 }

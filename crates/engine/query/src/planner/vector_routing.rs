@@ -10,8 +10,8 @@
 //! and applies pagination. When the similarity field
 //! has a vector index, the planner attaches the `VECTOR_INDEX_UNUSED` warning
 //! with reason `filter`; a field without one never warns. That check runs
-//! before [`route`], so a filtered query without a limit warns `filter` where
-//! Go warns `noLimit`. An empty filter does not keep a query from routing;
+//! before [`route`], so a filtered query warns `filter` even when Go reports
+//! `noLimit` or `multipleSimilarityFields`. An empty filter permits routing;
 //! [`route`] still decides on the rest of its shape.
 //!
 //! An eligible one-to-many child select (`planner/joins/child_plan.rs`) can
