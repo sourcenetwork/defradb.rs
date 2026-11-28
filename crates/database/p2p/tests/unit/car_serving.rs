@@ -1,7 +1,9 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
-use crate::sync::car::{decode_car, decode_car_oversized, encode_car_response, CAR_MAX_BYTES};
+use crate::sync::car::{
+    decode_car, decode_car_oversized, encode_car_response, CAR_MAX_REPLY_BYTES,
+};
 
 /// Records every payload read so a test can prove an authorization decision
 /// was made without one.
@@ -86,7 +88,7 @@ async fn ungranted_oversized_candidates_authorize_without_payload_reads() {
         Arc::new(RegolithStore::in_memory().unwrap()),
         true,
     )));
-    let oversized_data = vec![0; CAR_MAX_BYTES + 1];
+    let oversized_data = vec![0; CAR_MAX_REPLY_BYTES + 1];
     let oversized = cid_for(&oversized_data);
     let root_data = b"root";
     let root = cid_for(root_data);
@@ -141,7 +143,7 @@ async fn indexed_metadata_serves_a_replicators_oversized_notice_without_payload_
         Arc::new(RegolithStore::in_memory().unwrap()),
         true,
     )));
-    let oversized_data = vec![0; CAR_MAX_BYTES + 1];
+    let oversized_data = vec![0; CAR_MAX_REPLY_BYTES + 1];
     let oversized = cid_for(&oversized_data);
     let root_data = b"root";
     let root = cid_for(root_data);
@@ -176,7 +178,7 @@ async fn indexed_metadata_serves_a_replicators_oversized_notice_without_payload_
     let response = responses.last().unwrap();
     assert_eq!(
         decode_car_oversized(response).unwrap(),
-        vec![(oversized, CAR_MAX_BYTES + 1)]
+        vec![(oversized, CAR_MAX_REPLY_BYTES + 1)]
     );
     assert_eq!(
         blockstore.payload_read_count(&oversized),
@@ -195,7 +197,7 @@ async fn oversized_notice_fails_closed_without_indexed_metadata() {
         Arc::new(RegolithStore::in_memory().unwrap()),
         true,
     )));
-    let oversized_data = vec![0; CAR_MAX_BYTES + 1];
+    let oversized_data = vec![0; CAR_MAX_REPLY_BYTES + 1];
     let oversized = cid_for(&oversized_data);
     let root_data = b"root";
     let root = cid_for(root_data);
@@ -242,9 +244,9 @@ async fn filtered_root_grant_covers_payloads_and_only_related_size_notices() {
     let blockstore = Arc::new(DefraBlockstore::new(store, true));
     let small_data = b"small";
     let small = cid_for(small_data);
-    let large_data = vec![0; CAR_MAX_BYTES + 1];
+    let large_data = vec![0; CAR_MAX_REPLY_BYTES + 1];
     let large = cid_for(&large_data);
-    let unrelated_data = vec![1; CAR_MAX_BYTES + 1];
+    let unrelated_data = vec![1; CAR_MAX_REPLY_BYTES + 1];
     let unrelated = cid_for(&unrelated_data);
     let root_data =
         serde_ipld_dagcbor::to_vec(&ipld_core::ipld!({ "small": small, "large": large })).unwrap();
@@ -309,7 +311,7 @@ async fn oversized_car_block_keeps_sibling_and_accurate_presence_counts() {
         let transport = NoopTransport::new();
         let store = Arc::new(RegolithStore::in_memory().unwrap());
         let blockstore = Arc::new(DefraBlockstore::new(store, true));
-        let oversized_data = vec![0; CAR_MAX_BYTES + 1];
+        let oversized_data = vec![0; CAR_MAX_REPLY_BYTES + 1];
         let oversized = Cid::new_v1(0x71, Code::Sha2_256.digest(&oversized_data));
         let small_data = b"small";
         let small = Cid::new_v1(0x71, Code::Sha2_256.digest(small_data));
@@ -354,7 +356,7 @@ async fn oversized_car_block_keeps_sibling_and_accurate_presence_counts() {
             assert_eq!(blocks, vec![(small, small_data.to_vec())]);
             assert_eq!(
                 decode_car_oversized(&responses[0]).unwrap(),
-                vec![(oversized, CAR_MAX_BYTES + 1)]
+                vec![(oversized, CAR_MAX_REPLY_BYTES + 1)]
             );
         } else {
             assert!(
@@ -405,7 +407,7 @@ async fn car_size_notice_stores_siblings_and_only_reports_missing_link() {
     let data = encode_car_response(
         &[root],
         &[(&root, &root_data), (&small, &small_data)],
-        &[(large, CAR_MAX_BYTES + 1)],
+        &[(large, CAR_MAX_REPLY_BYTES + 1)],
     )
     .unwrap();
     let completion = coordinator
@@ -430,7 +432,7 @@ async fn car_size_notice_stores_siblings_and_only_reports_missing_link() {
         .manager()
         .block_sync_completion_tracker()
         .register(QueryId(72));
-    let data = encode_car_response(&[root], &[], &[(small, CAR_MAX_BYTES + 1)]).unwrap();
+    let data = encode_car_response(&[root], &[], &[(small, CAR_MAX_REPLY_BYTES + 1)]).unwrap();
     coordinator
         .handle_transport_event(TransportEvent::CarFetchResponse {
             query_id: Some(QueryId(72)),
@@ -449,7 +451,7 @@ async fn car_size_notice_stores_siblings_and_only_reports_missing_link() {
         .manager()
         .rooted_car_completion_tracker()
         .register(root, peer);
-    let data = encode_car_response(&[root], &[], &[(large, CAR_MAX_BYTES + 1)]).unwrap();
+    let data = encode_car_response(&[root], &[], &[(large, CAR_MAX_REPLY_BYTES + 1)]).unwrap();
     coordinator
         .handle_transport_event(TransportEvent::CarFetchResponse {
             query_id: None,
@@ -529,7 +531,7 @@ async fn oversized_notice_follows_the_acp_read_gate() {
         identity::Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK").unwrap();
     let outsider =
         identity::Did::new("did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR").unwrap();
-    let oversized_data = vec![0; CAR_MAX_BYTES + 1];
+    let oversized_data = vec![0; CAR_MAX_REPLY_BYTES + 1];
     let oversized = cid_for(&oversized_data);
     let root_data = b"root";
     let root = cid_for(root_data);
@@ -575,7 +577,7 @@ async fn oversized_notice_follows_the_acp_read_gate() {
         let response = responses.last().unwrap();
         let notices = decode_car_oversized(response).unwrap();
         if expect_notice {
-            assert_eq!(notices, vec![(oversized, CAR_MAX_BYTES + 1)]);
+            assert_eq!(notices, vec![(oversized, CAR_MAX_REPLY_BYTES + 1)]);
         } else {
             assert!(
                 notices.is_empty(),
