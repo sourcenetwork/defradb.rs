@@ -2,8 +2,8 @@
 //! and pruned history a peer sends back is taken again by the next prune.
 
 use integration_test::actions::{
-    Actions, AddCollection, AddCollectionSubscription, AddDoc, ConnectPeers, DisconnectPeers,
-    NewNode, PruneHistory, Request, UpdateDoc, WaitForPeersEvents,
+    Actions, AddCollection, AddCollectionSubscription, AddDoc, ConnectPeers, DeleteDoc,
+    DisconnectPeers, NewNode, PruneHistory, Request, UpdateDoc, WaitForPeersEvents,
 };
 use integration_test::scenario::{captures, Common, Eventually, Text};
 use serde_json::{json, Value};
@@ -208,6 +208,68 @@ fn pruned_history_a_peer_sends_back_goes_in_the_next_prune() {
         heights("db1", "age", &[4, 3, 3]),
         heights("db1", "name", &[1]),
         age("db1", 12),
+    ]);
+    rust_only(actions).execute();
+}
+
+/// The replica stores the empty document's commits and deletion marker
+/// without materializing a live row. It still prunes and recognizes its history.
+#[test]
+#[mantra_macros::req_test("defra.retention.prune")]
+fn a_replicated_deletion_without_a_document_row_is_pruned() {
+    let mut actions = nodes(1);
+    actions.extend([
+        AddDoc {
+            collection: "User".into(),
+            doc_map: Some(json!({})),
+            common: Common {
+                retry: true,
+                capture: captures([("john", "/docID")]),
+                ..on("db0")
+            },
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { User { _version { cid } } }".into(),
+            common: Common {
+                capture: captures([("genesis", "/data/User/0/_version/0/cid")]),
+                ..on("db0")
+            },
+            ..Default::default()
+        }
+        .into(),
+        composites("db1", &[1]),
+        Request {
+            request: "query { User { name } }".into(),
+            expected_data: json!({ "User": [] }),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        DeleteDoc {
+            collection: "User".into(),
+            doc_id: Text::reference("john"),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        composites("db1", &[2, 1]),
+        prune("db1", 1),
+        composites("db1", &[2]),
+        Request {
+            request: Text::concat([
+                Text::from(r#"query { User(cid: ""#),
+                Text::reference("genesis"),
+                Text::from(r#"") { name } }"#),
+            ]),
+            expected_error: Some(
+                "its history was pruned to the collection's @retention depth".into(),
+            ),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
     ]);
     rust_only(actions).execute();
 }

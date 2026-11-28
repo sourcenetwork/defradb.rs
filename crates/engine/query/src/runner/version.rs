@@ -89,7 +89,12 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                                 &policy.resource_name,
                                 &doc_id,
                             )
-                            .await?
+                            .await
+                            .map_err(|error| {
+                                self.access_check_failure(error, |error| {
+                                    QueryError::acp_check_failed("read", &doc_id, error.to_string())
+                                })
+                            })?
                         }
                         None => true,
                     };
