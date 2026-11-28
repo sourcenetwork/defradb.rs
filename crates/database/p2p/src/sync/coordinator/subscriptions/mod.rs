@@ -8,8 +8,8 @@
 //! topic against the desired state again. A topic it leaves apart (the
 //! transport failed, or a change the other way committed meanwhile) goes to
 //! the topic's one background reconciler ([`reconcile`]), which converges it.
-//! Nothing waits on a lock: changes that race leave the topic to the
-//! reconciler.
+//! Durable mutations and their authorization markers are ordered together.
+//! Transport calls run independently and leave races to the reconciler.
 //!
 //! For example, an unsubscribe of `users` commits, a subscribe of `users`
 //! commits and finds the topic still live, so it installs nothing; the
@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use blockstore::Blockstore;
-use futures::{stream, StreamExt};
+use futures::{lock::Mutex, stream, StreamExt};
 use kovan_map::HopscotchMap;
 use rapidhash::fast::RandomState;
 use rapidhash::{HashSetExt, RapidHashSet};
@@ -40,8 +40,8 @@ use crate::transport::P2PTransport;
 const MAX_CONCURRENT_COLLECTION_SUBSCRIPTIONS: usize = 16;
 const COLLECTION_SUBSCRIPTION_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// A set of collection IDs.
-type CollectionSet = HopscotchMap<String, (), RandomState>;
+/// A set of IDs.
+type IdSet = HopscotchMap<String, (), RandomState>;
 
 /// Collection topic subscriptions: the durable desired set and the live
 /// topics.
@@ -59,11 +59,17 @@ where
 {
     /// The desired set.
     store: Arc<dyn P2PCollectionStorage>,
+    desired_writes: Mutex<()>,
     /// Topics whose transport installation succeeded and that were not
     /// removed since.
-    live: CollectionSet,
+    live: IdSet,
+    /// Collections explicitly subscribed by this node.
+    subscribed: IdSet,
+    /// Peers whose restored outbound replicator keeps a live collection
+    /// topic open for gossip ingress.
+    replicator_live: HopscotchMap<String, Arc<IdSet>, RandomState>,
     /// Collections whose reconciler runs.
-    reconciling: CollectionSet,
+    reconciling: IdSet,
     broadcaster: Broadcaster<T>,
     shutdown: SyncShutdownHandle,
 }
@@ -105,7 +111,10 @@ where
         Self {
             shared: Arc::new(Shared {
                 store,
+                desired_writes: Mutex::new(()),
                 live: HopscotchMap::with_hasher(RandomState::default()),
+                subscribed: HopscotchMap::with_hasher(RandomState::default()),
+                replicator_live: HopscotchMap::with_hasher(RandomState::default()),
                 reconciling: HopscotchMap::with_hasher(RandomState::default()),
                 broadcaster,
                 shutdown,
@@ -118,6 +127,19 @@ where
         self.shared.live.contains_key(collection_id)
     }
 
+    /// Whether this node explicitly subscribed to the collection.
+    pub(super) fn is_subscribed(&self, collection_id: &str) -> bool {
+        self.shared.subscribed.contains_key(collection_id)
+    }
+
+    /// Whether `peer_id` restored an outbound replicator for the collection.
+    pub(super) fn is_replicator_live(&self, collection_id: &str, peer_id: &str) -> bool {
+        self.shared
+            .replicator_live
+            .get(collection_id)
+            .is_some_and(|peers| peers.contains_key(peer_id))
+    }
+
     /// Subscribes the collections: the durable change, then the transport
     /// installation of each topic not live yet. Returns how many topics the
     /// transport installed anew; the first transport failure is returned
@@ -128,7 +150,14 @@ where
         if requested.is_empty() {
             return Ok(0);
         }
-        let desired_added = self.shared.store.add_collections(&requested).await?;
+        let desired_added = {
+            let _write = self.shared.desired_writes.lock().await;
+            let added = self.shared.store.add_collections(&requested).await?;
+            for collection_id in &requested {
+                self.shared.subscribed.insert(collection_id.clone(), ());
+            }
+            added
+        };
         let missing = requested
             .into_iter()
             .filter(|collection_id| !self.is_live(collection_id))
@@ -155,7 +184,14 @@ where
         if requested.is_empty() {
             return Ok(0);
         }
-        self.shared.store.remove_collections(&requested).await?;
+        {
+            let _write = self.shared.desired_writes.lock().await;
+            self.shared.store.remove_collections(&requested).await?;
+            for collection_id in &requested {
+                self.shared.subscribed.remove(collection_id);
+                self.shared.replicator_live.remove(collection_id);
+            }
+        }
         let count = requested.len();
         let (removed, failure) = self.shared.change_all(requested, TopicChange::Remove).await;
         tracing::debug!(
@@ -170,7 +206,14 @@ where
     /// Returns how many the transport installed in this call; the others
     /// converge in the background.
     pub(super) async fn restore(&self) -> Result<usize> {
-        let collections = self.shared.store.get_all_collections().await?;
+        let collections = {
+            let _write = self.shared.desired_writes.lock().await;
+            let collections = self.shared.store.get_all_collections().await?;
+            for collection_id in &collections {
+                self.shared.subscribed.insert(collection_id.clone(), ());
+            }
+            collections
+        };
         if collections.is_empty() {
             tracing::debug!("No persisted P2P collections to load");
             return Ok(0);
@@ -204,11 +247,50 @@ where
         Ok(collections)
     }
 
+    /// Install a collection topic for a restored outbound replicator
+    /// without adding it to the node's durable P2P collection set.
+    pub(super) async fn restore_replicator(
+        &self,
+        collection_id: &str,
+        peer_id: &str,
+    ) -> Result<bool> {
+        self.remember_replicator(collection_id, peer_id);
+        if self.is_live(collection_id) {
+            return Ok(false);
+        }
+        self.shared
+            .change_topic(collection_id, TopicChange::Install)
+            .await
+    }
+
+    fn remember_replicator(&self, collection_id: &str, peer_id: &str) {
+        self.shared
+            .replicator_live
+            .get_or_insert(
+                collection_id.to_owned(),
+                Arc::new(IdSet::with_hasher(RandomState::default())),
+            )
+            .insert(peer_id.to_owned(), ());
+    }
+
+    pub(super) fn forget_replicator(&self, collection_id: &str, peer_id: &str) {
+        if let Some(peers) = self.shared.replicator_live.get(collection_id) {
+            peers.remove(peer_id);
+        }
+    }
+
     /// Marks a topic live without a transport call, for tests that start
     /// from a joined topic.
     #[cfg(test)]
     pub(super) fn insert_live(&self, collection_id: &str) {
         self.shared.live.insert(collection_id.to_owned(), ());
+        self.shared.subscribed.insert(collection_id.to_owned(), ());
+    }
+
+    #[cfg(test)]
+    pub(super) fn insert_replicator_live(&self, collection_id: &str, peer_id: &str) {
+        self.shared.live.insert(collection_id.to_owned(), ());
+        self.remember_replicator(collection_id, peer_id);
     }
 }
 
@@ -330,6 +412,20 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             .subscribe_collections(&[collection_id.to_string()])
             .await?;
         Ok(subscribed == 1)
+    }
+
+    /// Restore the collection topic a persisted replicator had live before
+    /// restart. The topic stays out of the durable P2P collection set, and
+    /// gossip ingress from it is admitted only for `peer_id`.
+    pub async fn restore_replicator_collection(
+        &self,
+        collection_id: &str,
+        peer_id: &str,
+    ) -> Result<bool> {
+        self.subscriptions
+            .collections
+            .restore_replicator(collection_id, peer_id)
+            .await
     }
 
     /// Subscribe to collection topics as one durable, bounded batch.

@@ -399,6 +399,7 @@ struct RecordingCollectionStore {
     collections: TopicSet,
     add_batches: AtomicUsize,
     remove_batches: AtomicUsize,
+    add_gate: Option<(Arc<regolith::sync::Notify>, Arc<regolith::sync::Notify>)>,
 }
 
 impl Default for RecordingCollectionStore {
@@ -407,6 +408,7 @@ impl Default for RecordingCollectionStore {
             collections: rapid_map(),
             add_batches: AtomicUsize::new(0),
             remove_batches: AtomicUsize::new(0),
+            add_gate: None,
         }
     }
 }
@@ -441,6 +443,10 @@ impl P2PCollectionStorage for RecordingCollectionStore {
             .count();
         if added > 0 {
             self.add_batches.fetch_add(1, Ordering::Relaxed);
+            if let Some((committed, resume)) = &self.add_gate {
+                committed.notify_one();
+                resume.notified().await;
+            }
         }
         Ok(added)
     }
@@ -837,6 +843,40 @@ async fn resubscribe_after_failed_unsubscribe_restores_durable_intent() {
     .await;
     assert_eq!(restarted.load_p2p_collections().await.unwrap(), 1);
     assert_eq!(restarted_transport.subscribed_topics(), vec!["users"]);
+}
+
+#[nuclei::test]
+async fn subscription_marker_follows_durable_write_order() {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let blockstore = Arc::new(DefraBlockstore::new(store, true));
+    let committed = Arc::new(regolith::sync::Notify::new());
+    let resume = Arc::new(regolith::sync::Notify::new());
+    let collection_store = Arc::new(RecordingCollectionStore {
+        add_gate: Some((Arc::clone(&committed), Arc::clone(&resume))),
+        ..Default::default()
+    });
+    let coordinator = new_test_coordinator_with_store(
+        blockstore,
+        RecordingTransport::new("subscription-order-peer"),
+        collection_store,
+    )
+    .await;
+
+    let remove = async {
+        committed.notified().await;
+        let mut unsubscribe = std::pin::pin!(coordinator.unsubscribe_collection("users"));
+        assert!(futures::poll!(unsubscribe.as_mut()).is_pending());
+        resume.notify_one();
+        unsubscribe.await.unwrap();
+    };
+    let (subscribed, ()) = futures::join!(coordinator.subscribe_collection("users"), remove);
+    subscribed.unwrap();
+    assert!(coordinator
+        .get_subscribed_collections()
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(!coordinator.is_explicitly_subscribed_collection("users"));
 }
 
 /// A resubscribe does not wait for a removal in flight: it commits its
