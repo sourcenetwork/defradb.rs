@@ -14,9 +14,14 @@ impl<S: Store> crate::database::DB<S> {
         txn: &mut DbTxn<S>,
         mut new_schema: CollectionVersion,
         old_schema: &CollectionVersion,
-        is_active_explicitly_set: bool,
+        context: &defra_core::RequestContext,
+        options: VersionWriteOptions,
         migration: Option<lens::LensConfig>,
     ) -> Result<StoredVersion> {
+        let VersionWriteOptions {
+            is_active_explicitly_set,
+            policy_bound,
+        } = options;
         let old_version_id = old_schema.version_id.as_str();
         let actual_name = old_schema.name.as_str();
         let collection_id = old_schema.collection_id.as_str();
@@ -218,6 +223,11 @@ impl<S: Store> crate::database::DB<S> {
             source_collection_id: old_version_id.to_string(),
             transform: placeholder_transform.clone(),
         });
+
+        if policy_bound {
+            self.register_retained_documents_for_binding(txn, old_schema, &new_schema, context)
+                .await?;
+        }
 
         if placeholder_transform.is_some() {
             tracing::debug!(
@@ -513,6 +523,81 @@ impl<S: Store> crate::database::DB<S> {
         })
     }
 
+    /// Register every retained live document under the policy a new active
+    /// version binds, in that version's transaction. The collection's cached
+    /// policy only changes after commit, so no reader can observe the new
+    /// policy before its retained documents are registered.
+    async fn register_retained_documents_for_binding(
+        &self,
+        txn: &DbTxn<S>,
+        old_schema: &CollectionVersion,
+        new_schema: &CollectionVersion,
+        context: &defra_core::RequestContext,
+    ) -> Result<()> {
+        let policy = new_schema.policy.as_ref().ok_or_else(|| {
+            Error::InvalidPatch("policy binding has no policy to apply".to_string())
+        })?;
+        let owner = context
+            .identity()
+            .ok_or_else(|| {
+                Error::InvalidPatch(format!(
+                    "binding a policy to collection '{}' requires an identity to own its retained documents",
+                    new_schema.name
+                ))
+            })
+            .and_then(|identity| {
+                identity::Did::new(identity).map_err(|error| {
+                    Error::InvalidPatch(format!("malformed policy binding identity: {error}"))
+                })
+            })?;
+        let provider = self.document_acp().ok_or_else(|| {
+            Error::InvalidPatch(format!(
+                "binding a policy to collection '{}' requires a document access provider",
+                new_schema.name
+            ))
+        })?;
+        let bound = provider.bind_transaction(txn.acpstore()?).ok_or_else(|| {
+            Error::InvalidPatch(format!(
+                "binding a policy to collection '{}' requires a document access provider that can join the activation transaction, so retained documents are registered before access opens",
+                new_schema.name
+            ))
+        })?;
+        let collection = Collection::new(old_schema.clone(), self.crdts().clone());
+        let datastore = txn.datastore()?;
+        let systemstore = txn.systemstore()?;
+        let documents = collection
+            .get_all_with_datastore_including_deleted_validated(&datastore, &systemstore)
+            .await?;
+        if documents.is_empty() {
+            return Ok(());
+        }
+
+        for document in documents {
+            let doc_id = document.id().ok_or_else(|| {
+                Error::InvalidPatch(format!(
+                    "collection '{}' has a retained document without an ID",
+                    new_schema.name
+                ))
+            })?;
+            bound
+                .register_doc_object(
+                    &owner,
+                    &policy.id,
+                    &policy.resource_name,
+                    &doc_id.to_string(),
+                    &[],
+                )
+                .await
+                .map_err(|error| {
+                    Error::Acp(format!(
+                        "failed to register retained document {doc_id} under policy '{}': {error}",
+                        policy.id
+                    ))
+                })?;
+        }
+        Ok(())
+    }
+
     /// The follow-up to a stored version once its transaction commits:
     /// register its lens, drop the pending migration it consumed, and rebuild
     /// the indexes an activation owes.
@@ -652,4 +737,10 @@ impl<S: Store> crate::database::DB<S> {
 pub(crate) struct StoredVersion {
     schema: CollectionVersion,
     migration: Option<crate::definition::migration::committed_lenses::PreparedLens>,
+}
+
+/// The patch-controlled choices a new collection version is stored with.
+pub(crate) struct VersionWriteOptions {
+    pub(crate) is_active_explicitly_set: bool,
+    pub(crate) policy_bound: bool,
 }

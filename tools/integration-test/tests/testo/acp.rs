@@ -17,6 +17,8 @@ mod dac {
         mod with_unused_relations;
     }
     mod avg;
+    mod bind_existing;
+    mod bind_existing_deactivate;
     mod branchable {
         mod collection_commits;
         mod collection_mutation;
