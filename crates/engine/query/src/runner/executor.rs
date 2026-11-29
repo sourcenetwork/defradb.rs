@@ -102,8 +102,16 @@ pub(super) async fn check_nac<F: DocFetcher + 'static, R: crate::txn::Transactio
         None => Did::wildcard(),
     };
     let permission = permission_for_operation(parsed);
-    if !runner.nac.check_permission(&did, permission).await {
-        return Some(QueryResponse::success(serde_json::json!({})));
+    for needed in permission.go_order() {
+        if !runner.nac.check_permission(&did, needed).await {
+            return Some(match parsed {
+                ParsedOperation::Mutation { .. } => QueryResponse::error(format!(
+                    "not authorized to perform operation. Permission: {}",
+                    needed.as_str()
+                )),
+                _ => QueryResponse::success(serde_json::json!({})),
+            });
+        }
     }
     None
 }

@@ -12,6 +12,25 @@ use crate::network::NodeEdge;
 use crate::{acp_ops, db_impls, node_acp, node_identity, timeout_secs};
 use crate::{Error, Node, Result};
 
+struct DatabaseNacChecker {
+    database: Arc<db::DB<storage::RegolithStore>>,
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+impl query::NacChecker for DatabaseNacChecker {
+    async fn check_permission(
+        &self,
+        identity: &identity::Did,
+        permission: acp::nac::NodePermission,
+    ) -> bool {
+        self.database
+            .check_node_access(Some(identity), permission)
+            .await
+            .is_ok()
+    }
+}
+
 #[cfg(feature = "p2p")]
 use crate::access_hooks::AccessHooks;
 #[cfg(feature = "otel")]
@@ -537,6 +556,9 @@ where
             .with_mutator(mutator)
             .with_collection_truncator(db::DbCollectionTruncator::new_arc(database.clone()))
             .with_acp(document_acp.clone())
+            .with_nac(Arc::new(DatabaseNacChecker {
+                database: Arc::clone(&database),
+            }))
             .with_lens_store(database.lens_store().clone())
             .with_query_limits(query_limits)
             .with_introspection_cache(introspection_cache)
