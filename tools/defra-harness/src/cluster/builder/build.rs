@@ -1,6 +1,38 @@
 //! Starting the cluster a builder describes.
 
+use std::sync::Arc;
+
+use regolith::sync::{HopscotchMap, Lazy, OnceCell};
+
 use super::*;
+
+static WORKSPACE_BUILDS: Lazy<HopscotchMap<PathBuf, Arc<OnceCell<()>>>> =
+    Lazy::new(HopscotchMap::new);
+
+async fn workspace_binary(features: Option<Vec<String>>) -> Result<PathBuf> {
+    let path = match &features {
+        Some(features) => {
+            let features: Vec<_> = features.iter().map(String::as_str).collect();
+            RustNode::workspace_binary_path_with_features(&features)
+        }
+        None => RustNode::workspace_binary_path(),
+    };
+    let build = WORKSPACE_BUILDS.get_or_insert(path.clone(), Arc::new(OnceCell::new()));
+    build
+        .get_or_try_init(async move {
+            tokio::task::spawn_blocking(move || match features {
+                Some(features) => {
+                    let features: Vec<_> = features.iter().map(String::as_str).collect();
+                    RustNode::build_with_features(&features)
+                }
+                None => RustNode::build(),
+            })
+            .await
+            .map_err(|error| crate::error::err!("workspace build task failed: {error}"))?
+        })
+        .await?;
+    Ok(path)
+}
 
 impl TestClusterBuilder {
     pub async fn build(mut self) -> Result<TestCluster> {
@@ -26,16 +58,10 @@ impl TestClusterBuilder {
                         .unwrap_or(BinarySource::Workspace)
                 }
             });
-            let path = match &source {
-                BinarySource::Workspace => {
-                    RustNode::build().wrap_err("failed to build Rust binary")?;
-                    RustNode::workspace_binary_path()
-                }
+            let path = match source {
+                BinarySource::Workspace => workspace_binary(None).await?,
                 BinarySource::WorkspaceWithFeatures(features) => {
-                    let refs: Vec<&str> = features.iter().map(|s| s.as_str()).collect();
-                    RustNode::build_with_features(&refs)
-                        .wrap_err("failed to build Rust binary with features")?;
-                    RustNode::workspace_binary_path_with_features(&refs)
+                    workspace_binary(Some(features)).await?
                 }
                 _ => source.resolve(NodeKind::Rust)?,
             };

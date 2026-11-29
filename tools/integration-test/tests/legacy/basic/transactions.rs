@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use integration_test::{for_each_runtime, open_events_sse, poll_until, TestCluster};
+use integration_test::{for_each_runtime, open_events_sse, TestCluster};
 
 async fn txn_schema_add_and_mutate(cluster: TestCluster) {
     let client = cluster.client(0);
@@ -463,20 +463,14 @@ async fn txn_commit_publishes_update_events(cluster: TestCluster) {
     client.tx_commit(&tx_id).expect("tx_commit failed");
 
     // After commit: exactly three events should arrive, one per doc
-    poll_until(
-        || {
-            let observed = events.snapshot();
-            let new_events: Vec<_> = observed.iter().skip(baseline).collect();
-            new_events.len() >= 3
-        },
-        Duration::from_secs(5),
-        Duration::from_millis(50),
-        "three update events should arrive after tx commit",
-    )
-    .await;
+    let observed = events
+        .wait_until(Duration::from_secs(5), |events| {
+            events.len() >= baseline + 3
+        })
+        .await
+        .expect("three update events should arrive after tx commit");
 
     // Validate doc_ids match
-    let observed = events.snapshot();
     let new_events: Vec<_> = observed.iter().skip(baseline).collect();
     assert_eq!(
         new_events.len(),

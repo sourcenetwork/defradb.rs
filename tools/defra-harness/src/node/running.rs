@@ -246,6 +246,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_error_line_fails_startup_before_the_node_exits() {
+        let node = StubNode::new("echo 'ERROR failed to start'; exec sleep 30");
+        let config = test_config("startup-error");
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            start_node(&node, config, Duration::from_secs(30)),
+        )
+        .await
+        .expect("startup must fail before its readiness timeout");
+        let error = match result {
+            Ok(_) => panic!("a node that logged an error must fail startup"),
+            Err(error) => error,
+        };
+        let message = error.to_string();
+        assert!(message.contains("node error:"), "{error:?}");
+        assert!(message.contains("ERROR failed to start"), "{error:?}");
+    }
+
+    #[tokio::test]
     async fn ready_line_before_exit_still_counts_as_started() {
         let node = StubNode::new("echo 'Providing HTTP API at 127.0.0.1:0'; sleep 30");
         let config = test_config("ready");
