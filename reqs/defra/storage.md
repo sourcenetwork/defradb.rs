@@ -368,6 +368,13 @@ Over the index suite's ten users (ages 20, 23, 28, 30, 32, 33, 42, 44, 48, 55), 
 
 Transaction behaviour beyond what Go's integration suite checks.
 
+# `defra.http.write-outcome`: A refused write says whether it ran
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["txn::write_outcome::a_refused_graphql_write_carries_aborted"]
+
+A GraphQL write error carries `extensions.outcome`, and a REST write error body carries `outcome`, whenever the server knows the result. It is `aborted` for a refusal the server knows did not commit, such as invalid input, denial, a unique-index refusal, a transaction conflict, or a closed database; it is `indeterminate` when a storage failure may have followed the commit. An error whose commit state the server cannot classify carries no outcome, and no HTTP write path classifies an overload refusal because admission queues the request instead. Go sends no `outcome` and its clients discard the extra field, so this is a Rust-only addition. A client may resend an unchanged write only when the answer says `aborted`, or when its connection was never established; a retryable status alone is not enough. GraphQL reads are POSTs but are still retried on a retryable status, while the decision to resend a GraphQL write comes from its mutation operation.
+
 # `defra.txn.http_commit_bound`: A live server bounds its answer on a commit
 
 - **Parents:** ["defra.txn"]
