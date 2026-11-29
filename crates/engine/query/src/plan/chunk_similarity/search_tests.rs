@@ -16,7 +16,7 @@ use super::{ChunkSearch, GaveUp, ParentCheck, Searched};
 use crate::access_hooks::{AppReadCheck, ReadRequest, ReadValidator};
 use crate::doc_stream::{DocStream, VecStream};
 use crate::error::{QueryError, Result};
-use crate::fetcher::{DocFetcher, FetchByIdsResult, IndexEntryValues};
+use crate::fetcher::{DocFetcher, FetchByIdsResult, IndexEntryValues, VectorCandidates};
 use crate::plan::chunk_similarity::listed::{best_scores, Wanted};
 use crate::plan::chunk_similarity::target::{ChunkTarget, Reads};
 use crate::plan::scan::MAX_VECTOR_CANDIDATES;
@@ -321,14 +321,18 @@ impl DocFetcher for Index {
         _query: &[f64],
         k: usize,
         _effort: Option<usize>,
-    ) -> Result<Vec<u64>> {
+    ) -> Result<VectorCandidates> {
         assert_eq!(collection, CHUNKS);
         self.searches.fetch_add(1, Ordering::Relaxed);
         self.widest.fetch_max(k, Ordering::Relaxed);
-        Ok((0..self.chunks.len() as u64)
+        let short_ids: Vec<u64> = (0..self.chunks.len() as u64)
             .filter(|id| self.chunks[*id as usize].indexed)
             .take(k)
-            .collect())
+            .collect();
+        Ok(VectorCandidates {
+            index_reads: short_ids.len() as u64,
+            short_ids,
+        })
     }
 }
 
