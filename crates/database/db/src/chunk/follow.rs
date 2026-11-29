@@ -77,13 +77,7 @@ async fn encrypts<S>(
 where
     S: Store + 'static,
 {
-    let (encrypt_doc, fields) = crate::block::builder::inherited_encryption_policy(
-        &txn.blockstore()?,
-        &txn.headstore()?,
-        parent,
-        &[field.to_string()],
-    )
-    .await
-    .map_err(crate::error::Error::Other)?;
-    Ok(encrypt_doc || !fields.is_empty())
+    crate::block::builder::encrypts_field(&txn.blockstore()?, &txn.headstore()?, parent, field)
+        .await
+        .map_err(crate::error::Error::Other)
 }

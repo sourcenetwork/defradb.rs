@@ -1,6 +1,9 @@
+mod access_events;
 mod access_grant;
+mod access_p2p;
 mod access_parent;
 mod access_support;
+mod access_verify;
 mod backup_round_trip;
 mod declare_already_exists;
 mod declare_collection;
@@ -37,6 +40,7 @@ mod replicate_doc_sync;
 mod replicate_filtered;
 mod replicate_parent_only;
 mod replicate_same_ids;
+mod replicate_saturated;
 mod replicate_signed;
 mod support;
 mod write_cleanup;

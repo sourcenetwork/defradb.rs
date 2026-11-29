@@ -25,7 +25,8 @@
 \*
 \* Each chunk create and each chunk delete can reach the other peer at any
 \* time. A chunk that names an edit not merged here yet waits for it: it is
-\* stored, no rule here deletes it, and a delete of it waits. Otherwise a
+\* stored, no rule here deletes it, a delete of it waits, and it holds its
+\* chunk, so an edit or a one-head merge here makes no second one. Otherwise a
 \* create whose chunk the text here does not use, or already holds, is
 \* dropped, and a later merge makes it if it is needed. A delete waits while
 \* the article here has not arrived, or its text uses the chunk, and merges
@@ -38,10 +39,12 @@
 \*   - a peer holds a live document for a chunk its text does not use, so
 \*     storage grows with every edit (INV_StoredIsSplit);
 \*   - a chunk the text uses is held by two live documents (INV_EachChunkOnce);
+\*   - an edit or a one-head merge makes a second document for a chunk it
+\*     keeps one of, waiting or not (INV_MadeOnce);
 \*   - a deleted document comes back to life (INV_NoResurrect);
 \*   - generations grow without an edit to cause them, a loop (INV_GenerationsBounded);
 \*   - peers that have every edit hold different chunk documents (INV_SettledSameIds).
-\* The first three ignore a chunk that waits for its edit: it is on its way.
+\* The second and third ignore a chunk that waits for its edit: it is on its way.
 \*
 \* Two bugs are kept as switches to show what the fix prevents: picking a
 \* chunk's ID from what this peer deleted ("generation", the code before
@@ -49,7 +52,8 @@
 \*
 \* Code it models:
 \*   crates/database/db/src/chunk/sync/mod.rs      ChunkWrites::sync_chunks (an edit's deletes and creates)
-\*   crates/database/db/src/chunk/sync/lookup.rs   ChunkCollection::stored_of, settle, waits (live chunks by hash, one kept per hash)
+\*   crates/database/db/src/chunk/sync/lookup.rs   ChunkCollection::stored_of, settle, waits (live chunks by hash, one kept per hash,
+\*                                                 a waiting one holds its hash)
 \*   crates/database/db/src/chunk/sync/write.rs    ChunkWrites::create (a new chunk names the edit)
 \*   crates/database/db/src/chunk/source.rs        winning_commit, is_merged (the commit a chunk names, and whether it merged here)
 \*   crates/database/db/src/chunk/rebuild.rs       reconcile (a merge's deletes and creates, one head or two)
@@ -71,7 +75,8 @@ CONSTANTS
   DeleteGuard,  \* TRUE: a delete waits while the text here uses its chunk (the fix)
   Ids,          \* how a new chunk gets its ID: "source" (the fix), "generation" or "none"
   Reanchor,     \* TRUE: a merge that leaves two heads moves every chunk to the winner (the fix)
-  KeepWaiting   \* TRUE: a chunk that names an edit not merged here yet is left alone (the fix)
+  KeepWaiting,  \* TRUE: a chunk that names an edit not merged here yet is left alone (the fix)
+  HoldWaiting   \* TRUE: a waiting chunk counts as held, so no step makes a second one (the fix)
 
 \* Each peer edits at least once.
 ASSUME MaxEdits \in Nat \ {0}
@@ -79,8 +84,8 @@ ASSUME MaxEdits \in Nat \ {0}
 ASSUME CleanWrites \in BOOLEAN /\ CleanMerges \in BOOLEAN
 \* So are the guards.
 ASSUME DropStale \in BOOLEAN /\ DeleteGuard \in BOOLEAN /\ Reanchor \in BOOLEAN
-\* And so is leaving waiting chunks alone.
-ASSUME KeepWaiting \in BOOLEAN
+\* And so are leaving waiting chunks alone and counting them as held.
+ASSUME KeepWaiting \in BOOLEAN /\ HoldWaiting \in BOOLEAN
 \* The three ways a chunk can be named.
 ASSUME Ids \in {"source", "generation", "none"}
 
@@ -117,10 +122,11 @@ VARIABLES
   count,  \* count[p]: how many edits peer p has made
   live,   \* live[p]: the chunk documents live on peer p
   dead,   \* dead[p]: the chunk documents deleted on peer p
-  back    \* back[p]: a deleted document of p was made live again
+  back,   \* back[p]: a deleted document of p was made live again
+  twice   \* twice[p]: a step of p made a document for a chunk a document it kept holds
 
 \* All the variables, for stuttering steps.
-vars == <<made, known, count, live, dead, back>>
+vars == <<made, known, count, live, dead, back, twice>>
 
 \* The numbers of a set of edits.
 IdsOf(es) == {e.id : e \in es}
@@ -189,21 +195,26 @@ KeptOneHead(es, ls, clean) ==
      THEN {d \in done : d[1] \in ChunksOf(t) /\ \A e \in OfHash(done, d[1]) : Rank(e) <= Rank(d)}
      ELSE done                                          \* without the fix, all stay
 
+\* Whether a step that leaves the edits `es` moves every chunk to the winner:
+\* two heads, with the fix (and IDs that name an edit, which it needs).
+Moves(es) == Cardinality(Heads(es)) > 1 /\ Reanchor /\ Ids = "source"
+
 \* The live documents after a step that leaves the edits `es` on a peer that
 \* holds `ls` live and `gone` deleted. With one head (or without the fix) it
-\* keeps what KeptOneHead keeps and makes the chunks still missing. With two
-\* heads it keeps the waiting documents and the winner's, and makes the rest
-\* of the winner's.
+\* keeps what KeptOneHead keeps and makes the chunks no kept document holds;
+\* a waiting one holds its chunk too. With two heads it keeps the waiting
+\* documents and the winner's, and makes the rest of the winner's.
 After(es, ls, gone, clean) ==
   LET t == TextOf(es)                                   \* the winning text
       w == Winner(es)                                   \* and its edit
       done == Ready(es, ls)                             \* documents not waiting
-  IN IF Cardinality(Heads(es)) > 1 /\ Reanchor /\ Ids = "source"
+  IN IF Moves(es)
      THEN (ls \ done)                                   \* waiting ones stay,
           \cup {<<h, w.id, 0>> : h \in ChunksOf(t)}     \* the winner's are live,
           \cup (IF clean THEN {} ELSE done)             \* and without the fix nothing goes
      ELSE LET keep == KeptOneHead(es, ls, clean)        \* what stays
-          IN keep \cup {NewDoc(gone, h, w) : h \in ChunksOf(t) \ HashesOf(Ready(es, keep))}  \* and what is made
+              held == IF HoldWaiting THEN keep ELSE Ready(es, keep)  \* what holds a chunk
+          IN keep \cup {NewDoc(gone, h, w) : h \in ChunksOf(t) \ HashesOf(held)}  \* and what is made
 
 \* The heights an edit may use: one above what the peer has merged.
 NextHeight(p) == IF known[p] = {} THEN 1 ELSE 1 + Winner(known[p]).height
@@ -216,6 +227,7 @@ TypeOK ==
   /\ live \in [Peers -> SUBSET Docs]               \* live documents are chunk documents
   /\ dead \in [Peers -> SUBSET Docs]               \* and so are deleted ones
   /\ back \in [Peers -> BOOLEAN]                   \* a resurrection happened or not
+  /\ twice \in [Peers -> BOOLEAN]                  \* a second copy was made or not
 
 \* At the start no one has edited anything, and no chunk exists.
 Init ==
@@ -225,14 +237,20 @@ Init ==
   /\ live = [p \in Peers |-> {}]         \* nothing live
   /\ dead = [p \in Peers |-> {}]         \* nothing deleted
   /\ back = [p \in Peers |-> FALSE]      \* nothing came back
+  /\ twice = [p \in Peers |-> FALSE]     \* nothing was made twice
 
 \* Peer p moves to the edits `es`, which leave its live documents as `now`:
 \* the ones that go are deleted, and making one deleted before resurrects it.
+\* Unless the step moves every chunk to the winner, making a document for a
+\* chunk that a document the step keeps already holds is a second copy.
 Move(p, es, now) ==
   /\ known' = [known EXCEPT ![p] = es]                         \* the edits it holds
   /\ live' = [live EXCEPT ![p] = now]                          \* the new live set
   /\ dead' = [dead EXCEPT ![p] = (@ \cup (live[p] \ now)) \ now] \* the deletes
   /\ back' = [back EXCEPT ![p] = @ \/ ((now \ live[p]) \cap dead[p] # {})]  \* a deleted ID made again
+  /\ twice' = [twice EXCEPT ![p] = @ \/                        \* a second copy made:
+                 (~Moves(es) /\ \E d \in now \ live[p] :         \* a new document
+                    OfHash(now \cap live[p], d[1]) # {})]        \* whose chunk a kept one holds
 
 \* Peer p edits the article to text t. One transaction writes the text,
 \* deletes the documents t does not use, and makes the ones it lacks.
@@ -272,7 +290,7 @@ MergeCreate(p) ==
     \E d \in (live[q] \cup dead[q]) \ (live[p] \cup dead[p]) : \* made a document p lacks
       /\ ~Stale(p, d)                                    \* that p keeps
       /\ live' = [live EXCEPT ![p] = @ \cup {d}]         \* it is live on p
-      /\ UNCHANGED <<made, known, count, dead, back>>    \* nothing else changes
+      /\ UNCHANGED <<made, known, count, dead, back, twice>>  \* nothing else changes
 
 \* Whether p holds back a delete of d: the article is not here, d waits for
 \* its edit, or the text here uses d's chunk.
@@ -291,7 +309,7 @@ MergeDelete(p) ==
       /\ ~Waits(p, d)                                    \* and p does not hold it back
       /\ live' = [live EXCEPT ![p] = @ \ {d}]            \* it is gone on p
       /\ dead' = [dead EXCEPT ![p] = @ \cup {d}]         \* and deleted there
-      /\ UNCHANGED <<made, known, count, back>>          \* nothing else changes
+      /\ UNCHANGED <<made, known, count, back, twice>>   \* nothing else changes
 
 \* Every step a peer can take.
 Next ==
@@ -304,10 +322,11 @@ Next ==
 \* Start from Init and take any steps.
 Spec == Init /\ [][Next]_vars
 
-\* A live article's text has a live document for every chunk it uses.
+\* A live article's text has a live document for every chunk it uses. One
+\* that waits for its edit counts: it is stored, so a reader finds it.
 INV_VisibleIsSplit ==
   \A p \in Peers : known[p] # {} =>                         \* per peer holding the article
-    ChunksOf(TextOn(p)) \subseteq HashesOf(Arrived(known[p], live[p]))  \* each chunk is held
+    ChunksOf(TextOn(p)) \subseteq HashesOf(live[p])          \* each chunk is held
 
 \* A live article's peer holds live documents only for chunks its text uses.
 INV_StoredIsSplit ==
@@ -322,6 +341,10 @@ INV_EachChunkOnce ==
 
 \* No deleted document is made live again, and none is live and deleted at once.
 INV_NoResurrect == \A p \in Peers : ~back[p] /\ live[p] \cap dead[p] = {}  \* per peer
+
+\* An edit or a one-head merge never makes a second document for a chunk it
+\* keeps one of, waiting or not, so a reader never sees that chunk twice.
+INV_MadeOnce == \A p \in Peers : ~twice[p]  \* per peer
 
 \* A generation is never higher than the number of edits made: each new
 \* generation needs an edit that stopped using the chunk.
