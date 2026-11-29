@@ -264,7 +264,7 @@ fn a_chunk_create_after_its_parents_delete_is_dropped() {
 }
 
 #[test]
-fn copies_of_one_chunk_that_arrive_before_the_parent_keep_the_smallest_doc_id() {
+fn copies_of_one_chunk_that_arrive_before_the_parent_keep_the_one_of_the_winning_commit() {
     workers::block_on(async {
         let writer = Writer::new().await;
         let peer = node_with_policy(false).await;
@@ -286,10 +286,7 @@ fn copies_of_one_chunk_that_arrive_before_the_parent_keep_the_smallest_doc_id() 
             .merge_parent(&peer, &made.commit_cid.unwrap(), &made.doc_id)
             .await;
 
-        let (kept, gone) = match own_id < copy.doc_id {
-            true => (&own_id, &copy.doc_id),
-            false => (&copy.doc_id, &own_id),
-        };
+        let (kept, gone) = (&own_id, &copy.doc_id);
         assert!(stored(&peer, &DocID::from_string(kept).unwrap())
             .await
             .is_some());
