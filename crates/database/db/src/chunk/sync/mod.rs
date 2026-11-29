@@ -83,6 +83,30 @@ pub(crate) fn plan_chunks(
     Ok(plans)
 }
 
+/// Marks the plans whose field the parent's next block encrypts, by
+/// [`crate::block::builder::encrypts_field`]'s rule over `heads`, the parent's
+/// heads before this update. The update's new blocks are encrypted that way,
+/// so the chunks must be too. A create has no earlier blocks, so its plans
+/// keep only the explicit config.
+pub(crate) async fn inherit_encryption(
+    plans: &mut [FieldChunks],
+    blockstore: &datastore::NamespaceView,
+    heads: &crate::block::builder::DocHeadsSnapshot,
+) -> Result<()> {
+    let mut doc_scope = crate::block::builder::DocScope::new(Some(heads), None);
+    for plan in plans.iter_mut().filter(|plan| !plan.encrypt) {
+        plan.encrypt = crate::block::builder::encrypts_field_at(
+            blockstore,
+            heads,
+            &mut doc_scope,
+            &plan.field,
+        )
+        .await
+        .map_err(QueryError::execution)?;
+    }
+    Ok(())
+}
+
 /// What a chunk write needs from the parent's write.
 pub(crate) struct ChunkWrites<'a, S>
 where
@@ -115,10 +139,11 @@ where
         self
     }
 
-    /// Creates the chunk documents in `plans` that don't exist yet, with
-    /// their vectors from the memo. A new parent can have some already: they
-    /// may arrive by P2P before it. On any miss nothing is written and every
-    /// miss is noted for one wave.
+    /// Creates the chunk documents in `plans` that don't exist yet, encrypted
+    /// as each plan says (see [`inherit_encryption`]) and with their vectors
+    /// from the memo. A new parent can have some already: they may arrive by
+    /// P2P before it. On any miss nothing is written and every miss is noted
+    /// for one wave.
     pub(crate) async fn create_missing(
         &self,
         parent_doc_id: &str,
@@ -128,11 +153,6 @@ where
         let mut first_miss = None;
         for plan in plans {
             let target = self.open(&plan.chunk_collection).await?;
-            // An update keeps the text encrypted when earlier writes did, even
-            // without the flag, so its chunks must be too.
-            let encrypt = plan.encrypt || self.parent_encrypts(parent_doc_id, &plan.field).await?;
-            // One scan per field: a lookup per chunk would cost a pass over the
-            // transaction's writes each time.
             let planned: RapidHashSet<&str> =
                 plan.chunks.iter().map(|(_, hash)| hash.as_str()).collect();
             // TODO(https://github.com/sourcenetwork/defradb.rs/issues/3381): reuse trusts the vector of a chunk any peer sent.
@@ -148,7 +168,7 @@ where
                 }
                 docs.push((doc, hash));
             }
-            missing.push((target, encrypt, docs));
+            missing.push((target, plan.encrypt, docs));
         }
         // TODO(https://github.com/sourcenetwork/defradb.rs/issues/3380): one deadline bounds the whole wave.
         if let Some(miss) = first_miss {

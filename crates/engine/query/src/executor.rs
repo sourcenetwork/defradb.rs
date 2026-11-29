@@ -58,8 +58,18 @@ pub const ACCESS_CHECK_UNAVAILABLE_ERROR_CODE: &str = "ACCESS_CHECK_UNAVAILABLE"
 /// A strict read met a document whose access check failed for another reason
 /// and returned nothing; reading again does not help until the cause is fixed.
 pub const ACCESS_CHECK_FAILED_ERROR_CODE: &str = "ACCESS_CHECK_FAILED";
+/// A create's document ID is already stored: its genesis block, and so its
+/// ID, is the stored document's (`a document with the given ID already exists`).
+pub const DOCUMENT_ALREADY_EXISTS_ERROR_CODE: &str = "DOCUMENT_ALREADY_EXISTS";
+/// A create or save named a document that has been deleted; it is not added
+/// again (`a document with the given ID has been deleted`).
+pub const DOCUMENT_DELETED_ERROR_CODE: &str = "DOCUMENT_DELETED";
 /// A subscription sent without `Accept: text/event-stream`; HTTP answers it with 406.
 pub const SUBSCRIPTION_NEEDS_SSE_ERROR_CODE: &str = "SUBSCRIPTION_NEEDS_SSE";
+/// A write a unique index refused: another document holds the value. The
+/// write changed nothing, and writing the value again fails the same way
+/// until it is free.
+pub const UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE: &str = "UNIQUE_CONSTRAINT_VIOLATION";
 
 /// Stable conflict message recognized by the remote DefraDB client.
 pub const TXN_CONFLICT_MESSAGE: &str = "transaction conflict. Please retry";
@@ -467,6 +477,7 @@ impl QueryResponseError {
             crate::error::QueryError::UnknownMutationCollection(_)
         );
         let needs_sse = matches!(&error, crate::error::QueryError::SubscriptionNeedsSse);
+        let is_unique_violation = matches!(&error, crate::error::QueryError::UniqueViolation(_));
         let access_check = match &error {
             crate::error::QueryError::AccessCheckUnavailable { retryable } => Some(*retryable),
             _ => None,
@@ -476,8 +487,11 @@ impl QueryResponseError {
             _ => None,
         };
         let invalid_request = error.is_invalid_request();
+        let document_code = error.code();
         let response_error = Self::new(error.to_string());
-        let mut response_error = if is_transaction_conflict {
+        let mut response_error = if let Some(code) = document_code {
+            response_error.with_code(code)
+        } else if is_transaction_conflict {
             response_error.with_code(TXN_CONFLICT_ERROR_CODE)
         } else if is_transaction_retry_exhausted {
             response_error.with_code(TXN_RETRY_EXHAUSTED_ERROR_CODE)
@@ -497,6 +511,8 @@ impl QueryResponseError {
             response_error.with_code(UNKNOWN_MUTATION_COLLECTION_ERROR_CODE)
         } else if needs_sse {
             response_error.with_code(SUBSCRIPTION_NEEDS_SSE_ERROR_CODE)
+        } else if is_unique_violation {
+            response_error.with_code(UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE)
         } else if let Some(retryable) = access_check {
             response_error.with_code(match retryable {
                 true => ACCESS_CHECK_UNAVAILABLE_ERROR_CODE,
@@ -852,59 +868,6 @@ pub trait QueryExecutor: MaybeSendSync {
         ))
     }
 
-    /// Add an equality encrypted index on `field` of `collection` in the
-    /// transaction `context` carries.
-    async fn add_encrypted_index_in_txn_as(
-        &self,
-        context: &RequestContext,
-        collection: &str,
-        field: &str,
-    ) -> std::result::Result<(), TransactionError> {
-        let _ = (context, collection, field);
-        Err(TransactionError::not_supported(
-            "this encrypted index operation is not supported by this executor",
-        ))
-    }
-
-    /// Delete the encrypted index on `field` of `collection` in the
-    /// transaction `context` carries.
-    async fn delete_encrypted_index_in_txn_as(
-        &self,
-        context: &RequestContext,
-        collection: &str,
-        field: &str,
-    ) -> std::result::Result<(), TransactionError> {
-        let _ = (context, collection, field);
-        Err(TransactionError::not_supported(
-            "this encrypted index operation is not supported by this executor",
-        ))
-    }
-
-    /// The fields of `collection` with an encrypted index, as the transaction
-    /// `context` carries sees them.
-    async fn encrypted_indexes_in_txn_as(
-        &self,
-        context: &RequestContext,
-        collection: &str,
-    ) -> std::result::Result<Vec<String>, TransactionError> {
-        let _ = (context, collection);
-        Err(TransactionError::not_supported(
-            "this encrypted index operation is not supported by this executor",
-        ))
-    }
-
-    /// Every collection's encrypted index fields, by collection name, as the
-    /// transaction `context` carries sees them.
-    async fn all_encrypted_indexes_in_txn_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<Vec<(String, Vec<String>)>, TransactionError> {
-        let _ = context;
-        Err(TransactionError::not_supported(
-            "this encrypted index operation is not supported by this executor",
-        ))
-    }
-
     /// [`TransactionRegistry::set_active_collection_version_as`](crate::txn::TransactionRegistry::set_active_collection_version_as).
     async fn set_active_collection_version_as(
         &self,
@@ -1218,6 +1181,17 @@ mod tests {
             serde_json::to_value(response).unwrap()["errors"][0]["extensions"]["code"],
             TXN_CONFLICT_ERROR_CODE
         );
+    }
+
+    #[test]
+    fn a_unique_violation_keeps_its_message_and_carries_its_code() {
+        let message = "can not index a doc's field(s) that violates unique index. DocID: bae-1";
+        let error = QueryResponseError::from_query_error(
+            crate::error::QueryError::UniqueViolation(message.into()),
+        );
+
+        assert_eq!(error.message, message);
+        assert_eq!(error.code(), Some(UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE));
     }
 
     #[test]

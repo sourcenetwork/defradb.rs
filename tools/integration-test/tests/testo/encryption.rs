@@ -1,8 +1,10 @@
 mod commit;
 mod commit_relation;
+mod doc_id;
 mod field;
 mod field_commit;
 mod field_query;
+mod new_field;
 mod peer;
 mod peer_acp;
 mod peer_acp_branchable;
@@ -15,5 +17,6 @@ mod peer_registered_identity;
 mod peer_sec_index;
 mod peer_share;
 mod peer_subscription;
+mod peer_two_hops;
 mod query;
 mod query_relation;

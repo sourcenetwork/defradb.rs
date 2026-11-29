@@ -121,7 +121,8 @@ pub enum Error {
     #[error("server returned error: {0}")]
     Server(String),
 
-    /// A server refusal with the stable code a client classifies it by.
+    /// The server's refusal with the stable code its body carries. Printed
+    /// as [`Self::Server`] is, so the CLI shows Go's text alone.
     #[error("server returned error: {message}")]
     ServerRefused { message: String, code: String },
 
@@ -175,11 +176,30 @@ pub enum Error {
 }
 
 impl Error {
-    /// The stable code a server refusal carries, when it carries one.
+    /// The stable code the server or the documents API reported with this
+    /// refusal, when it reported one.
     pub fn code(&self) -> Option<&str> {
         match self {
             Self::ServerRefused { code, .. } => Some(code),
+            Self::Documents(error) => error.code(),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Error;
+
+    #[test]
+    fn a_typed_unique_refusal_keeps_its_code() {
+        let refused = Error::Documents(query::documents::Error::UniqueViolation(
+            "can not index a doc's field(s) that violates unique index".into(),
+        ));
+
+        assert_eq!(
+            refused.code(),
+            Some(query::executor::UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE)
+        );
     }
 }

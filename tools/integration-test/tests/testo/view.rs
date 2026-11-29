@@ -23,7 +23,9 @@ mod simple {
     mod with_filter;
     mod with_introspection;
     mod with_multiple_sources;
+    mod with_policy;
     mod with_transform;
     mod with_transform_aggregate;
     mod with_transform_cid;
+    mod with_unique_index;
 }
