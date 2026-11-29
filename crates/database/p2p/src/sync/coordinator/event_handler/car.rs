@@ -93,7 +93,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                 peer_id = %peer_id,
                 oversized_count = collected.oversized_blocks.len(),
                 oversized_blocks = ?collected.oversized_blocks.iter().take(4).collect::<Vec<_>>(),
-                max_block_bytes = crate::sync::car::CAR_MAX_BYTES,
+                max_reply_bytes = crate::sync::car::CAR_MAX_REPLY_BYTES,
                 "CAR request contains blocks exceeding the response byte limit"
             );
         }
