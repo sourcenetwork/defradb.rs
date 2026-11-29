@@ -243,9 +243,7 @@ fn a_failed_take_over_is_completed_in_place() {
     .unwrap();
 }
 
-/// A follow whose node starts as the certificate's backup, then fails to read
-/// its discarded report, leaves that backup in the slot and behind the
-/// transports. The error reports that the node still runs.
+/// Dropping an in-flight switch leaves the device slot recoverable.
 #[test]
 #[mantra_macros::req_test("defra.acp.vera_embedded_switching")]
 fn a_dropped_switch_leaves_a_recoverable_slot() {
@@ -291,6 +289,9 @@ fn a_dropped_switch_leaves_a_recoverable_slot() {
     .unwrap();
 }
 
+/// A follow whose node starts as the certificate's backup, then fails to read
+/// its discarded report, leaves that backup in the slot and behind the
+/// transports. The error reports that the node still runs.
 #[test]
 #[mantra_macros::req_test("defra.acp.vera_embedded_switching")]
 fn a_failed_follow_report_leaves_the_started_backup_running() {
