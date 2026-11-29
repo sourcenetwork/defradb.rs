@@ -1,6 +1,7 @@
 use super::*;
 use lens::TransformStore;
-use storage::corekv::OnCommit;
+use std::sync::Arc;
+use storage::corekv::{OnAbort, OnCommit};
 
 impl<S: Store> crate::database::DB<S> {
     /// Create and store a new schema version from a validated patched schema.
@@ -261,6 +262,28 @@ impl<S: Store> crate::database::DB<S> {
             new_schema.is_active = true;
         }
 
+        let pending_binding = if policy_bound && new_schema.is_active {
+            let policy = new_schema.policy.clone().ok_or_else(|| {
+                Error::InvalidPatch("policy binding has no policy to apply".to_string())
+            })?;
+            let collection_id = new_schema.collection_id.clone();
+            let binding_policies = Arc::clone(&self.binding_policies);
+            let before_commit_policies = Arc::clone(&binding_policies);
+            let before_commit_collection_id = collection_id.clone();
+            txn.before_commit(Box::new(move || {
+                before_commit_policies.insert(before_commit_collection_id.clone(), policy.clone());
+                Ok(())
+            }))?;
+            let abort_policies = Arc::clone(&binding_policies);
+            let abort_collection_id = collection_id.clone();
+            txn.on_abort(OnAbort::Sync(Box::new(move || {
+                abort_policies.remove(&abort_collection_id);
+            })))?;
+            Some((binding_policies, collection_id))
+        } else {
+            None
+        };
+
         let committed_migration = if let Some(mut config) = migration {
             config.source_collection_version_id = old_version_id.to_string();
             config.destination_collection_version_id = new_version_id.clone();
@@ -489,9 +512,13 @@ impl<S: Store> crate::database::DB<S> {
         } else {
             None
         };
+        let published_binding = pending_binding;
         txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
             if let Some(collection) = cached_collection {
                 collections.publish_named(&registered_name, collection, &[]);
+            }
+            if let Some((policies, collection_id)) = published_binding {
+                policies.remove(&collection_id);
             }
         })))?;
         if new_schema.is_active {
