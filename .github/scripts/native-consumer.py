@@ -264,19 +264,20 @@ def sdk_versions(text):
 
 def revision(root):
     """Return the pinned Vera harness revision after checking the SDK and node crate declarations."""
-    pins, versions = [], []
+    pins, versions = set(), []
     for name in SDK_MANIFESTS:
         text = (root / name).read_text()
-        pins += git_pins(text)
+        pins.update(git_pins(text))
         versions += sdk_versions(text)
     if len(versions) != 6 or len(set(versions)) != 1:
         raise Guard("published native SDK declarations disagree or are missing")
     if len(pins) != 1:
         raise Guard("native harness revision is missing or ambiguous")
+    pin = next(iter(pins))
     for name in NODE_MANIFESTS:
-        if set(git_pins((root / name).read_text())) != {pins[0]}:
+        if set(git_pins((root / name).read_text())) != {pin}:
             raise Guard("node crates and the native harness pin different Vera revisions")
-    return pins[0]
+    return pin
 
 
 def runtime_revision(value):
