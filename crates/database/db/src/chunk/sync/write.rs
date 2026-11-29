@@ -6,7 +6,7 @@ use query::error::{QueryError, Result};
 use query::mutator::DerivedWrite;
 use query::prepared::{PreparedInputKind, PreparedInputRequest};
 use rapidhash::RapidHashSet;
-use schema::{CHUNK_HASH_FIELD, CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD};
+use schema::{CHUNK_HASH_FIELD, CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD};
 use storage::corekv::Store;
 
 use storage::keys::doc_id_index::DocRef;
@@ -46,8 +46,15 @@ where
 {
     // Take the short ID from the memo when there is one, so a retried attempt
     // gives the chunk the same ID, keys and blocks as the first try.
-    // Two chunk fields of one parent can hold the same text, so the key names the collection.
-    pub(super) async fn short_id(&self, chunks_col: u32, parent: &str, hash: &str) -> Result<u64> {
+    // The key names the collection and the commit: two fields can share a text,
+    // and a revert inside one transaction makes a chunk again under a new commit.
+    pub(super) async fn short_id(
+        &self,
+        chunks_col: u32,
+        parent: &str,
+        hash: &str,
+        source: &str,
+    ) -> Result<u64> {
         let draw = || async {
             self.db
                 .next_doc_short_id()
@@ -60,11 +67,13 @@ where
         let request = PreparedInputRequest::new(
             PreparedInputKind::Allocation,
             [
-                b"chunk-short-id-v2".as_slice(),
+                b"chunk-short-id-v3".as_slice(),
                 &chunks_col.to_be_bytes(),
                 parent.as_bytes(),
                 b"/",
                 hash.as_bytes(),
+                b"/",
+                source.as_bytes(),
             ]
             .concat(),
         );
@@ -182,8 +191,13 @@ where
         });
         let identity = DocRef::new(
             collection.resolved_root_id(),
-            self.short_id(collection.resolved_root_id(), parent, &hash)
-                .await?,
+            self.short_id(
+                collection.resolved_root_id(),
+                parent,
+                &hash,
+                &source_of(&doc),
+            )
+            .await?,
         );
         let blockstore = self.blockstore()?;
         let headstore = self.headstore()?;
@@ -340,4 +354,11 @@ where
             .headstore()
             .map_err(|e| QueryError::execution(format!("failed to get headstore: {e}")))
     }
+}
+
+fn source_of(doc: &Document) -> String {
+    doc.get(CHUNK_SOURCE_CID_FIELD)
+        .and_then(NormalValue::as_str)
+        .unwrap_or_default()
+        .to_string()
 }
