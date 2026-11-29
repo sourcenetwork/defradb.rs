@@ -97,7 +97,8 @@ impl ChunkSearch<'_> {
                     width,
                     None,
                 )
-                .await?;
+                .await?
+                .short_ids;
             searches += 1;
             let ran_out = ids.len() < width;
             let fresh: Vec<u64> = ids.into_iter().filter(|id| seen.insert(*id)).collect();
