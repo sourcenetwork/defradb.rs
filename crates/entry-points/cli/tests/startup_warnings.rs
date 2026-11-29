@@ -151,7 +151,10 @@ fn unexpected_logs(log: &str) -> Vec<&str> {
         .filter(|line| !line.contains(HOST_FALLBACK))
         .filter(|line| !line.contains("a thread setting fell back to a weaker one"))
         .filter(|line| {
-            !line.contains(" WARN workers::worker: a task held its worker past the limit;")
+            let slow_http_poll = line
+                .contains(" WARN workers::worker: a task held its worker past the limit;")
+                && line.contains("defra_http::pool_layer::OnPoolService");
+            !slow_http_poll
         })
         .filter(|line| {
             let unpinned_fallback = line

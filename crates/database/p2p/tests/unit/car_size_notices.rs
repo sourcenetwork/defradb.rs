@@ -10,7 +10,7 @@ fn cid(data: &[u8]) -> Cid {
 fn legacy_decoder_keeps_useful_blocks_and_ignores_size_notices() {
     let root = cid(b"oversized");
     let small = cid(b"small");
-    let notices = [(root, CAR_MAX_REPLY_BYTES + 1)];
+    let notices = [(root, CAR_MAX_BYTES + 1)];
     let car = encode_car_response(&[root], &[(&small, b"small")], &notices).unwrap();
     assert_eq!(decode_car_oversized(&car).unwrap(), notices);
     assert_eq!(
@@ -39,7 +39,7 @@ fn malformed_size_notices_are_rejected() {
         Value::Bool(true),
         Value::Array(vec![Value::Bool(true)]),
         Value::Array(vec![notice(-1)]),
-        Value::Array(vec![notice(CAR_MAX_REPLY_BYTES as i64)]),
+        Value::Array(vec![notice(CAR_MAX_BYTES as i64)]),
         Value::Array(vec![Value::Array(vec![
             Value::Bytes(vec![0]),
             Value::Integer((CAR_MAX_REPLY_BYTES as u64 + 1).into()),

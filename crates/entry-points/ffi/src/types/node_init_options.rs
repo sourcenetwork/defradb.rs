@@ -3,8 +3,12 @@ use std::ptr;
 
 /// Options for node initialization.
 ///
-/// An all-zero struct (null strings, zero numbers) is the default node, and
-/// every opt-out is a `disable_` flag. Callers use this header's layout.
+/// Go's NodeInitOptions struct, field for field except `disable_api`: this
+/// library serves no HTTP API yet, so it has no API to disable. An all-zero
+/// struct (null strings, zero numbers) is the default node, and every opt-out
+/// is a `disable_` flag. The fields after Go's are this implementation's own,
+/// so the layout differs from Go's: a caller passes this header's struct,
+/// never one laid out by Go's `defra_structs.h`.
 ///
 /// Go's Badger options name the store regolith replaced, so they are named
 /// for the store here (`store_file_size`, `store_encryption_key`). A Go

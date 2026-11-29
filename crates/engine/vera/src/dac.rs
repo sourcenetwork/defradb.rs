@@ -22,8 +22,8 @@ use crate::{PolicyAction, PolicyCommand, PolicySubject};
 /// DocumentACP backed by Vera's ACP module.
 ///
 /// Delegates write and read operations to a `VeraProvider` implementation.
-/// Access checks use the remote decision service, which reuses answers only
-/// under a fresh verified state key supplied by the provider.
+/// Access checks share an in-flight call for the same decision key. Completed
+/// decisions are cached only under a fresh verified state key from the provider.
 pub struct VeraDocumentACP {
     provider: Arc<dyn VeraProvider>,
     /// Remote decisions: one call per tuple in flight, a deadline, retries.
