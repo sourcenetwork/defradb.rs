@@ -53,7 +53,7 @@ testo index::json_range_paths::like_under_all_on_two_paths_finds_the_empty_array
 testo index::json_range_paths::ne_under_all_on_two_paths_finds_the_empty_array
 # Go writes no entry for an empty array in a JSON index and refuses `_ne` on a JSON field; Rust answers each filter as a full scan does.
 testo index::json_index_matches_scan::ne_under_all_matches_a_full_scan
-testo index::json_index_matches_scan::nested_array_operators_match_a_full_scan
+testo index::json_index_matches_scan::any_beside_all_on_one_path_matches_a_full_scan
 testo index::json_index_matches_scan::bare_negatives_match_a_full_scan
 testo index::json_index_matches_scan::positive_all_and_any_match_a_full_scan
 testo index::json_index_matches_scan::array_operators_on_a_path_match_a_full_scan
@@ -70,9 +70,6 @@ testo index::json_index_matches_scan::null_checks_at_a_path_match_a_full_scan
 testo index::json_index_matches_scan::an_in_listing_an_object_matches_a_full_scan
 testo index::json_index_matches_scan::the_index_serves_positive_filters_and_not_its_fallbacks
 testo index::json_index_matches_scan::a_json_field_second_in_a_composite_index_matches_a_full_scan
-# Go tests a `_like` pattern from another `_any` clause on the element its scan matched and misses a match whose elements differ; Rust leaves the pattern to the filter.
-testo index::json_index_matches_scan::a_pattern_from_another_any_clause_matches_a_full_scan
-testo index::json_index_matches_scan::a_pattern_from_another_any_clause_on_a_typed_array_matches_a_full_scan
 # With `_in` on an indexed field Go ignores `order` on that field and returns the rows as the filter lists them; Rust applies it.
 testo index::composite_in_order::in_on_descending_first_field_ordered_ascending_follows_the_order
 testo index::composite_in_order::in_on_descending_first_field_ordered_descending_follows_the_order
