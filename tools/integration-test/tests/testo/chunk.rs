@@ -38,6 +38,7 @@ mod rank_fallback;
 mod rank_filtered;
 mod rank_metric;
 mod rank_nested;
+mod rank_own_app;
 mod rank_superseded;
 mod rank_support;
 mod rank_unrouted;
