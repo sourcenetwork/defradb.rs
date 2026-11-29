@@ -248,6 +248,51 @@ fn a_failed_take_over_is_completed_in_place() {
 /// transports. The error reports that the node still runs.
 #[test]
 #[mantra_macros::req_test("defra.acp.vera_embedded_switching")]
+fn a_dropped_switch_leaves_a_recoverable_slot() {
+    workers::block_on(async {
+        let edge = edge::testing::edge();
+        let mut dropped = false;
+        for delay in [100, 300] {
+            let stranded = stranded().await;
+            let hosted = vera(&stranded.phone);
+            {
+                let switching = hosted.take_over(
+                    stranded.deployment.keys().clone(),
+                    stranded.certificate.clone(),
+                );
+                let timer = edge.sleep(Duration::from_millis(delay));
+                futures::pin_mut!(switching, timer);
+                match futures::future::select(switching, timer).await {
+                    futures::future::Either::Left((result, _)) => result.expect("take-over"),
+                    futures::future::Either::Right(_) => dropped = true,
+                }
+            }
+
+            match hosted.term().await {
+                Err(HostError::NotRunning) => {
+                    hosted
+                        .complete_switch()
+                        .await
+                        .expect("recover dropped switch");
+                }
+                Ok(_) => {
+                    assert_eq!(
+                        hosted.is_active().await,
+                        hosted.export().await.is_ok(),
+                        "the slot must name the running node's role"
+                    );
+                }
+                Err(error) => panic!("could not inspect the slot: {error}"),
+            }
+            stranded.phone.shutdown().await.expect("phone shutdown");
+        }
+        assert!(dropped, "at least one take-over must still be in progress");
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.vera_embedded_switching")]
 fn a_failed_follow_report_leaves_the_started_backup_running() {
     workers::block_on(async {
         let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];

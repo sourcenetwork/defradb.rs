@@ -98,6 +98,8 @@
 \*                  final report read can fail after the replacement started;
 \*   ObservesCommit HostedNode::follow, which recognizes the replacement by
 \*                  the running node's term and records it despite that error;
+\*   OpensCommittedLink Settling::settle opens the link to that replacement;
+\*   SettlesOnDrop Settling::drop repairs the slot when the caller drops the future;
 \*   Restarts       crates/engine/vera-embedded/src/host/restart.rs
 \*                  HostedNode::start_again, behind complete_switch and
 \*                  restart;
@@ -132,6 +134,8 @@ CONSTANTS
   RecordsTarget,  \* TRUE: a switch that succeeded records its new device
   ReportFails,    \* TRUE: the switch's discarded-submission report read fails
   ObservesCommit, \* TRUE: a failed report still records the replacement that runs
+  OpensCommittedLink, \* TRUE: a failed report still points the link at that node
+  SettlesOnDrop,  \* TRUE: caller cancellation settles the slot
   Restarts,       \* TRUE: the host can start the node again in the slot
   LinkShuts,      \* TRUE: a switch opens the link only while it is not closed
   Reaps,          \* TRUE: a stop that reaches its deadline leaves a reaper
@@ -343,9 +347,9 @@ LaunchHangs ==
 \* left as a failed launch leaves it, and whatever thread Vera was waiting
 \* for runs on with nobody waiting for it: the old node, already told to
 \* stop, or the new one, told to stop as its stop sender is dropped.
-Interrupted ==
-  /\ IF sw = "holding"
-       THEN UNCHANGED <<slot, device>>            \* nothing was stopped
+Interrupted(settles) ==
+  /\ IF sw = "holding" \/ ~settles
+       THEN UNCHANGED <<slot, device>>            \* the slot stays as it is
        ELSE Leave                                 \* what is left
   /\ told' = IF sw \in {"launching", "stuck"}
                THEN told \cup {"new"}             \* the new node is told
@@ -358,19 +362,19 @@ Interrupted ==
 SwitchAborted ==
   /\ AbortOnStop /\ stopping                      \* the stop event fired
   /\ sw \in Interruptible                         \* while it runs
-  /\ Interrupted                                  \* it is dropped
+  /\ Interrupted(TRUE)                             \* it is dropped
 
 \* The start deadline passes first.
 SwitchElapses ==
   /\ SwitchDeadline                               \* the code bounds it
   /\ sw \in Interruptible                         \* while it runs
-  /\ Interrupted                                  \* it is dropped
+  /\ Interrupted(TRUE)                             \* it is dropped
 
 \* The caller drops the switch future before it returns. The host's drop
 \* guard leaves the slot as an interruption does, so a restart can recover.
 SwitchCancelled ==
   /\ sw \in Interruptible                         \* while it runs
-  /\ Interrupted                                  \* it is dropped
+  /\ Interrupted(SettlesOnDrop)                                  \* it is dropped
 
 \* The deadline of a switch that hangs passes for sure.
 SwitchElapsesStuck == sw = "stuck" /\ SwitchElapses
@@ -381,6 +385,7 @@ SwitchElapsesStuck == sw = "stuck" /\ SwitchElapses
 SwitchRelease ==
   /\ sw = "started"                                     \* it is done
   /\ link' = IF slot = "new" /\ ~(LinkShuts /\ link = "closed")
+                          /\ (~ReportFails \/ OpensCommittedLink)
               THEN "new"                                \* transports follow
               ELSE link                                 \* or stay as they are
   /\ device' = IF slot = "new" /\ RecordsTarget
@@ -639,6 +644,9 @@ INV_DeviceNamesNode ==
   writer = "none" =>
     /\ (slot = "old" => device = "from")          \* the first node's role
     /\ (slot = "new" => device = "to")            \* the new node's role
+
+\* Once the replacement owns the slot, an open link reaches it.
+INV_CommittedLink == (writer = "none" /\ slot = "new" /\ link # "closed") => link = "new"
 
 \* After the stop returned every node ends, unless the reaper gave up.
 LIVE_NoNodeAfterStop == Returned ~> (running = {} \/ rp = "gaveup")

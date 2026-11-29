@@ -1,7 +1,8 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "defra-node, embedded, edge, vera-embedded, acp, http, query, db, storage";
+pub(super) const CRATES: &str =
+    "defra-node, embedded, edge, vera-embedded, acp, http, query, db, storage";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
@@ -57,12 +58,12 @@ pub(super) const PROPERTIES: &[Property] = &[
         // the slot records the device its node runs as, and a closed link
         // stays closed.
         family: "Node shutdown order",
-        name: "INV_ClosedAfterStop / INV_NoStartAfterStop / INV_SlotRuns / INV_StoppedMeansEnded / INV_DeviceNamesNode / LIVE_NoNodeAfterStop / LIVE_DropStops / LIVE_SwitchEnds / LIVE_WatchWakes / LIVE_StopReturns / LIVE_Recovers: once the hosted Vera node's stop returned no transport reaches a Vera node, no switch or restart launches a node after the stop began, an unwritten slot never holds a halted node, a stop that reports success leaves no Vera node thread holding the directory, an unwritten slot records the device its node runs as, no node runs on after the stop unless the reaper gave up and none after the host dropped it, a switch ends, a watch parked for writers wakes once they are gone, the stop returns, and a switch that left no node is undone by a restart",
+        name: "INV_ClosedAfterStop / INV_NoStartAfterStop / INV_SlotRuns / INV_StoppedMeansEnded / INV_DeviceNamesNode / INV_CommittedLink / LIVE_NoNodeAfterStop / LIVE_DropStops / LIVE_SwitchEnds / LIVE_WatchWakes / LIVE_StopReturns / LIVE_Recovers: once the hosted Vera node's stop returned no transport reaches a Vera node, no switch or restart launches a node after the stop began, an unwritten slot never holds a halted node, a stop that reports success leaves no Vera node thread holding the directory, an unwritten slot records the device its node runs as and the open link reaches the replacement, no node runs on after the stop unless the reaper gave up and none after the host dropped it, a switch ends, a watch parked for writers wakes once they are gone, the stop returns, and a switch that left no node is undone by a restart",
         axis: Tla,
         anchor: "crates/engine/vera-embedded/src/host/held.rs Held::replace, Held::watch, Asking; crates/engine/vera-embedded/src/host/switch.rs HostedNode::switch, Settling::settle, Settling::drop, settle; crates/engine/vera-embedded/src/host/restart.rs HostedNode::start_again, HostedNode::stop_foreign; crates/engine/vera-embedded/src/host.rs HostedNode::stop, HostedNode::unless_stopped; crates/engine/vera-embedded/src/host/release.rs released; crates/engine/vera-embedded/src/link.rs Link::open; crates/entry-points/defra-node/src/lib.rs Node::shutdown",
-        model_ref: "MC_EmbeddedVeraSwitch_{Green,Green_ReportFails,Red_WatchHolds,Red_AskStays,Red_NoReaper,Red_NoAbort,Red_NoSwitchDeadline,Red_KeepsHalted,Red_NoRestart,Red_LinkReopens,Red_NoReleaseWait,Red_KeepsDevice,Red_ReportForgetsCommit}.cfg",
+        model_ref: "MC_EmbeddedVeraSwitch_{Green,Green_ReportFails,Red_WatchHolds,Red_AskStays,Red_NoReaper,Red_NoAbort,Red_NoSwitchDeadline,Red_KeepsHalted,Red_NoRestart,Red_LinkReopens,Red_NoReleaseWait,Red_KeepsDevice,Red_ReportForgetsCommit,Red_DropKeepsHalted,Red_ReportKeepsLink}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/entry-points/defra-node/tests/embedded_vera/switching.rs two_devices_switch_the_active_role_and_settle_what_the_backup_owed; crates/entry-points/defra-node/tests/embedded_vera/switch_recovery.rs a_stop_during_a_switch_starts_no_node, a_stop_during_a_switch_waits_for_the_node, a_failed_take_over_is_completed_in_place, a_failed_follow_report_leaves_the_started_backup_running",
+        bound_by: "crates/entry-points/defra-node/tests/embedded_vera/switching.rs two_devices_switch_the_active_role_and_settle_what_the_backup_owed; crates/entry-points/defra-node/tests/embedded_vera/switch_recovery.rs a_stop_during_a_switch_starts_no_node, a_stop_during_a_switch_waits_for_the_node, a_failed_take_over_is_completed_in_place, a_failed_follow_report_leaves_the_started_backup_running, a_dropped_switch_leaves_a_recoverable_slot",
     },
     Property {
         // A signed query or transformed route keeps a request-scope permit
