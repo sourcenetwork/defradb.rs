@@ -114,7 +114,7 @@ where
             }
             winner => {
                 edits
-                    .keep_used(db, &chunks, &stored, winner.filter(|_| builds))
+                    .keep_used(db, &chunks, &stored, winner, builds)
                     .await?
             }
         });
@@ -197,13 +197,14 @@ struct Edits<'a> {
 
 impl Edits<'_> {
     /// With one head, the text keeps the chunks it uses and makes the missing
-    /// ones under `source`, the same rule as the writer's.
+    /// ones under `winner`, the same rule as the writer's.
     async fn keep_used<S>(
         &self,
         db: &DB<S>,
         chunks: &[Chunk],
         stored: &RapidHashMap<String, Vec<crate::chunk::sync::Stored>>,
-        source: Option<Cid>,
+        winner: Option<Cid>,
+        builds: bool,
     ) -> Result<Vec<Update>, MergeError>
     where
         S: Store,
@@ -211,12 +212,18 @@ impl Edits<'_> {
         let used: RapidHashSet<&str> = chunks.iter().map(|chunk| chunk.hash.as_str()).collect();
         let settled = self
             .target
-            .settle(self.parent, &used, stored, Some(self.merging))
+            .settle(
+                self.parent,
+                &used,
+                stored,
+                Some(self.merging),
+                winner.as_ref(),
+            )
             .await
             .map_err(failed)?;
         let mut events =
             remove_all_of(self.target, self.blockstore, self.headstore, settled.delete).await?;
-        let Some(source) = source else {
+        let Some(source) = winner.filter(|_| builds) else {
             return Ok(events);
         };
         for chunk in distinct(chunks) {

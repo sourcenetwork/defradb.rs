@@ -287,6 +287,15 @@ When the first of two unconnected nodes sets the body of an article both hold to
 
 With only `Article__body_chunk` replicated from one node to another, the second node gets the chunks of a three-paragraph article and of an edit of it before the article itself. Once it syncs the article, it lists the same chunk `_docID`s as the first node, and still does after the first node changes the body back and the second syncs it again. Two unconnected nodes add the same article and each updates its body to a text of its own, one keeping the first paragraph. After they connect and each syncs the article from the other, both show the winning body and list the same chunk `_docID`s.
 
+# `defra.chunk.replicate.late_node`: A node that merges edits made apart after the others holds the same chunks
+
+- **Parents:** ["defra.chunk.replicate"]
+- **Scenarios:** ["chunk::replicate_late_node::a_node_that_joins_after_a_merge_holds_the_same_chunks", "chunk::replicate_late_node::a_node_that_gets_the_winners_chunks_before_each_edit_holds_the_same_chunks"]
+
+Two unconnected nodes add the same article, a heading and three paragraphs, and each updates one paragraph of its own. After they connect and each syncs the article from the other, both show the winning body and list the same chunk `_docID`s. A third node that both then replicate to shows the same body and the same four chunk `_docID`s.
+
+A third node that added the same article first gets the chunk documents of the node that merged both edits before either edit, then the winning edit alone, then the other edit. After the winning edit, and again after the other, it shows the winning body and the same four chunk `_docID`s as the merging node, none missing. When a node holds two documents of one chunk that both name a commit it has merged, it keeps the one that names the winning commit, since a later merge may need that document and a deleted chunk ID is never made again.
+
 # `defra.chunk.replicate.signed`: Signing peers that write the same text show each chunk once
 
 - **Parents:** ["defra.chunk.replicate"]
