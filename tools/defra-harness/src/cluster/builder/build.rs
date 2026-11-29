@@ -2,12 +2,13 @@
 
 use std::sync::Arc;
 
+use rapidhash::fast::RandomState;
 use regolith::sync::{HopscotchMap, Lazy, OnceCell};
 
 use super::*;
 
-static WORKSPACE_BUILDS: Lazy<HopscotchMap<PathBuf, Arc<OnceCell<()>>>> =
-    Lazy::new(HopscotchMap::new);
+static WORKSPACE_BUILDS: Lazy<HopscotchMap<PathBuf, Arc<OnceCell<()>>, RandomState>> =
+    Lazy::new(|| HopscotchMap::with_hasher(RandomState::default()));
 
 async fn workspace_binary(features: Option<Vec<String>>) -> Result<PathBuf> {
     let path = match &features {
