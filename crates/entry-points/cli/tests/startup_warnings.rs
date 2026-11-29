@@ -61,6 +61,7 @@ impl RunningNode {
                 .args(common::LOG_FLAGS)
                 .arg("--no-log-color")
                 .args(["start", "--store", "memory", "--no-keyring"])
+                .args(["--p2paddr", "/ip4/127.0.0.1/tcp/0"])
                 .env("RUST_LOG", "info")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -153,6 +154,7 @@ fn unexpected_logs(log: &str) -> Vec<&str> {
 }
 
 #[nuclei::test]
+#[mantra_macros::req_test("defra.node.start.peerless_quiet")]
 async fn peerless_node_starts_and_stops_without_warnings() {
     let root = tempfile::tempdir().unwrap();
     let node = RunningNode::start(root.path()).await;
