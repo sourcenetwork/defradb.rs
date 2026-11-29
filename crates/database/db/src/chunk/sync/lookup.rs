@@ -135,7 +135,9 @@ impl ChunkCollection {
         used: &RapidHashSet<&str>,
         stored: &RapidHashMap<String, Vec<Stored>>,
         merging: Option<&cid::Cid>,
+        winner: Option<&cid::Cid>,
     ) -> Result<Settled> {
+        let winner = winner.map(cid::Cid::to_string);
         let mut settled = Settled::default();
         for (hash, docs) in stored {
             let used = used.contains(hash.as_str());
@@ -147,11 +149,13 @@ impl ChunkCollection {
             let mut ready = Vec::new();
             for doc in docs {
                 if !self.waits(parent, doc.source.as_deref(), merging).await? {
-                    ready.push((self.doc_id(doc.short_id).await?, doc.short_id));
+                    let other = winner.is_none() || doc.source != winner;
+                    ready.push((other, self.doc_id(doc.short_id).await?, doc.short_id));
                 }
             }
             if used {
-                // Keep the smallest DocID, which every node compares the same way.
+                // Keep the winning commit's chunk, else the smallest DocID. A later
+                // merge may need the winner's, and a deleted ID can't come back.
                 if !ready.is_empty() {
                     ready.sort_unstable();
                     ready.remove(0);
@@ -161,7 +165,7 @@ impl ChunkCollection {
             }
             settled
                 .delete
-                .extend(ready.into_iter().map(|(_, short_id)| short_id));
+                .extend(ready.into_iter().map(|(_, _, short_id)| short_id));
         }
         Ok(settled)
     }
