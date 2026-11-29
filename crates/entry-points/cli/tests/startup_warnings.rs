@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 const SHUTDOWN_COMPLETE: &str = "DefraDB node shutdown complete";
 const HOST_FALLBACK: &str = "a worker setting fell back to a weaker one";
