@@ -96,13 +96,17 @@ pub(super) async fn setup(sdl: &str) -> (Arc<db::DB<storage::RegolithStore>>, Ru
     db.add_collection(&defra_core::RequestContext::ambient(), sdl)
         .await
         .expect("schema");
-    let runner = QueryRunner::with_arc_registry_and_provider(
-        LensedAutoCommitFetcher::new(Arc::clone(&db)),
-        DbCollectionProvider::new_arc(Arc::clone(&db)),
-        Arc::new(DbTransactionRegistry::new(Arc::clone(&db))),
-    )
-    .with_mutator(Arc::new(AutoCommitMutator::new(Arc::clone(&db))));
+    let runner = runner(&db);
     (db, runner)
+}
+
+pub(super) fn runner(db: &Arc<db::DB<storage::RegolithStore>>) -> Runner {
+    QueryRunner::with_arc_registry_and_provider(
+        LensedAutoCommitFetcher::new(Arc::clone(db)),
+        DbCollectionProvider::new_arc(Arc::clone(db)),
+        Arc::new(DbTransactionRegistry::new(Arc::clone(db))),
+    )
+    .with_mutator(Arc::new(AutoCommitMutator::new(Arc::clone(db))))
 }
 
 pub(super) async fn run(runner: &Runner, query: &str) -> Value {
