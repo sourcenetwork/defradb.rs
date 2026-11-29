@@ -10,9 +10,7 @@ use identity::Did;
 use query::QueryRequest;
 use vera::vera_rs::{caller_delegation, DelegationSigner, Ed25519Signer};
 
-#[allow(dead_code)]
-#[path = "../../../../vera/embedded.rs"]
-mod embedded;
+use super::embedded;
 
 const POLICY: &str = "
 name: library
@@ -285,8 +283,83 @@ async fn a_final_refusal_releases_the_doc_id_and_unique_value() {
             ),
             restart_id
         );
-        node.database().purge_refused_create(refused).await.unwrap();
+        node.database()
+            .purge_refused_create(refused.clone())
+            .await
+            .unwrap();
         assert!(stored(&node, &restart_id).await);
+
+        // An older refusal under a different policy can still match its
+        // registration key after the document ID has been reused.
+        let stale = PendingRegistration {
+            policy_id: "previous-policy".into(),
+            ..refused.clone()
+        };
+        let txn = node.database().new_txn(false).await.unwrap();
+        let view = txn.acpstore().unwrap();
+        PendingRegistrations::new(&view)
+            .record(&stale)
+            .await
+            .unwrap();
+        drop(view);
+        txn.commit().await.unwrap();
+        node.database().purge_refused_create(stale).await.unwrap();
+        assert!(stored(&node, &restart_id).await);
+        // A prior purge can remove the row while the registration and its
+        // unsent relationship are still owed.
+        assert!(!stored(&node, &unique_id).await);
+        let orphaned = PendingRegistration {
+            doc_id: unique_id,
+            ..refused
+        };
+        let tuple = acp::OwedTuple {
+            policy_id: orphaned.policy_id.clone(),
+            resource: orphaned.resource_name.clone(),
+            object: orphaned.doc_id.clone(),
+            relation: "editor".into(),
+            subject: acp::OwedSubject::Actor {
+                did: publisher.clone(),
+            },
+        };
+        let txn = node.database().new_txn(false).await.unwrap();
+        let view = txn.acpstore().unwrap();
+        let owed = acp::OwedChanges::new(
+            &view,
+            node.database().store().clone(),
+            acp::StagedCount::default(),
+        );
+        PendingRegistrations::new(&view)
+            .record(&orphaned)
+            .await
+            .unwrap();
+        owed.stage(acp::NewOwedChange {
+            txn: None,
+            tuple: tuple.clone(),
+            op: acp::OwedOp::Add,
+            actor: publisher,
+            authority: acp::OwedAuthority::NodeKey,
+            authority_checked: true,
+        })
+        .await
+        .unwrap();
+        assert!(owed.tuple_unsettled(&tuple).await.unwrap());
+        drop(view);
+        txn.commit().await.unwrap();
+
+        node.database()
+            .purge_refused_create(orphaned)
+            .await
+            .unwrap();
+        let txn = node.database().new_txn(true).await.unwrap();
+        let view = txn.acpstore().unwrap();
+        let owed = acp::OwedChanges::new(
+            &view,
+            node.database().store().clone(),
+            acp::StagedCount::default(),
+        );
+        assert!(!owed.tuple_unsettled(&tuple).await.unwrap());
+        drop(view);
+        txn.discard().unwrap();
         node.shutdown().await.unwrap();
         drop(node);
         hosted.stop().await;

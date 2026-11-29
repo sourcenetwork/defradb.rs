@@ -85,9 +85,10 @@ On a node whose document ACP is vera, `create` is decided on vera's certified st
 # `defra.acp.create_gate.refused_cleanup`: A final Vera create refusal releases the local row
 
 - **Parents:** ["defra.acp.create_gate"]
-- **Scenarios:** ["acp::dac::create_gate::refused_cleanup::a_final_refusal_releases_the_doc_id_and_unique_value"]
+- **Scenarios:** ["create_gate::refused_cleanup::a_final_refusal_releases_the_doc_id_and_unique_value"]
+- **Scope:** "the `vera` integration suite with embedded Vera document ACP"
 
-After a local gated create commits, a final Vera refusal of its registration makes the node remove the hidden document and release its DocID and unique values. The cleanup survives restart. A subsequent authorized create can reuse the same unique value with different content, or recreate the same content under the same DocID. Neither repeated cleanup nor a refusal of a replica or restoration registration removes a later or previously confirmed create. A refusal recorded without the original local row identity stays parked. Transient failures leave the registration owed. A create admitted by Vera returns its usual mutation result.
+After a local gated create commits, a final Vera refusal of its registration makes the node remove the hidden document and release its DocID and unique values. The cleanup survives restart. It also discards unsent relationship changes when an operator already removed the refused row. A subsequent authorized create can reuse the same unique value with different content, or recreate the same content under the same DocID. Neither repeated cleanup nor a refusal of a replica or restoration registration removes a later or previously confirmed create. A refusal recorded without the original local row identity stays parked. Transient failures leave the registration owed. A create admitted by Vera returns its usual mutation result.
 
 # `defra.acp.create_gate.local`: A create in a gated collection under the local ACP
 

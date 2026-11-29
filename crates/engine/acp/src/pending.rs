@@ -367,6 +367,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cleanup_requires_a_final_refusal_of_the_local_create() {
+        let mut refused = PendingRegistration::new(
+            Did::new("did:key:creator").unwrap(),
+            "policy",
+            "books",
+            "document",
+        )
+        .gated(true);
+        refused.local_create_short_id = Some(1);
+        refused.last_error = Some("provider unavailable".into());
+        assert!(!refused.needs_create_cleanup());
+
+        refused.refuse_create("create refused".into());
+        assert!(refused.needs_create_cleanup());
+        assert!(!refused
+            .clone()
+            .for_replica_of(Did::new("did:key:replica").unwrap())
+            .needs_create_cleanup());
+
+        refused.local_create_short_id = None;
+        assert!(!refused.needs_create_cleanup());
+    }
+
+    #[test]
     fn keys_of_distinct_triples_differ() {
         let triples = [
             ("ab", "c", "d"),

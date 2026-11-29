@@ -5,12 +5,12 @@ pub(super) const CRATES: &str = "acp, db, defra-node, cli";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Refused create cleanup",
-        name: "ReservationsAgree / ReplacementSafe / EventuallyReleased",
+        name: "ReservationsAgree / ReplacementSafe / UnownedRowIntact / EventuallyReleased",
         axis: Tla,
-        anchor: "crates/engine/acp/src/external/registration.rs ExternalDocumentAcp::note_failure; crates/database/db/src/access/refused_create.rs DB::purge_refused_create, purge_refused_creates",
-        model_ref: "MC_RefusedCreateCleanup_{Green,RedSplit,RedReplay,RedOwner}.cfg",
+        anchor: "crates/engine/acp/src/external/registration.rs ExternalDocumentAcp::note_failure; crates/engine/acp/src/pending.rs PendingRegistration::needs_create_cleanup; crates/database/db/src/access/refused_create.rs DB::purge_refused_create, purge_refused_creates",
+        model_ref: "MC_RefusedCreateCleanup_{Green,RedSplit,RedReplay,RedOwner,RedReplica,RedRestored}.cfg",
         tiers: &[Boundary],
-        bound_by: "",
+        bound_by: "crates/engine/acp/src/pending.rs cleanup_requires_a_final_refusal_of_the_local_create; tools/integration-test/tests/vera/create_gate/refused_cleanup.rs a_final_refusal_releases_the_doc_id_and_unique_value",
     },
     Property {
         family: "Refused create cleanup",

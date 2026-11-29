@@ -36,53 +36,74 @@ where
             return Ok(());
         }
         let db = Arc::clone(self);
-        self.transact_db(move |txn| {
-            let db = Arc::clone(&db);
-            let refused = refused.clone();
-            Box::pin(async move {
-                let acpstore = txn.acpstore()?;
-                let registrations = acp::PendingRegistrations::new(&acpstore);
-                let (policy, resource, object) =
-                    (&refused.policy_id, &refused.resource_name, &refused.doc_id);
-                if registrations.get(policy, resource, object).await?.as_ref() != Some(&refused) {
-                    return Ok(());
-                }
-                let systemstore = txn.systemstore()?;
-                let doc_ref = crate::docid::map::get_doc_ref(&systemstore, object).await?;
-                if let Some(doc_ref) = doc_ref
-                    .filter(|doc_ref| Some(doc_ref.doc_short_id) == refused.local_create_short_id)
-                {
-                    let known = db
-                        .find_collection_by_root_id(doc_ref.collection_short_id)
-                        .ok_or_else(|| {
-                            Error::Other(format!(
-                                "cannot load collection {} to clean up refused create {object}",
-                                doc_ref.collection_short_id
-                            ))
-                        })?;
-                    let collection = txn
-                        .load_collection_for_write_attempt(known.name(), &known)
-                        .await?;
-                    let doc_id = document::DocID::from_string(object)?;
-                    if db.purge_documents(txn, &collection, &[doc_id]).await? != 1 {
-                        return Err(Error::Other(format!(
-                            "refused create {object} does not resolve in collection {}",
-                            collection.name()
-                        )));
+        let doc_id = refused.doc_id.clone();
+        let creator = refused.creator.clone();
+        let purged = self
+            .transact_db(move |txn| {
+                let db = Arc::clone(&db);
+                let refused = refused.clone();
+                Box::pin(async move {
+                    let acpstore = txn.acpstore()?;
+                    let registrations = acp::PendingRegistrations::new(&acpstore);
+                    let (policy, resource, object) =
+                        (&refused.policy_id, &refused.resource_name, &refused.doc_id);
+                    if registrations.get(policy, resource, object).await?.as_ref() != Some(&refused)
+                    {
+                        return Ok(None);
                     }
-                    acp::OwedChanges::new(
-                        &acpstore,
-                        db.store().clone(),
-                        acp::StagedCount::default(),
-                    )
-                    .drop_unsent_on_refused_create(policy, resource, object)
-                    .await?;
-                }
-                registrations.clear(policy, resource, object).await?;
-                Ok(())
+                    let systemstore = txn.systemstore()?;
+                    let doc_ref = crate::docid::map::get_doc_ref(&systemstore, object).await?;
+                    let discard_owed = doc_ref.as_ref().is_none_or(|doc_ref| {
+                        Some(doc_ref.doc_short_id) == refused.local_create_short_id
+                    });
+                    let purged_collection = if let Some(doc_ref) = doc_ref.filter(|_| discard_owed)
+                    {
+                        let known = db
+                            .find_collection_by_root_id(doc_ref.collection_short_id)
+                            .ok_or_else(|| {
+                                Error::Other(format!(
+                                    "cannot load collection {} to clean up refused create {object}",
+                                    doc_ref.collection_short_id
+                                ))
+                            })?;
+                        let collection = txn
+                            .load_collection_for_write_attempt(known.name(), &known)
+                            .await?;
+                        let doc_id = document::DocID::from_string(object)?;
+                        if db.purge_documents(txn, &collection, &[doc_id]).await? != 1 {
+                            return Err(Error::Other(format!(
+                                "refused create {object} does not resolve in collection {}",
+                                collection.name()
+                            )));
+                        }
+                        Some(collection.name().to_owned())
+                    } else {
+                        None
+                    };
+                    if discard_owed {
+                        acp::OwedChanges::new(
+                            &acpstore,
+                            db.store().clone(),
+                            acp::StagedCount::default(),
+                        )
+                        .drop_unsent_on_refused_create(policy, resource, object)
+                        .await?;
+                    }
+                    registrations.clear(policy, resource, object).await?;
+                    Ok(purged_collection)
+                })
             })
-        })
-        .await
+            .await?;
+        if let Some(collection) = purged {
+            tracing::info!(
+                target: "acp::audit",
+                %collection,
+                %doc_id,
+                %creator,
+                "refused_create_purged"
+            );
+        }
+        Ok(())
     }
 }
 
