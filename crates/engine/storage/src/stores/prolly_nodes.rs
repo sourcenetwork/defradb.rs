@@ -100,6 +100,10 @@ where
     /// The commit writes the reachable pending nodes and drops the rest from
     /// the buffer. A failed publication retains the buffer for retry.
     /// Publication walks the previous live roots to validate reused nodes.
+    ///
+    /// A build must fit the process's memory budget and Regolith's 1 GiB
+    /// record limit. Before using this store for production-sized builds,
+    /// cap the pending set or spill it under a provisional root (#3279).
     pub async fn publish(&mut self, roots: &[Hash]) -> Result<(), RetryAttemptError> {
         let attempt = Box::new(PublishNodes {
             writes: Arc::clone(&self.pending),
