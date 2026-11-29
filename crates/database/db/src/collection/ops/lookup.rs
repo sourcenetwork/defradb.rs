@@ -141,7 +141,11 @@ impl<S: Store> crate::database::DB<S> {
         let active_policy = self
             .find_collection_by_id(&version.collection_id)?
             .and_then(|collection| collection.schema().policy.clone());
-        Ok(active_policy.or_else(|| version.policy.clone()))
+        Ok(self
+            .binding_policies
+            .get(&version.collection_id)
+            .or(active_policy)
+            .or_else(|| version.policy.clone()))
     }
 
     /// Find a collection by the root ID its documents' refs carry.

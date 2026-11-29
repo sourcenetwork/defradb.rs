@@ -97,15 +97,23 @@ impl<S: Store> crate::database::DB<S> {
                 else {
                     continue;
                 };
-                if let Ok(other_schema) = serde_json::from_slice::<CollectionVersion>(&other_bytes)
-                {
-                    if other_schema.policy.is_some() && other_schema.policy != target_schema.policy
-                    {
+                let other_schema = match serde_json::from_slice::<CollectionVersion>(&other_bytes) {
+                    Ok(schema) => schema,
+                    Err(error) => {
                         iter.close().await.map_err(Error::Storage)?;
-                        return Err(Error::InvalidPatch(
-                            crate::collection::acp::POLICY_IMMUTABLE.to_string(),
+                        return Err(Error::collection_schema_json(
+                            format!(
+                                "failed to deserialize schema for version_id '{other_version_id}'"
+                            ),
+                            error,
                         ));
                     }
+                };
+                if other_schema.policy.is_some() && other_schema.policy != target_schema.policy {
+                    iter.close().await.map_err(Error::Storage)?;
+                    return Err(Error::InvalidPatch(
+                        crate::collection::acp::POLICY_IMMUTABLE.to_string(),
+                    ));
                 }
             }
             iter.close().await.map_err(Error::Storage)?;

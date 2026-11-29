@@ -15,7 +15,7 @@ use db::collection::acp::register_collection_if_needed;
 use db::collection::acp::register_doc_if_needed;
 use db::collection::acp::warn_on_unsafe_policy_transition;
 use db::collection::acp::AcpContext;
-use db::{AutoCommitMutator, DB};
+use db::{AutoCommitMutator, DbDocMutator, DB};
 use document::Document;
 use identity::Did;
 use query::DocMutator;
@@ -497,6 +497,47 @@ fn test_block_unsafe_policy_transition_allows_forced() {
     // Force=true allows unsafe transitions
     let result = block_unsafe_policy_transition("users", Some(&old_policy), None, true);
     assert!(result.is_ok());
+}
+
+#[test]
+fn a_create_racing_a_policy_binding_conflicts_at_commit() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        let owner = test_did();
+        let context = defra_core::RequestContext::default()
+            .with_identity(Some(owner.to_string()));
+        db.add_collection(
+            &context,
+            r#"type Users @governed(root: "users-root") { name: String }"#,
+        )
+        .await
+        .unwrap();
+        let collection = db.get_collection("Users").unwrap().unwrap();
+        let mut doc = Document::new(collection.schema_arc());
+        doc.set("name", "Alice").unwrap();
+        let mutator = DbDocMutator::new(db.clone(), db.new_txn(false).await.unwrap());
+        mutator.create("Users", doc).await.unwrap();
+        let writer = mutator.take_txn().await.unwrap();
+
+        db.set_document_acp(Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
+            acp::PersistentZanzibarStore::from_store(store),
+        ))));
+        db.patch_collection(
+            &context,
+            r#"[{"op":"add","path":"/Users/Policy","value":{"ID":"users-policy","ResourceName":"users"}}]"#,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let error = writer.commit().await.unwrap_err();
+        assert!(matches!(
+            error,
+            db::Error::Datastore(datastore::Error::Storage(error)) if error.is_txn_conflict()
+        ));
+    })
+    .unwrap();
 }
 
 #[test]
