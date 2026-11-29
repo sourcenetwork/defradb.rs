@@ -188,6 +188,9 @@ pub struct SyncStatus {
     pub request_dispatch: crate::sync::DispatchSnapshot,
     /// Inbound byte budget use per class; empty for transports without one.
     pub inbound_budget: Vec<crate::transport::InboundClassSnapshot>,
+    /// Peers held away by `DisconnectPeers`; `None` for transports without a
+    /// disconnect gate of their own.
+    pub disconnect_gate: Option<crate::transport::DisconnectGateSnapshot>,
     /// Per-peer measurements of our CAR fetches; empty for transports without them.
     pub peer_fetches: Vec<crate::transport::PeerFetchStats>,
     /// What holds each pending-DAG fetch slot (#2571).
@@ -1165,6 +1168,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         ) = self.runtime.shutdown.non_authoritative_broadcast_stats();
         let push_backlog = self.runtime.push_backlog.snapshot().await;
         let inbound_budget = self.transport().inbound_budget().await.unwrap_or_default();
+        let disconnect_gate = self.transport().disconnect_gate().await.ok().flatten();
         let peer_fetches = self.transport().fetch_stats().await.unwrap_or_default();
         let push_updates_coalesced_total = push_backlog.coalesced_total;
         let estimates = self.manager.pending_dag_estimates();
@@ -1191,6 +1195,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             retained_background_tasks: self.runtime.shutdown.retained_task_count(),
             request_dispatch: self.runtime.dispatch_diagnostics.snapshot(),
             inbound_budget,
+            disconnect_gate,
             peer_fetches,
             pending_dag_fetch_slots: self.runtime.shutdown.pending_dag_fetch_slots(),
             non_authoritative_broadcast_tasks,
