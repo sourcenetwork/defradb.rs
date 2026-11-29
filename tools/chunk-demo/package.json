@@ -1,0 +1,9 @@
+{
+  "name": "chunk-demo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.ts",
+    "test": "node --test test/*.test.ts"
+  }
+}

@@ -1,0 +1,219 @@
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { readFile } from "node:fs/promises";
+import { extname, join, normalize } from "node:path";
+import { ARTICLE_SDL, BOOK_MAX_CHARS, ARTICLE_MAX_CHARS, bookSdl, gql, gqlData, q, rest } from "./lib/defra.ts";
+import { BINARY, NodeManager, type DemoNode } from "./lib/nodes.ts";
+import { checkOllama, type EmbedStatus } from "./lib/ollama.ts";
+import { CATALOG, cleanGutenberg, fetchGutenberg } from "./lib/gutenberg.ts";
+import { addBook, chunkVector, editDoc, getBook, listBooks, search } from "./lib/books.ts";
+import { ARTICLE_TEXT, articleOn, createArticle, saveArticle } from "./lib/article.ts";
+
+const PORT = Number(process.env.CHUNK_DEMO_PORT ?? 7700);
+const UI = join(import.meta.dirname, "ui");
+const MAX_NODES = 4;
+const REPLICATED = ["Article"];
+
+const nodes = new NodeManager();
+let embedding: EmbedStatus = { ok: false, model: "", dimensions: 0, reason: "not checked yet" };
+let articleID = "";
+let schemas = "";
+
+class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function addNode(): Promise<DemoNode> {
+  if (nodes.nodes.length >= MAX_NODES) throw new HttpError(400, `this demo runs at most ${MAX_NODES} nodes`);
+  const node = await nodes.start();
+  await rest(node.url, "POST", "/collections", schemas, true);
+  for (const other of nodes.nodes) {
+    if (other === node || !other.connected) continue;
+    await nodes.link(other, node, REPLICATED);
+    await nodes.link(node, other, REPLICATED);
+  }
+  return node;
+}
+
+async function setConnected(node: DemoNode, on: boolean) {
+  for (const other of nodes.nodes) {
+    if (other === node) continue;
+    if (on && other.connected) {
+      await nodes.link(other, node, REPLICATED);
+      await nodes.link(node, other, REPLICATED);
+    } else if (!on) {
+      await nodes.unlink(other, node).catch(() => {});
+      await nodes.unlink(node, other).catch(() => {});
+    }
+  }
+  node.connected = on;
+}
+
+const nodeView = (n: DemoNode) => ({
+  name: n.name, url: n.url, port: n.port, peerId: n.peerId, addresses: n.addresses,
+  connected: n.connected, exited: n.exited,
+});
+
+async function body(req: IncomingMessage): Promise<any> {
+  const parts: Buffer[] = [];
+  for await (const c of req) parts.push(c as Buffer);
+  const text = Buffer.concat(parts).toString();
+  return text ? JSON.parse(text) : {};
+}
+
+function send(res: ServerResponse, status: number, data: unknown) {
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify(data));
+}
+
+const TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml",
+};
+
+async function serveStatic(path: string, res: ServerResponse) {
+  const rel = normalize(path === "/" ? "/index.html" : path).replace(/^(\.\.[/\\])+/, "");
+  try {
+    const data = await readFile(join(UI, rel));
+    res.writeHead(200, { "content-type": TYPES[extname(rel)] ?? "application/octet-stream", "cache-control": "no-store" });
+    res.end(data);
+  } catch {
+    send(res, 404, { error: "not found" });
+  }
+}
+
+type Handler = (m: string[], req: IncomingMessage, url: URL) => Promise<unknown>;
+const routes: [string, RegExp, Handler][] = [];
+const route = (method: string, pattern: string, h: Handler) =>
+  routes.push([method, new RegExp(`^${pattern.replace(/:\w+/g, "([^/]+)")}$`), h]);
+
+route("GET", "/api/state", async () => ({
+  binary: BINARY, embedding, articleID, schemas, maxChars: BOOK_MAX_CHARS, articleMaxChars: ARTICLE_MAX_CHARS,
+  replicated: REPLICATED, catalog: CATALOG, nodes: nodes.nodes.map(nodeView),
+}));
+
+route("POST", "/api/nodes", async () => nodeView(await addNode()));
+route("POST", "/api/nodes/:n/stop", async ([n]) => {
+  if (n === "db0") throw new HttpError(400, "db0 holds the library; it stays up");
+  await nodes.stop(n);
+  return { ok: true };
+});
+route("POST", "/api/nodes/:n/connect", async ([n]) => (await setConnected(nodes.get(n), true), { ok: true }));
+route("POST", "/api/nodes/:n/disconnect", async ([n]) => (await setConnected(nodes.get(n), false), { ok: true }));
+route("GET", "/api/nodes/:n/log", async ([n]) => ({ log: nodes.get(n).log }));
+route("GET", "/api/nodes/:n/replicators", async ([n]) => nodes.replicators(nodes.get(n)));
+
+route("POST", "/api/:n/gql", async ([n], req) => {
+  const b = await body(req);
+  return gql(nodes.get(n).url, b.query, b.variables);
+});
+
+route("GET", "/api/:n/books", async ([n]) => listBooks(nodes.get(n).url));
+route("POST", "/api/:n/books", async ([n], req) => {
+  const b = await body(req);
+  const book = b.gutenberg
+    ? await fetchGutenberg(Number(b.gutenberg))
+    : b.raw
+      ? cleanGutenberg(String(b.text ?? ""), { id: 0, title: b.title || "Untitled", author: b.author || "you", size: "" })
+      : { title: b.title || "Untitled", author: b.author || "you", body: String(b.text ?? "").trim() };
+  if (!book.body) throw new HttpError(400, "the text is empty");
+  return { ...(await addBook(nodes.get(n).url, book.title, book.author, book.body)), title: book.title, size: book.body.length };
+});
+route("GET", "/api/:n/books/:id", async ([n, id]) => getBook(nodes.get(n).url, id));
+route("POST", "/api/:n/books/:id/edit", async ([n, id], req) => {
+  const b = await body(req);
+  return editDoc(nodes.get(n).url, "Book", id, String(b.body));
+});
+route("GET", "/api/:n/chunks/:id/vector", async ([n, id]) => ({ vector: await chunkVector(nodes.get(n).url, id) }));
+route("DELETE", "/api/:n/books/:id", async ([n, id]) =>
+  gqlData(nodes.get(n).url, `mutation { delete_Book(docID: ${q(id)}) { _docID } }`));
+
+route("GET", "/api/:n/collections", async ([n], _req, url) => {
+  const u = nodes.get(n).url;
+  const docID = url.searchParams.get("docID") ?? "";
+  const offset = Number(url.searchParams.get("offset") ?? 0);
+  const limit = Math.min(200, Number(url.searchParams.get("limit") ?? 50));
+  const bookQuery = `query {\n  Book {\n    _docID title author\n  }\n}`;
+  const filter = docID ? `filter: {_sourceID: {_eq: ${q(docID)}}}, ` : "";
+  const vec = embedding.ok ? " body_v" : "";
+  const chunkQuery = `query {\n  Book__body_chunk(${filter}limit: ${limit}, offset: ${offset}) {\n    _docID _sourceID hash sourceCID text${vec}\n  }\n}`;
+  const countQuery = `query { Book__body_chunk${docID ? `(filter: {_sourceID: {_eq: ${q(docID)}}})` : ""} { _docID } }`;
+  const [books, chunks, all] = await Promise.all([gql(u, bookQuery), gql(u, chunkQuery), gqlData(u, countQuery)]);
+  const rows = (chunks.data?.Book__body_chunk ?? []).map((c: any) => ({
+    ...c, body_v: undefined, vecPreview: c.body_v?.slice(0, 12) ?? null, dims: c.body_v?.length ?? 0,
+  }));
+  return {
+    books: books.data?.Book ?? [], bookQuery, bookMs: books.ms,
+    chunks: rows, chunkQuery, chunkMs: chunks.ms, total: all.Book__body_chunk.length,
+    errors: [...(books.errors ?? []), ...(chunks.errors ?? [])],
+  };
+});
+
+route("POST", "/api/:n/search", async ([n], req) => {
+  if (!embedding.ok) throw new HttpError(400, `search is off: ${embedding.reason}`);
+  const b = await body(req);
+  return search(nodes.get(n).url, String(b.q ?? ""), b.mode === "passages" ? "passages" : "books", Number(b.k ?? 5));
+});
+
+route("GET", "/api/article", async () => ({
+  docID: articleID,
+  nodes: await Promise.all(
+    nodes.nodes.map(async (n) => ({ ...nodeView(n), state: await articleOn(n).catch((e) => ({ error: String(e.message) })) })),
+  ),
+}));
+route("POST", "/api/article/:n/save", async ([n], req) => {
+  const b = await body(req);
+  return saveArticle(nodes.get(n), articleID, String(b.body));
+});
+route("POST", "/api/article/race", async (_m, req) => {
+  const b = await body(req);
+  const [x, y] = [nodes.get(b.a), nodes.get(b.b)];
+  const [ra, rb] = await Promise.allSettled([saveArticle(x, articleID, b.textA), saveArticle(y, articleID, b.textB)]);
+  const out = (r: PromiseSettledResult<any>) => (r.status === "fulfilled" ? r.value : { error: String(r.reason?.message) });
+  return { a: out(ra), b: out(rb) };
+});
+route("POST", "/api/article/reset", async () => saveArticle(nodes.get("db0"), articleID, ARTICLE_TEXT));
+
+const server = createServer(async (req, res) => {
+  const url = new URL(req.url ?? "/", "http://x");
+  if (!url.pathname.startsWith("/api/")) return serveStatic(url.pathname, res);
+  for (const [method, re, h] of routes) {
+    const m = url.pathname.match(re);
+    if (!m || method !== req.method) continue;
+    try {
+      return send(res, 200, await h(m.slice(1).map(decodeURIComponent), req, url));
+    } catch (e) {
+      const err = e as HttpError;
+      return send(res, err.status ?? 500, { error: err.message });
+    }
+  }
+  send(res, 404, { error: `no route ${req.method} ${url.pathname}` });
+});
+
+async function boot() {
+  embedding = await checkOllama();
+  schemas = `${bookSdl(embedding.ok ? embedding.dimensions : 0, embedding.model)}\n\n${ARTICLE_SDL}`;
+  const db0 = await addNode();
+  articleID = await createArticle(db0);
+  await new Promise<void>((ok) => server.listen(PORT, "127.0.0.1", ok));
+  console.log(`chunk demo on http://127.0.0.1:${PORT}  (db0 at ${db0.url}, search ${embedding.ok ? "on" : `off: ${embedding.reason}`})`);
+}
+
+let stopping = false;
+async function shutdown() {
+  if (stopping) return;
+  stopping = true;
+  server.close();
+  await nodes.stopAll();
+  process.exit(0);
+}
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
+
+boot().catch(async (e) => {
+  console.error(`chunk demo failed to start: ${e.message}`);
+  await nodes.stopAll();
+  process.exit(1);
+});

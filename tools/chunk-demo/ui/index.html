@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Chunk Library</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,650;12..96,750&family=Literata:opsz,wght@7..72,400;7..72,500&family=JetBrains+Mono:wght@400;500&family=Inter:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 34 34%22%3E%3Crect x=%222%22 y=%224%22 width=%229%22 height=%2226%22 rx=%222%22 fill=%22%230a6f8f%22/%3E%3Crect x=%2213%22 y=%228%22 width=%228%22 height=%2222%22 rx=%222%22 fill=%22%237a4fd0%22/%3E%3Crect x=%2223%22 y=%224%22 width=%224%22 height=%2226%22 rx=%221%22 fill=%22%232e7d4f%22/%3E%3C/svg%3E">
+</head>
+<body>
+<div class="shell">
+  <header class="top">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 34 34" aria-hidden="true"><rect x="2" y="4" width="9" height="26" rx="2" fill="var(--accent)"/><rect x="13" y="8" width="8" height="22" rx="2" fill="var(--new)"/><rect x="23" y="4" width="4" height="7" rx="1" fill="var(--keep)"/><rect x="23" y="13" width="4" height="7" rx="1" fill="var(--keep)" opacity=".7"/><rect x="23" y="22" width="4" height="8" rx="1" fill="var(--keep)" opacity=".45"/><rect x="29" y="4" width="3" height="26" rx="1" fill="var(--line)"/></svg>
+      <div><h1>Chunk <span>Library</span></h1><div class="small muted">DefraDB <code>@chunk</code> explorer · live nodes</div></div>
+    </div>
+    <nav class="tabs" role="tablist" aria-label="Views" id="tabs">
+      <button role="tab" data-v="library" aria-selected="true">Library</button>
+      <button role="tab" data-v="book" aria-selected="false">Book</button>
+      <button role="tab" data-v="collections" aria-selected="false">Collections</button>
+      <button role="tab" data-v="search" aria-selected="false">Search</button>
+      <button role="tab" data-v="nodes" aria-selected="false">Nodes</button>
+      <button role="tab" data-v="storage" aria-selected="false">Storage</button>
+    </nav>
+    <div class="ctx">
+      <label class="small muted" for="node-sel">Node</label>
+      <select id="node-sel"></select>
+      <span class="pill" id="mc-pill"></span>
+      <span class="pill" id="emb-pill"></span>
+    </div>
+  </header>
+  <div id="emb-banner" class="banner warn" hidden></div>
+
+  <!-- LIBRARY -->
+  <section class="view" id="v-library">
+    <div class="card">
+      <div class="shelf-wrap"><div class="shelf" id="shelf"></div></div>
+      <div class="plank"></div>
+    </div>
+    <div class="lib-grid">
+      <div class="card">
+        <div class="card-h"><h2 id="lib-title">No book yet</h2><span class="pill acc" id="lib-node"></span></div>
+        <div class="card-b" style="display:grid;gap:12px">
+          <p class="muted" id="lib-sub">Press <b>+ Add a book</b> on the shelf to load one from Project Gutenberg or paste your own text.</p>
+          <div class="stats" id="lib-stats"></div>
+          <div id="lib-mosaic-box" hidden><div class="small muted">Every tile is one document in <code>Book__body_chunk</code>, in text order, colored by its hash. Click one to open the book there.</div><div class="mosaic" id="lib-mosaic"></div></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="primary" id="open-book" disabled>Open the book</button><button id="open-cols" disabled>See its collections</button><button id="del-book" class="ghost" disabled>Delete</button></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-h"><h3>How a book becomes chunks</h3><span class="small muted">the schema every node runs</span></div>
+        <div class="card-b" style="display:grid;gap:10px">
+          <pre class="gql" id="sdl"></pre>
+          <p class="muted">DefraDB adds <code>Book__body_chunk</code> on its own. Each write to <code>body</code> cuts the text, creates the chunks it lacks, and deletes the ones the new text no longer uses, in the same transaction. Every chunk gets its own vector, so a search can point at a passage instead of a whole book.</p>
+          <div class="rel"><span class="pill acc">Book</span><span class="arrow"></span><span class="pill new">Book__body_chunk</span><span>one parent, many chunks</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- BOOK -->
+  <section class="view" id="v-book" hidden>
+    <div id="book-empty" class="card empty" hidden>Pick a book on the Library tab first.</div>
+    <div id="book-main">
+    <div class="book-grid">
+      <aside class="card" aria-label="Chapters">
+        <div class="card-h"><h3>Chapters</h3><span class="pill" id="toc-n"></span></div>
+        <div class="toc" id="toc"></div>
+        <div class="card-b small muted" style="border-top:1px solid var(--line)">Chapters come from the <code># </code> headings in the text. The database stores no order or position, so the app finds each chunk's place by matching its text in the body.</div>
+      </aside>
+      <div style="display:grid;gap:10px;min-width:0">
+        <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center">
+          <div><h2 id="book-title"></h2><div class="small muted" id="book-sub"></div></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button id="tint" aria-pressed="true">Color by chunk</button>
+            <button id="reload-book" class="ghost">Reload</button>
+          </div>
+        </div>
+        <article class="reader tint" id="reader-pane" aria-label="Book text"></article>
+      </div>
+      <aside class="insp" style="display:grid;gap:14px;min-width:0">
+        <div class="card">
+          <div class="card-h"><h3>Chunks in this chapter</h3><span class="pill" id="rail-n"></span></div>
+          <div class="rail" id="rail"></div>
+          <div class="diffbar" id="diffbar"><span class="small muted">Hover a paragraph and press Edit to change it.</span></div>
+        </div>
+        <div class="card">
+          <div class="card-h"><h3>Chunk document</h3><span class="pill new">Book__body_chunk</span></div>
+          <div class="card-b" id="doc"></div>
+        </div>
+      </aside>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="card-h"><h3>History of this book</h3><span class="small muted">Commits from <code>_commits</code>. Under each: its <code>body</code> block, the chunks that still name it as <code>sourceCID</code>, and the chunks its edit deleted.</span></div>
+      <div class="card-b dag" id="dag"></div>
+      <div class="card-b" style="border-top:1px solid var(--line)"><details><summary class="small muted">Queries this view sends</summary><pre class="gql" id="book-queries"></pre></details></div>
+    </div>
+    </div>
+  </section>
+
+  <!-- COLLECTIONS -->
+  <section class="view" id="v-collections" hidden>
+    <div class="cols">
+      <div class="card">
+        <div class="card-h"><h3>Book</h3><span class="pill acc" id="c-books-n"></span></div>
+        <div class="card-b" style="display:grid;gap:10px">
+          <pre class="gql" id="q-books"></pre>
+          <div class="tbl-wrap"><table id="t-books"></table></div>
+          <p class="small muted">Click a row to list its chunks. Click the selected row again to list every book's chunks.</p>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-h"><h3>Book__body_chunk</h3><span class="pill new" id="c-chunks-n"></span></div>
+        <div class="card-b" style="display:grid;gap:10px">
+          <pre class="gql" id="q-chunks"></pre>
+          <div class="pager" id="c-pager"></div>
+          <div class="tbl-wrap" style="max-height:60vh;overflow:auto"><table id="t-chunks"></table></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SEARCH -->
+  <section class="view" id="v-search" hidden>
+    <div class="card">
+      <div class="card-b" style="display:grid;gap:14px">
+        <form class="qbar" id="qform">
+          <label for="q" class="small muted" style="width:100%">Ask in plain words. The demo server embeds the query with the same Ollama model the node uses, then the node matches it against every chunk's vector.</label>
+          <input id="q" type="text" value="a whale attacks the ship" autocomplete="off">
+          <select id="qmode" aria-label="Result shape"><option value="books">Rank books</option><option value="passages">Top passages</option></select>
+          <select id="qk" aria-label="Limit"><option>3</option><option selected>5</option><option>10</option></select>
+          <button class="primary" type="submit" id="qgo">Search</button>
+        </form>
+        <div style="display:flex;gap:6px;flex-wrap:wrap" id="qsamples"></div>
+        <div class="pipe" id="pipe"></div>
+      </div>
+    </div>
+    <div class="split2">
+      <div class="card"><div class="card-h"><h3 id="res-h">Results</h3><span class="small muted" id="res-sub"></span></div><div class="card-b results" id="results"><p class="muted">Run a search.</p></div></div>
+      <div class="card"><div class="card-h"><h3>The query the app sends</h3><span class="small muted">vector cut short here; the node gets all of it</span></div><div class="card-b" style="display:grid;gap:10px"><pre class="gql" id="q-sent"></pre><h3>Explain <span class="small muted">@explain(type: execute), the same query</span></h3><pre class="explain" id="explain"></pre></div></div>
+    </div>
+  </section>
+
+  <!-- NODES -->
+  <section class="view" id="v-nodes" hidden>
+    <div class="card">
+      <div class="card-b" style="display:grid;gap:12px">
+        <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center">
+          <div><h2>One article, several nodes</h2><p class="muted">Each column is a real DefraDB process with its own in-memory store, replicating <code>Article</code> over pinc with a replicator each way. Edit on any node and press Save. The others merge the change and hold the same chunks under the same IDs.</p></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap"><button id="add-node">Add a node</button><button id="race">Edit on two nodes at once</button><button id="reset-nodes" class="ghost">Reset the text</button></div>
+        </div>
+        <div id="conv" class="banner"></div>
+        <p class="note"><code>body</code> is last-writer-wins. When two nodes edit at once, both end with one side's text, picked by priority and then the commit CIDs, and the losing edit's chunks are deleted. While the history has two heads, every chunk is renamed to the winning head (its <code>sourceCID</code>), so all nodes list the same chunk IDs. Disconnect removes the replicators both ways; Connect adds them back, which replays what each side missed.</p>
+      </div>
+    </div>
+    <div class="nodes" id="nodes"></div>
+  </section>
+
+  <!-- STORAGE -->
+  <section class="view" id="v-storage" hidden>
+    <div class="banner warn"><div><b>Not built: needs a debug endpoint.</b> <span class="muted">This view would show the raw storage keys by family (blocks, document parts, head sets, the chunk index, the vector index, deletion markers) and what one chunk costs on disk. The node's HTTP API doesn't expose storage keys, so a real view needs a small read-only debug endpoint in the node. Everything on the other tabs comes from the existing API.</span></div></div>
+    <div class="card"><div class="card-h"><h3>What it would show</h3></div><div class="card-b keys">
+      <div class="fam"><div><b>b + CID</b><div class="small muted">blocks: every body version and chunk block</div></div><div><code>b/bafyrei…</code></div><div class="mono small muted">?</div></div>
+      <div class="fam"><div><b>doc parts</b><div class="small muted">current field values</div></div><div><code>d/Book/bae-…/body</code></div><div class="mono small muted">?</div></div>
+      <div class="fam"><div><b>head sets</b><div class="small muted">one per document</div></div><div><code>h/Book__body_chunk/bae-…</code></div><div class="mono small muted">?</div></div>
+      <div class="fam"><div><b>chunk index</b><div class="small muted">(_sourceID, hash, sourceCID)</div></div><div><code>i/Book__body_chunk/…</code></div><div class="mono small muted">?</div></div>
+      <div class="fam"><div><b>vector index</b><div class="small muted">HNSW graph over body_v</div></div><div><code>v/Book__body_chunk/body_v/…</code></div><div class="mono small muted">?</div></div>
+      <div class="fam"><div><b>deletion markers</b><div class="small muted">deleted chunk IDs, never reused</div></div><div><code>x/Book__body_chunk/bae-…</code></div><div class="mono small muted">?</div></div>
+    </div></div>
+  </section>
+</div>
+
+<dialog id="add-dlg" aria-labelledby="add-h">
+  <form method="dialog" id="add-form">
+    <div class="card-h"><h3 id="add-h">Add a book to <span id="add-to"></span></h3><button value="cancel" class="ghost" aria-label="Close">Close</button></div>
+    <div class="card-b" style="display:grid;gap:12px">
+      <div><div class="small muted" style="margin-bottom:6px">From Project Gutenberg. The download is cached; chapter lines become <code># </code> headings. Big books make many chunks, and each chunk is embedded once.</div>
+        <div class="gut" id="gut"></div></div>
+      <hr style="border:none;border-top:1px solid var(--line);width:100%">
+      <label class="small muted" for="add-title">Or paste your own. Title</label>
+      <input id="add-title" type="text" value="My notes">
+      <label class="small muted" for="add-text">Text. Lines starting with # become chapters; a blank line starts a paragraph.</label>
+      <textarea id="add-text"># One
+
+Paste a long text here. Every blank line starts a paragraph.
+
+# Two
+
+A second chapter, so the table of contents has something to show.</textarea>
+      <label class="small"><input type="checkbox" id="add-raw"> It's a raw Gutenberg file: strip the header and find chapters</label>
+      <div id="add-status" class="small muted"></div>
+      <div style="display:flex;gap:8px;justify-content:flex-end"><button value="cancel">Cancel</button><button value="add" class="primary" id="add-go">Add to the library</button></div>
+    </div>
+  </form>
+</dialog>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
