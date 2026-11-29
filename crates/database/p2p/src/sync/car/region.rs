@@ -130,7 +130,10 @@ impl Walk {
         B: Blockstore,
     {
         let remaining = CAR_MAX_REPLY_BYTES - self.total_bytes;
-        let data = self.outcome.read_block(blockstore, cid, remaining).await?;
+        let data = self
+            .outcome
+            .read_block(blockstore, cid, remaining, true)
+            .await?;
         if let Some(data) = &data {
             self.total_bytes += data.len();
         }
@@ -183,7 +186,11 @@ impl Walk {
     where
         B: Blockstore,
     {
-        if self.entries.contains_key(&cid) || self.served.contains(&cid) || !self.room() {
+        if self.entries.contains_key(&cid) || self.served.contains(&cid) {
+            return Ok(());
+        }
+        if !self.room() {
+            self.outcome.continuation_cids.push(cid);
             return Ok(());
         }
         if let Some(data) = self.read_wanted(blockstore, &cid).await? {
@@ -205,7 +212,11 @@ impl Walk {
     {
         let mut stack = roots;
         while let Some(cid) = stack.pop() {
-            if self.entries.contains_key(&cid) || self.served.contains(&cid) || !self.room() {
+            if self.entries.contains_key(&cid) || self.served.contains(&cid) {
+                continue;
+            }
+            if !self.room() {
+                self.outcome.continuation_cids.push(cid);
                 continue;
             }
             let Some(data) = self.read_wanted(blockstore, &cid).await? else {
@@ -298,6 +309,14 @@ where
             }
         }
     }
+    walk.outcome.continuation_cids.extend(
+        walk.entries
+            .iter()
+            .filter(|(cid, entry)| {
+                entry.colour == Colour::Wanted && !entry.popped && !walk.served.contains(*cid)
+            })
+            .map(|(cid, _)| *cid),
+    );
     Ok(walk.outcome)
 }
 

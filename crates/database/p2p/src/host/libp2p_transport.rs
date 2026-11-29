@@ -237,6 +237,15 @@ impl P2PTransport for Libp2pTransport {
         self.handle.send_car_request(pid, root_cid, haves).await
     }
 
+    async fn send_car_fetch_request(
+        &self,
+        peer_id: &PeerId,
+        request: crate::message::CarFetchRequest,
+    ) -> Result<()> {
+        let pid = parse_libp2p_peer_id(peer_id)?;
+        self.handle.send_car_fetch_request(pid, request).await
+    }
+
     async fn send_car_response(&self, peer_id: &PeerId, car_data: Vec<u8>) -> Result<()> {
         let pid = parse_libp2p_peer_id(peer_id)?;
         self.handle.send_car_response(pid, car_data).await
@@ -498,13 +507,9 @@ pub fn convert_host_event(event: crate::host::HostEvent) -> TransportEvent<Respo
             peer_id: PeerId::from(peer_id),
             reply,
         },
-        HostEvent::CarFetchRequest {
-            peer_id,
-            root_cid,
-            haves,
-        } => TransportEvent::CarFetchRequest {
+        HostEvent::CarFetchRequest { peer_id, request } => TransportEvent::CarFetchRequest {
             peer_id: PeerId::from(peer_id),
-            request: crate::message::CarFetchRequest::full_dag(root_cid).with_haves(haves),
+            request,
             token: None,
         },
         HostEvent::CarFetchResponse {

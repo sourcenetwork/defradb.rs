@@ -51,9 +51,7 @@ pub enum TwoStreamEvent {
     /// Received a CAR fetch request (peer wants a DAG packaged as CARv1).
     CarFetchRequest {
         peer_id: PeerId,
-        root_cid: Cid,
-        /// Merged blocks the requester holds; empty from older peers.
-        haves: Vec<Cid>,
+        request: crate::message::CarFetchRequest,
     },
     /// Received a CAR fetch response (CARv1 bytes containing a DAG).
     CarFetchResponse {

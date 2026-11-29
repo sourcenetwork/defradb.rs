@@ -906,64 +906,80 @@ async fn request_car_response(
     timer: &mut FetchTimer,
 ) -> crate::error::Result<FetchOutcome> {
     let connection = connect_with_cache(endpoint, peer_id, direct_addr, cache, admission).await?;
+    let mut request = CarFetchRequest::full_dag(root_cid);
+    let mut pages = 0usize;
+    loop {
+        let (mut send, mut recv) =
+            match open_tagged_stream(&connection, peer_id, protocols::STREAM_CAR).await {
+                Ok(streams) => streams,
+                Err(error) => {
+                    evict_if_closed(cache, peer_id, &connection);
+                    return Err(error);
+                }
+            };
 
-    let (mut send, mut recv) =
-        match open_tagged_stream(&connection, peer_id, protocols::STREAM_CAR).await {
-            Ok(streams) => streams,
-            Err(error) => {
-                evict_if_closed(cache, peer_id, &connection);
-                return Err(error);
-            }
-        };
-
-    let request = CarFetchRequest::full_dag(root_cid);
-    if let Err(error) = protocols::write_message(&mut send, &request).await {
-        evict_if_closed(cache, peer_id, &connection);
-        return Err(error);
-    }
-    if let Err(error) = send
-        .finish()
-        .map_err(|e| crate::error::Error::Transport(e.to_string()))
-    {
-        evict_if_closed(cache, peer_id, &connection);
-        return Err(error);
-    }
-
-    let response = protocols::read_to_end_observed(&mut recv, protocols::MAX_CAR_SIZE, |len| {
-        timer.received(len)
-    });
-    let read = crate::rt::time::timeout(REQUEST_RESPONSE_TIMEOUT, response).await;
-    timer.saw_rtt(selected_path_rtt(&connection));
-    let car_data = match read {
-        Ok(Ok(car_data)) => car_data,
-        Ok(Err(error)) => {
+        if let Err(error) = protocols::write_message(&mut send, &request).await {
             evict_if_closed(cache, peer_id, &connection);
             return Err(error);
         }
-        Err(_) => {
-            retire_timed_out_connection(cache, peer_id, &connection);
-            return Err(crate::error::Error::ResponseTimeout);
+        if let Err(error) = send
+            .finish()
+            .map_err(|e| crate::error::Error::Transport(e.to_string()))
+        {
+            evict_if_closed(cache, peer_id, &connection);
+            return Err(error);
         }
-    };
 
-    let outcome = car_reply_outcome(&car_data);
-    if reply_carried_blocks(&car_data) {
-        timer.carried_blocks();
-    }
-    if event_tx
-        .send(TransportEvent::CarFetchResponse {
-            query_id: None,
-            peer_id: peer_id.clone(),
-            root_cid,
-            car_data,
-        })
-        .await
-        .is_err()
-    {
-        warn!("Event channel closed, cannot emit CarFetchResponse");
-    }
+        let response = protocols::read_to_end_observed(&mut recv, protocols::MAX_CAR_SIZE, |len| {
+            timer.received(len)
+        });
+        let read = crate::rt::time::timeout(REQUEST_RESPONSE_TIMEOUT, response).await;
+        timer.saw_rtt(selected_path_rtt(&connection));
+        let car_data = match read {
+            Ok(Ok(car_data)) => car_data,
+            Ok(Err(error)) => {
+                evict_if_closed(cache, peer_id, &connection);
+                return Err(error);
+            }
+            Err(_) => {
+                retire_timed_out_connection(cache, peer_id, &connection);
+                return Err(crate::error::Error::ResponseTimeout);
+            }
+        };
 
-    Ok(outcome)
+        let outcome = car_reply_outcome(&car_data);
+        let continuation = crate::sync::car::decode_car_continuation(&car_data)?;
+        if reply_carried_blocks(&car_data) {
+            timer.carried_blocks();
+        }
+        if event_tx
+            .send(TransportEvent::CarFetchResponse {
+                query_id: None,
+                peer_id: peer_id.clone(),
+                root_cid,
+                car_data,
+            })
+            .await
+            .is_err()
+        {
+            warn!("Event channel closed, cannot emit CarFetchResponse");
+        }
+
+        if continuation.is_empty() || !matches!(outcome, FetchOutcome::Success) {
+            return Ok(outcome);
+        }
+        pages += 1;
+        if pages >= crate::sync::car::CAR_MAX_REPLY_PAGES {
+            return Err(crate::error::Error::Transport(format!(
+                "CAR fetch for {root_cid} exceeded its continuation limit"
+            )));
+        }
+        request = CarFetchRequest {
+            max_depth: request.max_depth,
+            ..CarFetchRequest::selective_dag(root_cid, continuation)
+        }
+        .with_haves(request.have_cids.clone());
+    }
 }
 
 /// How a CAR reply counts in the peer's fetch stats, the way a provider
@@ -1019,6 +1035,7 @@ async fn try_fetch_from_provider(
     event_tx: &DispatchSender<TransportEvent<iroh::endpoint::SendStream>>,
     admission: &PeerAdmission,
     timer: &mut FetchTimer,
+    continuation: &mut Vec<cid::Cid>,
 ) -> CarFetchAttempt {
     // Per-provider CAR failures log at debug — the caller aggregates per-DAG
     // outcomes into a single WARN via BlockSyncComplete (see issue #858).
@@ -1178,6 +1195,23 @@ async fn try_fetch_from_provider(
     let busy = crate::sync::car::is_car_busy(&car_data);
     let has_notices =
         crate::sync::car::decode_car_oversized(&car_data).is_ok_and(|notices| !notices.is_empty());
+    *continuation = match crate::sync::car::decode_car_continuation(&car_data) {
+        Ok(continuation) => continuation,
+        Err(error) => {
+            let _ = event_tx
+                .send(TransportEvent::CarFetchResponse {
+                    query_id: Some(query_id),
+                    peer_id: provider.clone(),
+                    root_cid: request.root_cid,
+                    car_data,
+                })
+                .await;
+            return CarFetchAttempt {
+                provider: provider.clone(),
+                outcome: CarFetchOutcome::ReadFailed(error.to_string()),
+            };
+        }
+    };
 
     debug!(
         provider = %provider,
@@ -1311,18 +1345,41 @@ pub(super) async fn handle_block_sync(
         let mut timer = fetch_stats.start(&provider);
         tasks.spawn(crate::rt::compat(async move {
             let direct_addr = super::endpoint::peer_direct_addr(&peer_map, &provider);
-            let attempt = try_fetch_from_provider(
-                &endpoint,
-                query_id,
-                &provider,
-                request,
-                direct_addr,
-                &connection_cache,
-                &event_tx,
-                &admission,
-                &mut timer,
-            )
-            .await;
+            let mut request = request;
+            let mut pages = 0usize;
+            let attempt = loop {
+                let mut continuation = Vec::new();
+                let attempt = try_fetch_from_provider(
+                    &endpoint,
+                    query_id,
+                    &provider,
+                    request.clone(),
+                    direct_addr,
+                    &connection_cache,
+                    &event_tx,
+                    &admission,
+                    &mut timer,
+                    &mut continuation,
+                )
+                .await;
+                if continuation.is_empty() || !attempt.outcome.is_success() {
+                    break attempt;
+                }
+                pages += 1;
+                if pages >= crate::sync::car::CAR_MAX_REPLY_PAGES {
+                    break CarFetchAttempt {
+                        provider: provider.clone(),
+                        outcome: CarFetchOutcome::ReadFailed(
+                            "CAR continuation limit exceeded".into(),
+                        ),
+                    };
+                }
+                request = CarFetchRequest {
+                    max_depth: request.max_depth,
+                    ..CarFetchRequest::selective_dag(request.root_cid, continuation)
+                }
+                .with_haves(request.have_cids.clone());
+            };
             timer.finish(attempt.outcome.fetch_outcome());
             attempt
         }));

@@ -554,6 +554,24 @@ pub trait P2PTransport: Clone + Send + Sync + 'static {
         self.send_car_request(peer_id, root_cid).await
     }
 
+    /// Send a complete CAR request. Transports that can carry selective roots
+    /// page from them; the default keeps the legacy root-and-haves request.
+    async fn send_car_fetch_request(
+        &self,
+        peer_id: &PeerId,
+        request: CarFetchRequest,
+    ) -> Result<()> {
+        self.send_car_request_with_haves(peer_id, request.root_cid, request.have_cids)
+            .await
+    }
+
+    /// Whether the transport follows a direct CAR continuation itself. The
+    /// coordinator pages direct libp2p responses, whose request and response
+    /// arrive on separate streams.
+    fn pages_direct_car_replies(&self) -> bool {
+        false
+    }
+
     async fn send_car_response(&self, peer_id: &PeerId, car_data: Vec<u8>) -> Result<()>;
 
     async fn send_car_response_token(

@@ -729,6 +729,10 @@ impl P2PTransport for IrohTransport {
         true
     }
 
+    fn pages_direct_car_replies(&self) -> bool {
+        true
+    }
+
     async fn cancel_sync(&self, query_id: QueryId) -> Result<bool> {
         self.send_command(|reply| IrohCommand::CancelSync { query_id, reply })
             .await

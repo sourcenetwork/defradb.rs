@@ -10,6 +10,7 @@ use integration_test::ClientType;
 use serde_json::{json, Map, Value};
 
 const OLD_CAR_BUDGET: usize = 16 * 1024 * 1024;
+const CAR_REPLY_BUDGET: usize = 60 * 1024 * 1024;
 const FIELD: usize = 9 * 1024 * 1024;
 
 fn on(node: &str) -> Common {
@@ -130,6 +131,67 @@ fn one_value_larger_than_the_old_reply_budget_replicates() {
     let mut actions = pair("type Large { first: String second: String }");
     actions.push(add(first.clone(), second.clone()));
     actions.push(receiver_has(first, second));
+    execute(actions);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.transfer.large_car_continuation")]
+fn values_above_the_reply_budget_replicate_across_car_pages() {
+    let values: Vec<String> = (0..7)
+        .map(|index| index.to_string().repeat(FIELD))
+        .collect();
+    assert!(values.iter().map(String::len).sum::<usize>() > CAR_REPLY_BUDGET);
+
+    let mut actions = pair(
+        "type AboveBudget { one: String two: String three: String four: String five: String six: String seven: String }",
+    );
+    actions.push(
+        AddDoc {
+            collection: "AboveBudget".into(),
+            doc_map: Some(json!({
+                "one": values[0],
+                "two": values[1],
+                "three": values[2],
+                "four": values[3],
+                "five": values[4],
+                "six": values[5],
+                "seven": values[6],
+            })),
+            common: Common {
+                node: Some("db0".into()),
+                retry: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.push(
+        Request {
+            request: "query { AboveBudget { one two three four five six seven } }".into(),
+            expected_data: json!({
+                "AboveBudget": [{
+                    "one": values[0],
+                    "two": values[1],
+                    "three": values[2],
+                    "four": values[3],
+                    "five": values[4],
+                    "six": values[5],
+                    "seven": values[6],
+                }]
+            }),
+            common: Common {
+                node: Some("db1".into()),
+                eventually: Some(Eventually {
+                    timeout_millis: Some(300_000),
+                    interval_millis: Some(500),
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+    );
     execute(actions);
 }
 

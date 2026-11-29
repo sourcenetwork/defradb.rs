@@ -1,7 +1,6 @@
 //! PushLog, TwoStream, DocSync, BranchableSync, and SE messaging commands.
 
 use ::bitswap::Store;
-use cid::Cid;
 use libp2p::PeerId;
 use tracing::debug;
 
@@ -298,13 +297,12 @@ impl<S: Store> P2PHost<S> {
     pub(super) fn handle_send_car_request(
         &mut self,
         peer_id: PeerId,
-        root_cid: Cid,
-        haves: Vec<Cid>,
+        request: crate::message::CarFetchRequest,
         response: crate::rt::oneshot::Sender<Result<()>>,
     ) {
         let mut h = self.two_stream_handler.clone();
         self.spawned_tasks.spawn(async move {
-            let result = h.send_car_request(peer_id, root_cid, haves).await;
+            let result = h.send_car_fetch_request(peer_id, request).await;
             if response.send(result).is_err() {
                 debug!(peer_id = %peer_id, "SendCarRequest command response dropped");
             }

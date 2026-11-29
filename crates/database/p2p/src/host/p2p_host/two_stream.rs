@@ -218,22 +218,14 @@ impl<S: Store> P2PHost<S> {
                     }
                 }
             }
-            TwoStreamEvent::CarFetchRequest {
-                peer_id,
-                root_cid,
-                haves,
-            } => {
+            TwoStreamEvent::CarFetchRequest { peer_id, request } => {
                 debug!(
                     peer_id = %peer_id,
-                    root_cid = %root_cid,
+                    root_cid = %request.root_cid,
                     "Host received CAR fetch request"
                 );
                 if !self
-                    .forward_event(HostEvent::CarFetchRequest {
-                        peer_id,
-                        root_cid,
-                        haves,
-                    })
+                    .forward_event(HostEvent::CarFetchRequest { peer_id, request })
                     .await
                 {
                     error!(peer_id = %peer_id, "Failed to send CarFetchRequest event");

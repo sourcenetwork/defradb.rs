@@ -287,8 +287,7 @@ pub enum HostCommand {
     /// Send a CAR request to a peer (request DAG as CARv1).
     SendCarRequest {
         peer_id: PeerId,
-        root_cid: Cid,
-        haves: Vec<Cid>,
+        request: crate::message::CarFetchRequest,
         response: oneshot::Sender<Result<()>>,
     },
 

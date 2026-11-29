@@ -72,6 +72,7 @@ async fn aggregate_byte_limit_does_not_hide_smaller_blocks() {
         );
         assert!(outcome.truncated_by_bytes);
         assert!(outcome.oversized_blocks.is_empty());
+        assert_eq!(outcome.continuation_cids, vec![deferred]);
 
         let retry = collect_exact_blocks(&store, &[deferred]).await.unwrap();
         assert_eq!(retry.blocks[0].0, deferred);
@@ -227,7 +228,7 @@ async fn size_preflight_skips_payload_reads_outside_the_budget() {
 
     let mut outcome = super::CarCollectOutcome::default();
     assert!(outcome
-        .read_block(&SizeOnlyBlockstore(6), &cid, 5)
+        .read_block(&SizeOnlyBlockstore(6), &cid, 5, true)
         .await
         .unwrap()
         .is_none());

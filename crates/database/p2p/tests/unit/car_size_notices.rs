@@ -64,6 +64,40 @@ fn malformed_size_notices_are_rejected() {
 }
 
 #[test]
+fn continuation_round_trips_and_leaves_ordinary_headers_unchanged() {
+    let root = cid(b"root");
+    let next = cid(b"next");
+    let ordinary = encode_car(&[root], &[(&root, b"root")]).unwrap();
+    assert!(decode_car_continuation(&ordinary).unwrap().is_empty());
+
+    let paged =
+        encode_car_response_with_continuation(&[root], &[(&root, b"root")], &[], &[next]).unwrap();
+    assert_eq!(decode_car_continuation(&paged).unwrap(), vec![next]);
+    assert_eq!(decode_car(&paged).unwrap().0, vec![root]);
+}
+
+#[test]
+fn malformed_continuations_are_rejected() {
+    let root = cid(b"root");
+    for value in [
+        Value::Bool(true),
+        Value::Array(vec![Value::Bool(true)]),
+        Value::Array(vec![Value::Bytes(vec![0])]),
+        Value::Array(vec![Value::Bytes(root.to_bytes()); CAR_MAX_BLOCKS + 1]),
+    ] {
+        let mut header = Vec::new();
+        ciborium::into_writer(
+            &Value::Map(vec![(Value::Text("continuation".into()), value)]),
+            &mut header,
+        )
+        .unwrap();
+        let mut car = Vec::new();
+        write_varint_prefixed(&mut car, &header);
+        assert!(decode_car_continuation(&car).is_err());
+    }
+}
+
+#[test]
 fn a_busy_reply_is_a_header_only_car_older_peers_can_decode() {
     let root = cid(b"root");
     let busy = encode_car_busy(&root).unwrap();

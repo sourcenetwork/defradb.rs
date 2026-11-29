@@ -3,12 +3,12 @@
 use blockstore::{verify_block_cid, Blockstore};
 use cid::Cid;
 
-use crate::bitswap::BlockClass;
+use crate::bitswap::{BlockAcpMeta, BlockClass, ServeAcp};
 use crate::error::Result;
 use crate::message::CarFetchRequest;
 use crate::sync::car::{
-    collect_exact_blocks, collect_missing_region, decode_car, decode_car_oversized,
-    encode_car_response, CarCollectOutcome,
+    collect_exact_blocks, collect_missing_region, decode_car, decode_car_continuation,
+    decode_car_oversized, encode_car_response_with_continuation, CarCollectOutcome,
 };
 use crate::sync::coordinator::SyncCoordinator;
 use crate::transport::{P2PTransport, PeerId};
@@ -100,6 +100,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         let served = self
             .filter_car_response_blocks(&peer_id, &request.root_cid, collected)
             .await;
+        let continuation = served.continuation_cids.clone();
         let blocks = served.blocks;
         let kept_count = blocks.len();
         let filtered_count = collected_count.saturating_sub(kept_count);
@@ -151,7 +152,12 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             // the libp2p response handler errors on empty bytes and the
             // requester-side car_empty_responses counter stays at zero
             // (issue #858 review feedback).
-            let car_data = encode_car_response(&response_roots, &[], &served.oversized_blocks)?;
+            let car_data = encode_car_response_with_continuation(
+                &response_roots,
+                &[],
+                &served.oversized_blocks,
+                &continuation,
+            )?;
             if let Some(token) = token {
                 self.runtime
                     .transport
@@ -167,7 +173,12 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         }
 
         let block_refs: Vec<(&Cid, &[u8])> = blocks.iter().map(|(c, d)| (c, d.as_ref())).collect();
-        let car_data = encode_car_response(&response_roots, &block_refs, &served.oversized_blocks)?;
+        let car_data = encode_car_response_with_continuation(
+            &response_roots,
+            &block_refs,
+            &served.oversized_blocks,
+            &continuation,
+        )?;
 
         tracing::debug!(
             root_cid = %request.root_cid,
@@ -177,6 +188,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             blocks = blocks.len(),
             car_bytes = car_data.len(),
             truncated,
+            continuation_count = continuation.len(),
             "Sending CAR response"
         );
         if truncated {
@@ -236,6 +248,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                         .iter()
                         .map(|(cid, _)| *cid)
                         .chain(blocks.oversized_blocks.iter().map(|(cid, _)| *cid))
+                        .chain(blocks.continuation_cids.iter().copied())
                         .collect(),
                 )
                 .await
@@ -317,34 +330,8 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             let allowed = match meta {
                 None => true,
                 Some(meta) => {
-                    if self
-                        .access
-                        .replicators
-                        .is_filtered_replicator(&meta.collection_id, &peer_str)
-                    {
-                        continue;
-                    }
-                    if self
-                        .access
-                        .replicators
-                        .is_replicator(&meta.collection_id, &peer_str)
-                    {
-                        true
-                    } else {
-                        let Some(serve) = serve else {
-                            continue;
-                        };
-                        if identity.is_none() {
-                            identity = Some(match serve.resolver.resolve(peer_id).await {
-                                Some(did) => acp::Identity::Authenticated(did),
-                                None => acp::Identity::Anonymous,
-                            });
-                        }
-                        serve
-                            .gate
-                            .may_read(identity.as_ref().expect("identity set"), &meta)
-                            .await
-                    }
+                    self.allows_car_meta(peer_id, &peer_str, serve, &mut identity, &meta)
+                        .await
                 }
             };
             if allowed {
@@ -358,7 +345,66 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             }
         }
 
+        let continuation = std::mem::take(&mut blocks.continuation_cids);
+        for cid in continuation {
+            let granted = granted_cids
+                .as_ref()
+                .is_some_and(|cids| cids.contains(&cid));
+            let allowed = if granted {
+                true
+            } else {
+                match self.classifier.classify_indexed(&cid).await {
+                    Some(BlockClass::Allow) => true,
+                    Some(BlockClass::Data(meta)) => {
+                        self.allows_car_meta(peer_id, &peer_str, serve, &mut identity, &meta)
+                            .await
+                    }
+                    _ => false,
+                }
+            };
+            if allowed {
+                blocks.continuation_cids.push(cid);
+            }
+        }
+
         blocks
+    }
+
+    async fn allows_car_meta(
+        &self,
+        peer_id: &PeerId,
+        peer_str: &str,
+        serve: Option<&ServeAcp>,
+        identity: &mut Option<acp::Identity>,
+        meta: &BlockAcpMeta,
+    ) -> bool {
+        if self
+            .access
+            .replicators
+            .is_filtered_replicator(&meta.collection_id, peer_str)
+        {
+            return false;
+        }
+        if self
+            .access
+            .replicators
+            .is_replicator(&meta.collection_id, peer_str)
+        {
+            return true;
+        }
+        let Some(serve) = serve else {
+            return false;
+        };
+        if identity.is_none() {
+            *identity = Some(match serve.resolver.resolve(peer_id).await {
+                Some(did) => acp::Identity::Authenticated(did),
+                None => acp::Identity::Anonymous,
+            });
+        }
+        serve
+            .gate
+            .may_read(identity.as_ref().expect("identity set"), meta)
+            .await
     }
 
     /// Re-derive the authority installed before a head hint after the sender
@@ -501,6 +547,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
 
         let (_roots, blocks) = decode_car(&car_data)?;
         let oversized = decode_car_oversized(&car_data)?;
+        let _continuation = decode_car_continuation(&car_data)?;
 
         if blocks.is_empty() {
             self.manager.diagnostics.record_car_empty_response();

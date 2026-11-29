@@ -228,6 +228,12 @@ pub const CONSTANTS: &[Constant] = &[
         models: &[],
     },
     Constant {
+        file: "crates/database/p2p/src/sync/car.rs",
+        name: "CAR_MAX_REPLY_PAGES",
+        value: Count(256),
+        models: &[],
+    },
+    Constant {
         file: "crates/database/p2p/src/iroh/fetch_stats.rs",
         name: "SCALE",
         value: Count(1_000_000),

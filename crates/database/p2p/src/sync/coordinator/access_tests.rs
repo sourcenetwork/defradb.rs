@@ -106,6 +106,15 @@ impl BlockClassifier for PayloadOnlyClassifier {
     }
 }
 
+struct PayloadAllowClassifier;
+
+#[async_trait]
+impl BlockClassifier for PayloadAllowClassifier {
+    async fn classify(&self, _cid: &Cid, _data: &[u8]) -> BlockClass {
+        BlockClass::Allow
+    }
+}
+
 struct CollectionHeadClassifier {
     collection_id: String,
 }
@@ -2191,6 +2200,55 @@ async fn filtered_car_recovers_descendant_beyond_first_response_limit() {
     assert!(
         blocks.iter().any(|(cid, _)| *cid == leaf),
         "response-size limit must not permanently exclude authorized older history"
+    );
+}
+
+#[nuclei::test(threads = 0)]
+async fn continuation_names_only_blocks_the_requester_may_serve() {
+    use ipld_core::{codec::Codec, ipld};
+    use serde_ipld_dagcbor::codec::DagCborCodec;
+
+    let requester = random_peer_id();
+    let transport = NoopTransport::new();
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let blockstore = Arc::new(DefraBlockstore::new(store, true));
+    let leaf_data = DagCborCodec::encode_to_vec(&ipld!({"value": 0})).unwrap();
+    let mut root = Cid::new_v1(0x71, Code::Sha2_256.digest(&leaf_data));
+    blockstore.put(&root, &leaf_data).await.unwrap();
+    for _ in 0..crate::sync::car::CAR_MAX_BLOCKS {
+        let data = DagCborCodec::encode_to_vec(&ipld!({"child": root})).unwrap();
+        root = Cid::new_v1(0x71, Code::Sha2_256.digest(&data));
+        blockstore.put(&root, &data).await.unwrap();
+    }
+    let (coordinator, _events) = SyncCoordinator::with_access_control_and_serve_gate(
+        transport.clone(),
+        blockstore,
+        crate::network::test_network(),
+        SyncConfig::default(),
+        AccessMode::Controlled,
+        Arc::new(ReplicatorRegistry::new()),
+        Arc::new(MemoryCollectionStorage::default()),
+        Arc::new(crate::replicator::EqOnlyFilterMatcher),
+        Arc::new(PayloadAllowClassifier),
+        Arc::new(LateBoundServeAcp::new()),
+    )
+    .await
+    .unwrap();
+
+    coordinator
+        .handle_transport_event(car_fetch_event(requester, root))
+        .await
+        .unwrap();
+
+    let responses = transport.car_responses();
+    let response = responses.last().expect("paged CAR response");
+    let (_, blocks) = crate::sync::car::decode_car(response).unwrap();
+    assert_eq!(blocks.len(), crate::sync::car::CAR_MAX_BLOCKS);
+    assert!(
+        crate::sync::car::decode_car_continuation(response)
+            .unwrap()
+            .is_empty(),
+        "a continuation must not disclose a block the requester cannot serve"
     );
 }
 

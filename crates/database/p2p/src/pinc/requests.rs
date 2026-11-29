@@ -164,22 +164,40 @@ impl<H: Hosted + 'static> Node<H> {
         root_cid: Cid,
         haves: Vec<Cid>,
     ) -> Result<()> {
-        let request = CarFetchRequest::full_dag(root_cid).with_haves(haves);
-        let car = self.fetch_car(peer_id, &request).await?;
-        if self
-            .events
-            .send(TransportEvent::CarFetchResponse {
-                query_id: None,
-                peer_id: peer_id.clone(),
-                root_cid,
-                car_data: car,
-            })
-            .await
-            .is_err()
-        {
-            warn!("Event channel closed, cannot emit CarFetchResponse");
+        let mut request = CarFetchRequest::full_dag(root_cid).with_haves(haves);
+        let mut pages = 0usize;
+        loop {
+            let car = self.fetch_car(peer_id, &request).await?;
+            let continuation = crate::sync::car::decode_car_continuation(&car)?;
+            if self
+                .events
+                .send(TransportEvent::CarFetchResponse {
+                    query_id: None,
+                    peer_id: peer_id.clone(),
+                    root_cid,
+                    car_data: car,
+                })
+                .await
+                .is_err()
+            {
+                warn!("Event channel closed, cannot emit CarFetchResponse");
+                return Ok(());
+            }
+            if continuation.is_empty() {
+                return Ok(());
+            }
+            pages += 1;
+            if pages >= crate::sync::car::CAR_MAX_REPLY_PAGES {
+                return Err(Error::Transport(format!(
+                    "CAR fetch for {root_cid} exceeded its continuation limit"
+                )));
+            }
+            request = CarFetchRequest {
+                max_depth: request.max_depth,
+                ..CarFetchRequest::selective_dag(root_cid, continuation)
+            }
+            .with_haves(request.have_cids.clone());
         }
-        Ok(())
     }
 
     async fn fetch_car(
@@ -211,32 +229,59 @@ impl<H: Hosted + 'static> Node<H> {
         let mut attempts = futures::stream::FuturesUnordered::new();
         for provider in &providers {
             let node = Rc::clone(&self);
-            let request = request.clone();
+            let mut request = request.clone();
             let provider = provider.clone();
             attempts.push(async move {
-                let outcome = match node.fetch_car(&provider, &request).await {
-                    Ok(car) => {
-                        let outcome = CarOutcome::of(&car);
-                        if node
-                            .events
-                            .send(TransportEvent::CarFetchResponse {
-                                query_id: Some(query_id),
-                                peer_id: provider.clone(),
-                                root_cid: request.root_cid,
-                                car_data: car,
-                            })
-                            .await
-                            .is_err()
-                        {
-                            warn!("Event channel closed, cannot emit CarFetchResponse");
+                let mut pages = 0usize;
+                let outcome = loop {
+                    let car = match node.fetch_car(&provider, &request).await {
+                        Ok(car) => car,
+                        Err(Error::ResponseTimeout) => break CarOutcome::TimedOut,
+                        Err(error) => {
+                            debug!(%provider, %error, "pinc CAR fetch failed");
+                            break CarOutcome::Failed;
                         }
-                        outcome
+                    };
+                    let outcome = CarOutcome::of(&car);
+                    let continuation = match crate::sync::car::decode_car_continuation(&car) {
+                        Ok(continuation) => continuation,
+                        Err(error) => {
+                            debug!(%provider, %error, "pinc CAR continuation is invalid");
+                            break CarOutcome::Failed;
+                        }
+                    };
+                    if node
+                        .events
+                        .send(TransportEvent::CarFetchResponse {
+                            query_id: Some(query_id),
+                            peer_id: provider.clone(),
+                            root_cid: request.root_cid,
+                            car_data: car,
+                        })
+                        .await
+                        .is_err()
+                    {
+                        warn!("Event channel closed, cannot emit CarFetchResponse");
+                        break CarOutcome::Failed;
                     }
-                    Err(Error::ResponseTimeout) => CarOutcome::TimedOut,
-                    Err(error) => {
-                        debug!(%provider, %error, "pinc CAR fetch failed");
-                        CarOutcome::Failed
+                    if continuation.is_empty() {
+                        break outcome;
                     }
+                    pages += 1;
+                    if pages >= crate::sync::car::CAR_MAX_REPLY_PAGES {
+                        debug!(
+                            %provider,
+                            root = %request.root_cid,
+                            pages,
+                            "pinc CAR fetch exceeded its continuation limit"
+                        );
+                        break CarOutcome::Failed;
+                    }
+                    request = CarFetchRequest {
+                        max_depth: request.max_depth,
+                        ..CarFetchRequest::selective_dag(request.root_cid, continuation)
+                    }
+                    .with_haves(request.have_cids.clone());
                 };
                 (provider, outcome)
             });

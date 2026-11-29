@@ -49,6 +49,17 @@ pub const CAR_MAX_BYTES: usize = 16 * 1024 * 1024;
 /// immutable values each fit on their own but together exceed 16 MiB (#1997).
 pub const CAR_MAX_REPLY_BYTES: usize = 60 * 1024 * 1024;
 
+/// The most reply pages one fetch follows before failing the request.
+///
+/// Together with [`CAR_MAX_REPLY_BYTES`] this bounds the total transfer at
+/// 15 GiB while still letting large documents span many stream-sized replies.
+#[cfg(any(
+    feature = "libp2p-transport",
+    feature = "iroh-transport",
+    feature = "pinc-transport"
+))]
+pub const CAR_MAX_REPLY_PAGES: usize = 256;
+
 /// Result of collecting blocks for a CAR response.
 #[derive(Debug, Clone, Default)]
 pub struct CarCollectOutcome {
@@ -56,6 +67,8 @@ pub struct CarCollectOutcome {
     pub blockstore_hits: usize,
     pub blockstore_misses: usize,
     pub oversized_blocks: Vec<(Cid, usize)>,
+    /// Frontier CIDs this page could not carry and the next request must ask for.
+    pub continuation_cids: Vec<Cid>,
     pub truncated_by_blocks: bool,
     pub truncated_by_bytes: bool,
 }
@@ -70,6 +83,7 @@ impl CarCollectOutcome {
         blockstore: &B,
         cid: &Cid,
         remaining: usize,
+        continuation: bool,
     ) -> Result<Option<Bytes>> {
         let size = blockstore.get_size(cid).await.map_err(|e| {
             Error::BlockstoreError(format!("failed to get block size {}: {}", cid, e))
@@ -78,7 +92,7 @@ impl CarCollectOutcome {
             self.blockstore_misses += 1;
             return Ok(None);
         };
-        if self.exceeds_budget(cid, size, remaining) {
+        if self.exceeds_budget(cid, size, remaining, continuation) {
             self.blockstore_hits += 1;
             return Ok(None);
         }
@@ -92,19 +106,27 @@ impl CarCollectOutcome {
         };
         self.blockstore_hits += 1;
         // Retain the payload check for stores without an immutable read snapshot.
-        if self.exceeds_budget(cid, data.len(), remaining) {
+        if self.exceeds_budget(cid, data.len(), remaining, continuation) {
             return Ok(None);
         }
         Ok(Some(data))
     }
 
-    fn exceeds_budget(&mut self, cid: &Cid, size: usize, remaining: usize) -> bool {
+    fn exceeds_budget(
+        &mut self,
+        cid: &Cid,
+        size: usize,
+        remaining: usize,
+        continuation: bool,
+    ) -> bool {
         if size <= remaining {
             return false;
         }
         self.truncated_by_bytes = true;
         if size > CAR_MAX_REPLY_BYTES {
             self.oversized_blocks.push((*cid, size));
+        } else if continuation {
+            self.continuation_cids.push(*cid);
         }
         true
     }
@@ -120,15 +142,26 @@ pub fn encode_car(roots: &[Cid], blocks: &[(&Cid, &[u8])]) -> Result<Vec<u8>> {
 
 /// Rust CAR peers ignore unknown header fields. Keep ordinary responses byte
 /// identical, adding size-limit notices only when authorized blocks cannot fit.
+#[cfg(test)]
 pub(crate) fn encode_car_response(
     roots: &[Cid],
     blocks: &[(&Cid, &[u8])],
     oversized: &[(Cid, usize)],
 ) -> Result<Vec<u8>> {
+    encode_car_response_with_continuation(roots, blocks, oversized, &[])
+}
+
+/// Encode a bounded page and name the frontier that carries its remaining blocks.
+pub(crate) fn encode_car_response_with_continuation(
+    roots: &[Cid],
+    blocks: &[(&Cid, &[u8])],
+    oversized: &[(Cid, usize)],
+    continuation: &[Cid],
+) -> Result<Vec<u8>> {
     let mut out = Vec::new();
 
     // Header: DAG-CBOR map {version: 1, roots: [CID]}
-    let header = encode_car_header(roots, oversized, false)?;
+    let header = encode_car_header(roots, oversized, continuation, false)?;
     write_varint_prefixed(&mut out, &header);
 
     // Each block: varint(len(cid_bytes + data)) + cid_bytes + data
@@ -245,11 +278,14 @@ pub async fn collect_dag_blocks_within<B: Blockstore>(
 
         if visited.len() > CAR_MAX_BLOCKS {
             outcome.truncated_by_blocks = true;
+            outcome
+                .continuation_cids
+                .extend(queue.into_iter().map(|(cid, _)| cid));
             break;
         }
 
         let Some(data) = outcome
-            .read_block(blockstore, &cid, CAR_MAX_REPLY_BYTES - total_bytes)
+            .read_block(blockstore, &cid, CAR_MAX_REPLY_BYTES - total_bytes, true)
             .await?
         else {
             continue;
@@ -289,11 +325,14 @@ pub async fn collect_exact_blocks<B: Blockstore>(
         }
         if visited.len() > CAR_MAX_BLOCKS {
             outcome.truncated_by_blocks = true;
+            outcome
+                .continuation_cids
+                .extend(cids.iter().copied().filter(|cid| !visited.contains(cid)));
             break;
         }
 
         let Some(data) = outcome
-            .read_block(blockstore, cid, CAR_MAX_REPLY_BYTES - total_bytes)
+            .read_block(blockstore, cid, CAR_MAX_REPLY_BYTES - total_bytes, true)
             .await?
         else {
             continue;
@@ -346,7 +385,7 @@ pub(crate) fn extract_links(block_data: &[u8]) -> Vec<Cid> {
 /// responsive-but-silent publisher and drop the connection.
 pub(crate) fn encode_car_busy(root: &Cid) -> Result<Vec<u8>> {
     let mut out = Vec::new();
-    write_varint_prefixed(&mut out, &encode_car_header(&[*root], &[], true)?);
+    write_varint_prefixed(&mut out, &encode_car_header(&[*root], &[], &[], true)?);
     Ok(out)
 }
 
@@ -367,7 +406,12 @@ pub(crate) fn is_car_busy(data: &[u8]) -> bool {
 
 const BUSY_FIELD: &str = "busy";
 
-fn encode_car_header(roots: &[Cid], oversized: &[(Cid, usize)], busy: bool) -> Result<Vec<u8>> {
+fn encode_car_header(
+    roots: &[Cid],
+    oversized: &[(Cid, usize)],
+    continuation: &[Cid],
+    busy: bool,
+) -> Result<Vec<u8>> {
     use ciborium::Value;
     let roots_val: Vec<Value> = roots
         .iter()
@@ -394,6 +438,17 @@ fn encode_car_header(roots: &[Cid], oversized: &[(Cid, usize)], busy: bool) -> R
                             Value::Integer((*size as u64).into()),
                         ])
                     })
+                    .collect(),
+            ),
+        ));
+    }
+    if !continuation.is_empty() {
+        fields.push((
+            Value::Text("continuation".into()),
+            Value::Array(
+                continuation
+                    .iter()
+                    .map(|cid| Value::Bytes(cid.to_bytes()))
                     .collect(),
             ),
         ));
@@ -464,6 +519,38 @@ pub(crate) fn decode_car_oversized(data: &[u8]) -> Result<Vec<(Cid, usize)>> {
         result.push((cid, size));
     }
     Ok(result)
+}
+
+/// The next request's frontier when a Rust peer answered with one page of a
+/// larger DAG. Empty for a complete response and for peers that predate paging.
+pub(crate) fn decode_car_continuation(data: &[u8]) -> Result<Vec<Cid>> {
+    use ciborium::Value;
+    let (fields, _) = read_car_header_fields(data)?;
+    let mut continuation = fields
+        .into_iter()
+        .filter_map(|(key, value)| (key == Value::Text("continuation".into())).then_some(value));
+    let Some(value) = continuation.next() else {
+        return Ok(Vec::new());
+    };
+    let Value::Array(entries) = value else {
+        return Err(Error::Codec("CAR continuation must be an array".into()));
+    };
+    if continuation.next().is_some() || entries.len() > CAR_MAX_BLOCKS {
+        return Err(Error::Codec("invalid CAR continuation".into()));
+    }
+    let mut cids = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let Value::Bytes(cid) = entry else {
+            return Err(Error::Codec(
+                "CAR continuation CID must be a byte string".into(),
+            ));
+        };
+        cids.push(
+            Cid::try_from(cid.as_slice())
+                .map_err(|_| Error::Codec("CAR continuation contains an invalid CID".into()))?,
+        );
+    }
+    Ok(cids)
 }
 
 fn decode_car_header(data: &[u8]) -> Result<Vec<Cid>> {

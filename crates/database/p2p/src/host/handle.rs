@@ -864,12 +864,24 @@ impl P2PHostHandle {
         root_cid: Cid,
         haves: Vec<Cid>,
     ) -> Result<()> {
+        self.send_car_fetch_request(
+            peer_id,
+            crate::message::CarFetchRequest::full_dag(root_cid).with_haves(haves),
+        )
+        .await
+    }
+
+    /// Send a CAR request to a peer, including a paged request when needed.
+    pub async fn send_car_fetch_request(
+        &self,
+        peer_id: PeerId,
+        request: crate::message::CarFetchRequest,
+    ) -> Result<()> {
         let (response_tx, response_rx) = oneshot::channel();
         self.command_tx
             .send(HostCommand::SendCarRequest {
                 peer_id,
-                root_cid,
-                haves,
+                request,
                 response: response_tx,
             })
             .await

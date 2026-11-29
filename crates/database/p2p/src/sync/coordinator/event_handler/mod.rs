@@ -667,32 +667,67 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                     !car_data.is_empty() && crate::sync::car::car_has_any_block(&car_data);
                 let has_notices = crate::sync::car::decode_car_oversized(&car_data)
                     .is_ok_and(|notices| !notices.is_empty());
+                let continuation =
+                    crate::sync::car::decode_car_continuation(&car_data).unwrap_or_default();
+                let has_continuation = !continuation.is_empty();
                 let result = self
                     .handle_car_fetch_response(peer_id.clone(), root_cid, car_data)
                     .await;
                 let disposition = result.as_ref().ok().copied();
-                match disposition {
-                    Some(car::CarIngestDisposition::Completed) => {
-                        self.manager
-                            .rooted_car_completion_tracker()
-                            .complete(root_cid, &peer_id, has_blocks);
-                    }
-                    Some(car::CarIngestDisposition::StorageContended) => {
-                        self.manager
-                            .rooted_car_completion_tracker()
-                            .defer(root_cid, &peer_id);
-                    }
-                    Some(car::CarIngestDisposition::SizeLimit(cid)) => {
-                        self.manager.rooted_car_completion_tracker().complete_with(
-                            root_cid,
-                            &peer_id,
-                            crate::sync::manager::FetchCompletion::SizeLimit(cid),
+                if query_id.is_none()
+                    && has_continuation
+                    && !self.runtime.transport.pages_direct_car_replies()
+                    && matches!(
+                        disposition,
+                        Some(
+                            car::CarIngestDisposition::Completed
+                                | car::CarIngestDisposition::StorageContended
+                        )
+                    )
+                {
+                    let request =
+                        crate::message::CarFetchRequest::selective_dag(root_cid, continuation);
+                    if let Err(error) = self
+                        .runtime
+                        .transport
+                        .send_car_fetch_request(&peer_id, request)
+                        .await
+                    {
+                        tracing::warn!(
+                            root_cid = %root_cid,
+                            peer_id = %peer_id,
+                            %error,
+                            "Failed to request the next CAR reply page"
                         );
-                    }
-                    None => {
                         self.manager
                             .rooted_car_completion_tracker()
                             .complete(root_cid, &peer_id, false);
+                    }
+                }
+                if !has_continuation {
+                    match disposition {
+                        Some(car::CarIngestDisposition::Completed) => {
+                            self.manager
+                                .rooted_car_completion_tracker()
+                                .complete(root_cid, &peer_id, has_blocks);
+                        }
+                        Some(car::CarIngestDisposition::StorageContended) => {
+                            self.manager
+                                .rooted_car_completion_tracker()
+                                .defer(root_cid, &peer_id);
+                        }
+                        Some(car::CarIngestDisposition::SizeLimit(cid)) => {
+                            self.manager.rooted_car_completion_tracker().complete_with(
+                                root_cid,
+                                &peer_id,
+                                crate::sync::manager::FetchCompletion::SizeLimit(cid),
+                            );
+                        }
+                        None => {
+                            self.manager
+                                .rooted_car_completion_tracker()
+                                .complete(root_cid, &peer_id, false);
+                        }
                     }
                 }
                 // Iroh block-sync success is query-correlated with the CAR
@@ -700,16 +735,18 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                 // Header-only responses retain the transport's aggregate
                 // failure completion after all providers have answered.
                 if let Some(query_id) = query_id {
-                    if has_blocks || has_notices {
+                    if has_blocks || has_notices || has_continuation {
                         match disposition {
                             Some(car::CarIngestDisposition::Completed) => {
-                                let outcome = if has_blocks {
-                                    Ok(())
-                                } else {
-                                    Err(crate::transport::FetchFailureCause::NoBlocks)
-                                };
-                                self.handle_block_sync_complete(query_id, outcome, None)
-                                    .await?;
+                                if !has_continuation {
+                                    let outcome = if has_blocks {
+                                        Ok(())
+                                    } else {
+                                        Err(crate::transport::FetchFailureCause::NoBlocks)
+                                    };
+                                    self.handle_block_sync_complete(query_id, outcome, None)
+                                        .await?;
+                                }
                             }
                             Some(car::CarIngestDisposition::StorageContended) => {
                                 self.handle_block_sync_deferred(query_id).await?;

@@ -399,4 +399,11 @@ A replicator pushes a document to a stopped target without treating the offline 
 - **Parents:** ["defra"]
 - **Scenarios:** ["net::large_block::two_values_larger_than_the_old_reply_budget_replicate", "net::large_block::two_immutable_values_larger_than_the_old_reply_budget_replicate", "net::large_block::one_value_larger_than_the_old_reply_budget_replicates"]
 
-A Rust peer collects up to 60 MiB of block payload for a CAR reply inside the bounded 64 MiB stream budget the host and Iroh transports already use. A document with two String values that together exceed 16 MiB reaches a replica added with `AddReplicator` intact, whether the values are mutable or share one `@immutable` block. A document with one String value larger than 16 MiB also replicates. A document whose total CAR payload exceeds 60 MiB still requires continuation to replicate; #3569 tracks that work.
+A Rust peer collects up to 60 MiB of block payload for a CAR reply inside the bounded 64 MiB stream budget the host and Iroh transports already use. A document with two String values that together exceed 16 MiB reaches a replica added with `AddReplicator` intact, whether the values are mutable or share one `@immutable` block. A document with one String value larger than 16 MiB also replicates. A document whose total CAR payload exceeds 60 MiB transfers across the continuation pages below.
+
+# `defra.net.transfer.large_car_continuation`: A document larger than one CAR reply transfers across bounded pages
+
+- **Parents:** ["defra.net.transfer.large_car"]
+- **Scenarios:** ["net::large_block::values_above_the_reply_budget_replicate_across_car_pages"]
+
+A document with seven 9 MiB String fields, whose CAR payload exceeds the 60 MiB reply budget, reaches a replica added with `AddReplicator` intact. The responder keeps each page within its existing byte and block bounds, and the receiver continues from the missing frontier until the rooted DAG is complete.
