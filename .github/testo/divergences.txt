@@ -121,6 +121,10 @@ testo index::json::json_index_with_ne_filter_on_number_field_should_use_index
 testo index::json::json_index_with_nin_filter_should_use_index
 # Rust reads every document for `_eq: null` at a path inside a JSON value, because a document without the path passes it and has no entry; Go's index returns only explicit nulls.
 testo index::json::json_index_with_eq_filter_on_null_field_should_use_index
+# An _or of two _alias conditions on SIMILARITY scores: Go checks the filter before the scores exist and returns nothing; Rust scores first, so all three users match `sim < 10`.
+testo query::simple::with_similarity::query_simple_with_two_similarity_and_filtering_on_both_should_succeed
+# Same gap for an _alias on a SIMILARITY score beside a plain field under _or: Go returns nothing; Rust keeps the rows either side matches.
+testo query::simple::with_similarity_or_alias::similarity_alias_under_or_keeps_rows_the_alias_matches
 # Without an index, Go's badger validates the filter scan and aborts the second explicit commit of an equal value with "transaction conflict. Please retry"; Rust's scan is a query read that decides nothing (AGENTS.md § Reads and writes), so both commit.
 testo txn::unique_isolation::without_an_index_both_commit
 # Go writes a field with no heads in plaintext (store.go:91); Rust gives it a document key when every field of the document is encrypted.
