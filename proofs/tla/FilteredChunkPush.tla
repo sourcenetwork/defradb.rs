@@ -18,6 +18,8 @@
 \*   - the replicator is added and the replay sends what exists, each chunk
 \*     after its article; an article's push can fail to build, as when the CAR
 \*     authority is full or signing fails, and then it waits for its retry;
+\*     a chunk waits for its article's push to end, and goes only when the
+\*     article reached the receiver, otherwise its retry sends both;
 \*   - some articles' heads can't be read here, so neither the replay nor a
 \*     retry can send them;
 \*   - the replicator is added again with a filter that matches more, and the
@@ -33,6 +35,8 @@
 \*   - the receiver gets a chunk while its article was never sent to it
 \*     (INV_ChunkOnlyWithItsArticle), unless the article's own push was lost
 \*     and its heads can't be read for a retry;
+\*   - the replay sends a chunk before its article reached the receiver
+\*     (INV_ReplayChunkAfterItsArticle);
 \*   - a retry that never ends (LIVE_RetriesEnd): a failing retry holds the
 \*     peer's backoff up and marks it inactive on every pass;
 \*   - a matching article written here, whose heads can be read, reaches the
@@ -55,8 +59,9 @@
 \*   crates/database/db/src/merge/txn_broadcaster.rs  broadcast (explicit transaction)
 \*   crates/database/db/src/merge/push_docs/follow.rs  ReplicaFilter::decide
 \*   crates/database/db/src/merge/push_docs.rs  push_existing_docs_owned (replay: parents
-\*     first, queued_parents, deferred_chunks), retry_doc, send_parent_first
-\*   crates/database/db/src/merge/replication_ack.rs  acknowledged_heads (no head is no delivery)
+\*     first, queued_parents, deferred_chunks, a chunk task waits on its parent's
+\*     landing), retry_doc, send_parent_first (a parent with no head to send ends the retry)
+\*   crates/database/db/src/merge/push_docs/landing.rs  ParentLanding, LandingGuard
 \* Finite sets are all this model needs.
 EXTENDS FiniteSets
 
@@ -76,7 +81,8 @@ CONSTANTS
   RetryNeedsReadableArticle, \* TRUE: a chunk retry whose article has no head to send ends unsent (the fix)
   ReplayNeedsArticle, \* TRUE: the replay sends a chunk only after queueing its article (the fix)
   ReplayDefersChunk,  \* TRUE: a chunk whose matching article failed to queue gets a retry marker (the fix)
-  ReplayChunksOnRefilter \* TRUE: a new article filter replays the chunk collection too (the fix)
+  ReplayChunksOnRefilter, \* TRUE: a new article filter replays the chunk collection too (the fix)
+  ReplayWaitsForArticle  \* TRUE: a replayed chunk goes only once its article's push reached the receiver (the fix)
 
 \* A re-add only widens the filter, within the articles.
 ASSUME Matches \subseteq NewMatches /\ NewMatches \subseteq Articles
@@ -90,6 +96,8 @@ ASSUME RequireArticle \in BOOLEAN /\ TxnCarriesArticle \in BOOLEAN
 ASSUME RetrySendsArticle \in BOOLEAN /\ RetryEnds \in BOOLEAN /\ RetryNeedsReadableArticle \in BOOLEAN
 \* The replay switches, each yes-or-no.
 ASSUME ReplayNeedsArticle \in BOOLEAN /\ ReplayDefersChunk \in BOOLEAN /\ ReplayChunksOnRefilter \in BOOLEAN
+\* The last replay switch, yes-or-no.
+ASSUME ReplayWaitsForArticle \in BOOLEAN
 
 \* The states a document can be in: not there, there, or deleted.
 States == {"none", "live", "deleted"}
@@ -108,12 +116,14 @@ VARIABLES
   retry,      \* pushes that were lost (or left from before) and wait for the retry
   replayLeft, \* documents the replay still has to look at
   queued,     \* articles the replay has queued, which their chunks may follow
+  landed,     \* queued articles whose push reached the receiver
+  replaySent, \* articles whose chunk a replay sent
   replayed,   \* readable matching articles whose chunk a replay looked at
   local,      \* the articles written on the sender, not forwarded from elsewhere
   lost        \* unreadable articles whose own push was lost, which no retry can send
 
 \* All the variables, for stuttering steps.
-vars == <<sent, recv, added, matching, refiltered, inflight, retry, replayLeft, queued, replayed, local, lost>>
+vars == <<sent, recv, added, matching, refiltered, inflight, retry, replayLeft, queued, landed, replaySent, replayed, local, lost>>
 
 \* The type of every variable.
 TypeOK ==
@@ -126,6 +136,8 @@ TypeOK ==
   /\ retry \subseteq Items                    \* at most one marker per document
   /\ replayLeft \subseteq Items               \* the replay's work
   /\ queued \subseteq Articles                \* the articles the replay queued
+  /\ landed \subseteq queued                  \* only a queued article lands
+  /\ replaySent \subseteq Articles            \* the chunks a replay sent
   /\ replayed \subseteq Articles              \* the replay's chunks that must arrive
   /\ local \subseteq Articles                 \* local writes are of articles
   /\ lost \subseteq Unreadable                \* only an unreadable article is lost
@@ -141,6 +153,8 @@ Init ==
   /\ retry = StaleMarkers \X {"chunk"}                  \* markers left from before the filter
   /\ replayLeft = {}                                    \* no replay running
   /\ queued = {}                                        \* nothing queued
+  /\ landed = {}                                        \* nothing landed
+  /\ replaySent = {}                                    \* no chunk replayed
   /\ replayed = {}                                      \* no replay yet
   /\ local = {}                                         \* nothing written yet
   /\ lost = {}                                          \* nothing lost yet
@@ -179,14 +193,14 @@ Create(a, path) ==
   /\ sent' = [sent EXCEPT ![a] = [k \in Kinds |-> "live"]]      \* both are written
   /\ local' = local \cup {a}                                    \* by this node
   /\ inflight' = inflight \cup WritePushes(a, ChunkDoc(path))   \* the live push
-  /\ UNCHANGED <<recv, added, matching, refiltered, retry, replayLeft, queued, replayed, lost>> \* nothing else moves
+  /\ UNCHANGED <<recv, added, matching, refiltered, retry, replayLeft, queued, landed, replaySent, replayed, lost>> \* nothing else moves
 
 \* The sender deletes article a and its chunk in one transaction.
 Delete(a, path) ==
   /\ sent[a]["article"] = "live" /\ sent[a]["chunk"] = "live"  \* a is live here
   /\ sent' = [sent EXCEPT ![a] = [k \in Kinds |-> "deleted"]]   \* both are deleted
   /\ inflight' = inflight \cup WritePushes(a, ChunkDoc(path))   \* the live push
-  /\ UNCHANGED <<recv, added, matching, refiltered, retry, replayLeft, queued, replayed, local, lost>> \* nothing else moves
+  /\ UNCHANGED <<recv, added, matching, refiltered, retry, replayLeft, queued, landed, replaySent, replayed, local, lost>> \* nothing else moves
 
 \* Article a's document k arrives from another node and is forwarded on,
 \* with no article document at hand. A chunk can come before its article.
@@ -196,7 +210,7 @@ Forward(a, k) ==
   /\ inflight' = IF k = "chunk" /\ added /\ AdmitsChunk(a, "none")
                  THEN inflight \cup {<<a, "chunk">>}        \* a chunk forward with no document
                  ELSE inflight                              \* an article forward never goes
-  /\ UNCHANGED <<recv, added, matching, refiltered, retry, replayLeft, queued, replayed, local, lost>> \* nothing else moves
+  /\ UNCHANGED <<recv, added, matching, refiltered, retry, replayLeft, queued, landed, replaySent, replayed, local, lost>> \* nothing else moves
 
 \* The documents of `kinds` the sender holds, for a replay to look at.
 HeldOf(kinds) == {i \in Articles \X kinds : sent[i[1]][i[2]] # "none"}
@@ -214,7 +228,7 @@ AddReplicator ==
   /\ added' = TRUE                                          \* now it is
   /\ replayLeft' = HeldOf(Kinds)                            \* both collections replay
   /\ replayed' = replayed \cup ReplayedChunks(Kinds, matching) \* these chunks must arrive
-  /\ UNCHANGED <<sent, recv, matching, refiltered, inflight, retry, queued, local, lost>> \* nothing else moves
+  /\ UNCHANGED <<sent, recv, matching, refiltered, inflight, retry, queued, landed, replaySent, local, lost>> \* nothing else moves
 
 \* The replicator is added again with the new filter, once the first replay
 \* is done. The article collection's filter changed, so it replays; with the
@@ -225,10 +239,12 @@ Refilter ==
   /\ refiltered' = TRUE                                     \* now re-added
   /\ matching' = NewMatches                                 \* with the new filter
   /\ LET kinds == IF ReplayChunksOnRefilter THEN Kinds ELSE {"article"} \* the bug skips the chunks
-     IN /\ replayLeft' = HeldOf(kinds)                      \* the changed collections replay
-        /\ replayed' = replayed \cup ReplayedChunks(kinds, NewMatches) \* these chunks must arrive
+     IN replayLeft' = HeldOf(kinds)                         \* the changed collections replay
+  \* The chunks are owed whatever the replay looks at, so the bug can't hide them.
+  /\ replayed' = replayed \cup ReplayedChunks(Kinds, NewMatches) \* these chunks must arrive
   /\ queued' = {}                                           \* a new replay queues afresh
-  /\ UNCHANGED <<sent, recv, added, inflight, retry, local, lost>> \* nothing else moves
+  /\ landed' = {}                                           \* and waits for its own pushes
+  /\ UNCHANGED <<sent, recv, added, inflight, retry, replaySent, local, lost>> \* nothing else moves
 
 \* The replay looks at a's article. A matching one is queued and sent, or its
 \* push fails to build and it waits for its retry. One whose heads can't be
@@ -243,28 +259,39 @@ ReplayArticle(a) ==
           \/ /\ retry' = retry \cup {<<a, "article">>}         \* or its push fails and waits
              /\ UNCHANGED <<inflight, queued>>                 \* and is not queued
      ELSE UNCHANGED <<inflight, queued, retry>>               \* otherwise nothing
-  /\ UNCHANGED <<sent, recv, added, matching, refiltered, replayed, local, lost>> \* nothing else moves
+  /\ UNCHANGED <<sent, recv, added, matching, refiltered, landed, replaySent, replayed, local, lost>> \* nothing else moves
+
+\* Whether the replay holds a's chunk back until its queued article's push ends.
+WaitsForArticle(a) ==
+  ReplayNeedsArticle /\ ReplayWaitsForArticle /\ a \in queued /\ <<a, "article">> \in inflight
 
 \* The replay looks at a's chunk after its article's turn, decided by the
-\* article. It goes when its article was queued in this replay; a chunk of a
-\* matching article that was not queued waits for its retry, which sends both.
+\* article. It goes when its article was queued in this replay and its push
+\* reached the receiver; a chunk of a matching article that was not queued, or
+\* whose push was lost, waits for its retry, which sends both.
 ReplayChunk(a) ==
   /\ <<a, "chunk">> \in replayLeft                            \* a's chunk is still to be looked at
   /\ <<a, "article">> \notin replayLeft                        \* articles go first
+  /\ ~WaitsForArticle(a)                                      \* and its article's push has ended
   /\ replayLeft' = replayLeft \ {<<a, "chunk">>}              \* and now it is
   /\ LET admitted == AdmitsChunk(a, DocOf(a))                  \* the article's filter lets it go
-         go == admitted /\ (a \in queued \/ ~ReplayNeedsArticle) \* the bug sends it anyway
-         defer == admitted /\ ~go /\ ReplayDefersChunk         \* its article failed to queue
+         \* queued, and landed unless the bug sends without waiting
+         after == a \in queued /\ (a \in landed \/ ~ReplayWaitsForArticle)
+         go == admitted /\ (after \/ ~ReplayNeedsArticle)       \* the other bug sends it anyway
+         defer == admitted /\ ~go /\ ReplayDefersChunk         \* its article did not land
      IN /\ inflight' = IF go THEN inflight \cup {<<a, "chunk">>} ELSE inflight \* sent behind its article
         /\ retry' = IF defer THEN retry \cup {<<a, "chunk">>} ELSE retry       \* or left to its retry
-  /\ UNCHANGED <<sent, recv, added, matching, refiltered, queued, replayed, local, lost>> \* nothing else moves
+        /\ replaySent' = IF go THEN replaySent \cup {a} ELSE replaySent       \* the replay sent it
+  /\ UNCHANGED <<sent, recv, added, matching, refiltered, queued, landed, replayed, local, lost>> \* nothing else moves
 
 \* A push arrives: the receiver pulls the document's current head.
 Deliver(i) ==
   /\ i \in inflight                                         \* i is on its way
   /\ recv' = [recv EXCEPT ![i[1]][i[2]] = sent[i[1]][i[2]]]  \* the receiver gets the sender's state
   /\ inflight' = inflight \ {i}                             \* the push is done
-  /\ UNCHANGED <<sent, added, matching, refiltered, retry, replayLeft, queued, replayed, local, lost>> \* nothing else moves
+  /\ landed' = IF i[2] = "article" /\ i[1] \in queued        \* a queued article that arrives
+               THEN landed \cup {i[1]} ELSE landed           \* has landed
+  /\ UNCHANGED <<sent, added, matching, refiltered, retry, replayLeft, queued, replaySent, replayed, local, lost>> \* nothing else moves
 
 \* A push is lost; its marker stays for the retry. The live push of an
 \* article whose heads can't be read is the one push no retry can send again.
@@ -274,7 +301,7 @@ Lose(i) ==
   /\ retry' = retry \cup {i}                                \* the retry owes it
   /\ lost' = IF i[2] = "article" /\ i[1] \in Unreadable      \* an unreadable article's own push
             THEN lost \cup {i[1]} ELSE lost                 \* is lost for good
-  /\ UNCHANGED <<sent, recv, added, matching, refiltered, replayLeft, queued, replayed, local>> \* nothing else moves
+  /\ UNCHANGED <<sent, recv, added, matching, refiltered, replayLeft, queued, landed, replaySent, replayed, local>> \* nothing else moves
 
 \* The retry of a's article: sent when here, readable and matching; the marker clears.
 RetryArticle(a) ==
@@ -283,7 +310,7 @@ RetryArticle(a) ==
   /\ recv' = IF AdmitsArticle(a, DocOf(a)) /\ a \notin Unreadable \* sent if it matches and can be read,
              THEN [recv EXCEPT ![a]["article"] = sent[a]["article"]]
              ELSE recv                                      \* otherwise not at all
-  /\ UNCHANGED <<sent, added, matching, refiltered, inflight, replayLeft, queued, replayed, local, lost>> \* nothing else moves
+  /\ UNCHANGED <<sent, added, matching, refiltered, inflight, replayLeft, queued, landed, replaySent, replayed, local, lost>> \* nothing else moves
 
 \* The retry of a's chunk, decided by its article. A passing chunk is sent
 \* together with its article. Without the article here the marker clears;
@@ -302,7 +329,7 @@ RetryChunk(a) ==
      IN recv' = [recv EXCEPT
                    ![a]["chunk"] = IF go THEN sent[a]["chunk"] ELSE @,                 \* the chunk
                    ![a]["article"] = IF withArticle THEN sent[a]["article"] ELSE @]    \* its article
-  /\ UNCHANGED <<sent, added, matching, refiltered, inflight, replayLeft, queued, replayed, local, lost>> \* nothing else moves
+  /\ UNCHANGED <<sent, added, matching, refiltered, inflight, replayLeft, queued, landed, replaySent, replayed, local, lost>> \* nothing else moves
 
 \* Every step the system can take.
 Next ==
@@ -337,6 +364,10 @@ INV_ChunkOnlyWithItsArticle ==
       \/ recv[a]["article"] # "none"                        \* has its article there
       \/ <<a, "article">> \in inflight \cup retry           \* or on its way
       \/ a \in lost                                         \* or its article failed on its own
+
+\* A chunk the replay sent went only after its article reached the receiver.
+INV_ReplayChunkAfterItsArticle ==
+  \A a \in replaySent : recv[a]["article"] # "none"
 
 \* Every retry eventually ends: none stays failing forever.
 LIVE_RetriesEnd == <>[](retry = {})
