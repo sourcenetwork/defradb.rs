@@ -186,22 +186,43 @@ impl GoSource {
         let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
         for file in self.package_files(&dir) {
             let text = self.file(&file)?;
-            for (at, _) in text.match_indices(name) {
+            if let Some(value) = package_assignment_in(&text, name, &parse) {
+                return Some(value);
+            }
+        }
+        None
+    }
+}
+
+/// Find bindings outside comments, literals, function bodies, and composite literals.
+fn package_assignment_in<T>(
+    text: &str,
+    name: &str,
+    parse: impl Fn(&str) -> Option<T>,
+) -> Option<T> {
+    let first = *name.as_bytes().first()?;
+    let mut depth = 0usize;
+    for (at, byte) in go_excludes::code_bytes(text) {
+        match byte {
+            b'{' => depth += 1,
+            b'}' => depth = depth.saturating_sub(1),
+            _ if depth == 0 && byte == first && text[at..].starts_with(name) => {
                 let before = text[..at].chars().next_back();
                 if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') {
                     continue;
                 }
                 let rest = text[at + name.len()..].trim_start();
-                if let Some(parsed) = rest
+                if let Some(value) = rest
                     .strip_prefix('=')
                     .and_then(|value| parse(value.trim_start()))
                 {
-                    return Some(parsed);
+                    return Some(value);
                 }
             }
+            _ => {}
         }
-        None
     }
+    None
 }
 
 /// The Go identifier `value` starts with.
@@ -323,6 +344,24 @@ func TestB(t *testing.T) {}
             go.multiplier_excludes(path, "TestA"),
             Excludes::Unresolved(reason) if reason.contains("no inline TestCase")
         ));
+    }
+
+    #[test]
+    fn only_package_bindings_supply_exclusions() {
+        let source = r#"
+package sample
+/* var skip = []string{multiplier.SecondaryIndex} */
+func helper() {
+    var skip = []string{multiplier.SecondaryIndex}
+}
+var (
+    skip = []string{}
+)
+"#;
+        assert_eq!(
+            package_assignment_in(source, "skip", go_excludes::literal),
+            Some(vec![])
+        );
     }
 
     #[test]

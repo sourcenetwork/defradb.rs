@@ -26,18 +26,17 @@ pub fn literal(value: &str) -> Option<Vec<&'static str>> {
     let rest = value
         .strip_prefix("[]string{")
         .or_else(|| value.strip_prefix("[]multiplier.Name{"))?;
-    let span = &rest[..rest.find('}')?];
-    let span: String = span
-        .lines()
-        .map(|line| line.split("//").next().unwrap_or_default())
-        .collect::<Vec<_>>()
-        .join("\n");
     let mut out = Vec::new();
-    for item in span
-        .split(',')
-        .map(str::trim)
-        .filter(|item| !item.is_empty())
-    {
+    let mut start = 0;
+    for (end, delimiter) in code_bytes(rest).filter(|&(_, byte)| matches!(byte, b',' | b'}')) {
+        let item = String::from_utf8(
+            source_bytes(&rest[start..end], true)
+                .map(|(_, byte)| byte)
+                .collect(),
+        )
+        .ok()?;
+        let item = item.trim();
+        start = end + 1;
         let found = match (item.strip_prefix("multiplier."), item.strip_prefix('"')) {
             (Some(constant), _) => MULTIPLIERS.iter().find(|(go, _)| *go == constant),
             (_, Some(quoted)) => {
@@ -51,16 +50,29 @@ pub fn literal(value: &str) -> Option<Vec<&'static str>> {
                 out.push(*rust);
             }
         }
+        if delimiter == b'}' {
+            return Some(out);
+        }
     }
-    Some(out)
+    None
 }
 
 /// Bytes outside Go comments and literals, with their source offsets.
 pub fn code_bytes(body: &str) -> impl Iterator<Item = (usize, u8)> + '_ {
+    source_bytes(body, false)
+}
+
+fn source_bytes(body: &str, include_literals: bool) -> impl Iterator<Item = (usize, u8)> + '_ {
     let bytes = body.as_bytes();
     let mut offset = 0;
+    let mut literal_end = 0;
     std::iter::from_fn(move || {
         while offset < bytes.len() {
+            if offset < literal_end {
+                let pos = offset;
+                offset += 1;
+                return Some((pos, bytes[pos]));
+            }
             let tail = &bytes[offset..];
             let len = match tail {
                 [b'/', b'/', rest @ ..] => rest
@@ -82,6 +94,10 @@ pub fn code_bytes(body: &str) -> impl Iterator<Item = (usize, u8)> + '_ {
                         if byte == b'\\' && *quote != b'`' && end < rest.len() {
                             end += 1;
                         }
+                    }
+                    if include_literals {
+                        literal_end = offset + end + 1;
+                        continue;
                     }
                     end + 1
                 }
@@ -136,6 +152,12 @@ mod tests {
     #[test]
     fn reads_a_named_list_with_comments_and_quoted_names() {
         let value = "[]multiplier.Name{\n// multiplier.SecondaryIndex,\n\"secondary-index\",\n},";
+        assert_eq!(literal(value), Some(vec!["secondary-index"]));
+    }
+
+    #[test]
+    fn reads_exclusions_beside_block_comments() {
+        let value = "[]string{/* ignore }, */ multiplier.SecondaryIndex, /* ignore */}";
         assert_eq!(literal(value), Some(vec!["secondary-index"]));
     }
 

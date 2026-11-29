@@ -7,7 +7,6 @@
 //! - `apply_aggregate_joins()` - Joins for aggregate relation targets
 //! - `build_scan_mapping_for_join()` - Scan mapping with schema indices
 //! - `apply_filter_relation_join()` - Join for filter-only relations
-//! - `apply_multi_level_sub_joins()` - Sub-joins for multi-level filter paths
 //! - `apply_multi_level_filter_joins()` - Join chains for deep filter paths
 
 mod aggregate_join_reuse;
