@@ -105,39 +105,39 @@ fn remote_document_acp_is_refused() {
 }
 
 #[test]
-fn every_reserved_remote_acp_setting_is_refused() {
+fn every_legacy_remote_acp_setting_is_refused() {
     let value = cstr("legacy-value");
     let key = [1_u8];
     let cases = [
         NodeInitOptions {
-            _reserved_acp0: value.as_ptr(),
+            remote_dac_log_id: value.as_ptr(),
             ..local_options()
         },
         NodeInitOptions {
-            _reserved_acp1: value.as_ptr(),
+            remote_dac_grpc_address: value.as_ptr(),
             ..local_options()
         },
         NodeInitOptions {
-            _reserved_acp2: value.as_ptr(),
+            remote_dac_comet_rpc_address: value.as_ptr(),
             ..local_options()
         },
         NodeInitOptions {
-            _reserved_acp3: value.as_ptr(),
+            vera_chain_id: value.as_ptr(),
             ..local_options()
         },
         NodeInitOptions {
-            _reserved_acp4: key.as_ptr(),
+            vera_signer_key: key.as_ptr(),
             ..local_options()
         },
         NodeInitOptions {
-            _reserved_acp5: 1,
+            vera_signer_key_len: 1,
             ..local_options()
         },
     ];
     for (slot, options) in cases.into_iter().enumerate() {
         let error = refused(options);
         assert!(
-            error.contains("_reserved_acp fields"),
+            error.contains("remote document ACP options"),
             "slot {slot}: {error}"
         );
     }

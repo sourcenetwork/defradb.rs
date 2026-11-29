@@ -102,28 +102,29 @@ pub struct NodeInitOptions {
     /// HTTP idle timeout in milliseconds. Not supported yet.
     pub http_idle_timeout_ms: i64,
 
-    /// Document ACP: "local" (default).
+    /// Document ACP: "local" (default). The legacy remote ACP fields
+    /// remain part of the C API and must be unset.
     pub document_acp_type: *const c_char,
     /// Separate document ACP store path. Not supported: document ACP lives
     /// in the node's store.
     pub document_acp_path: *const c_char,
-    /// Layout slot for Go's remote_dac_log_id. Leave null.
-    pub _reserved_acp0: *const c_char,
-    /// Layout slot for Go's remote_dac_grpc_address. Leave null.
-    pub _reserved_acp1: *const c_char,
-    /// Layout slot for Go's remote_dac_comet_rpc_address. Leave null.
-    pub _reserved_acp2: *const c_char,
+    /// Unsupported remote ACP option. Leave null or pass an empty string.
+    pub remote_dac_log_id: *const c_char,
+    /// Unsupported remote ACP option. Leave null or pass an empty string.
+    pub remote_dac_grpc_address: *const c_char,
+    /// Unsupported remote ACP option. Leave null or pass an empty string.
+    pub remote_dac_comet_rpc_address: *const c_char,
 
     /// Separate node ACP store path. Not supported: node ACP lives in the
     /// node's store.
     pub node_acp_path: *const c_char,
 
-    /// Layout slot for Go's vera_chain_id. Leave null.
-    pub _reserved_acp3: *const c_char,
-    /// Layout slot for Go's vera_signer_key. Leave null.
-    pub _reserved_acp4: *const u8,
-    /// Layout slot for Go's vera_signer_key_len. Leave zero.
-    pub _reserved_acp5: c_int,
+    /// Unsupported remote ACP option. Leave null or pass an empty string.
+    pub vera_chain_id: *const c_char,
+    /// Unsupported remote ACP option. Leave null.
+    pub vera_signer_key: *const u8,
+    /// Unsupported remote ACP option. Leave zero.
+    pub vera_signer_key_len: c_int,
     /// Reserved padding. Leave zero.
     pub _reserved3: u32,
     /// P2P transport: "libp2p" (default) or "iroh".
@@ -277,13 +278,13 @@ impl Default for NodeInitOptions {
             http_idle_timeout_ms: 0,
             document_acp_type: ptr::null(),
             document_acp_path: ptr::null(),
-            _reserved_acp0: ptr::null(),
-            _reserved_acp1: ptr::null(),
-            _reserved_acp2: ptr::null(),
+            remote_dac_log_id: ptr::null(),
+            remote_dac_grpc_address: ptr::null(),
+            remote_dac_comet_rpc_address: ptr::null(),
             node_acp_path: ptr::null(),
-            _reserved_acp3: ptr::null(),
-            _reserved_acp4: ptr::null(),
-            _reserved_acp5: 0,
+            vera_chain_id: ptr::null(),
+            vera_signer_key: ptr::null(),
+            vera_signer_key_len: 0,
             _reserved3: 0,
             p2p_transport: ptr::null(),
             iroh_relay_url: ptr::null(),
