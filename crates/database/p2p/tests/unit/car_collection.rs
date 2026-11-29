@@ -123,6 +123,7 @@ async fn missing_blocks_count_toward_work_limit_but_duplicates_do_not() {
         assert_eq!(outcome.blockstore_hits, 0);
         assert!(outcome.truncated_by_blocks);
         assert!(!outcome.truncated_by_bytes);
+        assert_eq!(outcome.continuation_cids, vec![last]);
     }
 
     roots.drain(..2);

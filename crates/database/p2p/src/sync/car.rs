@@ -272,16 +272,22 @@ pub async fn collect_dag_blocks_within<B: Blockstore>(
     let mut queue: VecDeque<(Cid, u32)> = roots.iter().map(|cid| (*cid, 0)).collect();
 
     while let Some((cid, depth)) = queue.pop_front() {
+        if visited.len() == CAR_MAX_BLOCKS {
+            if visited.contains(&cid) {
+                continue;
+            }
+            outcome.truncated_by_blocks = true;
+            outcome.continuation_cids.extend(
+                std::iter::once(cid).chain(
+                    queue
+                        .into_iter()
+                        .filter_map(|(cid, _)| (!visited.contains(&cid)).then_some(cid)),
+                ),
+            );
+            break;
+        }
         if !visited.insert(cid) {
             continue;
-        }
-
-        if visited.len() > CAR_MAX_BLOCKS {
-            outcome.truncated_by_blocks = true;
-            outcome
-                .continuation_cids
-                .extend(queue.into_iter().map(|(cid, _)| cid));
-            break;
         }
 
         let Some(data) = outcome
@@ -320,15 +326,18 @@ pub async fn collect_exact_blocks<B: Blockstore>(
     let mut total_bytes: usize = 0;
 
     for cid in cids {
-        if !visited.insert(*cid) {
-            continue;
-        }
-        if visited.len() > CAR_MAX_BLOCKS {
+        if visited.len() == CAR_MAX_BLOCKS {
+            if visited.contains(cid) {
+                continue;
+            }
             outcome.truncated_by_blocks = true;
             outcome
                 .continuation_cids
                 .extend(cids.iter().copied().filter(|cid| !visited.contains(cid)));
             break;
+        }
+        if !visited.insert(*cid) {
+            continue;
         }
 
         let Some(data) = outcome
