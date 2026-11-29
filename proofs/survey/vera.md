@@ -3,7 +3,8 @@
 ## Purpose
 Vera ACP client: implements `DocumentACP`/`VeraProvider` against native vera.rs. Builds and
 signs requests, queries policies/relationships, and gates document access. The remote
-decision service reuses an answer only under its verified state key. The light client separately invalidates its proof cache when the module state
+decision service reuses an answer only under its verified state key. The light
+  client separately invalidates its proof cache when the module state
 root advances.
 
 ## State machines
