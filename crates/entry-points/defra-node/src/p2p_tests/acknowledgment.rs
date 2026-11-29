@@ -23,8 +23,11 @@ async fn wait_for_acknowledged(sender: &Node, peer_id: &str, collection: &str, d
 }
 
 async fn assert_replicator_acknowledges_current_heads(schema: &str, collection: &str) {
+    // A write can overlap the initial replay. Allow its retry within the ACK deadline.
+    let mut config = test_p2p_config();
+    config.sync.replicator_retry_intervals = Some(vec![1, 2]);
     let node0 = Node::builder()
-        .with_p2p(test_p2p_config())
+        .with_p2p(config)
         .build()
         .await
         .expect("build node0");

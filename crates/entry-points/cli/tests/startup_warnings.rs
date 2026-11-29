@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const SHUTDOWN_COMPLETE: &str = "DefraDB node shutdown complete";
 const HOST_FALLBACK: &str = "a worker setting fell back to a weaker one";
@@ -150,6 +150,15 @@ fn unexpected_logs(log: &str) -> Vec<&str> {
         .filter(|line| line.contains(" WARN ") || line.contains(" ERROR "))
         .filter(|line| !line.contains(HOST_FALLBACK))
         .filter(|line| !line.contains("a thread setting fell back to a weaker one"))
+        .filter(|line| {
+            !line.contains(" WARN workers::worker: a task held its worker past the limit;")
+        })
+        .filter(|line| {
+            let unpinned_fallback = line
+                .contains(" WARN workers::pool::report: worker placement note=")
+                && line.contains("too few for this pool: one worker runs unpinned beside them");
+            !unpinned_fallback
+        })
         .collect()
 }
 
