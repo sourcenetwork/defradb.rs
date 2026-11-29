@@ -14,12 +14,18 @@
 \* An edit writes the text, deletes the chunk documents the new text does not
 \* use, and creates the ones it lacks, all in one transaction. A chunk it
 \* keeps keeps its document; a chunk it makes names the edit. A merge that
-\* leaves one head does the same for the winning text. A merge that leaves
+\* leaves one head does the same for the winning text. When a chunk has two
+\* documents that both wait for nothing, a step that leaves one head keeps
+\* the one that names the winning edit, and otherwise the one first by its
+\* ID. An ID is a hash, so that order has nothing to do with the edits: the
+\* model tries both ways round. A merge that leaves
 \* two heads (edits made apart) moves every chunk to the winner: chunks that
 \* name another commit go, and the winner's are made. Both rules depend only
 \* on the history, so two peers with the same edits hold the same chunk
 \* documents. A deleted document's ID can never be used again, and a winner
 \* never comes back once beaten, so no rule needs a deleted document again.
+\* The code skips a deleted ID it is asked to build, so the chunk would be
+\* missing; the model marks such a step as making a deleted document again.
 \* Chunk blocks are not signed, so two peers that make the same chunk
 \* document give it the same ID.
 \*
@@ -41,19 +47,23 @@
 \*   - a chunk the text uses is held by two live documents (INV_EachChunkOnce);
 \*   - an edit or a one-head merge makes a second document for a chunk it
 \*     keeps one of, waiting or not (INV_MadeOnce);
-\*   - a deleted document comes back to life (INV_NoResurrect);
+\*   - a deleted document comes back to life, or a step needs one again
+\*     (INV_NoResurrect);
 \*   - generations grow without an edit to cause them, a loop (INV_GenerationsBounded);
 \*   - peers that have every edit hold different chunk documents (INV_SettledSameIds).
 \* The second and third ignore a chunk that waits for its edit: it is on its way.
 \*
 \* Two bugs are kept as switches to show what the fix prevents: picking a
 \* chunk's ID from what this peer deleted ("generation", the code before
-\* sourceCID), and one fixed ID per chunk ("none").
+\* sourceCID), and one fixed ID per chunk ("none"). So is keeping the first
+\* by ID even when the winner's document is there (KeepWinner off): a third
+\* peer gets the winner's chunk early, merges the winning edit alone and
+\* deletes it, then merges the other edit and needs it again.
 \*
 \* Code it models:
 \*   crates/database/db/src/chunk/sync/mod.rs      ChunkWrites::sync_chunks (an edit's deletes and creates)
 \*   crates/database/db/src/chunk/sync/lookup.rs   ChunkCollection::stored_of, settle, waits (live chunks by hash, one kept per hash,
-\*                                                 a waiting one holds its hash)
+\*                                                 the winner's first, a waiting one holds its hash)
 \*   crates/database/db/src/chunk/sync/write.rs    ChunkWrites::create (a new chunk names the edit)
 \*   crates/database/db/src/chunk/source.rs        winning_commit, is_merged (the commit a chunk names, and whether it merged here)
 \*   crates/database/db/src/chunk/rebuild.rs       reconcile (a merge's deletes and creates, one head or two)
@@ -67,8 +77,10 @@
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
-  Peers,        \* the two peers, for example {p1, p2}
+  Peers,        \* the peers, for example {p1, p2}
   MaxEdits,     \* how many edits each peer makes, at most
+  MaxTotal,     \* how many edits there are in all, at most
+  Shared,       \* TRUE: the article starts on every peer, one edit of t1 they all merged
   CleanWrites,  \* TRUE: an edit deletes the chunks its text does not use (the fix)
   CleanMerges,  \* TRUE: a merge deletes the chunks the winning text does not use (the fix)
   DropStale,    \* TRUE: a create the text here does not use, or already holds, is dropped (the fix)
@@ -76,16 +88,26 @@ CONSTANTS
   Ids,          \* how a new chunk gets its ID: "source" (the fix), "generation" or "none"
   Reanchor,     \* TRUE: a merge that leaves two heads moves every chunk to the winner (the fix)
   KeepWaiting,  \* TRUE: a chunk that names an edit not merged here yet is left alone (the fix)
-  HoldWaiting   \* TRUE: a waiting chunk counts as held, so no step makes a second one (the fix)
+  HoldWaiting,  \* TRUE: a waiting chunk counts as held, so no step makes a second one (the fix)
+  KeepWinner,   \* TRUE: of two ready documents of a chunk, a one-head step keeps the winner's (the fix)
+  IdOrder       \* how IDs order documents of one chunk: "up" puts later edits first, "down" earlier ones
 
-\* Each peer edits at least once.
+\* Each peer may edit at least once.
 ASSUME MaxEdits \in Nat \ {0}
+\* There is room for at least one edit in all.
+ASSUME MaxTotal \in Nat \ {0}
+\* A shared start is yes-or-no, and its chunks name its edit, so it needs those IDs.
+ASSUME Shared \in BOOLEAN /\ (Shared => Ids = "source")
 \* The cleanup switches are yes-or-no.
 ASSUME CleanWrites \in BOOLEAN /\ CleanMerges \in BOOLEAN
 \* So are the guards.
 ASSUME DropStale \in BOOLEAN /\ DeleteGuard \in BOOLEAN /\ Reanchor \in BOOLEAN
 \* And so are leaving waiting chunks alone and counting them as held.
 ASSUME KeepWaiting \in BOOLEAN /\ HoldWaiting \in BOOLEAN
+\* Keeping the winner's document is yes-or-no too.
+ASSUME KeepWinner \in BOOLEAN
+\* The two ways IDs can order documents.
+ASSUME IdOrder \in {"up", "down"}
 \* The three ways a chunk can be named.
 ASSUME Ids \in {"source", "generation", "none"}
 
@@ -103,7 +125,7 @@ TextRank(t) == CASE t = "t1" -> 1 [] t = "t2" -> 2
 Hashes == UNION {ChunksOf(t) : t \in Texts}
 
 \* The most edits there can be, so the numbers that name them.
-MaxId == MaxEdits * Cardinality(Peers)
+MaxId == MaxTotal
 
 \* The most generations a chunk can reach: one per edit is plenty.
 MaxGen == 2 * MaxId
@@ -169,9 +191,26 @@ Waiting(es, d) == KeepWaiting /\ Pending(es, d)
 \* The documents of `ds` the rules treat as ready, given the edits `es`.
 Ready(es, ds) == {d \in ds : ~Waiting(es, d)}
 
-\* How documents of one hash are ordered when one must be kept: every peer
-\* compares them the same way (the code compares DocIDs).
+\* A number for each document of one hash, different for each one.
 Rank(d) == d[2] * (MaxGen + 1) + d[3]
+
+\* The biggest such number.
+MaxRank == MaxId * (MaxGen + 1) + MaxGen
+
+\* How IDs order documents of one hash: every peer compares them the same way
+\* (the code compares DocIDs). A DocID is a hash, so either way round can happen.
+IdRank(d) == IF IdOrder = "up" THEN Rank(d) ELSE MaxRank - Rank(d)
+
+\* Whether d names the winning edit w and the fix keeps such a document first.
+OfWinner(d, w) == KeepWinner /\ d[2] = w.id
+
+\* Whether a one-head step keeps d of the documents `ds` of its chunk, the
+\* winning edit being w: the winner's if one is there, else the first by ID.
+KeptOf(ds, w, d) ==
+  LET same == OfHash(ds, d[1])                         \* d's chunk's documents
+  IN IF \E e \in same : OfWinner(e, w)                 \* the winner's is there:
+     THEN OfWinner(d, w)                                \* keep it,
+     ELSE \A e \in same : IdRank(e) <= IdRank(d)        \* else the first by ID
 
 \* The generation a peer with deleted documents `gone` gives a new chunk h:
 \* the first one not deleted there. Only the "generation" bug uses it.
@@ -189,10 +228,11 @@ NewDoc(gone, h, w) ==
 \* uses, one per chunk (without it, all of them).
 KeptOneHead(es, ls, clean) ==
   LET t == TextOf(es)                                   \* the winning text
+      w == Winner(es)                                   \* and its edit
       done == Ready(es, ls)                             \* documents not waiting
   IN (ls \ done) \cup                                   \* waiting ones stay
      IF clean
-     THEN {d \in done : d[1] \in ChunksOf(t) /\ \A e \in OfHash(done, d[1]) : Rank(e) <= Rank(d)}
+     THEN {d \in done : d[1] \in ChunksOf(t) /\ KeptOf(done, w, d)}  \* one per used chunk
      ELSE done                                          \* without the fix, all stay
 
 \* Whether a step that leaves the edits `es` moves every chunk to the winner:
@@ -229,12 +269,18 @@ TypeOK ==
   /\ back \in [Peers -> BOOLEAN]                   \* a resurrection happened or not
   /\ twice \in [Peers -> BOOLEAN]                  \* a second copy was made or not
 
-\* At the start no one has edited anything, and no chunk exists.
+\* The shared start: edit 1, of t1, on nothing. It uses up no peer's edits.
+Start == [id |-> 1, peer |-> CHOOSE p \in Peers : TRUE, height |-> 1, text |-> "t1", parents |-> {}]
+
+\* At the start no one has edited anything and no chunk exists, or, with a
+\* shared start, every peer holds that edit and its chunks.
 Init ==
-  /\ made = {}                          \* no edits yet
-  /\ known = [p \in Peers |-> {}]        \* no peer knows any
-  /\ count = [p \in Peers |-> 0]         \* no peer has edited
-  /\ live = [p \in Peers |-> {}]         \* nothing live
+  /\ made = IF Shared THEN {Start} ELSE {}                \* the edits so far
+  /\ known = [p \in Peers |-> made]                       \* every peer holds them
+  /\ count = [p \in Peers |-> 0]                          \* no peer has edited
+  /\ live = [p \in Peers |-> IF Shared                    \* live documents:
+                THEN {<<h, 1, 0>> : h \in ChunksOf("t1")}  \* the start's chunks,
+                ELSE {}]                                  \* or none
   /\ dead = [p \in Peers |-> {}]         \* nothing deleted
   /\ back = [p \in Peers |-> FALSE]      \* nothing came back
   /\ twice = [p \in Peers |-> FALSE]     \* nothing was made twice
@@ -256,6 +302,7 @@ Move(p, es, now) ==
 \* deletes the documents t does not use, and makes the ones it lacks.
 Edit(p, t) ==
   /\ count[p] < MaxEdits                                       \* p has edits left
+  /\ Cardinality(made) < MaxTotal                              \* and the run has room for one
   /\ LET e == [id |-> Cardinality(made) + 1, peer |-> p, height |-> NextHeight(p),
                text |-> t, parents |-> IdsOf(Heads(known[p]))] \* the new edit, on p's heads
          es == known[p] \cup {e}                                \* what p holds after it
