@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 
 use super::support::{body, chunk_texts_are, eventually, gql, on, CHUNKS};
 
+mod negative;
 mod relay;
 mod remove;
 
@@ -125,12 +126,6 @@ fn replicator_with(filter: Value) -> Actions {
 /// collection, so nothing else reaches `db1`.
 fn replicator() -> Actions {
     replicator_with(json!({ "kind": { "_eq": "public" } }))
-}
-
-/// A negative filter: a chunk has no `kind`, so on its own document every
-/// chunk would pass it.
-fn not_secret_replicator() -> Actions {
-    replicator_with(json!({ "kind": { "_ne": "secret" } }))
 }
 
 /// Adds an article of `kind` on `db0`, naming its docID `kind`.
@@ -372,68 +367,6 @@ fn an_explicit_transaction_edit_and_delete_reach_the_filtered_peer() {
         commit(SECOND_TXN),
         peer_articles_are(&[]),
         peer_chunks_are(&[]),
-    ]);
-    filtered(actions).execute();
-}
-
-#[test]
-#[mantra_macros::req_test("defra.chunk.replicate.filtered.negative")]
-fn a_negative_filter_ships_only_the_chunks_of_the_parents_it_matches() {
-    let (public, secret) = (public_body(), secret_body());
-    let mut actions = two_nodes(false);
-    actions.extend([
-        not_secret_replicator(),
-        article("secret", &secret),
-        article("public", &public),
-        later_article(),
-        peer_chunks_are(&[&public, &later_body()]),
-        peer_articles_are(&["public", "public"]),
-    ]);
-    filtered(actions).execute();
-}
-
-#[test]
-#[mantra_macros::req_test("defra.chunk.replicate.filtered.negative")]
-fn a_negative_filter_replays_only_the_chunks_of_the_parents_it_matches() {
-    let (public, secret) = (public_body(), secret_body());
-    let mut actions = two_nodes(false);
-    actions.extend([
-        article("secret", &secret),
-        article("public", &public),
-        not_secret_replicator(),
-        later_article(),
-        peer_chunks_are(&[&public, &later_body()]),
-        peer_articles_are(&["public", "public"]),
-    ]);
-    filtered(actions).execute();
-}
-
-#[test]
-#[mantra_macros::req_test("defra.chunk.replicate.filtered.negative")]
-fn a_negative_filter_retries_only_the_chunks_of_the_parents_it_matches() {
-    let (public, secret) = (public_body(), secret_body());
-    let mut actions = two_nodes(true);
-    actions.extend([
-        not_secret_replicator(),
-        Close {
-            keep_data: true,
-            common: on(Some("db1")),
-            ..Default::default()
-        }
-        .into(),
-        article("secret", &secret),
-        article("public", &public),
-        Start {
-            enable_nac: false,
-            common: on(Some("db1")),
-            ..Default::default()
-        }
-        .into(),
-        started("db1"),
-        connect("db0", "db1"),
-        later_article(),
-        peer_chunks_are(&[&public, &later_body()]),
-        peer_articles_are(&["public", "public"]),
     ]);
     filtered(actions).execute();
 }

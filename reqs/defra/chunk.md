@@ -304,9 +304,9 @@ With `type Article { kind: String @immutable body: String @chunk(maxChars: 64) }
 # `defra.chunk.replicate.filtered.negative`: A negative filter decides a chunk by its parent
 
 - **Parents:** ["defra.chunk.replicate.filtered"]
-- **Scenarios:** ["chunk::replicate_filtered::a_negative_filter_ships_only_the_chunks_of_the_parents_it_matches", "chunk::replicate_filtered::a_negative_filter_replays_only_the_chunks_of_the_parents_it_matches", "chunk::replicate_filtered::a_negative_filter_retries_only_the_chunks_of_the_parents_it_matches"]
+- **Scenarios:** ["chunk::replicate_filtered::negative::a_negative_filter_ships_only_the_chunks_of_the_parents_it_matches", "chunk::replicate_filtered::negative::a_negative_filter_replays_only_the_chunks_of_the_parents_it_matches", "chunk::replicate_filtered::negative::a_negative_filter_retries_only_the_chunks_of_the_parents_it_matches"]
 
-A chunk has none of its parent's fields, so with the filter `{kind: {_ne: "secret"}}` every chunk would pass on its own document. The second node still gets only the public article's chunks and none of the secret article's: when the articles are written after the replicator is added, when adding it replays them, and when the second node was offline and the first retries the pushes once it is back.
+A chunk has none of its parent's fields, so on its own document no chunk passes the filter `{kind: {_ne: "secret"}}`. With `type Article { kind: String @immutable body: String @chunk(maxChars: 64) body_v: [Float32!] @embedding(fields: ["body"], ...) }` the second node still gets exactly the public articles' chunks, each with the vector the first node's model made, and none of the secret article's; only the first node asks the model. A node never makes an embedded chunk from a merged text, so these are the chunks the first node sent. It holds when the articles are written after the replicator is added, when adding it replays them, and when the second node was offline and the first restarted, so only its stored retries send the pushes once the second node is back.
 
 # `defra.chunk.replicate.filtered.chunk_filter`: A replicator filter on a chunk collection is refused
 
