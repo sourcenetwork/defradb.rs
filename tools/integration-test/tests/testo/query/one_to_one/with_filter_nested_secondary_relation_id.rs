@@ -312,3 +312,25 @@ fn relation_object_or_combines_with_similarity_filter() {
         }]}),
     );
 }
+
+#[test]
+fn filter_keeps_multiple_paths_under_an_unselected_relation() {
+    let mut actions = setup();
+    for (company, book) in [("Acme", "Missing"), ("Missing", "Linked")] {
+        actions.push(
+            Request {
+                request: format!(
+                    r#"query {{ Book(filter: {{_or: [
+                        {{publisher: {{company: {{name: {{_eq: "{company}"}}}}}}}}
+                        {{publisher: {{book: {{title: {{_eq: "{book}"}}}}}}}}
+                    ]}}) {{ title }} }}"#,
+                )
+                .into(),
+                expected_data: json!({"Book": [{"title": "Linked"}]}),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    TestCase::from_actions(actions).execute();
+}

@@ -615,25 +615,21 @@ impl Planner {
                 })
                 .collect();
 
-            let multi_level_paths = self.relation_filter_paths(filter, &collection);
-            for path in multi_level_paths {
-                // Only handle paths where the first relation is NOT in the selection set
-                if let Some(first_relation) = path.first() {
-                    if selected_relation_names.contains(&first_relation.as_str()) {
-                        // This path is handled by apply_joins via apply_multi_level_sub_joins
-                        continue;
-                    }
-                    let (new_plan, new_mapping) = self.apply_multi_level_filter_joins(
-                        plan,
-                        &path,
-                        &collection,
-                        filter,
-                        scan_mapping.clone(),
-                    )?;
-                    plan = new_plan;
-                    scan_mapping = new_mapping;
-                }
-            }
+            let paths = self.relation_filter_paths(filter, &collection);
+            let unselected_paths: Vec<_> = paths
+                .iter()
+                .map(Vec::as_slice)
+                .filter(|path| {
+                    path.first()
+                        .is_some_and(|name| !selected_relation_names.contains(&name.as_str()))
+                })
+                .collect();
+            (plan, scan_mapping) = self.apply_multi_level_filter_joins(
+                plan,
+                &unselected_paths,
+                &collection,
+                scan_mapping,
+            )?;
         }
 
         // 3c. Apply joins for single-level relation fields referenced in filter but NOT in selection set.
