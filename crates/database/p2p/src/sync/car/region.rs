@@ -30,6 +30,7 @@ use rapidhash::{RapidHashMap, RapidHashSet};
 
 use super::{
     collect_dag_blocks_within, extract_links, CarCollectOutcome, CAR_MAX_BLOCKS, CAR_MAX_BYTES,
+    CAR_MAX_REPLY_BYTES,
 };
 use crate::error::{Error, Result};
 
@@ -128,7 +129,7 @@ impl Walk {
     where
         B: Blockstore,
     {
-        let remaining = CAR_MAX_BYTES - self.total_bytes;
+        let remaining = CAR_MAX_REPLY_BYTES - self.total_bytes;
         let data = self.outcome.read_block(blockstore, cid, remaining).await?;
         if let Some(data) = &data {
             self.total_bytes += data.len();
@@ -161,8 +162,8 @@ impl Walk {
         let Some(size) = size else {
             return Ok(());
         };
-        // Held reads get the byte budget of one response. A block past it
-        // stays uncoloured, which can only make the response larger.
+        // Held reads stay under the classification bound even though they are
+        // not part of the reply, keeping their memory separate from the reply.
         if self.held_bytes + size > CAR_MAX_BYTES {
             return Ok(());
         }
