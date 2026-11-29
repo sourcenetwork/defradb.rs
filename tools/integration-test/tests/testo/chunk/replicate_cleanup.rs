@@ -14,15 +14,26 @@ use super::support::{
 
 /// `node` shows `text` and exactly its chunks, each `_docID` and their
 /// `sourceCID` named after `prefix`, so another node's read must match them.
-pub(super) fn shows(node: &str, text: &str, prefix: &str) -> Actions {
+/// Each chunk's `_docID` and `sourceCID` differ from the ones named after
+/// each of `earlier`, an earlier read of the same text.
+fn shows(node: &str, text: &str, prefix: &str, earlier: &[&str]) -> Actions {
+    let fresh = |name: &str| {
+        let mut all = vec![m::same(&format!("{prefix}{name}"))];
+        all.extend(
+            earlier
+                .iter()
+                .map(|before| m::not(m::same(&format!("{before}{name}")))),
+        );
+        m::all(json!(all))
+    };
     let rows: Vec<Value> = texts(text)
         .into_iter()
         .enumerate()
         .map(|(i, chunk)| {
             json!({
-                "_docID": m::same(&format!("{prefix}{i}")),
+                "_docID": fresh(&i.to_string()),
                 "text": chunk,
-                "sourceCID": m::same(&format!("{prefix}source")),
+                "sourceCID": fresh("source"),
             })
         })
         .collect();
@@ -48,14 +59,14 @@ fn a_replicated_peer_follows_an_edit_and_its_revert() {
     let mut actions = replicated_pair(&["Article"]);
     actions.extend([
         add_article_on(&rivers, "article", Some("db0")),
-        shows("db0", &rivers, "rivers"),
-        shows("db1", &rivers, "rivers"),
+        shows("db0", &rivers, "rivers", &[]),
+        shows("db1", &rivers, "rivers", &[]),
         update_article_on("article", &mountains, Some("db0")),
-        shows("db0", &mountains, "mountains"),
-        shows("db1", &mountains, "mountains"),
+        shows("db0", &mountains, "mountains", &[]),
+        shows("db1", &mountains, "mountains", &[]),
         update_article_on("article", &rivers, Some("db0")),
-        shows("db0", &rivers, "again"),
-        shows("db1", &rivers, "again"),
+        shows("db0", &rivers, "again", &["rivers"]),
+        shows("db1", &rivers, "again", &["rivers"]),
     ]);
     without_default_node(actions).execute();
 }
@@ -70,18 +81,20 @@ fn peers_that_edit_apart_and_revert_hold_the_same_chunks() {
     actions.extend([
         add_article_on(&start, "article", Some("db0")),
         add_article_on(&start, "copy", Some("db1")),
+        shows("db0", &start, "start", &[]),
+        shows("db1", &start, "start", &[]),
         update_article_on("article", &north, Some("db0")),
         update_article_on("article", &south, Some("db1")),
         connect(),
         sync("Article", vec![Text::reference("article")], "db0"),
         sync("Article", vec![Text::reference("article")], "db1"),
         // Two heads: both move every chunk to the winning commit.
-        shows("db1", &south, "south"),
-        shows("db0", &south, "south"),
+        shows("db1", &south, "south", &[]),
+        shows("db0", &south, "south", &[]),
         update_article_on("article", &start, Some("db0")),
-        shows("db0", &start, "again"),
+        shows("db0", &start, "again", &["start"]),
         sync("Article", vec![Text::reference("article")], "db1"),
-        shows("db1", &start, "again"),
+        shows("db1", &start, "again", &["start"]),
     ]);
     without_default_node(actions).execute();
 }

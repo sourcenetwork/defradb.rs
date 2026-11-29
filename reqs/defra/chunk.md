@@ -22,7 +22,7 @@ Adding `type Article { title: String body: String @chunk(maxChars: 64) }` create
 - **Parents:** ["defra.chunk.declare"]
 - **Scenarios:** ["chunk::declare_definition::the_chunk_collection_is_listed_with_its_source"]
 
-Listing the collections named `Article__body_chunk` returns one active, materialized collection whose `ChunkOf` is `{"Collection": "Article", "Field": "body"}`, with the fields `_docID`, `_sourceID`, `hash`, `source`, `sourceCID` and `text` and an index on `_sourceID` and `hash`. The CLI cannot list by name, so this is not checked there.
+Listing the collections named `Article__body_chunk` returns one active, materialized collection whose `ChunkOf` is `{"Collection": "Article", "Field": "body"}`, with the fields `_docID`, `_sourceID`, `hash`, `source`, `sourceCID` and `text` and an index on `_sourceID`, `hash` and `sourceCID`. The CLI cannot list by name, so this is not checked there.
 
 # `defra.chunk.declare.string_only`: `@chunk` is refused off a String field
 
@@ -132,9 +132,9 @@ Creating an `Article` with a six-paragraph body gives exactly six chunks, one pe
 # `defra.chunk.write.transaction`: An explicit transaction writes chunks when it commits
 
 - **Parents:** ["defra.chunk.write"]
-- **Scenarios:** ["chunk::write_transaction::an_explicit_transaction_writes_chunks_on_commit", "chunk::write_transaction::an_explicit_transaction_replaces_and_deletes_chunks_on_commit", "chunk::write_transaction::a_discarded_transaction_leaves_the_chunks_as_they_were"]
+- **Scenarios:** ["chunk::write_transaction::an_explicit_transaction_writes_chunks_on_commit", "chunk::write_transaction::an_explicit_transaction_replaces_and_deletes_chunks_on_commit", "chunk::write_transaction::a_discarded_transaction_leaves_the_chunks_as_they_were", "chunk::write_transaction::a_transaction_that_changes_a_text_and_back_commits_its_chunks"]
 
-An `add_Article` with a five-paragraph body inside an explicit transaction leaves `Article__body_chunk` empty outside it. After the transaction commits, `Article__body_chunk` holds exactly the five chunks of the text. An update of an existing article to two paragraphs inside a transaction shows the two new chunks inside it and the old four outside it until it commits, and then only the two. A delete inside a transaction shows no chunks inside it and the two outside it until it commits, and then none. An update and a delete in transactions that are discarded leave the original chunks, with the same hashes.
+An `add_Article` with a five-paragraph body inside an explicit transaction leaves `Article__body_chunk` empty outside it. After the transaction commits, `Article__body_chunk` holds exactly the five chunks of the text. An update of an existing article to two paragraphs inside a transaction shows the two new chunks inside it and the old four outside it until it commits, and then only the two. A delete inside a transaction shows no chunks inside it and the two outside it until it commits, and then none. An update and a delete in transactions that are discarded leave the original chunks, with the same hashes. A transaction that updates the body to two paragraphs and back to the original four commits, and shows exactly the four chunks of the original text inside it and after it.
 
 # `defra.chunk.write.graphql_batch`: GraphQL batch writes and upserts keep every parent's chunks exact
 
@@ -274,9 +274,9 @@ A merge makes the chunks it lacks only when they carry no vector and the text is
 - **Parents:** ["defra.chunk.replicate"]
 - **Scenarios:** ["chunk::replicate_cleanup::a_replicated_peer_follows_an_edit_and_its_revert", "chunk::replicate_cleanup::peers_that_edit_apart_and_revert_hold_the_same_chunks", "chunk::replicate_cleanup::a_null_text_deletes_a_peers_chunks"]
 
-With `Article` replicated from one node to another, an article with a three-paragraph body about `rivers` shows the same chunk documents on both. After an update to two paragraphs about `mountains` on the first node, both show exactly the `mountains` chunks under the same `_docID`s. After an update back to `rivers`, both show the `rivers` chunks under the same new `_docID`s. A peer's delete of a chunk merges once its parent's text here no longer uses it, and waits while it does.
+With `Article` replicated from one node to another, an article with a three-paragraph body about `rivers` shows the same chunk documents on both. After an update to two paragraphs about `mountains` on the first node, both show exactly the `mountains` chunks under the same `_docID`s. After an update back to `rivers`, both show the `rivers` chunks under the same new `_docID`s and `sourceCID`, none the same as that chunk's first. A peer's delete of a chunk merges once its parent's text here no longer uses it, and waits while it does.
 
-Two unconnected nodes add the same two-paragraph article. One updates it to three paragraphs about `north`, the other to three about `south`. After each syncs the article from the other, both show the `south` chunks under the same `_docID`s. When the first node then changes the body back to the starting text and the second syncs it, both show the starting chunks under the same new `_docID`s.
+Two unconnected nodes add the same two-paragraph article and show the same chunk documents. One updates it to three paragraphs about `north`, the other to three about `south`. After each syncs the article from the other, both show the `south` chunks under the same `_docID`s. When the first node then changes the body back to the starting text and the second syncs it, both show the starting chunks under the same new `_docID`s and `sourceCID`, none the same as that chunk's first.
 
 When the first of two unconnected nodes sets the body of an article both hold to null, the second, once connected, syncs the article and is left with no chunk documents.
 
