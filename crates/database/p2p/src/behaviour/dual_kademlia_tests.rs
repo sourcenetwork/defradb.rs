@@ -211,21 +211,25 @@ async fn a_new_listen_address_with_no_peers_cancels_the_bootstrap_warning() {
 
             let warnings = Arc::new(SegQueue::new());
             let dispatch = tracing::Dispatch::new(CaptureWarnings(Arc::clone(&warnings)));
-            let mut listening = false;
-            let _ = crate::rt::time::timeout(Duration::from_secs(2), async {
+            let mut poll_event = |cx: &mut std::task::Context<'_>| {
+                tracing::dispatcher::with_default(&dispatch, || swarm.poll_next_unpin(cx))
+            };
+            crate::rt::time::timeout(Duration::from_secs(2), async {
                 loop {
-                    let _ = std::future::poll_fn(|cx| {
-                        tracing::dispatcher::with_default(&dispatch, || swarm.poll_next_unpin(cx))
-                    })
-                    .await;
-                    listening |= swarm
-                        .listeners()
-                        .any(|address| address.to_string().starts_with("/memory/"));
+                    if let Some(libp2p::swarm::SwarmEvent::NewListenAddr { .. }) =
+                        std::future::poll_fn(&mut poll_event).await
+                    {
+                        break;
+                    }
                 }
+            })
+            .await
+            .expect("the memory transport starts listening");
+            let _ = crate::rt::time::timeout(Duration::from_secs(2), async {
+                while std::future::poll_fn(&mut poll_event).await.is_some() {}
             })
             .await;
 
-            assert!(listening, "the memory transport never started listening");
             while let Some(warning) = warnings.pop() {
                 assert!(
                     !warning.contains("Failed to trigger bootstrap"),

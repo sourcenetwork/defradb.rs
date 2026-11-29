@@ -23,11 +23,8 @@ async fn wait_for_acknowledged(sender: &Node, peer_id: &str, collection: &str, d
 }
 
 async fn assert_replicator_acknowledges_current_heads(schema: &str, collection: &str) {
-    // A write can overlap the initial replay. Allow its retry within the ACK deadline.
-    let mut config = test_p2p_config();
-    config.sync.replicator_retry_intervals = Some(vec![1, 2]);
     let node0 = Node::builder()
-        .with_p2p(config)
+        .with_p2p(test_p2p_config())
         .build()
         .await
         .expect("build node0");
@@ -38,6 +35,7 @@ async fn assert_replicator_acknowledges_current_heads(schema: &str, collection: 
         .expect("build node1");
     node0.add_collection(schema).await.expect("schema on node0");
     node1.add_collection(schema).await.expect("schema on node1");
+    let mut replay = node0.subscribe(&[events::EventName::ReplicatorCompleted]);
     install_one_way_replicator(&node0, &node1, &[collection]).await;
     let peer1 = node1
         .p2p()
@@ -45,6 +43,19 @@ async fn assert_replicator_acknowledges_current_heads(schema: &str, collection: 
         .local_peer_id()
         .await
         .expect("node1 peer id");
+
+    // The writes below exercise live replication. Wait for the initial
+    // replay to finish so it cannot take ownership of either write.
+    let message = edge::testing::edge()
+        .timeout(Duration::from_secs(15), replay.recv())
+        .await
+        .expect("initial replicator replay finished")
+        .expect("replicator event subscription is open");
+    let completion = message
+        .as_replicator_completed()
+        .expect("replay completion");
+    assert_eq!(completion.peer_id, peer1);
+    assert!(completion.error.is_none(), "{completion:?}");
 
     let response = node0
         .execute(&format!(

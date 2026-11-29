@@ -407,7 +407,7 @@ async fn car_size_notice_stores_siblings_and_only_reports_missing_link() {
     let data = encode_car_response(
         &[root],
         &[(&root, &root_data), (&small, &small_data)],
-        &[(large, CAR_MAX_REPLY_BYTES + 1)],
+        &[(large, crate::sync::car::CAR_MAX_BYTES + 1)],
     )
     .unwrap();
     let completion = coordinator

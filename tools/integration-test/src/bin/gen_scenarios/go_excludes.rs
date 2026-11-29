@@ -55,10 +55,53 @@ pub fn literal(value: &str) -> Option<Vec<&'static str>> {
     Some(out)
 }
 
-/// Whether the field at byte `at` of `body` sits on a comment line.
-pub fn commented_out(body: &str, at: usize) -> bool {
-    let start = body[..at].rfind('\n').map_or(0, |n| n + 1);
-    body[start..at].trim_start().starts_with("//")
+/// Bytes outside Go comments and literals, with their source offsets.
+pub fn code_bytes(body: &str) -> impl Iterator<Item = (usize, u8)> + '_ {
+    let bytes = body.as_bytes();
+    let mut offset = 0;
+    std::iter::from_fn(move || {
+        while offset < bytes.len() {
+            let tail = &bytes[offset..];
+            let len = match tail {
+                [b'/', b'/', rest @ ..] => rest
+                    .iter()
+                    .position(|&byte| byte == b'\n')
+                    .map_or(tail.len(), |end| end + 2),
+                [b'/', b'*', rest @ ..] => rest
+                    .windows(2)
+                    .position(|pair| pair == b"*/")
+                    .map_or(tail.len(), |end| end + 4),
+                [quote @ (b'"' | b'\'' | b'`'), rest @ ..] => {
+                    let mut end = 0;
+                    while end < rest.len() {
+                        let byte = rest[end];
+                        end += 1;
+                        if byte == *quote {
+                            break;
+                        }
+                        if byte == b'\\' && *quote != b'`' && end < rest.len() {
+                            end += 1;
+                        }
+                    }
+                    end + 1
+                }
+                [byte, ..] => {
+                    let pos = offset;
+                    offset += 1;
+                    return Some((pos, *byte));
+                }
+                [] => break,
+            };
+            offset += len;
+        }
+        None
+    })
+}
+
+pub fn is_code_at(body: &str, at: usize) -> bool {
+    code_bytes(body)
+        .find(|&(offset, _)| offset >= at)
+        .is_some_and(|(offset, _)| offset == at)
 }
 
 /// The `//` comment lines right above the line holding byte `at`, joined.
@@ -109,7 +152,22 @@ mod tests {
             comment_above(body, at),
             "Counters cannot be indexed. https://example/1"
         );
-        assert!(!commented_out(body, at));
-        assert!(commented_out("// MultiplierExcludes: x", 3));
+        assert!(is_code_at(body, at));
+        assert!(!is_code_at("// MultiplierExcludes: x", 3));
+    }
+    #[test]
+    fn ignores_excludes_in_block_comments_and_literals() {
+        let body = "/*
+MultiplierExcludes: ignored,
+*/
+`MultiplierExcludes: raw /*`
+MultiplierExcludes: active,";
+        let positions: Vec<_> = body
+            .match_indices("MultiplierExcludes:")
+            .map(|(at, _)| at)
+            .collect();
+        assert!(!is_code_at(body, positions[0]));
+        assert!(!is_code_at(body, positions[1]));
+        assert!(is_code_at(body, positions[2]));
     }
 }

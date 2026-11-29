@@ -457,7 +457,8 @@ pub(crate) fn decode_car_oversized(data: &[u8]) -> Result<Vec<(Cid, usize)>> {
             return Err(invalid());
         };
         let size = usize::try_from(i128::from(*size)).map_err(|_| invalid())?;
-        if size <= CAR_MAX_REPLY_BYTES {
+        // Older peers still report blocks above CAR_MAX_BYTES.
+        if size <= CAR_MAX_BYTES {
             return Err(invalid());
         }
         let cid = Cid::try_from(cid.as_slice()).map_err(|_| invalid())?;

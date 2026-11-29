@@ -126,6 +126,21 @@ impl Node {
                 .to_string()
         };
 
+        // Read persisted state before spawning tasks that require shutdown.
+        let restore_peerstore = database.peerstore();
+        let (replicators, documents) = workers::run_on(
+            database.pool(),
+            workers::Target::LeastLoaded,
+            move || async move {
+                (
+                    restore_peerstore.list_replicators().await,
+                    restore_peerstore.load_documents().await,
+                )
+            },
+        )
+        .await
+        .map_err(|e| Error::Server(format!("failed to restore P2P state: {e}")))?;
+
         match db::merge::load_persisted_collections(&coordinator).await {
             Ok(count) => {
                 if count > 0 {
@@ -458,21 +473,6 @@ impl Node {
             edge,
         );
 
-        // The stored replicators and documents are read on the database's
-        // worker pool; the host is told about them here, at the edge.
-        let restore_peerstore = database.peerstore();
-        let (replicators, documents) = workers::run_on(
-            database.pool(),
-            workers::Target::LeastLoaded,
-            move || async move {
-                (
-                    restore_peerstore.list_replicators().await,
-                    restore_peerstore.load_documents().await,
-                )
-            },
-        )
-        .await
-        .map_err(|e| Error::Server(format!("failed to restore P2P state: {e}")))?;
         match replicators {
             Ok(entries) => {
                 for (peer_id_str, data) in entries {

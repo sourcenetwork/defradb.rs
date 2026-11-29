@@ -2,7 +2,6 @@
 
 use integration_test::actions::{Actions, AddCollection, AddDoc, Request};
 use integration_test::m;
-
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use serde_json::{json, Value};
@@ -10,7 +9,7 @@ use serde_json::{json, Value};
 fn setup() -> Vec<Actions> {
     vec![
         AddCollection {
-            sdl: "type Book { title: String publisher: Publisher } \
+            sdl: "type Book { title: String points: [Int!] publisher: Publisher } \
                   type Publisher { name: String book: Book @primary company: Company } \
                   type Company { name: String publisher: Publisher @primary }"
                 .into(),
@@ -19,7 +18,7 @@ fn setup() -> Vec<Actions> {
         .into(),
         AddDoc {
             collection: "Book".into(),
-            doc_map: Some(json!({"title": "Linked"})),
+            doc_map: Some(json!({"title": "Linked", "points": [1, 0]})),
             common: Common {
                 capture: captures([("book", "/docID")]),
                 ..Default::default()
@@ -29,13 +28,13 @@ fn setup() -> Vec<Actions> {
         .into(),
         AddDoc {
             collection: "Book".into(),
-            doc_map: Some(json!({"title": "Orphan 1"})),
+            doc_map: Some(json!({"title": "Orphan 1", "points": [1, 0]})),
             ..Default::default()
         }
         .into(),
         AddDoc {
             collection: "Book".into(),
-            doc_map: Some(json!({"title": "Orphan 2"})),
+            doc_map: Some(json!({"title": "Orphan 2", "points": [-1, 0]})),
             ..Default::default()
         }
         .into(),
@@ -234,4 +233,82 @@ fn and_keeps_its_scalar_conjunct_at_the_scan() {
         ..TestCase::from_actions(actions)
     }
     .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.one_to_one.nested_relation_id")]
+fn nested_secondary_relation_id_combines_with_similarity_filter() {
+    run(
+        with_publisher(
+            r#"query { Book(filter: {_or: [{_publisherID: {_eq: ""#,
+            r#""}}, {title: {_eq: "Orphan 2"}}], _alias: {score: {_gt: 0.8}}}) {
+                title score: SIMILARITY(points: {vector: [1, 0]}) } }"#,
+        ),
+        json!({"Book": [{
+            "title": "Linked",
+            "score": m::similarity_score("COSINE", json!([1, 0]), json!([1, 0])),
+        }]}),
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.one_to_one.nested_relation_id")]
+fn secondary_relation_id_equality_distinguishes_linked_rows() {
+    let mut actions = setup();
+    let cases: [Actions; 4] = [
+        AddDoc {
+            collection: "Book".into(),
+            doc_map: Some(json!({"title": "Other Linked"})),
+            common: Common {
+                capture: captures([("other_book", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Publisher".into(),
+            doc_map: Some(json!({"name": "Other Publisher", "_bookID": m::r("other_book")})),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: with_publisher(
+                r#"query { Book(filter: {_or: [{_publisherID: {_eq: ""#,
+                r#""}}]}) { title } }"#,
+            ),
+            expected_data: json!({"Book": [{"title": "Linked"}]}),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: with_publisher(
+                r#"query { Book(filter: {_not: {_publisherID: {_eq: ""#,
+                r#""}}}, order: {title: ASC}) { title } }"#,
+            ),
+            expected_data: json!({"Book": [
+                {"title": "Orphan 1"}, {"title": "Orphan 2"}, {"title": "Other Linked"},
+            ]}),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    actions.extend(cases);
+    TestCase::from_actions(actions).execute();
+}
+
+#[test]
+fn relation_object_or_combines_with_similarity_filter() {
+    run(
+        Text::from(
+            r#"query { Book(filter: {
+                _or: [{publisher: {name: {_eq: "Alice"}}}, {title: {_eq: "Orphan 2"}}]
+                _alias: {score: {_gt: 0.8}}
+            }) { title score: SIMILARITY(points: {vector: [1, 0]}) } }"#,
+        ),
+        json!({"Book": [{
+            "title": "Linked",
+            "score": m::similarity_score("COSINE", json!([1, 0]), json!([1, 0])),
+        }]}),
+    );
 }
