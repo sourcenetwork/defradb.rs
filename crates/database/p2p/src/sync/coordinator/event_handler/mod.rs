@@ -674,59 +674,52 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                     .handle_car_fetch_response(peer_id.clone(), root_cid, car_data)
                     .await;
                 let disposition = result.as_ref().ok().copied();
+                let completions = self.manager.rooted_car_completion_tracker();
                 if query_id.is_none()
                     && has_continuation
                     && !self.runtime.transport.pages_direct_car_replies()
-                    && matches!(
-                        disposition,
-                        Some(
-                            car::CarIngestDisposition::Completed
-                                | car::CarIngestDisposition::StorageContended
-                        )
-                    )
+                    && matches!(disposition, Some(car::CarIngestDisposition::Completed))
                 {
-                    let request =
-                        crate::message::CarFetchRequest::selective_dag(root_cid, continuation);
-                    if let Err(error) = self
-                        .runtime
-                        .transport
-                        .send_car_fetch_request(&peer_id, request)
-                        .await
-                    {
-                        tracing::warn!(
-                            root_cid = %root_cid,
-                            peer_id = %peer_id,
-                            %error,
-                            "Failed to request the next CAR reply page"
-                        );
-                        self.manager
-                            .rooted_car_completion_tracker()
-                            .complete(root_cid, &peer_id, false);
+                    if completions.reserve_next_page(root_cid, &peer_id) {
+                        let request =
+                            crate::message::CarFetchRequest::selective_dag(root_cid, continuation);
+                        if let Err(error) = self
+                            .runtime
+                            .transport
+                            .send_car_fetch_request(&peer_id, request)
+                            .await
+                        {
+                            tracing::warn!(
+                                root_cid = %root_cid,
+                                peer_id = %peer_id,
+                                %error,
+                                "Failed to request the next CAR reply page"
+                            );
+                            completions.complete(root_cid, &peer_id, false);
+                        }
+                    } else {
+                        completions.complete(root_cid, &peer_id, false);
                     }
                 }
-                if !has_continuation {
+                if !has_continuation
+                    || !matches!(disposition, Some(car::CarIngestDisposition::Completed))
+                {
                     match disposition {
                         Some(car::CarIngestDisposition::Completed) => {
-                            self.manager
-                                .rooted_car_completion_tracker()
-                                .complete(root_cid, &peer_id, has_blocks);
+                            completions.complete(root_cid, &peer_id, has_blocks);
                         }
                         Some(car::CarIngestDisposition::StorageContended) => {
-                            self.manager
-                                .rooted_car_completion_tracker()
-                                .defer(root_cid, &peer_id);
+                            completions.defer(root_cid, &peer_id);
                         }
                         Some(car::CarIngestDisposition::SizeLimit(cid)) => {
-                            self.manager.rooted_car_completion_tracker().complete_with(
+                            completions.complete_with(
                                 root_cid,
                                 &peer_id,
                                 crate::sync::manager::FetchCompletion::SizeLimit(cid),
                             );
                         }
                         None => {
-                            self.manager
-                                .rooted_car_completion_tracker()
-                                .complete(root_cid, &peer_id, false);
+                            completions.complete(root_cid, &peer_id, false);
                         }
                     }
                 }

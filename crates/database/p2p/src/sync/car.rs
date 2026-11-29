@@ -148,7 +148,7 @@ pub(crate) fn encode_car_response(
     blocks: &[(&Cid, &[u8])],
     oversized: &[(Cid, usize)],
 ) -> Result<Vec<u8>> {
-    encode_car_response_with_continuation(roots, blocks, oversized, &[])
+    encode_car_response_with_continuation(roots, blocks, oversized, &[], None)
 }
 
 /// Encode a bounded page and name the frontier that carries its remaining blocks.
@@ -157,11 +157,12 @@ pub(crate) fn encode_car_response_with_continuation(
     blocks: &[(&Cid, &[u8])],
     oversized: &[(Cid, usize)],
     continuation: &[Cid],
+    request_root: Option<&Cid>,
 ) -> Result<Vec<u8>> {
     let mut out = Vec::new();
 
     // Header: DAG-CBOR map {version: 1, roots: [CID]}
-    let header = encode_car_header(roots, oversized, continuation, false)?;
+    let header = encode_car_header(roots, oversized, continuation, request_root, false)?;
     write_varint_prefixed(&mut out, &header);
 
     // Each block: varint(len(cid_bytes + data)) + cid_bytes + data
@@ -394,7 +395,10 @@ pub(crate) fn extract_links(block_data: &[u8]) -> Vec<Cid> {
 /// responsive-but-silent publisher and drop the connection.
 pub(crate) fn encode_car_busy(root: &Cid) -> Result<Vec<u8>> {
     let mut out = Vec::new();
-    write_varint_prefixed(&mut out, &encode_car_header(&[*root], &[], &[], true)?);
+    write_varint_prefixed(
+        &mut out,
+        &encode_car_header(&[*root], &[], &[], None, true)?,
+    );
     Ok(out)
 }
 
@@ -419,6 +423,7 @@ fn encode_car_header(
     roots: &[Cid],
     oversized: &[(Cid, usize)],
     continuation: &[Cid],
+    request_root: Option<&Cid>,
     busy: bool,
 ) -> Result<Vec<u8>> {
     use ciborium::Value;
@@ -462,6 +467,12 @@ fn encode_car_header(
             ),
         ));
     }
+    if let Some(root) = request_root.filter(|root| roots.first() != Some(*root)) {
+        fields.push((
+            Value::Text("request_root".into()),
+            Value::Bytes(root.to_bytes()),
+        ));
+    }
     if busy {
         fields.push((Value::Text(BUSY_FIELD.into()), Value::Bool(true)));
     }
@@ -491,6 +502,28 @@ fn read_car_header_fields(data: &[u8]) -> Result<(CarHeaderFields, &[u8])> {
         return Err(Error::Codec("CAR header is not a CBOR map".into()));
     };
     Ok((fields, rest))
+}
+
+#[cfg(any(feature = "libp2p-transport", test))]
+pub(crate) fn decode_car_response_root(data: &[u8]) -> Result<Option<Cid>> {
+    use ciborium::Value;
+    let (fields, _) = read_car_header_fields(data)?;
+    let mut roots = fields.into_iter().filter_map(|(key, value)| {
+        matches!(key, Value::Text(name) if name == "request_root").then_some(value)
+    });
+    let Some(value) = roots.next() else {
+        return Ok(None);
+    };
+    let invalid = || Error::Codec("invalid CAR request root".into());
+    let Value::Bytes(bytes) = value else {
+        return Err(invalid());
+    };
+    if roots.next().is_some() {
+        return Err(invalid());
+    }
+    Cid::try_from(bytes.as_slice())
+        .map(Some)
+        .map_err(|_| invalid())
 }
 
 /// Optional notices from a Rust peer, not proof of a block's size or absence.

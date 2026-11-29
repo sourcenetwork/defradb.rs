@@ -1,5 +1,6 @@
 //! Block-sync query tracking and block storage.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use cid::Cid;
@@ -158,6 +159,7 @@ impl std::fmt::Debug for RootedCarCompletionTracker {
 struct RootedCarWaiter {
     peer: crate::transport::PeerId,
     completion: SegQueue<crate::rt::oneshot::Sender<FetchCompletion>>,
+    pages: AtomicUsize,
 }
 
 impl RootedCarCompletionTracker {
@@ -174,9 +176,28 @@ impl RootedCarCompletionTracker {
             Arc::new(RootedCarWaiter {
                 peer: peer_id,
                 completion,
+                pages: AtomicUsize::new(1),
             }),
         );
         rx
+    }
+
+    pub(crate) fn reserve_next_page(
+        &self,
+        root_cid: Cid,
+        peer_id: &crate::transport::PeerId,
+    ) -> bool {
+        self.waiters
+            .get(&root_cid)
+            .filter(|waiter| &waiter.peer == peer_id)
+            .is_some_and(|waiter| {
+                waiter
+                    .pages
+                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |pages| {
+                        (pages < crate::sync::car::CAR_MAX_REPLY_PAGES).then_some(pages + 1)
+                    })
+                    .is_ok()
+            })
     }
 
     pub(crate) fn complete(
@@ -427,6 +448,22 @@ impl<B: Blockstore + 'static> SyncManager<B> {
 #[cfg(test)]
 mod completion_tracker_tests {
     use super::*;
+
+    #[test]
+    fn continuation_requires_the_rooted_waiter_and_has_a_page_limit() {
+        use multihash_codetable::{Code, MultihashDigest};
+        let root = Cid::new_v1(0x71, Code::Sha2_256.digest(b"root"));
+        let peer = crate::transport::PeerId::new("peer".into());
+        let other = crate::transport::PeerId::new("other".into());
+        let tracker = RootedCarCompletionTracker::default();
+        assert!(!tracker.reserve_next_page(root, &peer));
+        let _completion = tracker.register(root, peer.clone());
+        assert!(!tracker.reserve_next_page(root, &other));
+        for _ in 1..crate::sync::car::CAR_MAX_REPLY_PAGES {
+            assert!(tracker.reserve_next_page(root, &peer));
+        }
+        assert!(!tracker.reserve_next_page(root, &peer));
+    }
 
     #[nuclei::test]
     async fn poll_owner_observes_transport_completion_exactly_once() {

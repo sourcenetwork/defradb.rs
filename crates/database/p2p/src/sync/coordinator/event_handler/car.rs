@@ -157,6 +157,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                 &[],
                 &served.oversized_blocks,
                 &continuation,
+                Some(&request.root_cid),
             )?;
             if let Some(token) = token {
                 self.runtime
@@ -178,6 +179,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             &block_refs,
             &served.oversized_blocks,
             &continuation,
+            Some(&request.root_cid),
         )?;
 
         tracing::debug!(

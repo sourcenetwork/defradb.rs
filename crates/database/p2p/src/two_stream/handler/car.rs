@@ -117,8 +117,8 @@ impl TwoStreamHandler {
 
     /// Handle an incoming CAR response stream.
     ///
-    /// The response is raw CARv1 bytes. The first root CID from the header
-    /// is extracted to identify which request this responds to.
+    /// The response's request root identifies the original fetch even when
+    /// the CAR lists continuation roots. Older responses use the first root.
     pub async fn handle_car_response_stream(
         peer_id: PeerId,
         mut stream: Stream,
@@ -131,9 +131,8 @@ impl TwoStreamHandler {
 
         // Extract the root CID from the CAR header for event routing
         let (roots, _) = crate::sync::car::decode_car(&car_data)?;
-        let root_cid = roots
-            .into_iter()
-            .next()
+        let root_cid = crate::sync::car::decode_car_response_root(&car_data)?
+            .or_else(|| roots.first().copied())
             .ok_or_else(|| Error::Codec("CAR response has no roots".into()))?;
 
         Ok(TwoStreamEvent::CarFetchResponse {

@@ -70,10 +70,34 @@ fn continuation_round_trips_and_leaves_ordinary_headers_unchanged() {
     let ordinary = encode_car(&[root], &[(&root, b"root")]).unwrap();
     assert!(decode_car_continuation(&ordinary).unwrap().is_empty());
 
-    let paged =
-        encode_car_response_with_continuation(&[root], &[(&root, b"root")], &[], &[next]).unwrap();
+    let paged = encode_car_response_with_continuation(
+        &[root],
+        &[(&root, b"root")],
+        &[],
+        &[next],
+        Some(&root),
+    )
+    .unwrap();
     assert_eq!(decode_car_continuation(&paged).unwrap(), vec![next]);
     assert_eq!(decode_car(&paged).unwrap().0, vec![root]);
+}
+
+#[test]
+fn continuation_response_keeps_the_original_request_root() {
+    let root = cid(b"root");
+    let frontier = cid(b"frontier");
+    let ordinary = encode_car(&[root], &[]).unwrap();
+    assert_eq!(decode_car_response_root(&ordinary).unwrap(), None);
+    let response = encode_car_response_with_continuation(
+        &[frontier],
+        &[(&frontier, b"frontier")],
+        &[],
+        &[],
+        Some(&root),
+    )
+    .unwrap();
+    assert_eq!(decode_car_response_root(&response).unwrap(), Some(root));
+    assert_eq!(decode_car(&response).unwrap().0, vec![frontier]);
 }
 
 #[test]
