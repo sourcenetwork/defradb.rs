@@ -6,21 +6,26 @@
 -- peerstore.rs RegisterScopeMarkerAttempt::run.
 namespace RetryScopeBatch
 
--- A registration can write only for the incarnation it read and at a
--- generation at least as high as the current marker.
-def MayWrite (captured current generation marker : Nat) : Prop :=
-  captured = current ∧ marker ≤ generation
+structure Observation where
+  incarnation : Nat
+  generation : Nat
 
--- Running the registration on its own cannot write to a replacement peer.
-theorem replacementRefused (captured current generation marker : Nat)
-    (replaced : captured ≠ current) : ¬ MayWrite captured current generation marker :=
-  -- The first part of permission would say the two incarnations are equal.
+-- On rollback, the retry runs the prepared observation even if a fresh
+-- observation would carry a different incarnation or generation.
+def retryObservation (prepared _fresh : Observation) : Observation :=
+  prepared
+
+def MayWrite (prepared fresh : Observation) (marker : Nat) : Prop :=
+  let retry := retryObservation prepared fresh
+  retry.incarnation = fresh.incarnation ∧ marker ≤ retry.generation
+
+theorem replacementRefused (prepared fresh : Observation) (marker : Nat)
+    (replaced : prepared.incarnation ≠ fresh.incarnation) :
+    ¬ MayWrite prepared fresh marker :=
   fun allowed => replaced allowed.1
 
--- Running the registration on its own cannot overwrite a newer marker.
-theorem newerMarkerPreserved (captured current generation marker : Nat)
-    (newer : generation < marker) : ¬ MayWrite captured current generation marker :=
-  -- The second part of permission would put the marker at or below the generation.
+theorem newerMarkerPreserved (prepared fresh : Observation) (marker : Nat)
+    (newer : prepared.generation < marker) : ¬ MayWrite prepared fresh marker :=
   fun allowed => Nat.not_le_of_lt newer allowed.2
 
 end RetryScopeBatch

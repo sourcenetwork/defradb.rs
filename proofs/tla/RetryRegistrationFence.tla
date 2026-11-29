@@ -52,7 +52,7 @@ CONSTANT Peers,      \* the replicator peers the write may list
          Faults,     \* whether a registration may fail on a storage fault
          CheckEpoch, \* guard: a registration lands only on the incarnation it read
          CheckOrder, \* guard: a registration never lands below a newer marker
-         KeepFallbackFence, \* guard: a failed batch keeps its staged registration
+         KeepFallbackFence, \* guard: a failed batch keeps its original incarnation and generation
          FanOut      \* how the write treats its registrations (see below)
 
 \* Faults is on or off.

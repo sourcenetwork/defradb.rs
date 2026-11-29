@@ -288,3 +288,44 @@ fn a_failed_run_does_not_rebind_a_registration_to_a_replacement_peer() {
     })
     .unwrap()
 }
+
+#[test]
+fn a_failed_run_preserves_a_newer_marker_for_the_same_scope() {
+    workers::block_on(async {
+        let peerstore = peerstore().await;
+        let records = [observe("doc-a"), complete("doc-b", 1)];
+        let observations = peerstore
+            .prepare_scope_observations(PEER, &records)
+            .await
+            .unwrap();
+        let captured = *observations.generations.start();
+        let newer = peerstore
+            .observe_push_head_with_generation(PEER, "doc-a", COLLECTION)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(newer > captured);
+
+        let mut txn = peerstore.store.new_txn(false).await.unwrap();
+        txn.set(
+            &ReplicatorRetryIDKey::new(PEER).bytes(),
+            b"not a retry schedule",
+        )
+        .await
+        .unwrap();
+        txn.commit().await.unwrap();
+
+        let run = peerstore
+            .record_prepared_steps(PEER, &records, observations)
+            .await;
+        assert!(run.shared_error.is_some());
+        let [observed, completed] = <[_; 2]>::try_from(run.outcomes).unwrap();
+        assert!(completed.is_err());
+        let markers = peerstore.get_retry_documents(PEER).await.unwrap();
+        assert_eq!(markers.len(), 1);
+        assert_eq!(markers[0].doc_id, "doc-a");
+        assert_eq!(markers[0].generation, newer);
+        assert_eq!(observed.unwrap(), ScopeOutcome::Observed(Some(captured)));
+    })
+    .unwrap()
+}

@@ -164,10 +164,19 @@ impl<S: Store> Peerstore<S> {
         observations: ScopeObservations,
     ) -> ScopeRun {
         let mut generations = observations.generations.clone();
-        let steps: Vec<_> = records
+        let steps = records
             .iter()
             .map(|record| self.scope_step(peer_id, record, &observations, &mut generations))
-            .collect();
+            .collect::<Result<Vec<_>>>();
+        let steps = match steps {
+            Ok(steps) => steps,
+            Err(error) => {
+                return ScopeRun {
+                    outcomes: records.iter().map(|_| Err(error.clone())).collect(),
+                    shared_error: Some(error),
+                };
+            }
+        };
         if steps.iter().all(|step| matches!(step, Step::NoMarker)) {
             return ScopeRun {
                 outcomes: steps
@@ -186,14 +195,15 @@ impl<S: Store> Peerstore<S> {
                 shared_error: None,
             },
             Err(error) => {
-                // Reuse the original incarnation and generations after rollback.
+                // A fresh allocation could replace a newer writer's marker.
                 let mut generations = observations.generations.clone();
                 let mut outcomes = Vec::with_capacity(records.len());
                 for record in records {
                     let outcome =
                         match self.scope_step(peer_id, record, &observations, &mut generations) {
-                            Step::NoMarker => Ok(ScopeOutcome::Observed(None)),
-                            step => self.transact_conflicts(Box::new(step)).await,
+                            Ok(Step::NoMarker) => Ok(ScopeOutcome::Observed(None)),
+                            Ok(step) => self.transact_conflicts(Box::new(step)).await,
+                            Err(error) => Err(error),
                         };
                     outcomes.push(outcome);
                 }
@@ -277,21 +287,21 @@ impl<S: Store> Peerstore<S> {
         record: &ScopeRecord,
         observations: &ScopeObservations,
         generations: &mut RangeInclusive<u64>,
-    ) -> Step {
-        match record {
+    ) -> Result<Step> {
+        let step = match record {
             ScopeRecord::Observe {
                 doc_id,
                 collection_id,
             } => {
                 let Some(expected_incarnation) = observations.incarnation else {
-                    return Step::NoMarker;
+                    return Ok(Step::NoMarker);
                 };
                 if doc_id.is_empty() && collection_id.is_empty() {
-                    return Step::NoMarker;
+                    return Ok(Step::NoMarker);
                 }
                 let generation = generations
                     .next()
-                    .expect("one generation per scoped observation");
+                    .ok_or_else(|| Error::Other("too few marker generations".into()))?;
                 Step::Register(RegisterScopeMarkerAttempt {
                     peer_id: peer_id.to_owned(),
                     expected_incarnation,
@@ -316,7 +326,8 @@ impl<S: Store> Peerstore<S> {
                 *expected_generation,
                 acked_heads,
             )),
-        }
+        };
+        Ok(step)
     }
 }
 
