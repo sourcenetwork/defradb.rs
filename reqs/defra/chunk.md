@@ -481,7 +481,7 @@ Under a local policy, with Alice's article about rivers and a public article abo
 # `defra.chunk.rank.own_app`: A chunk its own app check refuses never scores its article
 
 - **Parents:** ["defra.chunk.rank"]
-- **Scenarios:** ["db::chunk::rank::a_chunk_its_own_app_check_refuses_never_scores_its_article"]
+- **Scenarios:** ["chunk::rank_own_app::a_chunk_its_own_app_check_refuses_never_scores_its_article", "db::chunk::rank::a_chunk_its_own_app_check_refuses_never_scores_its_article"]
 
 With an app read validator that governs only `Article__body_chunk` and refuses the reader, `Article__body_chunk { _docID }` returns `[]` and `Article(order: {_alias: {sim: DESC}}, limit: 1) { sim: SIMILARITY(body_v: ...) }` returns the article with similarity `null`. The query warns `VECTOR_INDEX_UNUSED` with reason `filter`: the chunk index can't run the chunks' own app check, so the article is scored from its listed chunks, each checked first.
 
