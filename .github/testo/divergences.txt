@@ -129,6 +129,10 @@ testo encryption::new_field::doc_encryption_new_field_on_encrypted_doc_is_encryp
 testo encryption::new_field::doc_encryption_new_field_when_every_written_field_was_listed_is_encrypted
 # An execute explain whose plan fails while it runs: Go reports the error as two `executionErrors` entries; Rust reports it once.
 testo explain::simple::with_invalid_request::execute_explain_reports_a_run_time_failure_in_execution_errors
+# Go counts a document before DAC drops it in execute explain; Rust reports only the documents the caller may read.
+testo explain::execute::acp::execute_explain_counts_only_documents_the_caller_may_read
+# Go does not count the field of a document its request filter rejects in execute explain; Rust keeps the scan's counters.
+testo explain::execute::acp::execute_explain_filtered_empty_keeps_the_scan_counters
 # Go's parity pin refuses a filtered truncate of a branchable collection.
 testo collection::truncate::branchable_filter::filtered_truncate_of_a_branchable_collection_removes_only_the_matches
 # Go's parity pin refuses a filtered truncate of a branchable collection.
