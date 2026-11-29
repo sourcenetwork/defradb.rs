@@ -9,6 +9,8 @@
 //!
 //! Pending nodes and the root list commit together. Reclamation reads that
 //! same list with a validated read before deleting unmarked node keys.
+//! The `t` key family and `x/prolly-roots` are outside the namespaces
+//! traversed by namespace dump and purge operations.
 
 use std::sync::Arc;
 
@@ -89,8 +91,15 @@ impl<S> ProllyNodes<S>
 where
     S: Store + 'static,
 {
-    /// Replaces the live roots and writes the nodes they need in one commit.
-    /// A failed publication leaves pending nodes available for another attempt.
+    /// Replaces the store's complete live root set and writes the nodes it
+    /// needs in one commit. The caller must coordinate publications for the
+    /// store and supply every live root, including roots of unchanged trees.
+    /// Reclamation may delete nodes reachable only from an omitted root.
+    ///
+    /// Pending nodes remain encoded in memory until a successful publication.
+    /// The commit writes the reachable pending nodes and drops the rest from
+    /// the buffer. A failed publication retains the buffer for retry.
+    /// Publication walks the previous live roots to validate reused nodes.
     pub async fn publish(&mut self, roots: &[Hash]) -> Result<(), RetryAttemptError> {
         let attempt = Box::new(PublishNodes {
             writes: Arc::clone(&self.pending),
