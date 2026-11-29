@@ -84,6 +84,36 @@ pub(crate) fn plan_chunks(
     Ok(plans)
 }
 
+/// Drops the plans of fields an update no longer writes. A text that did
+/// not change keeps its chunks, and the parent's block has no link to name.
+pub(crate) fn keep_written(plans: &mut Vec<FieldChunks>, written: &RapidHashSet<String>) {
+    plans.retain(|plan| written.contains(&plan.field));
+}
+
+/// Marks the plans whose field the parent's next block encrypts, by
+/// [`crate::block::builder::encrypts_field`]'s rule over `heads`, the parent's
+/// heads before this update. The update's new blocks are encrypted that way,
+/// so the chunks must be too. A create has no earlier blocks, so its plans
+/// keep only the explicit config.
+pub(crate) async fn inherit_encryption(
+    plans: &mut [FieldChunks],
+    blockstore: &datastore::NamespaceView,
+    heads: &crate::block::builder::DocHeadsSnapshot,
+) -> Result<()> {
+    let mut doc_scope = crate::block::builder::DocScope::new(Some(heads), None);
+    for plan in plans.iter_mut().filter(|plan| !plan.encrypt) {
+        plan.encrypt = crate::block::builder::encrypts_field_at(
+            blockstore,
+            heads,
+            &mut doc_scope,
+            &plan.field,
+        )
+        .await
+        .map_err(QueryError::execution)?;
+    }
+    Ok(())
+}
+
 /// What a chunk write needs from the parent's write.
 pub(crate) struct ChunkWrites<'a, S>
 where
@@ -116,7 +146,8 @@ where
         self
     }
 
-    /// Makes the chunk documents match `plans`; each new one names its field's link in `commit`.
+    /// Makes the chunk documents match `plans`, encrypted as each plan says
+    /// (see [`inherit_encryption`]); each new one names its field's link in `commit`.
     pub(crate) async fn sync_chunks(
         &self,
         parent_doc_id: &str,
@@ -171,11 +202,7 @@ where
                 }
                 docs.push((doc, hash));
             }
-            // An update keeps the text encrypted when earlier writes did, even
-            // without the flag, so its chunks must be too.
-            let encrypt = !docs.is_empty()
-                && (plan.encrypt || self.parent_encrypts(parent_doc_id, &plan.field).await?);
-            missing.push((target, settled.delete, encrypt, docs));
+            missing.push((target, settled.delete, plan.encrypt, docs));
         }
         // TODO(https://github.com/sourcenetwork/defradb.rs/issues/3380): one deadline bounds the whole wave.
         // On a miss nothing is written; every miss is noted for one wave.

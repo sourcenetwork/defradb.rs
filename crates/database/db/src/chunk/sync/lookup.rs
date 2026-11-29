@@ -35,29 +35,6 @@ impl<S> ChunkWrites<'_, S>
 where
     S: Store + 'static,
 {
-    /// Whether the parent's current blocks encrypt `field`, by document or by field.
-    pub(super) async fn parent_encrypts(&self, parent_doc_id: &str, field: &str) -> Result<bool> {
-        let systemstore = self
-            .txn
-            .systemstore()
-            .map_err(|e| QueryError::execution(e.to_string()))?;
-        let Some(parent) = crate::docid::map::get_doc_ref(&systemstore, parent_doc_id)
-            .await
-            .map_err(|e| QueryError::execution(e.to_string()))?
-        else {
-            return Ok(false);
-        };
-        let (encrypt_doc, fields) = crate::block::builder::inherited_encryption_policy(
-            &self.blockstore()?,
-            &self.headstore()?,
-            parent,
-            &[field.to_string()],
-        )
-        .await
-        .map_err(QueryError::execution)?;
-        Ok(encrypt_doc || !fields.is_empty())
-    }
-
     pub(super) async fn open(&self, name: &str) -> Result<ChunkCollection> {
         ChunkCollection::open(self.txn, name).await
     }
@@ -106,7 +83,8 @@ impl ChunkCollection {
         })
     }
 
-    /// The live chunk documents of `parent`, by hash. Validated: what it finds decides writes.
+    /// The live chunk documents of `parent`, by hash, in one scan that sees
+    /// chunks staged in this transaction. Validated: what it finds decides writes.
     pub(crate) async fn stored_of(
         &self,
         parent: &str,
@@ -161,7 +139,7 @@ impl ChunkCollection {
         let mut settled = Settled::default();
         for (hash, docs) in stored {
             let used = used.contains(hash.as_str());
-            // A merge leaves every used hash a chunk, so a lone one is that one.
+            // A used hash keeps its lone chunk either way, so it needs no reads.
             if used && docs.len() == 1 {
                 settled.held.insert(hash.clone());
                 continue;
@@ -172,10 +150,13 @@ impl ChunkCollection {
                     ready.push((self.doc_id(doc.short_id).await?, doc.short_id));
                 }
             }
-            // Keep the smallest DocID, which every node compares the same way.
-            if used && !ready.is_empty() {
-                ready.sort_unstable();
-                ready.remove(0);
+            if used {
+                // Keep the smallest DocID, which every node compares the same way.
+                if !ready.is_empty() {
+                    ready.sort_unstable();
+                    ready.remove(0);
+                }
+                // A chunk that waits for its commit is on its way, so it holds the hash too.
                 settled.held.insert(hash.clone());
             }
             settled
@@ -207,12 +188,7 @@ impl ChunkCollection {
 
     /// The short IDs of `parent`'s chunks with `hash`; an encrypted one can have a copy per node.
     pub(crate) async fn chunks_with(&self, parent: &str, hash: &str) -> Result<Vec<u64>> {
-        let entries = self
-            .scan(&[
-                NormalValue::String(parent.to_string()),
-                NormalValue::String(hash.to_string()),
-            ])
-            .await?;
+        let entries = self.scan_of_hash(parent, hash).await?;
         short_ids(entries).await
     }
 
@@ -220,6 +196,14 @@ impl ChunkCollection {
         self.index_manager
             .get_index(&self.index_name)
             .ok_or_else(|| QueryError::execution("chunk source index is not loaded"))
+    }
+
+    async fn scan_of_hash(&self, parent: &str, hash: &str) -> Result<RangeIterator> {
+        self.scan(&[
+            NormalValue::String(parent.to_string()),
+            NormalValue::String(hash.to_string()),
+        ])
+        .await
     }
 
     async fn scan(&self, prefix: &[NormalValue]) -> Result<RangeIterator> {
