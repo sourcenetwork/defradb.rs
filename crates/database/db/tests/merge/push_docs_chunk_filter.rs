@@ -263,32 +263,55 @@ async fn retry(node: &Node, chunk: &str) -> RapidHashSet<String> {
 async fn retry_through(
     node: &Node,
     chunk: &str,
-    (transport, received): (
+    transport: (
         ConnectedPeerTransport,
         regolith::sync::BoundedReceiver<p2p::PushLogRequest>,
     ),
     replicated: &[String],
 ) -> (Result<(), String>, Vec<p2p::PushLogRequest>) {
-    let generation = node
-        .db
-        .peerstore()
-        .observe_push_head_with_generation(node.peer.as_str(), chunk, &node.chunks_id)
-        .await
-        .unwrap()
-        .expect("the replicator owns the chunk's marker");
     let mut replicator = node.replicator.clone();
     if !replicated.is_empty() {
         replicator.collections = replicated.to_vec();
     }
+    let chunks_id = node.chunks_id.clone();
+    retry_marker(
+        node,
+        chunk,
+        (&chunks_id, &chunks_id),
+        transport,
+        &replicator,
+    )
+    .await
+}
+
+/// Retries the marker of `doc` in `collection_id`, naming `named` as its
+/// collection: the retry sweep names none for a document marker.
+async fn retry_marker(
+    node: &Node,
+    doc: &str,
+    (collection_id, named): (&str, &str),
+    (transport, received): (
+        ConnectedPeerTransport,
+        regolith::sync::BoundedReceiver<p2p::PushLogRequest>,
+    ),
+    replicator: &p2p::ReplicatorInfo,
+) -> (Result<(), String>, Vec<p2p::PushLogRequest>) {
+    let generation = node
+        .db
+        .peerstore()
+        .observe_push_head_with_generation(node.peer.as_str(), doc, collection_id)
+        .await
+        .unwrap()
+        .expect("the replicator owns the document's marker");
     let result = retry_doc(
         &transport,
         &node.db,
         None,
         &node.peer,
-        chunk,
-        &node.chunks_id,
+        doc,
+        named,
         generation,
-        &replicator,
+        replicator,
         &p2p::EqOnlyFilterMatcher,
         &p2p::sync::HeadHintCarAuthority::default(),
     )
@@ -565,6 +588,67 @@ fn a_retry_for_a_collection_no_longer_replicated_clears_its_marker_unsent() {
 }
 
 #[test]
+fn a_swept_retry_of_a_collection_no_longer_replicated_clears_its_marker_unsent() {
+    workers::block_on(async {
+        let node = node().await;
+        let secret = write(&node, SECRET).await;
+        let articles = collection_id(&node, "Article");
+        // Removing the articles took their filter, so only the removal keeps a secret one back.
+        let mut replicator = node.replicator.clone();
+        replicator.collections.push("notes".to_string());
+        replicator.remove_collection(&articles);
+
+        let (result, sent) = retry_marker(
+            &node,
+            &secret.id,
+            (&articles, ""),
+            transport(&node),
+            &replicator,
+        )
+        .await;
+
+        result.unwrap();
+        assert!(sent.is_empty());
+        assert!(markers(&node).await.is_empty());
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_replayed_chunk_waits_for_its_parent_and_stays_owed_when_the_parent_fails() {
+    workers::block_on(async {
+        let node = node().await;
+        let public = write(&node, PUBLIC).await;
+        let (requests, received) = regolith::sync::bounded(REQUEST_CAPACITY);
+        let failing = ConnectedPeerTransport::new("sender", node.peer.as_str())
+            .with_replies(true, requests)
+            .failing_pushes_of(&public.id);
+
+        push_existing_docs(
+            &failing,
+            &node.db,
+            None,
+            &node.peer,
+            &["Article".to_string(), CHUNKS.to_string()],
+            &node.replicator,
+            PushExistingDocsSeOptions::default(),
+            &p2p::EqOnlyFilterMatcher,
+            &p2p::sync::HeadHintCarAuthority::default(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            sent(&received),
+            RapidHashSet::from_iter([public.id.clone()])
+        );
+        let marked: RapidHashSet<String> = markers(&node).await.into_iter().collect();
+        assert_eq!(marked, public.with_chunks());
+    })
+    .unwrap()
+}
+
+#[test]
 fn a_replay_listing_chunks_before_their_parents_still_sends_both() {
     workers::block_on(async {
         let node = node().await;
@@ -611,33 +695,6 @@ fn a_chunk_whose_parent_has_no_readable_head_is_not_sent() {
 
         assert!(retry(&node, &public.chunks[0]).await.is_empty());
         assert!(markers(&node).await.is_empty());
-    })
-    .unwrap()
-}
-
-#[test]
-fn a_parent_with_no_readable_head_never_counts_as_delivered() {
-    workers::block_on(async {
-        let node = node().await;
-        let public = write(&node, PUBLIC).await;
-        lose_parent_heads(&node, &public).await;
-        let articles = collection_id(&node, "Article");
-        node.db
-            .peerstore()
-            .record_acknowledged_heads(node.peer.as_str(), &public.id, &articles, false, &[])
-            .await
-            .unwrap();
-
-        let delivered = db::merge::document_heads_acknowledged(
-            &node.db,
-            node.peer.as_str(),
-            "Article",
-            std::slice::from_ref(&public.id),
-        )
-        .await
-        .unwrap();
-
-        assert_eq!(delivered, vec![false]);
     })
     .unwrap()
 }

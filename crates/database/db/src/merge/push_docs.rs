@@ -10,6 +10,7 @@ use storage::corekv::{Reader, Store};
 use storage::stores::peerstore::ReplayMarkerWrite;
 
 mod follow;
+mod landing;
 mod selected;
 mod selection;
 mod stop;
@@ -304,8 +305,8 @@ where
     let mut replica_filter = replicator.map(|replicator| {
         follow::ReplicaFilter::new(&datastore, &systemstore, matcher, replicator)
     });
-    // A chunk goes to a filtered peer only with its parent, so parents are queued first.
-    let mut queued_parents = RapidHashSet::new();
+    // A chunk goes to a filtered peer only after its parent, so parents are queued first.
+    let mut queued_parents: RapidHashMap<String, Arc<landing::ParentLanding>> = RapidHashMap::new();
     let mut deferred_chunks = Vec::new();
     let mut ordered: Vec<&String> = collections.iter().collect();
     ordered.sort_by_key(|name| {
@@ -362,6 +363,7 @@ where
                     continue;
                 }
 
+                let mut waits_for = None;
                 if let Some(filter) = replica_filter.as_mut() {
                     match filter
                         .decide(&collection, &deciding, *doc_short_id)
@@ -371,7 +373,7 @@ where
                         follow::Decision::Take => {}
                         follow::Decision::Refuse => continue,
                         follow::Decision::TakeWithParent(parent) => {
-                            if !queued_parents.contains(&parent.doc_id) {
+                            let Some(landing) = queued_parents.get(&parent.doc_id) else {
                                 // The parent's push did not build. The chunk's retry sends both.
                                 tracing::info!(
                                     peer = %peer_id,
@@ -384,7 +386,8 @@ where
                                     collection_id: collection.collection_id().to_string(),
                                 });
                                 continue;
-                            }
+                            };
+                            waits_for = Some((parent.doc_id, landing.clone()));
                         }
                     }
                 }
@@ -484,11 +487,9 @@ where
                     requests.push((grant, request));
                 }
 
-                if tracks_parents && !requests.is_empty() {
-                    queued_parents.insert(doc_id.clone());
-                }
-
                 if !requests.is_empty() {
+                    let landing =
+                        tracks_parents.then(|| Arc::new(landing::ParentLanding::default()));
                     let t = transport.clone();
                     let pid = peer_id.clone();
                     let gate = replay_gate.clone();
@@ -508,6 +509,10 @@ where
                     }
                     let task_stop = stop.clone();
                     let head_network = network.clone();
+                    let landing_guard = landing::LandingGuard::new(landing.clone());
+                    if let Some(landing) = landing {
+                        queued_parents.insert(doc_id.clone(), landing);
+                    }
                     push_handles.push((
                         col_name.clone(),
                         replay_doc_id,
@@ -517,6 +522,12 @@ where
                         marker_generation,
                         network.run(async move {
                             let _permit = permit;
+                            if let Some((parent_id, parent)) = waits_for {
+                                // A chunk the peer would hold without its parent waits for its retry, which sends both.
+                                if !parent.landed().await {
+                                    return Err(format!("parent {parent_id} of the chunk was not delivered"));
+                                }
+                            }
                             let mut completed_blocks = 0usize;
                             for (_car_grant, req) in requests {
                                 if selected && task_stop.is_stopped() {
@@ -588,6 +599,7 @@ where
                                     }
                                 }
                             }
+                            landing_guard.landed();
                             Ok(())
                         }),
                     ));
@@ -909,31 +921,6 @@ pub async fn retry_doc<S: Store + 'static, T: P2PTransport>(
 ) -> Result<(), String> {
     let network = db.network().map_err(|error| error.to_string())?;
     let local_peer_id = transport.local_peer_id().to_string();
-    // A collection removed from the replicator owes it nothing any more.
-    if !collection_id.is_empty()
-        && !replicator.collections.is_empty()
-        && !replicator.collections.iter().any(|id| id == collection_id)
-    {
-        tracing::info!(
-            peer = %peer_id,
-            doc_id,
-            collection_id,
-            "retry marker cleared: collection no longer replicated"
-        );
-        return db
-            .peerstore()
-            .complete_retry_scope(
-                peer_id.as_str(),
-                doc_id,
-                collection_id,
-                false,
-                marker_generation,
-                &[],
-            )
-            .await
-            .map(drop)
-            .map_err(|error| format!("failed to clear retry marker of {doc_id}: {error}"));
-    }
     let doc_short_id = {
         let txn = db
             .new_txn(true)
@@ -969,6 +956,30 @@ pub async fn retry_doc<S: Store + 'static, T: P2PTransport>(
     } else {
         collection_id
     };
+    // A removed collection owes nothing. A document marker names its collection only once resolved.
+    if !replicator.collections.is_empty()
+        && !replicator.collections.iter().any(|id| id == collection_id)
+    {
+        tracing::info!(
+            peer = %peer_id,
+            doc_id,
+            collection_id,
+            "retry marker cleared: collection no longer replicated"
+        );
+        return db
+            .peerstore()
+            .complete_retry_scope(
+                peer_id.as_str(),
+                doc_id,
+                collection_id,
+                false,
+                marker_generation,
+                &[],
+            )
+            .await
+            .map(drop)
+            .map_err(|error| format!("failed to clear retry marker of {doc_id}: {error}"));
+    }
     let collection = db
         .find_collection_by_id(collection_id)
         .map_err(|e| format!("failed to get collection: {}", e))?

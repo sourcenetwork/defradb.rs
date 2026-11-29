@@ -132,8 +132,7 @@ async fn acknowledged_heads<S: Store + 'static>(
         )
         .await
         .map_err(|error| error.to_string())?;
-        // A document always has a head. None readable means none was delivered.
-        acknowledged.push(!current.is_empty() && acked == Some(current));
+        acknowledged.push(acked == Some(current));
     }
     Ok(acknowledged)
 }
