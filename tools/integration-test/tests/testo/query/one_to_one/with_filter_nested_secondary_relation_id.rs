@@ -10,8 +10,9 @@ fn setup() -> Vec<Actions> {
     vec![
         AddCollection {
             sdl: "type Book { title: String points: [Int!] publisher: Publisher } \
-                  type Publisher { name: String book: Book @primary company: Company } \
-                  type Company { name: String publisher: Publisher @primary }"
+                  type Publisher { name: String book: Book @primary company: Company editions: [Edition] } \
+                  type Company { name: String publisher: Publisher @primary } \
+                  type Edition { title: String publisher: Publisher }"
                 .into(),
             ..Default::default()
         }
@@ -333,4 +334,88 @@ fn filter_keeps_multiple_paths_under_an_unselected_relation() {
         );
     }
     TestCase::from_actions(actions).execute();
+}
+
+#[test]
+fn deep_filter_paths_work_with_or_without_the_first_relation_selected() {
+    let mut actions = setup();
+    for filter in [
+        r#"{publisher: {book: {publisher: {name: {_eq: "Alice"}}}}}"#,
+        r#"{_or: [{publisher: {book: {title: {_eq: "Missing"}}}},
+                 {publisher: {book: {publisher: {name: {_eq: "Alice"}}}}}]}"#,
+    ] {
+        for (fields, row) in [
+            ("name", json!({"name": "Acme"})),
+            (
+                "name publisher { name }",
+                json!({"name": "Acme", "publisher": {"name": "Alice"}}),
+            ),
+        ] {
+            actions.push(
+                Request {
+                    request: format!("query {{ Company(filter: {filter}) {{ {fields} }} }}").into(),
+                    expected_data: json!({"Company": [row]}),
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
+    }
+    TestCase::from_actions(actions).execute();
+}
+
+#[test]
+fn filter_through_an_array_under_a_selected_relation_matches_any_child() {
+    let mut actions = setup();
+    for title in ["First edition", "Second edition"] {
+        actions.push(
+            AddDoc {
+                collection: "Edition".into(),
+                doc_map: Some(json!({"title": title, "_publisherID": m::r("publisher")})),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    for (title, rows) in [
+        (
+            "First edition",
+            json!([{"name": "Acme", "publisher": {"name": "Alice"}}]),
+        ),
+        (
+            "Second edition",
+            json!([{"name": "Acme", "publisher": {"name": "Alice"}}]),
+        ),
+        ("Missing edition", json!([])),
+    ] {
+        actions.push(Request {
+            request: format!(
+                r#"query {{ Company(filter: {{publisher: {{editions: {{title: {{_eq: "{title}"}}}}}}}}) {{
+                    name publisher {{ name }}
+                }} }}"#,
+            ).into(),
+            expected_data: json!({"Company": rows}),
+            ..Default::default()
+        }.into());
+    }
+    TestCase::from_actions(actions).execute();
+}
+
+#[test]
+fn parent_relation_filter_reads_a_child_hidden_by_the_selection_filter() {
+    run(
+        Text::from(
+            r#"query { Book(filter: {_or: [
+                {_publisherID: {_eq: null}}
+                {publisher: {name: {_eq: "Alice"}}}
+            ]}, order: {title: ASC}) {
+                title publisher(filter: {name: {_eq: "Bob"}}) { name }
+            } }"#,
+        ),
+        json!({"Book": [
+            {"title": "Linked", "publisher": null},
+            {"title": "Orphan 1", "publisher": null},
+            {"title": "Orphan 2", "publisher": null},
+        ]}),
+    );
 }

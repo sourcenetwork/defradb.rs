@@ -185,7 +185,9 @@ impl GoSource {
         }
         let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
         for file in self.package_files(&dir) {
-            let text = self.file(&file)?;
+            let Some(text) = self.file(&file) else {
+                continue;
+            };
             if let Some(value) = package_assignment_in(&text, name, &parse) {
                 return Some(value);
             }

@@ -6,8 +6,9 @@ hold (an implicit AND). Some conditions name a secondary relation ID, such as
 `_publisherID` on a `Book`, which is known only after the join to the
 publisher. The scan runs before that join, so the planner gives it a reduced
 filter. It drops a whole `_or` or `_not` that names an ID, and keeps the other
-conjuncts of an `_and`. The planner runs the full filter after the joins
-whenever that reduction dropped anything.
+conjuncts of an `_and`. The model runs the full filter after the joins whenever the scan drops a
+condition. Rust attaches stand-alone secondary IDs directly to their joins
+and uses the full post-join check for IDs in logical combinations.
 
 What must never happen: a document that matches the full filter is thrown
 away by the scan, or a document that does not match it is returned.
@@ -19,9 +20,11 @@ narrow it: the last theorem uses `scanFilter` to show a document that the full
 the whole operator.
 
 Rust: `Filter::without_secondary_relation_ids` in
-`crates/engine/query/src/mapper/filter/secondary_id.rs`, and the
-`nested_secondary_relation_id` complexity flag in `Planner::prepare_filter`
-in `crates/engine/query/src/planner/builder/filter_prep.rs`.
+`crates/engine/query/src/mapper/filter/secondary_id.rs`, the stand-alone predicate
+in `crates/engine/query/src/planner/joins/secondary_id.rs`, and the
+`nested_secondary_relation_id` flag in `Planner::prepare_filter` for logical
+combinations. The model’s gate abstracts both ways of evaluating a dropped
+condition after the scan.
 -/
 
 namespace NestedRelationIdFilter -- Keep these definitions together.
