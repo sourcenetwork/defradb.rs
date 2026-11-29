@@ -153,13 +153,13 @@ unsafe fn reject_unsupported(options: &NodeInitOptions) -> Result<(), String> {
         ),
         (
             // Older callers can still pass empty C strings in these slots.
-            non_empty(options._reserved_acp0).is_some()
-                || non_empty(options._reserved_acp1).is_some()
-                || non_empty(options._reserved_acp2).is_some()
-                || non_empty(options._reserved_acp3).is_some()
-                || !options._reserved_acp4.is_null()
-                || options._reserved_acp5 != 0,
-            "the _reserved_acp fields (Go's remote_dac_ and vera_ options) must be zero",
+            non_empty(options.remote_dac_log_id).is_some()
+                || non_empty(options.remote_dac_grpc_address).is_some()
+                || non_empty(options.remote_dac_comet_rpc_address).is_some()
+                || non_empty(options.vera_chain_id).is_some()
+                || !options.vera_signer_key.is_null()
+                || options.vera_signer_key_len != 0,
+            "remote document ACP options (remote_dac_ and vera_) must be unset",
         ),
     ];
     match unsupported.iter().find(|(set, _)| *set) {
