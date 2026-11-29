@@ -47,9 +47,9 @@ pub enum Error {
     /// caller. Go's text for all three.
     #[error("transaction not found")]
     TransactionNotFound,
-    /// The commit lost a write conflict. Go's text.
+    /// The commit lost a write conflict, which `.0` details. Go's text.
     #[error("transaction conflict. Please retry")]
-    TransactionConflict,
+    TransactionConflict(#[source] query::TransactionError),
     /// An HTTP server cannot expose transactions keyed only by embedder.
     #[error("HTTP requires identity-owned transactions; embedder-only ownership is local")]
     HttpEmbedderTransactionOwnership,
@@ -70,9 +70,6 @@ pub enum Error {
     #[error("{0}")]
     BlockAccess(String),
 
-    /// A schema policy does not match its policy definition.
-    #[error("schema policy validation error: {0}")]
-    PolicyValidation(String),
     /// A lens or the lens listing is not the JSON Go writes; serde's message.
     #[error("{0}")]
     LensJson(#[source] serde_json::Error),
@@ -89,43 +86,22 @@ pub enum Error {
     /// The identity acting on a request is malformed.
     #[error("malformed acting identity: {0}")]
     InvalidActingIdentity(#[source] identity::Error),
-    /// The target SDL of a view did not parse.
-    #[error("view SDL parse error: {0}")]
-    ViewSchemaParse(#[source] query::QueryError),
-    /// The source query of a view did not parse.
-    #[error("view query parse error: {0}")]
-    ViewQueryParse(#[source] query::QueryError),
-    /// The source query of a view selects nothing.
-    #[error("invalid view query: no selections found")]
-    ViewQueryEmpty,
-    /// The source query of a view selects more than one source type.
-    #[error("invalid view query: multiple selections found")]
-    ViewQueryMultipleSources,
-    /// A view's lens transform CID is empty, which Go's `cid.Decode` refuses.
-    #[error("cid too short")]
-    ViewTransformCidEmpty,
-    /// A view names a lens transform CID the node does not hold.
-    #[error("lens CID not found: {0}")]
-    ViewTransformMissing(String),
-    /// A downsample definition is invalid.
-    #[error("invalid downsample definition: {0}")]
-    InvalidDownsample(#[source] db::Error),
-    /// Creating the collection behind a view failed.
-    #[error("create view collection error: {0}")]
-    ViewCollectionCreate(#[source] db::Error),
-    /// Refreshing materialized views failed.
-    #[error("refresh materialized views error: {0}")]
-    MaterializedViewRefresh(#[source] db::Error),
-    /// A backup export or import failed; the backup code reports it as text.
-    #[error("{0}")]
-    Backup(String),
-    /// Bootstrapping downsample collections failed.
-    #[error("bootstrap downsample collections error: {0}")]
-    DownsampleBootstrap(#[source] db::Error),
+    /// A view operation was refused.
+    #[error(transparent)]
+    View(#[from] db::ViewError),
+    /// An encrypted index operation was refused.
+    #[error(transparent)]
+    EncryptedIndex(#[from] db::EncryptedIndexError),
+    /// A backup export, a backup import or a store dump failed.
+    #[error(transparent)]
+    Backup(#[from] db::backup::BackupError),
 
     /// An identity string is not a DID.
     #[error("invalid identity DID: {0}")]
     InvalidIdentityDid(#[source] identity::Error),
+    /// The owner a document is given to is not a DID.
+    #[error("invalid new owner DID: {0}")]
+    InvalidNewOwner(#[source] identity::Error),
     /// Looking a collection up failed.
     #[error("failed to get collection '{collection}': {source}")]
     CollectionLookup {
@@ -214,6 +190,10 @@ pub enum Error {
     #[cfg(feature = "p2p")]
     #[error("iroh peer failed to start: {0}")]
     IrohStart(#[source] p2p::Error),
+    /// The pinc peer did not start.
+    #[cfg(feature = "pinc")]
+    #[error("pinc peer failed to start: {0}")]
+    PincStart(#[source] p2p::Error),
     /// The HTTP server was configured on a node with no network runtime.
     #[error("the HTTP server needs the network runtime")]
     HttpNeedsNetwork,
@@ -549,10 +529,33 @@ impl Error {
         }
     }
 
-    /// The stable code a client classifies this failure by, when it has one.
+    /// Whether running the same work again may succeed: a lost write
+    /// conflict, or a transaction failure the engine marks retryable.
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            Self::TransactionConflict(_) => true,
+            Self::Transaction(error) => error.is_retryable(),
+            _ => false,
+        }
+    }
+
+    /// This failure as a query response's error, keeping its [`Self::code`].
+    pub(crate) fn into_response(self) -> query::QueryResponse {
+        let error = query::QueryResponseError::new(self.to_string());
+        query::QueryResponse::error(match self.code() {
+            Some(code) => error.with_code(code),
+            None => error,
+        })
+    }
+
+    /// The stable code a client classifies this failure by, when it has one:
+    /// an added collection's refusal, or a document refusal as the HTTP API
+    /// reports it (`extensions.code`, the REST body's `code`).
     pub fn code(&self) -> Option<&'static str> {
         match self {
             Self::AddCollection(refused) => refused.code(),
+            Self::Documents(error) => error.code(),
+            Self::Query(error) => error.code(),
             _ => None,
         }
     }

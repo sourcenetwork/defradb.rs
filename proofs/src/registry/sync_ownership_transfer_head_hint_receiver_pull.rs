@@ -42,6 +42,24 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Sync ownership transfer (head hint / receiver pull)",
+        name: "INV_StoppedNeverReady / INV_YieldsEachPage / LIVE_Converges — a missing-link walk yields after every page, a fetch stops it at its quantum only once the attempt fetched a block, and a stopped walk is never a complete DAG",
+        axis: Tla,
+        anchor: "crates/database/p2p/src/sync/manager/links.rs walk_missing_links, walk_pages; crates/database/p2p/src/sync/coordinator/dag_fetcher.rs fetch_dag_attempt, ProviderFetchState::walk_deadline",
+        model_ref: "MC_MissingLinkWalk_{Green,Red_StopFirstWalk,Red_StoppedAsEmpty,Red_NoYield}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/p2p/tests/unit/missing_link_walk.rs a_walk_past_its_deadline_stops_at_a_page_boundary",
+    },
+    Property {
+        family: "Sync ownership transfer (head hint / receiver pull)",
+        name: "MissingLinkWalk.no_deadline_is_walk / preempted_never_ready / err_never_ready / stops_only_at_boundary / ready_is_complete",
+        axis: Lean,
+        anchor: "crates/database/p2p/src/sync/manager/links.rs find_all_missing_links, walk_missing_links, walk_pages",
+        model_ref: "MissingLinkWalk (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/database/p2p/tests/unit/missing_link_walk.rs a_walk_without_a_deadline_yields_each_page_and_answers_the_same",
+    },
+    Property {
+        family: "Sync ownership transfer (head hint / receiver pull)",
         name: "Selective CAR capacity: observed completed grants yield to active sends; in-flight scope and quiescent limits are preserved",
         axis: Tla,
         anchor: "crates/database/p2p/src/sync/coordinator/selective_car_access.rs register, reclaim_completed and allows_root",
@@ -265,6 +283,24 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Sync ownership transfer (head hint / receiver pull)",
+        name: "INV_Accounted / INV_Retention / INV_ProcessedOnce / INV_CleanEnd — a history root's progress counts its bookkeeping keys, an applied node keeps no mark, nothing is processed twice, and a finished walk leaves no keys",
+        axis: Tla,
+        anchor: "crates/database/db/src/merge/merge_handler/history_walk.rs DbMergeHandler::history_page; crates/database/db/src/merge/merge_handler/history.rs cleanup; crates/database/db/tests/merge/long_history/bookkeeping.rs",
+        model_ref: "MC_HistoryBookkeeping_{Green,Red_KeepMark,Red_NoAccount,Red_DropSkipped,Red_NoAppliedCheck}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "Sync ownership transfer (head hint / receiver pull)",
+        name: "push_accounts / pop_applied_accounts / pop_skipped_accounts / applied_node_retains_nothing — history bookkeeping updates match Progress::keys",
+        axis: Lean,
+        anchor: "crates/database/db/src/merge/merge_handler/history_walk.rs DbMergeHandler::history_page",
+        model_ref: "HistoryTurns.applied_node_retains_nothing (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "Sync ownership transfer (head hint / receiver pull)",
         name: "Ancestor publication is idempotent; cleanup and collection carriers preserve driver ownership",
         axis: Lean,
         anchor: "crates/database/db/src/merge/merge_handler/history.rs",
@@ -388,6 +424,22 @@ pub(super) const PROPERTIES: &[Property] = &[
         axis: Tla,
         anchor: "crates/database/p2p/src/sync/manager/process/pending_dag.rs PendingDagLease::finish_attempt, records_after_resync_cursor, resync_persisted_pending_dags_inner, try_insert_pending_dag, max_pending_dags_per_peer, continue_merge, consume_pending_merge_continuation, MergeTurn; crates/database/p2p/src/sync/manager/pending.rs PendingOrigin, PENDING_ROTATE_AFTER_DISPATCHES; crates/database/p2p/src/sync/replication/handlers.rs handle_block_received, process_merge_batch",
         model_ref: "MC_SyncOwnership_{Green_Memory,Green_Memory_Quota,Red_RetainedOverflow,Red_KeyOrderResync,Red_QuotaPassOver,Red_ImmortalContinuation}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // #2307: the resync sweep sleeps between its 60-second ticks. Every
+        // in-memory entry removal with a waiting durable root that has map and
+        // peer room wakes it: rotation, an ending continuation, TTL eviction,
+        // quarantine, merged cleanup, and persisted-record removal. A rotating
+        // root keeps its entry unless another waiter can take the place, so a
+        // waiter held out by its peer quota does not start a sweep that could
+        // only re-admit the same root.
+        family: "Sync ownership transfer (head hint / receiver pull)",
+        name: "INV_FreedPlaceArmed: a freed in-memory place wakes the resync sweep",
+        axis: Tla,
+        anchor: "crates/database/p2p/src/sync/manager/process/pending_dag.rs PendingDagLease::finish_attempt, MergeTurn, evict_expired, clear_pending_dag, quarantine_pending_dag, notify_if_durable_root_fits; crates/database/p2p/src/sync/manager/process/mod.rs remove_persisted_pending; crates/database/p2p/src/sync/pending_store/view.rs source; crates/database/p2p/src/sync/coordinator/mod.rs run_pending_dag_resync",
+        model_ref: "MC_SyncOwnership_{Green_Memory,Green_Memory_Quota,Green_TwoTierQuota,Red_RotateNoWake,Red_ContinuationNoWake,Red_RecordLeavingNoWake}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },

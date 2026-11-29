@@ -1,11 +1,13 @@
 mod add_relation_with_collection;
 mod deterministic_ids;
+mod id_added_alone;
 mod refresh {
     mod list_actions;
 }
 mod truncate {
     mod add;
     mod branchable_add;
+    mod branchable_filter;
     mod dac;
     mod filter;
     mod index_filter;
