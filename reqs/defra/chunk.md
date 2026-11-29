@@ -533,7 +533,7 @@ Without a limit the same query returns every article, best first, each scored by
 - **Parents:** ["defra.chunk.rank"]
 - **Scenarios:** ["chunk::rank_superseded::a_replaced_chunk_does_not_rank_its_article"]
 
-An article about rivers, edited to be about music, keeps its old rivers chunk stored and indexed, but its score is its music chunk's, 0. With another article about rivers and engines, `limit: 1` returns that other article, and `limit: 2`, or no limit at all, returns it and then the edited article with similarity 0.
+An article about rivers, edited to be about music, has only its music chunk left in `Article__body_chunk`, since the edit deleted the rivers chunk, and its score is its music chunk's, 0. With another article about rivers and engines, `limit: 1` returns that other article, and `limit: 2`, or no limit at all, returns it and then the edited article with similarity 0.
 
 # `defra.chunk.rank.access`: A reader ranks only the articles they may read
 
