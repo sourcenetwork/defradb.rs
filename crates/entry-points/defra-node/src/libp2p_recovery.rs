@@ -19,30 +19,25 @@ pub(crate) async fn restore_libp2p_replicators<S>(
                 if peer_id_str == crate::peer_key::LEGACY_LIBP2P_KEY_ID {
                     continue;
                 }
-                match p2p::ReplicatorInfo::from_bytes(&data) {
-                    Ok(mut info) => {
-                        defra_p2p_adapter::set_chunk_sources(Some(pusher), &mut info);
-                        if let Some(peer_id) = info.peer_id() {
-                            if let Err(error) =
-                                handle.create_replicator_info(peer_id, info.clone()).await
-                            {
-                                tracing::warn!(peer_id = %peer_id, error = %error, "failed to restore replicator");
-                                continue;
-                            }
-
-                            for collection_id in &info.collections {
-                                if info.is_filtered_for_collection(collection_id) {
-                                    continue;
-                                }
-                                let topic = DefraTopic::collection(collection_id);
-                                if let Err(error) = handle.subscribe(topic).await {
-                                    tracing::warn!(collection_id = %collection_id, error = %error, "failed to restore collection topic");
-                                }
-                            }
-                        }
+                let Some(info) =
+                    defra_p2p_adapter::restored_replicator(Some(pusher), &peer_id_str, &data)
+                else {
+                    continue;
+                };
+                let Some(peer_id) = info.peer_id() else {
+                    continue;
+                };
+                if let Err(error) = handle.create_replicator_info(peer_id, info.clone()).await {
+                    tracing::warn!(peer_id = %peer_id, error = %error, "failed to restore replicator");
+                    continue;
+                }
+                for collection_id in &info.collections {
+                    if info.is_filtered_for_collection(collection_id) {
+                        continue;
                     }
-                    Err(error) => {
-                        tracing::warn!(peer_id = %peer_id_str, error = %error, "failed to decode replicator info");
+                    let topic = DefraTopic::collection(collection_id);
+                    if let Err(error) = handle.subscribe(topic).await {
+                        tracing::warn!(collection_id = %collection_id, error = %error, "failed to restore collection topic");
                     }
                 }
             }

@@ -16,17 +16,10 @@ fn storage_error(error: impl std::fmt::Display) -> corekv::Error {
     corekv::Error::Other(error.to_string())
 }
 
-/// `stored` without the collections `kept` leaves out, with their filters and
-/// chunk pairs. It never gains a collection: one that is only in memory has no
-/// filter here, so writing it would replicate it unfiltered after a restart.
-pub(crate) fn narrowed(mut stored: p2p::ReplicatorInfo, kept: &[String]) -> p2p::ReplicatorInfo {
-    let removed: Vec<String> = stored
-        .collections
-        .iter()
-        .filter(|id| !kept.contains(id))
-        .cloned()
-        .collect();
-    for collection_id in &removed {
+/// `stored` without `removed`, their filters and chunk pairs. It only drops:
+/// a collection an add put there since the removal began stays.
+pub(crate) fn narrowed(mut stored: p2p::ReplicatorInfo, removed: &[String]) -> p2p::ReplicatorInfo {
+    for collection_id in removed {
         stored.remove_collection(collection_id);
     }
     stored
@@ -39,7 +32,7 @@ enum Outcome {
 
 struct Narrow {
     peer: String,
-    kept: Vec<String>,
+    removed: Vec<String>,
     incarnation: u64,
 }
 
@@ -65,7 +58,7 @@ impl RetryAttemptFn for Narrow {
             };
             // An unreadable record's filters are unknown; rewriting it would drop them.
             let stored = p2p::ReplicatorInfo::from_bytes(&bytes).map_err(storage_error)?;
-            let info = narrowed(stored, &self.kept);
+            let info = narrowed(stored, &self.removed);
             txn.set(&row_key, &info.to_bytes().map_err(storage_error)?)
                 .await?;
             txn.set(
@@ -78,13 +71,13 @@ impl RetryAttemptFn for Narrow {
     }
 }
 
-/// Narrows `peer`'s stored record to `kept`, as [`narrowed`] does. A peer
+/// Drops `removed` from `peer`'s stored record, as [`narrowed`] does. A peer
 /// with no stored record is left without one.
 pub(crate) async fn narrow<S>(
     store: &S,
     retry: RetryOptions,
     peer: &str,
-    kept: &[String],
+    removed: &[String],
 ) -> P2PResult<()>
 where
     S: Store,
@@ -103,7 +96,7 @@ where
             None,
             Box::new(Narrow {
                 peer: peer.to_owned(),
-                kept: kept.to_vec(),
+                removed: removed.to_vec(),
                 incarnation,
             }),
         )

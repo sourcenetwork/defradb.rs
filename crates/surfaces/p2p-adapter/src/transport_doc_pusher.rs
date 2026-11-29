@@ -129,9 +129,9 @@ pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
 
     fn get_collection_id(&self, name: &str) -> Option<String>;
 
-    /// The `@chunk` collections generated for `name`'s text fields.
-    fn chunk_collections(&self, _name: &str) -> Vec<String> {
-        Vec::new()
+    /// The `@chunk` collections generated for `name`'s text fields, none when `name` is not here.
+    fn chunk_collections(&self, _name: &str) -> P2PResult<Vec<String>> {
+        Ok(Vec::new())
     }
 
     fn get_collection_name(&self, collection_id: &str) -> P2PResult<Option<String>>;
@@ -144,12 +144,15 @@ pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
         ))
     }
 
-    /// Narrows `peer_id`'s stored record to `collections`, never adding a collection or a record.
-    async fn persist_replicator(&self, peer_id: &str, collections: &[String]) -> P2PResult<()>;
+    /// Drops `removed` from `peer_id`'s stored record, never adding a collection or a record.
+    async fn remove_persisted_collections(
+        &self,
+        peer_id: &str,
+        removed: &[String],
+    ) -> P2PResult<()>;
 
-    async fn persist_replicator_info(&self, info: &p2p::ReplicatorInfo) -> P2PResult<()> {
-        self.persist_replicator(info.peer_id_str(), &info.collections)
-            .await
+    async fn persist_replicator_info(&self, _info: &p2p::ReplicatorInfo) -> P2PResult<()> {
+        Ok(())
     }
 
     async fn delete_persisted_replicator(&self, peer_id: &str) -> P2PResult<()>;
@@ -489,24 +492,20 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
         Ok(owner.map(|did| did.to_string()))
     }
 
-    fn chunk_collections(&self, name: &str) -> Vec<String> {
-        match self.db.get_collection(name) {
-            Ok(Some(collection)) => collection
+    fn chunk_collections(&self, name: &str) -> P2PResult<Vec<String>> {
+        let collection = self.db.get_collection(name).map_err(|error| {
+            P2PError::internal(format!(
+                "failed to look up the chunk collections of '{name}': {error}"
+            ))
+        })?;
+        Ok(collection.map_or_else(Vec::new, |collection| {
+            collection
                 .schema()
                 .chunked_fields
                 .iter()
                 .map(|chunked| chunked.collection(name))
-                .collect(),
-            Ok(None) => Vec::new(),
-            Err(error) => {
-                tracing::warn!(
-                    collection_name = %name,
-                    error = %error,
-                    "error looking up the chunk collections of a collection for P2P"
-                );
-                Vec::new()
-            }
-        }
+                .collect()
+        }))
     }
 
     fn get_collection_id(&self, name: &str) -> Option<String> {
@@ -574,12 +573,16 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
         Ok(())
     }
 
-    async fn persist_replicator(&self, peer_id: &str, collections: &[String]) -> P2PResult<()> {
+    async fn remove_persisted_collections(
+        &self,
+        peer_id: &str,
+        removed: &[String],
+    ) -> P2PResult<()> {
         crate::replicator_persist::narrow(
             &self.db.peerstore(),
             self.db.options().retry_options(),
             peer_id,
-            collections,
+            removed,
         )
         .await
     }

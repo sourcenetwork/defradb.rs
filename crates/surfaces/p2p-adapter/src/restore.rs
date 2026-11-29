@@ -30,18 +30,10 @@ where
     match peerstore.list_replicators().await {
         Ok(entries) => {
             for (peer_id_str, data) in entries {
-                let mut replicator = match p2p::ReplicatorInfo::from_bytes(&data) {
-                    Ok(replicator) => replicator,
-                    Err(error) => {
-                        tracing::warn!(
-                            peer_id = %peer_id_str,
-                            error = %error,
-                            "failed to decode persisted P2P replicator"
-                        );
-                        continue;
-                    }
+                let Some(replicator) = crate::restored_replicator(pusher, &peer_id_str, &data)
+                else {
+                    continue;
                 };
-                crate::set_chunk_sources(pusher, &mut replicator);
                 let peer_id = p2p::transport::PeerId::new(replicator.peer_id_str().to_string());
                 // Restore the complete durable record. Reconstructing it from
                 // collection IDs silently discarded filters and addresses, so

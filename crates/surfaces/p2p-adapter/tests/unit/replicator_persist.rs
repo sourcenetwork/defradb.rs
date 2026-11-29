@@ -19,9 +19,32 @@ fn ids(names: &[&str]) -> Vec<String> {
 fn a_narrowed_record_never_gains_a_collection() {
     let stored = p2p::ReplicatorInfo::from_raw(PEER.into(), ids(&["users"]), Vec::new());
 
-    let narrowed = narrowed(stored, &ids(&["users", "articles", "chunks"]));
+    let narrowed = narrowed(stored, &ids(&["articles", "chunks"]));
 
     assert_eq!(narrowed.collections, ids(&["users"]));
+}
+
+#[nuclei::test]
+async fn a_collection_added_while_a_removal_runs_stays_on_disk() {
+    let store = store();
+    // `notes` came from an add that landed after the removal changed memory.
+    let info = p2p::ReplicatorInfo::from_raw(
+        PEER.into(),
+        ids(&["users", "articles", "notes"]),
+        Vec::new(),
+    );
+    store
+        .create_replicator(PEER, &info.to_bytes().unwrap())
+        .await
+        .unwrap();
+
+    narrow(&store, retry(), PEER, &ids(&["articles"]))
+        .await
+        .unwrap();
+
+    let stored = store.get_replicator(PEER).await.unwrap().unwrap();
+    let stored = p2p::ReplicatorInfo::from_bytes(&stored).unwrap();
+    assert_eq!(stored.collections, ids(&["users", "notes"]));
 }
 
 #[nuclei::test]
@@ -59,7 +82,7 @@ async fn a_narrowed_record_takes_a_new_incarnation() {
         .unwrap();
     let before = store.get_replicator_incarnation(PEER).await.unwrap();
 
-    narrow(&store, retry(), PEER, &ids(&["notes"]))
+    narrow(&store, retry(), PEER, &ids(&["users"]))
         .await
         .unwrap();
 

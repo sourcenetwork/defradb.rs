@@ -10,8 +10,14 @@ use p2p::transport::PeerId;
 const SDL: &str = "type Article { kind: String @immutable body: String @chunk(maxChars: 64) } type Note { text: String }";
 const PEER: &str = "remote-peer";
 
+type Coordinator =
+    p2p::sync::SyncCoordinator<blockstore::DefraBlockstore<storage::RegolithStore>, FakeTransport>;
+
 struct Node {
     pusher: Arc<dyn TransportDocPusher>,
+    store: Arc<storage::RegolithStore>,
+    transport: FakeTransport,
+    coordinator: Arc<Coordinator>,
     article: String,
     chunks: String,
     note: String,
@@ -45,9 +51,15 @@ async fn node() -> Node {
     )
     .await
     .unwrap();
-    let pusher = DbTransportDocPusher::new(db, transport, coordinator.head_hint_car_authority());
+    let coordinator = Arc::new(coordinator);
+    let store = db.store().clone();
+    let pusher =
+        DbTransportDocPusher::new(db, transport.clone(), coordinator.head_hint_car_authority());
     Node {
         pusher: Arc::new(pusher),
+        store,
+        transport,
+        coordinator,
         article,
         chunks,
         note,
@@ -84,7 +96,7 @@ async fn a_record_is_paired_with_the_chunk_collections_of_its_filtered_parents()
     let node = node().await;
     let mut info = node.record();
 
-    crate::set_chunk_sources(Some(&node.pusher), &mut info);
+    crate::set_chunk_sources(Some(&node.pusher), &mut info).unwrap();
 
     assert_eq!(
         info.chunk_sources,
@@ -106,11 +118,11 @@ async fn removing_a_parent_by_id_removes_its_chunk_collection_too() {
 async fn a_stored_record_drops_the_filter_and_chunk_pairs_of_removed_collections() {
     let node = node().await;
     let mut info = node.record();
-    crate::set_chunk_sources(Some(&node.pusher), &mut info);
+    crate::set_chunk_sources(Some(&node.pusher), &mut info).unwrap();
     node.pusher.persist_replicator_info(&info).await.unwrap();
 
     node.pusher
-        .persist_replicator(PEER, std::slice::from_ref(&node.note))
+        .remove_persisted_collections(PEER, std::slice::from_ref(&node.article))
         .await
         .unwrap();
 
@@ -118,4 +130,52 @@ async fn a_stored_record_drops_the_filter_and_chunk_pairs_of_removed_collections
     assert_eq!(stored.collections, vec![node.note.clone()]);
     assert!(stored.filters.is_empty());
     assert!(stored.chunk_sources.is_empty());
+}
+
+/// A record written before chunk pairs existed: the filter, and no pair.
+async fn store_record_without_pairs(node: &Node) {
+    node.pusher
+        .persist_replicator_info(&node.record())
+        .await
+        .unwrap();
+    assert!(node.stored().await.chunk_sources.is_empty());
+}
+
+#[nuclei::test]
+async fn every_transport_pairs_a_record_from_before_chunk_pairs_when_it_loads_it() {
+    let node = node().await;
+    let old = node.record().to_bytes().unwrap();
+
+    let restored =
+        crate::restored_replicator(Some(&node.pusher), PEER, &old).expect("the record is restored");
+
+    assert_eq!(
+        restored.chunk_sources,
+        [(node.chunks.clone(), node.article.clone())].into()
+    );
+}
+
+#[cfg(any(feature = "iroh", all(feature = "pinc", not(target_arch = "wasm32"))))]
+#[nuclei::test]
+async fn a_restored_record_from_before_chunk_pairs_decides_its_chunks_by_the_parent() {
+    let node = node().await;
+    store_record_without_pairs(&node).await;
+
+    crate::restore_p2p_state(
+        node.store.clone(),
+        &node.transport,
+        &node.coordinator,
+        Some(&node.pusher),
+    )
+    .await;
+
+    let live = node
+        .coordinator
+        .replicators()
+        .get_replicator_info(PEER)
+        .expect("the record is restored");
+    assert_eq!(
+        live.chunk_sources,
+        [(node.chunks.clone(), node.article.clone())].into()
+    );
 }

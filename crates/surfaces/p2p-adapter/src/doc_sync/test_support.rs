@@ -87,7 +87,11 @@ impl TransportDocPusher for StubPusher {
         unimplemented!("not reached by doc-sync tests")
     }
 
-    async fn persist_replicator(&self, _peer_id: &str, _collections: &[String]) -> P2PResult<()> {
+    async fn remove_persisted_collections(
+        &self,
+        _peer_id: &str,
+        _removed: &[String],
+    ) -> P2PResult<()> {
         unimplemented!("not reached by doc-sync tests")
     }
 

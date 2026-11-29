@@ -455,7 +455,7 @@ impl<B: Blockstore + 'static> P2POperations for P2PAdapter<B> {
             collections
         };
         let effective_collections =
-            crate::with_chunk_collections(self.doc_pusher.as_ref(), effective_collections);
+            crate::with_chunk_collections(self.doc_pusher.as_ref(), effective_collections)?;
 
         let mut collection_cids = Vec::new();
         if let Some(ref pusher) = self.doc_pusher {
@@ -507,7 +507,7 @@ impl<B: Blockstore + 'static> P2POperations for P2PAdapter<B> {
             vec![addr_str.to_string()],
             replication_filters.clone(),
         );
-        crate::set_chunk_sources(self.doc_pusher.as_ref(), &mut replicator_info);
+        crate::set_chunk_sources(self.doc_pusher.as_ref(), &mut replicator_info)?;
         replicator_info.last_status_change = chrono::Utc::now();
         let mut replay = if let Some(pusher) = &self.doc_pusher {
             let request = crate::ReplicatorInstallRequest::new(
@@ -623,6 +623,7 @@ impl<B: Blockstore + 'static> P2POperations for P2PAdapter<B> {
 
         // Push registry is CID-keyed; resolve names symmetric with add_replicator.
         let collections = self.resolve_collections_for_remove(collections);
+        let removed = collections.clone();
 
         let fully_deleted = if let Some(ref coordinator) = self.sync_coordinator {
             let transport_peer_id = p2p::transport::PeerId::from(peer_id);
@@ -649,22 +650,16 @@ impl<B: Blockstore + 'static> P2POperations for P2PAdapter<B> {
                     .delete_persisted_replicator(&peer_id.to_string())
                     .await?;
             } else {
-                let remaining = self
-                    .handle
-                    .get_replicator(peer_id)
+                // Only what this removal dropped: an add since then keeps its collections.
+                if let Err(error) = pusher
+                    .remove_persisted_collections(&peer_id.to_string(), &removed)
                     .await
-                    .map_err(|error| P2PError::transport(error.to_string()))?;
-                if let Some(info) = remaining {
-                    if let Err(error) = pusher
-                        .persist_replicator(&peer_id.to_string(), &info.collections)
-                        .await
-                    {
-                        tracing::warn!(
-                            peer_id = %peer_id,
-                            error = %error,
-                            "failed to update persisted replicator"
-                        );
-                    }
+                {
+                    tracing::warn!(
+                        peer_id = %peer_id,
+                        error = %error,
+                        "failed to update persisted replicator"
+                    );
                 }
             }
         }
@@ -709,7 +704,7 @@ impl<B: Blockstore + 'static> P2POperations for P2PAdapter<B> {
             .await?;
 
         if let Some(ref coordinator) = self.sync_coordinator {
-            let topic_ids = crate::with_chunk_collections(self.doc_pusher.as_ref(), collections)
+            let topic_ids = crate::with_chunk_collections(self.doc_pusher.as_ref(), collections)?
                 .into_iter()
                 .map(|collection_name| {
                     if let Some(ref pusher) = self.doc_pusher {
@@ -743,7 +738,7 @@ impl<B: Blockstore + 'static> P2POperations for P2PAdapter<B> {
             .await?;
 
         if let Some(ref coordinator) = self.sync_coordinator {
-            let topic_ids = crate::with_chunk_collections(self.doc_pusher.as_ref(), collections)
+            let topic_ids = crate::with_chunk_collections(self.doc_pusher.as_ref(), collections)?
                 .into_iter()
                 .map(|collection_name| {
                     if let Some(ref pusher) = self.doc_pusher {

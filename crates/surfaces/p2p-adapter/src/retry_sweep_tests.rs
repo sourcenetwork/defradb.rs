@@ -155,7 +155,7 @@ impl TransportDocPusher for ScriptedPusher {
     fn list_collections(&self) -> P2PResult<Vec<String>> {
         unreachable!()
     }
-    async fn persist_replicator(&self, _p: &str, _c: &[String]) -> P2PResult<()> {
+    async fn remove_persisted_collections(&self, _p: &str, _c: &[String]) -> P2PResult<()> {
         unreachable!()
     }
     async fn delete_persisted_replicator(&self, _p: &str) -> P2PResult<()> {

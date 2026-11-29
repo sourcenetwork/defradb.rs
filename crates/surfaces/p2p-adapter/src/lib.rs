@@ -137,19 +137,19 @@ where
 pub fn with_chunk_collections(
     pusher: Option<&Arc<dyn TransportDocPusher>>,
     names: Vec<String>,
-) -> Vec<String> {
+) -> P2PResult<Vec<String>> {
     let Some(pusher) = pusher else {
-        return names;
+        return Ok(names);
     };
     let mut all = names.clone();
     for name in &names {
-        for chunks in pusher.chunk_collections(name) {
+        for chunks in pusher.chunk_collections(name)? {
             if !all.contains(&chunks) {
                 all.push(chunks);
             }
         }
     }
-    all
+    Ok(all)
 }
 
 /// Collection names or IDs to remove, each with its `@chunk` collections, as IDs.
@@ -165,70 +165,125 @@ pub fn collections_to_remove(
     let Some(pusher) = pusher else {
         return collections;
     };
-    // A chunk collection is found by its parent's name, which an ID first resolves to.
-    let names = collections
-        .into_iter()
-        .map(|collection| match pusher.get_collection_name(&collection) {
+    let mut removed =
+        resolve_remove_collections(collections.clone(), |name| pusher.get_collection_id(name));
+    for collection in collections {
+        // The name only finds the chunk collections: a name and an ID can resolve apart.
+        let name = match pusher.get_collection_name(&collection) {
             Ok(Some(name)) => name,
             _ => collection,
-        })
-        .collect();
-    resolve_remove_collections(with_chunk_collections(Some(pusher), names), |name| {
-        pusher.get_collection_id(name)
-    })
+        };
+        let chunks = match pusher.chunk_collections(&name) {
+            Ok(chunks) => chunks,
+            Err(error) => {
+                // The registry still drops a filtered parent's paired chunk collections.
+                tracing::warn!(collection = %name, error = %error, "could not look up the chunk collections to remove");
+                continue;
+            }
+        };
+        for id in chunks
+            .iter()
+            .filter_map(|chunks| pusher.get_collection_id(chunks))
+        {
+            if !removed.contains(&id) {
+                removed.push(id);
+            }
+        }
+    }
+    removed
 }
 
 /// Pairs each `@chunk` collection of a filtered parent in `info` with that parent.
+///
+/// Fails when a lookup fails for a filtered parent with no stored pair, since
+/// its chunk collections would then pass unfiltered.
 #[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
 pub fn set_chunk_sources(
     pusher: Option<&Arc<dyn TransportDocPusher>>,
     info: &mut p2p::ReplicatorInfo,
-) {
+) -> P2PResult<()> {
     let Some(pusher) = pusher else {
-        return;
+        return Ok(());
     };
     pair_chunk_sources(info, |parent_id| {
-        let Ok(Some(name)) = pusher.get_collection_name(parent_id) else {
-            return None;
+        let Some(name) = pusher.get_collection_name(parent_id)? else {
+            return Ok(None);
         };
         pusher
-            .chunk_collections(&name)
+            .chunk_collections(&name)?
             .iter()
-            .map(|chunks| pusher.get_collection_id(chunks))
-            .collect()
-    });
+            .map(|chunks| {
+                pusher.get_collection_id(chunks).ok_or_else(|| {
+                    P2PError::not_found(format!(
+                        "chunk collection '{chunks}' of '{name}' not found"
+                    ))
+                })
+            })
+            .collect::<P2PResult<Vec<_>>>()
+            .map(Some)
+    })
+}
+
+/// A persisted replicator record as a restart loads it, paired again with its
+/// chunk collections, or `None` when it can't be read or paired.
+#[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
+pub fn restored_replicator(
+    pusher: Option<&Arc<dyn TransportDocPusher>>,
+    peer_id: &str,
+    bytes: &[u8],
+) -> Option<p2p::ReplicatorInfo> {
+    let mut replicator = match p2p::ReplicatorInfo::from_bytes(bytes) {
+        Ok(replicator) => replicator,
+        Err(error) => {
+            tracing::warn!(peer_id, error = %error, "failed to decode persisted P2P replicator");
+            return None;
+        }
+    };
+    // A record from before chunk pairs has none, so they come from the schema.
+    if let Err(error) = set_chunk_sources(pusher, &mut replicator) {
+        tracing::error!(peer_id, error = %error, "persisted P2P replicator not restored");
+        return None;
+    }
+    Some(replicator)
 }
 
 #[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
-fn pair_chunk_sources<F>(info: &mut p2p::ReplicatorInfo, chunk_ids_of: F)
+fn pair_chunk_sources<F>(info: &mut p2p::ReplicatorInfo, chunk_ids_of: F) -> P2PResult<()>
 where
-    F: Fn(&str) -> Option<Vec<String>>,
+    F: Fn(&str) -> P2PResult<Option<Vec<String>>>,
 {
     let mut pairs: Vec<(String, String)> = Vec::new();
     for parent in info.filters.keys() {
-        match chunk_ids_of(parent) {
-            Some(chunk_ids) => {
+        let error = match chunk_ids_of(parent) {
+            Ok(Some(chunk_ids)) => {
                 pairs.extend(chunk_ids.into_iter().map(|chunks| (chunks, parent.clone())));
+                continue;
             }
-            None => {
-                // Dropping the stored pair would let every chunk of this parent through.
-                let stored: Vec<(String, String)> = info
-                    .chunk_sources
-                    .iter()
-                    .filter(|(_, source)| *source == parent)
-                    .map(|(chunks, source)| (chunks.clone(), source.clone()))
-                    .collect();
-                tracing::warn!(
-                    peer_id = %info.peer_id_str(),
-                    collection_id = %parent,
-                    kept = stored.len(),
-                    "could not look up the chunk collections of a filtered collection; keeping its stored chunk pairs"
-                );
-                pairs.extend(stored);
-            }
+            Ok(None) => None,
+            Err(error) => Some(error),
+        };
+        // Dropping the stored pair would let every chunk of this parent through.
+        let stored: Vec<(String, String)> = info
+            .chunk_sources
+            .iter()
+            .filter(|(_, source)| *source == parent)
+            .map(|(chunks, source)| (chunks.clone(), source.clone()))
+            .collect();
+        if let Some(error) = error.filter(|_| stored.is_empty()) {
+            return Err(P2PError::internal(format!(
+                "could not look up the chunk collections of filtered collection '{parent}', so its chunks can't be filtered: {error}"
+            )));
         }
+        tracing::warn!(
+            peer_id = %info.peer_id_str(),
+            collection_id = %parent,
+            kept = stored.len(),
+            "could not look up the chunk collections of a filtered collection; keeping its stored chunk pairs"
+        );
+        pairs.extend(stored);
     }
     info.set_chunk_sources(pairs);
+    Ok(())
 }
 
 /// Collections that need an initial document replay when adding a replicator.
@@ -586,12 +641,58 @@ mod resolve_remove_collections_tests {
         )
         .with_chunk_sources([("cid-chunks".to_string(), "cid-article".to_string())]);
 
-        super::pair_chunk_sources(&mut info, |_| None);
+        super::pair_chunk_sources(&mut info, |_| {
+            Err(super::P2PError::Internal("lookup failed".into()))
+        })
+        .unwrap();
 
         assert_eq!(
             info.chunk_sources.get("cid-chunks").map(String::as_str),
             Some("cid-article")
         );
+    }
+
+    #[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
+    #[test]
+    fn a_failed_chunk_lookup_with_no_stored_pair_refuses_the_record() {
+        let ids = vec!["cid-article".to_string(), "cid-chunks".to_string()];
+        let mut info = replicator(
+            &ids,
+            p2p::ReplicationFilters::from([(
+                "cid-article".to_string(),
+                p2p::ReplicationFilter::new("kind".to_string(), serde_json::json!("public")),
+            )]),
+        );
+
+        let error = super::pair_chunk_sources(&mut info, |_| {
+            Err(super::P2PError::Internal("lookup failed".into()))
+        })
+        .unwrap_err();
+
+        assert!(
+            error.to_string().contains(
+                "could not look up the chunk collections of filtered collection 'cid-article', so its chunks can't be filtered"
+            ),
+            "{error}"
+        );
+    }
+
+    #[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
+    #[test]
+    fn a_parent_that_is_not_here_keeps_its_stored_pair() {
+        let ids = vec!["cid-article".to_string(), "cid-chunks".to_string()];
+        let mut info = replicator(
+            &ids,
+            p2p::ReplicationFilters::from([(
+                "cid-article".to_string(),
+                p2p::ReplicationFilter::new("kind".to_string(), serde_json::json!("public")),
+            )]),
+        )
+        .with_chunk_sources([("cid-chunks".to_string(), "cid-article".to_string())]);
+
+        super::pair_chunk_sources(&mut info, |_| Ok(None)).unwrap();
+
+        assert!(info.is_filtered_chunk("cid-chunks"));
     }
 
     fn replicator(collections: &[String], filters: p2p::ReplicationFilters) -> p2p::ReplicatorInfo {
