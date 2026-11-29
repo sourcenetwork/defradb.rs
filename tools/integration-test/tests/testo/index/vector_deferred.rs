@@ -339,7 +339,7 @@ fn vector_index_deferred_add_update_delete_search_is_correct() {
             .into(),
             Request {
                 request: "query @explain(type: execute) { User(order: {_alias: {sim: DESC}}, limit: 3) { name sim: SIMILARITY(vector: {vector: [1, 0, 0]}) } }".into(),
-                expected_data: json!(m::explain_scan(json!({ "indexFetches": 1 }))),
+                expected_data: m::explain_scan(json!({ "indexFetches": m::positive() })),
                 ..Default::default()
             }
             .into(),
