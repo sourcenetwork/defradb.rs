@@ -122,7 +122,7 @@ where
             return Ok(None);
         };
         if let Some(codes) = &self.codes {
-            codes.insert(id, code.to_vec());
+            codes.insert_at(id, std::borrow::Cow::Borrowed(&code), None);
         }
         Ok(Some(Presence::Read(code)))
     }

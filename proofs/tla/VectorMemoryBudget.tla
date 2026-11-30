@@ -17,6 +17,9 @@
 \*     a miss, if the budget has room. A reload can also stop half way (an
 \*     error, or the search was cancelled).
 \*
+\* This model follows one live index. VectorCacheReclamation.tla follows
+\* the separate decisions to evict a cold table or detach a dropped index.
+\*
 \* What must never happen:
 \*   1. the caches hold more than the budget - INV_BudgetHolds;
 \*   2. the counter disagrees with what the caches hold, so room leaks away or

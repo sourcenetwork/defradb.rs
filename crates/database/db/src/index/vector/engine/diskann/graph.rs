@@ -25,6 +25,12 @@ pub(super) struct Visit {
     pub code: Vec<u8>,
 }
 
+#[derive(Default)]
+struct CodeReads {
+    generation: Option<u64>,
+    refused: usize,
+}
+
 fn by_distance(a: &Visit, b: &Visit) -> std::cmp::Ordering {
     a.distance
         .total_cmp(&b.distance)
@@ -36,6 +42,15 @@ impl<S: VectorNodeStore> DiskAnn<S> {
     /// or their own keys when codes are resident. A neighbour whose code is
     /// gone was consolidated away and is left out.
     pub(super) async fn record(&self, m: usize, id: NodeId) -> Result<Option<Record>> {
+        self.read_record(m, id, &mut CodeReads::default()).await
+    }
+
+    async fn read_record(
+        &self,
+        m: usize,
+        id: NodeId,
+        reads: &mut CodeReads,
+    ) -> Result<Option<Record>> {
         let key = codec::record_key(id);
         let Some(bytes) = self.store().get_aux(codec::GRAPH, &key).await? else {
             return Ok(None);
@@ -43,12 +58,12 @@ impl<S: VectorNodeStore> DiskAnn<S> {
         if !self.params.resident_codes {
             return codec::decode_record(&bytes, m).map(Some);
         }
-        let Some(code) = self.code(id).await? else {
+        let Some(code) = self.read_code(id, reads).await? else {
             return Ok(None);
         };
         let mut neighbors = Vec::new();
         for neighbor in codec::decode_ids(&bytes)? {
-            if let Some(code) = self.code(neighbor).await? {
+            if let Some(code) = self.read_code(neighbor, reads).await? {
                 neighbors.push((neighbor, code));
             }
         }
@@ -58,12 +73,18 @@ impl<S: VectorNodeStore> DiskAnn<S> {
     /// Calls `visit` with each of a node's edges and its code, borrowed from
     /// the record where the record carries codes. False when the node has no
     /// record.
-    async fn each_edge<F>(&self, m: usize, id: NodeId, mut visit: F) -> Result<bool>
+    async fn each_edge<F>(
+        &self,
+        m: usize,
+        id: NodeId,
+        reads: &mut CodeReads,
+        mut visit: F,
+    ) -> Result<bool>
     where
         F: FnMut(NodeId, Cow<'_, [u8]>),
     {
         if self.params.resident_codes {
-            let Some(record) = self.record(m, id).await? else {
+            let Some(record) = self.read_record(m, id, reads).await? else {
                 return Ok(false);
             };
             for (id, code) in record.neighbors {
@@ -96,7 +117,15 @@ impl<S: VectorNodeStore> DiskAnn<S> {
     }
 
     pub(super) async fn code(&self, id: NodeId) -> Result<Option<Vec<u8>>> {
-        if let Some(code) = self.codes.as_ref().and_then(|codes| codes.get(id)) {
+        self.read_code(id, &mut CodeReads::default()).await
+    }
+
+    async fn read_code(&self, id: NodeId, reads: &mut CodeReads) -> Result<Option<Vec<u8>>> {
+        if let Some(code) = self
+            .codes
+            .as_ref()
+            .and_then(|codes| codes.get_at(id, reads.generation))
+        {
             return Ok(Some(code));
         }
         let code = self
@@ -105,7 +134,8 @@ impl<S: VectorNodeStore> DiskAnn<S> {
             .await?
             .map(|code| code.to_vec());
         if let (Some(codes), Some(code)) = (&self.codes, &code) {
-            codes.insert(id, code.clone());
+            reads.refused +=
+                usize::from(!codes.insert_at(id, Cow::Borrowed(code), reads.generation));
         }
         Ok(code)
     }
@@ -138,15 +168,16 @@ impl<S: VectorNodeStore> DiskAnn<S> {
     /// expansions, so what a walk holds is bounded by `l` and `R`, never by
     /// the corpus: the frontier keeps `l`, and `seen`, `expanded` and the
     /// visited list grow only per expansion.
-    pub(super) async fn walk(
+    async fn walk(
         &self,
         pq: &ProductQuantizer,
         entry: NodeId,
         table: &[f32],
         l: usize,
+        reads: &mut CodeReads,
     ) -> Result<Vec<Visit>> {
         let m = pq.code_len();
-        let Some(start) = self.record(m, entry).await? else {
+        let Some(start) = self.read_record(m, entry, reads).await? else {
             return Ok(Vec::new());
         };
         let mut frontier = vec![Visit {
@@ -174,7 +205,7 @@ impl<S: VectorNodeStore> DiskAnn<S> {
                 .then(|| (frontier[l - 1].distance, frontier[l - 1].id));
             let mut added = Vec::new();
             let found = self
-                .each_edge(m, next.id, |id, code| {
+                .each_edge(m, next.id, reads, |id, code| {
                     if !seen.insert(id) {
                         return;
                     }
@@ -239,7 +270,13 @@ impl<S: VectorNodeStore> DiskAnn<S> {
         };
         let table = pq.distance_table(vector);
         let visited = self
-            .walk(pq, entry, &table, self.params.l_build as usize)
+            .walk(
+                pq,
+                entry,
+                &table,
+                self.params.l_build as usize,
+                &mut CodeReads::default(),
+            )
             .await?;
         let neighbors = self.prune(
             pq,
@@ -489,11 +526,23 @@ impl<S: VectorNodeStore> DiskAnn<S> {
         let table = pq.distance_table(&prepared);
 
         let graph = self.graph_state().await?;
+        let activity = self
+            .codes
+            .as_ref()
+            .filter(|_| self.params.resident_codes)
+            .and_then(|cache| cache.search());
         self.refresh_codes(graph.generation).await?;
+        let mut reads = CodeReads {
+            generation: Some(graph.generation),
+            refused: 0,
+        };
         let mut candidates = match graph.entry {
-            Some(entry) => self.walk(&pq, entry, &table, l).await?,
+            Some(entry) => self.walk(&pq, entry, &table, l, &mut reads).await?,
             None => Vec::new(),
         };
+        if let Some(activity) = activity {
+            activity.finish(reads.refused);
+        }
         self.pending_candidates(&pq, &table, graph.generation, &mut candidates)
             .await?;
         candidates.sort_by(by_distance);

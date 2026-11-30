@@ -146,7 +146,7 @@
 \*                64 MiB cap is published as an oversized marker that is
 \*                never read as cover, so it acts as no cache: the log read
 \*                of the last rule
-\*   Evict        cache.rs CodeCaches::evict and evict_collection: an index
+\*   Evict        reclamation.rs CodeCaches::evict and evict_collection: an index
 \*                or collection drop forgets the cache, at any moment, even
 \*                while searches that loaded it are still running
 EXTENDS Naturals, Integers, FiniteSets, Sequences, TLC

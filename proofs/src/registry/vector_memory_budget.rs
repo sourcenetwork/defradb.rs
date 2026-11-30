@@ -24,7 +24,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Vector memory budget",
-        name: "INV_ClaimLostOnlyToNewer / INV_NoTakeAfterLoss / INV_NoClaimClearedByStaleAbandon — only one search reloads a generation, a reload loses its claim only to a newer generation, and a stale reload neither takes a later code nor clears the newer claim",
+        name: "INV_ClaimLostOnlyToNewer / INV_NoTakeAfterLoss / INV_NoClaimClearedByStaleAbandon — for a live index only one search reloads a generation, a reload loses its claim only to a newer generation, and a stale reload neither takes a later code nor clears the newer claim",
         axis: Tla,
         anchor: "crates/database/db/src/index/vector/engine/diskann/reload.rs Reload::begin, Reload::owned, Reload::finish; crates/database/db/src/index/vector/engine/diskann/cache.rs Claim, CodeCache::next_ticket, CodeCache::replace_charged",
         model_ref: "MC_VectorMemoryBudget_Green.cfg (GREEN) / MC_VectorMemoryBudget_Red_NoSingleFlight.cfg / MC_VectorMemoryBudget_Red_StaleFinish.cfg / MC_VectorMemoryBudget_Red_StepAfterLoss.cfg / MC_VectorMemoryBudget_Red_StaleAbandon.cfg (RED)",

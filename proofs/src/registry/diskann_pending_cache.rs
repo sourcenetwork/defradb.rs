@@ -53,7 +53,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "DiskANN pending cache",
         name: "Evict — forgetting the pending cache at any moment, as an index or collection drop does, keeps every search's candidates complete and scored by their newest entry",
         axis: Tla,
-        anchor: "crates/database/db/src/index/vector/engine/diskann/cache.rs CodeCaches::evict, evict_collection; crates/database/db/src/collection/ops/delete.rs delete_collection_as; crates/database/db/src/collection/ops/version.rs delete_collection_version_as",
+        anchor: "crates/database/db/src/index/vector/engine/diskann/reclamation.rs CodeCaches::evict, evict_collection; crates/database/db/src/collection/ops/delete.rs delete_collection_as; crates/database/db/src/collection/ops/version.rs delete_collection_version_as",
         model_ref: "MC_PendingCache_Green_Evict.cfg (GREEN)",
         tiers: &[Contract],
         bound_by: "crates/database/db/tests/vector/diskann_pending_cache.rs evicting_drops_only_the_named_caches",

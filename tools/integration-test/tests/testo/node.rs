@@ -5,5 +5,6 @@ mod identity;
 mod identity_only;
 mod openapi_document;
 mod resolver;
+mod vector_cache_reclamation;
 mod vector_memory_budget;
 mod version;

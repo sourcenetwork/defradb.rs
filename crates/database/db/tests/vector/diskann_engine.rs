@@ -309,6 +309,7 @@ pub(super) struct Counting {
     inner: MemoryNodeStore,
     record_reads: std::sync::atomic::AtomicUsize,
     code_visits: std::sync::atomic::AtomicUsize,
+    code_reads: std::sync::atomic::AtomicUsize,
 }
 
 impl Counting {
@@ -317,7 +318,12 @@ impl Counting {
             inner: MemoryNodeStore::new(),
             record_reads: std::sync::atomic::AtomicUsize::new(0),
             code_visits: std::sync::atomic::AtomicUsize::new(0),
+            code_reads: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    pub(super) fn code_reads(&self) -> usize {
+        self.code_reads.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub(super) fn code_visits(&self) -> usize {
@@ -364,6 +370,9 @@ impl VectorNodeStore for Counting {
     ) -> db::index::error::Result<Option<bytes::Bytes>> {
         if kind == codec::GRAPH {
             self.record_reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        } else if kind == codec::CODE {
+            self.code_reads
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         self.inner.get_aux(kind, key).await
