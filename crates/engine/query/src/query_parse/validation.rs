@@ -474,6 +474,7 @@ mod tests {
                 document_mapping: DocumentMapping::new(),
                 encrypt_doc: false,
                 encrypt_fields: vec![],
+                async_embeddings: false,
             };
             let op = ParsedOperation::Mutation {
                 mutations: vec![mutation],
@@ -510,6 +511,7 @@ mod tests {
             document_mapping: DocumentMapping::new(),
             encrypt_doc: false,
             encrypt_fields: encrypt_fields.iter().map(|f| f.to_string()).collect(),
+            async_embeddings: false,
         };
         let op = ParsedOperation::Mutation {
             mutations: vec![mutation],

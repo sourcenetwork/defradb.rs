@@ -7,6 +7,7 @@ mod add {
         mod pncounter;
     }
     mod embeddings {
+        mod asynchronous;
         mod embedding;
     }
     mod field_kinds {
@@ -95,6 +96,7 @@ mod update {
         mod pncounter;
     }
     mod embeddings {
+        mod asynchronous;
         mod embedding;
     }
     mod field_kinds {

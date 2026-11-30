@@ -177,6 +177,12 @@ pub(super) fn parse_field_to_mutation(
                 }
             }
 
+            (_, "asyncEmbeddings") => {
+                if let Value::Boolean(async_embeddings) = arg_value {
+                    mutation.async_embeddings = *async_embeddings;
+                }
+            }
+
             // Unknown argument
             _ => {
                 return Err(QueryError::parse(format!(

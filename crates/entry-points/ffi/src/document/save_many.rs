@@ -39,6 +39,7 @@ pub unsafe fn defra_document_save_many(
                 .collect(),
             // The call's signer already holds `opts.enable_signing` (DocumentCall::begin).
             enable_signing: None,
+            async_embeddings: false,
         };
         let target = call.target().clone();
         ffi_async!(target &target, {

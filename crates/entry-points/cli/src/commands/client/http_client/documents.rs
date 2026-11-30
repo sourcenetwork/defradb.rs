@@ -258,6 +258,9 @@ fn add_params(options: &AddOptions) -> Vec<(&'static str, String)> {
     if !options.encrypted_fields.is_empty() {
         query.push(("encryptFields", options.encrypted_fields.join(",")));
     }
+    if options.async_embeddings {
+        query.push(("asyncEmbeddings", "true".to_owned()));
+    }
     query
 }
 

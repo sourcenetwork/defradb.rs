@@ -54,7 +54,8 @@ where
 fn signed(mut request: QueryRequest, options: &AddOptions) -> QueryRequest {
     request.context = request
         .context
-        .with_signing_override(options.enable_signing);
+        .with_signing_override(options.enable_signing)
+        .with_async_embeddings(options.async_embeddings);
     request
 }
 

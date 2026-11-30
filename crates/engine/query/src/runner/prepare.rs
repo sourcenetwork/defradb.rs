@@ -192,7 +192,8 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             let context = self
                 .context()
                 .into_owned()
-                .or_encryption(mutation.encryption());
+                .or_encryption(mutation.encryption())
+                .with_async_embeddings(mutation.async_embeddings);
             if mutation.mutation_type == MutationType::Add {
                 let docs = self
                     .build_create_inputs(mutation, collection)?
@@ -329,45 +330,50 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                             entry.updates.insert(id.to_string(), Arc::clone(write));
                         }
                         if let Some(id) = doc.id().map(ToString::to_string) {
-                            let mut embeddings = Vec::new();
-                            for embedding in &collection.vector_embeddings {
-                                if modified.contains(&embedding.field_name)
-                                    || !embedding
+                            if !context.async_embeddings() {
+                                let mut embeddings = Vec::new();
+                                for embedding in &collection.vector_embeddings {
+                                    if modified.contains(&embedding.field_name)
+                                        || !embedding
+                                            .fields
+                                            .iter()
+                                            .any(|source| modified.contains(source))
+                                    {
+                                        continue;
+                                    }
+                                    let Some(value) = doc.get(&embedding.field_name).cloned()
+                                    else {
+                                        continue;
+                                    };
+                                    let Some(request) = mutator
+                                        .prepared_embedding_request(
+                                            &mutation.collection_name,
+                                            &embedding.field_name,
+                                            &doc,
+                                        )
+                                        .await?
+                                    else {
+                                        continue;
+                                    };
+                                    let dependencies = embedding
                                         .fields
                                         .iter()
-                                        .any(|source| modified.contains(source))
-                                {
-                                    continue;
+                                        .filter_map(|field| {
+                                            doc.get(field)
+                                                .cloned()
+                                                .map(|value| (field.clone(), value))
+                                        })
+                                        .collect();
+                                    embeddings.push(crate::prepared::PreparedEmbedding {
+                                        field: embedding.field_name.clone(),
+                                        value,
+                                        dependencies,
+                                        request,
+                                    });
                                 }
-                                let Some(value) = doc.get(&embedding.field_name).cloned() else {
-                                    continue;
-                                };
-                                let Some(request) = mutator
-                                    .prepared_embedding_request(
-                                        &mutation.collection_name,
-                                        &embedding.field_name,
-                                        &doc,
-                                    )
-                                    .await?
-                                else {
-                                    continue;
-                                };
-                                let dependencies = embedding
-                                    .fields
-                                    .iter()
-                                    .filter_map(|field| {
-                                        doc.get(field).cloned().map(|value| (field.clone(), value))
-                                    })
-                                    .collect();
-                                embeddings.push(crate::prepared::PreparedEmbedding {
-                                    field: embedding.field_name.clone(),
-                                    value,
-                                    dependencies,
-                                    request,
-                                });
-                            }
-                            if !embeddings.is_empty() {
-                                entry.embeddings.insert(id.clone(), embeddings);
+                                if !embeddings.is_empty() {
+                                    entry.embeddings.insert(id.clone(), embeddings);
+                                }
                             }
                             documents.push((mutation.collection_name.clone(), id, Some(doc)));
                         }

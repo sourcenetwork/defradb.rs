@@ -26,6 +26,17 @@ fn test_parse_create_mutation() {
 }
 
 #[test]
+fn test_parse_async_embeddings_argument() {
+    let query = r#"mutation {
+        add_Users(input: [{name: "Alice"}], asyncEmbeddings: true) { _docID }
+    }"#;
+
+    let mutations = parse_mutations(query).unwrap();
+
+    assert!(mutations[0].async_embeddings);
+}
+
+#[test]
 fn test_parse_create_multiple_documents() {
     let query = r#"
         mutation {

@@ -176,19 +176,21 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
         let mut first_miss = None;
         let mut prepared = Vec::with_capacity(docs.len());
         for mut doc in docs {
-            match pipeline::embed(
-                &self.db,
-                &collection,
-                &mut doc,
-                self.prepared_inputs.as_ref(),
-            )
-            .await
-            {
-                Ok(()) => {}
-                Err(query::error::QueryError::NeedsInput(request)) => {
-                    first_miss.get_or_insert(request);
+            if !context.async_embeddings() {
+                match pipeline::embed(
+                    &self.db,
+                    &collection,
+                    &mut doc,
+                    self.prepared_inputs.as_ref(),
+                )
+                .await
+                {
+                    Ok(()) => {}
+                    Err(query::error::QueryError::NeedsInput(request)) => {
+                        first_miss.get_or_insert(request);
+                    }
+                    Err(error) => return Err(error),
                 }
-                Err(error) => return Err(error),
             }
             prepared.push(doc);
         }

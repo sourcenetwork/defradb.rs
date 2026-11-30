@@ -26,6 +26,54 @@ Omitted fields take their `@default(value: ...)` for Boolean, DateTime, String, 
 
 Creating a document whose content matches an existing one (including two all-default documents, or JSON objects whose keys differ only in order) fails with `a document with the given ID already exists`, because the docID is derived deterministically from content.
 
+# `defra.mutation.embeddings.async`: Embeddings can be generated after a write commits
+
+- **Parents:** ["go.mutation.embeddings"]
+
+An add, update or upsert mutation takes optional `asyncEmbeddings: Boolean`; collection document adds take `asyncEmbeddings` as an HTTP query parameter, and `defradb client document add` takes `--async-embeddings`. Without it, embedding generation remains synchronous and a provider failure fails the mutation.
+
+# `defra.mutation.embeddings.async.default`: Synchronous embedding generation is the default
+
+- **Parents:** ["defra.mutation.embeddings.async"]
+- **Scenarios:** ["mutation.add.embeddings.asynchronous.a_provider_failure_fails_a_write_without_the_async_option"]
+
+An add without `asyncEmbeddings` still asks the provider before committing; when the provider fails with `embedding provider returned 500 Internal Server Error`, the add fails with `embedding error: embedding provider returned 500 Internal Server Error` and stores no document.
+
+# `defra.mutation.embeddings.async.deferred`: A deferred embedding lands after the write
+
+- **Parents:** ["defra.mutation.embeddings.async"]
+- **Scenarios:** ["mutation.add.embeddings.asynchronous.a_document_written_with_async_embeddings_becomes_searchable"]
+
+With `asyncEmbeddings: true`, the document write commits without calling the embedding provider and the add returns its `_docID`; selecting the embedding field before the provider answers can see it absent. Once the provider answers, the node writes the vector in a later transaction and the document's similarity query returns it. The vector is written only if the source fields and the vector the write left in place are still the current ones, so a later explicit vector or update is never overwritten by an older embedding answer.
+
+# `defra.mutation.embeddings.async.retry`: A provider failure does not fail the committed write
+
+- **Parents:** ["defra.mutation.embeddings.async"]
+- **Scenarios:** ["mutation.add.embeddings.asynchronous.a_provider_failure_leaves_the_write_committed_and_is_retried"]
+
+When an async write commits and its provider then returns `embedding provider returned 500 Internal Server Error`, the write stays committed and queryable, the entry stays pending, and the node logs a warning. Once the provider answers successfully, a later sweep writes the vector and makes the document searchable, without another document write.
+
+# `defra.mutation.embeddings.async.upsert`: An async upsert creates before embedding
+
+- **Parents:** ["defra.mutation.embeddings.async"]
+- **Scenarios:** ["mutation.add.embeddings.asynchronous.an_async_upsert_creates_the_document_before_the_vector"]
+
+An upsert with no matching document and `asyncEmbeddings: true` creates the document without waiting for the provider. A provider failure leaves the document committed and queryable, and a successful retry writes the vector after the provider recovers.
+
+# `defra.mutation.embeddings.async.restart`: Pending embeddings survive a restart
+
+- **Parents:** ["defra.mutation.embeddings.async"]
+- **Scenarios:** ["mutation.add.embeddings.asynchronous.pending_embedding_survives_a_restart"]
+
+An async write whose provider has not answered remains in the durable pending log when the node stops and starts again with the same data directory, and a successful provider answer after the restart writes its vector.
+
+# `defra.mutation.embeddings.async.update`: An async update replaces the old vector later
+
+- **Parents:** ["defra.mutation.embeddings.async"]
+- **Scenarios:** ["mutation.update.embeddings.asynchronous.an_update_clears_the_old_vector_and_embeds_after_commit"]
+
+An update naming a source field with `asyncEmbeddings: true` commits with the embedding field set to null before the provider is called. Once the provider answers for the updated source text, the vector is written in a later transaction and the document scores with the new vector.
+
 # `go.mutation.unknown_field`: Writing a field the collection does not have
 
 - **Parents:** ["go.mutation"]

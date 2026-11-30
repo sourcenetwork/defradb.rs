@@ -62,6 +62,9 @@ struct Fields {
     verified_document: Option<String>,
     encryption: Option<EncryptionConfig>,
     signing: Option<SigningConfig>,
+    /// Whether this request defers generated embeddings until after its write
+    /// commits.
+    async_embeddings: bool,
     /// Go's per-operation `EnableSigning`: `Some(false)` writes this
     /// request's blocks unsigned whatever key it carries.
     signing_override: Option<bool>,
@@ -190,6 +193,7 @@ impl RequestContext {
                 .take()
                 .or_else(|| ambient.0.encryption.clone());
             fields.signing = fields.signing.take().or_else(|| ambient.0.signing.clone());
+            fields.async_embeddings |= ambient.0.async_embeddings;
             fields.batch_session = fields
                 .batch_session
                 .take()
@@ -361,6 +365,20 @@ impl RequestContext {
         self.with_signing(signing).with_batch_session(batch_session)
     }
 
+    /// This context deferring generated embeddings until after its write
+    /// commits.
+    #[must_use]
+    pub fn with_async_embeddings(mut self, async_embeddings: bool) -> Self {
+        Arc::make_mut(&mut self.0).async_embeddings = async_embeddings;
+        self
+    }
+
+    /// Whether this request defers generated embeddings until after its write
+    /// commits.
+    pub fn async_embeddings(&self) -> bool {
+        self.0.async_embeddings
+    }
+
     /// The batch signing session the CIDs of the blocks this request commits
     /// are collected into (see [`crate::batch_signing`]), if it runs in one.
     pub fn batch_session(&self) -> Option<&str> {
@@ -478,6 +496,7 @@ impl fmt::Debug for RequestContext {
                 "signing",
                 &self.0.signing.as_ref().map(|signing| signing.key_type),
             )
+            .field("async_embeddings", &self.0.async_embeddings)
             .field("batch_session", &self.0.batch_session)
             .field("creator", &self.0.creator)
             .field("txn", &self.0.txn)

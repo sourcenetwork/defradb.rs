@@ -363,13 +363,15 @@ impl<S: Store + 'static> DocMutator for AutoCommitMutator<S> {
         docs: Vec<Document>,
     ) -> query::error::Result<Vec<Document>> {
         let collection = self.get_collection_or_err(collection_name)?;
-        crate::search::embedding::prefetch_embeddings(
-            self.db.remote_inputs().embeddings(),
-            &collection.schema().vector_embeddings,
-            &docs,
-            &self.db.options().embedding_config(),
-        )
-        .await;
+        if !context.async_embeddings() {
+            crate::search::embedding::prefetch_embeddings(
+                self.db.remote_inputs().embeddings(),
+                &collection.schema().vector_embeddings,
+                &docs,
+                &self.db.options().embedding_config(),
+            )
+            .await;
+        }
         query::mutator::prepare_each(self, context, collection_name, docs).await
     }
 

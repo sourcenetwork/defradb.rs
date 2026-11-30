@@ -610,6 +610,7 @@ where
         database.clone().start_vector_rebuild_task(),
         database.clone().start_downsample_task(),
         database.clone().start_deferred_index_task(),
+        database.clone().start_async_embedding_task(),
     ]));
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(replay) = database.clone().start_parked_replay() {

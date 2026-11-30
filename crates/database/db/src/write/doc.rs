@@ -551,6 +551,7 @@ impl<S: Store + 'static> DocMutator for DbDocMutator<S> {
             &heads,
             query::update_parts::Run::First,
             &self.prepared_inputs,
+            context,
         )
         .await?;
         let update_pipeline::Updated {

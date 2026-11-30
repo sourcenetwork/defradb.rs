@@ -714,7 +714,23 @@ impl<S: Store + 'static> crate::AutoCommitMutator<S> {
         mut modified_fields: Option<RapidHashSet<String>>,
     ) -> query::error::Result<Document> {
         let collection = self.get_collection_or_err(collection_name)?;
-        let generated_embeddings = if let Some(fields) = modified_fields.as_mut() {
+        let generated_embeddings = if context.async_embeddings() {
+            if let Some(fields) = modified_fields.as_mut() {
+                for embedding in &collection.schema().vector_embeddings {
+                    if !fields.contains(&embedding.field_name)
+                        && embedding
+                            .fields
+                            .iter()
+                            .any(|source| fields.contains(source))
+                    {
+                        fields.insert(embedding.field_name.clone());
+                        doc.set(&embedding.field_name, document::NormalValue::Null)
+                            .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
+                    }
+                }
+            }
+            Vec::new()
+        } else if let Some(fields) = modified_fields.as_mut() {
             let generated = crate::search::embedding::set_embedding_with(
                 self.db.remote_inputs().embeddings(),
                 &collection.schema().vector_embeddings,

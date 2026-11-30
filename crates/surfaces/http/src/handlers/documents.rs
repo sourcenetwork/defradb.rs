@@ -93,6 +93,8 @@ pub struct AddParams {
     encrypt_fields: Option<String>,
     #[serde(default, rename = "enableSigning")]
     enable_signing: Option<String>,
+    #[serde(default, rename = "asyncEmbeddings")]
+    async_embeddings: Option<String>,
 }
 
 /// Go's `enableSigning` query parameter: the write's own signing choice.
@@ -102,8 +104,8 @@ pub struct SigningParams {
     enable_signing: Option<String>,
 }
 
-/// `enableSigning` as a choice; absent follows the node. Parsed as Go's
-/// `strconv.ParseBool` parses it, refusing what that refuses.
+/// A boolean query parameter parsed as Go's `strconv.ParseBool`; absent
+/// leaves the caller's surrounding choice in place.
 fn signing_choice(value: Option<&str>) -> Result<Option<bool>, HttpError> {
     match value {
         None => Ok(None),
@@ -119,6 +121,7 @@ impl AddParams {
     fn options(&self) -> Result<AddOptions, HttpError> {
         Ok(AddOptions {
             enable_signing: signing_choice(self.enable_signing.as_deref())?,
+            async_embeddings: signing_choice(self.async_embeddings.as_deref())?.unwrap_or_default(),
             encrypt_doc: self.encrypt.as_deref() == Some("true"),
             encrypted_fields: self
                 .encrypt_fields

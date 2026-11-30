@@ -1,5 +1,6 @@
 //! Vector search, embeddings and hybrid BM25 + dense retrieval.
 
+pub(crate) mod async_embedding;
 mod config;
 pub mod dense;
 pub mod embedding;

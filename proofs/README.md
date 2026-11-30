@@ -101,7 +101,7 @@ it exactly or check a scaled-down instance of it.
 `constants::every_constant_agrees` fails when the code, a restating model or the
 table disagree.
 
-### Realized status — all 22 families bound
+### Realized status — all modeled families bound
 
 **19 behavioral tests** (driven against fresh `target/debug/defradb`, each break-tested
 for non-vacuity), **2 Lean-axis contract bindings**, **8 honest Boundaries** (one,
