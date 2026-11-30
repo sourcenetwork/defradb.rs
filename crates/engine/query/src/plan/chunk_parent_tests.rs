@@ -4,6 +4,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chunk_split::hash::text_hash as hash;
 use chunk_split::split::{split, ChunkConfig};
+use cid::Cid;
 use document::{DocID, Document, NormalValue};
 use schema::{
     CType, ChunkSource, ChunkedField, CollectionBuilder, CollectionVersion, FieldDescription,
@@ -13,6 +14,7 @@ use schema::{
 use crate::doc_stream::DocStream;
 use crate::fetcher::{DocFetcher, FetchByIdsResult, IndexScanEntry, IndexScanResult};
 use crate::plan::chunk_gate::ChunkGate;
+use crate::plan::ChunkCutCache;
 use crate::planner::IndexScanType;
 use crate::test_utils::MockFetcher;
 
@@ -263,6 +265,7 @@ impl Store {
             Some(&parents_with(chunked)),
             None,
             None,
+            Default::default(),
         )
     }
 
@@ -340,18 +343,64 @@ fn a_gate_without_a_fetcher_or_parent_shows_no_chunk() {
         let store = Store::new(Some("Some text."));
         let chunk = store.chunk(&text, &hash(&text));
         let fetcher: Arc<dyn DocFetcher> = store.fetcher.clone();
-        let no_parent = ChunkGate::new(Some(fetcher), &chunks(), None, None, None);
+        let no_parent = ChunkGate::new(
+            Some(fetcher),
+            &chunks(),
+            None,
+            None,
+            None,
+            Default::default(),
+        );
         let no_fetcher = ChunkGate::new(
             None,
             &chunks(),
             Some(&parents(defra_core::DEFAULT_SPLITTER_VERSION)),
             None,
             None,
+            Default::default(),
         );
         assert!(!no_parent.allows(&chunk, None).await.unwrap());
         assert!(!no_fetcher.allows(&chunk, None).await.unwrap());
     })
     .unwrap()
+}
+
+#[test]
+fn a_parent_cut_is_reused_by_head_and_settings() {
+    let version = defra_core::DEFAULT_SPLITTER_VERSION;
+    let cache = ChunkCutCache::new(1024 * 1024);
+    let mut parent = Document::new(parents(version));
+    parent
+        .set("body", NormalValue::String("Some text.".into()))
+        .unwrap();
+    parent.set_head(Cid::default());
+
+    let first = cache.get_or_cut(&parent, &chunked(version)).unwrap();
+    let second = cache.get_or_cut(&parent, &chunked(version)).unwrap();
+    assert!(Arc::ptr_eq(&first, &second));
+    assert_eq!(cache.len(), 1);
+
+    let wider = ChunkedField {
+        max_chars: 128,
+        ..chunked(version)
+    };
+    cache.get_or_cut(&parent, &wider).unwrap();
+    assert_eq!(cache.len(), 2);
+}
+
+#[test]
+fn a_cut_larger_than_the_budget_is_not_kept() {
+    let version = defra_core::DEFAULT_SPLITTER_VERSION;
+    let cache = ChunkCutCache::new(1);
+    let mut parent = Document::new(parents(version));
+    parent
+        .set("body", NormalValue::String("Some text.".into()))
+        .unwrap();
+    parent.set_head(Cid::default());
+
+    assert!(cache.get_or_cut(&parent, &chunked(version)).is_some());
+    assert_eq!(cache.len(), 0);
+    assert_eq!(cache.bytes(), 0);
 }
 
 #[test]
@@ -450,6 +499,7 @@ fn a_chunk_listing_scans_its_parent_once_for_all_copies() {
                 Some(&parents(defra_core::DEFAULT_SPLITTER_VERSION)),
                 None,
                 None,
+                Default::default(),
             );
 
             assert!(gate.allows(&first_shown, None).await.unwrap());

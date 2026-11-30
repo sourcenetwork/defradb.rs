@@ -1,7 +1,11 @@
 //! Checks whether a parent's current text uses a chunk.
 
+use std::mem::size_of;
+use std::sync::Arc;
+
 use chunk_split::hash::text_hash;
 use chunk_split::split::{split, ChunkConfig, UnknownSplitterVersion};
+use cid::Cid;
 use document::{Document, NormalValue};
 use rapidhash::RapidHashSet;
 use schema::{ChunkedField, CHUNK_HASH_FIELD, CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD};
@@ -48,6 +52,79 @@ pub(crate) fn parent_hashes(
         .get(&chunked.field_name)
         .and_then(NormalValue::as_str)?;
     text_hashes(parent_text, chunked)
+}
+
+/// A parent head is immutable, so its cut is reusable across requests.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct CutKey {
+    head: Cid,
+    field: String,
+    max_chars: u32,
+    overlap: u32,
+    splitter_version: u32,
+}
+
+impl CutKey {
+    fn new(head: Cid, chunked: &ChunkedField) -> Self {
+        Self {
+            head,
+            field: chunked.field_name.clone(),
+            max_chars: chunked.max_chars,
+            overlap: chunked.overlap,
+            splitter_version: chunked.splitter_version,
+        }
+    }
+}
+
+/// The cut hashes of parent documents, bounded by bytes and shared by the
+/// runners of one node.
+pub(crate) struct ChunkCutCache {
+    cuts: inputs::Cache<CutKey, Arc<RapidHashSet<String>>>,
+}
+
+impl Default for ChunkCutCache {
+    fn default() -> Self {
+        Self::new(8 * 1024 * 1024)
+    }
+}
+
+impl ChunkCutCache {
+    pub(crate) fn new(bytes: usize) -> Self {
+        Self {
+            cuts: inputs::Cache::new(bytes, None),
+        }
+    }
+
+    pub(crate) fn get_or_cut(
+        &self,
+        parent: &Document,
+        chunked: &ChunkedField,
+    ) -> Option<Arc<RapidHashSet<String>>> {
+        let Some(head) = parent.head().cloned() else {
+            return parent_hashes(parent, chunked).map(Arc::new);
+        };
+        let key = CutKey::new(head, chunked);
+        if let Some(hashes) = self.cuts.get(&key, 0) {
+            return Some(hashes);
+        }
+        let hashes = Arc::new(parent_hashes(parent, chunked)?);
+        let bytes = size_of::<CutKey>()
+            .saturating_add(key.field.len())
+            .saturating_add(hashes.iter().map(|hash| hash.len() + 32).sum::<usize>());
+        self.cuts
+            .insert(key, Arc::clone(&hashes), bytes, 0, self.cuts.generation());
+        Some(hashes)
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.cuts.len()
+    }
+
+    #[cfg(test)]
+    fn bytes(&self) -> usize {
+        self.cuts.bytes()
+    }
 }
 
 /// The hashes of the chunks `text` cuts into, or `None` when this node

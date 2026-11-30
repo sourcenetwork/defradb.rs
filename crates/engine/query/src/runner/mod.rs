@@ -223,6 +223,8 @@ pub struct QueryRunner<F: DocFetcher, R: TransactionRegistry = NoOpTransactionRe
     /// Cache of built introspection schemas, shared by the runners bound to
     /// requests from this one.
     pub(crate) introspection_cache: Arc<introspection::cache::IntrospectionSchemaCache>,
+    /// Cut hashes keyed by immutable parent head and chunk settings.
+    pub(crate) chunk_cuts: Arc<crate::plan::ChunkCutCache>,
     /// The context of the request this runner serves; `None` for a runner
     /// bound to none (see [`QueryRunner::for_request`]), which reads
     /// [`RequestContext::ambient`] at each use.
@@ -254,6 +256,7 @@ where
             read_validator: self.read_validator.clone(),
             write_validator: self.write_validator.clone(),
             introspection_cache: self.introspection_cache.clone(),
+            chunk_cuts: self.chunk_cuts.clone(),
             context: self.context.clone(),
         }
     }
@@ -284,6 +287,7 @@ impl<F: DocFetcher + 'static> QueryRunner<F, NoOpTransactionRegistry> {
             retry_inputs: None,
             se_transport: None,
             introspection_cache: Default::default(),
+            chunk_cuts: Default::default(),
             context: None,
         }
     }
@@ -312,6 +316,7 @@ impl<F: DocFetcher + 'static> QueryRunner<F, NoOpTransactionRegistry> {
             retry_inputs: None,
             se_transport: None,
             introspection_cache: Default::default(),
+            chunk_cuts: Default::default(),
             context: None,
         }
     }
@@ -342,6 +347,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             retry_inputs: None,
             se_transport: None,
             introspection_cache: Default::default(),
+            chunk_cuts: Default::default(),
             context: None,
         }
     }
@@ -375,6 +381,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             write_validator: None,
             se_transport: None,
             introspection_cache: Default::default(),
+            chunk_cuts: Default::default(),
             context: None,
         }
     }
@@ -407,6 +414,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             write_validator: None,
             se_transport: None,
             introspection_cache: Default::default(),
+            chunk_cuts: Default::default(),
             context: None,
         }
     }

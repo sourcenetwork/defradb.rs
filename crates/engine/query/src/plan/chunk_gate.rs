@@ -12,7 +12,7 @@ use schema::{ChunkedField, CollectionVersion};
 use super::chunk_once::{
     all_copies, shown_copy, shown_copy_from_candidates, source_index, CopiesByHash,
 };
-use super::chunk_parent::{chunk_fields, parent_fields, parent_hashes, ChunkFields};
+use super::chunk_parent::{chunk_fields, parent_fields, ChunkCutCache, ChunkFields};
 use super::permission_filter::AcpReadCheck;
 use crate::access_hooks::AppReadCheck;
 use crate::error::Result;
@@ -57,6 +57,7 @@ pub(crate) struct ChunkGate {
     parent: Option<(String, ChunkedField)>,
     parent_acp: Option<AcpReadCheck>,
     parent_app: Option<AppReadCheck>,
+    cuts: Arc<ChunkCutCache>,
     // Chunks of one parent share its decision, so it is made once per query.
     decided: Arc<HopscotchMap<String, ParentDecision, RandomState>>,
     // The copy of each chunk this query shows, picked once.
@@ -75,6 +76,7 @@ impl ChunkGate {
         parent: Option<&CollectionVersion>,
         parent_acp: Option<AcpReadCheck>,
         parent_app: Option<AppReadCheck>,
+        cuts: Arc<ChunkCutCache>,
     ) -> Self {
         let gate = Self {
             fetcher,
@@ -91,6 +93,7 @@ impl ChunkGate {
                 }),
             parent_acp,
             parent_app,
+            cuts,
             decided: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             shown: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             copies: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
@@ -231,6 +234,6 @@ impl ChunkGate {
                 return Ok(None);
             }
         }
-        Ok(parent_hashes(&doc, chunked).map(Arc::new))
+        Ok(self.cuts.get_or_cut(&doc, chunked))
     }
 }
