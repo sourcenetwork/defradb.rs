@@ -13,7 +13,9 @@ use tracing::instrument;
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::limits::QueryLimits;
-use crate::mapper::{AggregateType, Field as SelectField, Limit, Mutation, Requestable, Select};
+use crate::mapper::{
+    AggregateType, Field as SelectField, GeneralJoin, Limit, Mutation, Requestable, Select,
+};
 
 use super::aggregates::{parse_aggregate_field, parse_group_by_value, parse_top_level_aggregate};
 use super::explain::{
@@ -133,6 +135,11 @@ fn parse_selection_to_selects<'a>(
             if field.name == "SIMILARITY" {
                 return Err(QueryError::parse(
                     "Cannot query field \"SIMILARITY\" on type \"Query\".".to_string(),
+                ));
+            }
+            if field.name == "_join" {
+                return Err(QueryError::parse(
+                    "Cannot query field \"_join\" on type \"Query\".".to_string(),
                 ));
             }
             // Cursor wrapper — descend into _cursor { ... }
@@ -774,20 +781,31 @@ pub(super) fn parse_field_to_select(
     fragments: &FragmentMap<'_>,
     visiting: &mut FragmentPath,
 ) -> Result<Select> {
-    let (collection_name, is_encrypted) = if field.name.starts_with("encrypted_") {
+    let (mut collection_name, is_encrypted) = if field.name.starts_with("encrypted_") {
         (field.name["encrypted_".len()..].to_string(), true)
     } else {
         (field.name.clone(), false)
     };
     let alias = field.alias.clone();
 
+    let general_join = if field.name == "_join" {
+        let (target, join) = parse_general_join_arguments(field, variables)?;
+        collection_name = target;
+        Some(join)
+    } else {
+        None
+    };
+
     let mut select = Select::new(&collection_name);
     select.is_encrypted = is_encrypted;
-    // Preserve original field name (e.g. "encrypted_User") as the response key
-    if is_encrypted {
+    select.general_join = general_join;
+    if field.name == "_join" {
+        select.field =
+            SelectField::with_alias("_join", alias.as_deref().unwrap_or("_join").to_string());
+    } else if is_encrypted {
+        // Preserve original field name (e.g. "encrypted_User") as the response key.
         select.field = SelectField::with_alias(&collection_name, field.name.clone());
-    }
-    if let Some(a) = alias {
+    } else if let Some(a) = alias {
         select.field = SelectField::with_alias(&collection_name, a);
     }
 
@@ -818,6 +836,7 @@ pub(super) fn parse_field_to_select(
             ));
         }
         match arg_name.as_str() {
+            "collection" | "on" if select.general_join.is_some() => {}
             "collection" if collection_name == "_jsonConflicts" => {
                 select.arrival_collection =
                     Some(resolve_string_value(arg_value, variables, "collection")?);
@@ -1005,6 +1024,52 @@ pub(super) fn parse_field_to_select(
     }
 
     Ok(select)
+}
+
+fn parse_general_join_arguments(
+    field: &Field<'_, String>,
+    variables: Option<&RapidHashMap<String, JsonValue>>,
+) -> Result<(String, GeneralJoin)> {
+    let collection = field
+        .arguments
+        .iter()
+        .find_map(|(name, value)| (name == "collection").then_some(value))
+        .ok_or_else(|| QueryError::parse("_join requires a 'collection' string argument"))?;
+    let collection = resolve_string_value(collection, variables, "collection")?;
+
+    let on = field
+        .arguments
+        .iter()
+        .find_map(|(name, value)| (name == "on").then_some(value))
+        .ok_or_else(|| QueryError::parse("_join requires an 'on' object argument"))?;
+    let Value::Object(on) = on else {
+        return Err(QueryError::parse(
+            "_join requires a non-empty 'on' object argument",
+        ));
+    };
+    if on.is_empty() {
+        return Err(QueryError::parse(
+            "_join requires a non-empty 'on' object argument",
+        ));
+    }
+
+    let mut conditions = Vec::with_capacity(on.len());
+    for (parent_field, target_value) in on {
+        if parent_field.is_empty() {
+            return Err(QueryError::parse(
+                "_join 'on' field names must not be empty",
+            ));
+        }
+        let target_field = resolve_string_value(target_value, variables, "on")?;
+        if target_field.is_empty() {
+            return Err(QueryError::parse(
+                "_join 'on' field names must not be empty",
+            ));
+        }
+        conditions.push((parent_field.clone(), target_field));
+    }
+
+    Ok((collection, GeneralJoin::new(conditions)))
 }
 
 /// Record a parsed selection, dropping it if an identical one was already taken.

@@ -59,6 +59,9 @@ pub(crate) fn validate_select(select: &Select, collection: &CollectionVersion) -
     // graphql-go's ScalarLeafs rule (proofs/lean/JsonSubPathCut.lean, leaf rule).
     for requestable in &select.fields {
         if let Requestable::Select(nested) = requestable {
+            if nested.general_join.is_some() {
+                continue;
+            }
             if let Some(field) = collection.field_by_name(&nested.field.name) {
                 if !field.kind.is_relation() {
                     return Err(QueryError::sub_selection_on_leaf(
@@ -200,6 +203,9 @@ pub(crate) fn validate_select(select: &Select, collection: &CollectionVersion) -
                     }
                 }
                 Requestable::Select(nested) => {
+                    if nested.general_join.is_some() {
+                        continue;
+                    }
                     let name = nested.field.name.as_str();
                     if name != "GROUP" && !group_by.allows_select(name) {
                         return Err(QueryError::parse(

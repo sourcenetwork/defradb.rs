@@ -183,6 +183,13 @@ impl<'a> Collections<'a> {
         self.missing.get()
     }
 
+    pub(super) fn named(&self, name: &str) -> Option<&'a CollectionVersion> {
+        self.all
+            .iter()
+            .map(Arc::as_ref)
+            .find(|collection| collection.name == name)
+    }
+
     /// The collection a relation of `kind` on `from` points at. A self
     /// reference with a relative ID names a member of `from`'s collection
     /// set: in a cycle `A.b -> B.c -> C.a`, `A.b` names B's place.

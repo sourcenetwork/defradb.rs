@@ -588,6 +588,13 @@ Separate `COUNT(books: {})` and `COUNT(articles: {})` count each relation; a sin
 
 An SDL with mutually referential named relations (`Player`/`Deck`/`Game` with `deck_player`, `game_players`, `game_decks` and an unnamed `winner: Player`) is added without error.
 
+# `defra.query.general-join`: Joining collections by arbitrary fields
+
+- **Parents:** []
+- **Scenarios:** ["query::general_join::joins_two_collections_by_scalar_fields", "query::general_join::applies_child_filter_order_and_limit", "query::general_join::joins_on_multiple_fields", "query::general_join::joins_on_doc_id_on_either_side", "query::general_join::rejects_an_unknown_join_field"]
+
+A nested field named `_join(collection: "Target", on: {sourceField: "targetField"}) { ... }` returns an array of the target documents whose target fields equal the source document's source fields for every pair in `on`. `_docID` names either side's document ID, null source or target fields never match, and a source document with no match returns an empty array. The nested selection accepts the normal filter, order, limit and offset arguments, and those apply to that source document's matching target array. A field named in `on` must exist on its side and must be a scalar or `_docID`; an unknown field fails with `unknown field: <field>`.
+
 # `go.query.one_to_two_many.named`: Named parallel relations
 
 - **Parents:** ["go.query.one_to_two_many"]

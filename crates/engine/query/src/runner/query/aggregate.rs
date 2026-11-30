@@ -329,6 +329,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             order_by: None,
             limit: None,
             group_by: None,
+            general_join: None,
             doc_ids: None,
             cid: None,
             depth: None,

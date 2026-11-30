@@ -16,6 +16,7 @@ mod child_mapping;
 mod child_plan;
 mod filter_only;
 mod filter_relation;
+mod general_join;
 mod join_many;
 mod join_one;
 mod mapping;
