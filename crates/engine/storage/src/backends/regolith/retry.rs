@@ -20,6 +20,7 @@ use regolith::OptimisticTransactionDb;
 use super::event_order::EventOrder;
 use super::post_commit::PostCommit;
 use super::transaction::RegolithTxn;
+use super::wal_latch::WalLatch;
 use super::worker_io::readied;
 use crate::corekv::{
     Error, Result, RetryAttempt, RetryAttemptError, RetryAttemptFuture, RetryAttemptIO,
@@ -57,6 +58,7 @@ pub(super) async fn transact(
     io: &super::worker_io::StoreIo,
     queue: Option<regolith::QueueId>,
     event_order: &Arc<EventOrder>,
+    wal_latch: &WalLatch,
     options: RetryOptions,
     attempt: RetryAttempt,
 ) -> std::result::Result<RetryAttemptValue, RetryAttemptError> {
@@ -112,7 +114,7 @@ pub(super) async fn transact(
             crate::corekv::TransactionConflict::from(&conflict),
         )),
         Err(regolith::TransactError::Engine(error)) => Err(RetryAttemptError::Storage(
-            super::transaction::commit_failure(error),
+            super::transaction::commit_failure(error, wal_latch),
         )),
         Err(_other) => Err(RetryAttemptError::Storage(Error::Backend(
             "unknown regolith transaction retry failure".into(),

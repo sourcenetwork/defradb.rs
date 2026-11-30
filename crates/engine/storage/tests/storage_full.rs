@@ -10,11 +10,12 @@ async fn write(store: &RegolithStore, key: &[u8], value: &[u8]) -> storage::Resu
     txn.commit().await
 }
 
-fn full(error: Error) {
+fn full(error: Error, outcome: defra_core::CommitOutcome) {
     assert!(
         !error.is_retriable(),
         "a failed WAL is not a transaction conflict"
     );
+    assert_eq!(error.commit_outcome(), Some(outcome));
     let Error::Io(cause) = error else {
         panic!("typed storage failure lost")
     };
@@ -40,12 +41,14 @@ fn disk_full_remains_typed_until_reopen_and_keeps_committed_data() {
             write(&store, b"uncertain", b"may already be in the WAL")
                 .await
                 .unwrap_err(),
+            defra_core::CommitOutcome::Indeterminate,
         );
         env.disarm();
         full(
             write(&store, b"later", b"must not bypass the latch")
                 .await
                 .unwrap_err(),
+            defra_core::CommitOutcome::NotCommitted,
         );
         drop(store);
         let reopened = RegolithStore::open_with_options(dir.path(), options).unwrap();
@@ -57,6 +60,12 @@ fn disk_full_remains_typed_until_reopen_and_keeps_committed_data() {
         assert!(reader.get(b"later").await.unwrap().is_none());
         drop(reader);
         write(&reopened, b"recovered", b"new work").await.unwrap();
+        let reader = reopened.new_txn(true).await.unwrap();
+        assert_eq!(
+            reader.get(b"recovered").await.unwrap().unwrap().as_ref(),
+            b"new work"
+        );
+        drop(reader);
         reopened.close().await.unwrap();
     })
     .unwrap();

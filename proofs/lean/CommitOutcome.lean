@@ -8,12 +8,14 @@ after the commit reached the log.
 
 What must never happen: a word or an exit status that names two classes,
 a class whose word reads back as another, or a failure that may have landed
-classed as `aborted`.
+classed as `aborted`. A later commit refused by the store's write-ahead-log
+latch never enters the engine, so nothing from that attempt may have landed.
 
 Models crates/foundation/defra-core/src/commit_outcome.rs (CommitOutcome:
 as_str, from_wire, exit_code) and
-crates/engine/storage/src/backends/regolith/transaction.rs (commit_failure,
-refused_before_apply).
+crates/engine/storage/src/backends/regolith/wal_latch.rs (WalLatch) and
+crates/engine/storage/src/backends/regolith/transaction.rs
+(commit_failure, refused_before_apply).
 -/
 namespace CommitOutcome
 
@@ -52,6 +54,7 @@ inductive EngineFailure where
   | refusal      -- a stall, a closed handle, a content mismatch: nothing applied
   | io           -- an I/O error while syncing the log: may have landed
   | corruption   -- a torn or unreadable record: may have landed
+  | latchedIo    -- an earlier I/O error latched the store: this attempt never entered it
   deriving DecidableEq, Repr
 
 -- The class of a failed commit, as `commit_failure` and
@@ -61,11 +64,13 @@ def classify : EngineFailure → Outcome
   | .refusal => .notCommitted
   | .io => .indeterminate
   | .corruption => .indeterminate
+  | .latchedIo => .notCommitted
 
 -- Whether a failure may have left the commit on disk.
 def mayHaveLanded : EngineFailure → Bool
   | .io => true
   | .corruption => true
+  | .latchedIo => false
   | _ => false
 
 -- Every class reads back from its own wire word.
@@ -99,5 +104,9 @@ theorem landed_is_never_aborted (f : EngineFailure) (h : mayHaveLanded f = true)
 theorem refusal_is_aborted (f : EngineFailure) (h : mayHaveLanded f = false) :
     classify f = .notCommitted := by
   cases f <;> simp [mayHaveLanded, classify] at h ⊢
+
+-- A store latched by an earlier I/O failure refuses a later commit as
+-- aborted, because that later attempt never reached the engine.
+theorem latched_refusal_is_aborted : classify .latchedIo = .notCommitted := rfl
 
 end CommitOutcome

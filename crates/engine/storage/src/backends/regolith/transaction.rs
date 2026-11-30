@@ -23,6 +23,7 @@ use super::handle::Handle;
 use super::iterator::RegolithIterator;
 use super::post_commit::PostCommit;
 use super::slots::TxnSlot;
+use super::wal_latch::WalLatch;
 use super::worker_io::{readied, settled};
 use crate::corekv::{
     CallbackMark, Error, IterOptions, Iterator, OnAbort, OnCommit, Reader, Result, Txn,
@@ -41,6 +42,7 @@ pub struct RegolithTxn {
     event_order: Arc<EventOrder>,
     savepoints: Vec<CallbackMark>,
     scoped_attempt: bool,
+    wal_latch: Arc<WalLatch>,
 }
 
 impl RegolithTxn {
@@ -64,6 +66,7 @@ impl RegolithTxn {
             savepoints: Vec::new(),
             event_order: Arc::new(EventOrder::default()),
             scoped_attempt: false,
+            wal_latch: Arc::new(WalLatch::new()),
         })
     }
 
@@ -74,6 +77,7 @@ impl RegolithTxn {
         slot: TxnSlot,
         event_order: Arc<EventOrder>,
         mode: regolith::ReadMode,
+        wal_latch: Arc<WalLatch>,
     ) -> Result<Self> {
         // On a pool the handle reads on a worker's queue, so a cache miss
         // suspends the task instead of the thread.
@@ -91,6 +95,7 @@ impl RegolithTxn {
             savepoints: Vec::new(),
             event_order,
             scoped_attempt: false,
+            wal_latch,
         })
     }
 
@@ -103,6 +108,7 @@ impl RegolithTxn {
             event_order: Arc::new(EventOrder::default()),
             savepoints: Vec::new(),
             scoped_attempt: true,
+            wal_latch: Arc::new(WalLatch::new()),
         }
     }
 
@@ -188,12 +194,15 @@ pub(super) fn map_txn_error(error: TransactionError) -> Error {
 /// it applies anything: a conflict, a stall, a closed or read-only handle, a
 /// content mismatch, a panicking callback. Anything else, an I/O error first
 /// of all, may come after the commit reached the log.
-pub(super) fn commit_failure(error: TransactionError) -> Error {
+pub(super) fn commit_failure(error: TransactionError, wal_latch: &WalLatch) -> Error {
     let may_have_landed =
         matches!(&error, TransactionError::Engine(engine) if !refused_before_apply(engine));
     let error = map_txn_error(error);
     match may_have_landed {
-        true => error.at_commit(),
+        true => {
+            wal_latch.record(&error);
+            error.at_commit()
+        }
         false => error,
     }
 }
@@ -406,6 +415,13 @@ impl Txn for RegolithTxn {
                 "scoped retry transaction cannot commit independently".into(),
             ));
         }
+        if !self.readonly {
+            if let Some(error) = self.wal_latch.refusal() {
+                let (_, aborted) = std::mem::take(&mut self.callbacks).into_ends();
+                aborted.run().await;
+                return Err(error);
+            }
+        }
         let handle = self.handle.take().ok_or(Error::DiscardedTxn)?;
         let mut callbacks = std::mem::take(&mut self.callbacks);
         if let Err(error) = callbacks.run_before_commit() {
@@ -440,7 +456,7 @@ impl Txn for RegolithTxn {
         } else {
             txn.commit()
         };
-        match outcome.map_err(commit_failure) {
+        match outcome.map_err(|error| commit_failure(error, &self.wal_latch)) {
             // Durable from here on: what follows can be reported, never
             // turned into a failed write.
             Ok(_) => {
@@ -618,20 +634,29 @@ mod append_tests {
     /// `aborted`.
     #[test]
     fn only_a_commit_failure_that_may_have_landed_is_indeterminate() {
-        use super::{commit_failure, map_txn_error, Error, TransactionError};
+        use super::{commit_failure, map_txn_error, Error, TransactionError, WalLatch};
+        let latch = WalLatch::new();
         let indeterminate = Some(defra_core::CommitOutcome::Indeterminate);
-        let io = commit_failure(TransactionError::Engine(regolith::Error::Io(
-            std::io::Error::from_raw_os_error(5),
-        )));
+        let io = commit_failure(
+            TransactionError::Engine(regolith::Error::Io(std::io::Error::from_raw_os_error(5))),
+            &latch,
+        );
         assert_eq!(io.commit_outcome(), indeterminate);
         assert!(matches!(&io, Error::Io(cause) if cause.raw_os_error() == Some(5)));
-        let corrupt = commit_failure(TransactionError::Engine(regolith::Error::Corruption(
-            std::io::Error::other("torn record"),
-        )));
+        assert_eq!(
+            latch.refusal().unwrap().commit_outcome(),
+            Some(defra_core::CommitOutcome::NotCommitted)
+        );
+        let corrupt = commit_failure(
+            TransactionError::Engine(regolith::Error::Corruption(std::io::Error::other(
+                "torn record",
+            ))),
+            &latch,
+        );
         assert_eq!(corrupt.commit_outcome(), indeterminate);
         for refused in [regolith::Error::ContentMismatch, regolith::Error::Closed] {
             assert_eq!(
-                commit_failure(TransactionError::Engine(refused)).commit_outcome(),
+                commit_failure(TransactionError::Engine(refused), &latch).commit_outcome(),
                 None
             );
         }

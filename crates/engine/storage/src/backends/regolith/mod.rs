@@ -47,6 +47,7 @@ mod rewrite;
 mod slots;
 mod store;
 mod transaction;
+mod wal_latch;
 mod worker_io;
 
 pub use config::RegolithStoreOptions;

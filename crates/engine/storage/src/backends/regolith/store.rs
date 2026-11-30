@@ -19,6 +19,7 @@ use super::hooks::StoreHooks;
 use super::listener::StoreListener;
 use super::slots::TxnSlots;
 use super::transaction::RegolithTxn;
+use super::wal_latch::WalLatch;
 use crate::backends::shared::TransactionStatsHandle;
 use crate::corekv::{
     Dropable, Error, Result, RetryAttempt, RetryAttemptError, RetryAttemptValue, RetryOptions,
@@ -45,6 +46,7 @@ struct StoreInner {
     io: super::worker_io::StoreIo,
     event_order: Arc<EventOrder>,
     path: PathBuf,
+    wal_latch: Arc<WalLatch>,
     /// The mounted OPFS environment, kept so `persist` can reach it.
     ///
     /// Where the browser refuses synchronous access handles the database is
@@ -107,6 +109,7 @@ impl RegolithStore {
                 stats,
                 event_order: Arc::default(),
                 path,
+                wal_latch: Arc::new(WalLatch::new()),
                 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
                 opfs: None,
             }),
@@ -259,6 +262,7 @@ impl Store for RegolithStore {
             slot,
             Arc::clone(&self.inner.event_order),
             mode,
+            Arc::clone(&self.inner.wal_latch),
         )?;
         Ok(Box::new(txn))
     }
@@ -269,12 +273,16 @@ impl Store for RegolithStore {
         attempt: RetryAttempt,
     ) -> std::result::Result<RetryAttemptValue, RetryAttemptError> {
         let _slot = self.inner.slots.enter()?;
+        if let Some(error) = self.inner.wal_latch.refusal() {
+            return Err(RetryAttemptError::Storage(error));
+        }
         let queue = self.inner.io.queue(&self.inner.db, "transact").await;
         super::retry::transact(
             &self.inner.db,
             &self.inner.io,
             queue,
             &self.inner.event_order,
+            &self.inner.wal_latch,
             options,
             attempt,
         )
