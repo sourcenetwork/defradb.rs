@@ -1,0 +1,816 @@
+use std::collections::BTreeMap;
+
+use defra_core::block::{CrdtDelta, SetDeltaPayload};
+use document::encoding::{cbor_to_normal_value, format_time_rfc3339_nano};
+use document::{FieldOp, NormalValue};
+use schema::{CType, FieldDescription, ScalarArrayKind};
+use serde::{Deserialize, Serialize};
+
+use super::{
+    DeltaParts, FieldCrdt, FieldCrdtError, FieldWrite, InPast, MergeResult, Tag, TaggedCrdt,
+};
+use crate::stored::{Part, StoredField, ValueKind};
+
+/// Last-write-wins element set: each element keeps the add or remove operation
+/// with the highest priority, then operation ID. A remove is a tombstone, not
+/// absence, so a later add can restore the element and an older add cannot.
+pub struct SetField;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum SetKind {
+    Bool,
+    Int,
+    Float64,
+    Float32,
+    String,
+    Time,
+}
+
+impl SetKind {
+    fn of(kind: ScalarArrayKind) -> Option<Self> {
+        Some(match kind {
+            ScalarArrayKind::BoolArray => Self::Bool,
+            ScalarArrayKind::IntArray => Self::Int,
+            ScalarArrayKind::Float64Array => Self::Float64,
+            ScalarArrayKind::Float32Array => Self::Float32,
+            ScalarArrayKind::StringArray => Self::String,
+            ScalarArrayKind::DateTimeArray => Self::Time,
+            ScalarArrayKind::NillableBoolArray
+            | ScalarArrayKind::NillableIntArray
+            | ScalarArrayKind::NillableFloat64Array
+            | ScalarArrayKind::NillableFloat32Array
+            | ScalarArrayKind::NillableStringArray
+            | ScalarArrayKind::NillableDateTimeArray => return None,
+            _ => return None,
+        })
+    }
+
+    fn of_field(field: &FieldDescription) -> Result<Self, FieldCrdtError> {
+        field
+            .kind
+            .as_scalar_array()
+            .and_then(Self::of)
+            .ok_or_else(|| FieldCrdtError::InvalidInput {
+                crdt: CType::Set,
+                message: format!(
+                    "{} must be a non-null scalar array, got {}",
+                    field.name,
+                    field.kind.graphql_type_name()
+                ),
+            })
+    }
+
+    fn of_value(value: &NormalValue) -> Option<Self> {
+        Some(match value {
+            NormalValue::BoolArray(_) => Self::Bool,
+            NormalValue::IntArray(_) => Self::Int,
+            NormalValue::Float64Array(_) => Self::Float64,
+            NormalValue::Float32Array(_) => Self::Float32,
+            NormalValue::StringArray(_) => Self::String,
+            NormalValue::TimeArray(_) => Self::Time,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+enum SetElement {
+    Bool(bool),
+    Int(i64),
+    Float64(f64),
+    Float32(f32),
+    String(String),
+    Time(String),
+}
+
+impl SetElement {
+    fn key(&self) -> Result<Vec<u8>, FieldCrdtError> {
+        let mut bytes = Vec::new();
+        ciborium::into_writer(self, &mut bytes)
+            .map_err(|error| FieldCrdtError::Encode(error.to_string()))?;
+        Ok(bytes)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct SetWinner {
+    priority: u64,
+    id: Vec<u8>,
+    present: bool,
+    element: SetElement,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct SetState {
+    kind: Option<SetKind>,
+    winners: Vec<SetWinner>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct SetOp {
+    kind: SetKind,
+    add: Vec<SetElement>,
+    remove: Vec<SetElement>,
+    nonce: i64,
+}
+
+impl SetState {
+    fn new(kind: Option<SetKind>) -> Self {
+        Self {
+            kind,
+            winners: Vec::new(),
+        }
+    }
+
+    fn by_element(&self) -> Result<BTreeMap<Vec<u8>, SetWinner>, FieldCrdtError> {
+        let mut winners = BTreeMap::new();
+        for winner in &self.winners {
+            winners.insert(winner.element.key()?, winner.clone());
+        }
+        Ok(winners)
+    }
+
+    fn from_winners(
+        kind: Option<SetKind>,
+        winners: BTreeMap<Vec<u8>, SetWinner>,
+    ) -> Result<Self, FieldCrdtError> {
+        Ok(Self {
+            kind,
+            winners: winners.into_values().collect(),
+        })
+    }
+
+    fn encode(&self) -> Result<Vec<u8>, FieldCrdtError> {
+        let mut bytes = Vec::new();
+        ciborium::into_writer(self, &mut bytes)
+            .map_err(|error| FieldCrdtError::Encode(error.to_string()))?;
+        Ok(bytes)
+    }
+
+    fn decode(field: &FieldDescription, bytes: &[u8]) -> Result<Self, FieldCrdtError> {
+        ciborium::from_reader(bytes).map_err(|error| FieldCrdtError::Decode {
+            field: field.name.clone(),
+            message: error.to_string(),
+        })
+    }
+
+    fn elements(&self) -> Result<Vec<SetElement>, FieldCrdtError> {
+        let mut elements = self
+            .winners
+            .iter()
+            .filter(|winner| winner.present)
+            .map(|winner| Ok((winner.element.key()?, winner.element.clone())))
+            .collect::<Result<Vec<_>, FieldCrdtError>>()?;
+        elements.sort_by(|left, right| left.0.cmp(&right.0));
+        Ok(elements.into_iter().map(|(_, element)| element).collect())
+    }
+}
+
+fn wins(incoming: &SetWinner, current: &SetWinner) -> bool {
+    incoming.priority > current.priority
+        || (incoming.priority == current.priority && incoming.id > current.id)
+}
+
+fn set_kind(field: &FieldDescription) -> Result<SetKind, FieldCrdtError> {
+    SetKind::of_field(field)
+}
+
+fn encode_op(op: &SetOp) -> Result<Vec<u8>, FieldCrdtError> {
+    let mut bytes = Vec::new();
+    ciborium::into_writer(op, &mut bytes)
+        .map_err(|error| FieldCrdtError::Encode(error.to_string()))?;
+    Ok(bytes)
+}
+
+fn decode_op(field: &FieldDescription, bytes: &[u8]) -> Result<SetOp, FieldCrdtError> {
+    ciborium::from_reader(bytes).map_err(|error| FieldCrdtError::Decode {
+        field: field.name.clone(),
+        message: error.to_string(),
+    })
+}
+
+fn normal_from_elements(
+    kind: SetKind,
+    elements: &[SetElement],
+) -> Result<NormalValue, FieldCrdtError> {
+    let mismatch = || FieldCrdtError::InvalidInput {
+        crdt: CType::Set,
+        message: "set state holds an element of the wrong type".into(),
+    };
+    Ok(match kind {
+        SetKind::Bool => NormalValue::BoolArray(
+            elements
+                .iter()
+                .map(|element| match element {
+                    SetElement::Bool(value) => Ok(*value),
+                    _ => Err(mismatch()),
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        SetKind::Int => NormalValue::IntArray(
+            elements
+                .iter()
+                .map(|element| match element {
+                    SetElement::Int(value) => Ok(*value),
+                    _ => Err(mismatch()),
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        SetKind::Float64 => NormalValue::Float64Array(
+            elements
+                .iter()
+                .map(|element| match element {
+                    SetElement::Float64(value) => Ok(*value),
+                    _ => Err(mismatch()),
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        SetKind::Float32 => NormalValue::Float32Array(
+            elements
+                .iter()
+                .map(|element| match element {
+                    SetElement::Float32(value) => Ok(*value),
+                    _ => Err(mismatch()),
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        SetKind::String => NormalValue::StringArray(
+            elements
+                .iter()
+                .map(|element| match element {
+                    SetElement::String(value) => Ok(value.clone()),
+                    _ => Err(mismatch()),
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        SetKind::Time => NormalValue::TimeArray(
+            elements
+                .iter()
+                .map(|element| match element {
+                    SetElement::Time(value) => {
+                        document::rfc3339::parse_rfc3339(value).ok_or_else(mismatch)
+                    }
+                    _ => Err(mismatch()),
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+    })
+}
+
+fn elements_from_value(
+    field: &FieldDescription,
+    value: &NormalValue,
+) -> Result<Vec<SetElement>, FieldCrdtError> {
+    if value.is_nil() {
+        return Ok(Vec::new());
+    }
+    if matches!(value, NormalValue::JsonArray(values) if values.is_empty()) {
+        return Ok(Vec::new());
+    }
+    let kind = set_kind(field)?;
+    if SetKind::of_value(value) != Some(kind) {
+        return Err(FieldCrdtError::InvalidInput {
+            crdt: CType::Set,
+            message: format!(
+                "{} takes a list of {} values",
+                field.name,
+                field.kind.graphql_type_name()
+            ),
+        });
+    }
+    let values: Vec<SetElement> = match value {
+        NormalValue::BoolArray(values) => values.iter().copied().map(SetElement::Bool).collect(),
+        NormalValue::IntArray(values) => values.iter().copied().map(SetElement::Int).collect(),
+        NormalValue::Float64Array(values) => {
+            values.iter().copied().map(SetElement::Float64).collect()
+        }
+        NormalValue::Float32Array(values) => {
+            values.iter().copied().map(SetElement::Float32).collect()
+        }
+        NormalValue::StringArray(values) => {
+            values.iter().cloned().map(SetElement::String).collect()
+        }
+        NormalValue::TimeArray(values) => values
+            .iter()
+            .map(format_time_rfc3339_nano)
+            .map(SetElement::Time)
+            .collect(),
+        _ => {
+            return Err(FieldCrdtError::InvalidInput {
+                crdt: CType::Set,
+                message: format!(
+                    "{} takes a list of {} values",
+                    field.name,
+                    field.kind.graphql_type_name()
+                ),
+            })
+        }
+    };
+    let mut by_key = BTreeMap::new();
+    for element in values {
+        match element {
+            SetElement::Float64(value) if !value.is_finite() => {
+                return Err(FieldCrdtError::InvalidInput {
+                    crdt: CType::Set,
+                    message: format!("{} cannot hold a non-finite number", field.name),
+                })
+            }
+            SetElement::Float32(value) if !value.is_finite() => {
+                return Err(FieldCrdtError::InvalidInput {
+                    crdt: CType::Set,
+                    message: format!("{} cannot hold a non-finite number", field.name),
+                })
+            }
+            element => {
+                by_key.insert(element.key()?, element);
+            }
+        }
+    }
+    let elements = by_key.into_values().collect::<Vec<_>>();
+    Ok(elements)
+}
+
+fn current_elements(
+    field: &FieldDescription,
+    state: Option<Part<'_>>,
+) -> Result<(SetKind, Vec<SetElement>), FieldCrdtError> {
+    let kind = set_kind(field)?;
+    let Some(state) = state.filter(|state| !state.value.is_empty()) else {
+        return Ok((kind, Vec::new()));
+    };
+    let decoded = SetState::decode(field, state.value)?;
+    if decoded.kind.is_some_and(|state_kind| state_kind != kind) {
+        return Err(FieldCrdtError::InvalidInput {
+            crdt: CType::Set,
+            message: format!("{} set element type changed", field.name),
+        });
+    }
+    Ok((kind, decoded.elements()?))
+}
+
+fn operand_from_op(
+    field: &FieldDescription,
+    state: Option<Part<'_>>,
+    op: &SetOp,
+    id: &[u8],
+    priority: u64,
+) -> Result<StoredField, FieldCrdtError> {
+    if op.kind != set_kind(field)? {
+        return Err(FieldCrdtError::InvalidInput {
+            crdt: CType::Set,
+            message: format!("{} set elements have the wrong type", field.name),
+        });
+    }
+    let mut winners = match state.filter(|state| !state.value.is_empty()) {
+        Some(state) => {
+            let state = SetState::decode(field, state.value)?;
+            if state.kind.is_some_and(|kind| kind != op.kind) {
+                return Err(FieldCrdtError::InvalidInput {
+                    crdt: CType::Set,
+                    message: format!("{} set element type changed", field.name),
+                });
+            }
+            state.by_element()?
+        }
+        None => BTreeMap::new(),
+    };
+    for (present, elements) in [(true, &op.add), (false, &op.remove)] {
+        for element in elements {
+            let key = element.key()?;
+            let incoming = SetWinner {
+                priority,
+                id: id.to_vec(),
+                present,
+                element: element.clone(),
+            };
+            match winners.get(&key) {
+                Some(current) if !wins(&incoming, current) => {}
+                _ => {
+                    winners.insert(key, incoming);
+                }
+            }
+        }
+    }
+    let state = SetState::from_winners(Some(op.kind), winners)?;
+    Ok(StoredField {
+        name: field.name.clone(),
+        kind: ValueKind::Set,
+        priority,
+        value: state.encode()?,
+    })
+}
+
+impl SetField {
+    fn operation(
+        &self,
+        field: &FieldDescription,
+        current: Option<Part<'_>>,
+        op: &FieldOp,
+        nonce: i64,
+    ) -> Result<SetOp, FieldCrdtError> {
+        let (kind, current) = current_elements(field, current)?;
+        let mut add = Vec::new();
+        let mut remove = Vec::new();
+        match op {
+            FieldOp::Set(value) => {
+                let next = elements_from_value(field, value)?;
+                let current_keys: BTreeMap<_, _> = current
+                    .iter()
+                    .map(|element| Ok((element.key()?, element.clone())))
+                    .collect::<Result<_, FieldCrdtError>>()?;
+                let next_keys: BTreeMap<_, _> = next
+                    .iter()
+                    .map(|element| Ok((element.key()?, element.clone())))
+                    .collect::<Result<_, FieldCrdtError>>()?;
+                add.extend(
+                    next_keys
+                        .iter()
+                        .filter(|(key, _)| !current_keys.contains_key(*key))
+                        .map(|(_, element)| element.clone()),
+                );
+                remove.extend(
+                    current_keys
+                        .iter()
+                        .filter(|(key, _)| !next_keys.contains_key(*key))
+                        .map(|(_, element)| element.clone()),
+                );
+            }
+            FieldOp::Add(value) => add = elements_from_value(field, value)?,
+            FieldOp::Remove(value) => remove = elements_from_value(field, value)?,
+            op => {
+                return Err(FieldCrdtError::UnsupportedOp {
+                    crdt: CType::Set,
+                    op: op.name(),
+                })
+            }
+        }
+        Ok(SetOp {
+            kind,
+            add,
+            remove,
+            nonce,
+        })
+    }
+}
+
+impl FieldCrdt for SetField {
+    fn ctype(&self) -> CType {
+        CType::Set
+    }
+
+    fn replicates_ops(&self) -> bool {
+        true
+    }
+
+    fn op(&self, input: NormalValue, _creating: bool) -> Result<FieldOp, FieldCrdtError> {
+        if !input.is_array() {
+            return Err(FieldCrdtError::InvalidInput {
+                crdt: CType::Set,
+                message: "set fields take a list".into(),
+            });
+        }
+        Ok(FieldOp::Set(input))
+    }
+
+    fn named_op(&self, op: FieldOp) -> Result<FieldOp, FieldCrdtError> {
+        match op {
+            op @ (FieldOp::Set(_) | FieldOp::Add(_) | FieldOp::Remove(_)) => Ok(op),
+            op => Err(FieldCrdtError::UnsupportedOp {
+                crdt: CType::Set,
+                op: op.name(),
+            }),
+        }
+    }
+
+    fn apply(
+        &self,
+        field: &FieldDescription,
+        current: Option<&NormalValue>,
+        op: &FieldOp,
+    ) -> Result<NormalValue, FieldCrdtError> {
+        let kind = set_kind(field)?;
+        let mut values: BTreeMap<Vec<u8>, SetElement> = current
+            .filter(|value| !value.is_nil())
+            .map(|value| elements_from_value(field, value))
+            .transpose()?
+            .unwrap_or_default()
+            .into_iter()
+            .map(|element| Ok((element.key()?, element)))
+            .collect::<Result<_, FieldCrdtError>>()?;
+        match op {
+            FieldOp::Set(value) => {
+                values = elements_from_value(field, value)?
+                    .into_iter()
+                    .map(|element| Ok((element.key()?, element)))
+                    .collect::<Result<_, FieldCrdtError>>()?;
+            }
+            FieldOp::Add(value) => {
+                for element in elements_from_value(field, value)? {
+                    values.insert(element.key()?, element);
+                }
+            }
+            FieldOp::Remove(value) => {
+                for element in elements_from_value(field, value)? {
+                    values.remove(&element.key()?);
+                }
+            }
+            op => {
+                return Err(FieldCrdtError::UnsupportedOp {
+                    crdt: CType::Set,
+                    op: op.name(),
+                })
+            }
+        }
+        normal_from_elements(kind, &values.into_values().collect::<Vec<_>>())
+    }
+
+    fn write<'value>(
+        &self,
+        value: &'value NormalValue,
+        _op: Option<&'value FieldOp>,
+    ) -> FieldWrite<'value> {
+        FieldWrite {
+            data: value,
+            merges: true,
+        }
+    }
+
+    fn block_data(
+        &self,
+        value: &NormalValue,
+        op: Option<&FieldOp>,
+    ) -> Result<Option<Vec<u8>>, FieldCrdtError> {
+        match op {
+            Some(FieldOp::Operand { data, .. }) => Ok(Some(data.clone())),
+            Some(op) => {
+                let field = FieldDescription::new("", "", value_kind_for_set(value)?, CType::Set);
+                let operation = self.operation(&field, None, op, 0)?;
+                encode_op(&operation).map(Some)
+            }
+            None => {
+                let field = FieldDescription::new("", "", value_kind_for_set(value)?, CType::Set);
+                let operation = SetOp {
+                    kind: set_kind(&field)?,
+                    add: elements_from_value(&field, value)?,
+                    remove: Vec::new(),
+                    nonce: 0,
+                };
+                encode_op(&operation).map(Some)
+            }
+        }
+    }
+
+    fn encode(&self, data: &NormalValue) -> Result<Vec<u8>, FieldCrdtError> {
+        let mut bytes = Vec::new();
+        ciborium::into_writer(data, &mut bytes)
+            .map_err(|error| FieldCrdtError::Encode(error.to_string()))?;
+        Ok(bytes)
+    }
+
+    fn decode(&self, field: &FieldDescription, data: &[u8]) -> Result<NormalValue, FieldCrdtError> {
+        if let Ok(op) = decode_op(field, data) {
+            if op.kind != set_kind(field)? {
+                return Err(FieldCrdtError::InvalidInput {
+                    crdt: CType::Set,
+                    message: format!("{} set elements have the wrong type", field.name),
+                });
+            }
+            let elements = op
+                .add
+                .into_iter()
+                .map(|element| Ok((element.key()?, element)))
+                .collect::<Result<BTreeMap<_, _>, FieldCrdtError>>()?;
+            return normal_from_elements(op.kind, &elements.into_values().collect::<Vec<_>>());
+        }
+        let value: ciborium::Value =
+            ciborium::from_reader(data).map_err(|error| FieldCrdtError::Decode {
+                field: field.name.clone(),
+                message: error.to_string(),
+            })?;
+        let value = cbor_to_normal_value(value).map_err(|error| FieldCrdtError::Decode {
+            field: field.name.clone(),
+            message: error.to_string(),
+        })?;
+        let value = document::encoding::retype_stored_float32(value, &field.kind);
+        Ok(match (field.kind.as_scalar_array(), value) {
+            (Some(ScalarArrayKind::DateTimeArray), NormalValue::StringArray(values)) => {
+                NormalValue::TimeArray(
+                    values
+                        .into_iter()
+                        .map(|value| {
+                            document::rfc3339::parse_rfc3339(&value).ok_or_else(|| {
+                                FieldCrdtError::Decode {
+                                    field: field.name.clone(),
+                                    message: format!("invalid DateTime set element {value}"),
+                                }
+                            })
+                        })
+                        .collect::<Result<Vec<_>, _>>()?,
+                )
+            }
+            (_, value) => value,
+        })
+    }
+
+    fn delta(&self, parts: DeltaParts<'_>) -> CrdtDelta {
+        CrdtDelta::Set(SetDeltaPayload {
+            field_name: parts.field_name.to_owned(),
+            priority: parts.priority,
+            collection_version_id: parts.collection_version_id.to_owned(),
+            data: parts.data,
+        })
+    }
+
+    fn state(
+        &self,
+        field: &FieldDescription,
+        priority: u64,
+        value: &NormalValue,
+    ) -> Result<StoredField, FieldCrdtError> {
+        let operation = SetOp {
+            kind: set_kind(field)?,
+            add: elements_from_value(field, value)?,
+            remove: Vec::new(),
+            nonce: 0,
+        };
+        let data = encode_op(&operation)?;
+        let id = self.op_id(priority, &[], &data);
+        operand_from_op(field, None, &operation, &id, priority)
+    }
+
+    fn block_state(
+        &self,
+        field: &FieldDescription,
+        priority: u64,
+        data: &[u8],
+    ) -> Result<StoredField, FieldCrdtError> {
+        if let Ok(op) = decode_op(field, data) {
+            let id = self.op_id(priority, &[], data);
+            return operand_from_op(field, None, &op, &id, priority);
+        }
+        self.state(field, priority, &self.decode(field, data)?)
+    }
+
+    fn materialize(&self, state: Part<'_>) -> Option<NormalValue> {
+        if state.kind != ValueKind::Set {
+            return None;
+        }
+        if state.value.is_empty() {
+            return Some(NormalValue::Null);
+        }
+        let decoded = SetState::decode(
+            &FieldDescription::new(
+                "",
+                state.name,
+                schema::FieldKind::string_array(),
+                CType::Set,
+            ),
+            state.value,
+        )
+        .ok()?;
+        let kind = decoded.kind?;
+        normal_from_elements(kind, &decoded.elements().ok()?).ok()
+    }
+
+    fn merge(&self, state: &mut StoredField, incoming: StoredField) -> Option<MergeResult> {
+        if state.kind != ValueKind::Set || incoming.kind != ValueKind::Set {
+            return None;
+        }
+        let field = FieldDescription::new(
+            "",
+            &state.name,
+            schema::FieldKind::string_array(),
+            CType::Set,
+        );
+        let mut current = if state.value.is_empty() {
+            SetState::new(None)
+        } else {
+            SetFieldState::decode(&field, &state.value).ok()?
+        };
+        let incoming_priority = incoming.priority;
+        let incoming = if incoming.value.is_empty() {
+            SetState::new(None)
+        } else {
+            SetFieldState::decode(&field, &incoming.value).ok()?
+        };
+        let incoming_kind = incoming.kind;
+        if current.kind.is_some() && incoming_kind.is_some() && current.kind != incoming_kind {
+            return None;
+        }
+        let mut winners = current.by_element().ok()?;
+        for winner in incoming.winners {
+            let key = winner.element.key().ok()?;
+            match winners.get(&key) {
+                Some(old) if !wins(&winner, old) => {}
+                _ => {
+                    winners.insert(key, winner);
+                }
+            }
+        }
+        current.kind = current.kind.or(incoming_kind);
+        current.winners = winners.into_values().collect();
+        let encoded = current.encode().ok()?;
+        if state.value == encoded {
+            return Some(MergeResult::RejectedTieBreak);
+        }
+        state.value = encoded;
+        state.priority = state.priority.max(incoming_priority);
+        Some(MergeResult::Applied)
+    }
+
+    fn folds_exactly(&self, _state: Part<'_>) -> bool {
+        true
+    }
+
+    fn tagged(&self) -> Option<&dyn TaggedCrdt> {
+        Some(self)
+    }
+}
+
+impl TaggedCrdt for SetField {
+    fn op_id(&self, priority: u64, parents: &[Vec<u8>], data: &[u8]) -> Vec<u8> {
+        let mut id = Vec::with_capacity(8 + parents.len() * 8 + data.len() + 16);
+        id.extend_from_slice(&priority.to_be_bytes());
+        for parent in parents {
+            id.extend_from_slice(&(parent.len() as u64).to_be_bytes());
+            id.extend_from_slice(parent);
+        }
+        id.extend_from_slice(&(data.len() as u64).to_be_bytes());
+        id.extend_from_slice(data);
+        id
+    }
+
+    fn tags(&self, field: &FieldDescription, state: Part<'_>) -> Result<Vec<Tag>, FieldCrdtError> {
+        let state = SetFieldState::decode(field, state.value)?;
+        Ok(state
+            .winners
+            .into_iter()
+            .map(|winner| Tag {
+                priority: winner.priority,
+                id: winner.id,
+            })
+            .collect())
+    }
+
+    fn write_data(
+        &self,
+        field: &FieldDescription,
+        state: Option<Part<'_>>,
+        op: &FieldOp,
+        nonce: i64,
+    ) -> Result<Vec<u8>, FieldCrdtError> {
+        encode_op(&self.operation(field, state, op, nonce)?)
+    }
+
+    fn effect(
+        &self,
+        field: &FieldDescription,
+        state: Option<Part<'_>>,
+        data: &[u8],
+        id: &[u8],
+        priority: u64,
+        _in_past: &InPast<'_>,
+    ) -> Result<StoredField, FieldCrdtError> {
+        let op = decode_op(field, data)?;
+        operand_from_op(field, state, &op, id, priority)
+    }
+
+    fn settle(&self, state: &mut StoredField) -> Option<()> {
+        if state.value.is_empty() {
+            return Some(());
+        }
+        let field = FieldDescription::new(
+            "",
+            &state.name,
+            schema::FieldKind::string_array(),
+            CType::Set,
+        );
+        let mut decoded = SetFieldState::decode(&field, &state.value).ok()?;
+        decoded
+            .winners
+            .sort_by_cached_key(|winner| winner.element.key().ok());
+        state.value = decoded.encode().ok()?;
+        Some(())
+    }
+}
+
+type SetFieldState = SetState;
+
+fn value_kind_for_set(value: &NormalValue) -> Result<schema::FieldKind, FieldCrdtError> {
+    let kind = match value {
+        NormalValue::BoolArray(_) => ScalarArrayKind::BoolArray,
+        NormalValue::IntArray(_) => ScalarArrayKind::IntArray,
+        NormalValue::Float64Array(_) => ScalarArrayKind::Float64Array,
+        NormalValue::Float32Array(_) => ScalarArrayKind::Float32Array,
+        NormalValue::StringArray(_) => ScalarArrayKind::StringArray,
+        NormalValue::TimeArray(_) => ScalarArrayKind::DateTimeArray,
+        NormalValue::Null => ScalarArrayKind::StringArray,
+        _ => {
+            return Err(FieldCrdtError::InvalidInput {
+                crdt: CType::Set,
+                message: "set values must be arrays".into(),
+            })
+        }
+    };
+    Ok(schema::FieldKind::ScalarArray(kind))
+}

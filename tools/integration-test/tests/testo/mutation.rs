@@ -93,6 +93,7 @@ mod update {
     mod crdt {
         mod pcounter;
         mod pncounter;
+        mod set;
     }
     mod embeddings {
         mod embedding;

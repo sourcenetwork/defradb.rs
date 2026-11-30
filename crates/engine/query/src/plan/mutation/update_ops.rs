@@ -41,6 +41,8 @@ pub(super) fn named_op(
     let op = match op {
         InputOp::Set(json) => FieldOp::Set(value(json)?),
         InputOp::Increment(json) => FieldOp::Increment(value(json)?),
+        InputOp::Add(json) => FieldOp::Add(value(json)?),
+        InputOp::Remove(json) => FieldOp::Remove(value(json)?),
         InputOp::Text(edits) => FieldOp::Edit(edits.clone()),
         InputOp::JsonDelete(paths) => FieldOp::Paths(
             paths

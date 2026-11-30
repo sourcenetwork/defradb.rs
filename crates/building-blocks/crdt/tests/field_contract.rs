@@ -1,7 +1,9 @@
 use crdt::field::testing::check_field_crdt;
 use crdt::{Crdts, FieldCrdt, FieldCrdtError};
 use defra_core::block::CrdtDelta;
-use defra_core::block_delta::{CounterDeltaPayload, LwwDeltaPayload, TextDeltaPayload};
+use defra_core::block_delta::{
+    CounterDeltaPayload, LwwDeltaPayload, SetDeltaPayload, TextDeltaPayload,
+};
 use document::{FieldOp, NormalValue};
 use proptest::prelude::*;
 use schema::{CType, FieldDescription, FieldKind};
@@ -78,6 +80,136 @@ fn text_meets_the_contract() {
 }
 
 #[test]
+fn sets_meet_the_contract() {
+    let strings = |values: &[&str]| {
+        NormalValue::StringArray(values.iter().map(|value| (*value).into()).collect())
+    };
+    check_field_crdt(
+        crdt(CType::Set),
+        &field(FieldKind::string_array(), CType::Set),
+        &[strings(&["a", "b"]), strings(&["b"]), strings(&[])],
+        &[
+            strings(&["b", "c"]),
+            strings(&["c"]),
+            strings(&["a", "b", "c"]),
+        ],
+    );
+}
+
+#[test]
+fn set_state_covers_every_non_null_scalar_array_kind() {
+    let time = document::rfc3339::parse_rfc3339("2026-01-02T03:04:05Z").unwrap();
+    let cases = [
+        (FieldKind::bool_array(), NormalValue::BoolArray(vec![true])),
+        (FieldKind::int_array(), NormalValue::IntArray(vec![7])),
+        (
+            FieldKind::float64_array(),
+            NormalValue::Float64Array(vec![1.5]),
+        ),
+        (
+            FieldKind::float32_array(),
+            NormalValue::Float32Array(vec![1.5]),
+        ),
+        (
+            FieldKind::string_array(),
+            NormalValue::StringArray(vec!["value".into()]),
+        ),
+        (
+            FieldKind::datetime_array(),
+            NormalValue::TimeArray(vec![time]),
+        ),
+    ];
+    for (kind, value) in cases {
+        let field = field(kind.clone(), CType::Set);
+        let state = crdt(CType::Set).state(&field, 1, &value).unwrap();
+        assert_eq!(
+            crdt(CType::Set).materialize(state.part()),
+            Some(value),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn a_set_refuses_an_element_array_of_another_kind() {
+    let field = field(FieldKind::string_array(), CType::Set);
+    let error = crdt(CType::Set)
+        .state(&field, 1, &NormalValue::IntArray(vec![1]))
+        .unwrap_err();
+    assert!(error.to_string().contains("takes a list of"), "{error}");
+}
+
+#[test]
+fn set_add_remove_and_readd_follow_their_own_operations() {
+    let field = field(FieldKind::string_array(), CType::Set);
+    let set = crdt(CType::Set);
+    let tagged = set.tagged().unwrap();
+    let array = |values: &[&str]| {
+        NormalValue::StringArray(values.iter().map(|value| (*value).into()).collect())
+    };
+    let first = crdt::field::tagged::local_write(
+        tagged,
+        &field,
+        None,
+        &FieldOp::Set(array(&["a"])),
+        1,
+        &[],
+        0,
+    )
+    .unwrap();
+    let root = crdt::field::tagged::land(tagged, None, first.operand).unwrap();
+    let add = crdt::field::tagged::local_write(
+        tagged,
+        &field,
+        Some(&root),
+        &FieldOp::Add(array(&["b"])),
+        2,
+        &[vec![0]],
+        1,
+    )
+    .unwrap();
+    let remove = crdt::field::tagged::local_write(
+        tagged,
+        &field,
+        Some(&root),
+        &FieldOp::Remove(array(&["a"])),
+        2,
+        &[vec![0]],
+        2,
+    )
+    .unwrap();
+    let add_then_remove = crdt::field::tagged::land(
+        tagged,
+        Some(&crdt::field::tagged::land(tagged, Some(&root), add.operand.clone()).unwrap()),
+        remove.operand.clone(),
+    )
+    .unwrap();
+    let remove_then_add = crdt::field::tagged::land(
+        tagged,
+        Some(&crdt::field::tagged::land(tagged, Some(&root), remove.operand.clone()).unwrap()),
+        add.operand.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        set.materialize(add_then_remove.part()),
+        set.materialize(remove_then_add.part())
+    );
+    assert_eq!(set.materialize(add_then_remove.part()), Some(array(&["b"])));
+
+    let readd = crdt::field::tagged::local_write(
+        tagged,
+        &field,
+        Some(&add_then_remove),
+        &FieldOp::Add(array(&["a"])),
+        3,
+        &[vec![1], vec![2]],
+        3,
+    )
+    .unwrap();
+    assert_eq!(readd.value, array(&["a", "b"]));
+}
+
+#[test]
 fn only_the_positive_counter_refuses_a_negative_value() {
     let negative = |ctype, creating| crdt(ctype).op(NormalValue::Int(-1), creating);
     assert!(negative(CType::PCounter, false).is_err());
@@ -149,11 +281,19 @@ fn a_block_finds_the_crdt_that_wrote_it() {
         data: Vec::new(),
     });
     let text = text();
+    let set = CrdtDelta::Set(SetDeltaPayload {
+        field_name: "value".into(),
+        priority: 1,
+        collection_version_id: "v".into(),
+        data: Vec::new(),
+    });
     let ctype = |delta, declared| delta_crdt(delta, declared).ok();
     assert_eq!(ctype(&lww, CType::LwwRegister), Some(CType::LwwRegister));
     assert_eq!(ctype(&lww, CType::None), Some(CType::LwwRegister));
     assert_eq!(ctype(&text, CType::Text), Some(CType::Text));
     assert_eq!(ctype(&text, CType::None), Some(CType::Text));
+    assert_eq!(ctype(&set, CType::Set), Some(CType::Set));
+    assert_eq!(ctype(&set, CType::None), Some(CType::Set));
     assert_eq!(ctype(&counter, CType::PnCounter), Some(CType::PnCounter));
     assert_eq!(ctype(&counter, CType::PCounter), Some(CType::PCounter));
     assert_eq!(ctype(&counter, CType::None), Some(CType::PCounter));
@@ -177,6 +317,12 @@ fn a_block_of_another_family_is_refused() {
         data: Vec::new(),
     });
     let text = text();
+    let set = CrdtDelta::Set(SetDeltaPayload {
+        field_name: "value".into(),
+        priority: 1,
+        collection_version_id: "v".into(),
+        data: Vec::new(),
+    });
     let refusal = |delta, declared| match delta_crdt(delta, declared) {
         Err(error) => error.to_string(),
         Ok(ctype) => panic!("{declared} accepted a {} block", ctype),
@@ -202,6 +348,10 @@ fn a_block_of_another_family_is_refused() {
     assert_eq!(
         refusal(&lww, CType::Text),
         "field 'value' is declared Text, but its block is of type LWW"
+    );
+    assert_eq!(
+        refusal(&set, CType::LwwRegister),
+        "field 'value' is declared LwwRegister, but its block is of type set"
     );
     assert_eq!(
         refusal(&counter, CType::Text),

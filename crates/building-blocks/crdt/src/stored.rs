@@ -25,11 +25,13 @@ pub enum ValueKind {
     Float64,
     Text,
     Json,
+    Set,
     /// The state of the custom CRDT type of that name.
     Custom(CrdtName),
 }
 
 const CUSTOM_TAG: u8 = 6;
+const SET_TAG: u8 = 7;
 
 impl ValueKind {
     fn tag(self) -> u8 {
@@ -40,6 +42,7 @@ impl ValueKind {
             ValueKind::Float64 => 3,
             ValueKind::Text => 4,
             ValueKind::Json => 5,
+            ValueKind::Set => SET_TAG,
             ValueKind::Custom(_) => CUSTOM_TAG,
         }
     }
@@ -68,6 +71,7 @@ impl ValueKind {
             3 => ValueKind::Float64,
             4 => ValueKind::Text,
             5 => ValueKind::Json,
+            SET_TAG => ValueKind::Set,
             CUSTOM_TAG => {
                 let length = usize::from(take(input, 1)?[0]);
                 let name = std::str::from_utf8(take(input, length)?).ok()?;

@@ -23,6 +23,7 @@ mod counter;
 mod json;
 mod lww;
 mod registry;
+mod set;
 pub mod tagged;
 pub mod testing;
 mod text;
@@ -39,6 +40,7 @@ pub use counter::{counter_kind, CounterField};
 pub use json::JsonField;
 pub use lww::LwwField;
 pub use registry::{CrdtRef, Crdts, PartCrdts, Registration, RegistryError};
+pub use set::SetField;
 pub use tagged::{InPast, Tag, TaggedBlock, TaggedCrdt};
 pub use text::TextField;
 
@@ -274,6 +276,7 @@ static P_COUNTER: CounterField = CounterField::new(CType::PCounter);
 static PN_COUNTER: CounterField = CounterField::new(CType::PnCounter);
 static TEXT: TextField = TextField;
 static JSON: JsonField = JsonField;
+static SET: SetField = SetField;
 
 /// The native CRDT type a field declares, or `None` for a type with no field
 /// blocks (`None`, `Object`, `Composite`, unknown) and for a custom type,
@@ -286,6 +289,7 @@ pub fn native(ctype: CType) -> Option<&'static dyn FieldCrdt> {
         CType::PnCounter => Some(&PN_COUNTER),
         CType::Text => Some(&TEXT),
         CType::Json => Some(&JSON),
+        CType::Set => Some(&SET),
         _ => None,
     }
 }
@@ -298,6 +302,7 @@ pub(crate) fn native_part(kind: ValueKind) -> Option<&'static dyn FieldCrdt> {
         ValueKind::Int64 | ValueKind::Float32 | ValueKind::Float64 => Some(&PN_COUNTER),
         ValueKind::Text => Some(&TEXT),
         ValueKind::Json => Some(&JSON),
+        ValueKind::Set => Some(&SET),
         ValueKind::Custom(_) => None,
     }
 }
@@ -333,11 +338,14 @@ pub(crate) fn native_delta(
         (CrdtDelta::Text(_), _) => return Err(mismatched("text")),
         (CrdtDelta::Json(_), CType::Json | CType::None) => &JSON,
         (CrdtDelta::Json(_), _) => return Err(mismatched("json")),
-        (CrdtDelta::Lww(_), CType::PCounter | CType::PnCounter | CType::Text | CType::Json) => {
-            return Err(mismatched("LWW"))
-        }
+        (CrdtDelta::Set(_), CType::Set | CType::None) => &SET,
+        (CrdtDelta::Set(_), _) => return Err(mismatched("set")),
+        (
+            CrdtDelta::Lww(_),
+            CType::PCounter | CType::PnCounter | CType::Text | CType::Json | CType::Set,
+        ) => return Err(mismatched("LWW")),
         (CrdtDelta::Lww(_), _) => &LWW,
-        (CrdtDelta::Counter(_), CType::LwwRegister | CType::Text | CType::Json) => {
+        (CrdtDelta::Counter(_), CType::LwwRegister | CType::Text | CType::Json | CType::Set) => {
             return Err(mismatched("counter"))
         }
         (CrdtDelta::Counter(_), CType::PnCounter) => &PN_COUNTER,
@@ -354,6 +362,7 @@ fn native_block(delta: &CrdtDelta) -> &'static str {
         CrdtDelta::Counter(_) => "counter",
         CrdtDelta::Text(_) => "text",
         CrdtDelta::Json(_) => "json",
+        CrdtDelta::Set(_) => "set",
         _ => "custom",
     }
 }

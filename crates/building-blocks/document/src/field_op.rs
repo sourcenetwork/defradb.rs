@@ -13,6 +13,10 @@ pub enum FieldOp {
     Set(NormalValue),
     /// Add to the field's value.
     Increment(NormalValue),
+    /// Add elements to a set.
+    Add(NormalValue),
+    /// Remove elements from a set.
+    Remove(NormalValue),
     /// Edit the field's characters, in order: the first edit counts its
     /// positions in the stored value, each later one in the value the edits
     /// before it left.
@@ -49,6 +53,8 @@ impl FieldOp {
         match self {
             FieldOp::Set(_) => "set",
             FieldOp::Increment(_) => "increment",
+            FieldOp::Add(_) => "add",
+            FieldOp::Remove(_) => "remove",
             FieldOp::Edit(_) => "edit",
             FieldOp::Paths(_) => "path edits",
             FieldOp::Operand { .. } => "prepared operands",
