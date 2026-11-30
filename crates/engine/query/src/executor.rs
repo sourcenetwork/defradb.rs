@@ -12,7 +12,7 @@ use serde_json::Value as JsonValue;
 use storage::corekv::MaybeSendSync;
 
 use crate::error::{Result, TransactionError};
-use crate::txn::TransactionHandle;
+use crate::txn::{TransactionHandle, WriteOutcome};
 
 /// Where an asynchronous request's response goes: called once, on the
 /// thread that finished the request (see [`QueryExecutor::execute_then`]).
@@ -66,6 +66,10 @@ pub const DOCUMENT_ALREADY_EXISTS_ERROR_CODE: &str = "DOCUMENT_ALREADY_EXISTS";
 pub const DOCUMENT_DELETED_ERROR_CODE: &str = "DOCUMENT_DELETED";
 /// A subscription sent without `Accept: text/event-stream`; HTTP answers it with 406.
 pub const SUBSCRIPTION_NEEDS_SSE_ERROR_CODE: &str = "SUBSCRIPTION_NEEDS_SSE";
+/// A write a unique index refused: another document holds the value. The
+/// write changed nothing, and writing the value again fails the same way
+/// until it is free.
+pub const UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE: &str = "UNIQUE_CONSTRAINT_VIOLATION";
 
 /// Stable conflict message recognized by the remote DefraDB client.
 pub const TXN_CONFLICT_MESSAGE: &str = "transaction conflict. Please retry";
@@ -335,10 +339,14 @@ pub struct GqlWarning {
 pub const WARNING_CODE_VECTOR_INDEX_UNUSED: &str = "VECTOR_INDEX_UNUSED";
 
 /// GraphQL error extensions exposed to clients.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct QueryResponseErrorExtensions {
     /// Stable machine-readable error code.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub code: String,
+    /// Whether a write was aborted, committed, or left indeterminate.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub outcome: Option<WriteOutcome>,
     /// The document ACP provider's time, in Unix seconds, for
     /// [`DELEGATION_OUTSIDE_WINDOW_ERROR_CODE`].
     #[serde(
@@ -405,8 +413,18 @@ impl QueryResponseError {
     pub fn with_code(mut self, code: impl Into<String>) -> Self {
         self.extensions = Some(QueryResponseErrorExtensions {
             code: code.into(),
+            outcome: None,
             provider_time: None,
         });
+        self
+    }
+
+    /// Record whether a write was applied. Only `aborted` is safe for a
+    /// client to resend unchanged.
+    pub fn with_outcome(mut self, outcome: WriteOutcome) -> Self {
+        self.extensions
+            .get_or_insert_with(QueryResponseErrorExtensions::default)
+            .outcome = Some(outcome);
         self
     }
 
@@ -443,6 +461,7 @@ impl QueryResponseError {
         self.extensions
             .as_ref()
             .map(|extensions| extensions.code.as_str())
+            .filter(|code| !code.is_empty())
     }
 
     /// Convert a query error while retaining machine-readable failure metadata.
@@ -473,6 +492,7 @@ impl QueryResponseError {
             crate::error::QueryError::UnknownMutationCollection(_)
         );
         let needs_sse = matches!(&error, crate::error::QueryError::SubscriptionNeedsSse);
+        let is_unique_violation = matches!(&error, crate::error::QueryError::UniqueViolation(_));
         let access_check = match &error {
             crate::error::QueryError::AccessCheckUnavailable { retryable } => Some(*retryable),
             _ => None,
@@ -506,6 +526,8 @@ impl QueryResponseError {
             response_error.with_code(UNKNOWN_MUTATION_COLLECTION_ERROR_CODE)
         } else if needs_sse {
             response_error.with_code(SUBSCRIPTION_NEEDS_SSE_ERROR_CODE)
+        } else if is_unique_violation {
+            response_error.with_code(UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE)
         } else if let Some(retryable) = access_check {
             response_error.with_code(match retryable {
                 true => ACCESS_CHECK_UNAVAILABLE_ERROR_CODE,
@@ -861,59 +883,6 @@ pub trait QueryExecutor: MaybeSendSync {
         ))
     }
 
-    /// Add an equality encrypted index on `field` of `collection` in the
-    /// transaction `context` carries.
-    async fn add_encrypted_index_in_txn_as(
-        &self,
-        context: &RequestContext,
-        collection: &str,
-        field: &str,
-    ) -> std::result::Result<(), TransactionError> {
-        let _ = (context, collection, field);
-        Err(TransactionError::not_supported(
-            "this encrypted index operation is not supported by this executor",
-        ))
-    }
-
-    /// Delete the encrypted index on `field` of `collection` in the
-    /// transaction `context` carries.
-    async fn delete_encrypted_index_in_txn_as(
-        &self,
-        context: &RequestContext,
-        collection: &str,
-        field: &str,
-    ) -> std::result::Result<(), TransactionError> {
-        let _ = (context, collection, field);
-        Err(TransactionError::not_supported(
-            "this encrypted index operation is not supported by this executor",
-        ))
-    }
-
-    /// The fields of `collection` with an encrypted index, as the transaction
-    /// `context` carries sees them.
-    async fn encrypted_indexes_in_txn_as(
-        &self,
-        context: &RequestContext,
-        collection: &str,
-    ) -> std::result::Result<Vec<String>, TransactionError> {
-        let _ = (context, collection);
-        Err(TransactionError::not_supported(
-            "this encrypted index operation is not supported by this executor",
-        ))
-    }
-
-    /// Every collection's encrypted index fields, by collection name, as the
-    /// transaction `context` carries sees them.
-    async fn all_encrypted_indexes_in_txn_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<Vec<(String, Vec<String>)>, TransactionError> {
-        let _ = context;
-        Err(TransactionError::not_supported(
-            "this encrypted index operation is not supported by this executor",
-        ))
-    }
-
     /// [`TransactionRegistry::set_active_collection_version_as`](crate::txn::TransactionRegistry::set_active_collection_version_as).
     async fn set_active_collection_version_as(
         &self,
@@ -1227,6 +1196,17 @@ mod tests {
             serde_json::to_value(response).unwrap()["errors"][0]["extensions"]["code"],
             TXN_CONFLICT_ERROR_CODE
         );
+    }
+
+    #[test]
+    fn a_unique_violation_keeps_its_message_and_carries_its_code() {
+        let message = "can not index a doc's field(s) that violates unique index. DocID: bae-1";
+        let error = QueryResponseError::from_query_error(
+            crate::error::QueryError::UniqueViolation(message.into()),
+        );
+
+        assert_eq!(error.message, message);
+        assert_eq!(error.code(), Some(UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE));
     }
 
     #[test]

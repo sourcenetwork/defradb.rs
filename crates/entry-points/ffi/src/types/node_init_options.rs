@@ -106,34 +106,30 @@ pub struct NodeInitOptions {
     /// HTTP idle timeout in milliseconds. Not supported yet.
     pub http_idle_timeout_ms: i64,
 
-    /// Document ACP: "local" (default). Go's "remote" is not supported, and
-    /// neither are the `remote_dac_` and `vera_` fields that configure it.
-    /// Those fields stay because fields are only ever appended: callers
-    /// built against this layout, Go's rustffi test client among them, name
-    /// them, and setting one fails `defra_node_new`.
+    /// Document ACP: "local" (default). The legacy remote ACP fields
+    /// remain part of the C API and must be unset.
     pub document_acp_type: *const c_char,
     /// Separate document ACP store path. Not supported: document ACP lives
     /// in the node's store.
     pub document_acp_path: *const c_char,
-    /// Remote document ACP log ID. Not supported.
+    /// Unsupported remote ACP option. Leave null or pass an empty string.
     pub remote_dac_log_id: *const c_char,
-    /// Remote document ACP gRPC address. Not supported.
+    /// Unsupported remote ACP option. Leave null or pass an empty string.
     pub remote_dac_grpc_address: *const c_char,
-    /// Remote document ACP CometBFT RPC address. Not supported.
+    /// Unsupported remote ACP option. Leave null or pass an empty string.
     pub remote_dac_comet_rpc_address: *const c_char,
 
     /// Separate node ACP store path. Not supported: node ACP lives in the
     /// node's store.
     pub node_acp_path: *const c_char,
 
-    /// Remote document ACP chain ID. Not supported.
+    /// Unsupported remote ACP option. Leave null or pass an empty string.
     pub vera_chain_id: *const c_char,
-    /// Remote document ACP signer key bytes. Not supported.
+    /// Unsupported remote ACP option. Leave null.
     pub vera_signer_key: *const u8,
-    /// Length of `vera_signer_key` in bytes.
+    /// Unsupported remote ACP option. Leave zero.
     pub vera_signer_key_len: c_int,
-    /// Reserved, so the struct has no padding: leave it zero. It never
-    /// becomes a field; new fields go after the struct's last one.
+    /// Reserved padding. Leave zero.
     pub _reserved3: u32,
     /// P2P transport: "libp2p" (default) or "iroh".
     pub p2p_transport: *const c_char,
@@ -202,6 +198,48 @@ pub struct NodeInitOptions {
     /// Reserved, so the struct has no padding: leave it zero. It never
     /// becomes a field; new fields go after the struct's last one.
     pub _reserved6: u32,
+    /// Optional host keyring holding the node's peer key instead of the
+    /// store: a platform keystore the host owns and secures. Set
+    /// `peer_keyring_get` and `peer_keyring_set` together, or neither. A
+    /// `DefraKeyringGetCallback`, spelled out so C sees a nullable function
+    /// pointer.
+    ///
+    /// The node reads the key under the name `peer-key` when it starts, and
+    /// stores a new one there on its first start. A keyring failure stops
+    /// `defra_node_new`, which never falls back to the store; a store that
+    /// already holds a plaintext peer key is refused. The C API has no
+    /// migration entry point, so such a store must keep starting without a
+    /// keyring or move its data to a new path. A store started with a keyring
+    /// is refused without one. A start with `p2p_private_key` uses that key
+    /// and leaves the keyring alone. Use one keyring namespace per node.
+    ///
+    /// The node calls the callbacks on its network edge thread, not
+    /// necessarily the thread that calls `defra_node_new`. An Android host
+    /// must attach that thread to its JVM before the callback can reach the
+    /// Keystore. The callbacks must be quick and nonblocking, and must not
+    /// prompt, so startup does not stall the edge thread. They must be
+    /// thread-safe and must not call back into DefraDB. They and
+    /// `peer_keyring_context` must stay valid until `defra_node_close`.
+    pub peer_keyring_get: Option<
+        unsafe extern "C" fn(
+            context: usize,
+            name: *const c_char,
+            out_key: *mut u8,
+            out_key_capacity: usize,
+            out_key_len: *mut usize,
+        ) -> c_int,
+    >,
+    /// The host keyring's `DefraKeyringSetCallback`; see `peer_keyring_get`.
+    pub peer_keyring_set: Option<
+        unsafe extern "C" fn(
+            context: usize,
+            name: *const c_char,
+            key: *const u8,
+            key_len: usize,
+        ) -> c_int,
+    >,
+    /// Passed back to the host keyring's callbacks on every call.
+    pub peer_keyring_context: usize,
 }
 
 impl Default for NodeInitOptions {
@@ -276,6 +314,9 @@ impl Default for NodeInitOptions {
             p2p_max_streams_per_peer: 0,
             disable_p2p_listen: 0,
             _reserved6: 0,
+            peer_keyring_get: None,
+            peer_keyring_set: None,
+            peer_keyring_context: 0,
         }
     }
 }

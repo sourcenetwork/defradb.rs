@@ -321,6 +321,7 @@ impl<S: Store + 'static> PincPeer<S> {
                 .peerstore()
                 .with_retry_schedule(retry_schedule.clone()),
             failure_rx,
+            coordinator.failure_recorder_stats(),
         );
         let se_repusher =
             db::merge::pooled_se_repusher(replication.broadcast_mutator.clone(), database.pool());
@@ -342,8 +343,13 @@ impl<S: Store + 'static> PincPeer<S> {
             Arc::clone(&database),
             transport.clone(),
         );
-        let restored_doc_ids =
-            crate::restore_p2p_state(Arc::clone(&store), &transport, &coordinator).await;
+        let restored_doc_ids = crate::restore_p2p_state(
+            Arc::clone(&store),
+            &transport,
+            &coordinator,
+            Some(&doc_pusher),
+        )
+        .await;
         p2p::model_trace!(RestoreReplicators);
         let mut adapter = PincP2PAdapter::with_full_context(
             transport.clone(),

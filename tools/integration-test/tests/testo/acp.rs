@@ -17,6 +17,8 @@ mod dac {
         mod with_unused_relations;
     }
     mod avg;
+    mod bind_existing;
+    mod bind_existing_deactivate;
     mod branchable {
         mod collection_commits;
         mod collection_mutation;
@@ -42,6 +44,7 @@ mod dac {
         mod policy_section;
     }
     mod delete_with_index;
+    mod deleted_history;
     mod index {
         mod new;
         mod query;
@@ -88,6 +91,8 @@ mod dac {
     mod register_and_read;
     mod register_and_update;
     mod relation_objects;
+    mod remote_dac_cli;
+    mod similarity;
     mod relationship {
         mod doc_actor {
             mod add {

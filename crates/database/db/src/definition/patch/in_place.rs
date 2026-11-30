@@ -36,8 +36,12 @@ impl<S: Store> crate::database::DB<S> {
             && new_schema.is_active == old_schema.is_active
             && new_schema.query == old_schema.query
             && new_schema.previous_version == old_schema.previous_version;
+        let keeps_policy = new_schema.policy == old_schema.policy
+            && new_schema.policy_cid == old_schema.policy_cid;
 
-        if !(is_isactive_only_change || is_transform_only_change || is_metadata_only_change) {
+        if !keeps_policy
+            || !(is_isactive_only_change || is_transform_only_change || is_metadata_only_change)
+        {
             return Ok(false);
         }
 
@@ -114,7 +118,13 @@ impl<S: Store> crate::database::DB<S> {
                 collections.rcu(|old| {
                     let mut cache = old.clone();
                     match &cached_collection {
-                        Some(collection) => cache.put_named(&registered_name, collection.clone()),
+                        Some(collection) => cache.put_named(
+                            &registered_name,
+                            collection.with_current_index_actions(
+                                old.by_id(collection.collection_id()),
+                                &[],
+                            ),
+                        ),
                         None => {
                             cache.remove(&registered_name);
                         }

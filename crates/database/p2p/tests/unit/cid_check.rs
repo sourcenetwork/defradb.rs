@@ -76,7 +76,7 @@ async fn a_pushed_head_not_matching_its_cid_is_refused() {
 
 /// The receive gate does not judge a head that does not match its CID: the
 /// push goes on to the ingest, which refuses it with the CID error, rather
-/// than being answered as a handled skip (`receive_gate.rs` `gate_arrival`).
+/// than being answered as a handled skip (`crates/database/p2p/src/sync/coordinator/receive_gate.rs` `gate_arrival`).
 #[nuclei::test(threads = 0)]
 #[mantra_macros::req_test("defra.p2p.cid_check")]
 async fn the_receive_gate_leaves_a_head_not_matching_its_cid_to_the_ingest() {
@@ -120,7 +120,7 @@ async fn a_synced_block_not_matching_its_cid_is_refused() {
 
 /// A fetched CAR with one block that does not match its CID is refused
 /// whole: none of its blocks is stored and the document stays unmerged,
-/// waiting on an honest provider (`car.rs` `handle_car_fetch_response`).
+/// waiting on an honest provider (`crates/database/p2p/src/sync/coordinator/event_handler/car.rs` `handle_car_fetch_response`).
 #[nuclei::test(threads = 0)]
 #[mantra_macros::req_test("defra.p2p.cid_check")]
 async fn a_fetched_car_with_a_block_not_matching_its_cid_is_refused() {

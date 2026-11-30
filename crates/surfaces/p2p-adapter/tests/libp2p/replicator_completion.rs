@@ -44,7 +44,7 @@ impl TransportDocPusher for ReplayPusher {
         &self,
         _: &PeerId,
         collections: &[String],
-        _: &p2p::ReplicationFilters,
+        _: &p2p::ReplicatorInfo,
         _: Option<&[u8]>,
         _: Option<&[u8]>,
         _: u64,
@@ -70,7 +70,7 @@ impl TransportDocPusher for ReplayPusher {
     fn list_collections(&self) -> P2PResult<Vec<String>> {
         Ok(vec![])
     }
-    async fn persist_replicator(&self, _: &str, _: &[String]) -> P2PResult<()> {
+    async fn remove_persisted_collections(&self, _: &str, _: &[String]) -> P2PResult<()> {
         Ok(())
     }
     async fn retry_doc(&self, _: &PeerId, _: &str, _: &str, _: u64) -> P2PResult<()> {

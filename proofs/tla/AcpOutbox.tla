@@ -115,8 +115,8 @@
 \*   the owed registration and its key      crates/engine/acp/src/pending.rs
 \*                                          (PendingRegistration,
 \*                                          PendingRegistrations::record);
-\*   recording it in the create transaction crates/database/db/src/write/autocommit/
-\*                                          helpers.rs register_created_doc;
+\*   recording it in the create transaction crates/database/db/src/write/autocommit/helpers.rs
+\*                                          register_created_doc;
 \*   creator-only until settled             crates/engine/acp/src/external.rs
 \*                                          ExternalDocumentAcp::check_doc_access,
 \*                                          for a collection that does not gate
@@ -263,7 +263,9 @@
 \*       creator read, by the owed-registration rule, a document the
 \*       provider now gives to the new owner alone, until the record is
 \*       cleared. INV_NoWidening holds only under this assumption once the
-\*       owner can change.
+\*       owner can change. A transfer this node owes itself is never sent
+\*       while the registration is held, and denies the creator from its
+\*       commit: OwnerTransfer.tla.
 \* Assumed without a switch:
 \*   * one request sent twice is executed once (the worker journal and the
 \*     provider's sequence, PendingSubmission.tla). A second effect here is a

@@ -353,7 +353,7 @@ where
                 crate::LensedDocFetcher::lent(
                     self.db.clone(),
                     &txn,
-                    self.db.lens_store.clone(),
+                    self.db.lens_store().clone(),
                     Default::default(),
                 )
                 .with_prepared_inputs(self.prepared_inputs.clone()),
@@ -558,11 +558,12 @@ impl<S: Store + 'static> DocMutator for BatchMutator<S> {
         )
         .await?;
         let parent_id = created.doc_id.to_string();
+        let commit = created.block.clone();
         let mut result = created.into_result();
         result.derived = {
             let txn = self.shared_txn()?;
             self.chunk_writes(&txn, context)
-                .create_missing(&parent_id, chunk_plans)
+                .sync_chunks(&parent_id, &commit, chunk_plans)
                 .await?
         };
         Ok(result)
@@ -608,7 +609,7 @@ impl<S: Store + 'static> DocMutator for BatchMutator<S> {
         self.validate_collection_for_write(&collection).await?;
         ensure_collection_is_active(&self.db, collection_name, &collection)?;
         crate::chunk::user_writes::ensure_user_writable(collection.schema())?;
-        let chunk_plans = crate::chunk::sync::plan_chunks(
+        let mut chunk_plans = crate::chunk::sync::plan_chunks(
             collection.schema(),
             &doc,
             Some(&modified_fields),
@@ -670,6 +671,14 @@ impl<S: Store + 'static> DocMutator for BatchMutator<S> {
             doc_id: &doc_id_text,
         };
         let heads = super::helpers::load_update_heads(&datastore, doc_short_id).await?;
+        crate::chunk::sync::keep_written(&mut chunk_plans, &modified_fields);
+        crate::chunk::sync::inherit_encryption(
+            &mut chunk_plans,
+            &collection.schema().name,
+            &blockstore,
+            &heads,
+        )
+        .await?;
         update_pipeline::write_local(
             &self.db,
             &stores,
@@ -726,7 +735,7 @@ impl<S: Store + 'static> DocMutator for BatchMutator<S> {
         let derived = {
             let txn = self.shared_txn()?;
             self.chunk_writes(&txn, context)
-                .create_missing(&canonical_doc_id.to_string(), chunk_plans)
+                .sync_chunks(&canonical_doc_id.to_string(), &doc_block, chunk_plans)
                 .await?
         };
 
@@ -791,7 +800,7 @@ impl<S: Store + 'static> DocMutator for BatchMutator<S> {
         if !existed {
             return Ok(DeleteResult::new(canonical_doc_id, existed));
         }
-        crate::write::autocommit::helpers::unregister_deleted_doc(
+        crate::write::autocommit::helpers::archive_deleted_doc(
             self.db.document_acp(),
             &systemstore,
             &collection,

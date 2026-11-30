@@ -30,6 +30,10 @@ pub struct Request {
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_extensions: Value,
+    /// The whole `extensions` object the error matching `expected_error`
+    /// carries. Rust clients report write outcomes here.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub expected_error_extensions: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_error: Option<String>,
     /// The `extensions.code` the error matching `expected_error` carries; see
@@ -60,6 +64,10 @@ impl Op for Request {
         self.expected_error_code.as_deref()
     }
 
+    fn expected_error_extensions(&self) -> &Value {
+        &self.expected_error_extensions
+    }
+
     fn expected_extensions(&self) -> &Value {
         &self.expected_extensions
     }
@@ -77,10 +85,16 @@ impl Op for Request {
             .map(|extensions| serde_json::to_value(extensions).unwrap_or_default());
         self.typed(envelope(
             response.data,
-            response
-                .errors
-                .iter()
-                .map(|e| (e.message.as_str(), self.kept_code(e.code()))),
+            response.errors.iter().map(|e| {
+                let extensions = e
+                    .extensions
+                    .as_ref()
+                    .and_then(|extensions| serde_json::to_value(extensions).ok());
+                (
+                    e.message.as_str(),
+                    self.checked_error_extensions(e.code(), extensions),
+                )
+            }),
             self.checked_extensions(extensions),
         ))
     }
@@ -143,6 +157,12 @@ impl Request {
                 Self::name()
             )));
         }
+        if !self.expected_error_extensions.is_null() && state.node(self.common.node())?.is_go() {
+            return Err(Failure::unsupported(format!(
+                "{} argument expectedErrorExtensions on a Go node: Go reports no write outcome",
+                Self::name()
+            )));
+        }
         let unsupported = [
             ("nonFiniteFloats", self.non_finite_floats.is_some()),
             ("operationName", self.operation_name.is_some()),
@@ -165,10 +185,22 @@ impl Request {
         }
     }
 
-    /// An error's code, kept only when the action checks one, so a response
-    /// the action compares whole keeps the shape every client gives it.
-    fn kept_code<'a>(&self, code: Option<&'a str>) -> Option<&'a str> {
-        code.filter(|_| self.expected_error_code.is_some())
+    fn checked_error_extensions(
+        &self,
+        code: Option<&str>,
+        extensions: Option<Value>,
+    ) -> Option<Value> {
+        if self.expected_error_code.is_none() && self.expected_error_extensions.is_null() {
+            return None;
+        }
+        let mut checked = match self.expected_error_extensions.is_null() {
+            true => json!({}),
+            false => extensions.unwrap_or_default(),
+        };
+        if self.expected_error_code.is_some() {
+            checked["code"] = json!(code);
+        }
+        Some(checked)
     }
 
     /// The response `defra client query` printed, in the shape [`envelope`]
@@ -178,7 +210,10 @@ impl Request {
         let errors = errors.map(|error| {
             let message = error["message"].as_str().unwrap_or_default();
             let code = error.pointer("/extensions/code").and_then(Value::as_str);
-            (message, self.kept_code(code))
+            (
+                message,
+                self.checked_error_extensions(code, error.get("extensions").cloned()),
+            )
         });
         let extensions = response.get("extensions").cloned();
         envelope(
@@ -200,12 +235,12 @@ fn is_float32(value: f64) -> bool {
 /// its extensions when the action checks them.
 fn envelope<'a, I>(data: Option<Value>, errors: I, extensions: Option<Value>) -> Value
 where
-    I: Iterator<Item = (&'a str, Option<&'a str>)>,
+    I: Iterator<Item = (&'a str, Option<Value>)>,
 {
     let mut envelope = json!({"data": data.unwrap_or_default()});
     let errors: Vec<Value> = errors
-        .map(|(message, code)| match code {
-            Some(code) => json!({"message": message, "extensions": {"code": code}}),
+        .map(|(message, extensions)| match extensions {
+            Some(extensions) => json!({"message": message, "extensions": extensions}),
             None => json!({"message": message}),
         })
         .collect();
@@ -242,7 +277,14 @@ impl HttpRun for Request {
                         response.data,
                         response.errors.iter().map(|e| {
                             let code = e.extensions.as_ref().map(|x| x.code.as_str());
-                            (e.message.as_str(), action.kept_code(code))
+                            let extensions = e
+                                .extensions
+                                .as_ref()
+                                .and_then(|extensions| serde_json::to_value(extensions).ok());
+                            (
+                                e.message.as_str(),
+                                action.checked_error_extensions(code, extensions),
+                            )
                         }),
                         action.checked_extensions(response.extensions),
                     )

@@ -42,6 +42,9 @@ pub struct NodeSpec {
     pub nac_owner: Option<u64>,
     /// The node's admission limits, if not the defaults.
     pub admission: Option<crate::actions::AdmissionSpec>,
+    /// The collection whose reads the node's app read validator refuses; the
+    /// node runs on iroh, the only transport that takes access hooks.
+    pub refused_reads: Option<String>,
     /// The node's connection manager, if not the default.
     pub connection_manager: Option<crate::actions::ConnectionManagerSpec>,
     /// The `resolv.conf` text the node's libp2p DNS layers read in place of
@@ -86,6 +89,9 @@ pub struct NodeSpec {
     /// An in-process iroh node serving these stream protocols, in place of
     /// the libp2p one `network` starts.
     pub iroh: Option<crate::actions::stream::IrohSpec>,
+    /// The Vera node the node decides document ACP on, and the directory
+    /// its Vera worker keeps its journal and key in across restarts.
+    pub vera: Option<crate::shared_vera::NodeVera>,
     /// A Rust node in a process of its own, which a test can kill
     /// (`crate::crash`), under the HTTP and CLI clients.
     pub own_process: bool,
@@ -271,8 +277,8 @@ impl TestNode {
         }
     }
 
-    /// Start recording the node's update, merge, topic and peer
-    /// disconnection events.
+    /// Start recording the node's update, merge, topic, peer disconnection
+    /// and peer exchange events.
     pub fn watch(&self) -> Result<(), String> {
         let node = self
             .embedded
@@ -285,6 +291,7 @@ impl TestNode {
             EventName::PeerConnection,
             EventName::P2PGossipHeadDropped,
             EventName::SEArtifactReceived,
+            EventName::PeersLearned,
         ]);
         self.events
             .store(Some(Arc::new(Events::new(subscription.into_receiver()))));
@@ -394,7 +401,7 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
     if let Some(dir) = &spec.dir {
         builder = builder.data_path(dir.path());
     }
-    if spec.network && spec.iroh_network {
+    if (spec.network && spec.iroh_network) || spec.refused_reads.is_some() {
         builder = builder.with_p2p(defra_node::P2PConfig {
             bind_addr: Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
             relay_mode: p2p::iroh::IrohRelayModeConfig::Disabled,
@@ -418,6 +425,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
             libp2p.sync.rate_limit_rate = limits.rate_limit_rate;
             if let Some(bytes) = limits.deferral_peer_bytes {
                 libp2p.sync.gossip_deferral_peer_bytes = bytes;
+            }
+            if let Some(max) = limits.max_doc_sync_request_doc_ids {
+                libp2p.sync.max_doc_sync_request_doc_ids = max;
             }
         }
         if let Some(manager) = &spec.connection_manager {
@@ -446,6 +456,12 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
     } else if let Some((ttl, tick)) = spec.txn_ttl {
         builder = builder.with_transaction_idle_timeout(ttl, tick);
     }
+    if let Some(collection) = &spec.refused_reads {
+        let validator = crate::refused_reads::RefusedReads::new(collection.clone());
+        builder = builder.with_access_hooks(
+            defra_node::AccessHooks::default().with_read_validator(Arc::new(validator)),
+        );
+    }
     if let Some(retries) = spec.max_txn_retries {
         builder = builder.with_max_txn_retries(retries);
     }
@@ -467,6 +483,13 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
     // signs only when the scenario turns signing on.
     if spec.node_identity.is_some() && spec.signing.is_none() {
         builder = builder.with_identity_only();
+    }
+    if let Some((vera, home)) = &spec.vera {
+        // The node acts on Vera as its own identity, Go's `NodeIdentity(i)`,
+        // as a Go node signs its remote ACP requests with its identity.
+        let seed = spec.node_identity.or(spec.go_index).unwrap_or(u64::MAX);
+        let key = crate::scenario::identity::node_private_key(seed);
+        builder = builder.with_vera(vera.config(&key, home.path())?);
     }
     if spec.enable_nac {
         builder = match &spec.nac_owner {
@@ -516,6 +539,9 @@ fn pinc_transport(
         config.sync.rate_limit_rate = limits.rate_limit_rate;
         if let Some(bytes) = limits.deferral_peer_bytes {
             config.sync.gossip_deferral_peer_bytes = bytes;
+        }
+        if let Some(max) = limits.max_doc_sync_request_doc_ids {
+            config.sync.max_doc_sync_request_doc_ids = max;
         }
     }
     builder.with_pinc(config)
@@ -661,6 +687,9 @@ struct EventLog {
     disconnected: VecDeque<String>,
     /// Gossip heads the node dropped past a deferral budget, not yet awaited.
     gossip_dropped: VecDeque<events::P2PGossipHeadDroppedData>,
+    /// The peers whose lists the node read and settled the dials of, not yet
+    /// awaited, oldest first.
+    peers_learned: VecDeque<String>,
     /// Every document a searchable-encryption artifact arrived for.
     se_synced: RapidHashSet<String>,
     /// The field blocks each local update's head links to, by head: field
@@ -738,6 +767,9 @@ impl Events {
             MessageData::SEArtifactReceived(event) => self.update(|log| {
                 log.se_synced.insert(event.doc_id);
             }),
+            MessageData::PeersLearned(event) => {
+                self.update(|log| log.peers_learned.push_back(event.peer_id))
+            }
             _ => {}
         }
         Ok(())
@@ -858,6 +890,35 @@ impl Events {
             self.receive(left)
                 .await
                 .map_err(|reason| format!("missing disconnections {wanted:?}: {reason}"))?;
+        }
+    }
+
+    /// Wait until the node read a peer list from each of `peers` (peer IDs)
+    /// and every discovery dial the list scheduled settled, consuming one
+    /// such event per peer; events from other peers stay for a later wait.
+    pub async fn peers_learned(
+        &self,
+        mut peers: Vec<String>,
+        deadline: Duration,
+    ) -> Result<(), String> {
+        let end = std::time::Instant::now() + deadline;
+        loop {
+            let mut log = self.log.load_clone();
+            peers.retain(|peer| {
+                let Some(at) = log.peers_learned.iter().position(|from| from == peer) else {
+                    return true;
+                };
+                log.peers_learned.remove(at);
+                false
+            });
+            self.log.store(log);
+            if peers.is_empty() {
+                return Ok(());
+            }
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            self.receive(left)
+                .await
+                .map_err(|reason| format!("no peer list learned from {peers:?}: {reason}"))?;
         }
     }
 

@@ -110,7 +110,7 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
         query_vector: &[f64],
         k: usize,
         effort: Option<usize>,
-    ) -> query::error::Result<Vec<u64>> {
+    ) -> query::error::Result<query::fetcher::VectorCandidates> {
         let (collection, datastore, _) =
             get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
         let codes = self.shared_txn()?.vector_codes().clone();
@@ -599,6 +599,26 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
             .with_doc_short_ids(ordered_short_ids)
     }
 
+    async fn index_prefix_entries(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        prefixes: &[Vec<document::NormalValue>],
+    ) -> query::error::Result<Option<Vec<Vec<query::fetcher::IndexEntryValues>>>> {
+        let (collection, datastore, systemstore, index_manager) =
+            get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
+        crate::read::index_entries::prefix_entries(
+            &index_manager,
+            &datastore,
+            &systemstore,
+            None,
+            &collection,
+            index_name,
+            prefixes,
+        )
+        .await
+    }
+
     fn supports_index_queries(&self) -> bool {
         true
     }
@@ -674,10 +694,10 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
         field_name: &str,
         query: &str,
     ) -> query::error::Result<rapidhash::RapidHashMap<String, f64>> {
-        let (_collection, datastore, systemstore, index_manager) =
+        let (collection, datastore, systemstore, index_manager) =
             get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
 
-        let idx_name = crate::index::fulltext_index_name(field_name);
+        let idx_name = collection.fulltext_index_for_query(field_name)?;
         let ft_index = index_manager
             .get_index(&idx_name)
             .and_then(|idx| idx.as_fulltext())

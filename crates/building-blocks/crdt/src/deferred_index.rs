@@ -13,7 +13,7 @@ pub fn deferred_index(
     collection: &CollectionVersion,
     crdts: &Crdts,
 ) -> bool {
-    !index.is_vector()
+    index.is_ordered()
         && !index.resolved_unique()
         && index.fields.iter().any(|indexed| {
             collection

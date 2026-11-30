@@ -7,6 +7,40 @@ A node started with libp2p networking starts, listens and answers requests when 
 
 Which nameservers the node then uses (the host's accepted lines, or Go's `127.0.0.1:53` and `[::1]:53` fallback, never a public DNS service) is internal to the libp2p transport and no client can observe it, so it is a unit-level contract: the module docs of `crates/database/p2p/src/host/transport/resolver.rs`, its unit tests, and `proofs/lean/DnsResolverFallback.lean`.
 
+# `defra.node.start.peerless_quiet`: A node with no peers starts and stops without warnings
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["crates/entry-points/cli/tests/startup_warnings.rs::peerless_node_starts_and_stops_without_warnings"]
+
+A node started with libp2p networking and no peer to connect to starts, serves a schema add and a write, and stops on SIGTERM without a `WARN` or `ERROR` log, except `a worker setting fell back to a weaker one`, `a thread setting fell back to a weaker one`, `too few for this pool: one worker runs unpinned beside them`, and `a task held its worker past the limit` from the HTTP request task (`defra_http::pool_layer::OnPoolService`). Having no known peer is that node's normal state, so its DHT does not log `Failed to trigger bootstrap: No known peers.`; a bootstrap that cannot run is skipped and the next peer the node learns of starts one. Its database opens and its startup reads (NAC state, stored replicators and followed documents) run on the database's worker pool, so it never logs `a storage call ran off the worker pool its store is placed on`. Open migrations stay in bounded pages and await each page's transaction, so they do not run the whole store in one poll. Its P2P host is stopped before the shutdown command is sent, matching the library node; the send to the stopped host is ignored. `crates/database/p2p/src/behaviour/dual_kademlia_tests.rs::a_new_listen_address_with_no_peers_cancels_the_bootstrap_warning` checks the DHT cancellation on a memory transport.
+
+# `defra.node.ffi_peer_keyring`: A C host keeps the node's peer key in its own keyring
+
+- **Parents:** ["defra"]
+
+A host that embeds the node through the C API (a Swift or Kotlin app) passes a keyring it owns, such as the Keychain or the Android Keystore, in the `peer_keyring_get`, `peer_keyring_set` and `peer_keyring_context` fields of `DefraNodeInitOptions`. The node keeps its peer key there, under the name `peer-key`, instead of in plaintext in its store. Choosing and securing the keystore is the host's job. It is a C API surface with no HTTP, CLI or Go equivalent, so no testo client reaches it and its scenarios are the `ffi` crate's tests.
+
+# `defra.node.ffi_peer_keyring.identity`: The node's peer identity is the key in the host keyring
+
+- **Parents:** ["defra.node.ffi_peer_keyring"]
+- **Scenarios:** ["peer_keyring::tests::node::a_node_keeps_its_peer_key_in_the_host_keyring"]
+
+On its first start with a host keyring the node generates an Ed25519 peer key and stores it once, 64 bytes (seed and public key) under `peer-key`. Every later start with the same keyring reads it back and has the same peer ID, writing nothing, and that peer ID is the one a node started with that key as `p2p_private_key` has.
+
+# `defra.node.ffi_peer_keyring.fail_closed`: A keyring failure stops the node and never falls back to plaintext
+
+- **Parents:** ["defra.node.ffi_peer_keyring"]
+- **Scenarios:** ["peer_keyring::tests::node::a_keyring_failure_stops_the_node", "peer_keyring::tests::node::a_plaintext_peer_key_is_refused"]
+
+A get callback that returns any status other than `0` or `DEFRA_KEYRING_NOT_FOUND` (`1`) fails `defra_node_new` with `failed to read peer key from keyring: system keyring error: host keyring get of 'peer-key' failed with status <status>`, and nothing is written to the store. A store that already holds a plaintext peer key is refused with `plaintext peerstore /p2p/local-peer-key requires explicit keyring migration`, and the keyring is left untouched. The C API has no migration entry point: such a store must keep starting without a keyring or move its data to a new path. A store started with a keyring is refused without one: `this database requires its application-owned peer keyring`.
+
+# `defra.node.ffi_peer_keyring.callbacks`: The host's callbacks and what their answers mean
+
+- **Parents:** ["defra.node.ffi_peer_keyring"]
+- **Scenarios:** ["peer_keyring::tests::keys_round_trip_through_the_host_callbacks", "peer_keyring::tests::a_host_failure_is_an_error_never_a_missing_key", "peer_keyring::tests::the_callbacks_are_set_together", "peer_keyring::tests::node::a_node_refuses_part_of_a_keyring"]
+
+The two callbacks are set together or not at all; setting only one fails `defra_node_new` with `peer_keyring_get and peer_keyring_set must be set together`. Each returns `0` on success. Get writes the key into a buffer of `DEFRA_KEYRING_MAX_KEY_LEN` (4096) bytes and reports its length; a longer key is an error (`host keyring key '<name>' is <n> bytes, more than the 4096 a key may hold`). Get returns `DEFRA_KEYRING_NOT_FOUND` only for a missing key; any other non-zero status is a failure (`host keyring <get|set> of '<name>' failed with status <status>`), never a missing key. The key the node reads back is zeroed when it is dropped. The callbacks run on a network edge thread, so they must be quick and nonblocking, must not prompt, and an Android host must attach that thread to its JVM before reaching the Keystore.
+
 # `defra.node.start.go_datastore`: A Go DefraDB datastore is refused at start with what to do
 
 - **Parents:** ["go.node"]

@@ -71,11 +71,23 @@ fn refused(error: documents::Error) -> HttpError {
     match error {
         documents::Error::DocumentNotFound => HttpError::NotFound(message),
         documents::Error::Conflict => HttpError::TransactionConflict,
+        documents::Error::UniqueViolation(_) => HttpError::UniqueViolation(message),
         documents::Error::Request(_)
         | documents::Error::SecondaryRelation(_)
         | documents::Error::CollectionNotFound => http_error_from_backend_message(message),
+        documents::Error::StorageFull(_) => HttpError::StorageFull(message),
+        documents::Error::Backend(_) => http_error_from_backend_message(message),
         documents::Error::AlreadyExists(_) => HttpError::DocumentAlreadyExists(message),
         documents::Error::Deleted(_) => HttpError::DocumentDeleted(message),
+    }
+}
+
+fn write_refused(error: documents::Error) -> HttpError {
+    let known_aborted = error.is_known_aborted();
+    let error = refused(error);
+    match known_aborted {
+        true => error.write_aborted(),
+        false => error,
     }
 }
 
@@ -142,16 +154,16 @@ pub async fn add_document(
     Query(params): Query<AddParams>,
     body: Bytes,
 ) -> Result<Json<Vec<String>>, HttpError> {
-    let options = params.options()?;
-    let docs = match json_body(&body)? {
+    let options = params.options().map_err(HttpError::write_aborted)?;
+    let docs = match json_body(&body).map_err(HttpError::write_aborted)? {
         JsonValue::Array(docs) => docs,
         doc => vec![doc],
     };
-    let server = Server::new(state, identity, &headers)?;
+    let server = Server::new(state, identity, &headers).map_err(HttpError::write_aborted)?;
     documents::add(|r| server.run_request(r), &collection, &docs, &options)
         .await
         .map(Json)
-        .map_err(refused)
+        .map_err(write_refused)
 }
 
 /// Update a single document.
@@ -167,9 +179,10 @@ pub async fn update_document(
     Query(params): Query<SigningParams>,
     body: Bytes,
 ) -> Result<StatusCode, HttpError> {
-    let enable_signing = signing_choice(params.enable_signing.as_deref())?;
-    let patch = json_body(&body)?;
-    let server = Server::new(state, identity, &headers)?;
+    let enable_signing =
+        signing_choice(params.enable_signing.as_deref()).map_err(HttpError::write_aborted)?;
+    let patch = json_body(&body).map_err(HttpError::write_aborted)?;
+    let server = Server::new(state, identity, &headers).map_err(HttpError::write_aborted)?;
     let run = |mutation| {
         let mut request = QueryRequest::new(mutation);
         request.context = request.context.with_signing_override(enable_signing);
@@ -178,7 +191,7 @@ pub async fn update_document(
     documents::update(run, &collection, &doc_id, &patch)
         .await
         .map(|()| StatusCode::OK)
-        .map_err(refused)
+        .map_err(write_refused)
 }
 
 /// Delete a single document.
@@ -192,11 +205,11 @@ pub async fn delete_document(
     headers: HeaderMap,
     Path((collection, doc_id)): Path<(String, String)>,
 ) -> Result<StatusCode, HttpError> {
-    let server = Server::new(state, identity, &headers)?;
+    let server = Server::new(state, identity, &headers).map_err(HttpError::write_aborted)?;
     documents::delete(|m| server.run(m), &collection, &doc_id)
         .await
         .map(|()| StatusCode::OK)
-        .map_err(refused)
+        .map_err(write_refused)
 }
 
 /// Go's `DeleteCollectionRequest` and `UpdateCollectionRequest`: the filter
@@ -243,12 +256,12 @@ pub async fn delete_documents_with_filter(
     Path(collection): Path<String>,
     body: Bytes,
 ) -> Result<Json<DocumentsResult>, HttpError> {
-    let request = filtered_request(&body)?;
-    let server = Server::new(state, identity, &headers)?;
+    let request = filtered_request(&body).map_err(HttpError::write_aborted)?;
+    let server = Server::new(state, identity, &headers).map_err(HttpError::write_aborted)?;
     documents::delete_with_filter(|r| server.run_request(r), &collection, &request.filter())
         .await
         .map(Json)
-        .map_err(refused)
+        .map_err(write_refused)
 }
 
 /// Apply an update to every document matching a filter: Go's
@@ -262,8 +275,8 @@ pub async fn update_documents_with_filter(
     Path(collection): Path<String>,
     body: Bytes,
 ) -> Result<Json<DocumentsResult>, HttpError> {
-    let request = filtered_request(&body)?;
-    let server = Server::new(state, identity, &headers)?;
+    let request = filtered_request(&body).map_err(HttpError::write_aborted)?;
+    let server = Server::new(state, identity, &headers).map_err(HttpError::write_aborted)?;
     documents::update_with_filter(
         |r| server.run_request(r),
         &collection,
@@ -272,13 +285,22 @@ pub async fn update_documents_with_filter(
     )
     .await
     .map(Json)
-    .map_err(refused)
+    .map_err(write_refused)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{refused, signing_choice, HttpError};
+    use super::{refused, signing_choice, write_refused, HttpError};
     use query::documents;
+
+    #[test]
+    fn a_document_write_a_unique_index_refused_is_a_unique_violation() {
+        let message = "can not index a doc's field(s) that violates unique index. DocID: bae-1";
+        match refused(documents::Error::UniqueViolation(message.into())) {
+            HttpError::UniqueViolation(text) => assert_eq!(text, message),
+            other => panic!("expected a unique violation, got {other:?}"),
+        }
+    }
 
     #[test]
     fn a_collision_refusal_keeps_its_type_and_text() {
@@ -297,6 +319,18 @@ mod tests {
             ),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_storage_failure_is_not_marked_aborted() {
+        let error = write_refused(documents::Error::StorageFull("disk full".into()));
+        assert!(matches!(error, HttpError::StorageFull(_)), "{error:?}");
+    }
+
+    #[test]
+    fn an_unclassified_backend_failure_has_no_outcome() {
+        let error = write_refused(documents::Error::Backend("commit failed".into()));
+        assert!(!matches!(error, HttpError::WriteAborted(_)), "{error:?}");
     }
 
     #[test]

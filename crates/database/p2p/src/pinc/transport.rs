@@ -153,6 +153,19 @@ impl PincTransport {
             .await
     }
 
+    /// Dial `peer_id` for a caller that named it (`ConnectPeers`,
+    /// `AddReplicator`): lifts a `DisconnectPeers` of it on this node. A
+    /// plain [`P2PTransport::dial`] is refused while one holds.
+    pub async fn dial_explicit(&self, peer_id: &PeerId, addrs: Vec<PeerAddr>) -> Result<()> {
+        self.send_command(|reply| Command::Dial {
+            peer_id: peer_id.clone(),
+            addrs,
+            explicit: true,
+            reply,
+        })
+        .await
+    }
+
     /// Admit `peer_id`: add it to an explicit allowlist and, with the
     /// authority to revoke, lift a revocation of it.
     pub async fn allow_peer(&self, peer_id: &PeerId, authority: AdmissionAuthority) -> Result<()> {
@@ -254,6 +267,7 @@ impl P2PTransport for PincTransport {
         self.send_command(|reply| Command::Dial {
             peer_id: peer_id.clone(),
             addrs,
+            explicit: false,
             reply,
         })
         .await
@@ -284,6 +298,12 @@ impl P2PTransport for PincTransport {
     async fn inbound_budget(&self) -> Result<Vec<crate::transport::InboundClassSnapshot>> {
         self.send_command(|reply| Command::InboundBudget { reply })
             .await
+    }
+
+    async fn disconnect_gate(&self) -> Result<Option<crate::transport::DisconnectGateSnapshot>> {
+        self.send_command(|reply| Command::DisconnectGate { reply })
+            .await
+            .map(Some)
     }
 
     async fn peer_connection(

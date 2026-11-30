@@ -50,6 +50,19 @@ impl<H: Hosted + 'static> Node<H> {
             }
         }
         debug!(peer_id = %node_to_peer_id(&peer), serial, "pinc connection ended");
+        // The peer ran `DisconnectPeers`: this node keeps it quiet, so its
+        // own discovery never dials it back. A drop or any other close
+        // carries another code and quiets nothing, and nor does the close of
+        // a link the peer has since replaced by dialing back in.
+        if super::endpoint::hung_up_on(&connection) && !self.has_newer_link(&peer, serial) {
+            let quieted = self.gate.quiet(peer);
+            if quieted.added {
+                self.ep.admission_changed(&peer);
+            }
+            if let Some(evicted) = quieted.evicted {
+                self.ep.admission_changed(&evicted);
+            }
+        }
         self.disconnected(&peer, serial).await;
     }
 
@@ -198,7 +211,7 @@ impl<H: Hosted + 'static> Node<H> {
                 let _ = send.finish().await;
             }
             services::STREAM_PEERS => {
-                let learned = self.learn_peers(&payload);
+                let learned = self.learn_peers(peer, &payload);
                 drop(lease);
                 let _ = send.finish().await;
                 learned?;

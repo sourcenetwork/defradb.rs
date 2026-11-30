@@ -10,7 +10,7 @@ use acp::nac::NodePermission;
 use defra_core::RequestContext;
 use identity::Did;
 
-use crate::error::{Result, TransactionError};
+use crate::error::{QueryError, Result, TransactionError};
 use crate::executor::{GqlWarning, QueryExecutor, QueryRequest, QueryResponse, QueryResponseError};
 use crate::query_parse::{validate_operation, ParsedOperation};
 use crate::txn::{TransactionHandle, TransactionRegistry};
@@ -365,45 +365,6 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         self.registry.indexes_in_txn_as(context, collection).await
     }
 
-    async fn add_encrypted_index_in_txn_as(
-        &self,
-        context: &RequestContext,
-        collection: &str,
-        field: &str,
-    ) -> std::result::Result<(), TransactionError> {
-        self.registry
-            .add_encrypted_index_in_txn_as(context, collection, field)
-            .await
-    }
-
-    async fn delete_encrypted_index_in_txn_as(
-        &self,
-        context: &RequestContext,
-        collection: &str,
-        field: &str,
-    ) -> std::result::Result<(), TransactionError> {
-        self.registry
-            .delete_encrypted_index_in_txn_as(context, collection, field)
-            .await
-    }
-
-    async fn encrypted_indexes_in_txn_as(
-        &self,
-        context: &RequestContext,
-        collection: &str,
-    ) -> std::result::Result<Vec<String>, TransactionError> {
-        self.registry
-            .encrypted_indexes_in_txn_as(context, collection)
-            .await
-    }
-
-    async fn all_encrypted_indexes_in_txn_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<Vec<(String, Vec<String>)>, TransactionError> {
-        self.registry.all_encrypted_indexes_in_txn_as(context).await
-    }
-
     async fn set_active_collection_version_as(
         &self,
         context: &RequestContext,
@@ -745,10 +706,34 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                     mutations, explain, ..
                 } => {
                     if let Some(explain_type) = explain {
-                        // Return mutation plan instead of executing
-                        runner
-                            .explain_mutation_with_identity(&request.query, identity, explain_type)
-                            .await
+                        if explain_type == crate::query_parse::ExplainType::Execute {
+                            match runner
+                                .execute_mutations_explain(
+                                    &mutations,
+                                    prepared.as_deref(),
+                                    identity.clone(),
+                                )
+                                .await
+                            {
+                                Ok(explain) => Ok(explain),
+                                Err(QueryError::NeedsInput(input)) => {
+                                    Err(QueryError::NeedsInput(input))
+                                }
+                                Err(error) => Ok(Self::mutation_explain_value(
+                                    Vec::new(),
+                                    vec![error.to_string()],
+                                )),
+                            }
+                        } else {
+                            // Return mutation plan instead of executing
+                            runner
+                                .explain_mutation_with_identity(
+                                    &request.query,
+                                    identity,
+                                    explain_type,
+                                )
+                                .await
+                        }
                     } else {
                         // Use pre-parsed mutations to avoid redundant re-parsing
                         match runner.mutator.as_ref() {
@@ -797,8 +782,11 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             }
             .with_warnings(warnings),
             Err(e) => {
-                // A subscription without SSE is the caller's mistake, answered with 406.
-                if matches!(e, crate::error::QueryError::SubscriptionNeedsSse) {
+                // The caller resolves the input and runs the request again.
+                if matches!(e, crate::error::QueryError::NeedsInput(_)) {
+                    tracing::debug!(query = %request.query, "Query needs an external input");
+                } else if matches!(e, crate::error::QueryError::SubscriptionNeedsSse) {
+                    // A subscription without SSE is the caller's mistake, answered with 406.
                     tracing::debug!(query = %request.query, "subscription sent without SSE");
                 } else {
                     tracing::error!(

@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use defra_core::RequestContext;
+use serde::{Deserialize, Serialize};
 use storage::corekv::{MaybeSend, MaybeSendSync};
 
 use crate::error::TransactionError;
@@ -291,59 +292,6 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         let _ = (context, collection);
         Err(TransactionError::not_supported(
             "index reads inside a transaction are not supported in this configuration",
-        ))
-    }
-
-    /// Add an equality encrypted index on `field` of `collection` in the
-    /// transaction `context` carries.
-    async fn add_encrypted_index_in_txn_as(
-        &self,
-        context: &RequestContext,
-        collection: &str,
-        field: &str,
-    ) -> std::result::Result<(), TransactionError> {
-        let _ = (context, collection, field);
-        Err(TransactionError::not_supported(
-            "encrypted index operations inside a transaction are not supported in this configuration",
-        ))
-    }
-
-    /// Delete the encrypted index on `field` of `collection` in the
-    /// transaction `context` carries.
-    async fn delete_encrypted_index_in_txn_as(
-        &self,
-        context: &RequestContext,
-        collection: &str,
-        field: &str,
-    ) -> std::result::Result<(), TransactionError> {
-        let _ = (context, collection, field);
-        Err(TransactionError::not_supported(
-            "encrypted index operations inside a transaction are not supported in this configuration",
-        ))
-    }
-
-    /// The fields of `collection` with an encrypted index, as the transaction
-    /// `context` carries sees them.
-    async fn encrypted_indexes_in_txn_as(
-        &self,
-        context: &RequestContext,
-        collection: &str,
-    ) -> std::result::Result<Vec<String>, TransactionError> {
-        let _ = (context, collection);
-        Err(TransactionError::not_supported(
-            "encrypted index operations inside a transaction are not supported in this configuration",
-        ))
-    }
-
-    /// Every collection's encrypted index fields, by collection name, as the
-    /// transaction `context` carries sees them.
-    async fn all_encrypted_indexes_in_txn_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<Vec<(String, Vec<String>)>, TransactionError> {
-        let _ = context;
-        Err(TransactionError::not_supported(
-            "encrypted index operations inside a transaction are not supported in this configuration",
         ))
     }
 
@@ -635,6 +583,31 @@ impl TransactionOutcome {
             Self::Committing => "committing",
             Self::Committed => "committed",
             Self::Aborted => "aborted",
+        }
+    }
+}
+
+/// What a client may infer about a write or commit after an error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WriteOutcome {
+    /// The write did not run and may be sent again.
+    Aborted,
+    /// The write may have landed and must not be replayed blindly.
+    Indeterminate,
+    /// The server cannot tell whether the write or commit landed.
+    Unknown,
+    /// A typed commit conflict was decided before the commit record.
+    TransactionConflictAborted,
+}
+
+impl WriteOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Aborted => "aborted",
+            Self::Indeterminate => "indeterminate",
+            Self::Unknown => "unknown",
+            Self::TransactionConflictAborted => "transaction_conflict_aborted",
         }
     }
 }

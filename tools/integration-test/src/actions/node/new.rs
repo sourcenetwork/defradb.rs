@@ -26,6 +26,9 @@ pub struct AdmissionSpec {
     /// the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deferral_peer_bytes: Option<u64>,
+    /// The most documents one doc sync request may cover; `None` keeps the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_doc_sync_request_doc_ids: Option<usize>,
 }
 
 /// A Rust node's connection manager: it trims to `low_water` once it holds
@@ -102,6 +105,10 @@ pub struct NewNode {
     /// A Rust node whose network is iroh rather than libp2p.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub iroh: bool,
+    /// A Rust node whose app read validator refuses every read of this
+    /// collection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refuse_reads: Option<String>,
     /// A Rust node that takes its node identity from the process's signing
     /// registry, where the test registers it first as an FFI host does,
     /// rather than loading it from a key it is given.
@@ -148,6 +155,9 @@ impl Op for NewNode {
 
     fn run_mut(&self, state: &mut State) -> Result<Value, Failure> {
         self.common.plain(Self::name())?;
+        if self.is_document_acp_test {
+            return self.start_shared_vera(state);
+        }
         let mut probe = self.clone();
         probe.common = Common::default();
         probe.expected_data = Value::Null;
@@ -158,6 +168,7 @@ impl Op for NewNode {
         probe.connection_manager = None;
         probe.resolv_conf = None;
         probe.iroh = false;
+        probe.refuse_reads = None;
         probe.registered_identity = false;
         probe.without_node_identity = false;
         probe.go_config = None;
@@ -205,6 +216,7 @@ impl Op for NewNode {
             )));
         }
         self.check_own_process(state.client_type())?;
+        self.check_refuse_reads(state.client_type())?;
         let max_txn_retries = self.max_txn_retries(state.client_type())?;
         let registered_identity = self.registered_identity(state.client_type())?;
         let dir = match self.database_dir.is_some() || self.go_datastore {
@@ -232,6 +244,7 @@ impl Op for NewNode {
             connection_manager: self.connection_manager.clone(),
             resolv_conf: self.resolv_conf(state.client_type())?,
             iroh_network: self.iroh,
+            refused_reads: self.refuse_reads.clone(),
             node_identity,
             registered_identity,
             go_index: Some(go_index),
@@ -247,6 +260,7 @@ impl Op for NewNode {
                 .map(Arc::new),
             commit_timeout: self.commit_timeout_ms.map(Duration::from_millis),
             max_txn_retries,
+            vera: Self::shared_vera(state)?,
             own_process: self.own_process,
             ..Default::default()
         };
@@ -282,6 +296,53 @@ fn go_config_network(body: &str) -> Result<(bool, Vec<String>), Failure> {
 }
 
 impl NewNode {
+    /// Starts the Vera node the test's later nodes share for document ACP,
+    /// as Go's `setupRemoteDAC` starts its Vera service. It is no DefraDB
+    /// node, so it takes no node index and no other option.
+    fn start_shared_vera(&self, state: &mut State) -> Result<Value, Failure> {
+        let alone = Self {
+            is_document_acp_test: true,
+            common: self.common.clone(),
+            ..Self::default()
+        };
+        let mut probe = self.clone();
+        probe.expected_data = Value::Null;
+        probe.expected_error = None;
+        if probe != alone {
+            let options = serde_json::to_string(self).unwrap_or_default();
+            return Err(Failure::unsupported(format!("{} {options}", Self::name())));
+        }
+        if state.client_type() == ClientType::GoHttp {
+            return Err(Failure::unsupported(format!(
+                "{} argument isDocumentAcpTest under GoHttp: Go's remote document ACP is a \
+                 SourceHub chain, which the harness does not run, and Go speaks no vera.rs",
+                Self::name()
+            )));
+        }
+        if state.vera.is_some() {
+            return Err(Failure::operation(format!(
+                "{} argument isDocumentAcpTest: the test already started its Vera node",
+                Self::name()
+            )));
+        }
+        let vera = crate::shared_vera::SharedVera::start(&crate::client_type::network_edge())
+            .map_err(Failure::operation)?;
+        state.vera = Some(Arc::new(vera));
+        Ok(json!({}))
+    }
+
+    /// The test's shared Vera node, with a directory of the node's own for
+    /// its Vera worker, when the test started one.
+    fn shared_vera(state: &State) -> Result<Option<crate::shared_vera::NodeVera>, Failure> {
+        let Some(vera) = &state.vera else {
+            return Ok(None);
+        };
+        let home = tempfile::tempdir().map_err(|e| {
+            Failure::operation(format!("could not make the Vera worker's directory: {e}"))
+        })?;
+        Ok(Some((vera.clone(), Arc::new(home))))
+    }
+
     /// A key of the node's own when the scenario turns searchable encryption
     /// on, as Go's harness generates one per node.
     fn searchable_encryption_key(&self) -> Result<Option<[u8; 32]>, Failure> {
@@ -323,6 +384,17 @@ impl NewNode {
             )));
         }
         Ok(Some(Arc::new(crate::index_gate::TestIndexGate::new(kind))))
+    }
+
+    /// The validator is a hook in the node's process, so only the in-process
+    /// client can install it.
+    fn check_refuse_reads(&self, client: ClientType) -> Result<(), Failure> {
+        match (&self.refuse_reads, client) {
+            (Some(_), client) if client != ClientType::InProcess => Err(Failure::unsupported(
+                format!("{} argument refuseReads under {client:?}", Self::name()),
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// Whether the node takes its identity from the signing registry. The

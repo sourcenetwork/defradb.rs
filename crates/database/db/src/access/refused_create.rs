@@ -70,7 +70,17 @@ where
                             .load_collection_for_write_attempt(known.name(), &known)
                             .await?;
                         let doc_id = document::DocID::from_string(object)?;
-                        if db.purge_documents(txn, &collection, &[doc_id]).await? != 1 {
+                        // The refused registration and its owed changes are
+                        // cleared below, so the purge leaves ACP objects alone.
+                        let purged = db
+                            .purge_documents(
+                                txn,
+                                &collection,
+                                &[doc_id],
+                                crate::collection::ops::purge::AcpObjects::Keep,
+                            )
+                            .await?;
+                        if purged != 1 {
                             return Err(Error::Other(format!(
                                 "refused create {object} does not resolve in collection {}",
                                 collection.name()

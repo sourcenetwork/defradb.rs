@@ -33,6 +33,7 @@ mod admission;
 mod command;
 mod config;
 mod directory;
+mod disconnect_gate;
 mod endpoint;
 mod exchange;
 mod hub;

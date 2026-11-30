@@ -42,6 +42,24 @@ struct Progress {
     last_active_unix: u64,
     #[serde(default)]
     sender_peer: Option<String>,
+    /// Live traversal bookkeeping keys under the root's data prefix: one
+    /// frame per stack level, one mark per node on the stack, and one mark
+    /// per finished node the headstore does not record as applied.
+    #[serde(default)]
+    keys: u64,
+    /// Old build states have no `keys` field. They must restart rather than
+    /// continue with an incorrect count.
+    #[serde(default)]
+    keys_known: bool,
+    /// Live traversal key and value bytes under the root's data prefix. The
+    /// fixed-size state and admission records are accounted separately by the
+    /// root registry. This count does not impose a per-root byte limit.
+    #[serde(default)]
+    bytes: u64,
+    /// Old build states also have no byte count and restart like states with
+    /// no key count.
+    #[serde(default)]
+    bytes_known: bool,
 }
 
 fn now_unix() -> u64 {
@@ -107,6 +125,61 @@ where
         .map_err(storage_error)
 }
 
+fn bookkeeping_bytes(key: &[u8], value_len: usize) -> u64 {
+    (key.len() as u64).saturating_add(value_len as u64)
+}
+
+async fn put_bookkeeping<T>(
+    store: &NamespaceView,
+    key: &[u8],
+    value: T,
+    progress: &mut Progress,
+) -> Result<(), MergeError>
+where
+    T: Serialize,
+{
+    let bytes = serde_json::to_vec(&value).map_err(storage_error)?;
+    put_bookkeeping_bytes(store, key, &bytes, progress).await
+}
+
+async fn put_bookkeeping_bytes(
+    store: &NamespaceView,
+    key: &[u8],
+    bytes: &[u8],
+    progress: &mut Progress,
+) -> Result<(), MergeError> {
+    progress.keys = progress.keys.saturating_add(1);
+    progress.bytes = progress
+        .bytes
+        .saturating_add(bookkeeping_bytes(key, bytes.len()));
+    store.set(key, bytes).await.map_err(storage_error)
+}
+
+async fn rewrite_bookkeeping<T>(
+    store: &NamespaceView,
+    key: &[u8],
+    value: T,
+    previous_value_len: usize,
+    progress: &mut Progress,
+) -> Result<(), MergeError>
+where
+    T: Serialize,
+{
+    let bytes = serde_json::to_vec(&value).map_err(storage_error)?;
+    progress.bytes = progress
+        .bytes
+        .saturating_sub(bookkeeping_bytes(key, previous_value_len))
+        .saturating_add(bookkeeping_bytes(key, bytes.len()));
+    store.set(key, &bytes).await.map_err(storage_error)
+}
+
+fn forget_bookkeeping(key: &[u8], value_len: usize, progress: &mut Progress) {
+    progress.keys = progress.keys.saturating_sub(1);
+    progress.bytes = progress
+        .bytes
+        .saturating_sub(bookkeeping_bytes(key, value_len));
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 enum Completion {
     Merged,
@@ -140,8 +213,14 @@ impl Completion {
     }
 }
 
-/// Delete only traversal bookkeeping, never document or block data.
-async fn cleanup(store: &NamespaceView, root: &Cid, budget: usize) -> Result<bool, MergeError> {
+/// Delete only traversal bookkeeping, never document or block data, and
+/// account every deleted key against the root's progress.
+async fn cleanup(
+    store: &NamespaceView,
+    root: &Cid,
+    budget: usize,
+    progress: &mut Progress,
+) -> Result<bool, MergeError> {
     let mut iter = store
         .iterator(
             IterOptions::new()
@@ -150,19 +229,24 @@ async fn cleanup(store: &NamespaceView, root: &Cid, budget: usize) -> Result<boo
         )
         .await
         .map_err(storage_error)?;
-    let mut keys = Vec::with_capacity(budget);
+    let mut entries = Vec::with_capacity(budget);
     for _ in 0..budget {
         let Some(entry) = iter.next().await.map_err(storage_error)? else {
             break;
         };
-        keys.push(entry.key);
+        entries.push((entry.key, entry.value.len()));
     }
     let more = iter.next().await.map_err(storage_error)?.is_some();
     iter.close().await.map_err(storage_error)?;
-    for key in keys {
+    for (key, value_len) in &entries {
+        forget_bookkeeping(key, *value_len, progress);
+    }
+    for (key, _) in entries {
         store.delete(&key).await.map_err(storage_error)?;
     }
     if !more {
+        progress.keys = 0;
+        progress.bytes = 0;
         store
             .delete(&state_key(root))
             .await
@@ -216,7 +300,14 @@ where
             return Ok(MergeOutcome::Yielded);
         }
         progress.outcome = Some(Completion::Rejected(reason.to_owned()));
-        if cleanup(store, root, self.max_merge_depth.clamp(1, PAGE_STEPS)).await? {
+        if cleanup(
+            store,
+            root,
+            self.max_merge_depth.clamp(1, PAGE_STEPS),
+            &mut progress,
+        )
+        .await?
+        {
             write(store, &state_key(root), &progress).await?;
             Ok(MergeOutcome::Yielded)
         } else {

@@ -320,8 +320,11 @@ where
         event_bus.clone(),
         edge,
     );
-    let failure_recorder_task =
-        defra_p2p_adapter::spawn_failure_recorder(retry_peers.clone(), failure_rx);
+    let failure_recorder_task = defra_p2p_adapter::spawn_failure_recorder(
+        retry_peers.clone(),
+        failure_rx,
+        coordinator.failure_recorder_stats(),
+    );
 
     let doc_pusher_impl = Arc::new(
         DbTransportDocPusher::new(
@@ -357,7 +360,7 @@ where
     );
 
     let restore_peerstore = Peerstore::new(store.clone()).with_max_txn_retries(max_txn_retries);
-    restore_libp2p_replicators(&handle, &restore_peerstore).await;
+    restore_libp2p_replicators(&handle, &restore_peerstore, &doc_pusher).await;
     let restored_doc_ids = restore_libp2p_documents(
         &handle,
         &restore_peerstore,
