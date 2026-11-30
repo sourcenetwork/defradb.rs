@@ -582,6 +582,16 @@ check-ffi-header header:
 check-c-api base="origin/main":
     bash .github/scripts/check-c-api.sh {{base}}
 
+# Regenerate the HTTP OpenAPI document served at /openapi.json.
+[group('build')]
+build-openapi:
+    cargo run --quiet -p defra-http --bin generate-openapi
+
+# Fail when the checked-in HTTP OpenAPI document is stale.
+[group('build')]
+check-openapi:
+    bash .github/scripts/check-openapi.sh
+
 # Check the Go OpenAPI snapshot the HTTP crate merges is Go's document at
 # GO_COMPAT_COMMIT, as CI's OpenAPI snapshot job does. Reads it from
 # DEFRADB_GO_REPO when that is set, from GitHub otherwise.
