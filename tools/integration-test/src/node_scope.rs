@@ -63,6 +63,9 @@ impl Scoped<'_> {
     dispatch! {
         fn execute_request(request: query::QueryRequest) -> query::QueryResponse;
         fn add_collection(sdl: &str) -> defra_node::Result<Vec<schema::CollectionVersion>>;
+        fn add_collection_if_missing(
+            sdl: &str,
+        ) -> defra_node::Result<Vec<schema::CollectionVersion>>;
         fn add_view(
             source_query: &str,
             target_sdl: &str,

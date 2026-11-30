@@ -44,7 +44,21 @@ impl HttpClient {
 
     /// Add a schema definition (SDL text)
     pub async fn schema_add(&self, sdl: &str, txn_id: Option<&str>) -> Result<JsonValue> {
-        let url = format!("{}/api/v0/collections", self.base_url);
+        self.post_schema(sdl, txn_id, "").await
+    }
+
+    /// [`Self::schema_add`], keeping a collection that exists with the same
+    /// definition and refusing one that exists with another.
+    pub async fn schema_add_if_missing(
+        &self,
+        sdl: &str,
+        txn_id: Option<&str>,
+    ) -> Result<JsonValue> {
+        self.post_schema(sdl, txn_id, "?if-missing=true").await
+    }
+
+    async fn post_schema(&self, sdl: &str, txn_id: Option<&str>, query: &str) -> Result<JsonValue> {
+        let url = format!("{}/api/v0/collections{query}", self.base_url);
         let response = self.post_text(&url, sdl, txn_id).await?;
 
         if !response.status().is_success() {

@@ -120,6 +120,7 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
         context: &RequestContext,
         txn_id: &str,
         sdl: &str,
+        if_exists: schema::IfExists,
     ) -> Result<Vec<schema::CollectionVersion>> {
         let to_error = Error::AddCollection;
         self.db
@@ -151,6 +152,13 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                     .prepare_new_collections(&sdl, known_collections)
                     .await
                     .map_err(to_error)?;
+                let mut sorted = crate::collection::ops::add::existing::Sorted::new(
+                    collections,
+                    &existing,
+                    if_exists,
+                )
+                .map_err(to_error)?;
+                let collections = std::mem::take(&mut sorted.create);
                 schema::definition_validation::validate_new_collections_with_existing(
                     &collections,
                     &existing,
@@ -188,7 +196,7 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                     db.collections.publish_many(collections_for_cache);
                 })))?;
 
-                Ok(finalized)
+                Ok(sorted.answer(finalized))
             })
         })
         .await

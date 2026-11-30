@@ -28,6 +28,10 @@ pub struct AddCollection {
     /// secondary-index multiplier.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub index_every_field: bool,
+    /// Keep a collection that exists with the same definition, a Rust-only
+    /// option.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub if_missing: bool,
     #[serde(flatten)]
     pub common: Common,
 }
@@ -66,8 +70,15 @@ impl Op for AddCollection {
             state.node_on(self.common.node())?,
             state.scope_as_on(self.common.node(), self.txn, identity),
         );
+        let sdl = self.sdl.as_str();
         state
-            .block_on(async { scope.on(&node).add_collection(self.sdl.as_str()).await })
+            .block_on(async {
+                let scope = scope.on(&node);
+                match self.if_missing {
+                    true => scope.add_collection_if_missing(sdl).await,
+                    false => scope.add_collection(sdl).await,
+                }
+            })
             .map(|collections| json!({ "collections": collections }))
             .map_err(|e| Failure::operation(e.to_string()).with_code(e.code()))
     }
@@ -85,9 +96,15 @@ impl AddCollection {
         Ok(json!({ "collections": collections }))
     }
 
-    /// Fails on the Rust-only directives a Go node does not know.
+    /// Fails on the Rust-only directives and options a Go node does not know.
     fn check_go(&self, state: &State) -> Result<(), Failure> {
         let go = state.node(self.common.node())?.is_go();
+        if go && self.if_missing {
+            return Err(Failure::unsupported(format!(
+                "{} argument ifMissing on a Go node",
+                Self::name()
+            )));
+        }
         match go && self.sdl.as_str().contains("@chunk") {
             true => Err(Failure::unsupported(format!(
                 "{} directive @chunk on a Go node",
@@ -113,9 +130,13 @@ impl HttpRun for AddCollection {
             action.check_go(state)?;
             let sdl = action.sdl.as_str().to_owned();
             let txn = state.txn_id(action.txn);
+            let if_missing = action.if_missing;
             state
                 .http_as(action.common.node(), identity, |client| async move {
-                    client.schema_add(&sdl, txn.as_deref()).await
+                    match if_missing {
+                        true => client.schema_add_if_missing(&sdl, txn.as_deref()).await,
+                        false => client.schema_add(&sdl, txn.as_deref()).await,
+                    }
                 })?
                 .map_err(|e| Failure::operation(e.to_string()).with_code(e.code()))
                 .and_then(|output| action.printed(output))
@@ -127,13 +148,12 @@ impl CliRun for AddCollection {
     fn execute_cli(&self, state: &mut State) {
         crate::scenario::execute_with(self, state, |action, state| {
             let identity = action.common.client_identity(Self::name())?;
+            let mut args = vec!["collection", "add", action.sdl.as_str()];
+            if action.if_missing {
+                args.push("--if-missing");
+            }
             state
-                .defra_client_as(
-                    action.common.node(),
-                    action.txn,
-                    identity,
-                    &["collection", "add", action.sdl.as_str()],
-                )
+                .defra_client_as(action.common.node(), action.txn, identity, &args)
                 .map_err(Failure::operation)
                 .and_then(|output| action.printed(output))
         });

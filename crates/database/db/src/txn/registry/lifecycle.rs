@@ -424,9 +424,10 @@ impl<S: Store + 'static> TransactionRegistry for DbTransactionRegistry<S> {
         &self,
         context: &RequestContext,
         sdl: &str,
+        if_exists: schema::IfExists,
     ) -> std::result::Result<Vec<schema::CollectionVersion>, TransactionError> {
         let id = context_txn(context)?;
-        self.add_collection(context, &id, sdl)
+        self.add_collection(context, &id, sdl, if_exists)
             .await
             .map_err(operation_error)
     }

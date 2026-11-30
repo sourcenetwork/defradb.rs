@@ -118,6 +118,7 @@ impl StagedView {
                 self.collections,
                 self.document_acp,
                 self.creator,
+                schema::IfExists::Refuse,
             )
             .await?;
         let ids: Vec<String> = created.iter().map(|c| c.collection_id.clone()).collect();

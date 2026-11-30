@@ -20,6 +20,7 @@ mod field_type_forms;
 mod filter;
 mod get_collection_version;
 mod group;
+mod if_missing;
 mod input_type;
 mod migrations {
     mod add_lens;

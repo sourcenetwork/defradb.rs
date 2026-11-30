@@ -2,6 +2,7 @@
 
 mod bindings;
 mod error;
+pub(crate) mod existing;
 
 pub use error::AddCollectionError;
 
@@ -102,14 +103,35 @@ where
         context: &RequestContext,
         sdl: &str,
     ) -> std::result::Result<Vec<CollectionVersion>, AddCollectionError> {
+        self.add_collection_with(context, sdl, schema::IfExists::Refuse)
+            .await
+    }
+
+    /// [`Self::add_collection`], with `if_exists` deciding what a collection
+    /// that already exists does.
+    pub async fn add_collection_with(
+        &self,
+        context: &RequestContext,
+        sdl: &str,
+        if_exists: schema::IfExists,
+    ) -> std::result::Result<Vec<CollectionVersion>, AddCollectionError> {
         self.check_collection_patch(context).await?;
         let creator = Self::creator_of(context)?;
         let collections = self
             .prepare_new_collections(sdl, self.known_collections())
             .await?;
 
-        self.create_collections_atomic(context, collections, self.document_acp().cloned(), creator)
-            .await
-            .map_err(|e| AddCollectionError::Create(e.to_string()))
+        self.create_collections_atomic(
+            context,
+            collections,
+            self.document_acp().cloned(),
+            creator,
+            if_exists,
+        )
+        .await
+        .map_err(|e| match e {
+            Error::AddCollection(refused) => refused,
+            other => AddCollectionError::Create(other.to_string()),
+        })
     }
 }

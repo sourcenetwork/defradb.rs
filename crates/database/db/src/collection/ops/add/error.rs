@@ -20,6 +20,10 @@ pub enum AddCollectionError {
     /// A `@policy` directive names a policy or resource that cannot be used.
     #[error("{0}")]
     Policy(String),
+    /// A collection of this name exists with another definition, and the
+    /// caller asked to keep only a same one.
+    #[error("collection already exists with a different definition. Name: {0}")]
+    DefinitionDiffers(String),
     /// The collections could not be created.
     #[error("{0}")]
     Create(String),

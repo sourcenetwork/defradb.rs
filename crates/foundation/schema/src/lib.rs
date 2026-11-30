@@ -21,6 +21,7 @@ mod index;
 mod policy;
 mod policy_binding;
 mod relation;
+mod same_definition;
 mod selector;
 mod source;
 mod validation;
@@ -65,6 +66,7 @@ pub use policy_binding::{
     check_policy_bindings, check_synced_policy_bindings, related_collection, BoundRelation,
     PolicyBinding,
 };
+pub use same_definition::{same_definition, IfExists};
 pub use selector::CollectionSelector;
 pub use source::{
     query_select_json_bytes, CollectionSetDescription, CollectionSource, QuerySource,
