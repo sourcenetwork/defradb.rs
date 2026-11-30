@@ -97,6 +97,7 @@ mod sync {
         mod versions;
     }
     mod collection_version {
+        mod field_mutation;
         mod migration_transform;
         mod patch;
         mod simple;

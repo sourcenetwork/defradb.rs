@@ -147,6 +147,7 @@ mod updates {
         mod contraints;
         mod embeddings;
         mod field {
+            mod mutation;
             mod simple;
         }
         mod fields;

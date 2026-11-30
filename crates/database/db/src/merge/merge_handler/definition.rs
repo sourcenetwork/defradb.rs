@@ -83,8 +83,8 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             "Processing collection definition delta"
         );
 
-        // Load and decode linked field definition blocks (new fields for this version)
-        let mut new_fields = Vec::new();
+        // Load and decode linked field definition blocks (new and changed fields for this version).
+        let mut changed_fields = Vec::new();
         if let Some(links) = &block.links {
             for link in links.iter() {
                 let field_cid = &link.link;
@@ -102,9 +102,17 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                 })?;
 
                 if let CrdtDelta::FieldDefinition(field_payload) = &field_block.delta {
-                    let field_desc = self
-                        .field_definition_to_description(field_payload, &field_cid.to_string())?;
-                    new_fields.push(field_desc);
+                    let field_id = field_block
+                        .heads
+                        .as_ref()
+                        .into_iter()
+                        .flatten()
+                        .map(ToString::to_string)
+                        .find(|head| prev_fields.iter().any(|field| field.id == *head))
+                        .unwrap_or_else(|| field_cid.to_string());
+                    let field_desc =
+                        self.field_definition_to_description(field_payload, &field_id)?;
+                    changed_fields.push(field_desc);
                 } else {
                     tracing::warn!(
                         field_cid = %field_cid,
@@ -114,13 +122,17 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             }
         }
 
-        // Merge previous version's fields with new fields from this delta.
-        // For initial versions, prev_fields is empty so fields = new_fields.
-        // For patched versions, combine existing fields + newly added fields.
+        // Overlay changed fields by stable identity, then append genuinely new fields.
         let mut fields = prev_fields;
-        let existing_names: RapidHashSet<String> = fields.iter().map(|f| f.name.clone()).collect();
-        for field in new_fields {
-            if !existing_names.contains(&field.name) {
+        for field in changed_fields {
+            if let Some(index) = fields.iter().position(|existing| existing.id == field.id) {
+                fields[index] = field;
+            } else if let Some(index) = fields
+                .iter()
+                .position(|existing| existing.name == field.name)
+            {
+                fields[index] = field;
+            } else {
                 fields.push(field);
             }
         }

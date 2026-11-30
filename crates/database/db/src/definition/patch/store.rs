@@ -244,6 +244,25 @@ impl<S: Store> crate::database::DB<S> {
             }
         }
 
+        if let Some(mutation) =
+            schema::definition_validation::field_mutation_requiring_lens(old_schema, &new_schema)
+        {
+            let has_migration = migration.is_some()
+                || new_schema
+                    .previous_version
+                    .as_ref()
+                    .and_then(|previous| previous.transform.as_ref())
+                    .is_some();
+            if !has_migration {
+                return Err(Error::InvalidPatch(
+                    schema::definition_validation::ExistingFieldMutationRefusal::LensRequired {
+                        field: mutation.field_name().to_string(),
+                    }
+                    .to_string(),
+                ));
+            }
+        }
+
         // Go compatibility: respect explicit IsActive=false in the patch, otherwise default to true.
         // When IsActive was explicitly set to false in the patch, preserve it.
         // When the new version is inactive, keep the old version active.
@@ -367,51 +386,19 @@ impl<S: Store> crate::database::DB<S> {
         } // systemstore reference dropped here
 
         // Store field and collection definition blocks in blockstore for Bitswap sync.
-        // This mirrors create_collection_with_txn's block storage but only for NEW fields
-        // and uses the patch-specific heads/priority.
+        // New fields have no definition head; changed fields point at the field
+        // block they replace, so a replica can apply the replacement by identity.
         {
             let blockstore = txn.blockstore()?;
 
-            // Identify new fields (same logic as generate_patch_version_id_with_heads)
-            let old_field_names: rapidhash::RapidHashSet<&str> = old_schema
-                .fields
-                .iter()
-                .filter(|f| !f.id.is_empty())
-                .map(|f| f.name.as_str())
-                .collect();
-
-            let mut new_field_indices: Vec<usize> = new_schema
-                .fields
-                .iter()
-                .enumerate()
-                .filter(|(_, f)| {
-                    let is_new = !old_field_names.contains(f.name.as_str());
-                    let is_secondary_relation = f.relation_name.is_some() && !f.is_primary;
-                    is_new && !is_secondary_relation
-                })
-                .map(|(i, _)| i)
-                .collect();
-            new_field_indices.sort_by(|&a, &b| {
-                let fa = &new_schema.fields[a];
-                let fb = &new_schema.fields[b];
-                if fa.name == "_docID" {
-                    std::cmp::Ordering::Less
-                } else if fb.name == "_docID" {
-                    std::cmp::Ordering::Greater
-                } else {
-                    fa.name.cmp(&fb.name)
-                }
-            });
-
-            // Generate and store field blocks for new fields
             let commitments = schema::Commitments::of(&new_schema);
             let mut field_cids = Vec::new();
-            for &idx in &new_field_indices {
-                let field = &new_schema.fields[idx];
+            for update in super::version::field_definition_updates(&new_schema, old_schema) {
+                let field = &new_schema.fields[update.index];
                 match schema::generate_field_block_with_priority_and_heads(
                     field,
                     1,
-                    &[],
+                    &update.heads,
                     commitments.is_governed(),
                 ) {
                     Ok(block_with_cid) => {

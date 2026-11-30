@@ -2,7 +2,7 @@
 
 use rapidhash::{HashMapExt, RapidHashMap};
 
-use crate::CollectionVersion;
+use crate::{definition_validation::existing_field_mutations, CollectionVersion};
 
 use super::DefinitionState;
 
@@ -200,8 +200,7 @@ pub(super) fn validate_field_not_moved(
     errs
 }
 
-/// Matches Go's validateFieldNotMutated.
-/// Existing fields cannot have their properties changed.
+/// Refuses changes outside the supported field name, kind and CRDT path.
 pub(super) fn validate_field_not_mutated(
     new_state: &DefinitionState,
     old_state: &DefinitionState,
@@ -221,22 +220,11 @@ pub(super) fn validate_field_not_mutated(
             }
         };
 
-        let old_fields_by_id: RapidHashMap<&str, &crate::FieldDescription> =
-            old_col.fields.iter().map(|f| (f.id.as_str(), f)).collect();
-
-        for new_field in &new_col.fields {
-            if new_field.id.is_empty() {
-                continue;
-            }
-            if let Some(old_field) = old_fields_by_id.get(new_field.id.as_str()) {
-                if new_field != *old_field {
-                    errs.push(format!(
-                        "mutating an existing field is not supported. ProposedName: {}",
-                        new_field.name
-                    ));
-                }
-            }
-        }
+        errs.extend(
+            existing_field_mutations(old_col, new_col)
+                .into_iter()
+                .filter_map(|mutation| mutation.refusal().map(|refusal| refusal.to_string())),
+        );
     }
     errs
 }

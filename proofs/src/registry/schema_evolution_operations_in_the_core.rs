@@ -5,6 +5,29 @@ pub(super) const CRATES: &str = "client, db, lens, query, http, cli, ffi, defra-
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
+        // A field name, kind and CRDT change takes the versioned lens path;
+        // unsupported field properties stay refused, and no changed field is
+        // visible in place or without the migration edge.
+        family: "Schema-evolution operations in the core",
+        name: "INV_NoInPlace / INV_NoUnmigratedChange / INV_RefusalStable",
+        axis: Tla,
+        anchor: "crates/foundation/schema/src/definition_validation/field_mutation.rs existing_field_mutations, field_mutation_requiring_lens; crates/database/db/src/definition/patch/store.rs DB::store_new_version",
+        model_ref: "MC_SchemaFieldMigration_{Green,Red_NoLens,Red_NoVersion}.cfg",
+        tiers: &[Contract],
+        bound_by: "tools/integration-test/tests/testo/collection_version/updates/replace/field/mutation.rs collection_version_update_rename_field_with_lens, collection_version_update_kind_and_crdt_with_lens, collection_version_update_existing_field_change_requires_lens; tools/integration-test/tests/testo/net/sync/collection_version/field_mutation.rs a_synced_renamed_field_replaces_the_old_field_definition",
+    },
+    Property {
+        // The functional classifier keeps the supported set to name, kind and
+        // CRDT changes, and refuses the other existing-field properties.
+        family: "Schema-evolution operations in the core",
+        name: "SchemaFieldMutation.name_kind_crdt_requires_lens / default_value_refused / relation_refused / empty_name_refused / missing_kind_refused / unchanged_not_required_or_refused",
+        axis: Lean,
+        anchor: "crates/foundation/schema/src/definition_validation/field_mutation.rs existing_field_mutations, field_mutation_requiring_lens; crates/database/db/src/definition/patch/store.rs DB::store_new_version",
+        model_ref: "SchemaFieldMutation (lake build)",
+        tiers: &[Contract],
+        bound_by: "tools/integration-test/tests/testo/collection_version/updates/replace/field/mutation.rs collection_version_update_rename_field_with_lens, collection_version_update_kind_and_crdt_with_lens, collection_version_update_existing_field_change_requires_lens; tools/integration-test/tests/testo/net/sync/collection_version/field_mutation.rs a_synced_renamed_field_replaces_the_old_field_definition",
+    },
+    Property {
         family: "Schema-evolution operations in the core",
         name: "INV_Keep / INV_Match / INV_Real: synced definitions preserve only the matching placeholder's transform and leave held definitions unchanged",
         axis: Tla,

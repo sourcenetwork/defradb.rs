@@ -3,10 +3,9 @@ use super::*;
 impl<S: Store> crate::database::DB<S> {
     /// Generate a version ID (CID) from schema content during patching.
     ///
-    /// Matches Go DefraDB's saveBlocks() behavior:
-    /// - Existing fields (present in old_schema) are SKIPPED entirely
-    /// - Only NEW fields get CIDs generated with priority=1 (empty headstore)
-    /// - The collection block uses headstore heads and priority
+    /// New fields get a definition block with no head. A changed field keeps
+    /// its stable FieldID and gets a new definition block whose head is the
+    /// old field block, so a replica can replace it by identity.
     ///
     /// A field or collection CID that cannot be generated is an error.
     pub(crate) fn generate_patch_version_id_with_heads(
@@ -32,54 +31,20 @@ impl<S: Store> crate::database::DB<S> {
             }
         }
 
-        // Build set of old field names for detecting which fields are new
-        let old_field_names: rapidhash::RapidHashSet<&str> = old_schema
-            .fields
-            .iter()
-            .filter(|f| !f.id.is_empty())
-            .map(|f| f.name.as_str())
-            .collect();
-
-        // Go's saveBlocks skips fields that already have a FieldID (existing fields).
-        // Only NEW fields (not in old_schema) get CID generation and DAGLink inclusion.
-        // Go also skips secondary relation fields (those have empty FieldID in old schema too,
-        // but Delta returns hasFieldChanged=false for them).
-        let new_field_indices: Vec<usize> = {
-            let mut indices: Vec<usize> = schema
-                .fields
-                .iter()
-                .enumerate()
-                .filter(|(_, f)| {
-                    // New field: not in old schema and not a secondary relation
-                    // (secondary relations have relation_name set and is_primary=false)
-                    let is_new = !old_field_names.contains(f.name.as_str());
-                    let is_secondary_relation = f.relation_name.is_some() && !f.is_primary;
-                    is_new && !is_secondary_relation
-                })
-                .map(|(i, _)| i)
-                .collect();
-            // Sort: _docID first, then alphabetically
-            indices.sort_by(|&a, &b| {
-                let fa = &schema.fields[a];
-                let fb = &schema.fields[b];
-                if fa.name == "_docID" {
-                    std::cmp::Ordering::Less
-                } else if fb.name == "_docID" {
-                    std::cmp::Ordering::Greater
-                } else {
-                    fa.name.cmp(&fb.name)
-                }
-            });
-            indices
-        };
-
-        // Generate CIDs only for NEW fields with priority=1 (matching Go's empty headstore)
+        let field_updates = field_definition_updates(schema, old_schema);
         let governed = schema.governance_root.is_some();
         let mut field_cids: Vec<Cid> = Vec::new();
-        for &idx in &new_field_indices {
-            let field = &schema.fields[idx];
-            let cid = schema::generate_field_cid_with_priority(field, 1, governed)?;
-            schema.fields[idx].id = cid.to_string();
+        for update in field_updates {
+            let field = &schema.fields[update.index];
+            let cid = schema::generate_field_cid_with_priority_and_heads(
+                field,
+                1,
+                &update.heads,
+                governed,
+            )?;
+            if update.is_new {
+                schema.fields[update.index].id = cid.to_string();
+            }
             field_cids.push(cid);
         }
 
@@ -121,4 +86,61 @@ impl<S: Store> crate::database::DB<S> {
         .to_string();
         Ok((version_id, query_select, query_transform))
     }
+}
+
+/// A definition block the patch must add for a new or changed field.
+pub(super) struct FieldDefinitionUpdate {
+    pub(super) index: usize,
+    pub(super) heads: Vec<cid::Cid>,
+    pub(super) is_new: bool,
+}
+
+/// The new and changed fields whose definition blocks belong in this version.
+pub(super) fn field_definition_updates(
+    schema: &CollectionVersion,
+    old_schema: &CollectionVersion,
+) -> Vec<FieldDefinitionUpdate> {
+    let old_by_id: rapidhash::RapidHashMap<&str, &schema::FieldDescription> = old_schema
+        .fields
+        .iter()
+        .filter(|field| !field.id.is_empty())
+        .map(|field| (field.id.as_str(), field))
+        .collect();
+
+    let mut updates: Vec<FieldDefinitionUpdate> = schema
+        .fields
+        .iter()
+        .enumerate()
+        .filter(|(_, field)| !(field.relation_name.is_some() && !field.is_primary))
+        .filter_map(|(index, field)| {
+            let old_field = old_by_id.get(field.id.as_str()).copied();
+            let is_new = old_field.is_none();
+            let changed = old_field.is_some_and(|old_field| old_field != field);
+            if !is_new && !changed {
+                return None;
+            }
+            let heads = old_field
+                .and_then(|field| cid::Cid::try_from(field.id.as_str()).ok())
+                .into_iter()
+                .collect();
+            Some(FieldDefinitionUpdate {
+                index,
+                heads,
+                is_new,
+            })
+        })
+        .collect();
+
+    updates.sort_by(|a, b| {
+        let left = &schema.fields[a.index];
+        let right = &schema.fields[b.index];
+        if left.name == "_docID" {
+            std::cmp::Ordering::Less
+        } else if right.name == "_docID" {
+            std::cmp::Ordering::Greater
+        } else {
+            left.name.cmp(&right.name)
+        }
+    });
+    updates
 }

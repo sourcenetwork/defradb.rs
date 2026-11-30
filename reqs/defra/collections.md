@@ -173,12 +173,19 @@ Patching identity properties fails: empty `CollectionID` with `collection ID can
 
 Removing a field (or all fields) or replacing it by a different field creates a version in which the old field is no longer queryable (`Cannot query field "name" on type "Users".`) while other fields still are.
 
-# `go.collection_version.patch.field_mutation_errors`: Existing field properties are immutable
+# `go.collection_version.patch.field_mutation_errors`: Unsupported field property changes are refused
 
 - **Parents:** ["go.collection_version.patch"]
 - **Scenarios:** ["collection_version.updates.remove.col-version-update-field-field-size-contraint-should-error", "collection_version.updates.remove.fields.collection-version-updates-remove-field-kind-errors", "collection_version.updates.remove.fields.collection-version-updates-remove-field-name-errors", "collection_version.updates.remove.fields.collection-version-updates-remove-field-typ-errors", "collection_version.updates.replace.col-version-update-replace-default-value-errors", "collection_version.updates.replace.col-version-update-replace-field-size-contraint-should-error", "collection_version.updates.replace.col-version-update-replace-fields-errors"]
 
-Removing or replacing a property of an existing field (name, kind, CRDT type, default value, size constraint) fails with `mutating an existing field is not supported` (with `ProposedName: ...`); replacing the whole fields list with an invalid entry fails with `no type found for given name. Type: 0`.
+Removing the required name, kind or CRDT type of an existing field, changing its default value or size constraint, or changing relation metadata fails with `mutating an existing field is not supported. ProposedName: ...`; replacing the whole fields list with an invalid entry fails with `no type found for given name. Type: 0`.
+
+# `defra.collection_version.patch.field_migration`: Existing field name, kind and CRDT changes use a lens migration
+
+- **Parents:** ["go.collection_version.patch"]
+- **Scenarios:** ["collection_version.updates.replace.field.collection-version-update-rename-field-with-lens", "collection_version.updates.replace.field.collection-version-update-kind-and-crdt-with-lens", "collection_version.updates.replace.field.collection-version-update-existing-field-change-requires-lens", "net::sync::collection_version::field_mutation::a_synced_renamed_field_replaces_the_old_field_definition"]
+
+Changing an existing non-relation field's name, kind or CRDT type creates a new collection version and requires a lens migration from the old version; stored documents are read through that migration with the new field definition. A change with no lens on its version edge fails with `existing field changes require a lens migration. Field: <name>`. The field keeps its stable `FieldID`, and the new field definition block names the old field definition block as its head so replicas replace the same field.
 
 # `go.collection_version.patch.embeddings.valid`: Valid embedding patches apply
 
