@@ -51,6 +51,13 @@
 \* What must happen: every change owed again is settled, unless the node
 \* failed closed.
 \*
+\* A read of the deployment is admitted at the checked term and answered a
+\* while later; the light client may certify a new term in between. Such an
+\* answer is not served: the read is asked again once, admitted again after
+\* the new term is checked. Only a read that two terms overtook is refused,
+\* and no answer is served unless it was admitted and answered at the same
+\* checked term.
+\*
 \* Code this models (defradb.rs, and the light client at the backbone rev
 \* Cargo.lock pins):
 \*   crates/engine/vera/src/vera_rs/follow/mod.rs         Follow, Follow::admit, Follow::still,
@@ -63,9 +70,9 @@
 \*       provider call; hands what is owed again to the outbox before it decides again)
 \*   crates/engine/vera/src/vera_rs/provider.rs           decision_state (the term in the key),
 \*       admitted, admitted_read (admitted before each read, and at the same checked
-\*       term after it); provider/term_read.rs at_one_term (a read a term overtook is
-\*       not served; it is asked again as a new read, admitted like any other);
-\*       provider/submission.rs (admitted again once the worker is held)
+\*       term after it); provider/term_read.rs at_one_term, ASKED_AGAIN (a read a term
+\*       overtook is not served; it is asked again as a new read, admitted like any
+\*       other); provider/submission.rs (admitted again once the worker is held)
 \*   crates/engine/acp/src/external/voided.rs             ExternalDocumentAcp::owe_again
 \*   acp-light-client:src/term.rs                         certify, adopt (the head is dropped)
 \*
@@ -104,6 +111,15 @@
 \*                        carries Follow::epoch
 \*   Decide               VeraDocumentACP::check_doc_access through ExternalDocumentAcp
 \*                        (an owed revocation denies)
+\*   rd, ReadAdmit,       one provider read through admitted_read: term_read::at_one_term
+\*   ReadAnswer           admits it (admitted, rdTerm the term certified then), reads, and
+\*                        serves the answer only if Follow::still finds the same checked
+\*                        term (ChecksStill); otherwise it is asked again, at most
+\*                        ASKED_AGAIN = 1 times (AsksAgain), and then refused. Admission
+\*                        runs Follower::check_with on the caller's task; here Begin is
+\*                        a step of its own. Decide stays one step: the read's answer
+\*                        is not modeled, only when it may be served
+\*   overtaken            how many terms were certified while the read was out
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS
@@ -117,7 +133,9 @@ CONSTANTS
     Taint,        \* TRUE: entries after a refused one on its object are owed again too
     CheckWindow,  \* TRUE: a term that may have voided pruned entries fails closed
     Mark,         \* TRUE: where a replay starts is written down before it begins
-    KeepBatch     \* TRUE: every change of the object handed back together is owed
+    KeepBatch,    \* TRUE: every change of the object handed back together is owed
+    ChecksStill,  \* TRUE: a read's answer is served only at the term it was admitted at
+    AsksAgain     \* TRUE: a read a term overtook is asked again once
 
 \* The node's changes on one object, in order: it grants, then revokes.
 Ops == <<"grant", "revoke">>
@@ -144,11 +162,19 @@ VARIABLES
     cache,       \* cached decisions: key, the deployment's answer, the chain it was read from
     takeovers,   \* how many takeovers happened
     servedVoid,  \* TRUE once a decision was served from a void revision
-    servedWide   \* TRUE once a decision allowed while the node's intent revokes
+    servedWide,  \* TRUE once a decision allowed while the node's intent revokes
+    rd,          \* the read: "none", "asking", "reading", "served" or "refused"
+    rdTerm,      \* the term certified when the read was last admitted
+    asks,        \* how many times the read was asked again
+    overtaken,   \* how many terms were certified while the read was out
+    servedStale  \* TRUE once a read was served at a term other than its admission's
 
 vars == <<staged, owed, pending, sent, chain, journal, evicted, term, handled,
           failClosed, mark, cursor, checking, lost, tainted, crashes, cache, takeovers,
-          servedVoid, servedWide>>
+          servedVoid, servedWide, rd, rdTerm, asks, overtaken, servedStale>>
+
+\* The read's variables, which only the read's steps and a takeover change.
+readVars == <<rd, rdTerm, asks, overtaken, servedStale>>
 
 \* The most requests a run signs: each change once, and once more per takeover.
 MaxSent == N * (MaxTakeovers + 1)
@@ -198,6 +224,9 @@ TypeOK ==
     /\ term \in Nat /\ handled \in Nat              \* terms
     /\ takeovers \in 0..MaxTakeovers /\ crashes \in 0..MaxCrashes  \* counts
     /\ servedVoid \in BOOLEAN /\ servedWide \in BOOLEAN  \* history flags
+    /\ rd \in {"none", "asking", "reading", "served", "refused"}  \* the read's step
+    /\ rdTerm \in Nat /\ asks \in 0..1 /\ overtaken \in Nat   \* its term and counts
+    /\ servedStale \in BOOLEAN                          \* a history flag
 
 \* At the start: nothing committed, one term, an empty chain and journal.
 Init ==
@@ -210,6 +239,8 @@ Init ==
     /\ checking = 0                                 \* no term being checked
     /\ cache = {} /\ takeovers = 0                  \* nothing cached, no takeover
     /\ servedVoid = FALSE /\ servedWide = FALSE     \* nothing served yet
+    /\ rd = "none" /\ rdTerm = 0 /\ asks = 0        \* no read yet
+    /\ overtaken = 0 /\ servedStale = FALSE          \* nothing overtaken or served
 
 \* Whether the node may decide and send now.
 Open ==
@@ -225,6 +256,7 @@ Stage ==
     /\ UNCHANGED <<pending, sent, chain, journal, evicted, term, handled, failClosed,
                    mark, cursor, checking, lost, tainted, crashes, cache, takeovers,
                    servedVoid, servedWide>>     \* nothing else moves
+    /\ UNCHANGED readVars                      \* the read does not move
 
 \* The oldest owed change is signed as a new request, sent and confirmed. The
 \* journal retains the request; when full it prunes its oldest entry and
@@ -245,6 +277,7 @@ Confirm ==
     /\ owed' = Tail(owed)                       \* it is no longer owed
     /\ UNCHANGED <<staged, pending, term, handled, failClosed, mark, cursor, checking, lost,
                    tainted, crashes, cache, takeovers, servedVoid, servedWide>>  \* nothing else moves
+    /\ UNCHANGED readVars                      \* the read does not move
 
 \* Another device takes over without a handover: the chain keeps only what
 \* lies at or below the cut, so the followed height goes down. The term rises.
@@ -255,9 +288,10 @@ TakeOver ==
         chain' = SubSeq(chain, 1, cut)          \* blocks above it are void
     /\ term' = term + 1                         \* the new term
     /\ takeovers' = takeovers + 1               \* one more takeover
+    /\ overtaken' = IF rd = "reading" THEN overtaken + 1 ELSE overtaken  \* a read out?
     /\ UNCHANGED <<staged, owed, pending, sent, journal, evicted, handled, failClosed,
                    mark, cursor, checking, lost, tainted, crashes, cache, servedVoid,
-                   servedWide>>                 \* the node has not looked yet
+                   servedWide, rd, rdTerm, asks, servedStale>>  \* the node has not looked yet
 
 \* The node begins to check the new term. With a replay mark it resumes
 \* there. Otherwise it scans: the journal's requests the chain no longer
@@ -292,6 +326,7 @@ Begin ==
                /\ UNCHANGED <<handled, failClosed>>
     /\ UNCHANGED <<staged, owed, pending, sent, chain, journal, evicted, term, crashes,
                    cache, takeovers, servedVoid, servedWide>>  \* nothing else moves
+    /\ UNCHANGED readVars                      \* the read does not move
 
 \* The next journaled request is sent again, exactly as signed. A request
 \* the chain already holds answers with what it came to; any other is
@@ -313,6 +348,7 @@ Step ==
     /\ UNCHANGED <<staged, owed, pending, sent, journal, evicted, term, handled,
                    failClosed, mark, checking, crashes, cache, takeovers, servedVoid,
                    servedWide>>                 \* nothing else moves
+    /\ UNCHANGED readVars                      \* the read does not move
 
 \* The replay is done: what it found lost is recorded with the checked term
 \* and the mark is cleared. Lost requests stay in the journal: they hold
@@ -325,6 +361,7 @@ Finish ==
     /\ cursor' = 0 /\ lost' = <<>> /\ tainted' = FALSE  \* the replay ends
     /\ UNCHANGED <<staged, owed, sent, chain, journal, evicted, term, failClosed,
                    checking, crashes, cache, takeovers, servedVoid, servedWide>>  \* nothing else moves
+    /\ UNCHANGED readVars                      \* the read does not move
 
 \* A replay whose next request the chain cannot take (a later takeover
 \* voided an earlier one) waits for its receipt until its deadline and
@@ -336,6 +373,7 @@ Abort ==
     /\ UNCHANGED <<staged, owed, pending, sent, chain, journal, evicted, term, handled,
                    failClosed, mark, checking, crashes, cache, takeovers, servedVoid,
                    servedWide>>                 \* nothing else moves
+    /\ UNCHANGED readVars                      \* the read does not move
 
 \* The node stops part way through a replay: what it held in memory is
 \* gone; the chain, the journal and the mark stay.
@@ -346,6 +384,7 @@ Crash ==
     /\ UNCHANGED <<staged, owed, pending, sent, chain, journal, evicted, term, handled,
                    failClosed, mark, checking, cache, takeovers, servedVoid,
                    servedWide>>                 \* nothing else moves
+    /\ UNCHANGED readVars                      \* the read does not move
 
 \* What a checked term left to owe again is handed to the outbox, before
 \* whatever is owed already. With KeepBatch every change of the object handed
@@ -357,6 +396,7 @@ Deliver ==
     /\ UNCHANGED <<staged, sent, chain, journal, evicted, term, handled, failClosed,
                    mark, cursor, checking, lost, tainted, crashes, cache, takeovers, servedVoid,
                    servedWide>>                 \* nothing else moves
+    /\ UNCHANGED readVars                      \* the read does not move
 
 \* The node decides. A cached answer under the current key is reused;
 \* otherwise the deployment is asked at its head and the answer cached. An
@@ -374,6 +414,44 @@ Decide ==
             /\ servedWide' = (servedWide \/ (DeployAllows(chain) /\ ~OwedRevoke /\ IntentRevokes))  \* wider?
     /\ UNCHANGED <<staged, owed, pending, sent, chain, journal, evicted, term, handled,
                    failClosed, mark, cursor, checking, lost, tainted, crashes, takeovers>>  \* nothing else moves
+    /\ UNCHANGED readVars                      \* the read does not move
+
+\* A provider call begins one read (once per run, at any point).
+ReadBegin ==
+    /\ rd = "none"                              \* no read yet
+    /\ rd' = "asking"                           \* it waits for admission
+    /\ UNCHANGED <<staged, owed, pending, sent, chain, journal, evicted, term, handled,
+                   failClosed, mark, cursor, checking, lost, tainted, crashes, cache,
+                   takeovers, servedVoid, servedWide, rdTerm, asks, overtaken,
+                   servedStale>>                \* nothing else moves
+
+\* The read is admitted while the node may decide, at the term certified now.
+ReadAdmit ==
+    /\ rd = "asking" /\ Open                    \* admitted only while open
+    /\ rd' = "reading" /\ rdTerm' = term        \* sent, under this term
+    /\ UNCHANGED <<staged, owed, pending, sent, chain, journal, evicted, term, handled,
+                   failClosed, mark, cursor, checking, lost, tainted, crashes, cache,
+                   takeovers, servedVoid, servedWide, asks, overtaken,
+                   servedStale>>                \* nothing else moves
+
+\* The answer arrives. Served if the term it was admitted at is still the
+\* checked and certified one; otherwise asked again once, then refused.
+ReadAnswer ==
+    /\ rd = "reading"                           \* an answer is due
+    /\ LET still == handled = term /\ rdTerm = term  \* Follow::still
+       IN IF ~ChecksStill \/ still
+          THEN /\ rd' = "served"                 \* the answer is served
+               /\ servedStale' = (servedStale \/ ~still)  \* at another term?
+               /\ UNCHANGED asks
+          ELSE IF AsksAgain /\ asks < 1
+          THEN /\ rd' = "asking"                 \* asked again, admitted anew
+               /\ asks' = asks + 1
+               /\ UNCHANGED servedStale
+          ELSE /\ rd' = "refused"                \* refused as overtaken
+               /\ UNCHANGED <<asks, servedStale>>
+    /\ UNCHANGED <<staged, owed, pending, sent, chain, journal, evicted, term, handled,
+                   failClosed, mark, cursor, checking, lost, tainted, crashes, cache,
+                   takeovers, servedVoid, servedWide, rdTerm, overtaken>>  \* nothing else moves
 
 \* A node that failed closed does nothing more; the run stutters.
 Stopped ==
@@ -382,13 +460,14 @@ Stopped ==
 
 \* One of these happens at each step.
 Next == Stage \/ Confirm \/ TakeOver \/ Begin \/ Step \/ Finish \/ Abort \/ Crash \/ Deliver
-        \/ Decide \/ Stopped
+        \/ Decide \/ ReadBegin \/ ReadAdmit \/ ReadAnswer \/ Stopped
 
 \* The node keeps checking terms, handing over and sending what is owed.
 Spec == Init /\ [][Next]_vars
         /\ WF_vars(Begin) /\ WF_vars(Step) /\ WF_vars(Finish) /\ WF_vars(Abort)
         /\ WF_vars(Deliver)
         /\ WF_vars(Confirm)
+        /\ WF_vars(ReadAdmit) /\ WF_vars(ReadAnswer)
 
 \* No decision is served from a revision a term voided.
 INV_NoVoidDecision == ~servedVoid
@@ -405,6 +484,15 @@ INV_NothingLost ==
         \A i \in 1..staged :
             \/ \E k \in DOMAIN chain : chain[k].ok /\ sent[chain[k].r] = i
             \/ i \in Range(owed) \/ i \in Range(pending)
+
+\* A read's answer is served only at the checked term it was admitted at.
+INV_ReadAtOneTerm == ~servedStale
+
+\* A read is refused only when two terms overtook it.
+INV_ReadRefusedOnlyOvertaken == rd = "refused" => overtaken >= 2
+
+\* A read that began ends, served or refused, unless the node failed closed.
+LIVE_ReadEnds == (rd = "asking") ~> (rd \in {"served", "refused"} \/ failClosed)
 
 \* Every change owed again is settled, unless the node failed closed.
 LIVE_ResubmittedSettles ==
