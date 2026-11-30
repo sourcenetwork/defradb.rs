@@ -14,6 +14,7 @@ use rapidhash::RapidHashMap;
 use rapidhash::RapidHashSet;
 use zeroize::Zeroizing;
 
+mod collection_policy;
 #[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
 mod doc_sync;
 #[cfg(feature = "iroh")]
@@ -57,6 +58,7 @@ mod transport_version_syncer;
 #[cfg(feature = "libp2p")]
 mod version_syncer;
 
+pub use collection_policy::DbCollectionReplicationPolicy;
 #[cfg(feature = "iroh")]
 pub use iroh::IrohP2PAdapter;
 #[cfg(feature = "iroh")]
@@ -283,6 +285,25 @@ where
         pairs.extend(stored);
     }
     info.set_chunk_sources(pairs);
+    Ok(())
+}
+
+/// Reject explicitly named local-only collections. An empty selection means
+/// "all replicable collections", so it never reaches this check.
+pub fn reject_explicit_local_collections(
+    pusher: Option<&Arc<dyn TransportDocPusher>>,
+    names: &[String],
+) -> P2PResult<()> {
+    let Some(pusher) = pusher else {
+        return Ok(());
+    };
+    for name in names {
+        if pusher.collection_is_local(name)? {
+            return Err(P2PError::invalid_input(format!(
+                "collection is local-only. Name: {name}"
+            )));
+        }
+    }
     Ok(())
 }
 

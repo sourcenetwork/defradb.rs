@@ -164,6 +164,7 @@ impl SdlParser<'_> {
             let Some(parent) = self.type_defs.get_mut(&spec.parent) else {
                 continue;
             };
+            let parent_is_local = parent.directives.is_local;
             let embedded = take_embedded_fields(parent, &spec.field)?;
             parent.directives.chunked_fields.push(ChunkedField {
                 field_name: spec.field.clone(),
@@ -218,6 +219,7 @@ impl SdlParser<'_> {
                     name: chunk_type,
                     fields,
                     directives: ParsedTypeDirectives {
+                        is_local: parent_is_local,
                         chunk_of: Some(ChunkSource {
                             collection: spec.parent.clone(),
                             field_name: spec.field.clone(),

@@ -183,6 +183,39 @@ fn falls_back_to_ownership_index_when_head_indexes_are_missing() {
     .unwrap()
 }
 
+#[test]
+#[mantra_macros::req_test("defra.net.local_only")]
+fn local_only_documents_have_no_document_heads() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store).unwrap());
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type LocalTranscript @local { body: String }",
+        )
+        .await
+        .unwrap();
+
+        let mutator = AutoCommitMutator::new(db.clone());
+        let schema = db
+            .get_collection("LocalTranscript")
+            .unwrap()
+            .unwrap()
+            .schema_arc();
+        let mut doc = Document::new(schema);
+        doc.set("body", "private".to_string()).unwrap();
+        let result = mutator.create("LocalTranscript", doc).await.unwrap();
+
+        let provider = DbHeadProvider::new(db);
+        let heads = provider
+            .get_document_heads(&result.doc_id.to_string())
+            .await
+            .unwrap();
+        assert!(heads.is_empty());
+    })
+    .unwrap()
+}
+
 async fn doc_short_id_for(db: &Arc<DB<RegolithStore>>, doc_id: &str) -> u64 {
     let txn = db.new_txn(true).await.unwrap();
     let systemstore = txn.systemstore().unwrap();

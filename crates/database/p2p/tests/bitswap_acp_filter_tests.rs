@@ -81,6 +81,7 @@ impl p2p::bitswap::BlockClassifier for SyntheticBlockClassifier {
         p2p::bitswap::BlockClass::Data(p2p::bitswap::BlockAcpMeta {
             collection_id: collection_id.to_string(),
             is_branchable: false,
+            is_local: false,
             policy: None,
             doc_ids,
         })

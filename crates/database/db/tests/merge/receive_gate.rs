@@ -49,7 +49,7 @@ async fn gate(
         .await
         .unwrap();
     let blocks = Arc::new(DefraBlockstore::new(store, false));
-    (DbReceiveGate::new(db).expect("a gate"), blocks)
+    (DbReceiveGate::new(db), blocks)
 }
 
 /// A Log at `height`: its DocID, its head and the blocks the head links.
@@ -113,11 +113,88 @@ fn the_filter_sees_the_values_at_hand_and_keeps_a_head_alone() {
 
 #[test]
 #[mantra_macros::req_test("defra.replication_filter.receive_gate")]
-fn a_node_without_a_filter_has_no_gate() {
+fn a_node_without_a_filter_still_has_the_local_only_gate() {
     workers::block_on(async {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
         let db = Arc::new(DB::from_arc(store).unwrap());
-        assert!(DbReceiveGate::new(db).is_none());
+        assert!(
+            DbReceiveGate::new(db)
+                .allows(
+                    "missing",
+                    "doc",
+                    &[],
+                    &CarBlocks::new(std::iter::empty(), None)
+                )
+                .await
+        );
     })
     .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.local_only")]
+fn the_gate_refuses_local_only_collections_without_a_filter() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store).unwrap());
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type Secret @local { value: String }",
+        )
+        .await
+        .unwrap();
+        let secret = db.get_collection("Secret").unwrap().unwrap();
+        let gate = DbReceiveGate::new(db);
+        assert!(
+            !gate
+                .allows(
+                    secret.collection_id(),
+                    "doc",
+                    &[],
+                    &CarBlocks::new(std::iter::empty(), None)
+                )
+                .await
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.local_only")]
+fn the_gate_refuses_a_local_head_even_with_an_unknown_collection_id() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type Secret @local { value: String }",
+        )
+        .await
+        .unwrap();
+        let schema = db.get_collection("Secret").unwrap().unwrap().schema_arc();
+        let blocks = Arc::new(DefraBlockstore::new(store, false));
+        let mut doc = Document::new(schema);
+        doc.set("value", NormalValue::String("private".into()))
+            .unwrap();
+        let built = db::block::builder::build_blocks_from_document(
+            &storage::Crdts::default(),
+            &doc,
+            doc.collection().as_ref(),
+            &blocks,
+        )
+        .await
+        .unwrap();
+
+        assert!(
+            !DbReceiveGate::new(db)
+                .allows(
+                    "not-a-local-collection-id",
+                    &built.doc_id,
+                    &built.block,
+                    &CarBlocks::new(std::iter::empty(), None),
+                )
+                .await
+        );
+    })
+    .unwrap();
 }

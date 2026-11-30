@@ -14,6 +14,11 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         payload: &CollectionDefinitionDeltaPayload,
         _metadata: &BlockMetadata<'_>,
     ) -> Result<MergeOutcome, MergeError> {
+        if payload.is_local {
+            return Ok(MergeOutcome::terminal_skip(
+                "local-only collection definitions are not replicated",
+            ));
+        }
         // The version_id is the CID of this collection definition block
         let version_id = cid.to_string();
 
@@ -75,6 +80,19 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                 }
             }
         };
+
+        if self
+            .db
+            .find_collection_by_id(&collection_id)
+            .ok()
+            .flatten()
+            .is_some_and(|collection| collection.schema().is_local)
+            || previous.as_ref().is_some_and(|previous| previous.is_local)
+        {
+            return Ok(MergeOutcome::terminal_skip(
+                "local-only collections are not replicated",
+            ));
+        }
 
         tracing::info!(
             cid = %cid,
@@ -167,6 +185,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         // else the overlay carries.
         if previous.is_none() {
             schema.is_branchable = payload.is_branchable;
+            schema.is_local = payload.is_local;
             schema.governance_root.clone_from(&payload.governance_root);
         }
         // Every version's block carries the `@chunk` settings, so this peer

@@ -406,6 +406,7 @@ impl<'a> SdlParser<'a> {
                         .get_bool_with_warning(directive, "if", &type_name, None)
                         .unwrap_or(true);
                 }
+                "local" => result.is_local = true,
                 "policy" => {
                     result.policy = Some(parse_policy_directive(directive)?);
                 }

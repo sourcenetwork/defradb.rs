@@ -211,10 +211,6 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         root_cid: &Cid,
         mut blocks: CarCollectOutcome,
     ) -> CarCollectOutcome {
-        if self.access.access_mode.is_open() {
-            return blocks;
-        }
-
         let peer_str = peer_id.to_string();
         let serve = self.serve_acp.get();
         let mut identity: Option<acp::Identity> = None;
@@ -261,6 +257,29 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                     .map(|(cid, size)| (cid, None, Some(size))),
             );
         for (cid, data, oversized) in candidates {
+            let class = match data.as_ref() {
+                Some(payload) => Some(self.classifier.classify(&cid, payload).await),
+                None => self.classifier.classify_indexed(&cid).await,
+            };
+            if matches!(class, Some(BlockClass::Local)) {
+                tracing::debug!(
+                    cid = %cid,
+                    peer_id = %peer_id,
+                    "CAR handler: dropping block from a local-only collection"
+                );
+                continue;
+            }
+            if self.access.access_mode.is_open() {
+                if let Some(size) = oversized {
+                    blocks.oversized_blocks.push((cid, size));
+                } else {
+                    blocks
+                        .blocks
+                        .push((cid, data.expect("open-mode candidate has a payload")));
+                }
+                continue;
+            }
+
             let granted = granted_cids
                 .as_ref()
                 .is_some_and(|cids| cids.contains(&cid));
@@ -277,14 +296,19 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                 }
                 None
             } else {
-                match data.as_ref() {
-                    Some(payload) => match self.classifier.classify(&cid, payload).await {
+                match class {
+                    Some(class) => match class {
                         BlockClass::Allow => {
-                            blocks
-                                .blocks
-                                .push((cid, data.expect("classified from its own payload")));
+                            if let Some(size) = oversized {
+                                blocks.oversized_blocks.push((cid, size));
+                            } else {
+                                blocks
+                                    .blocks
+                                    .push((cid, data.expect("classified from its own payload")));
+                            }
                             continue;
                         }
+                        BlockClass::Local => unreachable!("local blocks were dropped above"),
                         BlockClass::Deny => {
                             tracing::debug!(
                                 cid = %cid,
@@ -295,23 +319,14 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                         }
                         BlockClass::Data(meta) => Some(meta),
                     },
-                    None => match self.classifier.classify_indexed(&cid).await {
-                        Some(BlockClass::Data(meta)) => Some(meta),
-                        Some(BlockClass::Allow) => {
-                            blocks
-                                .oversized_blocks
-                                .push((cid, oversized.expect("oversized candidate")));
-                            continue;
-                        }
-                        _ => {
-                            tracing::debug!(
-                                cid = %cid,
-                                peer_id = %peer_id,
-                                "CAR handler: dropping oversized candidate without indexed metadata"
-                            );
-                            continue;
-                        }
-                    },
+                    None => {
+                        tracing::debug!(
+                            cid = %cid,
+                            peer_id = %peer_id,
+                            "CAR handler: dropping oversized candidate without indexed metadata"
+                        );
+                        continue;
+                    }
                 }
             };
             let allowed = match meta {

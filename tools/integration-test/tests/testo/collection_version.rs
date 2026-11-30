@@ -21,6 +21,7 @@ mod filter;
 mod get_collection_version;
 mod group;
 mod input_type;
+mod local_directive;
 mod migrations {
     mod add_lens;
     mod identity_settlement;

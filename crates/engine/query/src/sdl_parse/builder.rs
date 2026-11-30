@@ -790,6 +790,7 @@ impl<'a> SdlParser<'a> {
         let commitments = schema::Commitments {
             governance_root: type_def.directives.governance_root.as_deref(),
             is_branchable: type_def.directives.is_branchable,
+            is_local: type_def.directives.is_local,
             // The collection ID never carries the policy: see below.
             policy_cid: None,
             chunked_fields: &type_def.directives.chunked_fields,
@@ -1064,6 +1065,7 @@ impl<'a> SdlParser<'a> {
         collection.downsample_time_field = type_def.directives.downsample_time_field.clone();
         collection.downsample_retention = type_def.directives.downsample_retention.clone();
         collection.is_branchable = type_def.directives.is_branchable;
+        collection.is_local = type_def.directives.is_local;
         collection
             .governance_root
             .clone_from(&type_def.directives.governance_root);

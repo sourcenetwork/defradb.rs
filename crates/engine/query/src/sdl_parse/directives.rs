@@ -29,6 +29,7 @@ pub const KNOWN_TYPE_DIRECTIVES: &[&str] = &[
     "materialized",
     "downsample",
     "branchable",
+    "local",
     "policy",
     "governed",
 ];
@@ -54,6 +55,7 @@ pub fn known_directive_arguments(directive_name: &str) -> &'static [&'static str
         "materialized" => &["if"],
         "downsample" => &["interval", "timeField", "retention"],
         "branchable" => &["if"],
+        "local" => &[],
         "policy" => &["id", "resource", "relation"],
         "governed" => &["root"],
         "embedding" => &["provider", "model", "url", "fields", "template"],
