@@ -103,6 +103,21 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
             .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)))
     }
 
+    async fn estimate_document_scan(
+        &self,
+        collection_name: &str,
+        show_deleted: bool,
+        cap: u64,
+    ) -> query::error::Result<Option<u64>> {
+        let (collection, datastore, _) =
+            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+        collection
+            .count_documents_with_datastore(&datastore, show_deleted, cap)
+            .await
+            .map(Some)
+            .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)))
+    }
+
     async fn vector_search(
         &self,
         collection_name: &str,

@@ -1,6 +1,7 @@
 mod aggregate;
 mod execute;
 mod mutation;
+mod predict;
 mod select;
 
 use identity::Did;
@@ -18,9 +19,10 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
     /// Generate an explanation of the query plan.
     ///
     /// Used when queries include the @explain directive.
-    /// Supports three modes:
+    /// Supports four modes:
     /// - Simple: Query plan structure without execution
     /// - Execute: Run the query and return plan structure with execution metrics
+    /// - Predict: Return plan structure with estimated read costs
     /// - Debug: All plan nodes including internal ones
     ///
     /// Output format matches Go DefraDB:
@@ -110,6 +112,10 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                 self.execute_explain_with_vars(query, caller_identity, variables, warnings)
                     .await
             }
+            ExplainType::Predict => {
+                self.predict_query_with_vars(query, variables, caller_identity, warnings)
+                    .await
+            }
         }
     }
 
@@ -148,6 +154,10 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             ExplainType::Execute => {
                 // Execute mode: run the mutation and collect metrics
                 self.execute_mutation_explain(mutation_str, caller_identity)
+                    .await
+            }
+            ExplainType::Predict => {
+                self.predict_mutation_with_identity(mutation_str, caller_identity)
                     .await
             }
         }

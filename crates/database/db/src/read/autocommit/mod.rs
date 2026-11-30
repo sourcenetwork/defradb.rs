@@ -160,6 +160,41 @@ impl<S: Store + 'static> DocFetcher for AutoCommitFetcher<S> {
         result
     }
 
+    async fn estimate_document_scan(
+        &self,
+        collection_name: &str,
+        show_deleted: bool,
+        cap: u64,
+    ) -> query::error::Result<Option<u64>> {
+        let collection = self
+            .db
+            .get_collection(collection_name)
+            .map_err(|e| query::error::QueryError::execution(format!("db error: {}", e)))?
+            .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
+        let txn = self.db.new_txn(true).await.map_err(|e| {
+            query::error::QueryError::execution(format!("failed to create txn: {}", e))
+        })?;
+        let datastore = txn.datastore().map_err(|e| {
+            query::error::QueryError::execution(format!(
+                "failed to get datastore for collection '{}': {}",
+                collection_name, e
+            ))
+        })?;
+        let result = collection
+            .count_documents_with_datastore(&datastore, show_deleted, cap)
+            .await
+            .map(Some)
+            .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)));
+        if let Err(e) = txn.discard() {
+            warn!(
+                collection = %collection_name,
+                error = %e,
+                "Failed to discard read-only transaction after estimate_document_scan"
+            );
+        }
+        result
+    }
+
     async fn stream_by_doc_short_ids(
         &self,
         collection_name: &str,

@@ -3,7 +3,9 @@ use serde_json::Value as JsonValue;
 
 use crate::error::{QueryError, Result};
 use crate::mapper::{Requestable, Select};
-use crate::planner::index_selection::{can_be_ordered_by_index, select_best_index};
+use crate::planner::index_selection::{
+    can_be_ordered_by_index, estimate_select, select_best_index,
+};
 use crate::planner::Planner;
 use crate::query_parse::ExplainType;
 use crate::txn::TransactionRegistry;
@@ -136,7 +138,8 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         {
             // Use the Planner for views, nested selections, index usage, relation aggregates,
             // relation filters/ordering, similarity, or secondary relation IDs
-            self.explain_nested_select(select, explain_type).await
+            self.explain_nested_select(select, &collection, explain_type)
+                .await
         } else {
             // Explain simple query plan
             self.explain_simple_select(select, &collection, explain_type)
@@ -147,6 +150,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
     pub(crate) async fn explain_nested_select(
         &self,
         select: &Select,
+        root_collection: &CollectionVersion,
         explain_type: ExplainType,
     ) -> Result<JsonValue> {
         // Build the plan using the Planner
@@ -160,6 +164,11 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         }
 
         let mut planner = Planner::new(collections).with_query_limits(self.query_limits);
+        if explain_type == ExplainType::Predict {
+            planner = planner.with_index_estimates(
+                estimate_select(self.fetcher.as_ref(), root_collection, select).await?,
+            );
+        }
         if let Some(ref lens_store) = self.lens_store {
             planner = planner.with_lens_store(lens_store.clone());
         }

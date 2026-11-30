@@ -393,6 +393,39 @@ impl Collection {
             .await
     }
 
+    /// Count the collection's document keys, including deleted document keys
+    /// only when `show_deleted` is set, stopping at `cap`.
+    pub(crate) async fn count_documents_with_datastore(
+        &self,
+        datastore: &NamespaceView,
+        show_deleted: bool,
+        cap: u64,
+    ) -> Result<u64> {
+        if cap == 0 {
+            return Ok(0);
+        }
+
+        let prefix = self.collection_key_prefix();
+        let prefix_len = prefix.len();
+        let opts = IterOptions::new().with_prefix(prefix);
+        let mut iter = datastore.iterator(opts).await.map_err(Error::Storage)?;
+        let mut count = 0;
+
+        while count < cap {
+            let Some(pair) = iter.next().await.map_err(Error::Storage)? else {
+                break;
+            };
+            let Ok(doc_short_id) = decode_doc_short_id(&pair.key[prefix_len..]) else {
+                continue;
+            };
+            if show_deleted || !self.is_deleted(datastore, doc_short_id).await? {
+                count += 1;
+            }
+        }
+        iter.close().await.map_err(Error::Storage)?;
+        Ok(count)
+    }
+
     /// Read every live document and validate the scanned range, including
     /// concurrent inserts, before a transaction commits a decision based on it.
     pub async fn get_all_with_datastore_validated(

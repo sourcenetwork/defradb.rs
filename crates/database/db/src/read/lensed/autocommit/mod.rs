@@ -123,6 +123,30 @@ impl<S: Store + 'static> DocFetcher for LensedAutoCommitFetcher<S> {
             .await
     }
 
+    async fn estimate_document_scan(
+        &self,
+        collection_name: &str,
+        show_deleted: bool,
+        cap: u64,
+    ) -> query::error::Result<Option<u64>> {
+        let txn = self.db.new_txn(true).await.map_err(|e| {
+            query::error::QueryError::execution(format!("failed to create txn: {}", e))
+        })?;
+        let result = async {
+            let (collection, datastore, _) =
+                crate::collection::loader::get_collection_with_lazy_load(&txn, collection_name)
+                    .await?;
+            collection
+                .count_documents_with_datastore(&datastore, show_deleted, cap)
+                .await
+                .map(Some)
+                .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)))
+        }
+        .await;
+        let _ = txn.discard();
+        result
+    }
+
     async fn stream_all_with_deleted(
         &self,
         collection_name: &str,

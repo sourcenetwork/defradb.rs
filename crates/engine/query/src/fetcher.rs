@@ -553,6 +553,22 @@ pub trait DocFetcher: MaybeSendSync {
         Ok(None)
     }
 
+    /// Estimate the live document rows a collection scan would visit, bounded
+    /// by `cap`.
+    ///
+    /// Explain prediction uses this to report collection-scan costs without
+    /// materializing documents. Returning `cap` can mean the collection has at
+    /// least `cap` rows, so prediction marks the estimate bounded.
+    async fn estimate_document_scan(
+        &self,
+        collection_name: &str,
+        show_deleted: bool,
+        cap: u64,
+    ) -> Result<Option<u64>> {
+        let _ = (collection_name, show_deleted, cap);
+        Ok(None)
+    }
+
     /// Nearest documents to `query_vector` under a vector index, nearest first.
     ///
     /// Returns document short ids, which is what a scan can be narrowed by,

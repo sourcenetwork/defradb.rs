@@ -37,6 +37,8 @@ pub enum ExplainType {
     Simple,
     /// Execute the query and return both the plan structure and execution metrics.
     Execute,
+    /// Predict the query's read cost without executing it.
+    Predict,
     /// Debug mode showing all plan nodes including internal ones.
     Debug,
 }
@@ -47,6 +49,7 @@ impl ExplainType {
         match s.to_lowercase().as_str() {
             "simple" => Some(Self::Simple),
             "execute" => Some(Self::Execute),
+            "predict" => Some(Self::Predict),
             "debug" => Some(Self::Debug),
             _ => None,
         }
