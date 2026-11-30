@@ -282,6 +282,14 @@ fn legacy_mux_does_not_replace_the_modern_shared_rpc_handle() {
 type Events = crate::sync::DispatchReceiver<TransportEvent<iroh::endpoint::SendStream>>;
 
 fn test_resources(endpoint: Endpoint, allowlist: AllowlistState) -> EndpointResources {
+    test_resources_with_identity(endpoint, allowlist, None)
+}
+
+fn test_resources_with_identity(
+    endpoint: Endpoint,
+    allowlist: AllowlistState,
+    node_identity: Option<Arc<identity::RawIdentity>>,
+) -> EndpointResources {
     let gossip = GossipHandle::new();
     EndpointResources {
         endpoint,
@@ -289,7 +297,7 @@ fn test_resources(endpoint: Endpoint, allowlist: AllowlistState) -> EndpointReso
         peer_map: Arc::new(SharedPeerMap::new()),
         connection_cache: new_connection_cache(gossip),
         spawned_tasks: Arc::new(TaskRegistry::new(edge::testing::edge())),
-        node_identity: None,
+        node_identity,
         admission: Arc::new(PeerAdmission::new(allowlist)),
         inbound_budget: Arc::default(),
         fetch_stats: Arc::default(),
@@ -304,7 +312,15 @@ fn adopting_resources(
     endpoint: Endpoint,
     allowlist: AllowlistState,
 ) -> (EndpointResources, Events) {
-    let resources = test_resources(endpoint, allowlist);
+    adopting_resources_with_identity(endpoint, allowlist, None)
+}
+
+fn adopting_resources_with_identity(
+    endpoint: Endpoint,
+    allowlist: AllowlistState,
+    node_identity: Option<Arc<identity::RawIdentity>>,
+) -> (EndpointResources, Events) {
+    let resources = test_resources_with_identity(endpoint, allowlist, node_identity);
     let (events, received) = crate::sync::dispatch_queue(8);
     let _ = resources
         .connection_cache
@@ -389,6 +405,127 @@ async fn identity_rpc(
     .await
     .unwrap_or_else(|_| panic!("the {direction} identity request must be served"))
     .unwrap()
+}
+
+/// A failed gossip heal closes every retained path. A fresh process under the
+/// same endpoint identity may reconnect while the completion lane is still
+/// full. Stream dispatch must already be running then, so identity remains
+/// available and keeps binding the request to the authenticated endpoint.
+#[test]
+#[mantra_macros::req_test("defra.net.peers.identity_reconnect")]
+fn identity_survives_heal_disconnect_and_reconnect_with_full_completion_lane() {
+    edge::testing::edge()
+        .block_on(edge::compat(async {
+            let node_key = crypto::generate_ed25519().expect("generate node identity key");
+            let node_identity =
+                Arc::new(identity::RawIdentity::from_private_key(node_key).expect("node identity"));
+            let local = test_resources_with_identity(
+                tests::localhost_endpoint(vec![protocols::ALPN_MUX.to_vec()]).await,
+                AllowlistState::AcceptAll,
+                Some(Arc::clone(&node_identity)),
+            );
+
+            let (events, received) = crate::sync::dispatch_queue(1);
+            events
+                .send(TransportEvent::PeerConnected(PeerId::new("filler".into())))
+                .await
+                .unwrap();
+            assert!(received.is_full(crate::sync::DispatchClass::Completion));
+            let _ = local
+                .connection_cache
+                .lifecycle
+                .set(ConnectionLifecycle::new(&local, events));
+
+            let secret = iroh::SecretKey::generate();
+            let first_peer = peer_endpoint(secret.clone()).await;
+            let (_first_dialed, first_accepted) = connect(&first_peer, &local.endpoint).await;
+            adopt(&local, &first_accepted, ConnectionDirection::Inbound)
+                .await
+                .unwrap();
+            wait_until(
+                || open_connections(&local, &first_peer) == 1,
+                "the first authenticated path",
+            )
+            .await;
+
+            close_peer_connections(&local.peer_map, &local.connection_cache, &first_peer.id());
+            wait_until(
+                || open_connections(&local, &first_peer) == 0,
+                "the healed path to drain",
+            )
+            .await;
+            first_peer.close().await;
+
+            let restarted = peer_endpoint(secret).await;
+            let (restarted_dialed, restarted_accepted) = connect(&restarted, &local.endpoint).await;
+            adopt(&local, &restarted_accepted, ConnectionDirection::Inbound)
+                .await
+                .unwrap();
+            wait_until(
+                || open_connections(&local, &restarted) == 1,
+                "the reconnected authenticated path",
+            )
+            .await;
+            assert!(
+                received.is_full(crate::sync::DispatchClass::Completion),
+                "the regression requires the new PeerConnected to remain parked"
+            );
+
+            let peer_cache = new_connection_cache(GossipHandle::new());
+            remember_connection(&peer_cache, &restarted_dialed);
+            let admission = PeerAdmission::new(AllowlistState::AcceptAll);
+            let local_id = PeerId::new(local.endpoint.id().to_string());
+            let request = IdentityRequest::new(restarted.id().to_string());
+            let response = crate::rt::time::timeout(
+                std::time::Duration::from_secs(2),
+                handle_request_response::<_, IdentityResponse>(
+                    &restarted,
+                    &local_id,
+                    protocols::STREAM_IDENTITY,
+                    &request,
+                    None,
+                    &peer_cache,
+                    &admission,
+                ),
+            )
+            .await
+            .expect("identity must be answered while PeerConnected is parked")
+            .unwrap();
+            assert_eq!(response.err_message, None);
+            let token_identity = identity::from_token(&response.identity_token)
+                .expect("the reply carries an identity token");
+            identity::verify_auth_token(&token_identity, restarted.id().to_string().as_str())
+                .expect("the token is bound to the reconnected endpoint");
+            assert_eq!(
+                identity::Identity::did(&token_identity).unwrap(),
+                identity::Identity::did(node_identity.as_ref()).unwrap()
+            );
+
+            let mismatched = crate::rt::time::timeout(
+                std::time::Duration::from_secs(2),
+                handle_request_response::<_, IdentityResponse>(
+                    &restarted,
+                    &local_id,
+                    protocols::STREAM_IDENTITY,
+                    &IdentityRequest::new(local.endpoint.id().to_string()),
+                    None,
+                    &peer_cache,
+                    &admission,
+                ),
+            )
+            .await
+            .expect("the connection keeps serving identity streams")
+            .unwrap();
+            assert_eq!(
+                mismatched.err_message.as_deref(),
+                Some("identity request peer did not match authenticated endpoint")
+            );
+            assert!(mismatched.identity_token.is_empty());
+
+            shutdown(&local).await;
+            restarted.close().await;
+        }))
+        .unwrap();
 }
 
 /// The dialer's only path to the acceptor is the RPC cache miss, so the

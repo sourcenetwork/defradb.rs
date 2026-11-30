@@ -97,6 +97,15 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Peer connection observation",
+        name: "An authenticated reconnected peer keeps serving identity while PeerConnected is blocked",
+        axis: Tla,
+        anchor: "crates/database/p2p/src/iroh/endpoint_streams.rs adopt_new_connection, handle_connection_streams, serve_connection_streams and dispatch_stream; endpoint_rpc.rs handle_request_response",
+        model_ref: "MC_IrohIdentityProgress_{Green,Red_AnnouncementGatesPump,Red_ReleaseWaitsAnnouncement}.cfg",
+        tiers: &[Contract],
+        bound_by: "crates/database/p2p/tests/iroh/shared_connection.rs identity_survives_heal_disconnect_and_reconnect_with_full_completion_lane",
+    },
+    Property {
+        family: "Peer connection observation",
         name: "Open RPC connections stay counted after cache displacement and close on revoke",
         axis: Tla,
         anchor: "crates/database/p2p/src/iroh/endpoint_rpc.rs close_peer_connections; crates/database/p2p/tests/iroh/shared_connection.rs displaced_rpc_dialed_connection_is_closed_by_revoke",
@@ -121,6 +130,15 @@ pub(super) const PROPERTIES: &[Property] = &[
         model_ref: "PeerConnection.SharedRpc",
         tiers: &[Contract],
         bound_by: "crates/database/p2p/tests/iroh/shared_connection.rs authenticated_reconnection_replaces_an_open_old_rpc_path, legacy_only_peer_reuses_and_refreshes_its_shared_rpc_path, legacy_mux_does_not_replace_the_modern_shared_rpc_handle, disconnect_closes_replacement_despite_stale_cleanup",
+    },
+    Property {
+        family: "Peer connection observation",
+        name: "PeerConnection.IdentityProgress: pump-first stream service does not wait for a blocked lifecycle announcement",
+        axis: Lean,
+        anchor: "crates/database/p2p/src/iroh/endpoint_streams.rs adopt_new_connection, handle_connection_streams and dispatch_stream",
+        model_ref: "PeerConnection.IdentityProgress",
+        tiers: &[Contract],
+        bound_by: "crates/database/p2p/tests/iroh/shared_connection.rs identity_survives_heal_disconnect_and_reconnect_with_full_completion_lane",
     },
     Property {
         family: "Peer connection observation",

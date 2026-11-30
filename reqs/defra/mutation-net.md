@@ -240,6 +240,13 @@ Listing P2P collections returns nothing until some are added, then exactly the a
 After an explicit disconnect, background retries and incoming connections do not reconnect that peer until an explicit local dial clears the disconnect marker.
 A refused connection that was never announced does not emit a peer-disconnected event.
 
+# `defra.net.peers.identity_reconnect`: Reconnected Iroh peers keep answering identity challenges
+
+- **Parents:** ["go.net.peers"]
+- **Scenarios:** ["p2p::iroh::endpoint_rpc::shared_connection_tests::identity_survives_heal_disconnect_and_reconnect_with_full_completion_lane"]
+
+When a peer's Iroh paths are closed after a failed gossip heal and the peer reconnects from a new endpoint with the same authenticated endpoint identity, identity requests are served over the new connection even while its `PeerConnected` event is waiting on a full completion lane. The successful reply carries a token issued by the node identity and bound to the reconnecting endpoint's audience. An identity request whose `PeerID` differs from that authenticated endpoint is refused with `identity request peer did not match authenticated endpoint`, and no token is returned.
+
 # `defra.replicator_filter`: A replicator that pushes only matching documents
 
 - **Parents:** ["defra"]

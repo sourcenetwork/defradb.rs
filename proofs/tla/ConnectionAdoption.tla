@@ -9,7 +9,10 @@
 \* announcement. The peer may already hold a sibling connection this
 \* node dialed. What must never happen: an open shared path nobody serves, a
 \* count or cache entry nobody releases, a counted peer whose PeerConnected
-\* nobody will send, or an inbound allowlist miss that costs the sibling.
+\* nobody will send, or an inbound allowlist miss that costs the sibling. A
+\* connection that closes before its announcement is queued skips the connect
+\* event and is still released; the pump never waits on a lifecycle event for a
+\* path that no longer exists.
 \* Revoking the peer must close every handle it still holds, the cached one
 \* and a sibling that took the shared slot from it, so a displaced handle
 \* never outlives the revoke. Revocation racing a dial, and gossip ownership,
@@ -211,16 +214,17 @@ PumpExit == /\ pumped
             /\ ~open
             \* And only once.
             /\ ~exited
-            \* Its announcement, if it owes one, goes out before its release.
-            /\ ~owed
             \* Record the exit.
             /\ exited' = TRUE
+            \* A closed connection no longer owes a connect announcement; the
+            \* fixed pump abandons that event instead of waiting for it forever.
+            /\ owed' = FALSE
             \* The pump drops the count it owns.
             /\ count' = count - 1
             \* And evicts only its own cache entry.
             /\ cached' = IF cached = "new" THEN "none" ELSE cached
             \* Everything else is untouched.
-            /\ UNCHANGED <<origin, allowed, registryOpen, sibling, step, cancelled, open, refused, displaced, siblingOpen, pumped, hit, owed, announced>>
+            /\ UNCHANGED <<origin, allowed, registryOpen, sibling, step, cancelled, open, refused, displaced, siblingOpen, pumped, hit, announced>>
 
 \* A later RPC finds the open connection in the cache after the adopt returned.
 Hit == /\ Finished

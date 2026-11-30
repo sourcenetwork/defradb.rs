@@ -168,3 +168,56 @@ theorem restore_keeps_a_later_publish (refused fresh : Nat) (displaced : Option 
   cases isOpen <;> simp [restore, evict, different, Option.or]
 
 end PeerConnection.SharedRpc
+
+/- endpoint_streams::adopt_new_connection starts a connection's pump before that
+   pump waits on the completion-lane PeerConnected event. The pump owns
+   serve_connection_streams and dispatch_stream, so identity requests can be
+   answered while the lifecycle announcement remains blocked. This namespace
+   compares that order with the old announce-first order. -/
+namespace PeerConnection.IdentityProgress
+
+-- The two ways the connection pump can be ordered against its announcement.
+inductive StartOrder where
+  -- The pump starts with the connection, before PeerConnected can block.
+  | pumpFirst
+  -- The pump starts only after PeerConnected finishes.
+  | announceFirst
+deriving DecidableEq, Repr
+
+-- Whether the stream pump is running for a connection.
+def pumpStarted (order : StartOrder) (announcementFinished : Bool) : Bool :=
+  -- Pump-first starts immediately; announce-first waits for the announcement.
+  match order with
+  | StartOrder.pumpFirst => true
+  | StartOrder.announceFirst => announcementFinished
+
+-- An identity request is served exactly when the stream pump is running.
+def identityServed (order : StartOrder) (announcementFinished : Bool) : Bool :=
+  -- Stream dispatch has no separate dependency on the lifecycle announcement.
+  pumpStarted order announcementFinished
+
+-- Pump-first answers identity even while PeerConnected is still blocked.
+theorem pump_first_serves_while_announcement_blocked :
+    identityServed StartOrder.pumpFirst false = true := by
+  -- The pump-first branch ignores the unfinished announcement.
+  rfl
+
+-- Pump-first keeps answering identity after the announcement eventually drains.
+theorem pump_first_serves_after_announcement :
+    identityServed StartOrder.pumpFirst true = true := by
+  -- The pump-first branch also ignores the finished announcement.
+  rfl
+
+-- Announce-first serves only once the blocked announcement has finished.
+theorem announce_first_serves_after_announcement :
+    identityServed StartOrder.announceFirst true = true := by
+  -- The announce-first branch starts the pump after the announcement.
+  rfl
+
+-- Announce-first leaves identity waiting forever if the announcement stays blocked.
+theorem announce_first_does_not_serve_while_blocked :
+    identityServed StartOrder.announceFirst false = false := by
+  -- The announce-first branch has not started its pump yet.
+  rfl
+
+end PeerConnection.IdentityProgress

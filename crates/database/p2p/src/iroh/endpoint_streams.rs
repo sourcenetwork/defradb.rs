@@ -284,9 +284,10 @@ pub(super) async fn adopt_new_connection(
 /// stalls before writing one cannot hold up the other protocols.
 ///
 /// Emits `PeerConnected` when `announce` (the peer's first admitted
-/// connection), while streams are already served, and `PeerDisconnected` only
-/// when the last connection for this peer closes, always after its own
-/// `PeerConnected`.
+/// connection) while streams are already served. A connection that closes
+/// before that announcement can be queued is released without announcing a
+/// lifecycle it never exposed. `PeerDisconnected` follows only a sent
+/// `PeerConnected` and only when the last connection for this peer closes.
 pub(super) async fn handle_connection_streams(
     connection: Connection,
     remote_id: EndpointId,
@@ -296,6 +297,7 @@ pub(super) async fn handle_connection_streams(
     let peer_id = endpoint_id_to_peer_id(&remote_id);
     let announcing = async {
         if announce
+            && connection.close_reason().is_none()
             && context
                 .event_tx
                 .send(TransportEvent::PeerConnected(peer_id.clone()))
@@ -305,10 +307,14 @@ pub(super) async fn handle_connection_streams(
             warn!("Event channel closed, cannot emit PeerConnected");
         }
     };
-    futures::join!(
-        announcing,
-        serve_connection_streams(&connection, remote_id, &peer_id, &context)
-    );
+    let serving = serve_connection_streams(&connection, remote_id, &peer_id, &context);
+    futures::pin_mut!(announcing, serving);
+    match futures::future::select(announcing, serving).await {
+        Either::Left(((), serving)) => {
+            serving.await;
+        }
+        Either::Right(((), _announcing)) => {}
+    }
 
     finish_connection(&connection, remote_id, &context).await;
 }
