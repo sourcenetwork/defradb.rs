@@ -1,11 +1,10 @@
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use blockstore::Blockstore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use testo::prelude::*;
 
+use super::held;
 use crate::scenario::{Common, Failure, Op, Text};
 use crate::test_case::State;
 
@@ -43,24 +42,12 @@ impl Op for WaitForBlocks {
 
     fn run(&self, state: &State) -> Result<Value, Failure> {
         self.common.plain(Self::name())?;
-        let core = state.node(self.common.node())?.core().ok_or_else(|| {
-            Failure::unsupported(format!("{} on a node in another process", Self::name()))
-        })?;
-        let cids = self
-            .cids
-            .iter()
-            .map(|cid| {
-                cid::Cid::try_from(cid.as_str())
-                    .map_err(|e| Failure::operation(format!("{}: {e}", Self::name())))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let blocks = blockstore::DefraBlockstore::new(Arc::clone(core.database().store()), true);
         let deadline = Instant::now() + ARRIVAL_TIMEOUT;
         loop {
-            let present = state
-                .block_on(blocks.has_many(&cids))
-                .map_err(|e| Failure::operation(e.to_string()))?;
-            if present.iter().all(|&held| held) {
+            if held::<Self>(&self.common, &self.cids, state)?
+                .iter()
+                .all(|&held| held)
+            {
                 return Ok(json!({}));
             }
             if Instant::now() > deadline {

@@ -130,7 +130,7 @@ impl TransportDocPusher for ScriptedPusher {
         &self,
         _peer_id: &PeerId,
         _collections: &[String],
-        _filters: &p2p::ReplicationFilters,
+        _replicator: &p2p::ReplicatorInfo,
         _se_key: Option<&[u8]>,
         _se_identity_pubkey: Option<&[u8]>,
         _install_incarnation: u64,
@@ -155,7 +155,7 @@ impl TransportDocPusher for ScriptedPusher {
     fn list_collections(&self) -> P2PResult<Vec<String>> {
         unreachable!()
     }
-    async fn persist_replicator(&self, _p: &str, _c: &[String]) -> P2PResult<()> {
+    async fn remove_persisted_collections(&self, _p: &str, _c: &[String]) -> P2PResult<()> {
         unreachable!()
     }
     async fn delete_persisted_replicator(&self, _p: &str) -> P2PResult<()> {
