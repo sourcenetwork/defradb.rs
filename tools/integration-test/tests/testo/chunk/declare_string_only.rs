@@ -9,7 +9,8 @@ fn chunk_is_refused_off_a_string_field() {
     TestCase::from_actions(vec![AddCollection {
         sdl: "type Counter { n: Int @chunk }".into(),
         expected_error: Some(
-            "@chunk is only allowed on a last-writer-wins String field. Field: Counter.n".into(),
+            "@chunk is only allowed on a String field with the LWW or Text CRDT. Field: Counter.n"
+                .into(),
         ),
         ..Default::default()
     }

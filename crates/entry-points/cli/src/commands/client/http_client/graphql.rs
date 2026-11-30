@@ -2,8 +2,10 @@
 
 use serde_json::Value as JsonValue;
 
+use query::{parse_request, ParsedOperation};
+
 use super::types::GraphQLRequest;
-use super::HttpClient;
+use super::{HttpClient, MAX_RETRIES};
 use crate::error::Result;
 
 impl HttpClient {
@@ -26,7 +28,10 @@ impl HttpClient {
         // Go reads the transaction from this header alone.
         let response = match txn_id {
             Some(id) => self.post_json_text(&url, &body, Some(&id)).await?,
-            None => self.send_with_retry("POST", &url, Some(&body)).await?,
+            None => {
+                self.send_with_retries("POST", &url, Some(&body), MAX_RETRIES, is_write(query))
+                    .await?
+            }
         };
 
         if !response.status().is_success() {
@@ -53,5 +58,16 @@ impl HttpClient {
 
         let result: JsonValue = response.json().await?;
         Ok(result)
+    }
+}
+
+/// Whether a GraphQL request can change data. A malformed mutation is still
+/// treated as a write: if it reached a server, a lost answer may follow a
+/// committed effect.
+fn is_write(query: &str) -> bool {
+    match parse_request(query) {
+        Ok(ParsedOperation::Mutation { .. }) => true,
+        Ok(_) => false,
+        Err(_) => query.trim_start().starts_with("mutation"),
     }
 }
