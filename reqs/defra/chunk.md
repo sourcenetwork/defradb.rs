@@ -492,9 +492,9 @@ With three articles about engines, rivers and music, `Article__body_chunk(order:
 # `defra.chunk.embed.search_source`: Passage search reads only chunks of matching sources
 
 - **Parents:** ["defra.chunk.embed"]
-- **Scenarios:** ["chunk::embed_source::passage_search_reads_only_chunks_of_matching_sources"]
+- **Scenarios:** ["chunk::embed_source::passage_search_reads_only_chunks_of_matching_sources", "chunk::embed_source::passage_search_keeps_storage_order_for_tied_sources"]
 
-With only a string equality filter on a source field, such as `Book__body_chunk(filter: {source: {title: {_eq: "Moby-Dick"}}}, order: {_alias: {sim: DESC}}, limit: 3)`, the search scores chunks of every matching book, even when books share a title. It applies access checks before scoring and the limit after ranking. The chunk scan in `@explain(type: execute)` reports reads only for matching books' chunks and no chunk reads for a missing title, with or without a title index. The exact search still reports `VECTOR_INDEX_UNUSED` with reason `filter` when there is a vector index on the scoring field.
+With only a string equality filter on a source field, such as `Book__body_chunk(filter: {source: {title: {_eq: "Moby-Dick"}}}, order: {_alias: {sim: DESC}}, limit: 3)`, the search scores chunks of every matching book, even when books share a title. It applies access checks before scoring and the limit after ranking. Chunks with tied scores keep the same storage order as the unfiltered chunk scan. The chunk scan in `@explain(type: execute)` reports reads only for matching books' chunks and no chunk reads for a missing title, with or without a title index. The exact search still reports `VECTOR_INDEX_UNUSED` with reason `filter` when there is a vector index on the scoring field.
 
 # `defra.chunk.embed.search_access`: Passage search shows only chunks the reader may read
 
