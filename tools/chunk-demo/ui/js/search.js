@@ -48,7 +48,7 @@ async function runSearch() {
   const text = $("#q").value.trim();
   if (!text) return;
   const mode = $("#qmode").value;
-  const k = Number($("#qk").value);
+  const k = Math.min(100, Math.max(1, Math.round(Number($("#qk").value)) || 5));
   const blank = BLANK.map((s, i) => (i === 3 ? { ...s, sub: mode === "books" ? "best chunk per book" : "order by similarity" } : s));
   drawPipe(blank, -1);
   $("#results").innerHTML = "";

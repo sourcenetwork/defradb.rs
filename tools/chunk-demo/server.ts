@@ -154,7 +154,7 @@ route("GET", "/api/:n/collections", async ([n], _req, url) => {
 route("POST", "/api/:n/search", async ([n], req) => {
   if (!embedding.ok) throw new HttpError(400, `search is off: ${embedding.reason}`);
   const b = await body(req);
-  return search(nodes.get(n).url, String(b.q ?? ""), b.mode === "passages" ? "passages" : "books", Number(b.k ?? 5));
+  return search(nodes.get(n).url, String(b.q ?? ""), b.mode === "passages" ? "passages" : "books", Math.min(100, Math.max(1, Math.round(Number(b.k)) || 5)));
 });
 
 route("GET", "/api/article", async () => ({
