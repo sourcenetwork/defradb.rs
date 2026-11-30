@@ -46,8 +46,9 @@ pub async fn open_events_sse(
     let events = SseEvents::new();
     let received = events.clone();
     let handle = tokio::spawn(async move {
-        if let Err(error) = collect(response, &received).await {
-            received.fail(error.to_string());
+        match collect(response, &received).await {
+            Ok(()) => received.fail("the server ended the event stream"),
+            Err(error) => received.fail(error.to_string()),
         }
     });
 
@@ -57,33 +58,38 @@ pub async fn open_events_sse(
 async fn collect(response: reqwest::Response, events: &SseEvents) -> Result<()> {
     use futures::StreamExt;
 
-    let mut buf = String::new();
+    let mut buf: Vec<u8> = Vec::new();
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.wrap_err("SSE stream failed")?;
-        buf.push_str(&String::from_utf8_lossy(&chunk));
-
-        while let Some(pos) = buf.find("\n\n") {
-            let block = buf[..pos].to_string();
-            buf = buf[pos + 2..].to_string();
-
-            let mut event_type = "";
-            let mut data = "";
-            for line in block.lines() {
-                if let Some(rest) = line.strip_prefix("event:") {
-                    event_type = rest.trim();
-                } else if let Some(rest) = line.strip_prefix("data:") {
-                    data = rest.trim();
-                }
-            }
-            if event_type == "next" {
-                if let Ok(event) = serde_json::from_str::<Value>(data) {
-                    events.push(event);
-                }
+        buf.extend_from_slice(&chunk);
+        while let Some(pos) = buf.windows(2).position(|pair| pair == b"\n\n") {
+            let block: Vec<u8> = buf.drain(..pos + 2).collect();
+            if let Some(event) = next_event(&block[..pos]) {
+                events.push(event);
             }
         }
     }
     Ok(())
+}
+
+/// The JSON of an `event: next` block, decoded once the whole block is here so
+/// a character split across chunks arrives intact.
+fn next_event(block: &[u8]) -> Option<Value> {
+    let block = std::str::from_utf8(block).ok()?;
+    let mut event_type = "";
+    let mut data = "";
+    for line in block.lines() {
+        if let Some(rest) = line.strip_prefix("event:") {
+            event_type = rest.trim();
+        } else if let Some(rest) = line.strip_prefix("data:") {
+            data = rest.trim();
+        }
+    }
+    if event_type != "next" {
+        return None;
+    }
+    serde_json::from_str(data).ok()
 }
 
 /// Wait until at least `expected_count` events have been collected, or timeout.
@@ -151,5 +157,27 @@ pub async fn wait_for_acp_invalidation(events: &SseEvents, min_height: u64, time
         Err(failure) => {
             panic!("failed waiting for ACP cache invalidation above height {min_height}: {failure}")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_block_is_decoded_whole() {
+        let block = "event: next\ndata: {\"name\":\"café\"}".as_bytes();
+        let (first, second) = block.split_at(block.len() - 3);
+        let mut joined = first.to_vec();
+        joined.extend_from_slice(second);
+        assert_eq!(
+            next_event(&joined),
+            Some(serde_json::json!({"name": "café"}))
+        );
+    }
+
+    #[test]
+    fn only_next_blocks_are_events() {
+        assert_eq!(next_event(b"event: ping\ndata: {}"), None);
     }
 }

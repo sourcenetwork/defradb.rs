@@ -91,10 +91,6 @@ async fn reserve_until_free(
     }
 }
 
-/// A cluster of running DefraDB nodes.
-///
-/// Field order matters: `nodes` are dropped before `run_dir`,
-/// ensuring processes are killed before their data directories are removed.
 /// A node stopped by [`TestCluster::stop_node`]: everything needed to start
 /// it again on the same ports, which stay reserved meanwhile.
 pub struct StoppedNode {
@@ -109,6 +105,19 @@ pub struct StoppedNode {
     reserved: ReservedPorts,
 }
 
+impl StoppedNode {
+    /// Let go of the node's ports before it starts again, so another process
+    /// can take one. [`TestCluster::start_stopped_node`] then waits for them
+    /// and starts the node on the same ports.
+    pub fn release_ports(&mut self) {
+        self.reserved.release();
+    }
+}
+
+/// A cluster of running DefraDB nodes.
+///
+/// Field order matters: `nodes` are dropped before `run_dir`,
+/// ensuring processes are killed before their data directories are removed.
 pub struct TestCluster {
     pub nodes: Vec<RunningNode>,
     #[allow(dead_code)]
@@ -193,20 +202,23 @@ impl TestCluster {
         let name = old.name.clone();
         let api_url = old.api_url.clone();
         let binary_path = old.binary_path.clone();
+        let http_addr = old.http_addr.clone();
+        let rootdir = old.rootdir.clone();
         let (tcp_ports, udp_ports) = pinned_ports(&config);
 
-        // Drop old node to kill the process
+        // The slot keeps the node's addresses and binary with no process, so
+        // its accessors and a later restart still see the node if reclaiming
+        // the ports fails below.
         let old_node = std::mem::replace(
             &mut self.nodes[index],
-            // Placeholder — will be overwritten below
             RunningNode {
-                name: String::new(),
-                api_url: String::new(),
-                http_addr: String::new(),
-                binary_path: PathBuf::new(),
+                name: name.clone(),
+                api_url: api_url.clone(),
+                http_addr,
+                binary_path: binary_path.clone(),
                 process: crate::infra::ManagedProcess::empty(),
                 log_tracker: LogTracker::empty(),
-                rootdir: PathBuf::new(),
+                rootdir,
                 config: config.clone(),
                 kind,
             },

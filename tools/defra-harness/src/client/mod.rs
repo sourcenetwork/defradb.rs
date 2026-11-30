@@ -64,7 +64,7 @@ impl DefraClient {
                     "failed to exec: {} --url {} {}",
                     self.binary_path.display(),
                     self.url,
-                    args.join(" ")
+                    redacted(args)
                 )
             })?;
 
@@ -73,12 +73,12 @@ impl DefraClient {
         } else {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let stdout = String::from_utf8_lossy(&output.stdout);
-            Err(crate::error::err!(
+            Err(crate::error::Error::CommandFailed(format!(
                 "command failed (exit {}): stderr={}, stdout={}",
                 output.status,
                 stderr.trim(),
                 stdout.trim()
-            ))
+            )))
         }
     }
 
@@ -108,5 +108,37 @@ impl DefraClient {
         } else {
             Ok(val)
         }
+    }
+}
+
+/// `args` joined for a diagnostic, with the identity key after `-i` or
+/// `--identity` left out.
+fn redacted(args: &[&str]) -> String {
+    let mut shown = Vec::with_capacity(args.len());
+    let mut secret_next = false;
+    for arg in args {
+        if secret_next {
+            shown.push("<identity>");
+        } else {
+            shown.push(arg);
+        }
+        secret_next = matches!(*arg, "-i" | "--identity");
+    }
+    shown.join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_exec_does_not_show_the_identity_key() {
+        let client = DefraClient::new("/nonexistent/defradb", "127.0.0.1:1", NodeKind::Rust);
+        let error = client
+            .exec_with_identity("deadbeefcafe", &["client", "query", "{}"])
+            .expect_err("a missing binary cannot run");
+        let message = error.to_string();
+        assert!(!message.contains("deadbeefcafe"), "{message}");
+        assert!(message.contains("-i <identity> query"), "{message}");
     }
 }

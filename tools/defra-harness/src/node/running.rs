@@ -86,7 +86,12 @@ async fn wait_ready_or_exit(
     loop {
         tokio::select! {
             r = &mut ready => {
-                return r.wrap_err_with(|| format!("{}: did not become ready", config.name));
+                return match r.wrap_err_with(|| format!("{}: did not become ready", config.name)) {
+                    Err(e) if tail_indicates_port_conflict(&e.to_string()) => {
+                        Err(Error::PortConflict(Box::new(e)))
+                    }
+                    other => other,
+                };
             }
             _ = tokio::time::sleep(Duration::from_millis(50)) => {
                 if process.is_running() {
@@ -262,6 +267,25 @@ mod tests {
         let message = error.to_string();
         assert!(message.contains("node error:"), "{error:?}");
         assert!(message.contains("ERROR failed to start"), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_logged_bind_error_while_waiting_is_a_port_conflict() {
+        let node = StubNode::new(
+            "echo 'ERROR failed to listen: Address already in use (os error 48)'; exec sleep 30",
+        );
+        let config = test_config("logged-addrinuse");
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            start_node(&node, config, Duration::from_secs(30)),
+        )
+        .await
+        .expect("startup must fail before its readiness timeout");
+        let error = match result {
+            Ok(_) => panic!("a node that logged a bind error must fail startup"),
+            Err(error) => error,
+        };
+        assert!(error.is_port_conflict(), "{error:?}");
     }
 
     #[tokio::test]

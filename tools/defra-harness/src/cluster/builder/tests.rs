@@ -40,9 +40,20 @@ fn node_extra_rust_args_follow_the_cluster_wide_ones_for_that_node_only() {
 fn node_scalar_extra_args_override_cluster_values_without_duplicating_the_flag() {
     let b = TestClusterBuilder::new()
         .with_extra_rust_args(["--max-schema-size", "1024", "--peers", "peer-a"])
-        .with_node_extra_rust_args(2, ["--max-schema-size", "2048", "--peers", "peer-b"]);
+        .with_node_extra_rust_args(2, ["--max-body-size", "1", "--max-schema-size", "2048"])
+        .with_node_extra_rust_args(2, ["--max-body-size", "2", "--peers", "peer-b"]);
 
-    let args = b.rust_args_for(2);
+    let mut config = crate::node::NodeConfig::new(
+        "n2",
+        std::path::PathBuf::from("/tmp/defra-builder-test/data"),
+        std::path::PathBuf::from("/tmp/defra-builder-test/logs"),
+        "127.0.0.1:9181",
+    );
+    config.extra_args = b.rust_args_for(2);
+    let (_binary, args, _envs) = crate::node::DefraNode::command_parts(
+        &crate::node::RustNode::from_binary("/nonexistent/defra"),
+        &config,
+    );
     let positions: Vec<usize> = args
         .iter()
         .enumerate()
@@ -54,6 +65,17 @@ fn node_scalar_extra_args_override_cluster_values_without_duplicating_the_flag()
         "the scalar flag must occur once: {args:?}"
     );
     assert_eq!(args[positions[0] + 1], "2048");
+    let body_sizes: Vec<usize> = args
+        .iter()
+        .enumerate()
+        .filter_map(|(index, arg)| (arg == "--max-body-size").then_some(index))
+        .collect();
+    assert_eq!(
+        body_sizes.len(),
+        1,
+        "every scalar flag must occur once: {args:?}"
+    );
+    assert_eq!(args[body_sizes[0] + 1], "2");
     assert_eq!(
         args.iter().filter(|arg| *arg == "--peers").count(),
         2,

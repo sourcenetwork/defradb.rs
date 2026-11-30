@@ -1,5 +1,6 @@
 mod go_node;
 mod running;
+mod rust_args;
 mod rust_node;
 
 pub use go_node::GoNode;

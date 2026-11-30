@@ -138,11 +138,14 @@ impl SseEvents {
         let wait = async {
             loop {
                 let arrived = self.inner.arrived.notified();
+                // The error is read first: every event pushed before a failure
+                // is then in the snapshot, and the predicate sees it.
+                let error = self.error();
                 let events = self.snapshot();
                 if enough(&events) {
                     return Ok(events);
                 }
-                if let Some(message) = self.error() {
+                if let Some(message) = error {
                     return Err(SseWaitError::Stream { message, events });
                 }
                 arrived.await;
@@ -233,5 +236,38 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(failure.stream_error(), Some("connection reset"));
+    }
+
+    #[tokio::test]
+    async fn a_waiter_wakes_when_the_stream_fails() {
+        let events = SseEvents::new();
+        let writer = events.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            writer.fail("connection reset");
+        });
+        let started = std::time::Instant::now();
+        let failure = events
+            .wait_until(Duration::from_secs(10), |_| false)
+            .await
+            .unwrap_err();
+        assert_eq!(failure.stream_error(), Some("connection reset"));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "woken by the failure, not the deadline"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_event_received_before_the_failure_satisfies_the_wait() {
+        let events = SseEvents::new();
+        events.push(serde_json::json!(1));
+        events.fail("the server ended the event stream");
+
+        let got = events
+            .wait_until(Duration::from_secs(1), |e| e.len() == 1)
+            .await
+            .expect("the event arrived before the stream ended");
+        assert_eq!(got.as_slice(), &[serde_json::json!(1)]);
     }
 }

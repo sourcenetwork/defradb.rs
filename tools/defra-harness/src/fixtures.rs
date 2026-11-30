@@ -74,8 +74,15 @@ pub const STANDARD_FIELDS: &str = "title: String  body: String  score: Int";
 /// - read: admin + writer + reader
 /// - update: admin + writer
 /// - delete: admin (owner always has implicit access; nobody gets admin, so delete = owner-only)
+///
+/// `name` and `description` are written as double-quoted scalars, so either may
+/// hold any text, a `: ` included.
 pub fn multi_resource_policy(name: &str, description: &str, resources: &[&str]) -> String {
-    let mut yaml = format!("name: {}\ndescription: {}\n\nresources:", name, description);
+    let mut yaml = format!(
+        "name: {}\ndescription: {}\n\nresources:",
+        yaml_string(name),
+        yaml_string(description)
+    );
     for resource in resources {
         yaml.push_str(&format!(
             r#"
@@ -101,6 +108,12 @@ pub fn multi_resource_policy(name: &str, description: &str, resources: &[&str]) 
         ));
     }
     yaml
+}
+
+/// `text` as a YAML double-quoted scalar. A JSON string is one, with the
+/// escapes YAML reads the same way.
+fn yaml_string(text: &str) -> String {
+    serde_json::Value::from(text).to_string()
 }
 
 /// Build a schema type with @policy directive referencing a specific resource.
@@ -252,4 +265,18 @@ pub fn secret_schema_with_policy(policy_id: &str) -> String {
         r#"type Secret @policy(id: "{}", resource: "secrets") {{ content: String  classification: String }}"#,
         policy_id
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_policy_description_with_a_colon_stays_one_scalar() {
+        let yaml = multi_resource_policy("policy", "Access: \"documents\"", &["documents"]);
+        assert!(
+            yaml.starts_with("name: \"policy\"\ndescription: \"Access: \\\"documents\\\"\"\n"),
+            "{yaml}"
+        );
+    }
 }

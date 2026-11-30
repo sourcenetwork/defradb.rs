@@ -19,6 +19,9 @@ pub enum Error {
         /// Its failure.
         source: Box<Error>,
     },
+    /// A command that ran and exited unsuccessfully, with what it printed.
+    #[error("{0}")]
+    CommandFailed(String),
     /// A node exited because a port allocated to it was already bound.
     #[error("node failed to bind an allocated port (address already in use): {0}")]
     PortConflict(Box<Error>),

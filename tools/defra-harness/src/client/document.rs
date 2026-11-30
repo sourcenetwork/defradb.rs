@@ -57,15 +57,16 @@ impl DefraClient {
     pub fn collection_doc_ids(&self, name: &str) -> Result<Vec<String>> {
         let gql = format!("query {{ {} {{ _docID }} }}", name);
         let data = self.query(&gql)?;
-        let mut ids = Vec::new();
-        if let Some(arr) = data.get(name).and_then(|v| v.as_array()) {
-            for doc in arr {
-                if let Some(id) = doc.get("_docID").and_then(|v| v.as_str()) {
-                    ids.push(id.to_string());
-                }
-            }
-        }
-        Ok(ids)
+        let Some(docs) = data.get(name).and_then(|v| v.as_array()) else {
+            return Err(crate::error::err!(
+                "listing {name} returned no list of documents: {data}"
+            ));
+        };
+        Ok(docs
+            .iter()
+            .filter_map(|doc| doc.get("_docID").and_then(|v| v.as_str()))
+            .map(str::to_string)
+            .collect())
     }
 
     /// Truncate a collection via `client collection truncate --name <n>`.

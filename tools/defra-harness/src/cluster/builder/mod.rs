@@ -152,14 +152,11 @@ impl TestClusterBuilder {
     /// The flags appended to Rust node `index`: the cluster-wide ones, then
     /// that node's own.
     fn rust_args_for(&self, index: usize) -> Vec<String> {
-        let mut args: Vec<String> = self
-            .extra_rust_args
+        self.extra_rust_args
             .iter()
             .chain(self.node_extra_rust_args.get(index).into_iter().flatten())
             .cloned()
-            .collect();
-        retain_last_scalar_arg(&mut args, "--max-schema-size");
-        args
+            .collect()
     }
 
     /// Extra flags appended to every Go node's `start` command, after the
@@ -358,37 +355,6 @@ impl TestClusterBuilder {
     pub fn with_shared_searchable_encryption_key(mut self, key: [u8; 32]) -> Self {
         self.shared_se_key = Some(key);
         self
-    }
-}
-
-fn retain_last_scalar_arg(args: &mut Vec<String>, flag: &str) {
-    let prefix = format!("{flag}=");
-    let mut occurrences = Vec::new();
-    let mut index = 0;
-    while index < args.len() {
-        if args[index] == flag {
-            let end = if args
-                .get(index + 1)
-                .is_some_and(|next| !next.starts_with("--"))
-            {
-                index + 2
-            } else {
-                index + 1
-            };
-            occurrences.push(index..end);
-            index = end;
-        } else if args[index].starts_with(&prefix) {
-            occurrences.push(index..index + 1);
-            index += 1;
-        } else {
-            index += 1;
-        }
-    }
-
-    if occurrences.len() > 1 {
-        for range in occurrences.into_iter().rev().skip(1) {
-            args.drain(range);
-        }
     }
 }
 

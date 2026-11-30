@@ -27,10 +27,12 @@ impl DefraClient {
     /// the message on stderr, so `exec` already carries it in the `Err`; Go exits
     /// zero and prints `{"data": null, "errors": [...]}`, which `query` would
     /// discard along with the whole `errors` array. Normalizing both into
-    /// `Ok(message)` lets one assertion cover both runtimes.
+    /// `Ok(message)` lets one assertion cover both runtimes. A command that
+    /// could not run at all stays an `Err`.
     pub fn query_expect_error(&self, gql: &str) -> Result<String> {
         match self.exec(&["client", "query", gql]) {
-            Err(e) => Ok(e.to_string()),
+            Err(e @ crate::error::Error::CommandFailed(_)) => Ok(e.to_string()),
+            Err(e) => Err(e),
             Ok(out) => {
                 let messages = Self::graphql_error_messages(&out)?;
                 if messages.is_empty() {
@@ -97,5 +99,16 @@ mod tests {
         let messages =
             DefraClient::graphql_error_messages("{\"data\":{\"foo\":[]}}").expect("parse");
         assert!(messages.is_empty(), "unexpected messages: {:?}", messages);
+    }
+
+    #[test]
+    fn a_client_that_cannot_run_is_not_an_expected_query_error() {
+        let client = DefraClient::new(
+            "/nonexistent/defradb",
+            "127.0.0.1:1",
+            crate::divergences::NodeKind::Rust,
+        );
+        let outcome = client.query_expect_error("{ User { name } }");
+        assert!(outcome.is_err(), "{outcome:?}");
     }
 }

@@ -36,7 +36,7 @@ Sources:
 | `84b2398f` | #4765 | test: Introduce C binding smoke test | not-applicable | Out of FFI scope (Rust FFI is client-only per [feedback_ffi_scope](../../.claude/projects/-Users-johnzampolin-go-src-github-com-sourcenetwork-defradb-rs/memory/feedback_ffi_scope.md)). |
 | `bf43a593` | #4747 | bot: Update dependencies | not-applicable | Dependabot bulk update. |
 | `0374a801` | #4755 | fix: Persist test state for change detector | not-applicable | Go-specific test-harness "change detector" feature; Rust test harness is structurally different. |
-| `30cf74a9` | #4746 | test: Add signed-docs test multiplier | **file as sub-issue** | Rust already has focused signing coverage (`tools/integration-test/tests/legacy/encryption/block_verify.rs`, `tools/integration-test/tests/legacy/p2p_iroh/connection/signature.rs`). Go's multiplier value is regression-detection across the whole suite via `DEFRA_MULTIPLIERS=signed-docs`. Porting requires extending `defra-harness` (external repo `sourcenetwork/backbone`), so track separately. |
+| `30cf74a9` | #4746 | test: Add signed-docs test multiplier | **file as sub-issue** | Rust already has focused signing coverage (`tools/integration-test/tests/legacy/encryption/block_verify.rs`, `tools/integration-test/tests/legacy/p2p_iroh/connection/signature.rs`). Go's multiplier value is regression-detection across the whole suite via `DEFRA_MULTIPLIERS=signed-docs`. Porting requires extending `defra-harness` (`tools/defra-harness`), so track separately. |
 | `ac820098` | #4754 | test: Migrate commit txn action to testo | not-applicable | Go test-framework migration to "testo"; Rust uses a different structure (`tools/integration-test/tests/*`). |
 | `7ca3b280` | #4749 | test: Migrate UpdateDoc action to new system | not-applicable | Same as above. |
 | `dc575858` | #4750 | fix: Seed CollectionVersions from DB | not-applicable | Go fix is for a test-harness reconstruction issue (change detector across process boundaries). Rust auto-loads collection versions during `DB::open_with_options()` via `load_collections()` in `crates/database/db/src/collection/ops/mod.rs:56-259`. Underlying durability is already correct. |
@@ -53,7 +53,7 @@ This worktree (`sync/go-upstream-survey`):
 Filed as tracking issues on `sourcenetwork/defradb.rs`:
 - **[#976](https://github.com/sourcenetwork/defradb.rs/issues/976)** — Port KMS-under-NAC (Go #4778). Blocked on KMS infrastructure.
 - **[#977](https://github.com/sourcenetwork/defradb.rs/issues/977)** — Port OTEL telemetry log dedup (Go #4639). Blocked on OTEL exporter.
-- **[#978](https://github.com/sourcenetwork/defradb.rs/issues/978)** — Port signed-docs test multiplier (Go #4746). Needs `defra-harness` changes in `sourcenetwork/backbone`.
+- **[#978](https://github.com/sourcenetwork/defradb.rs/issues/978)** — Port signed-docs test multiplier (Go #4746). Needs `defra-harness` changes in `tools/defra-harness`.
 - **[#979](https://github.com/sourcenetwork/defradb.rs/issues/979)** — Track Go incremental-lens-under-indexes bug (Go #4737). Re-evaluate when Rust grows the same feature combination.
 
 Optional follow-up (not filed):

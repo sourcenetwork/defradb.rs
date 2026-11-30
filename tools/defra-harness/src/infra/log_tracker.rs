@@ -96,11 +96,11 @@ impl LogTracker {
         let wait = async {
             loop {
                 let changed = observed.changed.notified();
-                if observed.ready.load(Ordering::Acquire) {
-                    return Ok(());
-                }
                 if observed.errors.load(Ordering::Acquire) != errors_before {
                     return Err(err!("node error: {}", observed.last_error.load_clone()));
+                }
+                if observed.ready.load(Ordering::Acquire) {
+                    return Ok(());
                 }
                 if observed.closed.load(Ordering::Acquire) {
                     return Err(err!("log tracker closed"));
@@ -249,5 +249,30 @@ mod tests {
             .wait_for_ready(Duration::from_secs(2))
             .await
             .expect("the completed line must trigger readiness");
+    }
+
+    #[tokio::test]
+    async fn an_error_read_with_the_ready_line_fails_the_wait() {
+        use std::io::Write;
+
+        let dir = crate::infra::TestRunDir::new(&std::env::temp_dir(), "DEFRA_LOG_TEST_KEEP")
+            .expect("create isolated log directory");
+        let path = dir.path().join("stdout.log");
+        std::fs::write(&path, "").expect("create log");
+        let tracker = Arc::new(LogTracker::start(path.clone(), "server ready", Vec::new()));
+        let waiter = Arc::clone(&tracker);
+        let wait = tokio::spawn(async move { waiter.wait_for_ready(Duration::from_secs(2)).await });
+
+        tokio::time::sleep(TAIL_POLL * 3).await;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .expect("open log for append");
+        file.write_all(b"ERROR bind failed\nserver ready\n")
+            .expect("append both lines");
+
+        let outcome = wait.await.expect("wait task");
+        let error = outcome.expect_err("an ERROR read while waiting must fail the wait");
+        assert!(error.to_string().contains("ERROR bind failed"), "{error}");
     }
 }

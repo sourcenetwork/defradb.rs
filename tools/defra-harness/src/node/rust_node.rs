@@ -256,6 +256,13 @@ impl DefraNode for RustNode {
         }
 
         args.extend(config.extra_args.iter().cloned());
+        let start = args
+            .iter()
+            .position(|arg| arg == "start")
+            .map_or(0, |p| p + 1);
+        let mut start_args = args.split_off(start);
+        super::rust_args::retain_last_occurrences(&mut start_args);
+        args.extend(start_args);
 
         (self.binary_path.clone(), args, envs)
     }
@@ -291,6 +298,20 @@ mod tests {
             &["--max-schema-size".to_string(), "2048".to_string()],
             "extra args must land last so they override managed flags"
         );
+    }
+
+    #[test]
+    fn an_extra_arg_replaces_the_managed_flag_it_repeats() {
+        let node = RustNode::from_binary("/nonexistent/defra");
+        let mut config = test_config();
+        config.query_timeout = Some(5);
+        config.extra_args = vec!["--query-timeout".to_string(), "9".to_string()];
+
+        let (_binary, args, _envs) = node.command_parts(&config);
+
+        let given: Vec<&String> = args.iter().filter(|a| *a == "--query-timeout").collect();
+        assert_eq!(given.len(), 1, "{args:?}");
+        assert_eq!(&args[args.len() - 2..], &["--query-timeout", "9"]);
     }
 
     #[test]
