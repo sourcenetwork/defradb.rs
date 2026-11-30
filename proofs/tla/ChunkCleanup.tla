@@ -376,11 +376,14 @@ INV_VisibleIsSplit ==
     ChunksOf(TextOn(p)) \subseteq HashesOf(live[p])          \* each chunk is held
 
 \* A live article's peer holds live documents only for chunks its text uses.
+\* One that waits for its edit is set aside: it is kept even when the text
+\* here does not use it, until its edit merges.
 INV_StoredIsSplit ==
   \A p \in Peers : known[p] # {} =>                         \* per peer holding the article
     HashesOf(Arrived(known[p], live[p])) \subseteq ChunksOf(TextOn(p))  \* nothing extra
 
-\* Each chunk the text uses is held by one live document.
+\* Each chunk the text uses is held by one live document that waits for
+\* nothing. One that waits for its edit is on its way, so it is set aside.
 INV_EachChunkOnce ==
   \A p \in Peers : known[p] # {} =>                         \* per peer holding the article
     \A h \in ChunksOf(TextOn(p)) :                          \* each chunk of the text
