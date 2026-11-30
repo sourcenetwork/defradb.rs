@@ -10,7 +10,9 @@ use query::subscription::is_subscription_operation_with_limits;
 use serde::{Deserialize, Serialize};
 
 use crate::error::HttpError;
-use crate::handlers::graphql::{check_encrypted_fields, graphql_required_permission};
+use crate::handlers::graphql::{
+    check_encrypted_fields, graphql_operation, mark_write_error_outcome,
+};
 use crate::identity_extractor::ExtractIdentity;
 use crate::nac_guard::require_permission;
 use crate::query_context::execute_with_context;
@@ -75,14 +77,19 @@ async fn execute(
     }
 
     check_encrypted_fields(&state, &request.query)?;
-    let permission = graphql_required_permission(
+    let (permission, is_write) = graphql_operation(
         &request.query,
         request.operation_name.as_deref(),
         state.query_limits,
     );
-    require_permission(&state, &identity, permission).await?;
+    require_permission(&state, &identity, permission)
+        .await
+        .map_err(|error| match is_write {
+            true => error.write_aborted(),
+            false => error,
+        })?;
 
-    let response = execute_with_context(
+    let mut response = execute_with_context(
         &state,
         &identity,
         QueryRequest {
@@ -97,6 +104,7 @@ async fn execute(
         },
     )
     .await;
+    mark_write_error_outcome(&mut response, is_write);
     encode_response(response)
 }
 

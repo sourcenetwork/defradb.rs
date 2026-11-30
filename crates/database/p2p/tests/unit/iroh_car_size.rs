@@ -1,7 +1,7 @@
 use super::super::endpoint_config::AllowlistState;
 use super::*;
 use crate::iroh::fetch_stats::FetchStats;
-use crate::sync::car::{decode_car_oversized, encode_car_response, CAR_MAX_BYTES};
+use crate::sync::car::{decode_car_oversized, encode_car_response, CAR_MAX_REPLY_BYTES};
 use multihash_codetable::{Code, MultihashDigest};
 use nuclei::sync::oneshot;
 
@@ -31,7 +31,7 @@ async fn size_notice_does_not_cancel_alternate_provider_or_emit_generic_failure(
                 let healthy = tests::localhost_endpoint(vec![protocols::ALPN_MUX.to_vec()]).await;
                 let root = cid::Cid::new_v1(0x71, Code::Sha2_256.digest(b"block"));
                 let notice =
-                    encode_car_response(&[root], &[], &[(root, CAR_MAX_BYTES + 1)]).unwrap();
+                    encode_car_response(&[root], &[], &[(root, CAR_MAX_REPLY_BYTES + 1)]).unwrap();
                 let limited_task =
                     nuclei::spawn(edge::compat(serve(limited.clone(), notice, None)));
                 let (ready_tx, ready_rx) = oneshot::channel();
@@ -88,7 +88,7 @@ async fn size_notice_does_not_cancel_alternate_provider_or_emit_generic_failure(
                 assert_eq!(query_id, Some(QueryId(88)));
                 assert_eq!(
                     decode_car_oversized(&car_data).unwrap(),
-                    vec![(root, CAR_MAX_BYTES + 1)]
+                    vec![(root, CAR_MAX_REPLY_BYTES + 1)]
                 );
                 if alternate {
                     ready_tx.send(()).unwrap();
@@ -127,7 +127,8 @@ async fn each_provider_fetch_is_measured() {
             let limited = tests::localhost_endpoint(vec![protocols::ALPN_MUX.to_vec()]).await;
             let healthy = tests::localhost_endpoint(vec![protocols::ALPN_MUX.to_vec()]).await;
             let root = cid::Cid::new_v1(0x71, Code::Sha2_256.digest(b"block"));
-            let notice = encode_car_response(&[root], &[], &[(root, CAR_MAX_BYTES + 1)]).unwrap();
+            let notice =
+                encode_car_response(&[root], &[], &[(root, CAR_MAX_REPLY_BYTES + 1)]).unwrap();
             let blocks = encode_car_response(&[root], &[(&root, b"block")], &[]).unwrap();
             let blocks_len = blocks.len() as u64;
             let (ready_tx, ready_rx) = oneshot::channel();

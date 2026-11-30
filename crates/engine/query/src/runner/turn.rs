@@ -199,7 +199,15 @@ where
         let turned = match self.pin_selected_version(turn, &request).await {
             Ok(pinned) => {
                 let turned = self
-                    .lent(turn, parsed, request, inputs, delegation, request_time)
+                    .lent(
+                        turn,
+                        parsed,
+                        request,
+                        variables,
+                        inputs,
+                        delegation,
+                        request_time,
+                    )
                     .await
                     .unwrap_or_else(|error| Turned::Done(QueryResponse::error(error.to_string())));
                 match pinned.then(|| turn.pin_collection(None)) {
@@ -253,6 +261,7 @@ where
         turn: &mut dyn TxnTurn,
         parsed: ParsedOperation,
         request: QueryRequest,
+        variables: Option<rapidhash::RapidHashMap<String, serde_json::Value>>,
         inputs: PreparedInputMemo,
         delegation: Option<DelegatedAuthority>,
         request_time: Option<DateTime<FixedOffset>>,
@@ -501,8 +510,7 @@ where
                     }
                     let fetcher = txn_ctx.doc_fetcher();
                     if let Some(explain_type) = explain {
-                        let variables = convert_variables(&request.variables);
-                        self.with_collection_provider(txn_provider)
+                        this.with_collection_provider(txn_provider)
                             .explain_query_with_identity_and_vars(
                                 &request.query,
                                 identity,
@@ -526,9 +534,37 @@ where
                     explain, mutations, ..
                 } => {
                     if let Some(explain_type) = explain {
-                        self.with_collection_provider(txn_provider)
-                            .explain_mutation_with_identity(&request.query, identity, explain_type)
-                            .await
+                        if explain_type == crate::query_parse::ExplainType::Execute {
+                            if txn_ctx.is_readonly() {
+                                return Err(QueryError::execution(
+                                    "No sets or deletes are allowed in a read-only transaction",
+                                ));
+                            }
+                            let mutator = txn_ctx.doc_mutator().ok_or_else(|| {
+                                QueryError::execution(
+                                    "mutations not supported in this transaction context",
+                                )
+                            })?;
+                            mutator.set_document_acp(self.acp.clone());
+                            scoped_runner
+                                .with_collection_provider(txn_provider)
+                                .explain_mutation_with_identity_in(
+                                    &request.query,
+                                    identity,
+                                    explain_type,
+                                    Some(mutator),
+                                    Some(txn_ctx.doc_fetcher()),
+                                )
+                                .await
+                        } else {
+                            self.with_collection_provider(txn_provider)
+                                .explain_mutation_with_identity(
+                                    &request.query,
+                                    identity,
+                                    explain_type,
+                                )
+                                .await
+                        }
                     } else {
                         if txn_ctx.is_readonly() {
                             return Err(QueryError::execution(

@@ -1,7 +1,7 @@
 # Survey: `crates/entry-points/cli/`
 
 ## Purpose
-The `defra` binary's library half: clap-based command parsing (`cli.rs`,
+The `defra` binary's library half: clap-based command parsing (`crates/entry-points/cli/src/cli.rs`,
 `commands/`), config loading (`config/`), logging, and a set of `*_adapter` /
 `*_syncer` / `*_pusher` modules. The adapters implement traits defined in other
 crates (`p2p`, `acp`, `db`, `db_merge`) by delegating to the real logic there.
@@ -18,7 +18,7 @@ forwarders:
   `dag_fetcher.rs`.
 - `transport_doc_pusher.rs` — one-line delegation to
   `db::merge::push_existing_docs`.
-- `doc_acp_adapter.rs` and `nac_adapter.rs` — trait impls over `acp` / `db` calls.
+- `crates/entry-points/cli/src/doc_acp_adapter.rs` — trait impls over `acp` / `db` calls; its NAC adapter is `crates/surfaces/http/src/nac_adapter.rs`.
 
 ## Candidates
 | name | kind | property | already-modeled | priority |
