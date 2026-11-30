@@ -63,6 +63,18 @@ const ENTRIES: &[(&str, &str, &[&str], &str)] = &[
         SECONDARY_INDEX,
         INDEXED_FIELD_PATCH,
     ),
+    (
+        "tests/integration/txn/patch_collection_test.go",
+        "TestTxn_PatchCollection_WithCommit_Succeeds",
+        SECONDARY_INDEX,
+        INDEXED_FIELD_PATCH,
+    ),
+    (
+        "tests/integration/txn/patch_collection_test.go",
+        "TestTxn_PatchCollection_WithoutCommit_PatchNotApplied",
+        SECONDARY_INDEX,
+        INDEXED_FIELD_PATCH,
+    ),
 ];
 
 const CHILD_PAGE: &str =
@@ -92,20 +104,6 @@ const RUNS_HERE: &[(GoReason, &str)] = &[
             "TestColVersionUpdateRemoveCollectionSourceTransform",
         ),
         "Removing a collection source transform leaves the indexed fields intact.",
-    ),
-    (
-        GoReason::Test(
-            "tests/integration/txn/patch_collection_test.go",
-            "TestTxn_PatchCollection_WithCommit_Succeeds",
-        ),
-        TXN_PATCH,
-    ),
-    (
-        GoReason::Test(
-            "tests/integration/txn/patch_collection_test.go",
-            "TestTxn_PatchCollection_WithoutCommit_PatchNotApplied",
-        ),
-        TXN_PATCH,
     ),
     (
         GoReason::Test(
@@ -140,9 +138,6 @@ const RUNS_HERE: &[(GoReason, &str)] = &[
 const GO_4439: &str = "https://github.com/sourcenetwork/defradb/issues/4439";
 
 const COUNTERS: &str = "defradb.rs indexes counter fields.";
-
-const TXN_PATCH: &str =
-    "Keep covering transactional patches in this lane when the client supports them.";
 
 const INCREMENTAL_MIGRATIONS_PATH: &str =
     "tests/integration/collection_version/migrations/query/with_incremental_migrations_test.go";
@@ -295,6 +290,21 @@ mod tests {
         assert_eq!(emitted, SECONDARY_INDEX);
         assert_eq!(reason, INDEXED_FIELD_PATCH);
         assert!(reported_runs_here(path, test, &go, &emitted).is_empty());
+    }
+
+    #[test]
+    fn transactional_indexed_field_removal_is_excluded() {
+        let path = "tests/integration/txn/patch_collection_test.go";
+        let go = excluded("https://github.com/sourcenetwork/defradb/issues/4722");
+        for test in [
+            "TestTxn_PatchCollection_WithCommit_Succeeds",
+            "TestTxn_PatchCollection_WithoutCommit_PatchNotApplied",
+        ] {
+            let (emitted, reason) = resolve(path, test, &go).unwrap();
+            assert_eq!(emitted, SECONDARY_INDEX);
+            assert_eq!(reason, INDEXED_FIELD_PATCH);
+            assert!(reported_runs_here(path, test, &go, &emitted).is_empty());
+        }
     }
 
     #[test]
