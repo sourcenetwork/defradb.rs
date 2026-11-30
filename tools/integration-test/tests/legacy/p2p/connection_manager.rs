@@ -18,9 +18,11 @@ const PRUNE_DEADLINE: Duration =
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
 const P2P_TIMEOUT: Duration = Duration::from_secs(15);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
-/// The line the HTTP server logs with the address it bound (`server.rs`).
+/// The line the HTTP server logs with the address it bound
+/// (`crates/surfaces/http/src/server.rs`).
 const HTTP_READY: &str = "Providing HTTP API at http://";
-/// The line the host logs once a peer's last connection closes (`swarm.rs`).
+/// The line the host logs once a peer's last connection closes
+/// (`crates/database/p2p/src/host/p2p_host/swarm.rs`).
 const PEER_DISCONNECTED: &str = "Peer disconnected";
 /// Three of the host's prune ticks.
 const HOLD_OVER_HIGH_WATER: Duration = Duration::from_secs(3 * CONNECTION_PRUNE_INTERVAL.as_secs());

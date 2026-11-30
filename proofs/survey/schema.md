@@ -14,7 +14,7 @@ collection / collection-set) via defra-core `Block` + DAG-CBOR.
   branchable, field properties, field order) plus single-active-version; `GLOBAL_VALIDATORS`
   enforce well-formedness (unique names, type/kind compatibility, embedding rules). This is
   the schema-evolution lifecycle gate.
-- **Relation primary-side resolution** (`validation.rs`): each named relation must have
+- **Relation primary-side resolution** (`crates/foundation/schema/src/validation.rs`): each named relation must have
   exactly one primary side across the two collections (cross-collection constraint).
 
 ## Candidates
@@ -29,7 +29,7 @@ collection / collection-set) via defra-core `Block` + DAG-CBOR.
 ## Verdict
 **Not model-worthy as a standalone slice.** The crate's algebraic core — content-addressing
 determinism of schema blocks — is already covered by the `defra-core` Lean candidate (the
-real DAG-CBOR/CID logic lives there; `cid.rs` is construction plumbing on top). The
+real DAG-CBOR/CID logic lives there; `crates/foundation/schema/src/cid.rs` is construction plumbing on top). The
 validation pipeline is a flat set of pure predicate functions mirroring Go's
 `definition_validation.go`; its correctness is "matches Go," which FFI parity + the
 `validation_tests`/`property_tests`/`collection_tests` suites already exercise. The

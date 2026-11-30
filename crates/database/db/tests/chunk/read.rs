@@ -96,21 +96,32 @@ async fn listed(runner: &Runner, doc_id: &str) -> Vec<String> {
 fn chunks_are_listed_by_their_parent_and_readable() {
     workers::block_on(async {
         let (runner, _keep) = runner().await;
-        let doc_id = create(&runner, &paragraphs(6, "rivers")).await;
-
-        let list = listed(&runner, &doc_id).await;
-        assert!(!list.is_empty());
-        assert_eq!(chunk_hashes(&runner).await, list);
+        let rivers = create(&runner, &paragraphs(6, "rivers")).await;
+        let lakes = create(&runner, &paragraphs(6, "lakes")).await;
 
         let data = run(
             &runner,
-            "query { Article__body_chunk { _sourceID source { title } } }",
+            "query { Article__body_chunk { _sourceID source { title } hash } }",
         )
         .await;
-        for chunk in data["Article__body_chunk"].as_array().unwrap() {
-            assert_eq!(chunk["_sourceID"], doc_id.as_str());
-            assert_eq!(chunk["source"]["title"], "t");
+        let chunks = data["Article__body_chunk"].as_array().unwrap();
+        let mut expected_total = 0;
+        for parent in [rivers, lakes] {
+            let expected = listed(&runner, &parent).await;
+            assert!(expected.len() > 1, "exercise the parent-wide index read");
+            expected_total += expected.len();
+            let mut hashes: Vec<_> = chunks
+                .iter()
+                .filter(|chunk| chunk["_sourceID"] == parent.as_str())
+                .map(|chunk| {
+                    assert_eq!(chunk["source"]["title"], "t");
+                    chunk["hash"].as_str().unwrap().to_owned()
+                })
+                .collect();
+            hashes.sort_unstable();
+            assert_eq!(hashes, expected);
         }
+        assert_eq!(chunks.len(), expected_total);
     })
     .unwrap()
 }

@@ -174,6 +174,7 @@ mod one_to_one {
     mod with_clashing_id_field;
     mod with_count_filter;
     mod with_filter;
+    mod with_filter_nested_secondary_relation_id;
     mod with_filter_order;
     mod with_filter_secondary_relation_id;
     mod with_fragments;
@@ -304,6 +305,7 @@ mod simple {
     mod with_order_filter;
     mod with_restart;
     mod with_similarity;
+    mod with_similarity_or_alias;
     mod with_similarity_vector_index;
     mod with_sum;
     mod with_sum_filter;

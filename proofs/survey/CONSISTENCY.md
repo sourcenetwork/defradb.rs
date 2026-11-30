@@ -219,7 +219,8 @@ No cross-cluster contradiction found.
    - `Cid` DESIGN says `compute_merkle_root` sorts "by CID string"; actual
      `crates/foundation/defra-core/src/batch_signing.rs:32` sorts `by_key(|a| a.to_bytes())`
      (bytes). Order-independence holds either way (Lean uses an abstract key).
-   - Convergence/Claim cites (`lww.rs`, `dag_sync/state.rs`) drifted a few lines.
+   - Convergence/Claim cites (`crates/building-blocks/crdt/src/field/lww.rs`,
+     `dag_sync/state.rs`) drifted a few lines.
    Symbols all present and semantically matching; only line numbers drifted.
 
 6. **CLAIM SUBSTRATE SEAM (named, justified).** Claim models claim-block delivery with
