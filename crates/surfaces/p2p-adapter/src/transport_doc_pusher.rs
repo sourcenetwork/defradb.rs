@@ -7,6 +7,13 @@ use cid::Cid;
 use p2p::transport::PeerId;
 use p2p::P2PTransport;
 
+/// The durable record and incarnation left by a replicator removal.
+#[derive(Clone, Debug)]
+pub struct PersistedReplicatorRemoval {
+    pub incarnation: u64,
+    pub info: Option<p2p::ReplicatorInfo>,
+}
+
 /// Type-erased interface for transport-generic push operations.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
@@ -156,6 +163,52 @@ pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
     }
 
     async fn delete_persisted_replicator(&self, peer_id: &str) -> P2PResult<()>;
+
+    async fn remove_persisted_replicator_collections(
+        &self,
+        peer_id: &str,
+        collections: &[String],
+    ) -> P2PResult<PersistedReplicatorRemoval> {
+        if collections.is_empty() {
+            self.delete_persisted_replicator(peer_id).await?;
+            return Ok(PersistedReplicatorRemoval {
+                incarnation: 0,
+                info: None,
+            });
+        }
+
+        let existing = self
+            .load_persisted_replicators()
+            .await?
+            .and_then(|replicators| {
+                replicators
+                    .into_iter()
+                    .find(|info| info.peer_id_str() == peer_id)
+            });
+        let Some(mut info) = existing else {
+            return Ok(PersistedReplicatorRemoval {
+                incarnation: 0,
+                info: None,
+            });
+        };
+        info.collections
+            .retain(|collection| !collections.contains(collection));
+        info.filters
+            .retain(|collection, _| !collections.contains(collection));
+        if info.collections.is_empty() {
+            self.delete_persisted_replicator(peer_id).await?;
+            Ok(PersistedReplicatorRemoval {
+                incarnation: 0,
+                info: None,
+            })
+        } else {
+            self.persist_replicator_info(&info).await?;
+            Ok(PersistedReplicatorRemoval {
+                incarnation: 0,
+                info: Some(info),
+            })
+        }
+    }
 
     async fn load_persisted_replicators(&self) -> P2PResult<Option<Vec<p2p::ReplicatorInfo>>> {
         Ok(None)
@@ -607,6 +660,58 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
         let peerstore = self.db.peerstore();
         peerstore.delete_replicator(peer_id).await.map_err(|error| {
             P2PError::persistence(format!("failed to delete persisted replicator: {error}"))
+        })
+    }
+
+    async fn remove_persisted_replicator_collections(
+        &self,
+        peer_id: &str,
+        collections: &[String],
+    ) -> P2PResult<PersistedReplicatorRemoval> {
+        let peerstore = self.db.peerstore();
+        let removed = collections.to_vec();
+        let removal = peerstore
+            .remove_replicator_collections(
+                peer_id,
+                removed.is_empty(),
+                Box::new(move |bytes| {
+                    let mut info = p2p::ReplicatorInfo::from_bytes(bytes).map_err(|error| {
+                        storage::corekv::Error::Serialization(error.to_string())
+                    })?;
+                    let before = info.clone();
+                    info.collections
+                        .retain(|collection| !removed.contains(collection));
+                    info.filters
+                        .retain(|collection, _| !removed.contains(collection));
+                    if info == before {
+                        return Ok(
+                            storage::stores::peerstore::ReplicatorRemoveRewriteOutcome::Unchanged,
+                        );
+                    }
+                    if info.collections.is_empty() {
+                        return Ok(
+                            storage::stores::peerstore::ReplicatorRemoveRewriteOutcome::Delete,
+                        );
+                    }
+                    info.to_bytes()
+                        .map(storage::stores::peerstore::ReplicatorRemoveRewriteOutcome::Replace)
+                        .map_err(|error| storage::corekv::Error::Serialization(error.to_string()))
+                }),
+            )
+            .await
+            .map_err(|error| {
+                P2PError::persistence(format!("failed to remove replicator collections: {error}"))
+            })?;
+        let info = removal
+            .bytes
+            .map(|bytes| p2p::ReplicatorInfo::from_bytes(&bytes))
+            .transpose()
+            .map_err(|error| {
+                P2PError::persistence(format!("failed to decode persisted replicator: {error}"))
+            })?;
+        Ok(PersistedReplicatorRemoval {
+            incarnation: removal.incarnation,
+            info,
         })
     }
 

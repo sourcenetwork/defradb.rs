@@ -292,6 +292,20 @@ impl TransportDocPusher for PooledDocPusher {
             .await
     }
 
+    async fn remove_persisted_replicator_collections(
+        &self,
+        peer_id: &str,
+        collections: &[String],
+    ) -> P2PResult<crate::PersistedReplicatorRemoval> {
+        let (peer_id, collections) = (peer_id.to_owned(), collections.to_vec());
+        self.on_pool(move |inner| async move {
+            inner
+                .remove_persisted_replicator_collections(&peer_id, &collections)
+                .await
+        })
+        .await
+    }
+
     async fn load_persisted_replicators(&self) -> P2PResult<Option<Vec<p2p::ReplicatorInfo>>> {
         self.on_pool(|inner| async move { inner.load_persisted_replicators().await })
             .await

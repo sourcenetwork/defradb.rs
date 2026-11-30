@@ -688,6 +688,35 @@ impl P2PTransport for PincTransport {
         Ok(())
     }
 
+    async fn set_replicator_info_at(
+        &self,
+        peer_id: &PeerId,
+        info: Option<ReplicatorInfo>,
+        generation: u64,
+        removed_collections: &[String],
+    ) -> Result<()> {
+        let clear_all = info.is_none() && removed_collections.is_empty();
+        let applied = match info {
+            Some(mut info) => {
+                info.id = peer_id.to_string();
+                self.replicators.set_replicator_info_at(info, generation)
+            }
+            None => self
+                .replicators
+                .remove_peer_at(peer_id.as_str(), generation),
+        };
+        if applied {
+            if clear_all {
+                self.explicit_replay_capabilities
+                    .clear_all(peer_id.as_str());
+            } else {
+                self.explicit_replay_capabilities
+                    .clear(peer_id.as_str(), removed_collections);
+            }
+        }
+        Ok(())
+    }
+
     async fn delete_replicator(&self, peer_id: &PeerId) -> Result<()> {
         self.replicators.remove_peer(peer_id.as_str());
         self.explicit_replay_capabilities

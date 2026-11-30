@@ -197,6 +197,49 @@ async fn two_stream_request_carries_cached_explicit_replay_capability() {
 }
 
 #[nuclei::test]
+async fn stale_replicator_snapshot_does_not_clear_a_newer_capability() {
+    let node = TestNode::spawn().await;
+    let authorizer = RawIdentity::from_private_key(generate_ed25519().unwrap()).unwrap();
+    let target = node.transport.local_peer_id().clone();
+    let capability = crate::generate_explicit_replay_capability(
+        &authorizer,
+        node.transport.local_peer_id().as_str(),
+        target.as_str(),
+        "collection1",
+        Duration::from_secs(60),
+    )
+    .unwrap();
+    node.transport
+        .set_explicit_replay_capability(&target, "collection1", &capability)
+        .unwrap();
+    let info = crate::replicator::ReplicatorInfo::from_raw(
+        target.as_str().to_string(),
+        vec!["collection1".to_string()],
+        Vec::new(),
+    );
+    node.transport
+        .set_replicator_info_at(&target, Some(info.clone()), 9, &[])
+        .await
+        .unwrap();
+
+    node.transport
+        .set_replicator_info_at(&target, None, 8, &["collection1".to_string()])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        node.transport.get_replicator(&target).await.unwrap(),
+        Some(info)
+    );
+    assert!(node.transport.explicit_replay_capability_matches(
+        &target,
+        "collection1",
+        Some(&capability)
+    ));
+    node.shutdown().await;
+}
+
+#[nuclei::test]
 async fn disconnected_two_stream_requests_release_send_slots_before_reply_timeout() {
     let sender = TestNode::spawn().await;
     let mut receiver = TestNode::spawn().await;

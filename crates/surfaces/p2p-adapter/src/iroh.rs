@@ -674,6 +674,9 @@ impl<B: Blockstore + 'static> P2POperations for IrohP2PAdapter<B> {
         } else {
             None
         };
+        let install_generation = replay
+            .as_ref()
+            .and_then(|replay| replay.plan.as_ref().map(|plan| plan.id));
         self.transport
             .clear_explicit_replay_capabilities(&peer_id, &collection_cids);
         for (collection_id, capability) in validated_capabilities {
@@ -683,15 +686,34 @@ impl<B: Blockstore + 'static> P2POperations for IrohP2PAdapter<B> {
         }
 
         if let Some(ref coordinator) = self.sync_coordinator {
-            coordinator
-                .create_replicator_info(&peer_id, replicator_info.clone(), false)
-                .await
-                .map_err(|error| P2PError::transport(error.to_string()))?;
+            match install_generation {
+                Some(generation) => coordinator
+                    .create_replicator_info_at(&peer_id, replicator_info.clone(), false, generation)
+                    .await
+                    .map_err(|error| P2PError::transport(error.to_string()))?,
+                None => coordinator
+                    .create_replicator_info(&peer_id, replicator_info.clone(), false)
+                    .await
+                    .map_err(|error| P2PError::transport(error.to_string()))?,
+            };
         } else {
-            self.transport
-                .create_replicator_info(&peer_id, replicator_info.clone())
-                .await
-                .map_err(|error| P2PError::transport(error.to_string()))?;
+            match install_generation {
+                Some(generation) => self
+                    .transport
+                    .set_replicator_info_at(
+                        &peer_id,
+                        Some(replicator_info.clone()),
+                        generation,
+                        &collection_cids,
+                    )
+                    .await
+                    .map_err(|error| P2PError::transport(error.to_string()))?,
+                None => self
+                    .transport
+                    .create_replicator_info(&peer_id, replicator_info.clone())
+                    .await
+                    .map_err(|error| P2PError::transport(error.to_string()))?,
+            };
         }
 
         // Re-check the bar now the records exist, and undo them if the peer was
@@ -812,44 +834,47 @@ impl<B: Blockstore + 'static> P2POperations for IrohP2PAdapter<B> {
 
         // Push registry is CID-keyed; resolve names symmetric with add_replicator.
         let collections = self.resolve_collections_for_remove(collections);
-        let removed = collections.clone();
 
-        let fully_deleted = if let Some(ref coordinator) = self.sync_coordinator {
+        if let Some(ref pusher) = self.doc_pusher {
+            let removal = pusher
+                .remove_persisted_replicator_collections(&peer_id.to_string(), &collections)
+                .await?;
+            if let Some(ref coordinator) = self.sync_coordinator {
+                coordinator
+                    .replace_replicator_info_at(
+                        &peer_id,
+                        removal.info,
+                        removal.incarnation,
+                        &collections,
+                    )
+                    .await
+                    .map_err(|error| P2PError::transport(error.to_string()))?;
+            } else {
+                self.transport
+                    .set_replicator_info_at(
+                        &peer_id,
+                        removal.info,
+                        removal.incarnation,
+                        &collections,
+                    )
+                    .await
+                    .map_err(|error| P2PError::transport(error.to_string()))?;
+            }
+        } else if let Some(ref coordinator) = self.sync_coordinator {
             coordinator
                 .remove_replicator_collections(&peer_id, collections)
                 .await
-                .map_err(|error| P2PError::transport(error.to_string()))?
+                .map_err(|error| P2PError::transport(error.to_string()))?;
         } else if collections.is_empty() {
             self.transport
                 .delete_replicator(&peer_id)
                 .await
                 .map_err(|error| P2PError::transport(error.to_string()))?;
-            true
         } else {
             self.transport
                 .remove_replicator_collections(&peer_id, collections)
                 .await
-                .map_err(|error| P2PError::transport(error.to_string()))?
-        };
-
-        if let Some(ref pusher) = self.doc_pusher {
-            if fully_deleted {
-                pusher
-                    .delete_persisted_replicator(&peer_id.to_string())
-                    .await?;
-            } else {
-                // Only what this removal dropped: an add since then keeps its collections.
-                if let Err(error) = pusher
-                    .remove_persisted_collections(&peer_id.to_string(), &removed)
-                    .await
-                {
-                    tracing::warn!(
-                        peer_id = %peer_id,
-                        error = %error,
-                        "Failed to update persisted replicator"
-                    );
-                }
-            }
+                .map_err(|error| P2PError::transport(error.to_string()))?;
         }
 
         if let Some(ref bus) = self.event_bus {

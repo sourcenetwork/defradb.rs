@@ -71,4 +71,27 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "",
     },
+    Property {
+        // A removal and an add for one peer are ordered by the peerstore
+        // incarnation they commit. An add committed while a removal is still
+        // applying stays on disk; an older live snapshot cannot overwrite it.
+        family: "B3 filtered replication",
+        name: "INV_AddStaysOnDisk / INV_MemoryMatchesDisk: a later replicator add survives a concurrent removal",
+        axis: Tla,
+        anchor: "crates/surfaces/p2p-adapter/src/libp2p.rs, iroh.rs, pinc.rs remove_replicator/add_replicator; crates/engine/storage/src/stores/peerstore.rs RemoveReplicatorAttempt; crates/database/p2p/src/bitswap/registry.rs ReplicatorRegistry::set_replicator_info_at, remove_peer_at",
+        model_ref: "MC_ReplicatorRemoveAdd_{Green,Red_MemoryFirst,Red_Unfenced}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/net/simple/replicator/remove_race.rs an_add_that_returns_after_a_removal_stays_in_the_restored_record",
+    },
+    Property {
+        // The registry applies the newest durable generation, and narrowing a
+        // replicator removes only the collections named by the removal.
+        family: "B3 filtered replication",
+        name: "newer_snapshot_wins / stale_snapshot_is_ignored / removed_collection_is_gone / unrequested_collection_survives / add_after_remove_survives_stale_apply",
+        axis: Lean,
+        anchor: "crates/database/p2p/src/bitswap/registry.rs ReplicatorRegistry::set_replicator_info_at, remove_peer_at; crates/surfaces/p2p-adapter/src/transport_doc_pusher.rs remove_persisted_replicator_collections",
+        model_ref: "ReplicatorRemoveAdd (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/database/p2p/src/bitswap/registry.rs a_stale_replicator_snapshot_cannot_overwrite_a_newer_one; crates/engine/storage/src/stores/peerstore_tests.rs replicator_removal_returns_the_record_its_transaction_wrote",
+    },
 ];

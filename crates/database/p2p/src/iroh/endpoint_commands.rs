@@ -636,6 +636,22 @@ pub(super) async fn handle_command(
             replicators.set_replicator_info(info);
             let _ = reply.send(Ok(()));
         }
+        IrohCommand::SetReplicatorInfoAt {
+            peer_id,
+            info,
+            generation,
+            reply,
+        } => {
+            let peer_id = peer_id.as_str();
+            let applied = match info {
+                Some(mut info) => {
+                    info.id = peer_id.to_string();
+                    replicators.set_replicator_info_at(info, generation)
+                }
+                None => replicators.remove_peer_at(peer_id, generation),
+            };
+            let _ = reply.send(Ok(applied));
+        }
         IrohCommand::DeleteReplicator { peer_id, reply } => {
             replicators.remove_peer(peer_id.as_str());
             let _ = reply.send(Ok(()));

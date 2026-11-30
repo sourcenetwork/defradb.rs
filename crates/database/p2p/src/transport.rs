@@ -682,6 +682,24 @@ pub trait P2PTransport: Clone + Send + Sync + 'static {
         self.create_replicator(peer_id, info.collections).await
     }
 
+    /// Apply an exact replicator snapshot committed at `generation`.
+    ///
+    /// The transports that keep a live registry ignore a snapshot older than
+    /// the one they already have for the peer, so disk and memory follow one
+    /// commit order.
+    async fn set_replicator_info_at(
+        &self,
+        peer_id: &PeerId,
+        info: Option<ReplicatorInfo>,
+        _generation: u64,
+        _removed_collections: &[String],
+    ) -> Result<()> {
+        match info {
+            Some(info) => self.create_replicator_info(peer_id, info).await,
+            None => self.delete_replicator(peer_id).await,
+        }
+    }
+
     async fn delete_replicator(&self, peer_id: &PeerId) -> Result<()>;
 
     async fn list_replicators(&self) -> Result<Vec<ReplicatorInfo>>;

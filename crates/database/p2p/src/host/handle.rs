@@ -471,6 +471,36 @@ impl P2PHostHandle {
         response_rx.await.map_err(|_| Error::ChannelReceive)?
     }
 
+    /// Apply the exact replicator snapshot a peerstore transaction committed.
+    pub async fn set_replicator_info_at(
+        &self,
+        peer_id: PeerId,
+        info: Option<ReplicatorInfo>,
+        generation: u64,
+        removed_collections: &[String],
+    ) -> Result<()> {
+        let clear_all = info.is_none() && removed_collections.is_empty();
+        let (response_tx, response_rx) = oneshot::channel();
+        self.command_tx
+            .send(HostCommand::SetReplicatorInfoAt {
+                peer_id,
+                info,
+                generation,
+                response: response_tx,
+            })
+            .await
+            .map_err(|_| Error::ChannelSend)?;
+        let applied = response_rx.await.map_err(|_| Error::ChannelReceive)??;
+        if applied {
+            if clear_all {
+                self.clear_all_explicit_replay_capabilities_inner(&peer_id);
+            } else {
+                self.clear_explicit_replay_capability_inner(&peer_id, removed_collections);
+            }
+        }
+        Ok(())
+    }
+
     /// Cache an explicit replay capability for future two-stream pushes.
     ///
     /// This is primarily intended for tests and lower-level integrations.

@@ -748,6 +748,34 @@ impl P2PTransport for IrohTransport {
         .await
     }
 
+    async fn set_replicator_info_at(
+        &self,
+        peer_id: &PeerId,
+        info: Option<ReplicatorInfo>,
+        generation: u64,
+        removed_collections: &[String],
+    ) -> Result<()> {
+        let clear_all = info.is_none() && removed_collections.is_empty();
+        let applied = self
+            .send_command(|reply| IrohCommand::SetReplicatorInfoAt {
+                peer_id: peer_id.clone(),
+                info,
+                generation,
+                reply,
+            })
+            .await?;
+        if applied {
+            if clear_all {
+                self.explicit_replay_capabilities
+                    .clear_all(peer_id.as_str());
+            } else {
+                self.explicit_replay_capabilities
+                    .clear(peer_id.as_str(), removed_collections);
+            }
+        }
+        Ok(())
+    }
+
     async fn delete_replicator(&self, peer_id: &PeerId) -> Result<()> {
         self.send_command(|reply| IrohCommand::DeleteReplicator {
             peer_id: peer_id.clone(),

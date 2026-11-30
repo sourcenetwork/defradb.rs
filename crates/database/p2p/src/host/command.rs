@@ -157,6 +157,14 @@ pub enum HostCommand {
         response: oneshot::Sender<Result<()>>,
     },
 
+    /// Apply the exact durable replicator snapshot committed at a generation.
+    SetReplicatorInfoAt {
+        peer_id: PeerId,
+        info: Option<ReplicatorInfo>,
+        generation: u64,
+        response: oneshot::Sender<Result<bool>>,
+    },
+
     /// Delete a replicator.
     ///
     /// Removes the peer from all collections they were replicating.

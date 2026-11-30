@@ -212,6 +212,14 @@ impl<S: Store> P2PHost<S> {
                 self.swarm.behaviour_mut().disconnect_gate.unblock(&peer_id);
                 self.handle_create_replicator(peer_id, info, response);
             }
+            HostCommand::SetReplicatorInfoAt {
+                peer_id,
+                info,
+                generation,
+                response,
+            } => {
+                self.handle_set_replicator_info_at(peer_id, info, generation, response);
+            }
             HostCommand::DeleteReplicator { peer_id, response } => {
                 self.handle_delete_replicator(peer_id, response);
             }

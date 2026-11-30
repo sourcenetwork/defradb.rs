@@ -354,6 +354,13 @@ A sync on an iroh node that asks for six documents, one of which it already hold
 Listing replicators returns each entry as `{ID, Addresses, CollectionIDs, Status, LastStatusChange}`, with `Addresses` as an array and `Status` as Go's numeric status.
 Adding a new replicator records the current time as `LastStatusChange`; updating its collections retains its existing status and timestamp.
 
+# `defra.net.replicator.remove_add_race`: A later add survives a concurrent removal
+
+- **Parents:** ["defra.net"]
+- **Scenarios:** ["net::simple::replicator::remove_race::an_add_that_returns_after_a_removal_stays_in_the_restored_record"]
+
+When `AddReplicator` and `DeleteReplicator` for the same peer run together, an add that commits after a removal keeps its collections in the live replicator and in the record restored after a restart. A removal that commits after the add removes those collections from both places. The node never restores a record that omits a collection its live replicator still uses.
+
 # `defra.net.sync.fetch_slots`: A node's P2P status reports what holds its fetch slots
 
 - **Parents:** ["defra"]

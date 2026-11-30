@@ -359,6 +359,19 @@ impl P2PTransport for Libp2pTransport {
         self.handle.create_replicator_info(pid, info).await
     }
 
+    async fn set_replicator_info_at(
+        &self,
+        peer_id: &PeerId,
+        info: Option<ReplicatorInfo>,
+        generation: u64,
+        removed_collections: &[String],
+    ) -> Result<()> {
+        let pid = parse_libp2p_peer_id(peer_id)?;
+        self.handle
+            .set_replicator_info_at(pid, info, generation, removed_collections)
+            .await
+    }
+
     async fn delete_replicator(&self, peer_id: &PeerId) -> Result<()> {
         let pid = parse_libp2p_peer_id(peer_id)?;
         self.handle.delete_replicator(pid).await

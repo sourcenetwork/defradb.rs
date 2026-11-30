@@ -266,6 +266,12 @@ pub enum IrohCommand {
         info: ReplicatorInfo,
         reply: oneshot::Sender<crate::error::Result<()>>,
     },
+    SetReplicatorInfoAt {
+        peer_id: PeerId,
+        info: Option<ReplicatorInfo>,
+        generation: u64,
+        reply: oneshot::Sender<crate::error::Result<bool>>,
+    },
     DeleteReplicator {
         peer_id: PeerId,
         reply: oneshot::Sender<crate::error::Result<()>>,

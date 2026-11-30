@@ -94,7 +94,9 @@ pub use retry::{
     activate_retry_peer, run_retry_pass, spawn_failure_recorder, spawn_retry_loop, FailureRecorder,
 };
 #[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
-pub use transport_doc_pusher::{DbTransportDocPusher, TransportDocPusher};
+pub use transport_doc_pusher::{
+    DbTransportDocPusher, PersistedReplicatorRemoval, TransportDocPusher,
+};
 #[cfg(any(feature = "iroh", feature = "pinc"))]
 pub use transport_version_syncer::{DbTransportVersionSyncer, TransportVersionSyncer};
 #[cfg(feature = "libp2p")]

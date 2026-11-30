@@ -388,6 +388,26 @@ impl<S: Store> P2PHost<S> {
         }
     }
 
+    pub(super) fn handle_set_replicator_info_at(
+        &mut self,
+        peer_id: PeerId,
+        info: Option<ReplicatorInfo>,
+        generation: u64,
+        response: crate::rt::oneshot::Sender<Result<bool>>,
+    ) {
+        let peer_str = peer_id.to_string();
+        let applied = match info {
+            Some(mut info) => {
+                info.id = peer_str;
+                self.replicators.set_replicator_info_at(info, generation)
+            }
+            None => self.replicators.remove_peer_at(&peer_str, generation),
+        };
+        if response.send(Ok(applied)).is_err() {
+            debug!(peer_id = %peer_id, "SetReplicatorInfoAt command response dropped - caller cancelled");
+        }
+    }
+
     pub(super) fn handle_delete_replicator(
         &mut self,
         peer_id: PeerId,
