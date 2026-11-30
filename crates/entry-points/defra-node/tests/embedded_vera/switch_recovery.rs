@@ -195,6 +195,13 @@ fn a_failed_take_over_is_completed_in_place() {
         assert!(matches!(hosted.term().await, Err(HostError::NotRunning)));
         assert!(!hosted.is_active().await);
 
+        // A follow finds no node to switch and leaves the device the
+        // take-over recorded.
+        assert!(matches!(
+            hosted.follow(stranded.certificate.clone()).await,
+            Err(HostError::NotRunning)
+        ));
+
         // Completing the switch asks again with the same keys, and fails the
         // same way; the slot stays empty.
         let again = hosted
@@ -202,6 +209,10 @@ fn a_failed_take_over_is_completed_in_place() {
             .await
             .expect_err("the same keys fail again");
         assert!(!again.node_runs(), "{again}");
+        assert!(
+            matches!(again, HostError::OtherDeployment { .. }),
+            "the take-over's keys are asked again: {again}"
+        );
 
         // Started in place with the deployment's own keys, the phone is the
         // active device of the term the certificate started, behind the same

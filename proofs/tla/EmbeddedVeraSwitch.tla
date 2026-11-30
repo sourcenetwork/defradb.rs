@@ -34,7 +34,8 @@
 \*     A switch that left no node behind is started again by a restart
 \*     (HostedNode::complete_switch, HostedNode::restart), which launches
 \*     the node the switch was heading to once no thread holds the
-\*     directory any more;
+\*     directory any more. Another switch asked meanwhile finds no node
+\*     and returns, leaving that device for the restart;
 \*   * the stop: the node's shutdown stops the Vera node
 \*     (HostedNode::stop). It marks the host as stopping, closes the link,
 \*     and waits, up to a deadline, to take the Vera node, stop it and wait
@@ -72,7 +73,10 @@
 \*      - LIVE_WatchWakes;
 \*   9. the stop never returns - LIVE_StopReturns;
 \*  10. a switch that left no node is never undone by a host that asks
-\*      - LIVE_Recovers.
+\*      - LIVE_Recovers;
+\*  11. an empty slot, before the stop, records another device than the
+\*      one the switch that emptied it was heading to, so a restart starts
+\*      the wrong role - INV_EmptyKeepsTarget.
 \*
 \* The Rust code each guard models:
 \*   EvictWatch     crates/engine/vera-embedded/src/host/held.rs Held::watch,
@@ -97,9 +101,12 @@
 \*   ReportFails    HostedNode::follow and Vera's EmbeddedNode::follow, whose
 \*                  final report read can fail after the replacement started;
 \*   ObservesCommit HostedNode::follow, which recognizes the replacement by
-\*                  the running node's term and records it despite that error;
+\*                  the certificate the running node holds and its role, and
+\*                  records it despite that error;
 \*   OpensCommittedLink Settling::settle opens the link to that replacement;
 \*   SettlesOnDrop Settling::drop repairs the slot when the caller drops the future;
+\*   RefusesEmpty   HostedNode::switch, which returns before it builds the
+\*                  Settling guard when the slot holds no node;
 \*   Restarts       crates/engine/vera-embedded/src/host/restart.rs
 \*                  HostedNode::start_again, behind complete_switch and
 \*                  restart;
@@ -136,6 +143,7 @@ CONSTANTS
   ObservesCommit, \* TRUE: a failed report still records the replacement that runs
   OpensCommittedLink, \* TRUE: a failed report still points the link at that node
   SettlesOnDrop,  \* TRUE: caller cancellation settles the slot
+  RefusesEmpty,   \* TRUE: a switch on an empty slot leaves its device alone
   Restarts,       \* TRUE: the host can start the node again in the slot
   LinkShuts,      \* TRUE: a switch opens the link only while it is not closed
   Reaps,          \* TRUE: a stop that reaches its deadline leaves a reaper
@@ -149,7 +157,8 @@ VARIABLES
   slot,       \* which Vera node the slot holds: "old", "new" or "none"
   running,    \* the Vera nodes whose threads still run and hold the directory
   told,       \* the Vera nodes whose threads were told to stop
-  device,     \* the device the slot records: "from" (the first) or "to"
+  device,     \* the device the slot records: "from" (the first), "to" (the
+              \* one the switch heads to) or "elsewhere" (another switch's)
   link,       \* which Vera node the transports reach: "old", "new" or "closed"
   stopping,   \* TRUE once the stop began
   asking,     \* how many writers asked for the slot and have not withdrawn
@@ -174,7 +183,7 @@ TypeOK ==
   /\ slot \in Nodes \cup {"none"}                                      \* a known node
   /\ running \subseteq Nodes                                           \* nodes that run
   /\ told \subseteq Nodes                                              \* nodes told to stop
-  /\ device \in {"from", "to"}                                         \* a known device
+  /\ device \in {"from", "to", "elsewhere"}                            \* a known device
   /\ link \in {"old", "new", "closed"}                                 \* a known target
   /\ stopping \in BOOLEAN                                              \* a flag
   /\ asking \in 0..3                                                   \* at most every writer
@@ -378,6 +387,17 @@ SwitchCancelled ==
 
 \* The deadline of a switch that hangs passes for sure.
 SwitchElapsesStuck == sw = "stuck" /\ SwitchElapses
+
+\* A switch that left no node behind, and the host asks for another switch
+\* (a follow after a failed take-over). It finds no node and returns. With
+\* RefusesEmpty it returns before the drop guard exists; without, the
+\* guard records the device this other switch was heading to.
+SwitchOnEmpty ==
+  /\ sw = "done" /\ slot = "none" /\ ~stopping     \* nothing runs, no stop
+  /\ Free                                         \* it takes the slot a moment
+  /\ device' = IF RefusesEmpty THEN device ELSE "elsewhere" \* and records
+  /\ UNCHANGED <<slot, running, told, link, stopping, asking, readers, writer,
+                 sw, mode, lateStart, st, taken, wa, rc, rp, dropped>>
 
 \* It points the link at the node it started, records the device that node
 \* runs as, and lets go of the slot. With LinkShuts a closed link stays
@@ -588,6 +608,7 @@ Next ==
   \/ SwitchBegin \/ RestartBegin \/ SwitchAcquire                       \* asking
   \/ SwitchRefused \/ SwitchHalt \/ HaltJoined \/ Launch                \* switching
   \/ SwitchAborted \/ SwitchElapses \/ SwitchCancelled \/ SwitchRelease \* ending
+  \/ SwitchOnEmpty                                                     \* no node
   \/ StopBegin \/ StopAcquire \/ StopTake \/ StopWaits                  \* stop
   \/ ReaperTakes \/ ReaperGivesUp \/ HostDrop                           \* after it
   \/ \E n \in Nodes : NodeEnds(n)                                       \* threads end
@@ -627,7 +648,11 @@ Returned == st \in {"done", "elapsed"}
 \* Once the stop returned, no transport reaches a Vera node.
 INV_ClosedAfterStop == Returned => link = "closed"
 
-\* No switch or restart launches a node once the stop began.
+\* No switch or restart launches a node once the stop began. A step here
+\* is one poll of the switch's future, which unless_stopped makes after it
+\* found the stop event unset; a stop set while that poll runs is seen at
+\* the next one, which drops the future, and a node that poll spawned is
+\* then stopped and waited for (INV_StoppedMeansEnded).
 INV_NoStartAfterStop == ~lateStart
 
 \* While nobody writes the slot, a node in it runs.
@@ -644,6 +669,10 @@ INV_DeviceNamesNode ==
   writer = "none" =>
     /\ (slot = "old" => device = "from")          \* the first node's role
     /\ (slot = "new" => device = "to")            \* the new node's role
+
+\* Before the stop, a slot a switch emptied records the device that switch
+\* was heading to, which a restart then starts.
+INV_EmptyKeepsTarget == (slot = "none" /\ ~stopping) => device = "to"
 
 \* Once the replacement owns the slot, an open link reaches it.
 INV_CommittedLink == (writer = "none" /\ slot = "new" /\ link # "closed") => link = "new"

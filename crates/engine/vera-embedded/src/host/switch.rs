@@ -8,6 +8,8 @@
 //! A switch that fails after the node stopped for it, or that the start
 //! deadline or a stop interrupts there, leaves the slot empty with the
 //! device it was heading to; [`HostedNode::complete_switch`] starts it.
+//! Another switch asked meanwhile fails with [`HostError::NotRunning`] and
+//! leaves that device as it is.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -115,8 +117,8 @@ impl HostedNode {
     ) -> Result<(), HostError> {
         let kept = keys.clone();
         let heading = move |device: &HostDevice| activated(device, &kept);
-        let term = certificate.change.term;
-        self.switch(heading, Some(term), move |node| {
+        let change = certificate.change;
+        self.switch(heading, change, move |node| {
             Box::pin(node.take_over(keys, certificate))
         })
         .await
@@ -144,10 +146,9 @@ impl HostedNode {
         &self,
         certificate: TermCertificate,
     ) -> Result<Vec<DiscardedSubmission>, HostError> {
-        let holder = certificate.change.holder;
-        let term = certificate.change.term;
-        let heading = move |device: &HostDevice| following(device, holder.as_slice());
-        self.switch(heading, Some(term), move |node| {
+        let change = certificate.change;
+        let heading = move |device: &HostDevice| following(device, change.holder.as_slice());
+        self.switch(heading, change, move |node| {
             Box::pin(async move {
                 node.follow(certificate).await?;
                 node.discarded()
@@ -201,11 +202,11 @@ impl HostedNode {
 
     /// Replace the node with the one `switch` starts in its place, and point
     /// the host's transports at it. `heading` names the device the switch
-    /// makes of the slot's.
+    /// makes of the slot's, and `committed` the term change it accepts.
     async fn switch<T, H, S>(
         &self,
         heading: H,
-        committed_term: Option<u64>,
+        committed: TermChange,
         switch: S,
     ) -> Result<T, HostError>
     where
@@ -216,8 +217,13 @@ impl HostedNode {
             return Err(HostError::NotRunning);
         }
         let replaced = self.held.replace().await;
+        // An empty slot has no node to switch, and keeps the device a failed
+        // switch recorded for `complete_switch`.
+        if replaced.node.is_none() {
+            return Err(HostError::NotRunning);
+        }
         let target = heading(&replaced.device);
-        let mut held = Settling::new(replaced, target, committed_term, &self.link);
+        let mut held = Settling::new(replaced, target, committed, &self.link);
         let node = held.node.as_mut().ok_or(HostError::NotRunning)?;
         // A stop that began, also before the slot was free, drops the switch
         // where it stands, as Vera recovers an interruption: the stop, or
@@ -243,7 +249,7 @@ impl HostedNode {
 struct Settling<'held> {
     slot: Replacing<'held>,
     target: HostDevice,
-    committed_term: Option<u64>,
+    committed: TermChange,
     link: &'held Link,
     switched: bool,
     settled: bool,
@@ -253,13 +259,13 @@ impl<'held> Settling<'held> {
     fn new(
         slot: Replacing<'held>,
         target: HostDevice,
-        committed_term: Option<u64>,
+        committed: TermChange,
         link: &'held Link,
     ) -> Self {
         Self {
             slot,
             target,
-            committed_term,
+            committed,
             link,
             switched: false,
             settled: false,
@@ -269,15 +275,16 @@ impl<'held> Settling<'held> {
     fn settle(&mut self) -> bool {
         self.settled = true;
         if !self.switched {
-            self.switched = self.committed_term.is_some_and(|term| {
-                self.slot.node.as_ref().is_some_and(|node| {
-                    node.term() >= term
-                        && match &self.target {
-                            HostDevice::Active { .. } => node.export().is_ok(),
-                            HostDevice::Backup { .. } => node.export().is_err(),
-                            HostDevice::Alone => true,
-                        }
-                })
+            // The node holds the certificate this switch accepted, so a
+            // refused one of another term or holder records nothing.
+            self.switched = self.slot.node.as_ref().is_some_and(|node| {
+                node.term_certificate()
+                    .is_some_and(|held| held.change == self.committed)
+                    && match &self.target {
+                        HostDevice::Active { .. } => node.export().is_ok(),
+                        HostDevice::Backup { .. } => node.export().is_err(),
+                        HostDevice::Alone => true,
+                    }
             });
         }
         let running = settle(&mut self.slot, self.target.clone(), self.switched);
