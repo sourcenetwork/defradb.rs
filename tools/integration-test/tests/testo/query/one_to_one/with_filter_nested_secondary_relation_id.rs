@@ -402,20 +402,25 @@ fn filter_through_an_array_under_a_selected_relation_matches_any_child() {
 }
 
 #[test]
-fn parent_relation_filter_reads_a_child_hidden_by_the_selection_filter() {
-    run(
-        Text::from(
-            r#"query { Book(filter: {_or: [
-                {_publisherID: {_eq: null}}
-                {publisher: {name: {_eq: "Alice"}}}
-            ]}, order: {title: ASC}) {
-                title publisher(filter: {name: {_eq: "Bob"}}) { name }
-            } }"#,
-        ),
-        json!({"Book": [
-            {"title": "Linked", "publisher": null},
-            {"title": "Orphan 1", "publisher": null},
-            {"title": "Orphan 2", "publisher": null},
-        ]}),
-    );
+fn parent_relation_filter_uses_the_filtered_child_in_both_forms() {
+    let mut actions = setup();
+    for filter in [
+        r#"{publisher: {name: {_eq: "Alice"}}}"#,
+        r#"{_or: [{title: {_eq: "Nope"}}, {publisher: {name: {_eq: "Alice"}}}]}"#,
+    ] {
+        actions.push(
+            Request {
+                request: format!(
+                    r#"query {{ Book(filter: {filter}, order: {{title: ASC}}) {{
+                        title publisher(filter: {{name: {{_eq: "Bob"}}}}) {{ name }}
+                    }} }}"#,
+                )
+                .into(),
+                expected_data: json!({"Book": []}),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    TestCase::from_actions(actions).execute();
 }

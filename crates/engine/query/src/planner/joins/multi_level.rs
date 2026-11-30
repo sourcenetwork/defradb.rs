@@ -31,22 +31,18 @@ impl Planner {
             }
         }
         for (name, remaining) in children {
-            let index = mapping.first_index_of_name(name).ok_or_else(|| {
-                QueryError::internal(format!("relation field '{name}' not in parent mapping"))
-            })?;
             (plan, mapping) =
-                self.join_filter_path_child(plan, name, &remaining, collection, index, mapping)?;
+                self.join_filter_path_child(plan, name, &remaining, collection, mapping)?;
         }
         Ok((plan, mapping))
     }
 
-    pub(in crate::planner) fn join_filter_path_child(
+    fn join_filter_path_child(
         &self,
         plan: Box<dyn PlanNode>,
         first_name: &str,
         remaining_paths: &[&[String]],
         start_collection: &CollectionVersion,
-        relation_field_index: usize,
         mut mapping: DocumentMapping,
     ) -> Result<(Box<dyn PlanNode>, DocumentMapping)> {
         let first_field = start_collection
@@ -83,6 +79,13 @@ impl Planner {
             }
             m
         };
+
+        let relation_field_index = mapping.first_index_of_name(first_name).ok_or_else(|| {
+            QueryError::internal(format!(
+                "relation field '{}' not in parent mapping",
+                first_name
+            ))
+        })?;
 
         // Build child scan
         let mut child_scan =

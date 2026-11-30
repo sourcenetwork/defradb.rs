@@ -18,7 +18,6 @@ pub struct SelectNode {
     document_mapping: DocumentMapping,
     /// Optional additional filter (applied during next())
     filter: Option<Filter>,
-    filter_mapping: Option<DocumentMapping>,
     /// Optional explain-only filter (shown in explain output but NOT applied during next()).
     /// Used for relation filters that are already handled by TypeJoin nodes.
     explain_filter: Option<Filter>,
@@ -39,7 +38,6 @@ impl SelectNode {
             source,
             document_mapping,
             filter: None,
-            filter_mapping: None,
             explain_filter: None,
             doc_ids: None,
             current_doc: Doc::default(),
@@ -51,12 +49,6 @@ impl SelectNode {
     /// Set an additional filter
     pub fn with_filter(mut self, filter: Filter) -> Self {
         self.filter = Some(filter);
-        self
-    }
-
-    /// Override field lookup while evaluating the filter.
-    pub(crate) fn with_filter_mapping(mut self, mapping: Option<&DocumentMapping>) -> Self {
-        self.filter_mapping = mapping.cloned();
         self
     }
 
@@ -270,11 +262,7 @@ impl PlanNode for SelectNode {
 
             // Apply filter if present
             if let Some(ref filter) = self.filter {
-                let mapping = self
-                    .filter_mapping
-                    .as_ref()
-                    .unwrap_or(&self.document_mapping);
-                if !filter.matches(doc.fields(), mapping)? {
+                if !filter.matches(doc.fields(), &self.document_mapping)? {
                     continue;
                 }
             }

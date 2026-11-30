@@ -97,14 +97,6 @@ impl DocumentMapping {
             .and_then(|v| v.first().copied())
     }
 
-    /// Give an existing slot precedence when looking up a field by name.
-    pub(crate) fn prefer_field_index(&mut self, name: &str, index: usize) {
-        self.indexes_by_name
-            .entry(name.to_owned())
-            .or_default()
-            .insert(0, index);
-    }
-
     /// Get all indexes for a field name
     pub fn indexes_of_name(&self, name: &str) -> Option<&[usize]> {
         self.indexes_by_name.get(name).map(|v| v.as_slice())

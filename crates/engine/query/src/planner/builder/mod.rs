@@ -598,7 +598,7 @@ impl Planner {
 
         // 3b. Apply joins for multi-level relation filter paths where the first relation
         // is NOT in the selection set. If the first relation IS selected, then apply_joins
-        // already builds its child filter joins.
+        // already handles it via apply_multi_level_sub_joins.
         // Example: Book(filter: {author: {published: {rating: {_eq: 4.9}}}}) { name }
         // (no author selection, so we need to add the full join chain here)
         if let Some(ref filter) = filter_for_relation_paths {
@@ -693,54 +693,6 @@ impl Planner {
             }
         }
 
-        // A selected child may have its own filter. Give the parent predicate
-        // a separate join so that selection filtering only affects the output.
-        let mut filter_slots = Vec::new();
-        if is_complex_filter && filter_has_relations {
-            let paths = filter_for_relation_paths
-                .as_ref()
-                .map(|filter| self.relation_filter_paths(filter, &collection))
-                .unwrap_or_default();
-
-            for name in &filter_relation_fields {
-                let has_filtered_selection = select.fields.iter().any(|field| {
-                    matches!(field, Requestable::Select(child)
-                        if child.field.name == *name && child.filter.is_some())
-                });
-                if !has_filtered_selection {
-                    continue;
-                }
-
-                let remaining_paths: Vec<_> = paths
-                    .iter()
-                    .filter_map(|path| {
-                        let (first, remaining) = path.split_first()?;
-                        (first == name).then_some(remaining)
-                    })
-                    .collect();
-                let index = scan_mapping.next_index();
-                scan_mapping.add(index, format!("\0filter:{name}"));
-                (plan, scan_mapping) = self.join_filter_path_child(
-                    plan,
-                    name,
-                    &remaining_paths,
-                    &collection,
-                    index,
-                    scan_mapping,
-                )?;
-                filter_slots.push((name, index));
-            }
-        }
-        let filter_mapping = if filter_slots.is_empty() {
-            None
-        } else {
-            let mut mapping = scan_mapping.clone();
-            for (name, index) in filter_slots {
-                mapping.prefer_field_index(name, index);
-            }
-            Some(mapping)
-        };
-
         // 3c. ORDER BY relation joins are now handled by apply_joins via synthetic selects,
         // which also enables join direction inversion for index-based ordering.
 
@@ -786,9 +738,8 @@ impl Planner {
                     filter.split_for_scores().0
                 };
                 if let Some(f) = pre_agg_filter {
-                    let mut select_node = SelectNode::new(plan, scan_mapping.clone())
-                        .with_filter(f)
-                        .with_filter_mapping(filter_mapping.as_ref());
+                    let mut select_node =
+                        SelectNode::new(plan, scan_mapping.clone()).with_filter(f);
                     if let Some(ref doc_ids) = select.doc_ids {
                         select_node = select_node.with_doc_ids(doc_ids.clone());
                     }
@@ -812,12 +763,7 @@ impl Planner {
         if !routes_chunks {
             plan = self.add_chunk_similarity_nodes(plan, select, &scan_mapping, &collection)?;
         }
-        plan = Self::apply_similarity_alias_filter(
-            plan,
-            select,
-            &scan_mapping,
-            filter_mapping.as_ref(),
-        );
+        plan = Self::apply_similarity_alias_filter(plan, select, &scan_mapping);
 
         let ordered_prefix = if select.group_by.is_none()
             && select
@@ -874,7 +820,6 @@ impl Planner {
         mut plan: Box<dyn PlanNode>,
         select: &Select,
         scan_mapping: &crate::document::DocumentMapping,
-        filter_mapping: Option<&crate::document::DocumentMapping>,
     ) -> Box<dyn PlanNode> {
         // Aggregate alias conditions wait for the aggregate nodes.
         if select.group_by.is_none() {
@@ -896,9 +841,7 @@ impl Planner {
                         alias_f.strip_aggregate_alias_conditions(&aggregate_only_names);
                     if !stripped_alias.conditions().is_empty() {
                         plan = Box::new(
-                            SelectNode::new(plan, scan_mapping.clone())
-                                .with_filter(stripped_alias)
-                                .with_filter_mapping(filter_mapping),
+                            SelectNode::new(plan, scan_mapping.clone()).with_filter(stripped_alias),
                         );
                     }
                 }
