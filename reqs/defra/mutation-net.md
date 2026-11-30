@@ -354,6 +354,13 @@ A sync on an iroh node that asks for six documents, one of which it already hold
 Listing replicators returns each entry as `{ID, Addresses, CollectionIDs, Status, LastStatusChange}`, with `Addresses` as an array and `Status` as Go's numeric status.
 Adding a new replicator records the current time as `LastStatusChange`; updating its collections retains its existing status and timestamp.
 
+# `defra.net.push.replay_overlap_ack`: A write overlapping initial replay is acknowledged promptly
+
+- **Parents:** ["defra.net"]
+- **Scenarios:** ["db::merge::push_docs_replay::a_live_write_overlapping_initial_replay_is_not_deferred_after_ack", "net::replay_overlap::a_live_write_to_an_unreplayed_document_is_delivered_before_retry"]
+
+When a replicator is added for a collection that already has documents and a new write to one of those documents overlaps the initial history replay, the write is delivered through either the replay or its live push before the default retry interval. Once the live push has acknowledged the current heads, the replay finishing with the older heads leaves no retry marker behind and keeps the replicator active. If the current heads were not delivered, the replay still leaves a durable retry marker under the configured schedule.
+
 # `defra.net.sync.fetch_slots`: A node's P2P status reports what holds its fetch slots
 
 - **Parents:** ["defra"]

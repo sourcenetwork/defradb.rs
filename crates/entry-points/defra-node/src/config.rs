@@ -310,6 +310,10 @@ pub struct SyncTuning {
     pub rate_limit_burst: u32,
     /// Per-peer rate limit refill rate (tokens per second). Default: 50.
     pub rate_limit_rate: f64,
+    /// Per-peer initial-replay burst capacity. Default: 500.
+    pub replay_rate_limit_burst: u32,
+    /// Per-peer initial-replay refill rate (tokens per second). Default: 50.
+    pub replay_rate_limit_rate: f64,
     /// Maximum pending-DAG registrations held while block sync completes missing
     /// links; overflow is nacked back to the pusher. Each source peer may use
     /// at most one quarter of this capacity. Default: 1000.
@@ -336,6 +340,8 @@ impl Default for SyncTuning {
             max_doc_sync_request_doc_ids: defaults.max_doc_sync_request_doc_ids,
             rate_limit_burst: defaults.rate_limit_burst,
             rate_limit_rate: defaults.rate_limit_rate,
+            replay_rate_limit_burst: db::merge::push_docs_replay::DEFAULT_REPLAY_RATE_LIMIT_BURST,
+            replay_rate_limit_rate: db::merge::push_docs_replay::DEFAULT_REPLAY_RATE_LIMIT_RATE,
             max_pending_dags: defaults.max_pending_dags,
             gossip_deferral_peer_bytes: defaults.gossip_deferral_peer_bytes,
             gossip_deferral_total_bytes: defaults.gossip_deferral_total_bytes,

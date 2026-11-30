@@ -204,6 +204,7 @@ client_actions! {
         BlocksAbsent,
         WaitForIndexReady,
         WaitForPeersEvents,
+        WaitForReplicatorActive,
         WaitForSESync,
         WaitForSync,
     ],

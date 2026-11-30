@@ -21,7 +21,7 @@ use crate::database::DB;
 use crate::merge::push_docs_common::load_latest_composite_head_cids;
 use crate::merge::push_docs_creator::resolve_push_creator;
 use crate::merge::push_docs_replay::{
-    persist_replay_failures, ReplayDocumentFailure, ReplayPushConfig, ReplayPushGate,
+    persist_owned_replay_failures, OwnedReplayDocumentFailure, ReplayPushConfig, ReplayPushGate,
     ReplayPushSendError,
 };
 
@@ -278,12 +278,6 @@ where
         .await
         .map_err(|e| format!("failed to create transaction: {}", e))?;
 
-    let headstore = txn
-        .headstore()
-        .map_err(|e| format!("failed to get headstore: {}", e))?;
-    let blockstore_view = txn
-        .blockstore()
-        .map_err(|e| format!("failed to get blockstore: {}", e))?;
     let datastore = txn
         .datastore()
         .map_err(|e| format!("failed to get datastore: {}", e))?;
@@ -297,6 +291,7 @@ where
         PushOwnership::Replicator(_) => 0,
     };
     let mut failures: RapidHashMap<(String, String), String> = RapidHashMap::new();
+    let mut owned_replay_failures = Vec::new();
     let mut push_handles = Vec::new();
     let head_timeout = replay_config.send_timeout;
     let replay_gate = Arc::new(ReplayPushGate::new(replay_config, network.clone()));
@@ -307,7 +302,6 @@ where
     });
     // A chunk goes to a filtered peer only after its parent, so parents are queued first.
     let mut queued_parents: RapidHashMap<String, Arc<landing::ParentLanding>> = RapidHashMap::new();
-    let mut deferred_chunks = Vec::new();
     let mut ordered: Vec<&String> = collections.iter().collect();
     ordered.sort_by_key(|name| {
         db.get_collection(name)
@@ -373,53 +367,26 @@ where
                         follow::Decision::Take => {}
                         follow::Decision::Refuse => continue,
                         follow::Decision::TakeWithParent(parent) => {
-                            let Some(landing) = queued_parents.get(&parent.doc_id) else {
-                                // The parent's push did not build. The chunk's retry sends both.
-                                tracing::info!(
-                                    peer = %peer_id,
-                                    chunk = %doc_id,
-                                    parent = %parent.doc_id,
-                                    "filtered replicator: chunk left to its retry, its parent was not queued"
-                                );
-                                deferred_chunks.push(ReplayDocumentFailure {
-                                    doc_id: doc_id.clone(),
-                                    collection_id: collection.collection_id().to_string(),
-                                });
-                                continue;
-                            };
-                            waits_for = Some((parent.doc_id, landing.clone()));
+                            let landing = queued_parents.get(&parent.doc_id).cloned();
+                            waits_for = Some((parent.doc_id, landing));
                         }
                     }
                 }
 
-                let creator =
-                    resolve_push_creator(document_acp, &collection, doc_id, &local_peer_id).await;
-                let mut doc_blocks = Vec::new();
-                for head_cid in
-                    load_latest_composite_head_cids(&headstore, &blockstore_view, *doc_short_id).await
-                {
-                    let block_key = head_cid.to_bytes();
-                    let block_data = match blockstore_view.get(&block_key).await {
-                        Ok(Some(data)) => data,
-                        _ => continue,
-                    };
-
-                    doc_blocks.push((head_cid, block_data));
-                }
-
-                let mut replay_head_cids: Vec<_> = doc_blocks.iter().map(|(cid, _)| *cid).collect();
-                replay_head_cids.sort_unstable();
-
-                if doc_blocks.is_empty() {
-                    failures.insert(
-                        (col_name.clone(), doc_id.clone()),
-                        "no readable composite heads".into(),
-                    );
-                    continue;
+                let permit = replay_gate
+                    .acquire_document_task()
+                    .await
+                    .map_err(|e| format!("replay gate closed before scheduling push: {e}"))?;
+                // A task raises the stop before releasing its slot, so a
+                // slot freed by a failure never starts another document.
+                if selected && stop.is_stopped() {
+                    break 'collections;
                 }
 
                 // Tracked replay registers before the fallible serving capability,
-                // so a refused grant or signature leaves its durable retry owner intact.
+                // the head read and the block read, so a refused grant or signature
+                // leaves its durable retry owner intact and a live write that lands
+                // first is included in the snapshot this replay sends.
                 // The marker belongs to this replay's install: once the peer is
                 // removed or rewritten (a removed collection takes a new
                 // incarnation), the replay writes nothing more and stops. A
@@ -448,6 +415,138 @@ where
                     None
                 };
 
+                let waits_for = match waits_for {
+                    Some((parent_id, Some(landing))) => Some((parent_id, landing)),
+                    Some((parent_id, None)) => {
+                        // The chunk's durable retry sends it after its parent.
+                        failures.insert(
+                            (col_name.clone(), doc_id.clone()),
+                            format!("filtered replay parent {parent_id} was not queued"),
+                        );
+                        if let Some(marker_generation) = marker_generation {
+                            owned_replay_failures.push(OwnedReplayDocumentFailure {
+                                doc_id: doc_id.clone(),
+                                collection_id: collection.collection_id().to_string(),
+                                marker_generation,
+                            });
+                        }
+                        continue 'documents;
+                    }
+                    None => None,
+                };
+
+                let doc_txn = match db.new_txn(true).await {
+                    Ok(txn) => txn,
+                    Err(error) => {
+                        failures.insert(
+                            (col_name.clone(), doc_id.clone()),
+                            format!("failed to read replay document: {error}"),
+                        );
+                        if let Some(marker_generation) = marker_generation {
+                            owned_replay_failures.push(OwnedReplayDocumentFailure {
+                                doc_id: doc_id.clone(),
+                                collection_id: collection.collection_id().to_string(),
+                                marker_generation,
+                            });
+                        }
+                        continue 'documents;
+                    }
+                };
+                let doc_datastore = doc_txn
+                    .datastore()
+                    .map_err(|error| format!("failed to get replay datastore: {error}"))?;
+                let doc_systemstore = doc_txn
+                    .systemstore()
+                    .map_err(|error| format!("failed to get replay systemstore: {error}"))?;
+                if !selected {
+                    match follow::replica_takes(
+                        db,
+                        &doc_datastore,
+                        &doc_systemstore,
+                        &collection,
+                        *doc_short_id,
+                        filters,
+                        matcher,
+                    )
+                    .await
+                    {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            drop(doc_systemstore);
+                            drop(doc_datastore);
+                            drop(doc_txn);
+                            if let Some(marker_generation) = marker_generation {
+                                peerstore
+                                    .complete_retry_scope(
+                                        peer_id.as_str(),
+                                        doc_id,
+                                        collection.collection_id(),
+                                        false,
+                                        marker_generation,
+                                        &[],
+                                    )
+                                    .await
+                                    .map_err(|error| {
+                                        format!("failed to clear filtered retry marker: {error}")
+                                    })?;
+                            }
+                            continue 'documents;
+                        }
+                        Err(error) => {
+                            failures.insert((col_name.clone(), doc_id.clone()), error);
+                            if let Some(marker_generation) = marker_generation {
+                                owned_replay_failures.push(OwnedReplayDocumentFailure {
+                                    doc_id: doc_id.clone(),
+                                    collection_id: collection.collection_id().to_string(),
+                                    marker_generation,
+                                });
+                            }
+                            continue 'documents;
+                        }
+                    }
+                }
+                let headstore = doc_txn
+                    .headstore()
+                    .map_err(|error| format!("failed to get headstore: {error}"))?;
+                let blockstore_view = doc_txn
+                    .blockstore()
+                    .map_err(|error| format!("failed to get blockstore: {error}"))?;
+                let mut doc_blocks = Vec::new();
+                for head_cid in
+                    load_latest_composite_head_cids(&headstore, &blockstore_view, *doc_short_id).await
+                {
+                    let block_data = match blockstore_view.get(&head_cid.to_bytes()).await {
+                        Ok(Some(data)) => data,
+                        _ => continue,
+                    };
+                    doc_blocks.push((head_cid, block_data));
+                }
+                drop(blockstore_view);
+                drop(headstore);
+                drop(doc_systemstore);
+                drop(doc_datastore);
+                drop(doc_txn);
+
+                let mut replay_head_cids: Vec<_> = doc_blocks.iter().map(|(cid, _)| *cid).collect();
+                replay_head_cids.sort_unstable();
+
+                if doc_blocks.is_empty() {
+                    failures.insert(
+                        (col_name.clone(), doc_id.clone()),
+                        "no readable composite heads".into(),
+                    );
+                    if let Some(marker_generation) = marker_generation {
+                        owned_replay_failures.push(OwnedReplayDocumentFailure {
+                            doc_id: doc_id.clone(),
+                            collection_id: collection.collection_id().to_string(),
+                            marker_generation,
+                        });
+                    }
+                    continue;
+                }
+
+                let creator =
+                    resolve_push_creator(document_acp, &collection, doc_id, &local_peer_id).await;
                 let mut requests = Vec::new();
                 for (block_cid, block_data) in doc_blocks {
                     let grant = if selected {
@@ -465,6 +564,13 @@ where
                                 (col_name.clone(), doc_id.clone()),
                                 "CAR authority capacity reached".into(),
                             );
+                            if let Some(marker_generation) = marker_generation {
+                                owned_replay_failures.push(OwnedReplayDocumentFailure {
+                                    doc_id: doc_id.clone(),
+                                    collection_id: collection.collection_id().to_string(),
+                                    marker_generation,
+                                });
+                            }
                             continue 'documents;
                         };
                         Some(grant)
@@ -481,6 +587,13 @@ where
                             (col_name.clone(), doc_id.clone()),
                             format!("failed to sign head {block_cid}: {e}"),
                         );
+                        if let Some(marker_generation) = marker_generation {
+                            owned_replay_failures.push(OwnedReplayDocumentFailure {
+                                doc_id: doc_id.clone(),
+                                collection_id: collection.collection_id().to_string(),
+                                marker_generation,
+                            });
+                        }
                         tracing::warn!(error = %e, "Failed to sign PushLog request");
                         continue 'documents;
                     }
@@ -498,15 +611,6 @@ where
                     let replay_doc_id = doc_id.clone();
                     let replay_collection_id = collection.collection_id().to_string();
                     let total_blocks = requests.len();
-                    let permit = replay_gate
-                        .acquire_document_task()
-                        .await
-                        .map_err(|e| format!("replay gate closed before scheduling push: {e}"))?;
-                    // A task raises the stop before releasing its slot, so a
-                    // slot freed by a failure never starts another document.
-                    if selected && stop.is_stopped() {
-                        break 'collections;
-                    }
                     let task_stop = stop.clone();
                     let head_network = network.clone();
                     let landing_guard = landing::LandingGuard::new(landing.clone());
@@ -623,7 +727,6 @@ where
     }
 
     tracing::debug!(task_count = push_handles.len(), "awaiting push tasks");
-    let mut replay_failures = deferred_chunks;
     let mut completion_error = None;
     for (
         collection_name,
@@ -696,29 +799,38 @@ where
                             (collection_name, doc_id.clone()),
                             "document heads changed during transfer".into(),
                         );
-                        replay_failures.push(ReplayDocumentFailure {
-                            doc_id,
-                            collection_id,
-                        });
+                        if let Some(marker_generation) = marker_generation {
+                            owned_replay_failures.push(OwnedReplayDocumentFailure {
+                                doc_id,
+                                collection_id,
+                                marker_generation,
+                            });
+                        }
                     }
                     Err(error) => {
                         completion_error.get_or_insert_with(|| {
                             format!("document {collection_name}/{doc_id}: {error}")
                         });
                         failures.insert((collection_name, doc_id.clone()), error);
-                        replay_failures.push(ReplayDocumentFailure {
-                            doc_id,
-                            collection_id,
-                        });
+                        if let Some(marker_generation) = marker_generation {
+                            owned_replay_failures.push(OwnedReplayDocumentFailure {
+                                doc_id,
+                                collection_id,
+                                marker_generation,
+                            });
+                        }
                     }
                 }
             }
             Some(Err(error)) => {
                 failures.insert((collection_name, doc_id.clone()), error);
-                replay_failures.push(ReplayDocumentFailure {
-                    doc_id,
-                    collection_id,
-                });
+                if let Some(marker_generation) = marker_generation {
+                    owned_replay_failures.push(OwnedReplayDocumentFailure {
+                        doc_id,
+                        collection_id,
+                        marker_generation,
+                    });
+                }
             }
             None => {
                 failures.insert(
@@ -726,17 +838,26 @@ where
                     "push task panicked or was cancelled".into(),
                 );
                 tracing::error!(%doc_id, "Replay push task panicked or was cancelled");
-                replay_failures.push(ReplayDocumentFailure {
-                    doc_id,
-                    collection_id,
-                });
+                if let Some(marker_generation) = marker_generation {
+                    owned_replay_failures.push(OwnedReplayDocumentFailure {
+                        doc_id,
+                        collection_id,
+                        marker_generation,
+                    });
+                }
             }
         }
     }
     tracing::debug!("all push tasks completed");
     match &ownership {
         PushOwnership::Replicator(incarnation) => {
-            persist_replay_failures(&peerstore, peer_id, *incarnation, &replay_failures).await?;
+            persist_owned_replay_failures(
+                &peerstore,
+                peer_id,
+                *incarnation,
+                &owned_replay_failures,
+            )
+            .await?;
         }
         PushOwnership::Selected(pending) if !pending.is_empty() => {
             let mut reasons: Vec<_> = pending

@@ -150,8 +150,9 @@ theorem deleted_mark_writes_nothing (installId : Nat) (marks : List Nat) :
   simp [markReplay]
 
 -- What one fenced replay marker write did. Only a replaced install stops the
--- replay; a scope a live push already holds with a newer marker is covered,
--- and the replay moves on to its next failed document.
+-- replay. `superseded` means the replay no longer owns a marker to refresh:
+-- either a live push holds the scope with a newer marker, or an acknowledgement
+-- cleared it. In both cases the replay moves on to its next failed document.
 inductive MarkOutcome where
   | written
   | superseded
@@ -159,8 +160,9 @@ inductive MarkOutcome where
   deriving DecidableEq
 
 -- The outcome of recording one failed document. `current` is the peer's
--- incarnation at the write (none once deleted); `held` says a newer marker
--- already holds the document's scope.
+-- incarnation at the write (none once deleted); `held` says the replay no
+-- longer owns the document's marker because a newer marker or acknowledgement
+-- owns or cleared the scope.
 def markOutcome (current : Option Nat) (installId : Nat) (held : Bool) : MarkOutcome :=
   -- The incarnation check comes first: a replaced install writes nothing.
   if current = some installId then
@@ -187,6 +189,13 @@ theorem superseded_continues (installId : Nat) :
     stopsReplay (markOutcome (some installId) installId true) = false := by
   -- The install is current and the scope is held: the outcome is superseded.
   simp [markOutcome, stopsReplay]
+
+-- A marker cleared by a live acknowledgement is covered: the replay records
+-- its remaining documents and does not flip its current install inactive.
+theorem cleared_superseded_continues (installId : Nat) :
+    stopsReplay (markOutcome (some installId) installId true) = false := by
+  -- A cleared marker and a newer marker have the same covered outcome.
+  exact superseded_continues installId
 
 -- Every marker a replay writes names the incarnation it was written under.
 theorem mark_owned (current installId : Nat) (marks : List Nat)

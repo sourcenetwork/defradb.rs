@@ -161,6 +161,7 @@ registry! {
     Wait => [v("action.wait").all(&["expectedAction"]), v("node.wait")],
     WaitForIndexReady => [v("index.waitBuildCollections").all(&["expectedCount"]), v("index.waitBuilt").all(&["collection"]), v("index.waitBuildBlocked").all(&["blocked"]).implied(&[("blocked", "true")]), v("index.releaseBuildGate").all(&["releaseGate"]).implied(&[("releaseGate", "true")])],
     WaitForPeersEvents => [v("peer.events.start").all(&["start"]).implied(&[("start", "true")]), v("peer.awaitDisconnected").all(&["disconnected"]), v("peer.awaitTopics")],
+    WaitForReplicatorActive => [v("replicator.awaitActive")],
     WaitForSESync => [v("peer.awaitSESync")],
     WaitForSync => [v("peer.awaitMerge").all(&["docID", "blockCID"]), v("peer.awaitUpdateFields").all(&["updatedFields"]).implied(&[("updatedFields", "true")]), v("peer.awaitUpdates").all(&["docIDs"]), v("peer.awaitUpdate")],
 }

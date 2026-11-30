@@ -332,7 +332,11 @@ where
             p2p::Libp2pTransport::new(handle.clone()),
             coordinator.head_hint_car_authority(),
         )
-        .with_retry_schedule(retry_schedule),
+        .with_retry_schedule(retry_schedule)
+        .with_replay_pacing(
+            config.sync.replay_rate_limit_burst,
+            config.sync.replay_rate_limit_rate,
+        ),
     );
     let doc_pusher_for_acp = doc_pusher_impl.clone();
     // Its storage calls run on the database's worker pool.
