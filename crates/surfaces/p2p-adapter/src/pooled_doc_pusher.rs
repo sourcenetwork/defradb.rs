@@ -150,13 +150,13 @@ impl TransportDocPusher for PooledDocPusher {
         &self,
         peer_id: &PeerId,
         collections: &[String],
-        filters: &p2p::ReplicationFilters,
+        replicator: &p2p::ReplicatorInfo,
         se_key: Option<&[u8]>,
         se_identity_pubkey: Option<&[u8]>,
         install_incarnation: u64,
     ) -> P2PResult<()> {
-        let (peer_id, collections, filters) =
-            (peer_id.clone(), collections.to_vec(), filters.clone());
+        let (peer_id, collections, replicator) =
+            (peer_id.clone(), collections.to_vec(), replicator.clone());
         let (se_key, se_identity_pubkey) = (
             se_key.map(<[u8]>::to_vec),
             se_identity_pubkey.map(<[u8]>::to_vec),
@@ -166,7 +166,7 @@ impl TransportDocPusher for PooledDocPusher {
                 .push_existing_docs(
                     &peer_id,
                     &collections,
-                    &filters,
+                    &replicator,
                     se_key.as_deref(),
                     se_identity_pubkey.as_deref(),
                     install_incarnation,
@@ -252,7 +252,7 @@ impl TransportDocPusher for PooledDocPusher {
         self.inner.get_collection_id(name)
     }
 
-    fn chunk_collections(&self, name: &str) -> Vec<String> {
+    fn chunk_collections(&self, name: &str) -> P2PResult<Vec<String>> {
         self.inner.chunk_collections(name)
     }
 
@@ -268,11 +268,15 @@ impl TransportDocPusher for PooledDocPusher {
         self.inner.validate_replication_filters(filters)
     }
 
-    async fn persist_replicator(&self, peer_id: &str, collections: &[String]) -> P2PResult<()> {
-        let (peer_id, collections) = (peer_id.to_owned(), collections.to_vec());
-        self.on_pool(
-            move |inner| async move { inner.persist_replicator(&peer_id, &collections).await },
-        )
+    async fn remove_persisted_collections(
+        &self,
+        peer_id: &str,
+        removed: &[String],
+    ) -> P2PResult<()> {
+        let (peer_id, removed) = (peer_id.to_owned(), removed.to_vec());
+        self.on_pool(move |inner| async move {
+            inner.remove_persisted_collections(&peer_id, &removed).await
+        })
         .await
     }
 
@@ -342,7 +346,7 @@ mod tests {
             &self,
             _: &PeerId,
             _: &[String],
-            _: &p2p::ReplicationFilters,
+            _: &p2p::ReplicatorInfo,
             _: Option<&[u8]>,
             _: Option<&[u8]>,
             _: u64,
@@ -370,7 +374,7 @@ mod tests {
         fn list_collections(&self) -> P2PResult<Vec<String>> {
             Ok(Vec::new())
         }
-        async fn persist_replicator(&self, _: &str, _: &[String]) -> P2PResult<()> {
+        async fn remove_persisted_collections(&self, _: &str, _: &[String]) -> P2PResult<()> {
             self.note()
         }
         async fn delete_persisted_replicator(&self, _: &str) -> P2PResult<()> {

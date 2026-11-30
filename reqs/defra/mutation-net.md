@@ -393,3 +393,10 @@ A node holding none of a document with 11 updates, told of its next head, fetche
 - **Scenarios:** ["net::simple::replicator::with_offline_push::a_push_to_a_stopped_peer_is_parked_until_it_restarts"]
 
 A replicator pushes a document to a stopped target without treating the offline target as a failed job: before the target starts again, the source's `push_backlog.failed_total` is no more than zero and `push_backlog.parked_total` is at least one. When the target restarts with its data, it receives the document.
+
+# `defra.net.transfer.large_car`: A CAR reply carries a document larger than the old 16 MiB collector bound
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["net::large_block::two_values_larger_than_the_old_reply_budget_replicate", "net::large_block::two_immutable_values_larger_than_the_old_reply_budget_replicate", "net::large_block::one_value_larger_than_the_old_reply_budget_replicates"]
+
+A Rust peer collects up to 60 MiB of block payload for a CAR reply inside the bounded 64 MiB stream budget the host and Iroh transports already use. A document with two String values that together exceed 16 MiB reaches a replica added with `AddReplicator` intact, whether the values are mutable or share one `@immutable` block. A document with one String value larger than 16 MiB also replicates. A document whose total CAR payload exceeds 60 MiB still requires continuation to replicate; #3569 tracks that work.

@@ -1037,7 +1037,7 @@ fn a_local_read_fault_in_the_car_size_check_is_not_the_providers_failure() {
             let car = crate::sync::car::encode_car_response(
                 &[root],
                 &[(&root, &root_bytes)],
-                &[(unrelated, crate::sync::car::CAR_MAX_BYTES + 1)],
+                &[(unrelated, crate::sync::car::CAR_MAX_REPLY_BYTES + 1)],
             )
             .unwrap();
 
