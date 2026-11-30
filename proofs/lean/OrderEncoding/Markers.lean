@@ -20,21 +20,21 @@ Anchors:
 
 namespace OrderEncoding
 
-/-- `ENCODED_NULL` — mod.rs:27 / Go `encodedNull` (= 0). -/
+/-- `ENCODED_NULL` — crates/engine/storage/src/encoding/mod.rs:27 / Go `encodedNull` (= 0). -/
 def mNull : Nat := 0
-/-- `BYTES_MARKER` — mod.rs:33 / Go `bytesMarker` (= 6). -/
+/-- `BYTES_MARKER` — crates/engine/storage/src/encoding/mod.rs:33 / Go `bytesMarker` (= 6). -/
 def mBytes : Nat := 6
-/-- `TIME_MARKER` — mod.rs:35 / Go `timeMarker` (= 8). -/
+/-- `TIME_MARKER` — crates/engine/storage/src/encoding/mod.rs:35 / Go `timeMarker` (= 8). -/
 def mTime : Nat := 8
-/-- `FALSE_MARKER` — mod.rs:36 / Go `falseMarker` (= 9). -/
+/-- `FALSE_MARKER` — crates/engine/storage/src/encoding/mod.rs:36 / Go `falseMarker` (= 9). -/
 def mFalse : Nat := 9
-/-- `TRUE_MARKER` — mod.rs:37 / Go `trueMarker` (= 10). -/
+/-- `TRUE_MARKER` — crates/engine/storage/src/encoding/mod.rs:37 / Go `trueMarker` (= 10). -/
 def mTrue : Nat := 10
-/-- `INT_MIN` — mod.rs:46 / Go `IntMin` (= 0x80 = 128): start of the integer marker range. -/
+/-- `INT_MIN` — crates/engine/storage/src/encoding/mod.rs:46 / Go `IntMin` (= 0x80 = 128): start of the integer marker range. -/
 def mIntMin : Nat := 128
-/-- `INT_ZERO` — mod.rs:48 / Go `intZero` (= 136): single-byte zero/small-int marker base. -/
+/-- `INT_ZERO` — crates/engine/storage/src/encoding/mod.rs:48 / Go `intZero` (= 136): single-byte zero/small-int marker base. -/
 def mIntZero : Nat := 136
-/-- `INT_MAX` — mod.rs:50 / Go `IntMax` (= 0xfd = 253): end of the integer marker range. -/
+/-- `INT_MAX` — crates/engine/storage/src/encoding/mod.rs:50 / Go `IntMax` (= 0xfd = 253): end of the integer marker range. -/
 def mIntMax : Nat := 253
 
 /-!

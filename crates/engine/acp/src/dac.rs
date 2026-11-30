@@ -416,6 +416,32 @@ pub trait DocumentACP: MaybeSendSync {
         self.owed_authority(actor)
     }
 
+    /// Precheck `token` presented by `actor` for `command`, without sending it.
+    /// A provider that validates request-bound delegations checks the presented
+    /// token even when it holds the actor's key; a held key does not make an
+    /// unrelated token acceptable. It may return
+    /// [`Error::OwedAuthorityUnavailable`](crate::Error::OwedAuthorityUnavailable)
+    /// or [`Error::DelegationOutsideWindow`](crate::Error::DelegationOutsideWindow).
+    ///
+    /// The default binds the request context and calls
+    /// [`command_authority`](Self::command_authority). Providers without
+    /// request credential binding fall back to that method without the token;
+    /// consequently a node-held key may yield `NodeKey` regardless of `token`.
+    /// Vera also uses this fallback when its provider has no delegation audience.
+    fn request_bound_authority(
+        &self,
+        actor: &Did,
+        token: &str,
+        command: crate::ProviderCommand<'_>,
+    ) -> Result<crate::outbox::OwedAuthority> {
+        let context =
+            RequestContext::default().with_request_delegation(actor.to_string(), token.to_owned());
+        match self.bind_request(&context) {
+            Some(provider) => provider.command_authority(actor, command),
+            None => self.command_authority(actor, command),
+        }
+    }
+
     /// Whether missing registrations allow public access or require a collection grant.
     /// Remote backends may deny absence, including retired policies and archived objects.
     fn unregistered_documents_are_public(&self) -> bool {

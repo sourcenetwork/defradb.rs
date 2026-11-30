@@ -115,8 +115,8 @@
 \*   the owed registration and its key      crates/engine/acp/src/pending.rs
 \*                                          (PendingRegistration,
 \*                                          PendingRegistrations::record);
-\*   recording it in the create transaction crates/database/db/src/write/autocommit/
-\*                                          helpers.rs register_created_doc;
+\*   recording it in the create transaction crates/database/db/src/write/autocommit/helpers.rs
+\*                                          register_created_doc;
 \*   creator-only until settled             crates/engine/acp/src/external.rs
 \*                                          ExternalDocumentAcp::check_doc_access,
 \*                                          for a collection that does not gate

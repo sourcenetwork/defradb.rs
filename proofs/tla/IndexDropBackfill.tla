@@ -29,17 +29,17 @@
 \* and the model leans on it rather than adding any lock.
 \*
 \* Code it models (crates/database/db/src/index):
-\*   drop.rs      DB::drop_index, DropIndexAttempt (definition, backfill record,
+\*   crates/database/db/src/index/drop.rs DB::drop_index, DropIndexAttempt (definition, backfill record,
 \*                drop record and the retired id in one commit), DropPage
 \*                (entries in pages), DB::remove_dropped_entries (a failed page
 \*                keeps the record), DB::resume_index_drops (restart)
-\*   manager/mod.rs  IndexManager::next_index_id and index_id_floor (a new
+\*   crates/database/db/src/index/manager/mod.rs IndexManager::next_index_id and index_id_floor (a new
 \*                index never gets a retired id)
-\*   backfill.rs  BackfillPage::index (validated definition read per page),
+\*   crates/database/db/src/index/backfill.rs BackfillPage::index (validated definition read per page),
 \*                DB::backfill_index, DB::resume_index_backfills (restart,
 \*                which DB::start_resumed_index_backfills runs as its own task
 \*                once the database is open)
-\*   settle.rs    FailBackfillAttempt (a failure is recorded only while the
+\*   crates/database/db/src/index/settle.rs FailBackfillAttempt (a failure is recorded only while the
 \*                index is still defined)
 EXTENDS Naturals, FiniteSets
 
