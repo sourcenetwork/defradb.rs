@@ -254,8 +254,30 @@ impl DocFetcher for FetcherWrapper {
             })
     }
 
+    async fn get_by_index_prefix_with_values(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        prefix_values: &[document::NormalValue],
+    ) -> Result<Option<Vec<crate::fetcher::IndexScanEntry>>> {
+        self.get_fetcher()
+            .get_by_index_prefix_with_values(collection_name, index_name, prefix_values)
+            .await
+    }
+
     fn supports_index_queries(&self) -> bool {
         self.indexes && self.get_fetcher().supports_index_queries()
+    }
+
+    async fn index_prefix_entries(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        prefixes: &[Vec<document::NormalValue>],
+    ) -> Result<Option<Vec<Vec<crate::fetcher::IndexEntryValues>>>> {
+        self.get_fetcher()
+            .index_prefix_entries(collection_name, index_name, prefixes)
+            .await
     }
 
     async fn get_document_arrivals(

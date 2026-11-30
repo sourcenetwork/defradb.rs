@@ -61,6 +61,13 @@ With a unique composite index on two fields, every comparison operator on the fi
 
 A unique composite index allows several documents with null in either or both fields; `_eq: null` on either field returns all of them, and documents updated from null values are found by their new values.
 
+# `defra.index.query.composite-none`: `_none` on a later field of a composite index
+
+- **Parents:** ["go.index.query"]
+- **Scenarios:** ["index::composite_none::composite_index_with_none_on_second_field_uses_first_field", "index::composite_none::none_on_second_field_without_index_matches", "index::composite_none::composite_index_with_only_none_on_second_field_scans", "index::composite_none::only_none_without_index_matches"]
+
+A filter with `_eq` on the first field of a composite index and `_none` on its second (array) field uses the index to narrow by the first field, applies `_none` to the fetched documents, and returns the same documents as without the index (sourcenetwork/defradb#3401). `_none` on the second field alone does not use the index and still returns the right documents. The indexed `_eq` plus `_none`-on-a-later-field shape is also covered, without an unindexed twin, by `go.index.array.composite` (`index::array_composite::array_composite_index_with_filter_on_indexed_array_using_none_should_use_index`).
+
 # `go.index.query.combined`: Indexed and non-indexed conditions together
 
 - **Parents:** ["go.index.query"]
@@ -144,6 +151,13 @@ Scalar and relation conditions at the top level apply as an AND; `_and`, `_or` a
 - **Scenarios:** ["query::one_to_many::with_relation_filter_indexed_fk::relation_filter_through_an_indexed_fk_keeps_a_joined_list_relation", "query::one_to_many::with_relation_filter_indexed_fk::relation_filter_through_an_indexed_fk_keeps_a_list_relation_filter", "query::one_to_many::with_relation_filter_indexed_fk::relation_filter_through_an_indexed_fk_keeps_a_nested_joined_relation", "query::one_to_many::with_relation_filter_indexed_fk::relation_filter_through_an_indexed_fk_keeps_a_second_relation_filter", "query::one_to_many::with_relation_filter_indexed_fk::relation_filter_through_an_indexed_fk_keeps_another_joined_relation"]
 
 When a parent-side foreign key is indexed and the query filters through it, a relation already joined into the parent plan, such as a selected publisher, survives the FK lookups and is rendered with the matching parent, together with the relations nested under it (the publisher's owner). A list relation, such as the book's reviews, survives the same way with all its children. A filter on that other relation still applies: a parent whose publisher fails it, or none of whose reviews pass it, is not returned.
+
+# `defra.index.relation.aggregate`: Aggregates over relations through indexes
+
+- **Parents:** ["go.index.relation"]
+- **Scenarios:** ["index::aggregate_over_relation::group_by_indexed_fk_with_fk_filter_sums_the_group", "index::aggregate_over_relation::group_by_unindexed_fk_with_fk_filter_sums_the_group", "index::aggregate_over_relation::group_by_indexed_fk_with_indexed_related_filter_counts_the_group", "index::aggregate_over_relation::group_by_unindexed_fk_with_related_filter_counts_the_group", "index::aggregate_over_relation::indexed_parent_filter_aggregates_children_through_indexed_fk", "index::aggregate_over_relation::unindexed_parent_filter_aggregates_children"]
+
+Aggregates over a relation return the same values whether or not the fields involved are indexed: `groupBy` on an indexed foreign key with an `_eq` filter on that key and `SUM`/`COUNT` over `GROUP` (the query shape of sourcenetwork/defradb#2829), `groupBy` on the foreign key with a filter on an indexed field of the related document, and `SUM` and `AVG` over children of a parent found through a unique index.
 
 # `go.index.relation.sub-filter`: Child sub-filters through indexes
 
@@ -248,7 +262,7 @@ Elements of JSON arrays are indexed: `_any: {_eq|_gt: ...}` matches top-level el
 - **Parents:** ["go.index.json.array"]
 - **Scenarios:** ["index::json_all_empty_array::all_on_an_indexed_json_path_finds_an_empty_array", "index::json_all_empty_array::the_empty_array_entry_matches_no_other_filter", "index::json_all_empty_array::all_on_a_descending_json_index_finds_an_empty_array", "index::json_all_empty_array::all_on_a_composite_json_index_finds_an_empty_array", "index::json_all_empty_array::all_on_two_paths_finds_an_empty_array_at_either_path", "index::json_all_empty_array::all_on_a_top_level_empty_array_finds_it", "index::json_all_empty_array::empty_arrays_never_collide_in_a_unique_json_index", "index::json_all_empty_array::an_update_moves_the_empty_array_entry"]
 
-`_all` over an empty array is true, so `_all` (with `_eq`, `_in` or a range) on a path inside an indexed JSON field (`custom: {a: {_all: {_eq: 1}}}`) returns the documents whose array at that path is empty, exactly as the same query on an unindexed field does, while still using the index; a null, missing or scalar value at the path is not returned. When one filter has `_all` conditions on several paths, the index scan includes the empty-array marker for each path that the narrowed scan does not already reach. A JSON index keeps one entry under each empty array for this, which `_eq`, `_any` and `_none` on the path never return, which a unique JSON index never counts (any number of documents may hold an empty array at the same path), and which an update adds or removes as the array becomes empty or not. A store whose JSON indexes were written before these entries existed rebuilds those indexes, and only those, when it opens. This holds for descending and composite JSON indexes. Go misses these documents (its index writes no entry for an empty array), so these scenarios do not run against Go.
+`_all` over an empty array is true, so `_all` (with `_eq`, `_in` or a range) on a path inside an indexed JSON field (`custom: {a: {_all: {_eq: 1}}}`) returns the documents whose array at that path is empty, exactly as the same query on an unindexed field does, while still using the index; a null, missing or scalar value at the path is not returned. When one filter has `_all` conditions on several paths, the index scan includes the empty-array marker for each path that the narrowed scan does not already reach, unless an `_any` on that path rules out an empty array there. A JSON index keeps one entry under each empty array for this, which `_eq`, `_any` and `_none` on the path never return, which a unique JSON index never counts (any number of documents may hold an empty array at the same path), and which an update adds or removes as the array becomes empty or not. A store whose JSON indexes were written before these entries existed rebuilds those indexes, and only those, when it opens. This holds for descending and composite JSON indexes. Go misses these documents (its index writes no entry for an empty array), so these scenarios do not run against Go.
 
 # `go.index.maintenance.delete-with-filter`: Filter deletes clean up index entries
 

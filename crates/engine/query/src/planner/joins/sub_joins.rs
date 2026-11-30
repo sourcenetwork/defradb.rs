@@ -275,24 +275,20 @@ impl Planner {
                 }
             })
             .collect();
-        for remaining_path in &multi_level_paths_for_relation {
-            if let Some(first_nested) = remaining_path.first() {
-                if nested_joined_relations.contains(&first_nested.as_str()) {
-                    // Already joined from the nested selection (e.g., publisher in
-                    // book { publisher { yearOpened } }). Skip to avoid overwriting
-                    // the selection's child mapping with a full-field mapping.
-                    continue;
-                }
-            }
-            let (new_child_plan, new_child_mapping) = self.apply_multi_level_sub_joins(
-                child_plan,
-                remaining_path,
-                &target_collection,
-                child_scan_mapping.clone(),
-            )?;
-            child_plan = new_child_plan;
-            child_scan_mapping = new_child_mapping;
-        }
+        let unselected_paths: Vec<_> = multi_level_paths_for_relation
+            .iter()
+            .map(Vec::as_slice)
+            .filter(|path| {
+                path.first()
+                    .is_some_and(|name| !nested_joined_relations.contains(&name.as_str()))
+            })
+            .collect();
+        (child_plan, child_scan_mapping) = self.apply_multi_level_filter_joins(
+            child_plan,
+            &unselected_paths,
+            &target_collection,
+            child_scan_mapping,
+        )?;
 
         // Add TypeJoinOne sub-joins for relation fields in the nested select's own filter.
         // For example, book(filter: {publisher: {yearOpened: {_geq: 2020}}}) needs a
@@ -337,24 +333,48 @@ impl Planner {
             &child_scope_path,
         )?;
 
-        child_plan = self.add_similarity_nodes(
-            child_plan,
-            nested_select,
-            &child_scan_mapping,
-            &target_collection.indexes,
-        )?;
-
-        // Now wrap with SelectNode if there's a filter (deferred from earlier).
-        // At this point, relation sub-joins are in place so the filter can evaluate
-        // conditions on joined relation data (e.g., publisher.yearOpened).
-        if let Some(ref filter) = combined_filter {
+        // Filter and check access before scoring, so a hidden child is never scored.
+        let (row_filter, alias_filter) = match &combined_filter {
+            Some(filter) => filter.split_for_scores(),
+            None => (None, None),
+        };
+        if let Some(filter) = row_filter {
             child_plan = Box::new(
-                SelectNode::new(child_plan, child_scan_mapping.clone()).with_filter(filter.clone()),
+                SelectNode::new(child_plan, child_scan_mapping.clone()).with_filter(filter),
             );
         }
 
         // Insert ACP permission filter for the child collection (if ACP-protected).
         child_plan = self.maybe_wrap_with_acp_filter(child_plan, &target_collection);
+
+        child_plan = self.add_similarity_nodes(
+            child_plan,
+            nested_select,
+            &child_scan_mapping,
+            &target_collection,
+        )?;
+        child_plan = self.add_chunk_similarity_nodes(
+            child_plan,
+            nested_select,
+            &child_scan_mapping,
+            &target_collection,
+        )?;
+        // Explain shows the user's whole filter on the top select, as when it ran there.
+        let scores = nested_select
+            .fields
+            .iter()
+            .any(|field| matches!(field, Requestable::Similarity(_)));
+        let shown = combined_filter.filter(|_| scores);
+        if alias_filter.is_some() || shown.is_some() {
+            let mut top = SelectNode::new(child_plan, child_scan_mapping.clone());
+            if let Some(filter) = alias_filter {
+                top = top.with_filter(filter);
+            }
+            if let Some(filter) = shown {
+                top = top.with_explain_filter(filter);
+            }
+            child_plan = Box::new(top);
+        }
 
         // Update parent mapping with the final child mapping (after sub-joins)
         // This ensures the nested relation mappings are included
