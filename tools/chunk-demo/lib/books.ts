@@ -151,7 +151,7 @@ export function chapterOf(body: string, text: string): string {
 const vecLiteral =(v: number[]) => `[${v.map((x) => x.toFixed(6)).join(", ")}]`;
 const vecShort = (v: number[]) => `[${v.slice(0, 3).map((x) => x.toFixed(4)).join(", ")}, … ${v.length} values]`;
 
-export async function search(url: string, text: string, mode: "books" | "passages", limit: number) {
+export async function search(url: string, text: string, mode: "books" | "passages", limit: number, withExplain = true) {
   const t0 = performance.now();
   const v = await embed(text);
   const embedMs = Math.round(performance.now() - t0);
@@ -162,7 +162,8 @@ export async function search(url: string, text: string, mode: "books" | "passage
   const full = shape(vecLiteral(v));
   const [res, explain] = await Promise.all([
     gql(url, `query {\n  ${full}\n}`),
-    gql(url, `query @explain(type: execute) {\n  ${full}\n}`),
+    // The explain runs the whole query again, so the node does the work twice.
+    withExplain ? gql(url, `query @explain(type: execute) {\n  ${full}\n}`) : null,
   ]);
   if (res.errors?.length) throw new Error(res.errors.map((e) => e.message).join("; "));
   let rows: any[] = mode === "books" ? res.data.Book : res.data.Book__body_chunk;
@@ -197,6 +198,6 @@ export async function search(url: string, text: string, mode: "books" | "passage
     dimensions: v.length,
     sent: `query {\n  ${shape(vecShort(v))}\n}`,
     warnings: res.extensions ?? null,
-    explain: explain.errors?.length ? { errors: explain.errors } : explain.data,
+    explain: !explain ? null : explain.errors?.length ? { errors: explain.errors } : explain.data,
   };
 }

@@ -57,7 +57,7 @@ async function runSearch() {
   $("#qgo").disabled = true;
   let r;
   try {
-    r = await api(`/api/${S.node}/search`, { body: { q: text, mode, k } });
+    r = await api(`/api/${S.node}/search`, { body: { q: text, mode, k, explain: $("#qx").checked } });
   } catch (e) {
     $("#results").innerHTML = errBox(e);
     $("#qgo").disabled = false;
@@ -75,11 +75,11 @@ async function runSearch() {
     { ...blank[0], count: `${r.dimensions}-d`, detail: `${S.state.embedding.model}, ${r.embedMs} ms`, chips: [200] },
     {
       ...blank[1],
-      count: vi ? fmt(sum(ex, "indexFetches")) : "unused",
-      detail: vi ? `${vi}${first(ex, "iterations") != null ? `, ${first(ex, "iterations")} iterations` : ""}${fallback ? `, fallback: ${fallback}` : ""}` : unused ? "VECTOR_INDEX_UNUSED: every chunk scored" : "no vectorIndex in the plan",
+      count: !ex ? "·" : vi ? fmt(sum(ex, "indexFetches")) : "unused",
+      detail: !ex ? "turn on explain to see" : vi ? `${vi}${first(ex, "iterations") != null ? `, ${first(ex, "iterations")} iterations` : ""}${fallback ? `, fallback: ${fallback}` : ""}` : unused ? "VECTOR_INDEX_UNUSED: every chunk scored" : "no vectorIndex in the plan",
       chips: hues.slice(0, 1),
     },
-    { ...blank[2], count: fmt(sum(ex, "docFetches")), detail: `docFetches · ${fmt(sum(ex, "fieldFetches"))} fieldFetches`, chips: hues },
+    { ...blank[2], count: ex ? fmt(sum(ex, "docFetches")) : "·", detail: ex ? `docFetches · ${fmt(sum(ex, "fieldFetches"))} fieldFetches` : "turn on explain to see", chips: hues },
     { ...blank[3], count: fmt(r.rows.length), detail: mode === "books" ? "one score per book, its best chunk's" : "one score per chunk", chips: hues },
     { ...blank[4], count: fmt(r.rows.length), detail: `node answered in ${r.queryMs} ms`, chips: hues },
   ];
@@ -97,7 +97,7 @@ async function runSearch() {
       })
       .join("") || `<p class="muted">No matches. Add a book first.</p>`;
   $("#q-sent").innerHTML = hl(r.sent);
-  $("#explain").textContent = JSON.stringify(ex, null, 2) + (r.warnings ? `\n\n// response extensions\n${JSON.stringify(r.warnings, null, 2)}` : "");
+  $("#explain").textContent = (ex ? JSON.stringify(ex, null, 2) : "Explain is off.") + (r.warnings ? `\n\n// response extensions\n${JSON.stringify(r.warnings, null, 2)}` : "");
   // Results show at once; the steps light up after them.
   for (let i = 0; i < stages.length; i++) {
     if (me !== run) return;
