@@ -1080,3 +1080,56 @@ fn fresh_graphs_and_light_waste_do_not_trigger_a_rebuild() {
     })
     .unwrap()
 }
+
+#[test]
+fn a_small_graph_ranks_disconnected_nodes_and_respects_admission() {
+    workers::block_on(async {
+        let mut store = MemoryNodeStore::new();
+        let entry = NodeId(0);
+        let nearest = NodeId(1);
+        let deleted = NodeId(2);
+        store
+            .put_node(Node::new(entry, vec![0.0, 1.0], 0))
+            .await
+            .unwrap();
+        store
+            .put_node(Node::new(nearest, vec![0.9, 0.0], 0))
+            .await
+            .unwrap();
+        let mut tombstone = Node::new(deleted, vec![1.0, 0.0], 0);
+        tombstone.deleted = true;
+        store.put_node(tombstone).await.unwrap();
+        store
+            .put_meta(Meta {
+                entry_point: entry,
+                top_layer: 0,
+                live: 2,
+                waste: 1,
+                rebuilds: 1,
+            })
+            .await
+            .unwrap();
+
+        let mut index = Hnsw::new(store, Metric::Euclidean, Params::new(4), GRAPH_SEED);
+        let query = [1.0f32, 0.0];
+        let exact = index.search_with_ef(&query, 1, 3).await.unwrap();
+        assert_eq!(exact[0].id, nearest);
+        let admitted = index
+            .search_with_ef_where(&query, 1, 3, &|id| id != nearest)
+            .await
+            .unwrap();
+        assert_eq!(admitted[0].id, entry);
+
+        let graph = index.search_with_ef(&query, 1, 2).await.unwrap();
+        assert_eq!(graph[0].id, entry);
+
+        let mut meta = index.store().get_meta().await.unwrap().unwrap();
+        meta.live = 0;
+        meta.waste = 0;
+        meta.rebuilds = 0;
+        index.store_mut().put_meta(meta).await.unwrap();
+        let legacy = index.search_with_ef(&query, 1, 3).await.unwrap();
+        assert_eq!(legacy[0].id, entry);
+    })
+    .unwrap();
+}
