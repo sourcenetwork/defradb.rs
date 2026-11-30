@@ -83,7 +83,7 @@
 \*   crates/database/p2p/src/sync/coordinator/broadcast.rs  SyncCoordinator::push_jobs (a chunk's
 \*                                                     push follows its article's; ChunkFollow.tla)
 \*   crates/database/db/src/chunk/sync/write.rs       ChunkWrites::create (unsigned chunk blocks)
-\*   crates/database/db/src/block/builder/write.rs    compute_document_blocks (the DocID is the first block's CID)
+\*   crates/database/db/src/block/builder/compute.rs    compute_document_blocks (the DocID is the first block's CID)
 \*   crates/engine/query/src/plan/chunk_once.rs       shown_copy (a reader shows the smallest DocID of a hash)
 \*   crates/engine/query/src/plan/chunk_gate.rs       ChunkGate::allows (the query's read gate asks shown_copy)
 \* The deleted-parent guard, the read-time hash check and races with a reader are

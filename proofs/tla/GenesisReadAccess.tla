@@ -14,9 +14,11 @@
 \* owner revoked.
 \*
 \* The code: genesis_reader and register_signed_genesis in
-\* crates/database/db/src/merge/merge_handler/genesis_access.rs, called from
-\* process_linked_field_blocks (composite_fields.rs) and the registration in
-\* composite_persist.rs.
+\* `crates/database/db/src/merge/merge_handler/genesis_access.rs`.
+\* process_linked_field_blocks is in
+\* `crates/database/db/src/merge/merge_handler/composite_fields.rs`.
+\* persist_merged_document is in
+\* `crates/database/db/src/merge/merge_handler/composite_persist.rs`.
 \* Only the standard operators on numbers are used.
 EXTENDS Naturals
 
