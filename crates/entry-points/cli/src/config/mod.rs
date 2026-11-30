@@ -28,7 +28,9 @@ pub use sections::{
     AcpConfig, ApiConfig, DatastoreConfig, EmbeddingConfig, KeyringConfig, LogConfig, NetConfig,
     NetworkSecretHex,
 };
-pub use types::{AcpDocumentType, DatastoreType, LogFormat, LogLevel, LogOutput, TransportType};
+pub use types::{
+    AcpDocumentType, DatastoreType, LogFormat, LogLevel, LogOutput, StoreProfile, TransportType,
+};
 pub use workers::WorkersConfig;
 // KeyringBackend is available but not currently used externally
 #[allow(unused_imports)]
@@ -129,6 +131,10 @@ impl Config {
         self.acp.validate()?;
         self.retry_schedule()?;
         self.workers.validate()?;
+        self.datastore
+            .store_tuning()
+            .validate()
+            .map_err(|error| Error::InvalidConfig(error.to_string()))?;
         Ok(())
     }
 

@@ -238,6 +238,22 @@ fn valuelogfilesize_is_not_serialized_into_generated_config() {
 }
 
 #[test]
+fn generated_config_documents_store_tuning_keys() {
+    let yaml = serde_yaml::to_string(&DatastoreConfig::default()).expect("serializes");
+    for key in [
+        "store_profile: server",
+        "memory_budget: null",
+        "block_cache_size: null",
+        "write_buffer_size: null",
+    ] {
+        assert!(
+            yaml.contains(key),
+            "generated config is missing {key}:\n{yaml}"
+        );
+    }
+}
+
+#[test]
 fn test_api_config_reads_query_max_fragment_nesting_from_yaml() {
     let config: ApiConfig =
         serde_yaml::from_str("query_max_fragment_nesting: 64\n").expect("api config loads");

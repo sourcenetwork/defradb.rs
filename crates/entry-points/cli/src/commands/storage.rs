@@ -33,7 +33,7 @@ impl StorageArgs {
             config.data_path(),
             crate::commands::start::Node::encryption_options(
                 config,
-                storage::RegolithStoreOptions::default(),
+                crate::commands::start::regolith_options(config)?,
                 false,
             )?,
         )?;

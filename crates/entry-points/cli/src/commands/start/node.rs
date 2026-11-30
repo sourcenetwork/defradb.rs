@@ -345,7 +345,11 @@ impl Node {
                 info!("Using in-memory datastore");
                 let options = Self::encryption_options(
                     &config,
-                    storage::RegolithStoreOptions::memory().placed_on(&pool),
+                    config
+                        .datastore
+                        .store_tuning()
+                        .memory_options()?
+                        .placed_on(&pool),
                     true,
                 )?;
                 let backend = storage::RegolithStore::open_with_options("memory", options)?;
@@ -379,7 +383,7 @@ impl Node {
                     config.data_path(),
                     Self::encryption_options(
                         &config,
-                        regolith_options(&config).placed_on(&pool),
+                        regolith_options(&config)?.placed_on(&pool),
                         true,
                     )?,
                 )?;
@@ -436,13 +440,16 @@ impl Node {
 /// Go wires `--valuelogfilesize` to Badger's `ValueLogFileSize`. regolith's
 /// nearest equivalent is the compaction output target, so that is where it
 /// lands.
-fn regolith_options(config: &Config) -> storage::RegolithStoreOptions {
-    let mut opts =
-        storage::RegolithStoreOptions::default().with_durability(config.datastore.durability);
+pub(crate) fn regolith_options(config: &Config) -> Result<storage::RegolithStoreOptions> {
+    let mut opts = config
+        .datastore
+        .store_tuning()
+        .options_for_profile(config.datastore.store_profile.into())?
+        .with_durability(config.datastore.durability);
     if let Some(bytes) = config.datastore.valuelogfilesize {
         opts.engine = opts.engine.target_file_size(bytes);
     }
-    opts
+    Ok(opts)
 }
 
 /// Message to log when the flag was set but cannot be honoured. Accepting
@@ -486,7 +493,8 @@ mod valuelogfilesize_tests {
     /// options, not merely land in the config struct.
     #[test]
     fn an_explicitly_set_value_reaches_the_engine() {
-        let opts = regolith_options(&config_with(DatastoreType::Regolith, Some(4 * 1024 * 1024)));
+        let opts =
+            regolith_options(&config_with(DatastoreType::Regolith, Some(4 * 1024 * 1024))).unwrap();
         assert_eq!(opts.engine.get_target_file_size(), 4 * 1024 * 1024);
     }
 
@@ -498,7 +506,7 @@ mod valuelogfilesize_tests {
         let expected = storage::RegolithStoreOptions::default()
             .engine
             .get_target_file_size();
-        let opts = regolith_options(&config_with(DatastoreType::Regolith, None));
+        let opts = regolith_options(&config_with(DatastoreType::Regolith, None)).unwrap();
         assert_eq!(opts.engine.get_target_file_size(), expected);
     }
 }

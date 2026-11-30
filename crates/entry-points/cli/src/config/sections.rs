@@ -13,7 +13,8 @@ use storage::backends::DurabilityMode;
 
 use super::iroh_relay_server::IrohRelayServerConfig;
 use super::types::{
-    AcpDocumentType, DatastoreType, KeyringBackend, LogFormat, LogLevel, LogOutput, TransportType,
+    AcpDocumentType, DatastoreType, KeyringBackend, LogFormat, LogLevel, LogOutput, StoreProfile,
+    TransportType,
 };
 use crate::error::{Error, Result};
 
@@ -245,6 +246,8 @@ impl Default for EmbeddingConfig {
 #[serde(default)]
 pub struct DatastoreConfig {
     pub store: DatastoreType,
+    /// Store sizing profile when no explicit tuning replaces a value.
+    pub store_profile: StoreProfile,
     pub path: String,
     pub max_txn_retries: u32,
     /// Datastore value log file size in bytes. Set only by `--valuelogfilesize`.
@@ -262,6 +265,14 @@ pub struct DatastoreConfig {
     /// key being written again, so the ambiguity cannot recur.
     #[serde(skip)]
     pub valuelogfilesize: Option<u64>,
+    /// Total bytes for the store's block cache and six reserved write buffers.
+    /// `None` keeps the selected profile's own sizing.
+    pub memory_budget: Option<u64>,
+    /// Block-cache size in bytes, applied after the profile and memory budget.
+    pub block_cache_size: Option<u64>,
+    /// One write buffer's size in bytes, applied after the profile and memory
+    /// budget.
+    pub write_buffer_size: Option<u64>,
     pub no_encryption: bool,
     pub no_searchable_encryption: bool,
     pub no_signing: bool,
@@ -294,9 +305,13 @@ impl Default for DatastoreConfig {
     fn default() -> Self {
         Self {
             store: DatastoreType::Regolith,
+            store_profile: StoreProfile::Server,
             path: "data".to_string(),
             max_txn_retries: 5,
             valuelogfilesize: None,
+            memory_budget: None,
+            block_cache_size: None,
+            write_buffer_size: None,
             no_encryption: false,
             no_searchable_encryption: false,
             no_signing: false,
@@ -304,6 +319,17 @@ impl Default for DatastoreConfig {
             durability: DurabilityMode::default(),
             max_merge_depth: default_max_merge_depth(),
             at_rest_encryption: false,
+        }
+    }
+}
+
+impl DatastoreConfig {
+    /// The engine-neutral store tuning named by this config section.
+    pub fn store_tuning(&self) -> storage::StoreTuning {
+        storage::StoreTuning {
+            memory_budget_bytes: self.memory_budget,
+            block_cache_bytes: self.block_cache_size,
+            write_buffer_bytes: self.write_buffer_size,
         }
     }
 }

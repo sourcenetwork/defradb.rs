@@ -21,6 +21,7 @@ use crate::error::{Error, Result};
 use identity::Identity;
 use storage::backends::DurabilityMode;
 
+pub(crate) use node::regolith_options;
 pub use node::Node;
 pub use pool_args::{StartCommand, WorkerArgs};
 
@@ -53,9 +54,25 @@ pub struct StartArgs {
     #[arg(long)]
     pub store: Option<String>,
 
+    /// Store sizing profile: server, embedded or wasm
+    #[arg(long)]
+    pub store_profile: Option<String>,
+
     /// Specify the datastore value log file size (in bytes)
     #[arg(long)]
     pub valuelogfilesize: Option<u64>,
+
+    /// Total store memory budget in bytes; divides the block cache and six write buffers
+    #[arg(long, value_name = "BYTES")]
+    pub store_memory_budget: Option<u64>,
+
+    /// Store block-cache size in bytes; zero disables the cache
+    #[arg(long, value_name = "BYTES")]
+    pub store_block_cache_size: Option<u64>,
+
+    /// Store write-buffer size in bytes
+    #[arg(long, value_name = "BYTES")]
+    pub store_write_buffer_size: Option<u64>,
 
     /// Listen addresses for the p2p network (formatted as a libp2p MultiAddr)
     #[arg(long, value_delimiter = ',')]
@@ -533,8 +550,20 @@ impl StartArgs {
         if let Some(ref store) = self.store {
             config.datastore.store = store.parse()?;
         }
+        if let Some(ref profile) = self.store_profile {
+            config.datastore.store_profile = profile.parse()?;
+        }
         if let Some(size) = self.valuelogfilesize {
             config.datastore.valuelogfilesize = Some(size);
+        }
+        if let Some(bytes) = self.store_memory_budget {
+            config.datastore.memory_budget = Some(bytes);
+        }
+        if let Some(bytes) = self.store_block_cache_size {
+            config.datastore.block_cache_size = Some(bytes);
+        }
+        if let Some(bytes) = self.store_write_buffer_size {
+            config.datastore.write_buffer_size = Some(bytes);
         }
         if let Some(ref addrs) = self.p2paddr {
             config.net.p2p_addresses = addrs.clone();
@@ -700,6 +729,11 @@ impl StartArgs {
             config.embedding.api_key_env = api_key_env.clone();
         }
         config.api.validate()?;
+        config
+            .datastore
+            .store_tuning()
+            .validate()
+            .map_err(|error| Error::InvalidConfig(error.to_string()))?;
         config.retry_schedule()?;
         Ok(())
     }

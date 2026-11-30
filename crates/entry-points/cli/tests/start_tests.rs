@@ -17,7 +17,11 @@ fn default_start_args() -> StartArgs {
         peers: None,
         max_txn_retries: None,
         store: None,
+        store_profile: None,
         valuelogfilesize: None,
+        store_memory_budget: None,
+        store_block_cache_size: None,
+        store_write_buffer_size: None,
         p2paddr: None,
         no_p2p: None,
         allowed_origins: None,
@@ -150,7 +154,11 @@ fn test_apply_to_config_all_flags() {
         peers: Some(vec!["peer1".to_string(), "peer2".to_string()]),
         max_txn_retries: Some(10),
         store: Some("memory".to_string()),
+        store_profile: Some("embedded".to_string()),
         valuelogfilesize: Some(2 << 30),
+        store_memory_budget: Some(64 * 1024 * 1024),
+        store_block_cache_size: Some(8 * 1024 * 1024),
+        store_write_buffer_size: Some(2 * 1024 * 1024),
         p2paddr: Some(vec!["/ip4/0.0.0.0/tcp/4001".to_string()]),
         no_p2p: Some(true),
         allowed_origins: Some(vec!["http://localhost:3000".to_string()]),
@@ -247,7 +255,14 @@ fn test_apply_to_config_all_flags() {
     assert_eq!(config.net.peers, vec!["peer1", "peer2"]);
     assert_eq!(config.datastore.max_txn_retries, 10);
     assert_eq!(config.datastore.store, DatastoreType::Memory);
+    assert_eq!(
+        config.datastore.store_profile,
+        cli::config::StoreProfile::Embedded
+    );
     assert_eq!(config.datastore.valuelogfilesize, Some(2 << 30));
+    assert_eq!(config.datastore.memory_budget, Some(64 * 1024 * 1024));
+    assert_eq!(config.datastore.block_cache_size, Some(8 * 1024 * 1024));
+    assert_eq!(config.datastore.write_buffer_size, Some(2 * 1024 * 1024));
     assert_eq!(config.datastore.durability, DurabilityMode::Eventual);
     assert_eq!(config.net.p2p_addresses, vec!["/ip4/0.0.0.0/tcp/4001"]);
     assert!(config.net.p2p_disabled);
@@ -356,7 +371,11 @@ fn orbis_service_identity_is_absent_without_the_flag() {
 const STORAGE_START_FLAGS: &[&str] = &[
     "max-txn-retries",
     "store",
+    "store-profile",
     "valuelogfilesize",
+    "store-memory-budget",
+    "store-block-cache-size",
+    "store-write-buffer-size",
     "no-encryption",
     "default-key-type",
     "no-searchable-encryption",

@@ -2,6 +2,26 @@
 
 Requirements that start in defradb.rs rather than in a Go integration test.
 
+# `defra.storage`: Store sizing
+
+- **Parents:** ["defra"]
+
+How operators size the persistent store without selecting engine-specific names.
+
+# `defra.storage.tuning`: Store tuning surface
+
+- **Parents:** ["defra.storage"]
+- **Scenarios:** ["node::storage_tuning::store_tuning_flags_reach_the_config", "node::storage_tuning::store_tuning_flags_are_in_start_help", "node::storage_tuning::store_tuning_config_keys_are_read_from_yaml"]
+
+`defradb start` exposes `--store-profile`, `--store-memory-budget`, `--store-block-cache-size` and `--store-write-buffer-size` in its help. The same settings are read from `datastore.store_profile`, `datastore.memory_budget`, `datastore.block_cache_size` and `datastore.write_buffer_size` in `config.yaml`. The profile is `server` by default and also accepts `embedded` and `wasm`; when no tuning field is set, the selected profile's block cache, write buffer and related values stay unchanged. A memory budget is divided with half for the block cache and one sixteenth of the total for each of six reserved write buffers, with one write buffer capped at 64 MiB; cached table index and filter blocks count against the cache. Explicit block-cache and write-buffer sizes are applied after the budget division.
+
+# `defra.storage.tuning.validation`: Store tuning validation
+
+- **Parents:** ["defra.storage"]
+- **Scenarios:** ["node::storage_tuning::an_invalid_store_memory_budget_names_the_minimum", "node::storage_tuning::a_zero_write_buffer_is_refused", "node::storage_tuning::overrides_must_fit_the_memory_budget"]
+
+A store memory budget below 16 MiB is refused with `invalid config: store memory budget <bytes> bytes is below the minimum of 16777216 bytes`. A zero write buffer is refused with `invalid config: store write buffer size must be greater than 0 bytes`. A budget that cannot hold its block cache plus six write buffers is refused with `invalid config: store memory budget <budget> bytes cannot hold a <cache>-byte block cache and six <write>-byte write buffers`.
+
 # `defra.index`: Secondary indexes
 
 - **Parents:** ["defra"]

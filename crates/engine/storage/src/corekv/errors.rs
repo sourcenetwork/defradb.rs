@@ -169,6 +169,10 @@ pub enum Error {
     #[error("{0}")]
     Other(String),
 
+    /// Store sizing values cannot produce a usable engine configuration.
+    #[error("{0}")]
+    InvalidStoreTuning(String),
+
     #[error("projection requires a prepared ACP observation")]
     ProjectionAcpInput(ProjectionAcpInput),
 }

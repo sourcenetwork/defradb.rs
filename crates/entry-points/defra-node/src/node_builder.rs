@@ -19,6 +19,8 @@ use crate::TelemetryHandle;
 use crate::{AccessHooks, P2PConfig};
 use crate::{Error, QueryLimits, Result};
 
+pub use storage::StoreProfile;
+
 /// Selects which persistent storage backend to use when `data_path` is set.
 #[derive(Debug, Clone, Copy, Default)]
 #[non_exhaustive]
@@ -27,19 +29,6 @@ pub enum StorageBackend {
     /// stays on the builder and a later variant does not churn it.
     #[default]
     Regolith,
-}
-
-/// The sizing profile regolith opens a store with, when no explicit options
-/// are given.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum StoreProfile {
-    /// `RegolithStoreOptions::default()`, sized for a server.
-    #[default]
-    Server,
-    /// `RegolithStoreOptions::embedded()`, sized for a 1-4 MiB working set, as a
-    /// phone or other embedded host has to live inside.
-    Embedded,
 }
 
 /// Builder for constructing an `Node`. Its setters fill in a
@@ -51,6 +40,7 @@ pub struct NodeBuilder {
     data_path: Option<PathBuf>,
     storage_backend: StorageBackend,
     storage_profile: StoreProfile,
+    store_tuning: storage::StoreTuning,
     storage_durability: storage::backends::DurabilityMode,
     regolith_options: Option<storage::RegolithStoreOptions>,
     embedding_url: Option<String>,
@@ -87,14 +77,14 @@ pub struct NodeBuilder {
 fn resolve_regolith_options(
     explicit: Option<storage::RegolithStoreOptions>,
     profile: StoreProfile,
+    tuning: storage::StoreTuning,
     durability: storage::backends::DurabilityMode,
-) -> storage::RegolithStoreOptions {
-    explicit
-        .unwrap_or_else(|| match profile {
-            StoreProfile::Server => storage::RegolithStoreOptions::default(),
-            StoreProfile::Embedded => storage::RegolithStoreOptions::embedded(),
-        })
-        .with_durability(durability)
+) -> Result<storage::RegolithStoreOptions> {
+    let options = match explicit {
+        Some(options) => options,
+        None => tuning.options_for_profile(profile)?,
+    };
+    Ok(options.with_durability(durability))
 }
 
 /// The builder's at-rest keys, current and previous, installed on `options`.
@@ -198,6 +188,33 @@ impl NodeBuilder {
     /// is set here.
     pub fn with_regolith_options(mut self, options: storage::RegolithStoreOptions) -> Self {
         self.regolith_options = Some(options);
+        self
+    }
+
+    /// Set the engine-neutral store tuning applied over the selected
+    /// [`StoreProfile`]. Explicit [`NodeBuilder::with_regolith_options`] win
+    /// over this tuning.
+    pub fn with_store_tuning(mut self, tuning: storage::StoreTuning) -> Self {
+        self.store_tuning = tuning;
+        self
+    }
+
+    /// Bound the store's block cache and write buffers by `bytes`, using the
+    /// default budget division. This is applied over the selected profile.
+    pub fn with_store_memory_budget(mut self, bytes: u64) -> Self {
+        self.store_tuning.memory_budget_bytes = Some(bytes);
+        self
+    }
+
+    /// Override the store's block-cache size in bytes. Zero disables it.
+    pub fn with_store_block_cache_size(mut self, bytes: u64) -> Self {
+        self.store_tuning.block_cache_bytes = Some(bytes);
+        self
+    }
+
+    /// Override the size of one store write buffer in bytes.
+    pub fn with_store_write_buffer_size(mut self, bytes: u64) -> Self {
+        self.store_tuning.write_buffer_bytes = Some(bytes);
         self
     }
 
@@ -803,8 +820,9 @@ impl NodeBuilder {
                 resolve_regolith_options(
                     self.regolith_options.clone(),
                     self.storage_profile,
+                    self.store_tuning,
                     self.storage_durability,
-                )
+                )?
                 .placed_on(pool)
                 .with_crdts(crdts),
                 self.at_rest_encryption_key,
@@ -819,7 +837,8 @@ impl NodeBuilder {
             storage::RegolithStore::open_with_options(
                 "memory",
                 with_at_rest_keys(
-                    storage::RegolithStoreOptions::memory()
+                    self.store_tuning
+                        .memory_options()?
                         .placed_on(pool)
                         .with_crdts(crdts),
                     self.at_rest_encryption_key,
@@ -853,8 +872,10 @@ mod tests {
         let resolved = super::resolve_regolith_options(
             None,
             super::StoreProfile::Embedded,
+            storage::StoreTuning::default(),
             storage::backends::DurabilityMode::Immediate,
-        );
+        )
+        .unwrap();
 
         assert_eq!(resolved.engine.get_write_buffer_size(), 256 * 1024);
         assert_eq!(resolved.engine.get_block_cache_size(), 0);
@@ -865,8 +886,10 @@ mod tests {
         let resolved = super::resolve_regolith_options(
             None,
             super::StoreProfile::Server,
+            storage::StoreTuning::default(),
             storage::backends::DurabilityMode::Immediate,
-        );
+        )
+        .unwrap();
         let server = storage::RegolithStoreOptions::default();
 
         assert_eq!(
@@ -884,14 +907,31 @@ mod tests {
         let resolved = super::resolve_regolith_options(
             Some(storage::RegolithStoreOptions::embedded()),
             super::StoreProfile::Server,
+            storage::StoreTuning::default(),
             storage::backends::DurabilityMode::Eventual,
-        );
+        )
+        .unwrap();
         let expected = storage::RegolithStoreOptions::embedded()
             .with_durability(storage::backends::DurabilityMode::Eventual);
 
         assert_eq!(resolved.engine.get_write_buffer_size(), 256 * 1024);
         assert_eq!(resolved.engine.get_block_cache_size(), 0);
         assert_eq!(format!("{resolved:?}"), format!("{expected:?}"));
+    }
+
+    #[test]
+    fn store_tuning_is_applied_over_the_profile() {
+        let resolved = super::resolve_regolith_options(
+            None,
+            super::StoreProfile::Embedded,
+            storage::StoreTuning::default().with_memory_budget_bytes(64 * 1024 * 1024),
+            storage::backends::DurabilityMode::Immediate,
+        )
+        .unwrap();
+
+        assert_eq!(resolved.engine.get_block_cache_size(), 32 * 1024 * 1024);
+        assert_eq!(resolved.engine.get_write_buffer_size(), 4 * 1024 * 1024);
+        assert!(resolved.engine.get_cache_index_and_filter_blocks());
     }
 
     #[test]
