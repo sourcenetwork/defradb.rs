@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-e9ed8a54.js";
+            window.path_to_searchindex_js = "searchindex-eb42c12f.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-88eb4745.js"></script>
@@ -3434,7 +3434,7 @@ pushes), with its own revocation, modelled in <a href="https://github.com/source
 <h2 id="budgets-end-to-end"><a class="header" href="#budgets-end-to-end">Budgets, end to end</a></h2>
 <p>Backpressure is a property of the whole path, not a per-queue setting: bounded push
 queues (items and bytes), per-peer rate limits, bounded concurrent fetches, CAR caps
-(10,000 blocks / 16 MiB), doc-sync request caps (1000 IDs), pooled and persisted
+(10,000 blocks / 60 MiB of block payload), doc-sync request caps (1000 IDs), pooled and persisted
 pending-DAG storage, and the retry sweep on a fixed interval. Overload at the network
 edge waits on a semaphore; overload inside the node surfaces as queue depth, never as
 unbounded memory.</p>
