@@ -1,8 +1,9 @@
 use std::collections::VecDeque;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rapidhash::RapidHashSet;
+use regolith::sync::Atom;
 
 use crate::error::{Error, Result};
 use crate::message::{DocSyncReply, DocSyncRequest, MAX_DOC_IDS};
@@ -178,7 +179,7 @@ impl TimedExpectation {
 /// A bounded record of sent requests whose replies have not arrived.
 #[derive(Default)]
 pub(crate) struct DocSyncRequestTable {
-    requests: Mutex<VecDeque<TimedExpectation>>,
+    requests: Atom<VecDeque<Arc<TimedExpectation>>>,
 }
 
 impl DocSyncRequestTable {
@@ -189,33 +190,49 @@ impl DocSyncRequestTable {
         message_id: String,
         expectation: DocSyncExpectation,
     ) -> bool {
-        let mut requests = self.requests.lock().unwrap_or_else(PoisonError::into_inner);
-        let now = Instant::now();
-        Self::prune_expired(&mut requests, now);
-        requests.retain(|entry| !entry.matches(&peer_id, &message_id));
-        let evicted = requests.len() == MAX_TRACKED_DOC_SYNC_REQUESTS;
-        if evicted {
-            requests.pop_front();
-        }
-        requests.push_back(TimedExpectation {
-            peer_id,
-            message_id,
-            expectation,
-            inserted_at: now,
+        let mut evicted = false;
+        self.requests.rcu(|current| {
+            let mut requests = current.clone();
+            let now = Instant::now();
+            Self::prune_expired(&mut requests, now);
+            requests.retain(|entry| !entry.matches(&peer_id, &message_id));
+            evicted = requests.len() == MAX_TRACKED_DOC_SYNC_REQUESTS;
+            if evicted {
+                requests.pop_front();
+            }
+            requests.push_back(Arc::new(TimedExpectation {
+                peer_id: peer_id.clone(),
+                message_id: message_id.clone(),
+                expectation: expectation.clone(),
+                inserted_at: now,
+            }));
+            requests
         });
         evicted
     }
 
     pub(crate) fn take(&self, peer_id: &PeerId, message_id: &str) -> Option<DocSyncExpectation> {
-        let mut requests = self.requests.lock().unwrap_or_else(PoisonError::into_inner);
-        Self::prune_expired(&mut requests, Instant::now());
-        let index = requests
-            .iter()
-            .position(|entry| entry.matches(peer_id, message_id))?;
-        requests.remove(index).map(|entry| entry.expectation)
+        if !self.requests.peek(|requests| {
+            requests
+                .iter()
+                .any(|entry| entry.matches(peer_id, message_id))
+        }) {
+            return None;
+        }
+        let mut removed = None;
+        self.requests.rcu(|current| {
+            let mut requests = current.clone();
+            Self::prune_expired(&mut requests, Instant::now());
+            removed = requests
+                .iter()
+                .position(|entry| entry.matches(peer_id, message_id))
+                .and_then(|index| requests.remove(index));
+            requests
+        });
+        removed.map(|entry| entry.expectation.clone())
     }
 
-    fn prune_expired(requests: &mut VecDeque<TimedExpectation>, now: Instant) {
+    fn prune_expired(requests: &mut VecDeque<Arc<TimedExpectation>>, now: Instant) {
         while requests
             .front()
             .is_some_and(|entry| now.duration_since(entry.inserted_at) > DOC_SYNC_EXPECTATION_TTL)

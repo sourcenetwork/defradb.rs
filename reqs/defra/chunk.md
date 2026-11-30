@@ -315,14 +315,14 @@ Two nodes with KMS share an article whose `body` is encrypted. While disconnecte
 - **Parents:** ["defra.chunk.replicate"]
 - **Scenarios:** ["chunk::replicate_doc_sync::a_document_sync_brings_the_parents_chunks", "chunk::replicate_doc_sync::an_article_with_more_chunks_than_the_request_limit_syncs"]
 
-A second node that syncs one article by its docID from the first gets the article and exactly its chunks in `Article__body_chunk`. The reply names the chunks only when they carry vectors or the text is encrypted, since the second node's merge makes the others itself. So an article of twelve chunks syncs from a node whose doc sync request limit is ten. Chunks with vectors or of an encrypted text count against that limit with the documents asked for, each once, and a request past it is refused with `DocSyncRequest with its documents' chunks exceeds the limit of <limit> doc IDs`.
+A second node that syncs one article by its docID from the first gets the article and exactly its chunks in `Article__body_chunk`. The reply names the chunks only when they carry vectors or the text is encrypted, since the second node's merge makes the others itself. A paged request is bounded by its requested document IDs and serves those followers on subsequent pages. An unpaged request counts the requested documents and their followers once each. If their combined count exceeds the limit, it is refused with `DocSyncRequest with its documents' chunks exceeds the limit of <limit> doc IDs`.
 
 # `defra.chunk.replicate.doc_sync_many`: A document sync pages an article's many chunks
 
 - **Parents:** ["defra.chunk.replicate"]
 - **Scenarios:** ["chunk::replicate_doc_sync_many::a_document_sync_pages_an_article_with_many_chunks"]
 
-A second node that syncs an article with 1001 chunks receives the article and every chunk within 30 seconds. The paging tests verify that the first page carries the requested documents and that the follower pages return each candidate once.
+A second node that syncs an encrypted article with 33 chunks against a 16-document reply limit receives the article and every chunk within 30 seconds, including the source document at the end of the follower list. `two_stream_doc_sync_pages_followers_at_the_wire_limit` verifies that the requester accepts every page and sees each document once when the configured limit exceeds the wire limit.
 
 # `defra.chunk.replicate.filtered`: A filtered replicator ships a matching parent's chunks
 
