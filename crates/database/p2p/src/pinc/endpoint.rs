@@ -29,6 +29,7 @@ use super::admission::Allowlist;
 use super::command::{Command, Reply};
 use super::config::PincEndpointConfig;
 use super::directory::PeerDirectory;
+use super::disconnect_gate::{DisconnectGate, PincAdmission};
 use super::hub::{hubs, limits};
 use super::inbound_budget::InboundBudget;
 use super::reply_table::ReplyTable;
@@ -52,6 +53,24 @@ pub(super) const REPLY_DEADLINE: Duration = Duration::from_secs(60);
 /// How often owed replies past their deadline are reset.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(5);
 pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// The close code of a `DisconnectPeers`: the peer reads the hang-up as
+/// deliberate and keeps this node quiet (#3510). Distinct from pinc's DENIED
+/// (3) and BUSY (0x42), and from 0, which every other close and a drop carry.
+pub(super) const CLOSE_DISCONNECTED: u64 = 8;
+
+/// Whether `connection` ended because its peer ran `DisconnectPeers`.
+pub(super) fn hung_up_on<H>(connection: &Connection<H>) -> bool
+where
+    H: Hosted,
+{
+    matches!(
+        connection.close_reason().map(|error| error.kind()),
+        Some(pinc::ErrorKind::Closed {
+            code: CLOSE_DISCONNECTED,
+            by_peer: true,
+        })
+    )
+}
 
 pub type EventSender = DispatchSender<TransportEvent<PincResponseToken>>;
 pub type EventReceiver = crate::sync::DispatchReceiver<TransportEvent<PincResponseToken>>;
@@ -155,6 +174,7 @@ async fn run(
             .local_addr()
             .map_err(|error| Error::Transport(format!("pinc socket has no address: {error}")))?;
         let allowlist = Allowlist::from_config(&config.allowlist)?;
+        let gate = DisconnectGate::default();
         let directory = PeerDirectory::default();
         let hubs = hubs(&config.hubs)?;
         let ep = pinc::Pinc::builder()
@@ -165,15 +185,18 @@ async fn run(
             .limits(limits(config.max_connections))
             .relays(hubs)
             .discovery(pinc::Records::new(directory.clone()))
-            .acp(allowlist.clone())
+            .acp(PincAdmission {
+                allowlist: allowlist.clone(),
+                gate: gate.clone(),
+            })
             .build_io(NucleiIo {
                 socket: Rc::new(socket),
             })
             .map_err(|error| pinc_error("pinc endpoint", error))?;
-        Ok::<_, Error>((ep, allowlist, directory, !config.hubs.is_empty()))
+        Ok::<_, Error>((ep, allowlist, gate, directory, !config.hubs.is_empty()))
     }
     .await;
-    let (ep, allowlist, directory, has_hubs) = match built {
+    let (ep, allowlist, gate, directory, has_hubs) = match built {
         Ok(built) => built,
         Err(error) => {
             let _ = ready.send(Err(error));
@@ -186,6 +209,7 @@ async fn run(
         events,
         commands,
         allowlist,
+        gate,
         directory,
         identity: config.node_identity.clone(),
         peers: RefCell::new(RapidHashMap::new()),
@@ -224,6 +248,8 @@ pub(super) struct Node<H: Hosted + 'static> {
     pub(super) events: EventSender,
     pub(super) commands: mpsc::Sender<Command>,
     pub(super) allowlist: Allowlist,
+    /// The peers `DisconnectPeers` keeps away, on this side and the other's.
+    pub(super) gate: DisconnectGate,
     pub(super) directory: PeerDirectory,
     pub(super) identity: Option<Arc<identity::RawIdentity>>,
     pub(super) peers: RefCell<RapidHashMap<NodeId, Vec<Link<H>>>>,
@@ -340,8 +366,13 @@ impl<H: Hosted + 'static> Node<H> {
     async fn accept_loop(self: Rc<Self>) {
         while let Some(incoming) = self.ep.accept().await {
             let connection = incoming.into_connection();
-            // pinc asked the allowlist and the revocation bar before the
-            // session came up; nothing refused reaches here.
+            // pinc asked the allowlist, the revocation bar and the disconnect
+            // gate before the session came up; nothing refused reaches here.
+            // A peer this node kept quiet dialed it: it lifted its own
+            // disconnect, so this node may dial it again.
+            if self.gate.clear_quiet(&connection.remote()) {
+                self.ep.admission_changed(&connection.remote());
+            }
             self.connected(connection).await;
         }
     }
@@ -442,6 +473,15 @@ impl<H: Hosted + 'static> Node<H> {
         }
     }
 
+    /// Whether `peer` has a link newer than connection `serial`: it came
+    /// back after that connection, so the connection's end is history.
+    pub(super) fn has_newer_link(&self, peer: &NodeId, serial: u64) -> bool {
+        self.peers
+            .borrow()
+            .get(peer)
+            .is_some_and(|links| links.iter().any(|link| link.serial > serial))
+    }
+
     /// A live connection to `peer`, if one is held.
     pub(super) fn link(&self, peer: &NodeId) -> Option<Connection<H>> {
         self.peers.borrow().get(peer).and_then(|links| {
@@ -502,11 +542,23 @@ impl<H: Hosted + 'static> Node<H> {
             Command::Dial {
                 peer_id,
                 addrs,
+                explicit,
                 reply,
             } => {
                 let dialer = Rc::clone(&self);
                 self.run_or_busy(reply, async move {
                     let peer = node_id(&peer_id)?;
+                    if explicit {
+                        if dialer.gate.lift(&peer) {
+                            // The gate's answer changed: pinc drops the
+                            // answer it cached for the peer.
+                            dialer.ep.admission_changed(&peer);
+                        }
+                    } else if !dialer.gate.may_dial(&peer) {
+                        return Err(Error::Dial(format!(
+                            "peer {peer_id} was explicitly disconnected"
+                        )));
+                    }
                     dialer
                         .connection(&peer, socket_addrs(&addrs))
                         .await
@@ -516,12 +568,15 @@ impl<H: Hosted + 'static> Node<H> {
             Command::Disconnect { peer_id, reply } => {
                 let result = match node_id(&peer_id) {
                     Ok(peer) => {
-                        self.close_links(&peer).await;
+                        self.hang_up(&peer).await;
                         Ok(())
                     }
                     Err(error) => Err(error),
                 };
                 let _ = reply.send(result);
+            }
+            Command::DisconnectGate { reply } => {
+                let _ = reply.send(Ok(self.gate.snapshot()));
             }
             Command::AllowPeer {
                 peer_id,
@@ -778,6 +833,28 @@ impl<H: Hosted + 'static> Node<H> {
         self.allowlist.remove(peer);
         self.close_links(peer).await;
         Ok(())
+    }
+
+    /// Hang up on `peer` on purpose: block it, and close its links with
+    /// [`CLOSE_DISCONNECTED`] so the peer keeps this node quiet in turn.
+    /// Idempotent, and blocks the peer with no link up too.
+    async fn hang_up(&self, peer: &NodeId) {
+        if let Some(evicted) = self.gate.block(*peer) {
+            self.ep.admission_changed(&evicted);
+        }
+        let links: Vec<Connection<H>> = self
+            .peers
+            .borrow()
+            .get(peer)
+            .map(|links| links.iter().map(|link| link.connection.clone()).collect())
+            .unwrap_or_default();
+        for connection in links {
+            connection.close(CLOSE_DISCONNECTED).await;
+        }
+        self.close_links(peer).await;
+        // The gate's answer changed: pinc drops the answer it cached, so a
+        // dial decided before the hang-up and landing after it is refused.
+        self.ep.admission_changed(peer);
     }
 
     async fn close_links(&self, peer: &NodeId) {

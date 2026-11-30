@@ -9,18 +9,19 @@ use thiserror::Error;
 
 use crate::{
     chunk_collection_name, CType, ChunkedField, CollectionVersion, FieldKind, CHUNK_HASH_FIELD,
-    CHUNK_SOURCE_FIELD, CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD,
+    CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_FIELD, CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD,
 };
 
 /// Smaller chunks carry too little text to embed or rank well.
 pub const MIN_CHUNK_MAX_CHARS: u32 = 64;
 
 /// The fields a chunk collection's parent writes into every chunk.
-const GENERATED_CHUNK_FIELDS: [&str; 4] = [
+const GENERATED_CHUNK_FIELDS: [&str; 5] = [
     CHUNK_SOURCE_FIELD,
     CHUNK_SOURCE_ID_FIELD,
     CHUNK_TEXT_FIELD,
     CHUNK_HASH_FIELD,
+    CHUNK_SOURCE_CID_FIELD,
 ];
 
 /// A `@chunk` setting no schema could have declared, or one a later version changed.
@@ -35,8 +36,8 @@ pub enum ChunkSettingsError {
     #[error("@chunk is set twice. Field: {field}")]
     DuplicateField { field: String },
 
-    #[error("@chunk is only allowed on a last-writer-wins String field. Field: {field}")]
-    NotLwwString { field: String },
+    #[error("@chunk is only allowed on a String field with the LWW or Text CRDT. Field: {field}")]
+    NotChunkable { field: String },
 
     #[error("@chunk is not allowed in a view. Field: {field}")]
     InView { field: String },
@@ -184,14 +185,17 @@ pub fn chunk_settings_errors(version: &CollectionVersion) -> Vec<ChunkSettingsEr
                 field: field.clone(),
             });
         }
-        let is_lww_string = version
+        let is_chunkable = version
             .field_by_name(&chunked.field_name)
             .is_some_and(|text| {
                 text.kind == FieldKind::string()
-                    && matches!(text.crdt_type, CType::None | CType::LwwRegister)
+                    && matches!(
+                        text.crdt_type,
+                        CType::None | CType::LwwRegister | CType::Text
+                    )
             });
-        if !is_lww_string {
-            errors.push(ChunkSettingsError::NotLwwString {
+        if !is_chunkable {
+            errors.push(ChunkSettingsError::NotChunkable {
                 field: field.clone(),
             });
         }

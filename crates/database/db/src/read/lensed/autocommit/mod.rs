@@ -6,6 +6,7 @@
 mod fetch;
 pub mod migration;
 mod migration_cache;
+mod probe;
 mod scan;
 pub mod stream;
 mod vector;
@@ -184,8 +185,28 @@ impl<S: Store + 'static> DocFetcher for LensedAutoCommitFetcher<S> {
         self.get_by_index_scan_impl(collection_name, params).await
     }
 
+    async fn get_by_index_prefix_with_values(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        prefix_values: &[document::NormalValue],
+    ) -> query::error::Result<Option<Vec<query::fetcher::IndexScanEntry>>> {
+        self.get_by_index_prefix_with_values_impl(collection_name, index_name, prefix_values)
+            .await
+    }
+
     fn supports_index_queries(&self) -> bool {
         true
+    }
+
+    async fn index_prefix_entries(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        prefixes: &[Vec<document::NormalValue>],
+    ) -> query::error::Result<Option<Vec<Vec<query::fetcher::IndexEntryValues>>>> {
+        self.index_prefix_entries_impl(collection_name, index_name, prefixes)
+            .await
     }
 
     async fn estimate_index_scan(
@@ -242,19 +263,11 @@ impl<S: Store + 'static> DocFetcher for LensedAutoCommitFetcher<S> {
         field_name: &str,
         query: &str,
     ) -> query::error::Result<rapidhash::RapidHashMap<String, f64>> {
-        let collection = self
-            .db
-            .get_collection(collection_name)
-            .map_err(|e| query::error::QueryError::execution(format!("db error: {}", e)))?
-            .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
-
         let txn = self.db.new_txn(true).await.map_err(|e| {
             query::error::QueryError::execution(format!("failed to create txn: {}", e))
         })?;
-
-        let datastore = txn.datastore().map_err(|e| {
-            query::error::QueryError::execution(format!("failed to get datastore: {}", e))
-        })?;
+        let (collection, datastore, _) =
+            crate::collection::loader::get_collection_with_lazy_load(&txn, collection_name).await?;
 
         let short_id = collection.resolved_root_id();
         let index_manager = crate::index::IndexManager::from_indexes(
@@ -267,7 +280,7 @@ impl<S: Store + 'static> DocFetcher for LensedAutoCommitFetcher<S> {
             query::error::QueryError::execution(format!("failed to create index manager: {}", e))
         })?;
 
-        let idx_name = crate::index::fulltext_index_name(field_name);
+        let idx_name = collection.fulltext_index_for_query(field_name)?;
         let ft_index = index_manager
             .get_index(&idx_name)
             .and_then(|idx| idx.as_fulltext())

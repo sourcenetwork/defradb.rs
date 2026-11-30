@@ -9,6 +9,7 @@ use db::Error as DbError;
 use query::error::{QueryError, TransactionError};
 use query::executor::TXN_CONFLICT_MESSAGE;
 use query::rest::RestError;
+use query::txn::WriteOutcome;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -27,6 +28,10 @@ pub enum HttpError {
 
     #[error("{TXN_CONFLICT_MESSAGE}")]
     TransactionConflict,
+
+    /// A unique index refused the write: a 409 carrying the unique code.
+    #[error("conflict: {0}")]
+    UniqueViolation(String),
 
     #[error("unprocessable entity: {0}")]
     UnprocessableEntity(String),
@@ -66,6 +71,20 @@ pub enum HttpError {
     /// A create or upsert of a deleted document: Go's 400, with its code.
     #[error("{0}")]
     DocumentDeleted(String),
+
+    /// A write the server knows it did not apply.
+    #[error("{0}")]
+    WriteAborted(Box<HttpError>),
+}
+
+impl HttpError {
+    /// Mark a write refusal whose commit the server knows did not run.
+    pub(crate) fn write_aborted(self) -> Self {
+        match self {
+            Self::StorageFull(_) | Self::Internal(_) | Self::WriteAborted(_) => self,
+            other => Self::WriteAborted(Box::new(other)),
+        }
+    }
 }
 
 /// Error response body matching Go DefraDB format.
@@ -74,14 +93,40 @@ pub struct ErrorResponse {
     pub error: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<WriteOutcome>,
 }
 
 impl IntoResponse for HttpError {
     fn into_response(self) -> Response {
-        let (status, message) = match &self {
+        let (status, message, code, outcome) = self.wire_parts();
+        (
+            status,
+            Json(ErrorResponse {
+                error: message,
+                code,
+                outcome,
+            }),
+        )
+            .into_response()
+    }
+}
+
+impl HttpError {
+    fn wire_parts(
+        &self,
+    ) -> (
+        StatusCode,
+        String,
+        Option<&'static str>,
+        Option<WriteOutcome>,
+    ) {
+        let (status, message) = match self {
             HttpError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg.clone()),
             HttpError::NotFound(msg) => (StatusCode::NOT_FOUND, msg.clone()),
-            HttpError::Conflict(msg) => (StatusCode::CONFLICT, msg.clone()),
+            HttpError::Conflict(msg) | HttpError::UniqueViolation(msg) => {
+                (StatusCode::CONFLICT, msg.clone())
+            }
             HttpError::TransactionConflict => {
                 (StatusCode::CONFLICT, TXN_CONFLICT_MESSAGE.to_owned())
             }
@@ -97,25 +142,29 @@ impl IntoResponse for HttpError {
             HttpError::Refused { message, .. } => (StatusCode::BAD_REQUEST, message.clone()),
             HttpError::DocumentAlreadyExists(msg) => (StatusCode::CONFLICT, msg.clone()),
             HttpError::DocumentDeleted(msg) => (StatusCode::BAD_REQUEST, msg.clone()),
+            HttpError::WriteAborted(inner) => {
+                let (status, message, code, _) = inner.wire_parts();
+                return (status, message, code, Some(WriteOutcome::Aborted));
+            }
         };
 
         let code = match self {
             Self::StorageFull(_) => Some(query::executor::STORAGE_FULL_ERROR_CODE),
-            Self::Refused { code, .. } => Some(code),
+            Self::Refused { code, .. } => Some(*code),
+            Self::UniqueViolation(_) => {
+                Some(query::executor::UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE)
+            }
             Self::DocumentAlreadyExists(_) => {
                 Some(query::executor::DOCUMENT_ALREADY_EXISTS_ERROR_CODE)
             }
             Self::DocumentDeleted(_) => Some(query::executor::DOCUMENT_DELETED_ERROR_CODE),
             _ => None,
         };
-        (
-            status,
-            Json(ErrorResponse {
-                error: message,
-                code,
-            }),
-        )
-            .into_response()
+        let outcome = match self {
+            Self::StorageFull(_) => Some(WriteOutcome::Indeterminate),
+            _ => None,
+        };
+        (status, message, code, outcome)
     }
 }
 
@@ -239,7 +288,6 @@ fn classify_backend_message(message: &str) -> Option<ErrorStatus> {
             "invalid collection name",
             "invalid document",
             "invalid entityset",
-            "filtered truncate is not supported",
             "no sets or deletes are allowed in a read-only transaction",
             "invalid lens configuration",
             "invalid patch",
@@ -269,9 +317,10 @@ fn http_error_from_query_error(err: &QueryError) -> HttpError {
         QueryError::Storage(source) if source.is_storage_full() => HttpError::StorageFull(message),
         QueryError::Storage(source) if source.is_txn_conflict() => HttpError::TransactionConflict,
         QueryError::Storage(source) if source.is_unique_constraint_violation() => {
-            HttpError::Conflict(message)
+            HttpError::UniqueViolation(message)
         }
         QueryError::TransactionConflict(_) => HttpError::TransactionConflict,
+        QueryError::UniqueViolation(_) => HttpError::UniqueViolation(message),
         QueryError::PermissionDenied(_)
         | QueryError::AcpRegistrationFailed { .. }
         | QueryError::AcpCheckFailed { .. }
@@ -295,7 +344,7 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
         error if error.is_storage_full() => HttpError::StorageFull(message),
         DbError::CollectionAlreadyExists(_) => HttpError::Conflict(message),
         DbError::Storage(source) if source.is_txn_conflict() => HttpError::TransactionConflict,
-        error if error.is_unique_constraint_violation() => HttpError::Conflict(message),
+        error if error.is_unique_constraint_violation() => HttpError::UniqueViolation(message),
         DbError::InvalidPatch(_)
         | DbError::InvalidDocument(_)
         | DbError::InvalidCollectionName(_)
@@ -651,6 +700,7 @@ mod storage_failure_tests {
         let response = ErrorResponse {
             error: "failed".into(),
             code: None,
+            outcome: None,
         };
         assert_eq!(
             serde_json::to_value(response).unwrap(),
@@ -664,12 +714,71 @@ mod storage_failure_tests {
         ));
     }
 
+    /// The status, `error` and `code` an error answers with.
+    fn wire(error: HttpError) -> (StatusCode, serde_json::Value) {
+        workers::block_on(async {
+            let response = error.into_response();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            (status, serde_json::from_slice(&bytes).unwrap())
+        })
+        .unwrap()
+    }
+
+    const VIOLATION: &str = "can not index a doc's field(s) that violates unique index";
+
     #[test]
-    fn a_unique_violation_naming_its_writer_is_a_conflict() {
-        let error = DbError::UniqueViolation(
-            "can not index a doc's field(s) that violates unique index".into(),
+    fn a_unique_violation_naming_its_writer_is_a_conflict_with_its_code() {
+        let (status, body) = wire(HttpError::from(DbError::UniqueViolation(VIOLATION.into())));
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"], VIOLATION);
+        assert_eq!(
+            body["code"],
+            query::executor::UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE
         );
-        assert!(matches!(HttpError::from(error), HttpError::Conflict(_)));
+    }
+
+    #[test]
+    fn a_query_unique_violation_is_a_conflict_with_its_code() {
+        let error = DbError::Query(QueryError::UniqueViolation(VIOLATION.into()));
+        let (status, body) = wire(HttpError::from(error));
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"], VIOLATION);
+        assert_eq!(
+            body["code"],
+            query::executor::UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE
+        );
+    }
+
+    #[test]
+    fn a_collection_conflict_carries_no_code() {
+        let (status, body) = wire(HttpError::Conflict("collection already exists".into()));
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(body.get("code").is_none(), "{body}");
+    }
+
+    #[test]
+    fn a_known_write_refusal_carries_aborted() {
+        let (status, body) =
+            wire(HttpError::ServiceUnavailable("database is closed".into()).write_aborted());
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "error": "database is closed",
+                "outcome": "aborted",
+            })
+        );
+    }
+
+    #[test]
+    fn an_uncertain_write_failure_does_not_claim_an_abort() {
+        let (_, body) = wire(HttpError::StorageFull("disk full".into()).write_aborted());
+        assert_eq!(body["outcome"], "indeterminate", "{body}");
+        let (_, body) = wire(HttpError::Internal("worker failed".into()).write_aborted());
+        assert!(body.get("outcome").is_none(), "{body}");
     }
 }
 

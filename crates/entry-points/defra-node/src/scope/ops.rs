@@ -148,6 +148,7 @@ macro_rules! transactional_ops {
                 fields: Vec<schema::IndexedFieldDescription>,
                 unique: bool,
                 vector: Option<schema::VectorIndexDescription>,
+                fulltext: Option<schema::FullTextIndexDescription>,
             ) -> crate::Result<schema::IndexDescription>;
 
             /// Create an index as `create_index` does, returning once it is
@@ -159,6 +160,7 @@ macro_rules! transactional_ops {
                 fields: Vec<schema::IndexedFieldDescription>,
                 unique: bool,
                 vector: Option<schema::VectorIndexDescription>,
+                fulltext: Option<schema::FullTextIndexDescription>,
             ) -> crate::Result<schema::IndexDescription>;
 
             /// The indexes of `collection`, each with the state of the action
@@ -334,6 +336,11 @@ macro_rules! standalone_ops {
             /// The documents of `collections` (every collection when empty)
             /// as the JSON a backup file holds. Go's `BasicExport`.
             fn export_backup(collections: &[String], pretty: bool) -> crate::Result<String>;
+
+            /// Every key of the node's store, one line each naming its
+            /// namespace, the key and its value's size. Go's `PrintDump`, with
+            /// the `read-document` check its HTTP route applies.
+            fn print_dump() -> crate::Result<Vec<String>>;
 
             /// Import the documents of backup `data`; they get new document
             /// IDs, as Go's import gives them. One admitted request, run to

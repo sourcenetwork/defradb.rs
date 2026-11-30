@@ -55,7 +55,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
 
                         let mut combined_scores: RapidHashMap<String, f64> = RapidHashMap::new();
                         for target_field in &fts.target_fields {
-                            if let Ok(scores) = self
+                            match self
                                 .compute_fulltext_path_scores(
                                     current_collection.clone(),
                                     target_field,
@@ -65,9 +65,15 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                                 )
                                 .await
                             {
-                                for (doc_id, score) in scores {
-                                    *combined_scores.entry(doc_id).or_insert(0.0) += score;
+                                Ok(scores) => {
+                                    for (doc_id, score) in scores {
+                                        *combined_scores.entry(doc_id).or_insert(0.0) += score;
+                                    }
                                 }
+                                Err(error @ QueryError::FullTextIndexNotReady { .. }) => {
+                                    return Err(error);
+                                }
+                                Err(_) => {}
                             }
                         }
 

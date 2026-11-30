@@ -242,12 +242,7 @@ where
 
     /// Resolve collection names to CIDs for removal, mirroring `add_replicator`.
     fn resolve_collections_for_remove(&self, collections: Vec<String>) -> Vec<String> {
-        match self.doc_pusher {
-            Some(ref pusher) => crate::resolve_remove_collections(collections, |name| {
-                pusher.get_collection_id(name)
-            }),
-            None => collections,
-        }
+        crate::collections_to_remove(self.doc_pusher.as_ref(), collections)
     }
 
     /// Drop every trace of a revoked peer's replication, so nothing dials it
@@ -478,15 +473,17 @@ where
             std::time::Duration::from_secs(5)
         };
 
-        p2p::rt::time::timeout(dial_timeout, self.transport.dial(&peer_id, direct_addrs))
-            .await
-            .map_err(|_| {
-                P2PError::transport(format!("failed to connect: timeout dialing {peer_id}"))
-            })?
-            .map_err(|error| match error {
-                p2p::error::Error::Unauthorized(message) => P2PError::unauthorized(message),
-                error => P2PError::transport(format!("failed to connect: {error}")),
-            })?;
+        // A caller named the peer: the dial lifts a `DisconnectPeers` of it.
+        p2p::rt::time::timeout(
+            dial_timeout,
+            self.transport.dial_explicit(&peer_id, direct_addrs),
+        )
+        .await
+        .map_err(|_| P2PError::transport(format!("failed to connect: timeout dialing {peer_id}")))?
+        .map_err(|error| match error {
+            p2p::error::Error::Unauthorized(message) => P2PError::unauthorized(message),
+            error => P2PError::transport(format!("failed to connect: {error}")),
+        })?;
 
         self.peer_addresses
             .insert(peer_id.to_string(), addr.to_string());
@@ -641,6 +638,8 @@ where
         } else {
             collections
         };
+        let effective_collections =
+            crate::with_chunk_collections(self.doc_pusher.as_ref(), effective_collections)?;
 
         let mut collection_cids = Vec::new();
         if let Some(ref pusher) = self.doc_pusher {
@@ -680,7 +679,7 @@ where
         // entry is still refreshed either way.
         if !self.is_transport_connected(&peer_id).await {
             self.transport
-                .dial(&peer_id, direct_addrs)
+                .dial_explicit(&peer_id, direct_addrs)
                 .await
                 .map_err(|error| {
                     P2PError::transport(format!("failed to connect to replicator peer: {error}"))
@@ -690,12 +689,13 @@ where
         self.peer_addresses
             .insert(peer_id.to_string(), addr_str.to_string());
 
-        let replicator_info = p2p::ReplicatorInfo::from_raw_with_filters(
+        let mut replicator_info = p2p::ReplicatorInfo::from_raw_with_filters(
             peer_id.to_string(),
             collection_cids.clone(),
             vec![addr_str.to_string()],
             replication_filters.clone(),
         );
+        crate::set_chunk_sources(self.doc_pusher.as_ref(), &mut replicator_info)?;
         let mut replay = if let Some(pusher) = &self.doc_pusher {
             let request = crate::ReplicatorInstallRequest::new(
                 replicator_info.clone(),
@@ -727,7 +727,7 @@ where
                 .map_err(|error| P2PError::transport(error.to_string()))?;
         } else {
             self.transport
-                .create_replicator_info(&peer_id, replicator_info)
+                .create_replicator_info(&peer_id, replicator_info.clone())
                 .await
                 .map_err(|error| P2PError::transport(error.to_string()))?;
         }
@@ -787,7 +787,7 @@ where
                 let push_options = self.replicator_push_options.load();
                 let push_se_key = push_options.se_encryption_key;
                 let push_identity = push_options.se_identity_pubkey;
-                let push_filters = replication_filters.clone();
+                let push_replicator = replicator_info.clone();
 
                 tracing::info!(
                     peer_id = %push_peer,
@@ -800,7 +800,7 @@ where
                         .push_existing_docs(
                             &push_peer,
                             &collections,
-                            &push_filters,
+                            &push_replicator,
                             push_se_key.as_ref().map(|key| key.as_slice()),
                             push_identity.as_deref(),
                             install_incarnation,
@@ -850,6 +850,7 @@ where
 
         // Push registry is CID-keyed; resolve names symmetric with add_replicator.
         let collections = self.resolve_collections_for_remove(collections);
+        let removed = collections.clone();
 
         let fully_deleted = if let Some(ref coordinator) = self.sync_coordinator {
             coordinator
@@ -875,22 +876,16 @@ where
                     .delete_persisted_replicator(&peer_id.to_string())
                     .await?;
             } else {
-                let remaining = self
-                    .transport
-                    .get_replicator(&peer_id)
+                // Only what this removal dropped: an add since then keeps its collections.
+                if let Err(error) = pusher
+                    .remove_persisted_collections(&peer_id.to_string(), &removed)
                     .await
-                    .map_err(|error| P2PError::transport(error.to_string()))?;
-                if let Some(info) = remaining {
-                    if let Err(error) = pusher
-                        .persist_replicator(&peer_id.to_string(), &info.collections)
-                        .await
-                    {
-                        tracing::warn!(
-                            peer_id = %peer_id,
-                            error = %error,
-                            "Failed to update persisted replicator"
-                        );
-                    }
+                {
+                    tracing::warn!(
+                        peer_id = %peer_id,
+                        error = %error,
+                        "Failed to update persisted replicator"
+                    );
                 }
             }
         }

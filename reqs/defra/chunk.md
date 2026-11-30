@@ -2,7 +2,7 @@
 
 - **Parents:** ["defra"]
 
-A `@chunk` String field is split into a generated read-only chunk collection. The parent gets no generated field: readers cut its text to find the chunks it uses.
+A `@chunk` String field is split into a generated read-only chunk collection. The parent gets no generated field: readers cut its text to find the chunks it uses. A String field may use the default LWW register or the Text CRDT; a Text CRDT field's chunks are rebuilt from the text its merged blocks produce.
 
 # `defra.chunk.declare`: Declaring a chunked field
 
@@ -22,14 +22,21 @@ Adding `type Article { title: String body: String @chunk(maxChars: 64) }` create
 - **Parents:** ["defra.chunk.declare"]
 - **Scenarios:** ["chunk::declare_definition::the_chunk_collection_is_listed_with_its_source"]
 
-Listing the collections named `Article__body_chunk` returns one active, materialized collection whose `ChunkOf` is `{"Collection": "Article", "Field": "body"}`, with the fields `_docID`, `_sourceID`, `source`, `hash` and `text` and an index on `_sourceID` and `hash`. The CLI cannot list by name, so this is not checked there.
+Listing the collections named `Article__body_chunk` returns one active, materialized collection whose `ChunkOf` is `{"Collection": "Article", "Field": "body"}`, with the fields `_docID`, `_sourceID`, `hash`, `source`, `sourceCID` and `text` and an index on `_sourceID`, `hash` and `sourceCID`. The CLI cannot list by name, so this is not checked there.
 
-# `defra.chunk.declare.string_only`: `@chunk` is refused off a String field
+# `defra.chunk.declare.string_only`: `@chunk` is refused off a non-text field
 
 - **Parents:** ["defra.chunk.declare"]
 - **Scenarios:** ["chunk::declare_string_only::chunk_is_refused_off_a_string_field"]
 
-Adding `type Counter { n: Int @chunk }` fails with `@chunk is only allowed on a last-writer-wins String field. Field: Counter.n`.
+Adding `type Counter { n: Int @chunk }` fails with `@chunk is only allowed on a String field with the LWW or Text CRDT. Field: Counter.n`.
+
+# `defra.chunk.declare.text_shared`: A Text CRDT chunk field has no writer-owned vector or key
+
+- **Parents:** ["defra.chunk.declare"]
+- **Scenarios:** ["chunk::write_text_crdt::text_chunk_fields_cannot_be_embedded_or_encrypted", "chunk::write_text_crdt::text_chunk_writes_refuse_inherited_document_encryption"]
+
+A Text CRDT field cannot combine `@chunk` with an `@embedding` over that field: adding `body: String @chunk(maxChars: 64) @crdt(type: text)` and an embedding with `fields: ["body"]` fails with `@chunk on a Text CRDT field cannot have an @embedding. Field: Note.body`. Adding or updating a document to that schema with document encryption, inside or outside an explicit transaction, fails with `@chunk on a Text CRDT field cannot be encrypted. Field: Note.body`. The same refusal applies when the update inherits document encryption, and committing a transaction after the refusal leaves the earlier document and chunks unchanged. A writer-owned vector or key cannot build a chunk of a text that no writer produced.
 
 # `defra.chunk.declare.underscore_name`: A field whose name starts with `_` can be chunked
 
@@ -118,7 +125,9 @@ For a chunk document of an existing article, updating it or deleting it fails wi
 
 - **Parents:** ["defra.chunk"]
 
-Every write to an `Article` writes, replaces or removes its chunks in the same transaction, and `Article__body_chunk` shows exactly the chunks of the current text.
+Every write to an `Article` writes, replaces or removes its chunks in the same transaction, and `Article__body_chunk` shows exactly the chunks of the current text: a chunk the new text no longer uses is deleted, so storage follows the size of the text, not the number of edits.
+
+A chunk's `sourceCID` is the CID of the `body` commit that set the text it was first cut from, and it is part of the chunk's `_docID`. A chunk the next text still uses keeps its document, so it keeps that `sourceCID`. While the `body` history has one head, a new chunk names that head. When edits made apart leave several heads, every chunk moves to the winning one: the head with the highest priority, then the winning text, then the largest CID. So every node that holds the same `body` history holds the same chunk documents, and a text written again is a new commit, so its chunks never take the `_docID` of a deleted one. Chunks with vectors and chunks of an encrypted text don't move, since a merge can't make them.
 
 # `defra.chunk.write.graphql`: GraphQL create, update and delete keep the chunks exact
 
@@ -130,9 +139,9 @@ Creating an `Article` with a six-paragraph body gives exactly six chunks, one pe
 # `defra.chunk.write.transaction`: An explicit transaction writes chunks when it commits
 
 - **Parents:** ["defra.chunk.write"]
-- **Scenarios:** ["chunk::write_transaction::an_explicit_transaction_writes_chunks_on_commit", "chunk::write_transaction::an_explicit_transaction_replaces_and_deletes_chunks_on_commit", "chunk::write_transaction::a_discarded_transaction_leaves_the_chunks_as_they_were"]
+- **Scenarios:** ["chunk::write_transaction::an_explicit_transaction_writes_chunks_on_commit", "chunk::write_transaction::an_explicit_transaction_replaces_and_deletes_chunks_on_commit", "chunk::write_transaction::a_discarded_transaction_leaves_the_chunks_as_they_were", "chunk::write_transaction::a_transaction_that_changes_a_text_and_back_commits_its_chunks"]
 
-An `add_Article` with a five-paragraph body inside an explicit transaction leaves `Article__body_chunk` empty outside it. After the transaction commits, `Article__body_chunk` holds exactly the five chunks of the text. An update of an existing article to two paragraphs inside a transaction shows the two new chunks inside it and the old four outside it until it commits, and then only the two. A delete inside a transaction shows no chunks inside it and the two outside it until it commits, and then none. An update and a delete in transactions that are discarded leave the original chunks, with the same hashes.
+An `add_Article` with a five-paragraph body inside an explicit transaction leaves `Article__body_chunk` empty outside it. After the transaction commits, `Article__body_chunk` holds exactly the five chunks of the text. An update of an existing article to two paragraphs inside a transaction shows the two new chunks inside it and the old four outside it until it commits, and then only the two. A delete inside a transaction shows no chunks inside it and the two outside it until it commits, and then none. An update and a delete in transactions that are discarded leave the original chunks, with the same hashes. A transaction that updates the body to two paragraphs and back to the original four commits, and shows exactly the four chunks of the original text inside it and after it.
 
 # `defra.chunk.write.graphql_batch`: GraphQL batch writes and upserts keep every parent's chunks exact
 
@@ -169,12 +178,19 @@ An article added with `body` encrypted, or with the whole document encrypted, ha
 
 A GraphQL subscription on `Article__body_chunk { text }` gets one event for each of the three chunks of a new three-paragraph article. The CLI has no subscription stream, so this is not checked there.
 
-# `defra.chunk.write.revert`: Changing a text back shows the original chunks again
+# `defra.chunk.write.cleanup`: An edit deletes the chunks its text no longer uses
 
 - **Parents:** ["defra.chunk.write"]
-- **Scenarios:** ["chunk::write_revert::reverting_the_text_reuses_the_original_chunks"]
+- **Scenarios:** ["chunk::write_cleanup::an_edit_deletes_the_chunks_it_no_longer_uses", "chunk::write_cleanup::a_null_text_deletes_every_chunk"]
 
-An article with a five-paragraph body has five chunk documents. Updating the body to three other paragraphs leaves three chunk documents, none with a `_docID` of the first five. Updating it back to the first body shows the same five chunk documents again, each with its original `_docID`, `hash` and `text`.
+An article with a three-paragraph body about `rivers` has three chunk documents with one `sourceCID`. Updating the body to its first paragraph followed by two paragraphs about `mountains` keeps the first paragraph's chunk with its `_docID` and `sourceCID`, deletes the other two, and makes two `mountains` chunks whose `sourceCID` is another one, shared by both. Updating the body to null then leaves no chunk document.
+
+# `defra.chunk.write.revert`: Changing a text back makes its deleted chunks again
+
+- **Parents:** ["defra.chunk.write"]
+- **Scenarios:** ["chunk::write_revert::reverting_the_text_makes_its_chunks_again_under_a_new_source"]
+
+A deleted document's ID can never be used again, and a revert is a new commit, so the chunks it makes again take that commit as their `sourceCID` and get new `_docID`s. An article with a five-paragraph body has five chunk documents. Updating the body to three other paragraphs leaves those three chunk documents, with `_docID`s and a `sourceCID` none of the first five had. Updating it back to the first body shows five chunk documents with the original `hash` and `text`, new `_docID`s and a new `sourceCID`. Changing it away and back once more gives new `_docID`s and a new `sourceCID` again.
 
 # `defra.chunk.write.locality`: Editing one paragraph changes one chunk
 
@@ -188,7 +204,7 @@ With `@chunk(maxChars: 160)` and a 40-paragraph body, changing one word in parag
 - **Parents:** ["defra.chunk.write"]
 - **Scenarios:** ["chunk::write_signed::a_signing_node_keeps_the_chunks_of_the_first_update", "chunk::write_signed::a_signing_node_keeps_the_chunks_of_an_array_create", "chunk::write_signed::a_signing_node_keeps_the_chunks_of_an_upsert_create"]
 
-On a node that signs its blocks, creating an `Article` with a six-paragraph body gives a signed `body` block. Updating the body to four paragraphs then leaves exactly the four chunks of the new text, and the `text` block of a chunk is not signed, so every node gives the chunk of one text the same `_docID`. The same update leaves exactly the new chunks for each article of a two-article `add_Article` and for an article an `upsert_Article` created.
+On a node that signs its blocks, creating an `Article` with a six-paragraph body gives a signed `body` block. Updating the body to four paragraphs then leaves exactly the four chunks of the new text, and the `text` block of a chunk is not signed, so every node that holds the same `body` history gives each chunk the same `_docID`. The same update leaves exactly the new chunks for each article of a two-article `add_Article` and for an article an `upsert_Article` created.
 
 # `defra.chunk.write.concurrent`: Concurrent writes leave the chunks of the winning text
 
@@ -233,9 +249,16 @@ With `Article` and `Article__body_chunk` replicated from one node to another, an
 # `defra.chunk.replicate.delete`: A parent delete replicates with its chunks
 
 - **Parents:** ["defra.chunk.replicate"]
-- **Scenarios:** ["chunk::replicate_delete::a_parent_delete_replicates_with_its_chunks"]
+- **Scenarios:** ["chunk::replicate_delete::a_parent_delete_replicates_with_its_chunks", "chunk::replicate_delete::a_merged_delete_removes_the_chunks_a_peer_made_itself"]
 
-After an article and its chunks reach the second node, deleting the article on the first leaves the second with no `Article` and an empty `Article__body_chunk`.
+After an article and its chunks reach the second node, deleting the article on the first leaves the second with no `Article` and an empty `Article__body_chunk`. When two unconnected nodes add the same article and the first deletes it, the second, once connected, syncs the article and is left with no chunk documents, though no chunk delete reached it. A peer drops a chunk create that arrives after its article's delete, so no chunk outlives its article there.
+
+# `defra.chunk.replicate.saturated`: A parent delete reaches a peer whose pending map is full
+
+- **Parents:** ["defra.chunk.replicate"]
+- **Scenarios:** ["chunk::replicate_saturated::a_parent_delete_reaches_a_peer_whose_pending_map_is_full"]
+
+The second node admits what it is sent with a pending-DAG map of 4 entries, one per sending peer. After an article with eight chunks reaches it, the article is deleted on the first node. A chunk's delete that arrives before its parent's waits for it and holds the sender's one entry while it waits, so the parent's delete and the other chunks' deletes wait on their durable records. Each waiting chunk gives the entry up after its retries, and the next record takes it at once: within 150 seconds of the delete the second node shows no `Article` and an empty `Article__body_chunk`.
 
 # `defra.chunk.replicate.parent_only`: A replicator of the parent ships its chunks
 
@@ -251,6 +274,42 @@ A replicator set up for `Article` alone gives the second node exactly the same c
 
 Two unconnected nodes add the same article. One updates its body to three paragraphs about `north`, the other to three about `south`. After they connect and each syncs the article from the other, both show the `south` body and exactly its chunks. A node that syncs a newer body it has no chunks for shows that body and exactly its chunks.
 
+A merge makes the chunks it lacks only when they carry no vector and the text is not encrypted: only the writer's model gives a vector, and an encrypted chunk takes a key of its own on each node, so those come from the writer with the article. A merge deletes the chunks the merged text no longer uses, vectors or not. It leaves the chunks of an encrypted text as they are, since it can't read that text: they go when the writer's own deletes arrive or the article is deleted.
+
+# `defra.chunk.replicate.cleanup`: A peer deletes and makes again the chunks the writer does
+
+- **Parents:** ["defra.chunk.replicate"]
+- **Scenarios:** ["chunk::replicate_cleanup::a_replicated_peer_follows_an_edit_and_its_revert", "chunk::replicate_cleanup::peers_that_edit_apart_and_revert_hold_the_same_chunks", "chunk::replicate_cleanup::a_null_text_deletes_a_peers_chunks"]
+
+With `Article` replicated from one node to another, an article with a three-paragraph body about `rivers` shows the same chunk documents on both. After an update to two paragraphs about `mountains` on the first node, both show exactly the `mountains` chunks under the same `_docID`s. After an update back to `rivers`, both show the `rivers` chunks under the same new `_docID`s and `sourceCID`, none the same as that chunk's first. A peer's delete of a chunk merges once its parent's text here no longer uses it, and waits while it does.
+
+Two unconnected nodes add the same two-paragraph article and show the same chunk documents. One updates it to three paragraphs about `north`, the other to three about `south`. After each syncs the article from the other, both show the `south` chunks under the same `_docID`s. When the first node then changes the body back to the starting text and the second syncs it, both show the starting chunks under the same new `_docID`s and `sourceCID`, none the same as that chunk's first.
+
+When the first of two unconnected nodes sets the body of an article both hold to null, the second, once connected, syncs the article and is left with no chunk documents.
+
+# `defra.chunk.replicate.same_ids`: Peers hold the same chunk documents
+
+- **Parents:** ["defra.chunk.replicate"]
+- **Scenarios:** ["chunk::replicate_same_ids::chunks_that_arrive_before_their_article_get_the_writers_ids", "chunk::replicate_same_ids::peers_that_edit_at_once_hold_the_same_chunk_ids"]
+
+With only `Article__body_chunk` replicated from one node to another, the second node gets the chunks of a three-paragraph article and of an edit of it before the article itself. Once it syncs the article, it lists the same chunk `_docID`s as the first node, and still does after the first node changes the body back and the second syncs it again. Two unconnected nodes add the same article and each updates its body to a text of its own, one keeping the first paragraph. After they connect and each syncs the article from the other, both show the winning body and list the same chunk `_docID`s.
+
+# `defra.chunk.replicate.late_node`: A node that merges edits made apart after the others holds the same chunks
+
+- **Parents:** ["defra.chunk.replicate"]
+- **Scenarios:** ["chunk::replicate_late_node::a_node_that_joins_after_a_merge_holds_the_same_chunks", "chunk::replicate_late_node::a_node_that_gets_the_winners_chunks_before_each_edit_holds_the_same_chunks"]
+
+Two unconnected nodes add the same article, a heading and three paragraphs, and each updates one paragraph of its own. After they connect and each syncs the article from the other, both show the winning body and list the same chunk `_docID`s. A third node that both then replicate to shows the same body and the same four chunk `_docID`s.
+
+A third node that added the same article first gets the chunk documents of the node that merged both edits before either edit, then the winning edit alone, then the other edit. After the winning edit, and again after the other, it shows the winning body and the same four chunk `_docID`s as the merging node, none missing. When a node holds two documents of one chunk that both name a commit it has merged, it keeps the one that names the winning commit, since a later merge may need that document and a deleted chunk ID is never made again.
+
+# `defra.chunk.replicate.text_crdt`: A Text CRDT field keeps chunks for its merged text
+
+- **Parents:** ["defra.chunk.replicate"]
+- **Scenarios:** ["chunk::write_text_crdt::concurrent_text_edits_rebuild_the_merged_chunks"]
+
+Two nodes add the same `Note` with `body: String @chunk @crdt(type: text)`, edit different parts of its text apart, and replicate. Both nodes end with the merged text and one `Note__body_chunk` with the same `_docID` and text. A later edit replicates with its new chunk, and deleting the note removes the note and its chunks on both nodes.
+
 # `defra.chunk.replicate.signed`: Signing peers that write the same text show each chunk once
 
 - **Parents:** ["defra.chunk.replicate"]
@@ -258,19 +317,54 @@ Two unconnected nodes add the same article. One updates its body to three paragr
 
 Two nodes that sign their blocks share an article. While disconnected, both update its body to the same three paragraphs. After they reconnect and the second syncs the article and the first node's chunk documents, the second shows the body and exactly its three chunks, each once.
 
+# `defra.chunk.replicate.encrypted`: Encrypting peers that write the same text show each chunk once
+
+- **Parents:** ["defra.chunk.replicate"]
+- **Scenarios:** ["chunk::replicate_encrypted::encrypting_peers_that_write_the_same_text_show_each_chunk_once"]
+
+Two nodes with KMS share an article whose `body` is encrypted. While disconnected, both update its body to the same three paragraphs, so each encrypts that text's chunks with a key of its own and holds them as documents of its own. After they reconnect and the second syncs the article and the first node's chunk documents, the second holds two documents for each chunk and shows the body and exactly its three chunks, each once: of the documents with one chunk's hash that the reader can decrypt, the reader is shown only the one with the smallest docID. A direct `docID` lookup of any other stored copy returns no document. Because an unreadable copy is ignored, two readers with different keys can be shown different docIDs for the same chunk, and a reader's shown docID can change when a smaller readable copy arrives.
+
 # `defra.chunk.replicate.doc_sync`: A document sync brings the parent's chunks
 
 - **Parents:** ["defra.chunk.replicate"]
-- **Scenarios:** ["chunk::replicate_doc_sync::a_document_sync_brings_the_parents_chunks"]
+- **Scenarios:** ["chunk::replicate_doc_sync::a_document_sync_brings_the_parents_chunks", "chunk::replicate_doc_sync::an_article_with_more_chunks_than_the_request_limit_syncs"]
 
-A second node that syncs one article by its docID from the first gets the article and exactly its chunks in `Article__body_chunk`.
+A second node that syncs one article by its docID from the first gets the article and exactly its chunks in `Article__body_chunk`. The reply names the chunks only when they carry vectors or the text is encrypted, since the second node's merge makes the others itself. So an article of twelve chunks syncs from a node whose doc sync request limit is ten. Chunks with vectors or of an encrypted text count against that limit with the documents asked for, each once, and a request past it is refused with `DocSyncRequest with its documents' chunks exceeds the limit of <limit> doc IDs`.
 
 # `defra.chunk.replicate.filtered`: A filtered replicator ships a matching parent's chunks
 
 - **Parents:** ["defra.chunk.replicate"]
-- **Scenarios:** ["chunk::replicate_filtered::a_filtered_replicator_ships_the_matching_parents_chunks", "chunk::replicate_filtered::a_filtered_replicator_replays_the_matching_parents_chunks"]
+- **Scenarios:** ["chunk::replicate_filtered::a_filtered_replicator_ships_the_matching_parents_chunks", "chunk::replicate_filtered::a_filtered_replicator_replays_the_matching_parents_chunks", "chunk::replicate_filtered::a_filtered_replicator_ships_the_new_chunks_of_an_edited_matching_parent", "chunk::replicate_filtered::a_matching_parent_delete_removes_its_chunks_on_the_filtered_peer", "chunk::replicate_filtered::an_unmatched_parent_edit_and_delete_send_nothing", "chunk::replicate_filtered::an_explicit_transaction_ships_the_chunks_of_a_matching_parent", "chunk::replicate_filtered::an_explicit_transaction_edit_and_delete_reach_the_filtered_peer"]
 
-A replicator for `Article` with the filter `{kind: {_eq: "public"}}` gives the second node the public article and exactly its chunks, and neither the private article nor its chunks. It holds whether the articles are written after the replicator is added or before, when adding it replays them.
+With `type Article { kind: String @immutable body: String @chunk(maxChars: 64) }` and a replicator for `Article` with the filter `{kind: {_eq: "public"}}`, the second node gets the public article and exactly its chunks, and neither the secret article nor its chunks. It holds whether the articles are written after the replicator is added or before, when adding it replays them, and for writes in an explicit transaction. After an edit the second node shows exactly the new text's chunks, and after a delete it shows no article and no chunks. Editing and deleting a secret article sends nothing: once a later public article arrives, the second node shows only it and its chunks. The CLI sets the filter with `--filter`. Go has no filtered replicators, so a Go node reports these scenarios as unsupported.
+
+# `defra.chunk.replicate.filtered.negative`: A negative filter decides a chunk by its parent
+
+- **Parents:** ["defra.chunk.replicate.filtered"]
+- **Scenarios:** ["chunk::replicate_filtered::negative::a_negative_filter_ships_only_the_chunks_of_the_parents_it_matches", "chunk::replicate_filtered::negative::a_negative_filter_replays_only_the_chunks_of_the_parents_it_matches", "chunk::replicate_filtered::negative::a_negative_filter_retries_only_the_chunks_of_the_parents_it_matches"]
+
+A chunk has none of its parent's fields, so on its own document no chunk passes the filter `{kind: {_ne: "secret"}}`. With `type Article { kind: String @immutable body: String @chunk(maxChars: 64) body_v: [Float32!] @embedding(fields: ["body"], ...) }` the second node still gets exactly the public articles' chunks, each with the vector the first node's model made, and none of the secret article's; only the first node asks the model. A node never makes an embedded chunk from a merged text, so these are the chunks the first node sent. It holds when the articles are written after the replicator is added, when adding it replays them, and when the second node was offline and the first restarted, so only its stored retries send the pushes once the second node is back.
+
+# `defra.chunk.replicate.filtered.chunk_filter`: A replicator filter on a chunk collection is refused
+
+- **Parents:** ["defra.chunk.replicate.filtered"]
+- **Scenarios:** ["chunk::replicate_filtered::a_replicator_filter_on_a_chunk_collection_is_refused"]
+
+Adding a replicator for `Article__body_chunk` with a filter fails with `a replicator filter can't name chunk collection 'Article__body_chunk': filter its parent 'Article', whose filter decides its chunks`. The parent's filter is the only one that decides a chunk.
+
+# `defra.chunk.replicate.filtered.relay`: A filtered peer gets no relayed chunks
+
+- **Parents:** ["defra.chunk.replicate.filtered"]
+- **Scenarios:** ["chunk::replicate_filtered::relay::a_filtered_peer_gets_no_relayed_chunks", "chunk::replicate_filtered::relay::a_restarted_relay_still_forwards_no_chunks"]
+
+`db0` replicates `Article` to `db1` with no filter, and `db1` replicates it to `db2` with the filter `{kind: {_eq: "public"}}`. A secret article written on `db0` reaches `db1` with its chunks, and `db2` gets neither the article nor its chunks: `db1` forwards what it merged without the article's document at hand, so the filter can't decide it and nothing goes. A public article written on `db1` afterwards reaches `db2` with exactly its chunks. The same holds after `db1` restarts and loads its replicators from disk. It holds on every transport, pinc included.
+
+# `defra.chunk.replicate.filtered.remove`: Removing a filtered parent from a replicator removes its chunks
+
+- **Parents:** ["defra.chunk.replicate.filtered"]
+- **Scenarios:** ["chunk::replicate_filtered::remove::removing_the_parent_by_name_removes_its_chunks", "chunk::replicate_filtered::remove::removing_the_parent_by_id_removes_its_chunks"]
+
+`db0` replicates `Article` and `type Note { kind: String @immutable text: String }` to `db1` with the filter `{kind: {_eq: "public"}}`. Removing `Article` from that replicator, by name or by its collection ID, removes `Article__body_chunk` from it too. A public article written afterwards sends neither the article nor its chunks to `db1`, while a public note still arrives. After `db0` restarts, its stored replicator still has no `Article` and no `Article__body_chunk`, so a public article written then sends nothing either. It holds on every transport, pinc included.
 
 # `defra.chunk.backup`: Backups and chunks
 
@@ -283,7 +377,7 @@ A backup holds the parent's text. It holds the chunks only when they carry vecto
 - **Parents:** ["defra.chunk.backup"]
 - **Scenarios:** ["chunk::backup_round_trip::a_backup_round_trip_rebuilds_the_chunks"]
 
-Exporting a database with one article gives exactly `{"Article":[{"_docID":"<id>","_docIDNew":"<id>","body":"<text>","title":"t"}]}`: no chunk collection. Importing that content into an empty node with the same schema gives exactly the same chunks.
+Exporting a database with one article gives exactly `{"Article":[{"_docID":"<id>","_docIDNew":"<id>","body":"<text>","title":"t"}]}`: no chunk collection. Importing that content into an empty node with the same schema gives exactly the same chunks. Their `sourceCID` is the new node's own `body` commit, since the backup holds no chunk.
 
 # `defra.chunk.access`: Access to chunks follows the parent
 
@@ -337,7 +431,7 @@ An `@embedding` of a `@chunk` field gives every chunk its own vector, made from 
 - **Parents:** ["defra.chunk.embed"]
 - **Scenarios:** ["chunk::embed_declare::the_embedding_moves_from_the_parent_to_its_chunks"]
 
-With `body: String @chunk` and `body_v: [Float32!] @embedding(fields: ["body"], ...) @index(vector: {dimensions: 3})` on `Article`, the field `body_v`, its embedding and its vector index belong to `Article__body_chunk`, embedding the chunk's `text`. `Article__body_chunk { body_v }` returns `[]` before any document is added. `Article` has no `body_v`, so `SIMILARITY(body_v: ...)` on `Article` fails with `Unknown argument "body_v" on field "SIMILARITY" of type "Article"`; a similarity search over passages queries `Article__body_chunk`.
+With `body: String @chunk` and `body_v: [Float32!] @embedding(fields: ["body"], ...) @index(vector: {dimensions: 3})` on `Article`, the field `body_v`, its embedding and its vector index belong to `Article__body_chunk`, embedding the chunk's `text`. `Article__body_chunk { body_v }` returns `[]` before any document is added. `Article` has no `body_v`, so `Article { body_v }` fails with `Cannot query field "body_v" on type "Article"`; a similarity search over passages queries `Article__body_chunk`, and `SIMILARITY(body_v: ...)` on `Article` ranks articles by their chunks (`defra.chunk.rank`).
 
 # `defra.chunk.embed.declare_only_field`: The embedding embeds the chunked field alone
 
@@ -381,6 +475,13 @@ Creating an article inside an explicit transaction and committing it asks the mo
 
 With `Article` and `Article__body_chunk` replicated from one node to another, an article created on the first gives the second the same chunks with the same vectors. The model is asked only by the first node, once per chunk. The second node builds none of these chunks itself when it merges the article, so it holds each chunk once.
 
+# `defra.chunk.embed.replicate_cleanup`: A peer's merge deletes the chunks with vectors its text no longer uses
+
+- **Parents:** ["defra.chunk.embed"]
+- **Scenarios:** ["chunk::embed_replicate::a_peers_merge_deletes_the_chunks_its_text_no_longer_uses"]
+
+A second node that syncs a three-paragraph article from the first gets its three chunks with their vectors. After the first node cuts the body to its first two paragraphs and the second syncs the article again, the second holds exactly the two chunks of the new body, each with its vector, though no chunk delete reached it, and it never asks the model.
+
 # `defra.chunk.embed.search`: Passage search ranks chunks across articles
 
 - **Parents:** ["defra.chunk.embed"]
@@ -405,9 +506,9 @@ While the model answers every request with 500, adding an article fails with `em
 # `defra.chunk.embed.backup`: A backup keeps the chunk vectors
 
 - **Parents:** ["defra.chunk.embed"]
-- **Scenarios:** ["chunk::embed_backup::importing_a_backup_keeps_the_chunk_vectors"]
+- **Scenarios:** ["chunk::embed_backup::importing_a_backup_keeps_the_chunk_vectors", "chunk::embed_backup::importing_an_edited_articles_backup_keeps_its_chunk_ids"]
 
-A backup of `Article` also holds `Article__body_chunk`: each current chunk's `text` once, with its `body_v`. Importing it into a second node while that node's model answers every request with 500 succeeds and asks the model for nothing. Every chunk there holds the vector from the backup, under the same `_docID` it has on the first node.
+A backup of `Article` also holds `Article__body_chunk`: each current chunk's `_sourceID`, `sourceCID` and `text` once, with its `body_v`. Importing it into a second node while that node's model answers every request with 500 succeeds and asks the model for nothing. Every chunk there holds the vector and `sourceCID` from the backup, under the same `_docID` it has on the first node, also when the body was changed away and back before the export, so its chunks name the commit that changed it back.
 
 # `defra.chunk.embed.backup_reembeds`: A backup without chunk vectors embeds the chunks again
 
@@ -429,3 +530,108 @@ Adding an article with `body` encrypted asks the model for each chunk once, and 
 - **Scenarios:** ["chunk::embed_writes::an_upsert_embeds_the_chunks_it_creates"]
 
 An `upsert_Article` that finds no article creates one, asks the model for each of its chunks once, and every chunk holds its vector.
+
+# `defra.chunk.rank`: Ranking articles by their best chunk
+
+- **Parents:** ["defra.chunk.embed"]
+
+`SIMILARITY(body_v: ...)` on `Article`, where `body_v` embeds a `@chunk` field, scores each article by its best chunk: the highest similarity among the chunks its current text lists. Each article appears once. A query the vector index can answer, as for a single-vector field, reads the chunk index nearest first, widens until the chunks it read name enough articles, and scores every article from its listed chunks when the index runs out. A routed article's score is always its best listed chunk's; which articles make the page is as exact as the index, so an approximate index such as HNSW, the default, can leave out an article an exact one would return. Any other query scores every article from its listed chunks, with the same `VECTOR_INDEX_UNUSED` warning a single-vector field gives.
+
+# `defra.chunk.rank.best_chunk`: Articles rank by their best chunk, through the chunk index
+
+- **Parents:** ["defra.chunk.rank"]
+- **Scenarios:** ["chunk::rank_best_chunk::articles_rank_by_their_best_chunk_through_the_chunk_index"]
+
+With an article whose second paragraph is about rivers, one about rivers and engines, and one about music, `Article(order: {_alias: {sim: DESC}}, limit: 2) { title sim: SIMILARITY(body_v: {vector: [1, 0, 0]}) }` returns the first with similarity 1 and the second with similarity 0.7071. Under `@explain(type: execute)`, the article scan names the chunk collection's vector index in `vectorIndex` and reads it once.
+
+# `defra.chunk.rank.filtered`: A filtered query scores the matching articles without the index
+
+- **Parents:** ["defra.chunk.rank"]
+- **Scenarios:** ["chunk::rank_filtered::a_filtered_query_scores_the_matching_articles_without_the_index"]
+
+With three draft articles about rivers and one titled `kept` about rivers and engines, the same query with `limit: 1, filter: {title: {_eq: "kept"}}` returns `kept` with similarity 0.7071, scored from its chunks. It warns `VECTOR_INDEX_UNUSED` with reason `filter`, as a single-vector field does: a scalar filter can change which articles qualify before the similarity order.
+
+# `defra.chunk.rank.unrouted`: An unrouted query scores every article from its chunks
+
+- **Parents:** ["defra.chunk.rank"]
+- **Scenarios:** ["chunk::rank_unrouted::a_query_without_a_limit_scores_every_article_from_all_its_chunks"]
+
+Without a limit the same query returns every article, best first, each scored by its best chunk, with the warning `VECTOR_INDEX_UNUSED` whose detail is `{"field": "body_v", "reason": "noLimit"}`.
+
+# `defra.chunk.rank.superseded`: A replaced chunk never ranks its article
+
+- **Parents:** ["defra.chunk.rank"]
+- **Scenarios:** ["chunk::rank_superseded::a_replaced_chunk_does_not_rank_its_article"]
+
+An article about rivers, edited to be about music, has only its music chunk left in `Article__body_chunk`, since the edit deleted the rivers chunk, and its score is its music chunk's, 0. With another article about rivers and engines, `limit: 1` returns that other article, and `limit: 2`, or no limit at all, returns it and then the edited article with similarity 0.
+
+# `defra.chunk.rank.access`: A reader ranks only the articles they may read
+
+- **Parents:** ["defra.chunk.rank"]
+- **Scenarios:** ["chunk::rank_access::a_reader_ranks_only_the_articles_they_may_read_through_a_grant_and_a_delete", "chunk::rank_access::a_revoked_reader_stops_ranking_the_article"]
+
+Under a local policy, with Alice's article about rivers and a public article about engines created with no identity, `limit: 2` returns both to Alice, hers first with similarity 1. `limit: 1` returns the public article, with similarity 0, to Bob and to a request with no identity, though Alice's article is nearer. Once Alice makes Bob a reader, `limit: 1` returns her article to Bob, and still the public one to a request with no identity. Once she deletes it, `limit: 1` returns the public article to Bob and to Alice. Once she removes Bob as a reader instead, `limit: 1` returns the public article to Bob again, and still hers to her.
+
+# `defra.chunk.rank.own_app`: A chunk its own app check refuses never scores its article
+
+- **Parents:** ["defra.chunk.rank"]
+- **Scenarios:** ["chunk::rank_own_app::a_chunk_its_own_app_check_refuses_never_scores_its_article", "db::chunk::rank::a_chunk_its_own_app_check_refuses_never_scores_its_article"]
+
+With an app read validator that governs only `Article__body_chunk` and refuses the reader, `Article__body_chunk { _docID }` returns `[]` and `Article(order: {_alias: {sim: DESC}}, limit: 1) { sim: SIMILARITY(body_v: ...) }` returns the article with similarity `null`. The query warns `VECTOR_INDEX_UNUSED` with reason `filter`: the chunk index can't run the chunks' own app check, so the article is scored from its listed chunks, each checked first.
+
+# `defra.chunk.rank.offset`: An offset skips the best articles
+
+- **Parents:** ["defra.chunk.rank"]
+- **Scenarios:** ["chunk::rank_best_chunk::an_offset_skips_the_best_articles"]
+
+With the three articles of `defra.chunk.rank.best_chunk`, `limit: 1, offset: 1` returns the article about rivers and engines, with similarity 0.7071.
+
+# `defra.chunk.rank.requested_docs`: Requested docIDs score only those articles
+
+- **Parents:** ["defra.chunk.rank"]
+- **Scenarios:** ["chunk::rank_filtered::requested_doc_ids_score_only_those_articles"]
+
+With an article about rivers and one about rivers and engines, `limit: 1, docID: [<the second>]` returns the second, with similarity 0.7071. The query is not routed through the chunk index: it scores only the requested articles, each from its listed chunks.
+
+# `defra.chunk.rank.fallback`: An index that can't fill the page falls back to every article
+
+- **Parents:** ["defra.chunk.rank"]
+- **Scenarios:** ["chunk::rank_fallback::an_index_that_cannot_fill_the_page_falls_back_to_every_article"]
+
+With two articles that have chunks and one with no body, `limit: 3` returns all three, best first, the one with no body with similarity `null`. Under `@explain(type: execute)` the article scan names the chunk vector index, reads it twice before reading every article, and reports `fallback: "nothingNew"`, the reason it gave up.
+
+# `defra.chunk.rank.metric`: A chunk index with another metric ranks by it
+
+- **Parents:** ["defra.chunk.rank"]
+- **Scenarios:** ["chunk::rank_metric::a_dot_product_index_ranks_by_dot_product"]
+
+With `@index(vector: {dimensions: 3, hnsw: {metric: DOT}})` on `body_v`, an article about rivers and rivers ranks above one about rivers, with similarities 2 and 1.
+
+# `defra.chunk.rank.wrong_length`: A query vector of the wrong length fails
+
+- **Parents:** ["defra.chunk.rank"]
+- **Scenarios:** ["chunk::rank_unrouted::a_vector_of_the_wrong_length_names_the_chunk_field"]
+
+`SIMILARITY(body_v: {vector: [1, 0]})` against 3-dimension chunk vectors fails with `source and vector must be of the same length. Source: 3, Vector: 2, Field: Article__body_chunk.body_v`.
+
+# `defra.chunk.rank.nested`: A nested ranking scores only readable articles
+
+- **Parents:** ["defra.chunk.rank"]
+- **Scenarios:** ["chunk::rank_nested::a_nested_ranking_scores_only_the_articles_the_reader_may_read"]
+
+With `Author { articles: [Article] }`, `Article` under a local policy, an author `hidden` with only Alice's article about rivers and an author `shared` with another of hers and a public article with no body, `Author { name articles { title sim: SIMILARITY(body_v: ...) } }` gives Alice's two articles similarity 1 and the public one `null` for Alice, and only the public one for Bob. For Bob, the same query on `hidden` with a vector of the wrong length returns `hidden` with no articles, because his query never scores Alice's article. On an author `open` with a public article about engines, that query fails for Bob with `source and vector must be of the same length. Source: 3, Vector: 2, Field: Article__body_chunk.body_v`.
+
+# `defra.chunk.rank.nested_alias`: A nested filter on scores waits for the scores
+
+- **Parents:** ["defra.chunk.rank"]
+- **Scenarios:** ["chunk::rank_nested::a_nested_filter_on_scores_waits_for_the_scores"]
+
+With an author's articles about music (`x`), rivers, and rivers and engines (`half`), `articles(filter: {_or: [{title: {_eq: "x"}}, {_alias: {sim: {_gt: 0.9}}}]})` returns `x` and `rivers`, `articles(filter: {_not: {_alias: {sim: {_gt: 0.5}}}})` returns `x`, and `articles(docID: [<half>], filter: {_alias: {sim: {_gt: 0.5}}})` returns `half`, while the same with `x`'s docID returns nothing.
+
+# `defra.chunk.rank.nested_shape`: A nested ranking takes a filter, an order and a limit
+
+- **Parents:** ["defra.chunk.rank"]
+- **Scenarios:** ["chunk::rank_nested::a_nested_ranking_takes_a_filter_an_order_and_a_limit"]
+
+With the same articles, `articles(filter: {title: {_ne: "rivers"}}, order: {_alias: {sim: DESC}}, limit: 1)` returns `half`, with similarity 0.7071. Under `@explain`, the nested select shows the filter the query wrote.
+

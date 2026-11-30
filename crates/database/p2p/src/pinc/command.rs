@@ -54,11 +54,17 @@ pub enum Command {
     Dial {
         peer_id: PeerId,
         addrs: Vec<PeerAddr>,
+        /// A caller named the peer (`ConnectPeers`, `AddReplicator`): the
+        /// dial lifts a disconnect. Every other dial is refused by one.
+        explicit: bool,
         reply: Reply<()>,
     },
     Disconnect {
         peer_id: PeerId,
         reply: Reply<()>,
+    },
+    DisconnectGate {
+        reply: Reply<crate::transport::DisconnectGateSnapshot>,
     },
     AllowPeer {
         peer_id: PeerId,

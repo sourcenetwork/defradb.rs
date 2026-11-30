@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use schema::CollectionVersion;
+use schema::{CollectionVersion, PolicyDescription};
 
 use crate::collection_provider::CollectionProvider;
 use crate::error::Result;
@@ -53,5 +53,12 @@ impl CollectionProvider for PinnedProvider {
         version_id: &str,
     ) -> Result<Option<Arc<CollectionVersion>>> {
         self.inner.get_collection_by_version_id(version_id).await
+    }
+
+    async fn effective_policy_for_version(
+        &self,
+        version: &CollectionVersion,
+    ) -> Result<Option<PolicyDescription>> {
+        self.inner.effective_policy_for_version(version).await
     }
 }

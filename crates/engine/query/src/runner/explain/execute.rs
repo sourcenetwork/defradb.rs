@@ -54,6 +54,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                 .execute_validated_select_with_metrics(
                     &select,
                     collection,
+                    self.fetcher.as_ref(),
                     caller_identity.clone(),
                     warnings,
                 )
@@ -138,17 +139,23 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         Ok(serde_json::json!({ "explain": JsonValue::Object(explain_result) }))
     }
 
-    /// Execute a select and return the explain output with metrics.
-    /// Format matches Go DefraDB's collectExecuteExplainInfo output.
-    pub(crate) async fn execute_select_with_metrics(
+    /// Execute a select over `fetcher` and return its execute-explain metrics.
+    pub(crate) async fn execute_select_with_metrics_on(
         &self,
         select: &Select,
+        fetcher: &dyn DocFetcher,
         caller_identity: Option<Did>,
         warnings: &mut Vec<GqlWarning>,
     ) -> Result<(JsonValue, usize, u64)> {
         let collection = self.validated_root_collection(select).await?;
-        self.execute_validated_select_with_metrics(select, collection, caller_identity, warnings)
-            .await
+        self.execute_validated_select_with_metrics(
+            select,
+            collection,
+            fetcher,
+            caller_identity,
+            warnings,
+        )
+        .await
     }
 
     /// The collection a root select reads, checked as a run of the request
@@ -174,6 +181,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         &self,
         select: &Select,
         collection: Option<Arc<CollectionVersion>>,
+        fetcher: &dyn DocFetcher,
         caller_identity: Option<Did>,
         warnings: &mut Vec<GqlWarning>,
     ) -> Result<(JsonValue, usize, u64)> {
@@ -200,8 +208,6 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             });
             return Ok((explanation, doc_count, 1));
         };
-
-        let fetcher = self.fetcher.as_ref();
 
         // Check if we can use an index (filter-based or ordering-based)
         let can_use_filter_index = select.doc_ids.is_none()

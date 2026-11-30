@@ -209,6 +209,11 @@ pub enum QueryError {
     #[error("{0}")]
     TransactionConflict(String),
 
+    /// A write a unique index refused: another document holds the value.
+    /// The message is the index's, unchanged.
+    #[error("{0}")]
+    UniqueViolation(String),
+
     /// Engine-owned retries reached their limit; this request is final.
     #[error("{0}")]
     TransactionRetryExhausted(String),
@@ -237,6 +242,10 @@ pub enum QueryError {
     /// collection scan. It never reaches a client.
     #[error("collection '{0}' owes a reindex since this query planned its index")]
     IndexOwed(String),
+
+    /// A dynamic full-text index is unavailable while its entries are incomplete.
+    #[error("fulltext index for field '{field}' is not ready on collection '{collection}'")]
+    FullTextIndexNotReady { field: String, collection: String },
 
     /// Schema validation error
     #[error("schema error: {0}")]
@@ -347,7 +356,9 @@ impl QueryError {
             | Self::AccessCheckUnavailable { .. }
             | Self::NeedsInput(_)
             | Self::IndexOwed(_)
+            | Self::FullTextIndexNotReady { .. }
             | Self::Execution(_)
+            | Self::UniqueViolation(_)
             | Self::DocumentNotFound(_)
             | Self::Internal(_)
             | Self::WriteAuthorityUnavailable(_)
