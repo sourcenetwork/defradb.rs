@@ -6,6 +6,8 @@ use rapidhash::RapidHashSet;
 use crate::doc_sync::dispatch::DocSyncDispatch;
 use crate::{P2PError, P2PErrorExt as _};
 
+type DocSyncRequestObserver<P> = dyn Fn(&P, &p2p::message::DocSyncRequest) + Send + Sync;
+
 /// Explicit document sync: ask every connected peer for `doc_ids`, then wait
 /// for the merges those requests trigger.
 ///
@@ -19,6 +21,7 @@ use crate::{P2PError, P2PErrorExt as _};
 /// `Ok` returned before the timeouts means every asked document merged. `Ok`
 /// after the idle or overall timeout means only that the sync stopped
 /// waiting.
+#[cfg(test)]
 pub(crate) async fn sync_documents<D>(
     dispatch: Arc<D>,
     event_bus: &dyn events::Bus,
@@ -26,6 +29,33 @@ pub(crate) async fn sync_documents<D>(
     doc_ids: Vec<String>,
     overall_timeout: std::time::Duration,
     parallelism: usize,
+) -> P2PResult<()>
+where
+    D: DocSyncDispatch + 'static,
+    D::Peer: Clone + std::fmt::Display + 'static,
+{
+    sync_documents_tracked(
+        dispatch,
+        event_bus,
+        network,
+        doc_ids,
+        overall_timeout,
+        parallelism,
+        Arc::new(|_, _| {}),
+    )
+    .await
+}
+
+/// [`sync_documents`] with a callback for every request immediately before it
+/// is sent, so the coordinator can bind the eventual reply to local state.
+pub(crate) async fn sync_documents_tracked<D>(
+    dispatch: Arc<D>,
+    event_bus: &dyn events::Bus,
+    network: &p2p::network::Network,
+    doc_ids: Vec<String>,
+    overall_timeout: std::time::Duration,
+    parallelism: usize,
+    on_request: Arc<DocSyncRequestObserver<D::Peer>>,
 ) -> P2PResult<()>
 where
     D: DocSyncDispatch + 'static,
@@ -68,7 +98,7 @@ where
             break;
         }
 
-        let mut request = p2p::message::DocSyncRequest::new(doc_ids.clone());
+        let mut request = p2p::message::DocSyncRequest::new(doc_ids.clone()).with_paging();
         if let Err(error) = dispatch.sign_request(&mut request) {
             event_bus.unsubscribe(sub.id());
             return Err(error);
@@ -87,6 +117,7 @@ where
             request,
             parallelism,
             remaining,
+            &on_request,
         )
         .await;
         if !outcome.any_sent {
@@ -159,6 +190,7 @@ async fn send_requests<D>(
     request: p2p::message::DocSyncRequest,
     parallelism: usize,
     remaining: std::time::Duration,
+    on_request: &Arc<DocSyncRequestObserver<D::Peer>>,
 ) -> DispatchOutcome
 where
     D: DocSyncDispatch + 'static,
@@ -182,7 +214,9 @@ where
             };
             let dispatch = Arc::clone(dispatch);
             let request = request.clone();
+            let on_request = Arc::clone(on_request);
             tasks.spawn(async move {
+                on_request(&peer, &request);
                 let result = p2p::rt::time::timeout(
                     deadline.saturating_duration_since(p2p::rt::time::Instant::now()),
                     dispatch.send_doc_sync_request(&peer, request),

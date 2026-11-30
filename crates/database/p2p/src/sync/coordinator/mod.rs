@@ -173,6 +173,10 @@ pub struct SyncStatus {
     /// Document-topic gossip messages dropped because the document is no
     /// longer followed.
     pub gossip_unfollowed_dropped_total: u64,
+    /// DocSync replies rejected because they did not match the pending request.
+    pub doc_sync_continuations_dropped_total: u64,
+    /// Live requests displaced when the pending DocSync table filled.
+    pub doc_sync_requests_evicted_total: u64,
     pub pending_dags: usize,
     pub pending_dag_capacity: usize,
     pub pending_dag_high_water: u64,
@@ -1094,6 +1098,9 @@ pub struct SyncCoordinator<B: Blockstore, T: P2PTransport> {
     /// Subscription and doc-sync support state.
     pub(super) subscriptions: SyncSubscriptionState<T>,
 
+    /// Replies this node is waiting for from DocSync requests it sent.
+    pub(super) doc_sync_requests: crate::sync::doc_sync_continuation::DocSyncRequestTable,
+
     /// Shared peer-authorization backend. Used by both the two-stream
     /// access helpers and the `pubsub_rpc` handlers so both paths make
     /// the same decision for the same peer state.
@@ -1181,6 +1188,8 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                 .access
                 .gossip_unfollowed_dropped
                 .load(Ordering::Relaxed),
+            doc_sync_continuations_dropped_total: diagnostics.doc_sync_continuations_dropped,
+            doc_sync_requests_evicted_total: diagnostics.doc_sync_requests_evicted,
             pending_dags: self.manager.pending_dag_count(),
             pending_dag_capacity: self.manager.max_pending_dags(),
             pending_dag_high_water: diagnostics.pending_dag_high_water,

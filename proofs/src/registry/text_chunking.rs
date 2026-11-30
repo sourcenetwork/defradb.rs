@@ -114,6 +114,15 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Text chunking",
+        name: "INV_RequestedFirst / INV_ServerRejectsChangedRequest / INV_SnapshotPinned / INV_NoDuplicate / INV_PageBounded / INV_Complete / LIVE_Complete",
+        axis: Tla,
+        anchor: "crates/database/p2p/src/sync/doc_sync_ids.rs page_with_followers; crates/database/p2p/src/sync/coordinator/event_handler/doc_sync.rs SyncCoordinator::handle_doc_sync_request, SyncCoordinator::handle_doc_sync_reply; crates/database/p2p/src/sync/coordinator/pubsub_services.rs DocSyncHandler::handle",
+        model_ref: "MC_DocSyncPaging_Green.cfg / MC_DocSyncPaging_Green_ServerSnapshot.cfg / MC_DocSyncPaging_Green_ClientSnapshot.cfg / MC_DocSyncPaging_Red_Restart.cfg / MC_DocSyncPaging_Red_Stop.cfg / MC_DocSyncPaging_Red_Unbounded.cfg / MC_DocSyncPaging_Red_Snapshot.cfg / MC_DocSyncPaging_Red_ServerSnapshot.cfg / MC_DocSyncPaging_Red_FollowersFirst.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/chunk/replicate_doc_sync_many.rs a_document_sync_pages_an_article_with_many_chunks",
+    },
+    Property {
+        family: "Text chunking",
         name: "INV_CommittedHeadOwned / LIVE_AllDelivered",
         axis: Tla,
         anchor: "crates/database/db/src/merge/broadcast_mutator/heads.rs register_committed_heads; crates/database/db/src/merge/broadcast_mutator/mod.rs BroadcastMutator::register_write_heads, BroadcastMutator::derived_heads; crates/database/db/src/merge/broadcast_mutator/batch.rs BroadcastBatchMutator::register_pending",

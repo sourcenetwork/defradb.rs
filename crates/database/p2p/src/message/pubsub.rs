@@ -34,6 +34,9 @@ use serde::{Deserialize, Serialize};
 /// default `MAX_DOC_IDS` constant used on the two-stream path.
 pub const MAX_DOC_IDS: usize = 1000;
 
+/// Upper bound on one document ID on the pubsub wire.
+pub const MAX_DOC_ID_BYTES: usize = 256;
+
 /// Upper bound on the number of head CIDs per document in a DocSync reply.
 /// Realistic values are 1-few; `64` gives room for highly-concurrent
 /// writers while still blocking malicious payloads.
@@ -43,6 +46,10 @@ pub const MAX_HEADS_PER_DOC: usize = 64;
 /// A branchable collection can have many concurrent branches; pick a
 /// generous cap that still prevents unbounded allocation.
 pub const MAX_BRANCH_HEADS: usize = 1024;
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
 
 // ---------------------------------------------------------------------------
 // DocSync
@@ -58,11 +65,29 @@ pub const MAX_BRANCH_HEADS: usize = 1024;
 pub struct DocSyncRequest {
     #[serde(rename = "docIDs")]
     pub doc_ids: Vec<String>,
+    /// Whether the requester accepts a paginated reply and can continue the
+    /// follower pages over two-stream.
+    #[serde(rename = "paging", default, skip_serializing_if = "std::ops::Not::not")]
+    pub paging: bool,
+    #[serde(rename = "page", default, skip_serializing_if = "is_zero")]
+    pub page: u32,
+    #[serde(rename = "snapshot", default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<String>,
 }
 
 impl DocSyncRequest {
     pub fn new(doc_ids: Vec<String>) -> Self {
-        Self { doc_ids }
+        Self {
+            doc_ids,
+            paging: false,
+            page: 0,
+            snapshot: None,
+        }
+    }
+
+    pub fn with_paging(mut self) -> Self {
+        self.paging = true;
+        self
     }
 }
 
@@ -81,19 +106,45 @@ impl<'de> Deserialize<'de> for DocSyncRequest {
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut doc_ids: Option<Vec<String>> = None;
+                let mut paging: Option<bool> = None;
+                let mut page: Option<u32> = None;
+                let mut snapshot: Option<String> = None;
                 while let Some(key) = map.next_key::<String>()? {
-                    if key == "docIDs" {
-                        if doc_ids.is_some() {
-                            return Err(Error::duplicate_field("docIDs"));
+                    match key.as_str() {
+                        "docIDs" => {
+                            if doc_ids.is_some() {
+                                return Err(Error::duplicate_field("docIDs"));
+                            }
+                            doc_ids = Some(map.next_value::<BoundedDocIds>()?.0);
                         }
-                        let seq: BoundedStrings = map.next_value::<BoundedDocIds>()?.into();
-                        doc_ids = Some(seq.0);
-                    } else {
-                        let _: serde::de::IgnoredAny = map.next_value()?;
+                        "paging" => {
+                            if paging.is_some() {
+                                return Err(Error::duplicate_field("paging"));
+                            }
+                            paging = Some(map.next_value()?);
+                        }
+                        "page" => {
+                            if page.is_some() {
+                                return Err(Error::duplicate_field("page"));
+                            }
+                            page = Some(map.next_value()?);
+                        }
+                        "snapshot" => {
+                            if snapshot.is_some() {
+                                return Err(Error::duplicate_field("snapshot"));
+                            }
+                            snapshot = Some(map.next_value()?);
+                        }
+                        _ => {
+                            let _: serde::de::IgnoredAny = map.next_value()?;
+                        }
                     }
                 }
                 Ok(DocSyncRequest {
                     doc_ids: doc_ids.unwrap_or_default(),
+                    paging: paging.unwrap_or(false),
+                    page: page.unwrap_or(0),
+                    snapshot,
                 })
             }
         }
@@ -116,6 +167,26 @@ pub struct DocSyncReply {
     pub results: Vec<DocSyncItem>,
     #[serde(rename = "sender")]
     pub sender: String,
+    #[serde(rename = "nextAfter", default, skip_serializing_if = "Option::is_none")]
+    pub next_after: Option<String>,
+    #[serde(rename = "nextDocIDs", default, skip_serializing_if = "Vec::is_empty")]
+    pub next_doc_ids: Vec<String>,
+    #[serde(
+        rename = "nextFollowersOnly",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub next_followers_only: bool,
+    #[serde(
+        rename = "currentAfter",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub current_after: Option<String>,
+    #[serde(rename = "page", default, skip_serializing_if = "is_zero")]
+    pub page: u32,
+    #[serde(rename = "snapshot", default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for DocSyncReply {
@@ -134,6 +205,12 @@ impl<'de> Deserialize<'de> for DocSyncReply {
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut results: Option<Vec<DocSyncItem>> = None;
                 let mut sender: Option<String> = None;
+                let mut next_after: Option<String> = None;
+                let mut next_doc_ids: Option<Vec<String>> = None;
+                let mut next_followers_only: Option<bool> = None;
+                let mut current_after: Option<String> = None;
+                let mut page: Option<u32> = None;
+                let mut snapshot: Option<String> = None;
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
                         "results" => {
@@ -149,6 +226,42 @@ impl<'de> Deserialize<'de> for DocSyncReply {
                             }
                             sender = Some(map.next_value()?);
                         }
+                        "nextAfter" => {
+                            if next_after.is_some() {
+                                return Err(Error::duplicate_field("nextAfter"));
+                            }
+                            next_after = Some(map.next_value::<BoundedDocId>()?.0);
+                        }
+                        "nextDocIDs" => {
+                            if next_doc_ids.is_some() {
+                                return Err(Error::duplicate_field("nextDocIDs"));
+                            }
+                            next_doc_ids = Some(map.next_value::<BoundedDocIds>()?.0);
+                        }
+                        "nextFollowersOnly" => {
+                            if next_followers_only.is_some() {
+                                return Err(Error::duplicate_field("nextFollowersOnly"));
+                            }
+                            next_followers_only = Some(map.next_value()?);
+                        }
+                        "currentAfter" => {
+                            if current_after.is_some() {
+                                return Err(Error::duplicate_field("currentAfter"));
+                            }
+                            current_after = Some(map.next_value::<BoundedDocId>()?.0);
+                        }
+                        "page" => {
+                            if page.is_some() {
+                                return Err(Error::duplicate_field("page"));
+                            }
+                            page = Some(map.next_value()?);
+                        }
+                        "snapshot" => {
+                            if snapshot.is_some() {
+                                return Err(Error::duplicate_field("snapshot"));
+                            }
+                            snapshot = Some(map.next_value()?);
+                        }
                         _ => {
                             let _: serde::de::IgnoredAny = map.next_value()?;
                         }
@@ -157,6 +270,12 @@ impl<'de> Deserialize<'de> for DocSyncReply {
                 Ok(DocSyncReply {
                     results: results.unwrap_or_default(),
                     sender: sender.unwrap_or_default(),
+                    next_after,
+                    next_doc_ids: next_doc_ids.unwrap_or_default(),
+                    next_followers_only: next_followers_only.unwrap_or(false),
+                    current_after,
+                    page: page.unwrap_or(0),
+                    snapshot,
                 })
             }
         }
@@ -331,63 +450,61 @@ impl<'de> Deserialize<'de> for BranchableSyncReply {
 // The structure is the same across all four; the macros generate the visitor
 // boilerplate.
 
-struct BoundedStrings(Vec<String>);
+struct BoundedDocId(String);
 
-macro_rules! bounded_strings {
-    ($ty:ident, $label:literal, $max:expr) => {
-        struct $ty(Vec<String>);
+impl<'de> serde::Deserialize<'de> for BoundedDocId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
 
-        impl From<$ty> for BoundedStrings {
-            fn from(v: $ty) -> Self {
-                BoundedStrings(v.0)
-            }
+        let value = String::deserialize(deserializer)?;
+        if value.len() > MAX_DOC_ID_BYTES {
+            return Err(D::Error::custom(format!(
+                "document ID exceeds limit ({} > {MAX_DOC_ID_BYTES})",
+                value.len()
+            )));
         }
-
-        impl<'de> serde::Deserialize<'de> for $ty {
-            fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-                use serde::de::{Error, SeqAccess, Visitor};
-                use std::fmt;
-
-                struct V;
-                impl<'de> Visitor<'de> for V {
-                    type Value = $ty;
-
-                    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                        write!(f, "a sequence of at most {} `{}` strings", $max, $label)
-                    }
-
-                    fn visit_seq<A: SeqAccess<'de>>(
-                        self,
-                        mut seq: A,
-                    ) -> Result<Self::Value, A::Error> {
-                        let hint = seq.size_hint().unwrap_or(0);
-                        if hint > $max {
-                            return Err(Error::custom(format!(
-                                "{} exceeds limit ({} > {})",
-                                $label, hint, $max
-                            )));
-                        }
-                        let mut out = Vec::with_capacity(hint.min($max));
-                        while let Some(s) = seq.next_element::<String>()? {
-                            if out.len() >= $max {
-                                return Err(Error::custom(format!(
-                                    "{} exceeds limit (>{})",
-                                    $label, $max
-                                )));
-                            }
-                            out.push(s);
-                        }
-                        Ok($ty(out))
-                    }
-                }
-
-                de.deserialize_seq(V)
-            }
-        }
-    };
+        Ok(Self(value))
+    }
 }
 
-bounded_strings!(BoundedDocIds, "docIDs", MAX_DOC_IDS);
+struct BoundedDocIds(Vec<String>);
+
+impl<'de> serde::Deserialize<'de> for BoundedDocIds {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{Error, SeqAccess, Visitor};
+        use std::fmt;
+
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = BoundedDocIds;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                write!(f, "a sequence of at most {MAX_DOC_IDS} document ID strings")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let hint = seq.size_hint().unwrap_or(0);
+                if hint > MAX_DOC_IDS {
+                    return Err(Error::custom(format!(
+                        "docIDs exceeds limit ({hint} > {MAX_DOC_IDS})"
+                    )));
+                }
+                let mut out = Vec::with_capacity(hint.min(MAX_DOC_IDS));
+                while let Some(value) = seq.next_element::<BoundedDocId>()? {
+                    if out.len() >= MAX_DOC_IDS {
+                        return Err(Error::custom(format!(
+                            "docIDs exceeds limit (>{MAX_DOC_IDS})"
+                        )));
+                    }
+                    out.push(value.0);
+                }
+                Ok(BoundedDocIds(out))
+            }
+        }
+
+        deserializer.deserialize_seq(V)
+    }
+}
 
 macro_rules! bounded_bytes_vec {
     ($ty:ident, $label:literal, $max:expr, null_ok = $null_ok:expr) => {

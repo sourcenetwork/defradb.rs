@@ -417,6 +417,7 @@ fn create_test_coordinator_with_blockstore_and_head_provider<B: Blockstore + 'st
             ),
             head_provider,
         },
+        doc_sync_requests: crate::sync::doc_sync_continuation::DocSyncRequestTable::default(),
         authorizer,
         classifier: Arc::new(crate::bitswap::DefaultBlockClassifier),
         serve_acp: Arc::new(crate::bitswap::LateBoundServeAcp::new()),

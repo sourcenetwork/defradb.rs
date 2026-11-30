@@ -28,6 +28,7 @@ use crate::message::{
     DocSyncReply as TwoStreamDocSyncReply,
 };
 use crate::pubsub_rpc::{PublishOptions, PubsubResponse};
+use crate::sync::doc_sync_continuation::DocSyncExpectation;
 use crate::transport::{P2PTransport, PeerId};
 
 /// Default wait for DocSync / BranchableSync responses before returning
@@ -102,9 +103,13 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             ));
         }
 
+        let expected = DocSyncExpectation::initial(doc_ids.clone(), true);
         let mut req_bytes = Vec::new();
-        ciborium::into_writer(&wire::DocSyncRequest::new(doc_ids), &mut req_bytes)
-            .map_err(|e| Error::CborSerialization(e.to_string()))?;
+        ciborium::into_writer(
+            &wire::DocSyncRequest::new(doc_ids).with_paging(),
+            &mut req_bytes,
+        )
+        .map_err(|e| Error::CborSerialization(e.to_string()))?;
 
         let mut prep = services.doc_sync.prepare_publish(
             req_bytes,
@@ -158,9 +163,19 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                             heads: item.heads.clone(),
                         })
                         .collect(),
+                    next_after: parsed.next_after.clone(),
+                    next_doc_ids: parsed.next_doc_ids.clone(),
+                    next_followers_only: parsed.next_followers_only,
+                    current_after: parsed.current_after.clone(),
+                    page: parsed.page,
+                    snapshot: parsed.snapshot.clone(),
                 };
                 if let Err(e) = self
-                    .handle_doc_sync_reply(authenticated_response_peer(&resp), converted)
+                    .handle_doc_sync_reply_with_expectation(
+                        authenticated_response_peer(&resp),
+                        converted,
+                        expected.clone(),
+                    )
                     .await
                 {
                     warn!(
@@ -182,6 +197,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                     wire::DocSyncReply {
                         results: Vec::new(),
                         sender: resp.from.to_string(),
+                        ..Default::default()
                     },
                 ));
             }
@@ -628,6 +644,7 @@ mod tests {
         let reply = wire::DocSyncReply {
             results: Vec::new(),
             sender: claimed.to_string(),
+            ..Default::default()
         };
         let mut data = Vec::new();
         ciborium::into_writer(&reply, &mut data).unwrap();

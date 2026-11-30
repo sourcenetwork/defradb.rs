@@ -19,8 +19,11 @@ use tracing::{debug, warn};
 
 use super::authorizer::AccessAuthorizer;
 use crate::message::pubsub as wire;
+use crate::message::MAX_DOC_IDS;
 use crate::pubsub_rpc::{MessageHandler, TopicHandler};
-use crate::sync::doc_sync_ids::with_followers;
+use crate::sync::doc_sync_ids::{
+    check_doc_id_limit, page_with_followers, snapshot, with_followers, DocIdPage,
+};
 use crate::sync::head_provider::DocumentHeadProvider;
 
 pub(super) const DOC_SYNC_TOPIC: &str = "doc-sync";
@@ -183,25 +186,51 @@ impl MessageHandler for DocSyncHandler {
         let req: wire::DocSyncRequest =
             ciborium::from_reader(data.as_slice()).map_err(|e| format!("decode request: {e}"))?;
 
-        let doc_ids = with_followers(
-            self.ctx.head_provider.as_ref(),
-            &req.doc_ids,
-            self.ctx.max_doc_sync_request_doc_ids,
-        )
-        .await
-        .map_err(|refusal| {
-            warn!(
-                peer_id = %from,
-                doc_ids_count = refusal.count(),
-                max = self.ctx.max_doc_sync_request_doc_ids,
-                error = %refusal,
-                "doc-sync: request exceeds the doc ID limit, rejecting"
-            );
-            crate::error::Error::from(refusal).to_string()
-        })?;
+        let page_size = self.ctx.max_doc_sync_request_doc_ids.min(MAX_DOC_IDS);
+        check_doc_id_limit(req.doc_ids.len(), page_size).map_err(|e| e.to_string())?;
+        if req.page > 0 {
+            return Err("DocSync continuations are not served on the pubsub topic".to_string());
+        }
+        let requested_snapshot = if req.paging {
+            Some(
+                snapshot(self.ctx.head_provider.as_ref(), &req.doc_ids)
+                    .await
+                    .map_err(|e| format!("snapshot requested docs: {e}"))?,
+            )
+        } else {
+            None
+        };
+        let page = if req.paging {
+            page_with_followers(
+                self.ctx.head_provider.as_ref(),
+                &req.doc_ids,
+                false,
+                None,
+                page_size,
+            )
+            .await
+        } else {
+            let doc_ids = with_followers(self.ctx.head_provider.as_ref(), &req.doc_ids, page_size)
+                .await
+                .map_err(|refusal| {
+                    warn!(
+                        peer_id = %from,
+                        doc_ids_count = refusal.count(),
+                        max = page_size,
+                        error = %refusal,
+                        "doc-sync: request exceeds the doc ID limit, rejecting"
+                    );
+                    crate::error::Error::from(refusal).to_string()
+                })?;
+            DocIdPage {
+                doc_ids,
+                next_after: None,
+                next_followers_only: false,
+            }
+        };
 
         let mut results = Vec::new();
-        for doc_id in &doc_ids {
+        for doc_id in &page.doc_ids {
             match self.ctx.head_provider.get_document_heads(doc_id).await {
                 Ok(heads) if !heads.is_empty() => {
                     results.push(wire::DocSyncItem {
@@ -216,9 +245,20 @@ impl MessageHandler for DocSyncHandler {
             }
         }
 
+        let next_doc_ids = if page.next_after.is_some() || page.next_followers_only {
+            req.doc_ids
+        } else {
+            Vec::new()
+        };
         let reply = wire::DocSyncReply {
             results,
             sender: self.ctx.local_peer_id.clone(),
+            next_after: page.next_after,
+            next_doc_ids,
+            next_followers_only: page.next_followers_only,
+            current_after: None,
+            page: req.page,
+            snapshot: requested_snapshot,
         };
         let mut bytes = Vec::new();
         ciborium::into_writer(&reply, &mut bytes).map_err(|e| format!("encode reply: {e}"))?;
@@ -471,6 +511,83 @@ mod tests {
             other => panic!("expected Respond, got {other:?}"),
         };
         assert_eq!(response.topic, format!("doc-sync/{remote}/_response"));
+    }
+
+    #[nuclei::test]
+    async fn doc_sync_pages_only_for_requesters_that_accept_continuations() {
+        use async_trait::async_trait;
+        use cid::Cid;
+
+        struct FollowerProvider;
+        #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+        #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+        impl DocumentHeadProvider for FollowerProvider {
+            async fn get_document_heads(&self, _doc_id: &str) -> crate::error::Result<Vec<Cid>> {
+                Ok(vec![Cid::try_from(
+                    "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku",
+                )
+                .unwrap()])
+            }
+
+            async fn get_collection_heads(&self, _col: &str) -> crate::error::Result<Vec<Cid>> {
+                Ok(Vec::new())
+            }
+
+            async fn following_doc_ids(&self, doc_id: &str) -> crate::error::Result<Vec<String>> {
+                Ok(if doc_id == "parent" {
+                    vec!["chunk-a".into(), "chunk-b".into()]
+                } else {
+                    Vec::new()
+                })
+            }
+        }
+
+        let peer = a_libp2p_peer();
+        let services = PubsubServices::try_new(
+            &peer.to_string(),
+            Arc::new(FollowerProvider),
+            Arc::new(AllowAllAuthorizer),
+            2,
+        )
+        .unwrap();
+        let reply = |request: wire::DocSyncRequest| {
+            let services = &services;
+            async move {
+                let mut request_bytes = Vec::new();
+                ciborium::into_writer(&request, &mut request_bytes).unwrap();
+                let outcome = services
+                    .doc_sync
+                    .deliver_gossip_message(DOC_SYNC_TOPIC, a_libp2p_peer(), request_bytes)
+                    .await;
+                use crate::pubsub_rpc::{DeliveryOutcome, InternalResponse};
+                let DeliveryOutcome::Respond(response) = outcome else {
+                    panic!("expected Respond, got {outcome:?}");
+                };
+                InternalResponse::from_cbor(&response.bytes).unwrap()
+            }
+        };
+        let decode = |envelope: crate::pubsub_rpc::InternalResponse| {
+            assert!(envelope.err.is_empty(), "{}", envelope.err);
+            ciborium::from_reader::<wire::DocSyncReply, _>(envelope.data.as_slice()).unwrap()
+        };
+
+        let oversized = reply(wire::DocSyncRequest::new(vec!["parent".into()])).await;
+        assert!(oversized.err.contains("exceeds the limit of 2 doc IDs"));
+        assert!(oversized.data.is_empty());
+
+        let old_reply = decode(reply(wire::DocSyncRequest::new(vec!["chunk-a".into()])).await);
+        assert_eq!(old_reply.results.len(), 1);
+        assert_eq!(old_reply.results[0].doc_id, "chunk-a");
+        assert_eq!(old_reply.next_after, None);
+        assert!(old_reply.next_doc_ids.is_empty());
+        assert!(!old_reply.next_followers_only);
+
+        let paged_reply =
+            decode(reply(wire::DocSyncRequest::new(vec!["parent".into()]).with_paging()).await);
+        assert_eq!(paged_reply.results.len(), 1);
+        assert_eq!(paged_reply.results[0].doc_id, "parent");
+        assert!(paged_reply.next_followers_only);
+        assert_eq!(paged_reply.next_doc_ids, vec!["parent"]);
     }
 
     // End-to-end byte-parity test: Go-produced request bytes are fed to

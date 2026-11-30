@@ -71,6 +71,7 @@ mod tests {
             DocSyncReply {
                 results: items,
                 sender: peer.to_string(),
+                ..Default::default()
             },
         )
     }

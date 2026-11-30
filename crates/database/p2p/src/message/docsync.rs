@@ -54,6 +54,38 @@ pub struct DocSyncRequest {
     /// Document IDs to sync.
     #[serde(rename = "DocIDs")]
     pub doc_ids: Vec<String>,
+
+    /// Continue after this document ID on the same ordered follower set.
+    #[serde(
+        rename = "StartAfter",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub start_after: Option<String>,
+
+    /// Whether the requester accepts a paginated reply. Old requesters leave
+    /// this false and receive the pre-paging shape containing every follower.
+    #[serde(rename = "Paging", default, skip_serializing_if = "std::ops::Not::not")]
+    pub paging: bool,
+
+    /// Whether this continuation page contains followers only. The first page
+    /// always carries the requested document IDs themselves.
+    #[serde(
+        rename = "FollowersOnly",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub followers_only: bool,
+
+    /// The continuation page number, starting at zero.
+    #[serde(rename = "Page", default, skip_serializing_if = "is_zero")]
+    pub page: u32,
+
+    /// Digest of the requested documents' heads on the first page. A
+    /// continuation carries it so the server refuses a changed parent rather
+    /// than completing against a different follower set.
+    #[serde(rename = "Snapshot", default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<String>,
 }
 
 impl DocSyncRequest {
@@ -67,7 +99,17 @@ impl DocSyncRequest {
             signature: None,
             err_message: None,
             doc_ids,
+            start_after: None,
+            paging: false,
+            followers_only: false,
+            page: 0,
+            snapshot: None,
         }
+    }
+
+    pub fn with_paging(mut self) -> Self {
+        self.paging = true;
+        self
     }
 }
 
@@ -164,6 +206,39 @@ pub struct DocSyncReply {
     /// Results for each requested document.
     #[serde(rename = "Results", default)]
     pub results: Vec<DocSyncItem>,
+
+    /// The last document ID in this page when another page follows.
+    #[serde(rename = "NextAfter", default, skip_serializing_if = "Option::is_none")]
+    pub next_after: Option<String>,
+
+    /// The original requested document IDs a continuation request repeats.
+    #[serde(rename = "NextDocIDs", default, skip_serializing_if = "Vec::is_empty")]
+    pub next_doc_ids: Vec<String>,
+
+    /// Whether the next request starts the follower pages.
+    #[serde(
+        rename = "NextFollowersOnly",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub next_followers_only: bool,
+
+    /// The cursor the request carried, echoed so the requester can reject a
+    /// continuation that does not advance.
+    #[serde(
+        rename = "CurrentAfter",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub current_after: Option<String>,
+
+    /// The page number from the request.
+    #[serde(rename = "Page", default, skip_serializing_if = "is_zero")]
+    pub page: u32,
+
+    /// Digest of the requested documents' heads for a paginated sync.
+    #[serde(rename = "Snapshot", default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<String>,
 }
 
 impl DocSyncReply {
@@ -177,6 +252,12 @@ impl DocSyncReply {
             signature: None,
             err_message: None,
             results,
+            next_after: None,
+            next_doc_ids: Vec::new(),
+            next_followers_only: false,
+            current_after: None,
+            page: 0,
+            snapshot: None,
         }
     }
 
@@ -190,8 +271,18 @@ impl DocSyncReply {
             signature: None,
             err_message: Some(err.to_string()),
             results: Vec::new(),
+            next_after: None,
+            next_doc_ids: Vec::new(),
+            next_followers_only: false,
+            current_after: None,
+            page: 0,
+            snapshot: None,
         }
     }
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 impl Message for DocSyncReply {

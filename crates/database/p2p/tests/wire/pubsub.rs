@@ -19,8 +19,7 @@ const GO_DOC_SYNC_REPLY_EMPTY_HEX: &str = "a267726573756c7473f66673656e646572647
 const GO_BRANCHABLE_SYNC_REQUEST_HEX: &str =
     "a16c636f6c6c656374696f6e49446f626166792d636f6c6c656374696f6e";
 const GO_BRANCHABLE_SYNC_REPLY_HEX: &str = "a36c636f6c6c656374696f6e49446f626166792d636f6c6c656374696f6e6568656164738243aabbcc4299886673656e6465726c313244334b6f6f5750656572";
-const GO_BRANCHABLE_SYNC_REPLY_EMPTY_HEADS_HEX: &str =
-    "a36c636f6c6c656374696f6e49446f626166792d636f6c6c656374696f6e656865616473f66673656e6465726470656572";
+const GO_BRANCHABLE_SYNC_REPLY_EMPTY_HEADS_HEX: &str = "a36c636f6c6c656374696f6e49446f626166792d636f6c6c656374696f6e656865616473f66673656e6465726470656572";
 
 // ---------- encode parity ----------
 
@@ -59,6 +58,7 @@ fn doc_sync_reply_matches_go_fixture() {
             },
         ],
         sender: "12D3KooWPeer".into(),
+        ..Default::default()
     };
     assert_hex_eq(encode(&reply), GO_DOC_SYNC_REPLY_HEX);
 }
@@ -68,6 +68,7 @@ fn doc_sync_reply_empty_results_emits_null_like_go() {
     let reply = DocSyncReply {
         results: vec![],
         sender: "peer".into(),
+        ..Default::default()
     };
     assert_hex_eq(encode(&reply), GO_DOC_SYNC_REPLY_EMPTY_HEX);
 }
@@ -105,6 +106,8 @@ fn decodes_go_doc_sync_request_two_ids() {
     let bytes = hex::decode(GO_DOC_SYNC_REQUEST_TWO_IDS_HEX).unwrap();
     let decoded: DocSyncRequest = ciborium::from_reader(bytes.as_slice()).unwrap();
     assert_eq!(decoded.doc_ids, vec!["docA", "docB"]);
+    assert!(!decoded.paging);
+    assert_eq!(decoded.page, 0);
 }
 
 #[test]
@@ -115,6 +118,10 @@ fn decodes_go_doc_sync_reply_with_items() {
     assert_eq!(decoded.results[0].doc_id, "bafy-1");
     assert_eq!(decoded.results[0].heads, vec![vec![0xde, 0xad, 0xbe, 0xef]]);
     assert_eq!(decoded.sender, "12D3KooWPeer");
+    assert_eq!(decoded.next_after, None);
+    assert!(decoded.next_doc_ids.is_empty());
+    assert!(!decoded.next_followers_only);
+    assert_eq!(decoded.page, 0);
 }
 
 #[test]
@@ -166,6 +173,54 @@ fn doc_sync_request_accepts_boundary_doc_ids() {
     let decoded: DocSyncRequest =
         ciborium::from_reader(bytes.as_slice()).expect("exactly MAX_DOC_IDS must decode");
     assert_eq!(decoded.doc_ids.len(), MAX_DOC_IDS);
+}
+
+#[test]
+fn doc_sync_reply_rejects_oversized_next_doc_ids() {
+    #[derive(serde::Serialize)]
+    struct Raw {
+        #[serde(rename = "results")]
+        results: Vec<DocSyncItem>,
+        #[serde(rename = "sender")]
+        sender: String,
+        #[serde(rename = "nextDocIDs")]
+        next_doc_ids: Vec<String>,
+    }
+    let raw = Raw {
+        results: Vec::new(),
+        sender: "peer".into(),
+        next_doc_ids: (0..=MAX_DOC_IDS).map(|i| format!("doc-{i}")).collect(),
+    };
+    let bytes = encode(&raw);
+    let err = ciborium::from_reader::<DocSyncReply, _>(bytes.as_slice())
+        .expect_err("must reject oversized continuation IDs");
+    assert!(err.to_string().contains("docIDs"), "{err}");
+}
+
+#[test]
+fn doc_sync_reply_rejects_duplicate_empty_next_doc_ids() {
+    let raw = ciborium::Value::Map(vec![
+        (
+            ciborium::Value::Text("results".into()),
+            ciborium::Value::Null,
+        ),
+        (
+            ciborium::Value::Text("sender".into()),
+            ciborium::Value::Text("peer".into()),
+        ),
+        (
+            ciborium::Value::Text("nextDocIDs".into()),
+            ciborium::Value::Array(Vec::new()),
+        ),
+        (
+            ciborium::Value::Text("nextDocIDs".into()),
+            ciborium::Value::Array(Vec::new()),
+        ),
+    ]);
+    let bytes = encode(&raw);
+    let err = ciborium::from_reader::<DocSyncReply, _>(bytes.as_slice())
+        .expect_err("must reject duplicate nextDocIDs");
+    assert!(err.to_string().contains("duplicate field"), "{err}");
 }
 
 #[test]
@@ -245,6 +300,40 @@ fn round_trip_doc_sync_reply_with_items() {
             heads: vec![vec![0x00], vec![0x01, 0xff]],
         }],
         sender: "peerA".into(),
+        ..Default::default()
+    };
+    let bytes = encode(&original);
+    let decoded: DocSyncReply = ciborium::from_reader(bytes.as_slice()).expect("decode");
+    assert_eq!(decoded, original);
+}
+
+#[test]
+fn round_trip_doc_sync_request_with_continuation() {
+    let original = DocSyncRequest {
+        doc_ids: vec!["parent".into()],
+        paging: true,
+        page: 3,
+        snapshot: Some("sha256:parent".into()),
+    };
+    let bytes = encode(&original);
+    let decoded: DocSyncRequest = ciborium::from_reader(bytes.as_slice()).expect("decode");
+    assert_eq!(decoded, original);
+}
+
+#[test]
+fn round_trip_doc_sync_reply_with_continuation() {
+    let original = DocSyncReply {
+        results: vec![DocSyncItem {
+            doc_id: "parent".into(),
+            heads: vec![vec![0x00]],
+        }],
+        sender: "peerA".into(),
+        next_after: Some("parent:chunk-8".into()),
+        next_doc_ids: vec!["parent".into()],
+        next_followers_only: false,
+        current_after: Some("parent:chunk-7".into()),
+        page: 3,
+        snapshot: Some("sha256:parent".into()),
     };
     let bytes = encode(&original);
     let decoded: DocSyncReply = ciborium::from_reader(bytes.as_slice()).expect("decode");

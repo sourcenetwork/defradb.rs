@@ -868,13 +868,20 @@ impl<B: Blockstore + 'static> P2POperations for P2PAdapter<B> {
         if !use_pubsub {
             // Parallelism 1: libp2p's send is fire-and-forget, dispatched one
             // peer at a time.
-            return crate::doc_sync::sync::sync_documents(
+            let coordinator = self.sync_coordinator.clone();
+            return crate::doc_sync::sync::sync_documents_tracked(
                 Arc::new(self.handle.clone()),
                 event_bus.as_ref(),
                 &self.network,
                 doc_ids,
                 timeout.unwrap_or(crate::doc_sync::DEFAULT_DOC_SYNC_TIMEOUT),
                 1,
+                Arc::new(move |peer, request| {
+                    if let Some(coordinator) = coordinator.as_ref() {
+                        coordinator
+                            .track_doc_sync_request(&p2p::transport::PeerId::from(peer), request);
+                    }
+                }),
             )
             .await;
         }
@@ -1183,6 +1190,7 @@ mod tests {
                     heads: vec![merged.to_bytes()],
                 }],
                 sender: "peer-a".to_string(),
+                ..Default::default()
             },
         )];
 
