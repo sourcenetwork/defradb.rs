@@ -435,6 +435,14 @@ The first upsert of a score creates one document using the add input, setting it
 - **Scenarios:** ["mutation::branchable_batch::a_subscriber_receives_every_aliased_create"]
 
 With a peer subscribed to a branchable collection, a GraphQL mutation with three aliased creates returns the three named results. The writer and subscriber both read all three documents once, with the same document IDs.
+
+# `defra.net.branchable_aliased_create_atomic`: An aliased create that fails publishes none of the request's creates
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["mutation::branchable_batch::a_failed_alias_publishes_none_of_the_creates"]
+
+With a peer subscribed to a branchable collection, a GraphQL mutation whose second aliased create repeats the first document fails with `a document with the given ID already exists`. The writer keeps neither create, and after a later create of another document both the writer and the subscriber read only that later document.
+
 # `defra.net.transfer.large_car`: A CAR reply carries a document larger than the old 16 MiB collector bound
 
 - **Parents:** ["defra"]

@@ -4,7 +4,6 @@ use integration_test::actions::{
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Eventually};
 use integration_test::test_case::TestCase;
-use integration_test::ClientType;
 use serde_json::json;
 
 fn on(node: &str) -> Common {
@@ -14,9 +13,8 @@ fn on(node: &str) -> Common {
     }
 }
 
-#[test]
-#[mantra_macros::req_test("defra.net.branchable_aliased_create")]
-fn a_subscriber_receives_every_aliased_create() {
+/// Two nodes with a branchable `TestDoc`, connected, each subscribed to it.
+fn subscribed_pair() -> Vec<Actions> {
     let mut actions: Vec<Actions> = Vec::new();
     for node in ["db0", "db1"] {
         actions.extend([
@@ -52,6 +50,13 @@ fn a_subscriber_receives_every_aliased_create() {
             .into(),
         );
     }
+    actions
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.branchable_aliased_create")]
+fn a_subscriber_receives_every_aliased_create() {
+    let mut actions = subscribed_pair();
     actions.push(
         Request {
             request: r#"mutation {
@@ -98,6 +103,49 @@ fn a_subscriber_receives_every_aliased_create() {
     let mut case = TestCase::from_actions(actions);
     case.id = integration_test::scenario_id!();
     case.without_db = true;
-    case.client_types = Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]);
+    case.execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.branchable_aliased_create_atomic")]
+fn a_failed_alias_publishes_none_of_the_creates() {
+    let mut actions = subscribed_pair();
+    actions.extend([
+        Request {
+            request: r#"mutation {
+                first: add_TestDoc(input: {name: "first"}) { _docID }
+                again: add_TestDoc(input: {name: "first"}) { _docID }
+            }"#
+            .into(),
+            expected_error: Some("a document with the given ID already exists".into()),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: r#"mutation { add_TestDoc(input: {name: "marker"}) { _docID } }"#.into(),
+            expected_data: json!({ "add_TestDoc": [{ "_docID": m::doc_id() }] }),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    for node in ["db0", "db1"] {
+        actions.push(
+            Request {
+                request: "query { TestDoc(order: {name: ASC}) { name } }".into(),
+                expected_data: json!({ "TestDoc": [{ "name": "marker" }] }),
+                common: Common {
+                    eventually: (node == "db1").then(Eventually::default),
+                    ..on(node)
+                },
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    let mut case = TestCase::from_actions(actions);
+    case.id = integration_test::scenario_id!();
+    case.without_db = true;
     case.execute();
 }

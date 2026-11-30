@@ -126,6 +126,7 @@ fn a_peer_converges_on_an_upserted_counter_sum() {
     let mut case = TestCase::from_actions(actions);
     case.id = integration_test::scenario_id!();
     case.without_db = true;
+    // go-http cannot wait on the events of a node in another process.
     case.client_types = Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]);
     case.execute();
 }
