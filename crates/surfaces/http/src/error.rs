@@ -9,6 +9,7 @@ use db::Error as DbError;
 use query::error::{QueryError, TransactionError};
 use query::executor::TXN_CONFLICT_MESSAGE;
 use query::rest::RestError;
+use query::txn::WriteOutcome;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -70,6 +71,20 @@ pub enum HttpError {
     /// A create or upsert of a deleted document: Go's 400, with its code.
     #[error("{0}")]
     DocumentDeleted(String),
+
+    /// A write the server knows it did not apply.
+    #[error("{0}")]
+    WriteAborted(Box<HttpError>),
+}
+
+impl HttpError {
+    /// Mark a write refusal whose commit the server knows did not run.
+    pub(crate) fn write_aborted(self) -> Self {
+        match self {
+            Self::StorageFull(_) | Self::Internal(_) | Self::WriteAborted(_) => self,
+            other => Self::WriteAborted(Box::new(other)),
+        }
+    }
 }
 
 /// Error response body matching Go DefraDB format.
@@ -78,11 +93,35 @@ pub struct ErrorResponse {
     pub error: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<WriteOutcome>,
 }
 
 impl IntoResponse for HttpError {
     fn into_response(self) -> Response {
-        let (status, message) = match &self {
+        let (status, message, code, outcome) = self.wire_parts();
+        (
+            status,
+            Json(ErrorResponse {
+                error: message,
+                code,
+                outcome,
+            }),
+        )
+            .into_response()
+    }
+}
+
+impl HttpError {
+    fn wire_parts(
+        &self,
+    ) -> (
+        StatusCode,
+        String,
+        Option<&'static str>,
+        Option<WriteOutcome>,
+    ) {
+        let (status, message) = match self {
             HttpError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg.clone()),
             HttpError::NotFound(msg) => (StatusCode::NOT_FOUND, msg.clone()),
             HttpError::Conflict(msg) | HttpError::UniqueViolation(msg) => {
@@ -103,11 +142,15 @@ impl IntoResponse for HttpError {
             HttpError::Refused { message, .. } => (StatusCode::BAD_REQUEST, message.clone()),
             HttpError::DocumentAlreadyExists(msg) => (StatusCode::CONFLICT, msg.clone()),
             HttpError::DocumentDeleted(msg) => (StatusCode::BAD_REQUEST, msg.clone()),
+            HttpError::WriteAborted(inner) => {
+                let (status, message, code, _) = inner.wire_parts();
+                return (status, message, code, Some(WriteOutcome::Aborted));
+            }
         };
 
         let code = match self {
             Self::StorageFull(_) => Some(query::executor::STORAGE_FULL_ERROR_CODE),
-            Self::Refused { code, .. } => Some(code),
+            Self::Refused { code, .. } => Some(*code),
             Self::UniqueViolation(_) => {
                 Some(query::executor::UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE)
             }
@@ -117,14 +160,11 @@ impl IntoResponse for HttpError {
             Self::DocumentDeleted(_) => Some(query::executor::DOCUMENT_DELETED_ERROR_CODE),
             _ => None,
         };
-        (
-            status,
-            Json(ErrorResponse {
-                error: message,
-                code,
-            }),
-        )
-            .into_response()
+        let outcome = match self {
+            Self::StorageFull(_) => Some(WriteOutcome::Indeterminate),
+            _ => None,
+        };
+        (status, message, code, outcome)
     }
 }
 
@@ -660,6 +700,7 @@ mod storage_failure_tests {
         let response = ErrorResponse {
             error: "failed".into(),
             code: None,
+            outcome: None,
         };
         assert_eq!(
             serde_json::to_value(response).unwrap(),
@@ -716,6 +757,28 @@ mod storage_failure_tests {
         let (status, body) = wire(HttpError::Conflict("collection already exists".into()));
         assert_eq!(status, StatusCode::CONFLICT);
         assert!(body.get("code").is_none(), "{body}");
+    }
+
+    #[test]
+    fn a_known_write_refusal_carries_aborted() {
+        let (status, body) =
+            wire(HttpError::ServiceUnavailable("database is closed".into()).write_aborted());
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "error": "database is closed",
+                "outcome": "aborted",
+            })
+        );
+    }
+
+    #[test]
+    fn an_uncertain_write_failure_does_not_claim_an_abort() {
+        let (_, body) = wire(HttpError::StorageFull("disk full".into()).write_aborted());
+        assert_eq!(body["outcome"], "indeterminate", "{body}");
+        let (_, body) = wire(HttpError::Internal("worker failed".into()).write_aborted());
+        assert!(body.get("outcome").is_none(), "{body}");
     }
 }
 

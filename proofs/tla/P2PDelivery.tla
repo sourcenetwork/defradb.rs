@@ -48,7 +48,7 @@
 \* Every variable is state the code holds, except the fault budgets
 \* (crashes, regFails, discs, contMade), which bound the world:
 \*   merged   the heads the database has applied (merge_handler; the h/p/ head publication)
-\*   owed     peerstore retry markers (peerstore.rs register_scope_marker, complete_retry_scope)
+\*   owed     peerstore retry markers (crates/engine/storage/src/stores/peerstore.rs register_scope_marker, complete_retry_scope)
 \*   outbox   registrations still running in memory: the commit's broadcast
 \*            task (txn_broadcaster.rs) and, on main, the forward that runs
 \*            after mark_as_merged (handlers.rs push_to_replicators_with_creator)
