@@ -210,7 +210,6 @@ where
             }
             missing.push((target, settled.delete, plan.encrypt, docs));
         }
-        // TODO(https://github.com/sourcenetwork/defradb.rs/issues/3380): one deadline bounds the whole wave.
         // On a miss nothing is written; every miss is noted for one wave.
         if let Some(miss) = first_miss {
             return Err(QueryError::NeedsInput(miss));
