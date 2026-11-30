@@ -80,13 +80,18 @@ fn unified_access_rejects_or_reports_unavailable_without_bound_acp() {
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
     };
     let expected_named = match oracle("named").as_str() {
-        "unavailable" => DocumentAccessDecision::Unavailable,
+        "unavailable" => DocumentAccessDecision::Unknown,
         other => panic!("unexpected Lean named result: {other}"),
     };
     let expected_read = oracle("read");
     workers::block_on(async {
+        let store = std::sync::Arc::new(storage::RegolithStore::in_memory().unwrap());
+        let acp = acp::ZanzibarDocumentACP::new(std::sync::Arc::new(
+            acp::PersistentZanzibarStore::from_store(store),
+        ));
         let registry = MockTxnRegistry::new(MockFetcher::new());
-        let runner = QueryRunner::with_registry(MockFetcher::new(), Vec::new(), registry);
+        let runner = QueryRunner::with_registry(MockFetcher::new(), Vec::new(), registry)
+            .with_acp(std::sync::Arc::new(acp));
         let handle = runner.begin_txn(true).await.unwrap();
         let actor =
             identity::Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK").unwrap();
@@ -285,7 +290,7 @@ fn unsupported_named_provider_precedes_node_denial() {
         String::from_utf8_lossy(&output.stderr)
     );
     let expected = match String::from_utf8(output.stdout).unwrap().trim() {
-        "unavailable" => DocumentAccessDecision::Unavailable,
+        "unavailable" => DocumentAccessDecision::Unknown,
         other => panic!("unexpected Lean result: {other}"),
     };
     workers::block_on(async {

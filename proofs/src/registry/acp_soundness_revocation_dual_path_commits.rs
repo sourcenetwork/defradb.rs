@@ -6,6 +6,24 @@ pub(super) const CRATES: &str = "acp, zanzibar, vera, query, db";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "ACP soundness + revocation + dual-path commits",
+        name: "AuthorityOnly and DisclosureOnly scope negative access observations",
+        axis: Tla,
+        anchor: "crates/engine/query/src/runner/owners.rs observe_access",
+        model_ref: "MC_AuthoritativeAbsence_Green.cfg / MC_AuthoritativeAbsence_Red_*.cfg",
+        tiers: &[Contract],
+        bound_by: "tools/integration-test/tests/testo/acp/dac/authoritative_absence.rs",
+    },
+    Property {
+        family: "ACP soundness + revocation + dual-path commits",
+        name: "AuthoritativeAbsence.hidden and authority_distinguishes",
+        axis: Lean,
+        anchor: "crates/engine/query/src/runner/owners.rs observe_access",
+        model_ref: "AuthoritativeAbsence",
+        tiers: &[Contract],
+        bound_by: "crates/entry-points/defra-node/src/owner_observation_tests.rs unified_access_matches_lean_and_validates_authority_at_commit",
+    },
+    Property {
+        family: "ACP soundness + revocation + dual-path commits",
         name: "INV_NoStale / INV_SameHash / INV_AcceptValid: certified assignments honor the caller's position floor",
         axis: Tla,
         anchor: "crates/engine/vera/src/vera_rs/provider/assignments.rs check_position",

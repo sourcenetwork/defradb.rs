@@ -25,15 +25,15 @@ pub(super) async fn named_access_decision(
     node: Option<bool>,
 ) -> Result<DocumentAccessDecision> {
     let Some(node_allowed) = node else {
-        return Ok(DocumentAccessDecision::Unavailable);
+        return Ok(DocumentAccessDecision::Unknown);
     };
     match acp
         .check_named_permission(actor, permission, &policy.id, &policy.resource_name, doc_id)
         .await
     {
-        Ok(named_allowed) if node_allowed && named_allowed => Ok(DocumentAccessDecision::Allowed),
+        Ok(named_allowed) if node_allowed && named_allowed => Ok(DocumentAccessDecision::Visible),
         Ok(_) => Ok(DocumentAccessDecision::Denied),
-        Err(acp::Error::UnsupportedNamedPermission) => Ok(DocumentAccessDecision::Unavailable),
+        Err(acp::Error::UnsupportedNamedPermission) => Ok(DocumentAccessDecision::Unknown),
         Err(error) => Err(QueryError::execution(error.to_string())),
     }
 }
@@ -80,22 +80,26 @@ where
                 .into_iter()
                 .map(|row| {
                     if row.visible {
-                        DocumentAccessDecision::Allowed
+                        DocumentAccessDecision::Visible
                     } else {
-                        DocumentAccessDecision::Unavailable
+                        DocumentAccessDecision::Unknown
                     }
                 })
                 .collect());
         }
-        let (named, document, node_permission) = match mode {
+        let (named, document, node_permission, authoritative) = match mode {
             DocumentAccessMode::Named {
                 permission,
                 node_permission,
-            } => (Some(permission), None, node_permission),
+            } => (Some(permission), None, node_permission, false),
             DocumentAccessMode::Document {
                 permission,
                 node_permission,
-            } => (None, Some(permission), node_permission),
+            } => (None, Some(permission), node_permission, false),
+            DocumentAccessMode::AuthoritativeDocument {
+                permission,
+                node_permission,
+            } => (None, Some(permission), node_permission, true),
             DocumentAccessMode::DelegatedRead => unreachable!(),
         };
         validate_observation_ids(collection, doc_ids)?;
@@ -111,9 +115,7 @@ where
                 let acp = if acp.supports_transactions() {
                     match ctx.doc_fetcher().transaction_acp(acp).await? {
                         Some(acp) => acp,
-                        None => {
-                            return Ok(vec![DocumentAccessDecision::Unavailable; doc_ids.len()])
-                        }
+                        None => return Ok(vec![DocumentAccessDecision::Unknown; doc_ids.len()]),
                     }
                 } else {
                     acp
@@ -132,18 +134,29 @@ where
                     .doc_fetcher()
                     .check_bound_node_permission(&actor, node_permission, true)
                     .await?;
-                let rows = ctx.doc_fetcher().get_by_ids(&collection, &doc_ids).await?;
+                let fetcher = ctx.doc_fetcher();
+                let Some(node_allowed) = node else {
+                    return Ok(vec![DocumentAccessDecision::Unknown; doc_ids.len()]);
+                };
+                let rows = fetcher.get_by_ids(&collection, &doc_ids).await?;
                 let missing: RapidHashSet<&str> =
                     rows.missing_ids().iter().map(String::as_str).collect();
                 let mut result = Vec::with_capacity(doc_ids.len());
                 for doc_id in &doc_ids {
-                    if missing.contains(doc_id.as_str())
-                        || !acp
-                            .is_doc_registered(&policy.id, &policy.resource_name, doc_id)
-                            .await
-                            .map_err(|error| QueryError::execution(error.to_string()))?
+                    if missing.contains(doc_id.as_str()) {
+                        result.push(if authoritative {
+                            DocumentAccessDecision::NotFound
+                        } else {
+                            DocumentAccessDecision::Unknown
+                        });
+                        continue;
+                    }
+                    if !acp
+                        .is_doc_registered(&policy.id, &policy.resource_name, doc_id)
+                        .await
+                        .map_err(|error| QueryError::execution(error.to_string()))?
                     {
-                        result.push(DocumentAccessDecision::Unavailable);
+                        result.push(DocumentAccessDecision::Denied);
                         continue;
                     }
                     let decision = match (&named, document) {
@@ -158,29 +171,49 @@ where
                             )
                             .await?
                         }
-                        (_, Some(permission)) => match node {
-                            None => DocumentAccessDecision::Unavailable,
-                            Some(node_allowed) => {
-                                let allowed = acp
-                                    .check_doc_access(
-                                        &acp::Identity::Authenticated(actor.clone()),
-                                        permission,
-                                        &policy.id,
-                                        &policy.resource_name,
-                                        doc_id,
-                                    )
-                                    .await
-                                    .map_err(|error| QueryError::execution(error.to_string()))?;
-                                if node_allowed && allowed {
-                                    DocumentAccessDecision::Allowed
-                                } else {
-                                    DocumentAccessDecision::Denied
-                                }
+                        (_, Some(permission)) => {
+                            let allowed = acp
+                                .check_doc_access(
+                                    &acp::Identity::Authenticated(actor.clone()),
+                                    permission,
+                                    &policy.id,
+                                    &policy.resource_name,
+                                    doc_id,
+                                )
+                                .await
+                                .map_err(|error| QueryError::execution(error.to_string()))?;
+                            if node_allowed && allowed {
+                                DocumentAccessDecision::Visible
+                            } else {
+                                DocumentAccessDecision::Denied
                             }
-                        },
+                        }
                         _ => unreachable!(),
                     };
                     result.push(decision);
+                }
+                let discloses_existence = |decision: &DocumentAccessDecision| {
+                    matches!(
+                        decision,
+                        DocumentAccessDecision::Denied | DocumentAccessDecision::NotFound
+                    )
+                };
+                if result.iter().any(discloses_existence)
+                    && fetcher
+                        .check_bound_node_permission(
+                            &actor,
+                            acp::nac::NodePermission::DacBypass,
+                            true,
+                        )
+                        .await?
+                        != Some(true)
+                {
+                    for decision in result
+                        .iter_mut()
+                        .filter(|decision| discloses_existence(decision))
+                    {
+                        *decision = DocumentAccessDecision::Unknown;
+                    }
                 }
                 Ok(result)
             })

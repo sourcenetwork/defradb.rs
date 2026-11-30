@@ -399,9 +399,9 @@ fn modeled_access(mode: &str, facts: [bool; 13]) -> super::DocumentAccessDecisio
         String::from_utf8_lossy(&output.stderr)
     );
     match String::from_utf8(output.stdout).unwrap().trim() {
-        "allowed" => super::DocumentAccessDecision::Allowed,
-        "denied" => super::DocumentAccessDecision::Denied,
-        "unavailable" => super::DocumentAccessDecision::Unavailable,
+        "allowed" => super::DocumentAccessDecision::Visible,
+        "denied" => super::DocumentAccessDecision::Unknown,
+        "unavailable" => super::DocumentAccessDecision::Unknown,
         other => panic!("unexpected Lean access result: {other}"),
     }
 }
@@ -568,6 +568,16 @@ fn unified_access_matches_lean_and_validates_authority_at_commit() {
         node.on_acp(move || async move { acp.unregister_doc_object(&policy_to_clear, "rows", &id_to_clear).await?; Ok(()) }).await.unwrap();
         let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
         assert_eq!(node.with_transaction(txn).observe_document_access("Users", &ids, subject.clone(), named()).await.unwrap(), [unregistered, missing]);
+        let authoritative = DocumentAccessMode::AuthoritativeDocument {
+            permission: acp::DocumentPermission::Read,
+            node_permission: NodePermission::DocumentRead,
+        };
+        assert_eq!(
+            node.with_transaction(txn)
+                .observe_document_access("Users", &ids, Did::new(&owner).unwrap(), authoritative)
+                .await.unwrap(),
+            [super::DocumentAccessDecision::Denied, super::DocumentAccessDecision::NotFound]
+        );
         node.with_transaction(txn).discard().await.unwrap();
         let acp = node.document_acp();
         let policy_to_restore = policy.clone();
