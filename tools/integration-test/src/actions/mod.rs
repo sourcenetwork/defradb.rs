@@ -159,6 +159,7 @@ client_actions! {
         PatchCollection,
         PeerInfo,
         PrintDump,
+        PruneHistory,
         PurgeDocs,
         ReEnableNAC,
         RefreshViews,
