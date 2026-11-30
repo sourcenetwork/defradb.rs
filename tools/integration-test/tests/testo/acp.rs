@@ -95,6 +95,7 @@ mod dac {
     mod similarity;
     mod relationship {
         mod doc_actor {
+            mod checks;
             mod add {
                 mod invalid;
                 mod with_delete;
