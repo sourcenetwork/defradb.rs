@@ -1,3 +1,4 @@
+import { request } from "node:http";
 export const BOOK_MAX_CHARS = Number(process.env.CHUNK_DEMO_MAX_CHARS ?? 1200);
 export const ARTICLE_MAX_CHARS = 240;
 
@@ -26,14 +27,25 @@ export interface GqlResult {
 
 export class DefraError extends Error {}
 
+/** fetch gives up on a reply after 5 minutes, and a big book's add takes longer. */
+function postJson(url: string, body: string): Promise<{ status: number; text: string }> {
+  return new Promise((ok, fail) => {
+    const req = request(url, { method: "POST", headers: { "content-type": "application/json" } }, (res) => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", (part) => (text += part));
+      res.on("end", () => ok({ status: res.statusCode ?? 0, text }));
+      res.on("error", fail);
+    });
+    req.on("error", fail);
+    req.end(body);
+  });
+}
+
 export async function gql(url: string, query: string, variables?: Record<string, unknown>): Promise<GqlResult> {
   const t0 = performance.now();
-  const res = await fetch(`${url}/api/v0/graphql`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(variables ? { query, variables } : { query }),
-  });
-  const text = await res.text();
+  const res = await postJson(`${url}/api/v0/graphql`, JSON.stringify(variables ? { query, variables } : { query }));
+  const text = res.text;
   const ms = Math.round(performance.now() - t0);
   let out: GqlResult;
   try {

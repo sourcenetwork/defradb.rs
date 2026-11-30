@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -14,6 +14,20 @@ export const DATA_DIR = process.env.CHUNK_DEMO_MEMORY === "1"
   ? ""
   : resolve(process.env.CHUNK_DEMO_DATA ?? join(import.meta.dirname, "..", ".cache", "data"));
 const LOG_LINES = 200;
+
+/** A big book's add waits for every chunk's embedding, far past the node's 30 second query limit. */
+function liftTimeouts(root: string) {
+  const path = join(root, "config.yaml");
+  if (!existsSync(path)) {
+    writeFileSync(path, "api:\n  query_timeout: 0\n  request_timeout: 0\n");
+    return;
+  }
+  // The first match of each is the api section's; acp has its own request_timeout further down.
+  const text = readFileSync(path, "utf8")
+    .replace(/\n  query_timeout: \d+/, "\n  query_timeout: 0")
+    .replace(/\n  request_timeout: \d+/, "\n  request_timeout: 0");
+  writeFileSync(path, text);
+}
 
 export interface DemoNode {
   name: string;
@@ -67,6 +81,7 @@ export class NodeManager {
     const onDisk = persist && DATA_DIR !== "";
     const root = join(onDisk ? DATA_DIR : RUN_DIR, name);
     mkdirSync(root, { recursive: true });
+    liftTimeouts(root);
     const args = [
       "--rootdir", root, "--no-log-color", "start",
       "--url", `127.0.0.1:${port}`,
