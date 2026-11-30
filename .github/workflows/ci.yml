@@ -278,8 +278,7 @@ jobs:
             commands: |
               cargo clippy -p cli --no-default-features --features release-full --all-targets -- -D warnings
               cargo clippy -p cli --no-default-features --all-targets -- -D warnings
-          # The optional checks run in three jobs, grouped by the features they share, so
-          # each build reuses its group's compilation and no job runs all thirteen in a row.
+          # Group checks by shared features so each job reuses its compilation.
           - group: optional-otel
             commands: |
               cargo clippy -p telemetry --features otlp --all-targets -- -D warnings
@@ -291,11 +290,17 @@ jobs:
               cargo clippy -p defra-node --features embedded-vera --all-targets -- -D warnings
               cargo clippy -p defra-node --features embedded-vera,p2p --all-targets -- -D warnings
               cargo clippy -p cli --features embedded-vera --all-targets -- -D warnings
+          - group: native-acp
+            commands: |
+              cargo clippy --release -p vera -p cli --features cli/vera --lib --tests -- -D warnings
+              cargo clippy --release -p integration-test --test vera -- -D warnings
           - group: optional-p2p
             commands: |
               cargo clippy -p defra-node --features p2p --all-targets -- -D warnings
               cargo clippy -p db --features p2p --all-targets -- -D warnings
               cargo clippy -p cli --features iroh,model-trace --all-targets -- -D warnings
+          - group: optional-pinc
+            commands: |
               cargo clippy -p p2p --features pinc-transport,iroh-transport --all-targets -- -D warnings
               cargo clippy -p cli --features pinc --all-targets -- -D warnings
               cargo clippy -p integration-test --features pinc --all-targets -- -D warnings
@@ -303,12 +308,14 @@ jobs:
             commands: |
               cargo clippy -p defra-node --no-default-features --features native --all-targets -- -D warnings
               cargo clippy -p defra-node --no-default-features --features native,p2p --all-targets -- -D warnings
+              cargo check -p p2p --no-default-features --features iroh-transport
+              cargo check -p db --no-default-features --features native
+          - group: minimal-ffi
+            commands: |
               cargo clippy -p ffi --no-default-features --features native,libp2p --all-targets -- -D warnings
               cargo clippy -p ffi --no-default-features --features native --all-targets -- -D warnings
               cargo check -p ffi --no-default-features --features native,iroh
               cargo test -p ffi --no-default-features --features native --lib
-              cargo check -p p2p --no-default-features --features iroh-transport
-              cargo check -p db --no-default-features --features native
     steps:
       - uses: runs-on/action@v2
       - uses: actions/checkout@v7
@@ -484,10 +491,20 @@ jobs:
           retention-days: 1
 
   build-binaries:
-    name: Build integration binaries
+    name: Build integration binary (${{ matrix.binary }})
     needs: ci-scope
     if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.full == 'true' }}
-    runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
+    runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-integration-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - binary: defradb
+            features: ''
+          - binary: defradb-iroh
+            features: --features iroh
+          - binary: defradb-trace
+            features: --features iroh,model-trace
     steps:
       - uses: runs-on/action@v2
       - uses: actions/checkout@v7
@@ -498,20 +515,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: integration-binaries
-          save-if: ${{ env.SAVE_CACHE == 'true' }}
-      - name: Build binaries
+          save-if: ${{ env.SAVE_CACHE == 'true' && matrix.binary == 'defradb-trace' }}
+      - name: Build binary
         run: |
           mkdir -p artifacts/ci
-          cargo build -p cli --profile super-dev
-          cp target/super-dev/defradb artifacts/ci/defradb
-          cargo build -p cli --profile super-dev --features iroh
-          cp target/super-dev/defradb artifacts/ci/defradb-iroh
-          cargo build -p cli --profile super-dev --features iroh,model-trace
-          cp target/super-dev/defradb artifacts/ci/defradb-trace
+          cargo build -p cli --profile super-dev ${{ matrix.features }}
+          cp target/super-dev/defradb artifacts/ci/${{ matrix.binary }}
       - uses: actions/upload-artifact@v7
         with:
-          name: defra-ci-binaries
-          path: artifacts/ci
+          name: defra-ci-binaries-${{ matrix.binary }}
+          path: artifacts/ci/${{ matrix.binary }}
+          compression-level: 0
           retention-days: 1
 
   build:
@@ -735,7 +749,8 @@ jobs:
           save-if: false
       - uses: actions/download-artifact@v8
         with:
-          name: defra-ci-binaries
+          pattern: defra-ci-binaries-*
+          merge-multiple: true
           path: target/ci
       - run: chmod +x target/ci/defradb target/ci/defradb-iroh target/ci/defradb-trace
       - name: Run conformance tests
@@ -794,7 +809,8 @@ jobs:
           save-if: ${{ env.SAVE_CACHE == 'true' && matrix.suite == 'go-compat' }}
       - uses: actions/download-artifact@v8
         with:
-          name: defra-ci-binaries
+          pattern: defra-ci-binaries-*
+          merge-multiple: true
           path: target/ci
       - name: Check binaries
         run: |
@@ -942,7 +958,8 @@ jobs:
           save-if: false
       - uses: actions/download-artifact@v8
         with:
-          name: defra-ci-binaries
+          pattern: defra-ci-binaries-*
+          merge-multiple: true
           path: target/ci
       - run: chmod +x target/ci/defradb target/ci/defradb-iroh
       - name: Run rust P2P integration tests
@@ -1061,7 +1078,8 @@ jobs:
           name: testo-archive
       - uses: actions/download-artifact@v8
         with:
-          name: defra-ci-binaries
+          pattern: defra-ci-binaries-*
+          merge-multiple: true
           path: target/ci
       - uses: actions/download-artifact@v8
         with:
