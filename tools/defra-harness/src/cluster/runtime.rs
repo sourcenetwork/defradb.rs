@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::error::{Result, WrapErr};
@@ -91,9 +92,13 @@ async fn reserve_until_free(
     }
 }
 
+/// Tells clusters apart, so a stopped node starts again only in its own.
+static NEXT_CLUSTER: AtomicU64 = AtomicU64::new(0);
+
 /// A node stopped by [`TestCluster::stop_node`]: everything needed to start
 /// it again on the same ports, which stay reserved meanwhile.
 pub struct StoppedNode {
+    cluster: u64,
     index: usize,
     config: NodeConfig,
     kind: NodeKind,
@@ -120,6 +125,7 @@ impl StoppedNode {
 /// ensuring processes are killed before their data directories are removed.
 pub struct TestCluster {
     pub nodes: Vec<RunningNode>,
+    id: u64,
     #[allow(dead_code)]
     run_dir: crate::infra::TestRunDir,
     startup_identity: Option<String>,
@@ -135,6 +141,7 @@ impl TestCluster {
     ) -> Self {
         Self {
             nodes,
+            id: NEXT_CLUSTER.fetch_add(1, Ordering::Relaxed),
             run_dir,
             startup_identity,
             node_identities,
@@ -229,6 +236,7 @@ impl TestCluster {
         let reserved =
             reserve_until_free(&name, &tcp_ports, &udp_ports, PORT_RECLAIM_TIMEOUT).await?;
         Ok(StoppedNode {
+            cluster: self.id,
             index,
             config,
             kind,
@@ -248,7 +256,21 @@ impl TestCluster {
         stopped: StoppedNode,
         timeout: Duration,
     ) -> Result<()> {
+        crate::error::ensure!(
+            stopped.cluster == self.id,
+            "{}: stopped in another cluster",
+            stopped.name
+        );
+        crate::error::ensure!(
+            self.nodes
+                .get(stopped.index)
+                .is_some_and(|slot| slot.process.id().is_none()),
+            "{}: slot {} holds no stopped node",
+            stopped.name,
+            stopped.index
+        );
         let StoppedNode {
+            cluster: _,
             index,
             config,
             kind,
@@ -331,6 +353,52 @@ mod tests {
         );
         config.p2p_addr = p2p_addr.map(str::to_string);
         config
+    }
+
+    fn empty_cluster() -> TestCluster {
+        let run_dir = crate::infra::TestRunDir::new(
+            &std::env::temp_dir().join("defra-harness-runtime-test"),
+            "DEFRA_E2E_KEEP",
+        )
+        .expect("run directory");
+        TestCluster::new(Vec::new(), run_dir, None, Vec::new())
+    }
+
+    fn stopped_in(cluster: &TestCluster, index: usize) -> StoppedNode {
+        let config = config_with("127.0.0.1:0", None);
+        StoppedNode {
+            cluster: cluster.id,
+            index,
+            name: config.name.clone(),
+            config,
+            kind: NodeKind::Rust,
+            api_url: "http://127.0.0.1:0".to_string(),
+            binary_path: PathBuf::from("/nonexistent/defradb"),
+            tcp_ports: Vec::new(),
+            udp_ports: Vec::new(),
+            reserved: reserve_ports(&[], &[]).expect("reserve no ports"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stopped_node_starts_only_in_its_own_cluster_and_slot() {
+        let mut first = empty_cluster();
+        let mut second = empty_cluster();
+
+        let error = second
+            .start_stopped_node(stopped_in(&first, 0), Duration::from_secs(1))
+            .await
+            .expect_err("another cluster's node must not start here");
+        assert!(error.to_string().contains("another cluster"), "{error}");
+
+        let error = first
+            .start_stopped_node(stopped_in(&first, 0), Duration::from_secs(1))
+            .await
+            .expect_err("a slot the cluster does not have must be refused");
+        assert!(
+            error.to_string().contains("holds no stopped node"),
+            "{error}"
+        );
     }
 
     #[test]

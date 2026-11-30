@@ -10,6 +10,7 @@ const REPEATABLE: &[&str] = &[
     "--p2paddr",
     "--allowed-origins",
     "--replicator-retry-intervals",
+    "--vera-embedded-operator",
 ];
 
 /// Remove every earlier occurrence of a flag that is not a list, keeping the
@@ -116,6 +117,19 @@ mod tests {
                 "y"
             ])
         );
+    }
+
+    #[test]
+    fn every_embedded_vera_operator_is_kept() {
+        let given = args(&[
+            "--vera-embedded-operator",
+            "a",
+            "--vera-embedded-operator",
+            "b",
+        ]);
+        let mut kept = given.clone();
+        retain_last_occurrences(&mut kept);
+        assert_eq!(kept, given);
     }
 
     #[test]

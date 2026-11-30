@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -29,9 +30,10 @@ impl RustNode {
         }
     }
 
-    /// The default workspace binary path (`target/debug/defradb`).
+    /// The default workspace binary path: `debug/defradb` under the target
+    /// directory [`build`](Self::build) writes to.
     pub fn workspace_binary_path() -> PathBuf {
-        workspace_root().join("target/debug/defradb")
+        default_target_dir().join("debug/defradb")
     }
 
     /// The workspace binary built with `features`, kept apart from the default
@@ -42,14 +44,23 @@ impl RustNode {
 
     /// Build the Rust binary via cargo (debug mode for fast iteration).
     pub fn build() -> Result<()> {
-        let status = Command::new("cargo")
-            .args(["build", "-p", "cli"])
-            .current_dir(workspace_root())
+        let status = Self::build_command()
             .status()
             .wrap_err("failed to run cargo build")?;
 
         crate::error::ensure!(status.success(), "cargo build failed with {}", status);
         Ok(())
+    }
+
+    /// The default build, written to the target directory
+    /// [`workspace_binary_path`](Self::workspace_binary_path) reads.
+    fn build_command() -> Command {
+        let mut command = Command::new("cargo");
+        command
+            .args(["build", "-p", "cli", "--target-dir"])
+            .arg(default_target_dir())
+            .current_dir(workspace_root());
+        command
     }
 
     /// Build the Rust binary with additional cargo features enabled.
@@ -91,7 +102,7 @@ impl RustNode {
 
     /// Verify the Rust binary is built and returns parseable version info.
     pub fn check_available() -> Result<()> {
-        let binary = workspace_root().join("target/debug/defradb");
+        let binary = Self::workspace_binary_path();
 
         let output = Command::new(&binary)
             .args(["version", "--format", "json"])
@@ -108,6 +119,20 @@ impl RustNode {
             .wrap_err("failed to parse defra version JSON")?;
 
         Ok(())
+    }
+}
+
+/// The target directory of the default build: `CARGO_TARGET_DIR` when set,
+/// else the workspace's `target`.
+fn default_target_dir() -> PathBuf {
+    target_dir_from(std::env::var_os("CARGO_TARGET_DIR"))
+}
+
+/// A relative directory is taken from the workspace root, where the build runs.
+fn target_dir_from(configured: Option<OsString>) -> PathBuf {
+    match configured.filter(|dir| !dir.is_empty()) {
+        Some(dir) => workspace_root().join(dir),
+        None => workspace_root().join("target"),
     }
 }
 
@@ -320,6 +345,35 @@ mod tests {
         let (_binary, args, _envs) = node.command_parts(&test_config());
 
         assert!(!args.iter().any(|a| a == "--max-schema-size"));
+    }
+
+    #[test]
+    fn the_target_directory_follows_cargo_target_dir() {
+        let root = workspace_root();
+        assert_eq!(target_dir_from(None), root.join("target"));
+        assert_eq!(target_dir_from(Some(OsString::new())), root.join("target"));
+        assert_eq!(
+            target_dir_from(Some("/tmp/custom-target".into())),
+            PathBuf::from("/tmp/custom-target")
+        );
+        assert_eq!(
+            target_dir_from(Some("relative-target".into())),
+            root.join("relative-target")
+        );
+    }
+
+    #[test]
+    fn the_default_build_writes_where_the_binary_is_looked_up() {
+        let command = RustNode::build_command();
+        let args: Vec<_> = command.get_args().collect();
+        let at = args
+            .iter()
+            .position(|arg| *arg == "--target-dir")
+            .expect("the build names its target directory");
+        assert_eq!(
+            Path::new(args[at + 1]).join("debug/defradb"),
+            RustNode::workspace_binary_path()
+        );
     }
 
     #[test]

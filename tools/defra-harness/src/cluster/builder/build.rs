@@ -124,12 +124,7 @@ impl TestClusterBuilder {
         for (i, ports) in all_ports.iter_mut().enumerate().take(self.rust_nodes) {
             let name = format!("rust-{}", i);
             let node = RustNode::from_binary(rust_binary_path.as_ref().unwrap());
-            let identity = self
-                .node_identities
-                .get(i)
-                .cloned()
-                .flatten()
-                .or_else(|| self.node_identity.clone());
+            let identity = self.identity_for(i);
 
             let node_dir = run_dir.node_dir(&name)?;
             let log_dir = node_dir.join("logs");
@@ -220,12 +215,7 @@ impl TestClusterBuilder {
             let name = format!("go-{}", i);
             let node = GoNode::from_binary(go_binary_path.as_ref().unwrap());
             let go_index = self.rust_nodes + i;
-            let identity = self
-                .node_identities
-                .get(go_index)
-                .cloned()
-                .flatten()
-                .or_else(|| self.node_identity.clone());
+            let identity = self.identity_for(go_index);
 
             let node_dir = run_dir.node_dir(&name)?;
             let log_dir = node_dir.join("logs");
@@ -319,15 +309,8 @@ impl TestClusterBuilder {
             .wrap_err("health check failed")?;
 
         // Collect effective per-node identities for test assertions
-        let effective_identities: Vec<Option<String>> = (0..total)
-            .map(|i| {
-                self.node_identities
-                    .get(i)
-                    .cloned()
-                    .flatten()
-                    .or_else(|| self.node_identity.clone())
-            })
-            .collect();
+        let effective_identities: Vec<Option<String>> =
+            (0..total).map(|i| self.identity_for(i)).collect();
 
         Ok(TestCluster::new(
             nodes,

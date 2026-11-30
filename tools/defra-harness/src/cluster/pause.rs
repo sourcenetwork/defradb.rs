@@ -149,6 +149,30 @@ mod tests {
     use futures::FutureExt;
     use std::process::{Child, Command};
 
+    /// A child that is killed and reaped when the test ends, passing or not.
+    struct Sleeper(Child);
+
+    impl Sleeper {
+        fn spawn() -> Self {
+            Self(Command::new("sleep").arg("30").spawn().expect("spawn"))
+        }
+    }
+
+    impl std::ops::Deref for Sleeper {
+        type Target = Child;
+
+        fn deref(&self) -> &Child {
+            &self.0
+        }
+    }
+
+    impl Drop for Sleeper {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
     fn state(child: &Child) -> String {
         let out = Command::new("ps")
             .args(["-o", "stat=", "-p", &child.id().to_string()])
@@ -169,18 +193,16 @@ mod tests {
 
     #[tokio::test]
     async fn signals_stop_and_continue_a_process() {
-        let mut child = Command::new("sleep").arg("30").spawn().expect("spawn");
+        let child = Sleeper::spawn();
         send(child.id(), libc::SIGSTOP).expect("stop");
         assert!(wait_for_state(&child, true).await, "SIGSTOP must freeze");
         send(child.id(), libc::SIGCONT).expect("continue");
         assert!(wait_for_state(&child, false).await, "SIGCONT must thaw");
-        child.kill().expect("kill");
-        child.wait().expect("reap");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn released_throttle_leaves_the_process_running() {
-        let mut child = Command::new("sleep").arg("30").spawn().expect("spawn");
+        let child = Sleeper::spawn();
         let throttle = Throttle::start(
             child.id(),
             Duration::from_millis(5),
@@ -196,13 +218,11 @@ mod tests {
             !state(&child).starts_with('T'),
             "a released throttle must leave the process running"
         );
-        child.kill().expect("kill");
-        child.wait().expect("reap");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn dropping_a_throttle_leaves_a_stopped_process_running() {
-        let mut child = Command::new("sleep").arg("30").spawn().expect("spawn");
+        let child = Sleeper::spawn();
         let throttle = Throttle::start(
             child.id(),
             Duration::from_millis(5),
@@ -219,13 +239,11 @@ mod tests {
             wait_for_state(&child, false).await,
             "dropping a throttle must resume its process"
         );
-        child.kill().expect("kill");
-        child.wait().expect("reap");
     }
 
     #[tokio::test]
     async fn a_cancelled_release_leaves_the_process_running() {
-        let mut child = Command::new("sleep").arg("30").spawn().expect("spawn");
+        let child = Sleeper::spawn();
         let throttle = Throttle::start(
             child.id(),
             Duration::from_millis(5),
@@ -238,14 +256,12 @@ mod tests {
         assert!(throttle.release().now_or_never().is_none());
         let resumed = wait_for_state(&child, false).await;
         let _ = send(child.id(), libc::SIGCONT);
-        child.kill().expect("kill");
-        child.wait().expect("reap");
         assert!(resumed, "a cancelled release must resume its process");
     }
 
     #[tokio::test]
     async fn dropping_a_resume_guard_resumes_the_process() {
-        let mut child = Command::new("sleep").arg("30").spawn().expect("spawn");
+        let child = Sleeper::spawn();
         send(child.id(), libc::SIGSTOP).expect("stop");
         assert!(wait_for_state(&child, true).await, "SIGSTOP must freeze");
 
@@ -256,7 +272,5 @@ mod tests {
             wait_for_state(&child, false).await,
             "a cancelled release must resume its process"
         );
-        child.kill().expect("kill");
-        child.wait().expect("reap");
     }
 }

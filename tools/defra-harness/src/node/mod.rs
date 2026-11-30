@@ -25,6 +25,7 @@ pub enum BinarySource {
     Workspace,
 
     /// Build from the local workspace with extra cargo features (e.g. `["iroh"]`).
+    /// Rust nodes only.
     WorkspaceWithFeatures(Vec<String>),
 
     /// Use a pre-existing binary at this absolute path. No build step.
@@ -47,6 +48,10 @@ impl BinarySource {
                 NodeKind::Go => Ok(GoNode::path_binary()),
             },
             BinarySource::WorkspaceWithFeatures(features) => {
+                crate::error::ensure!(
+                    kind == NodeKind::Rust,
+                    "a workspace feature build is a Rust binary; it cannot run a {kind:?} node"
+                );
                 let refs: Vec<&str> = features.iter().map(|s| s.as_str()).collect();
                 RustNode::build_with_features(&refs)?;
                 Ok(RustNode::workspace_binary_path_with_features(&refs))
@@ -249,8 +254,16 @@ use crate::error::WrapErr;
 
 #[cfg(test)]
 mod tests {
-    use super::{release_cache_dir, rust_release_asset_name, StagingDir};
+    use super::{release_cache_dir, rust_release_asset_name, BinarySource, StagingDir};
     use crate::divergences::NodeKind;
+
+    #[test]
+    fn a_workspace_feature_build_cannot_be_a_go_binary() {
+        let error = BinarySource::WorkspaceWithFeatures(vec!["iroh".to_string()])
+            .resolve(NodeKind::Go)
+            .expect_err("a Go node cannot run a Rust feature build");
+        assert!(error.to_string().contains("Go node"), "{error}");
+    }
 
     #[test]
     fn rust_release_asset_matches_the_published_archive() {

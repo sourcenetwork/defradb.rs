@@ -41,17 +41,18 @@ async fn restart_keeps_its_ports_against_a_process_holding_one() {
     let handed_back = std::thread::spawn(move || {
         std::thread::sleep(HOLD);
         drop(holder);
+        Instant::now()
     });
 
-    let started = Instant::now();
     let restarted = cluster
         .start_stopped_node(stopped, Duration::from_secs(60))
         .await;
-    handed_back.join().expect("holder thread panicked");
+    let restarted_at = Instant::now();
+    let released_at = handed_back.join().expect("holder thread panicked");
 
     restarted.expect("node must restart once the other process lets go of its port");
     assert!(
-        started.elapsed() >= HOLD,
+        restarted_at >= released_at,
         "the replacement started while another process held its port"
     );
     assert_eq!(

@@ -65,7 +65,7 @@ async fn collect(response: reqwest::Response, events: &SseEvents) -> Result<()> 
         buf.extend_from_slice(&chunk);
         while let Some(pos) = buf.windows(2).position(|pair| pair == b"\n\n") {
             let block: Vec<u8> = buf.drain(..pos + 2).collect();
-            if let Some(event) = next_event(&block[..pos]) {
+            if let Some(event) = next_event(&block[..pos])? {
                 events.push(event);
             }
         }
@@ -74,9 +74,12 @@ async fn collect(response: reqwest::Response, events: &SseEvents) -> Result<()> 
 }
 
 /// The JSON of an `event: next` block, decoded once the whole block is here so
-/// a character split across chunks arrives intact.
-fn next_event(block: &[u8]) -> Option<Value> {
-    let block = std::str::from_utf8(block).ok()?;
+/// a character split across chunks arrives intact. Other blocks, such as
+/// keep-alives, are `None`; a block that cannot be read is an error naming it.
+fn next_event(block: &[u8]) -> Result<Option<Value>> {
+    let block = std::str::from_utf8(block).map_err(|_| {
+        crate::error::err!("SSE block is not UTF-8: {}", String::from_utf8_lossy(block))
+    })?;
     let mut event_type = "";
     let mut data = "";
     for line in block.lines() {
@@ -87,9 +90,11 @@ fn next_event(block: &[u8]) -> Option<Value> {
         }
     }
     if event_type != "next" {
-        return None;
+        return Ok(None);
     }
-    serde_json::from_str(data).ok()
+    serde_json::from_str(data)
+        .map(Some)
+        .wrap_err_with(|| format!("SSE next event is not JSON: {data}"))
 }
 
 /// Wait until at least `expected_count` events have been collected, or timeout.
@@ -187,6 +192,28 @@ mod tests {
 
     #[test]
     fn only_next_blocks_are_events() {
-        assert_eq!(next_event(b"event: ping\ndata: {}"), None);
+        assert_eq!(next_event(b"event: ping\ndata: {}").expect("a ping"), None);
+    }
+
+    #[test]
+    fn a_malformed_next_block_is_an_error_naming_it() {
+        let error = next_event(b"event: next\ndata: {broken").expect_err("not JSON");
+        assert!(error.to_string().contains("{broken"), "{error}");
+        let error = next_event(b"event: next\ndata: \xff").expect_err("not UTF-8");
+        assert!(error.to_string().contains("not UTF-8"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_malformed_event_fails_the_stream() {
+        let chunks = futures::stream::iter([Ok::<_, std::io::Error>(
+            b"event: next\ndata: {broken\n\n".to_vec(),
+        )]);
+        let response =
+            reqwest::Response::from(http::Response::new(reqwest::Body::wrap_stream(chunks)));
+
+        let error = collect(response, &SseEvents::new())
+            .await
+            .expect_err("a malformed event must not be dropped");
+        assert!(error.to_string().contains("{broken"), "{error}");
     }
 }

@@ -3,7 +3,7 @@ use std::time::Duration;
 use crate::error::Result;
 use reqwest::Client;
 
-/// Poll a node's health endpoint until it returns 200.
+/// Poll a node's health endpoint until it answers with a success (2xx) status.
 pub async fn health_check(client: &Client, url: &str, timeout: Duration) -> Result<()> {
     let health_url = format!("{}/health-check", url);
     let polling = async {

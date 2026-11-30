@@ -24,6 +24,20 @@ fn signed_docs_multiplier_active() -> bool {
     signed_docs_in(std::env::var("DEFRA_MULTIPLIERS").ok().as_deref())
 }
 
+/// The value of the last `--identity` in `args`.
+fn last_identity_arg(args: &[String]) -> Option<String> {
+    let mut found = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--identity" {
+            found = args.next().cloned();
+        } else if let Some(value) = arg.strip_prefix("--identity=") {
+            found = Some(value.to_string());
+        }
+    }
+    found
+}
+
 /// Returns true if `value` is a comma-separated multiplier list that
 /// contains `signed-docs` (case-sensitive, whitespace-trimmed per entry).
 ///
@@ -159,6 +173,24 @@ impl TestClusterBuilder {
             .collect()
     }
 
+    /// The identity node `index` starts with: the last `--identity` in its
+    /// extra arguments, which win over the managed flag, else its own
+    /// identity, else the cluster-wide one.
+    fn identity_for(&self, index: usize) -> Option<String> {
+        let extra = if index < self.rust_nodes {
+            self.rust_args_for(index)
+        } else {
+            self.extra_go_args.clone()
+        };
+        last_identity_arg(&extra).or_else(|| {
+            self.node_identities
+                .get(index)
+                .cloned()
+                .flatten()
+                .or_else(|| self.node_identity.clone())
+        })
+    }
+
     /// Extra flags appended to every Go node's `start` command, after the
     /// managed flags (same contract as `with_extra_rust_args`).
     pub fn with_extra_go_args<I, S>(mut self, args: I) -> Self
@@ -200,7 +232,7 @@ impl TestClusterBuilder {
 
     /// Set the binary source for Go nodes.
     ///
-    /// Defaults to `BinarySource::Path("defradb")` (found via PATH).
+    /// Defaults to the `defradb` found on PATH, after a version check.
     pub fn with_go_binary(mut self, source: BinarySource) -> Self {
         self.go_binary = Some(source);
         self

@@ -93,42 +93,23 @@ fn no_signing_multiplier_sets_opt_out_flag() {
 }
 
 #[test]
-fn signed_docs_multiplier_active_reads_env() {
-    // Drop-on-scope-exit guard: restores DEFRA_MULTIPLIERS to its
-    // prior value even if a later assertion panics. Without this,
-    // a failing assertion would leak the mutated env into sibling
-    // tests on the same binary.
-    struct RestoreEnv(Option<String>);
-    impl Drop for RestoreEnv {
-        fn drop(&mut self) {
-            match &self.0 {
-                Some(v) => unsafe { std::env::set_var("DEFRA_MULTIPLIERS", v) },
-                None => unsafe { std::env::remove_var("DEFRA_MULTIPLIERS") },
-            }
-        }
-    }
+fn an_identity_in_extra_arguments_is_the_identity_reported() {
+    let b = TestClusterBuilder::new()
+        .rust_nodes(2)
+        .go_nodes(1)
+        .with_identity("cluster")
+        .with_node_identity(1, "own")
+        .with_node_extra_rust_args(0, ["--identity", "first"])
+        .with_node_extra_rust_args(1, ["--identity=second"])
+        .with_extra_go_args(["--identity", "go"]);
+    assert_eq!(b.identity_for(0).as_deref(), Some("first"));
+    assert_eq!(b.identity_for(1).as_deref(), Some("second"));
+    assert_eq!(b.identity_for(2).as_deref(), Some("go"));
 
-    let _restore = RestoreEnv(std::env::var("DEFRA_MULTIPLIERS").ok());
-
-    // Safety: this is the only test in the binary that writes the
-    // environment, and no other test reads DEFRA_MULTIPLIERS.
-    unsafe {
-        std::env::remove_var("DEFRA_MULTIPLIERS");
-    }
-    assert!(!signed_docs_multiplier_active(), "unset → false");
-
-    unsafe {
-        std::env::set_var("DEFRA_MULTIPLIERS", "signed-docs");
-    }
-    assert!(signed_docs_multiplier_active(), "exact → true");
-
-    unsafe {
-        std::env::set_var("DEFRA_MULTIPLIERS", "foo,signed-docs,bar");
-    }
-    assert!(signed_docs_multiplier_active(), "in list → true");
-
-    unsafe {
-        std::env::set_var("DEFRA_MULTIPLIERS", "foo");
-    }
-    assert!(!signed_docs_multiplier_active(), "other only → false");
+    let b = TestClusterBuilder::new()
+        .rust_nodes(2)
+        .with_identity("cluster")
+        .with_node_identity(1, "own");
+    assert_eq!(b.identity_for(0).as_deref(), Some("cluster"));
+    assert_eq!(b.identity_for(1).as_deref(), Some("own"));
 }

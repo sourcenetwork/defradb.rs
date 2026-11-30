@@ -161,20 +161,23 @@ async fn tail_loop(
         .wrap_err_with(|| format!("failed to open {}", log_path.display()))?;
 
     let mut reader = BufReader::new(file);
-    let mut line = String::new();
+    // Bytes, decoded once the line is whole: a read can end inside a
+    // character, and a log may carry bytes that are not UTF-8.
+    let mut bytes = Vec::new();
 
     loop {
         let read = reader
-            .read_line(&mut line)
+            .read_until(b'\n', &mut bytes)
             .await
             .wrap_err("error reading log")?;
         if read == 0 {
             tokio::time::sleep(TAIL_POLL).await;
             continue;
         }
-        if !line.ends_with('\n') {
+        if bytes.last() != Some(&b'\n') {
             continue;
         }
+        let line = String::from_utf8_lossy(&bytes);
         let mut changed = false;
         if line.contains(ready_pattern) {
             observed.ready.store(true, Ordering::Release);
@@ -196,7 +199,7 @@ async fn tail_loop(
         if changed {
             observed.changed.notify_waiters();
         }
-        line.clear();
+        bytes.clear();
     }
 }
 
@@ -249,6 +252,30 @@ mod tests {
             .wait_for_ready(Duration::from_secs(2))
             .await
             .expect("the completed line must trigger readiness");
+    }
+
+    #[tokio::test]
+    async fn a_character_split_across_reads_and_bytes_that_are_not_utf8_are_read_through() {
+        use std::io::Write;
+
+        let dir = crate::infra::TestRunDir::new(&std::env::temp_dir(), "DEFRA_LOG_TEST_KEEP")
+            .expect("create isolated log directory");
+        let path = dir.path().join("stdout.log");
+        std::fs::write(&path, b"\xff\xfe\nstarting caf\xc3").expect("write first bytes");
+        let tracker = LogTracker::start(path.clone(), "server ready", Vec::new());
+
+        tokio::time::sleep(TAIL_POLL * 3).await;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .expect("open log for append");
+        file.write_all(b"\xa9\nserver ready\n")
+            .expect("complete the character and log readiness");
+
+        tracker
+            .wait_for_ready(Duration::from_secs(2))
+            .await
+            .expect("the tracker must read on to the ready line");
     }
 
     #[tokio::test]
