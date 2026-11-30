@@ -31,6 +31,7 @@ mod context_tests;
 mod encrypted_select_tests;
 mod executor;
 mod explain;
+mod export;
 mod fetcher;
 pub(crate) mod introspection;
 mod json_conflicts;

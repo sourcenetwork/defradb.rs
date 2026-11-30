@@ -24,7 +24,7 @@ use super::{DocFetcher, QueryRunner};
 impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
     /// Execute a GraphQL query and return JSON results.
     pub async fn execute_query(&self, query: &str) -> Result<JsonValue> {
-        self.execute_query_internal(query, self.fetcher.as_ref(), None)
+        self.execute_query_with_identity_and_vars(query, None, None)
             .await
     }
 
@@ -34,7 +34,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         query: &str,
         caller_identity: Option<Did>,
     ) -> Result<JsonValue> {
-        self.execute_query_internal(query, self.fetcher.as_ref(), caller_identity)
+        self.execute_query_with_identity_and_vars(query, caller_identity, None)
             .await
     }
 
@@ -45,6 +45,25 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         caller_identity: Option<Did>,
         variables: Option<&RapidHashMap<String, JsonValue>>,
     ) -> Result<JsonValue> {
+        if query.contains("export") {
+            if let crate::query_parse::ParsedOperation::Export(plan) =
+                crate::query_parse::parse_request_with_limits(
+                    query,
+                    variables,
+                    None,
+                    self.query_limits,
+                )?
+            {
+                if plan.is_mutation() {
+                    return Err(crate::error::QueryError::parse(
+                        "Expected query but got mutation",
+                    ));
+                }
+                return self
+                    .execute_export_text(plan, query, caller_identity, variables)
+                    .await;
+            }
+        }
         self.execute_query_internal_with_vars(
             query,
             self.fetcher.as_ref(),

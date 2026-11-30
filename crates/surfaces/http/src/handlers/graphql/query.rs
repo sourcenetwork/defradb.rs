@@ -114,8 +114,16 @@ fn wants_sse(headers: &HeaderMap) -> bool {
 /// - Other mutations → `DocumentUpdate`
 /// - Subscriptions → `DocumentRead`
 /// - Introspection → `DocumentRead`
-pub(crate) fn graphql_required_permission(query: &str, limits: QueryLimits) -> NodePermission {
-    match parse_request_with_limits(query, None, None, limits) {
+pub(crate) fn graphql_required_permission(
+    query: &str,
+    operation_name: Option<&str>,
+    limits: QueryLimits,
+) -> NodePermission {
+    match parse_request_with_limits(query, None, operation_name, limits) {
+        Ok(ParsedOperation::Export(plan)) if plan.deletes_documents() => {
+            NodePermission::DocumentDelete
+        }
+        Ok(ParsedOperation::Export(plan)) if plan.is_mutation() => NodePermission::DocumentUpdate,
         Ok(ParsedOperation::Mutation { mutations, .. }) => {
             if mutations
                 .iter()
@@ -153,7 +161,11 @@ pub async fn graphql(
     check_encrypted_fields(&state, &request.query)?;
 
     // Enforce NAC permission before executing the query
-    let permission = graphql_required_permission(&request.query, state.query_limits);
+    let permission = graphql_required_permission(
+        &request.query,
+        request.operation_name.as_deref(),
+        state.query_limits,
+    );
     require_permission(&state, &identity, permission).await?;
 
     // Wire identity from Authorization header into the request
@@ -274,7 +286,11 @@ pub async fn graphql_transactional(
     check_encrypted_fields(&state, &request.query)?;
 
     // Enforce NAC permission before executing the query
-    let permission = graphql_required_permission(&request.query, state.query_limits);
+    let permission = graphql_required_permission(
+        &request.query,
+        request.operation_name.as_deref(),
+        state.query_limits,
+    );
 
     // Check if this is a subscription query.
     // Fast path: skip the full GraphQL parse for mutations/queries (the common case).

@@ -29,6 +29,22 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         }
         let variables = super::executor::convert_variables(&request.variables);
         let parsed = request.operation(variables.as_ref(), self.query_limits)?;
+        if let ParsedOperation::Export(plan) = &parsed {
+            return Ok(plan.is_mutation().then(|| {
+                Arc::new(PreparedMutations {
+                    request_time: Utc::now().with_timezone(&FixedOffset::east_opt(0).unwrap()),
+                    mutations: RapidHashMap::default(),
+                    inputs: match &request.known_inputs {
+                        Some(known) => {
+                            crate::prepared::PreparedInputMemo::default().with_known(known.clone())
+                        }
+                        None => crate::prepared::PreparedInputMemo::default(),
+                    },
+                    engine_managed_retry: mutator.engine_retries_batches(),
+                    parsed: Some(Arc::new(parsed.clone())),
+                })
+            }));
+        }
         if !parsed.has_unexplained_mutations() {
             return Ok(None);
         }

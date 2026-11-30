@@ -494,22 +494,21 @@ impl DefraClient {
             .ok_or_else(|| QueryError::execution("client is not initialized"))?;
         let operation =
             parse_request_with_limits(request, variables, None, QueryLimits::default())?;
-        match operation {
-            ParsedOperation::Mutation { .. } => {
-                // Local writes are signed with the client's key; blocks
-                // arriving from peers never are.
-                let context = defra_core::RequestContext::default()
-                    .with_signing(self.identity.as_ref().map(ClientIdentity::signing_config));
-                runner
-                    .for_request(context)
-                    .execute_mutation_with_identity_and_vars(request, self.caller(), variables)
-                    .await
-            }
-            _ => {
-                runner
-                    .execute_query_with_identity_and_vars(request, self.caller(), variables)
-                    .await
-            }
+        if matches!(&operation, ParsedOperation::Mutation { .. })
+            || matches!(&operation, ParsedOperation::Export(plan) if plan.is_mutation())
+        {
+            // Local writes are signed with the client's key; blocks
+            // arriving from peers never are.
+            let context = defra_core::RequestContext::default()
+                .with_signing(self.identity.as_ref().map(ClientIdentity::signing_config));
+            runner
+                .for_request(context)
+                .execute_mutation_with_identity_and_vars(request, self.caller(), variables)
+                .await
+        } else {
+            runner
+                .execute_query_with_identity_and_vars(request, self.caller(), variables)
+                .await
         }
     }
 

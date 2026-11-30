@@ -13,7 +13,7 @@ use crate::mapper::{Mutation, MutationType, Requestable};
 use crate::mutator::DocMutator;
 use crate::plan::{AddNode, DeleteNode, UpdateNode, UpsertNode};
 use crate::planner::PlanNode;
-use crate::query_parse::parse_mutations_with_limits;
+use crate::query_parse::{parse_mutations_with_limits, ParsedOperation};
 use crate::txn::TransactionRegistry;
 
 use super::plan_drive;
@@ -120,6 +120,21 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R
             QueryError::execution("mutations require a mutator; call with_mutator() first")
         })?;
 
+        if mutation_str.contains("export") {
+            if let ParsedOperation::Export(plan) = crate::query_parse::parse_request_with_limits(
+                mutation_str,
+                variables,
+                None,
+                self.query_limits,
+            )? {
+                if !plan.is_mutation() {
+                    return Err(QueryError::parse("Expected mutation but got query"));
+                }
+                return self
+                    .execute_export_text(plan, mutation_str, caller_identity, variables)
+                    .await;
+            }
+        }
         let mutations = parse_mutations_with_limits(mutation_str, variables, self.query_limits)?;
         // What this request writes is created by its caller.
         let runner = self.for_caller(caller_identity.as_ref());
@@ -631,7 +646,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R
 
     /// Execute a single mutation operation with ACP enforcement.
     #[allow(clippy::too_many_arguments)]
-    async fn execute_single_mutation(
+    pub(super) async fn execute_single_mutation(
         &self,
         mutation: &Mutation,
         mutator: Arc<dyn DocMutator>,
