@@ -28,7 +28,7 @@ pub enum DocAcpError {
         collection: String,
         /// Why the lookup failed.
         #[source]
-        source: crate::Error,
+        source: Box<crate::Error>,
     },
     /// The named collection does not exist.
     #[error("collection '{0}' does not exist")]
