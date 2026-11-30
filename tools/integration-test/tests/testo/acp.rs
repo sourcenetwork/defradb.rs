@@ -90,6 +90,7 @@ mod dac {
     mod register_and_update;
     mod relation_objects;
     mod remote_dac_cli;
+    mod similarity;
     mod relationship {
         mod doc_actor {
             mod checks;
