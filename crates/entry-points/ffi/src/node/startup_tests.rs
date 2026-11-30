@@ -105,13 +105,42 @@ fn remote_document_acp_is_refused() {
 }
 
 #[test]
-fn a_remote_document_acp_option_is_refused() {
-    let address = cstr("http://127.0.0.1:9090");
-    let error = refused(NodeInitOptions {
-        remote_dac_grpc_address: address.as_ptr(),
-        ..local_options()
-    });
-    assert!(error.contains("remote document ACP"), "{error}");
+fn every_legacy_remote_acp_setting_is_refused() {
+    let value = cstr("legacy-value");
+    let key = [1_u8];
+    let cases = [
+        NodeInitOptions {
+            remote_dac_log_id: value.as_ptr(),
+            ..local_options()
+        },
+        NodeInitOptions {
+            remote_dac_grpc_address: value.as_ptr(),
+            ..local_options()
+        },
+        NodeInitOptions {
+            remote_dac_comet_rpc_address: value.as_ptr(),
+            ..local_options()
+        },
+        NodeInitOptions {
+            vera_chain_id: value.as_ptr(),
+            ..local_options()
+        },
+        NodeInitOptions {
+            vera_signer_key: key.as_ptr(),
+            ..local_options()
+        },
+        NodeInitOptions {
+            vera_signer_key_len: 1,
+            ..local_options()
+        },
+    ];
+    for (slot, options) in cases.into_iter().enumerate() {
+        let error = refused(options);
+        assert!(
+            error.contains("remote document ACP options"),
+            "slot {slot}: {error}"
+        );
+    }
 }
 
 #[cfg(not(feature = "libp2p"))]

@@ -12,7 +12,7 @@ use serde_json::Value as JsonValue;
 use storage::corekv::MaybeSendSync;
 
 use crate::error::{Result, TransactionError};
-use crate::txn::TransactionHandle;
+use crate::txn::{TransactionHandle, WriteOutcome};
 
 /// Where an asynchronous request's response goes: called once, on the
 /// thread that finished the request (see [`QueryExecutor::execute_then`]).
@@ -339,10 +339,14 @@ pub struct GqlWarning {
 pub const WARNING_CODE_VECTOR_INDEX_UNUSED: &str = "VECTOR_INDEX_UNUSED";
 
 /// GraphQL error extensions exposed to clients.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct QueryResponseErrorExtensions {
     /// Stable machine-readable error code.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub code: String,
+    /// Whether a write was aborted, committed, or left indeterminate.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub outcome: Option<WriteOutcome>,
     /// The document ACP provider's time, in Unix seconds, for
     /// [`DELEGATION_OUTSIDE_WINDOW_ERROR_CODE`].
     #[serde(
@@ -409,8 +413,18 @@ impl QueryResponseError {
     pub fn with_code(mut self, code: impl Into<String>) -> Self {
         self.extensions = Some(QueryResponseErrorExtensions {
             code: code.into(),
+            outcome: None,
             provider_time: None,
         });
+        self
+    }
+
+    /// Record whether a write was applied. Only `aborted` is safe for a
+    /// client to resend unchanged.
+    pub fn with_outcome(mut self, outcome: WriteOutcome) -> Self {
+        self.extensions
+            .get_or_insert_with(QueryResponseErrorExtensions::default)
+            .outcome = Some(outcome);
         self
     }
 
@@ -447,6 +461,7 @@ impl QueryResponseError {
         self.extensions
             .as_ref()
             .map(|extensions| extensions.code.as_str())
+            .filter(|code| !code.is_empty())
     }
 
     /// Convert a query error while retaining machine-readable failure metadata.

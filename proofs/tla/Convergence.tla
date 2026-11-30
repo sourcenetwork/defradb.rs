@@ -21,8 +21,8 @@
 \* Every variable is state the code holds, except the restart budget:
 \*   have      blockstore contents (crates/engine/blockstore)
 \*   merged    blocks the merge handler applied (crates/database/db merge handler)
-\*   owed      the creator's retry markers per node (peerstore.rs register_scope_marker; retry.rs run_retry_pass)
-\*   pendDur   a node's durable pending records (pushlog.rs process_block_inner; pending_store)
+\*   owed      the creator's retry markers per node (crates/engine/storage/src/stores/peerstore.rs register_scope_marker; crates/surfaces/p2p-adapter/src/retry.rs run_retry_pass)
+\*   pendDur   a node's durable pending records (crates/database/p2p/src/sync/manager/process/pushlog.rs process_block_inner; pending_store)
 \*   wanted    roots in a node's in-memory pending map (resync_persisted_pending_dags refills it)
 \*   connected the transport's directed reachability
 \* Fetch slots, permits, the map's bound and the scheduler are P2PDelivery.tla's;

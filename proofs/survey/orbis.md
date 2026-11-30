@@ -2,7 +2,7 @@
 
 ## Purpose
 gRPC client that delegates document signing to an external Orbis ring's threshold-BLS
-`UtilityService`. Two files: `lib.rs` (proto include + re-exports) and `client.rs`
+`UtilityService`. Two files: `crates/building-blocks/orbis/src/lib.rs` (proto include + re-exports) and `crates/building-blocks/orbis/src/client.rs`
 (`OrbisClient`). Responsibilities:
 - Connect to the ring, call `DerivePublicKey` once at startup, derive the signer DID
   from the returned BLS public key.

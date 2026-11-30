@@ -49,7 +49,8 @@ Rust owner: crates/engine/storage/src/encoding/json.rs `JSON_EMPTY_ARRAY`,
 `decode_scalar_ascending`, `decode_scalar_descending`, `encode_json_descending`,
 `decode_json_descending`;
 the markers come from
-crates/building-blocks/document/src/json_leaf.rs `json_empty_array_markers`.
+crates/building-blocks/document/src/json_leaf.rs `JsonScalarValue::EmptyArray`,
+which `json_index_leaves` emits.
 -/
 
 namespace OrderEncoding
