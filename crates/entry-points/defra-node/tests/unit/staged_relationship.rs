@@ -686,6 +686,22 @@ fn as_identity(query: impl Into<String>, did: &str) -> query::QueryRequest {
     query::QueryRequest::new(query).with_identity(Some(Did::new(did).unwrap()))
 }
 
+/// The document ACP's refusal of `answer`, whether it came bare or, from a
+/// relationship change, wrapped in Go's `failed to <verb> document actor
+/// relationship with acp`.
+pub(super) fn acp_refusal<T>(answer: &crate::Result<T>) -> Option<&acp::Error> {
+    match answer {
+        Err(crate::Error::Acp(error)) => Some(error),
+        Err(crate::Error::DocAcp(db::DocAcpError::RelationshipAcp { source, .. })) => {
+            match source.as_ref() {
+                db::DocAcpError::Acp(error) => Some(error),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn created(response: query::QueryResponse) -> String {
     assert!(!response.has_errors(), "{:?}", response.errors);
     response.data.unwrap()["add_Record"][0]["_docID"]
