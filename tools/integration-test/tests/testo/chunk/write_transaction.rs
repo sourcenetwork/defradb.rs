@@ -118,3 +118,24 @@ fn a_discarded_transaction_leaves_the_chunks_as_they_were() {
     ])
     .execute();
 }
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.write.transaction")]
+fn a_transaction_that_changes_a_text_and_back_commits_its_chunks() {
+    let (rivers, lakes) = (body(4, "rivers"), body(2, "lakes"));
+    TestCase::from_actions(vec![
+        add_article_collection(),
+        add_article(&rivers, "article"),
+        TxnBegin::default().into(),
+        update_in(0, &lakes),
+        update_in(0, &rivers),
+        in_txn(chunk_texts_are(&[&rivers], None), 0),
+        TxnCommit {
+            txn: 0,
+            ..Default::default()
+        }
+        .into(),
+        chunk_texts_are(&[&rivers], None),
+    ])
+    .execute();
+}
