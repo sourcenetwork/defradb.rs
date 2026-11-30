@@ -678,6 +678,8 @@ impl Collection {
         // Delete document
         datastore.delete(&key).await.map_err(Error::Storage)?;
 
+        crate::docid::bitmap::remove(datastore, self.resolved_root_id(), doc_short_id).await?;
+
         // Delete schema version
         self.delete_version(datastore, doc_short_id).await?;
 
@@ -812,6 +814,12 @@ impl Collection {
         let version = doc.collection_version_id().unwrap_or(&self.def.version_id);
         self.store_document_version(datastore, doc_short_id, version)
             .await?;
+
+        if self.is_deleted(datastore, doc_short_id).await? {
+            crate::docid::bitmap::remove(datastore, self.resolved_root_id(), doc_short_id).await?;
+        } else {
+            crate::docid::bitmap::add(datastore, self.resolved_root_id(), doc_short_id).await?;
+        }
 
         Ok(doc_id)
     }

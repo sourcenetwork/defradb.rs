@@ -190,6 +190,15 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
         ))
     }
 
+    async fn count_all_live(&self, collection_name: &str) -> query::error::Result<Option<u64>> {
+        let (collection, datastore, _) =
+            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+        crate::docid::bitmap::live_count(&datastore, collection.resolved_root_id())
+            .await
+            .map(Some)
+            .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)))
+    }
+
     async fn get_by_ids(
         &self,
         collection_name: &str,

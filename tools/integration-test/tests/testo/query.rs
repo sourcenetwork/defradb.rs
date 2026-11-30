@@ -45,6 +45,7 @@ mod bm25 {
     mod simple;
 }
 mod cyclic_fragments;
+mod docid_bitmap;
 mod mutation_introspection;
 mod optional_variables;
 mod relation_field_args;

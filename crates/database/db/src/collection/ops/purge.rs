@@ -211,6 +211,8 @@ where
             ] {
                 datastore.delete(&key).await.map_err(Error::Storage)?;
             }
+            crate::docid::bitmap::remove(&datastore, collection.resolved_root_id(), doc_short_id)
+                .await?;
             for instance_type in [
                 InstanceType::Value,
                 InstanceType::Priority,

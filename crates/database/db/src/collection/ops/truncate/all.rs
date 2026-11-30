@@ -98,6 +98,8 @@ impl<S: Store> crate::database::DB<S> {
         let blockstore = txn.blockstore()?;
         let systemstore = txn.systemstore()?;
         for &doc_short_id in doc_short_ids {
+            crate::docid::bitmap::remove(&datastore, collection.resolved_root_id(), doc_short_id)
+                .await?;
             for key in [
                 collection.doc_key(doc_short_id),
                 collection.deleted_key(doc_short_id),
