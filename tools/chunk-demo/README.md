@@ -23,8 +23,12 @@ product code, and not a workspace member.
 - **Nodes**: up to four nodes side by side editing one `Article`, replicating
   over pinc. Save, disconnect and connect, add a node, or edit on two nodes at
   once, and watch them converge on the same text, head and chunk IDs.
-- **Storage**: a placeholder. Raw storage keys need a debug endpoint the node
-  doesn't have.
+- **Storage**: what db0 holds on disk. A snapshot copies db0's files and reads
+  the copy offline with `defradb storage stats --versions`, so the node keeps
+  running. It shows the four stores by size, each collection's bytes (documents,
+  versions, indexes, blocks) with a per-field table, and what one chunk costs and
+  how much of that is the embedding. It needs db0 on disk, not
+  `CHUNK_DEMO_MEMORY=1`.
 
 The database stores no chunk order or position. The app places each chunk by
 matching its `text` in the body, and reads chapters from the `# ` headings.

@@ -1,12 +1,15 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { toMarkdownish } from "../lib/gutenberg.ts";
 
 const PORT = 7790 + Math.floor(Math.random() * 100);
 const BASE = `http://127.0.0.1:${PORT}`;
 let server: ChildProcess;
+const DATA = mkdtempSync(join(tmpdir(), "chunk-demo-test-"));
 
 const BOOK = `# Rivers
 
@@ -27,7 +30,8 @@ async function call(path: string, body?: unknown) {
 
 before(async () => {
   server = spawn(process.execPath, [join(import.meta.dirname, "..", "server.ts")], {
-    env: { ...process.env, CHUNK_DEMO_PORT: String(PORT) },
+    // Its own data dir, so a demo already running on .cache/data doesn't hold the lock.
+    env: { ...process.env, CHUNK_DEMO_PORT: String(PORT), CHUNK_DEMO_DATA: DATA },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let out = "";
@@ -46,6 +50,7 @@ before(async () => {
 after(async () => {
   server.kill("SIGTERM");
   await new Promise((r) => server.once("exit", r));
+  rmSync(DATA, { recursive: true, force: true });
 });
 
 test("chapter lines become headings and a table of contents does not", () => {
@@ -72,4 +77,11 @@ test("a small book gets its chunks, an edit swaps one, and search finds it", asy
   if (!s.embedding.ok) return;
   const r = await call("/api/db0/search", { q: "how a delta forms", mode: "passages", k: 1 });
   assert.equal(r.rows[0]._sourceID, added.docID);
+});
+
+test("a storage snapshot reads db0's chunk collections from a copy", async () => {
+  const snap = await call("/api/storage");
+  const names = Object.values(snap.stats.collections).flatMap((c: any) => c.names ?? []);
+  assert.ok(names.includes("Book__body_chunk"));
+  assert.ok(snap.chunkCounts.Book__body_chunk >= 1);
 });

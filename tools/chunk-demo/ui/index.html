@@ -160,15 +160,13 @@
 
   <!-- STORAGE -->
   <section class="view" id="v-storage" hidden>
-    <div class="banner warn"><div><b>Not built: needs a debug endpoint.</b> <span class="muted">This view would show the raw storage keys by family (blocks, document parts, head sets, the chunk index, the vector index, deletion markers) and what one chunk costs on disk. The node's HTTP API doesn't expose storage keys, so a real view needs a small read-only debug endpoint in the node. Everything on the other tabs comes from the existing API.</span></div></div>
-    <div class="card"><div class="card-h"><h3>What it would show</h3></div><div class="card-b keys">
-      <div class="fam"><div><b>b + CID</b><div class="small muted">blocks: every body version and chunk block</div></div><div><code>b/bafyrei…</code></div><div class="mono small muted">?</div></div>
-      <div class="fam"><div><b>doc parts</b><div class="small muted">current field values</div></div><div><code>d/Book/bae-…/body</code></div><div class="mono small muted">?</div></div>
-      <div class="fam"><div><b>head sets</b><div class="small muted">one per document</div></div><div><code>h/Book__body_chunk/bae-…</code></div><div class="mono small muted">?</div></div>
-      <div class="fam"><div><b>chunk index</b><div class="small muted">(_sourceID, hash, sourceCID)</div></div><div><code>i/Book__body_chunk/…</code></div><div class="mono small muted">?</div></div>
-      <div class="fam"><div><b>vector index</b><div class="small muted">HNSW graph over body_v</div></div><div><code>v/Book__body_chunk/body_v/…</code></div><div class="mono small muted">?</div></div>
-      <div class="fam"><div><b>deletion markers</b><div class="small muted">deleted chunk IDs, never reused</div></div><div><code>x/Book__body_chunk/bae-…</code></div><div class="mono small muted">?</div></div>
-    </div></div>
+    <div class="card">
+      <div class="card-b" style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center">
+        <p class="muted" style="max-width:80ch">What db0 holds on disk. A snapshot copies db0's files and reads the copy offline with <code>defradb storage stats</code>, so the node keeps running.</p>
+        <div style="display:flex;gap:8px;align-items:center"><span class="small muted" id="st-when"></span><button class="primary" id="st-go">Take snapshot</button></div>
+      </div>
+    </div>
+    <div id="st-out"></div>
   </section>
 </div>
 

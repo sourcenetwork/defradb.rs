@@ -4,6 +4,7 @@ import { initBook } from "./book.js";
 import { initCollections } from "./collections.js";
 import { initSearch } from "./search.js";
 import { initNodes } from "./nodes.js";
+import { initStorage } from "./storage.js";
 
 async function refreshState() {
   S.state = await api("/api/state");
@@ -43,6 +44,7 @@ $("#node-sel").addEventListener("change", (e) => {
   initCollections();
   initSearch();
   initNodes(refreshState);
+  initStorage();
   let tab = "library";
   try {
     tab = localStorage.getItem("cl-tab") || "library";

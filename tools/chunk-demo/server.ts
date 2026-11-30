@@ -6,6 +6,7 @@ import { BINARY, NodeManager, type DemoNode } from "./lib/nodes.ts";
 import { checkOllama, type EmbedStatus } from "./lib/ollama.ts";
 import { CATALOG, cleanGutenberg, fetchGutenberg } from "./lib/gutenberg.ts";
 import { addBook, chunkVector, editDoc, getBook, listBooks, search } from "./lib/books.ts";
+import { snapshot } from "./lib/storage.ts";
 import { ARTICLE_TEXT, articleOn, createArticle, saveArticle } from "./lib/article.ts";
 
 const PORT = Number(process.env.CHUNK_DEMO_PORT ?? 7700);
@@ -177,6 +178,7 @@ route("POST", "/api/article/race", async (_m, req) => {
   const out = (r: PromiseSettledResult<any>) => (r.status === "fulfilled" ? r.value : { error: String(r.reason?.message) });
   return { a: out(ra), b: out(rb) };
 });
+route("GET", "/api/storage", async () => snapshot(nodes.get("db0").url));
 route("POST", "/api/article/reset", async () => saveArticle(nodes.get("db0"), articleID, ARTICLE_TEXT));
 
 const server = createServer(async (req, res) => {
