@@ -86,8 +86,13 @@ async fn wait_ready_or_exit(
     loop {
         tokio::select! {
             r = &mut ready => {
+                // The bind error can come before the ERROR line that ended
+                // the wait, so the log tail decides, not that line alone.
                 return match r.wrap_err_with(|| format!("{}: did not become ready", config.name)) {
-                    Err(e) if tail_indicates_port_conflict(&e.to_string()) => {
+                    Err(e)
+                        if tail_indicates_port_conflict(&e.to_string())
+                            || tail_indicates_port_conflict(&log_tail(config)) =>
+                    {
                         Err(Error::PortConflict(Box::new(e)))
                     }
                     other => other,
@@ -272,7 +277,8 @@ mod tests {
     #[tokio::test]
     async fn a_logged_bind_error_while_waiting_is_a_port_conflict() {
         let node = StubNode::new(
-            "echo 'ERROR failed to listen: Address already in use (os error 48)'; exec sleep 30",
+            "echo 'ERROR Failed to bind HTTP server error=Address already in use (os error 48)'; \
+             echo 'ERROR HTTP server exited unexpectedly'; exec sleep 30",
         );
         let config = test_config("logged-addrinuse");
         let result = tokio::time::timeout(
