@@ -118,7 +118,7 @@
 \*                  stopped: the directory lock Vera's node threads hold
 \*                  (vera_node's `.node-hold` claim), which a thread an
 \*                  abandoned switch left running still holds.
-\* Vera's own steps: crates/vera-node/src/embedded/mod.rs in vera.rs,
+\* Vera's own steps: vera-node:src/embedded/mod.rs in vera.rs,
 \* EmbeddedNode::restart (halt, then launch), halt (send the stop, wait for
 \* the exit, join), launch (claim the directory, spawn the thread, wait for
 \* it to serve) and Drop (send the stop).
