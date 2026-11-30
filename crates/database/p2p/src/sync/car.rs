@@ -37,8 +37,17 @@ pub(crate) mod doc_dag;
 /// send an arbitrarily large DAG in a single response.
 pub const CAR_MAX_BLOCKS: usize = 10_000;
 
-/// Maximum block payload bytes collected for a CAR response (16 MiB).
+/// Maximum block payload bytes read while classifying a CAR root or keeping a
+/// held region in memory (16 MiB).
 pub const CAR_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum block payload bytes collected for a CAR response (60 MiB).
+///
+/// The stream limit in [`P2PHostConfig`](crate::host::p2p_host::P2PHostConfig)
+/// and the Iroh CAR reply limit are 64 MiB. The payload budget stays below them
+/// so CAR and stream framing fit, without truncating a document whose two
+/// immutable values each fit on their own but together exceed 16 MiB (#1997).
+pub const CAR_MAX_REPLY_BYTES: usize = 60 * 1024 * 1024;
 
 /// Result of collecting blocks for a CAR response.
 #[derive(Debug, Clone, Default)]
@@ -94,7 +103,7 @@ impl CarCollectOutcome {
             return false;
         }
         self.truncated_by_bytes = true;
-        if size > CAR_MAX_BYTES {
+        if size > CAR_MAX_REPLY_BYTES {
             self.oversized_blocks.push((*cid, size));
         }
         true
@@ -210,7 +219,7 @@ pub async fn collect_dag_blocks_from_roots<B: Blockstore>(
 /// Traverse DAGs from a missing frontier, collecting reachable blocks.
 ///
 /// Collection examines at most [`CAR_MAX_BLOCKS`] distinct CIDs and retains at
-/// most [`CAR_MAX_BYTES`] block bytes. Blocks that do not fit are skipped without
+/// most [`CAR_MAX_REPLY_BYTES`] block bytes. Blocks that do not fit are skipped without
 /// walking their links, so later roots and siblings can still be served.
 /// The outcome distinguishes absent blocks, oversized blocks, and truncation.
 /// All roots share the same visited set and response limits, so overlapping
@@ -240,7 +249,7 @@ pub async fn collect_dag_blocks_within<B: Blockstore>(
         }
 
         let Some(data) = outcome
-            .read_block(blockstore, &cid, CAR_MAX_BYTES - total_bytes)
+            .read_block(blockstore, &cid, CAR_MAX_REPLY_BYTES - total_bytes)
             .await?
         else {
             continue;
@@ -284,7 +293,7 @@ pub async fn collect_exact_blocks<B: Blockstore>(
         }
 
         let Some(data) = outcome
-            .read_block(blockstore, cid, CAR_MAX_BYTES - total_bytes)
+            .read_block(blockstore, cid, CAR_MAX_REPLY_BYTES - total_bytes)
             .await?
         else {
             continue;
@@ -448,6 +457,7 @@ pub(crate) fn decode_car_oversized(data: &[u8]) -> Result<Vec<(Cid, usize)>> {
             return Err(invalid());
         };
         let size = usize::try_from(i128::from(*size)).map_err(|_| invalid())?;
+        // Older peers still report blocks above CAR_MAX_BYTES.
         if size <= CAR_MAX_BYTES {
             return Err(invalid());
         }

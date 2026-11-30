@@ -53,6 +53,9 @@ pub struct ErrorResponse {
     /// The refusal's stable code, which only a Rust node sends.
     #[serde(default)]
     pub code: Option<String>,
+    /// Whether a write was applied: `aborted` or `indeterminate`.
+    #[serde(default)]
+    pub outcome: Option<query::txn::WriteOutcome>,
 }
 
 impl GraphQLResponse {

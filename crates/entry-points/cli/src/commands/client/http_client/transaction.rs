@@ -26,7 +26,7 @@ impl HttpClient {
         // land, and a second attempt would report it as not found.
         use query::CommitOutcome;
         let response = self
-            .send_with_retries("POST", &url, None, 0)
+            .send_with_retries("POST", &url, None, 0, true)
             .await
             .map_err(|source| crate::error::Error::Commit {
                 outcome: CommitOutcome::Unknown,

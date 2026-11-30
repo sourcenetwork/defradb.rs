@@ -97,6 +97,12 @@ pub trait Op:
         None
     }
 
+    /// The whole `extensions` object the error matching `expected_error`
+    /// must carry.
+    fn expected_error_extensions(&self) -> &Value {
+        &Value::Null
+    }
+
     /// The response's `extensions` when the action checks them.
     fn expected_extensions(&self) -> &Value {
         &Value::Null
