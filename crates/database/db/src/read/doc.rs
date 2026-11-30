@@ -669,6 +669,19 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
             .map_err(|e| query::error::QueryError::execution(e.to_string()))
     }
 
+    async fn get_document_at_anchor(
+        &self,
+        collection: &std::sync::Arc<schema::CollectionVersion>,
+        doc_id: &str,
+        anchor: query::fetcher::HistoricalAnchor<'_>,
+        _reader: Option<&identity::Did>,
+    ) -> query::error::Result<Option<Document>> {
+        VersionedFetcher::new(self.shared_txn()?)
+            .get_document_at_anchor(collection, doc_id, anchor)
+            .await
+            .map_err(crate::event::updates::query_error)
+    }
+
     async fn get_documents_at_cid(
         &self,
         collection: &std::sync::Arc<schema::CollectionVersion>,

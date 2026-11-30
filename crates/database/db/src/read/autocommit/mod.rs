@@ -404,6 +404,25 @@ impl<S: Store + 'static> DocFetcher for AutoCommitFetcher<S> {
             .map_err(|e| query::error::QueryError::execution(e.to_string()))
     }
 
+    async fn get_document_at_anchor(
+        &self,
+        collection: &std::sync::Arc<schema::CollectionVersion>,
+        doc_id: &str,
+        anchor: query::fetcher::HistoricalAnchor<'_>,
+        reader: Option<&identity::Did>,
+    ) -> query::error::Result<Option<Document>> {
+        let kms = self.db.kms();
+        self.db
+            .read_lent(|txn| async move {
+                crate::read::versioned::VersionedFetcher::with_kms(Some(txn), kms, reader.cloned())
+                    .get_document_at_anchor(collection, doc_id, anchor)
+                    .await
+            })
+            .await
+            .map_err(crate::event::updates::query_error)?
+            .map_err(crate::event::updates::query_error)
+    }
+
     async fn get_documents_at_cid(
         &self,
         collection: &std::sync::Arc<schema::CollectionVersion>,

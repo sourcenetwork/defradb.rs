@@ -5,6 +5,7 @@ use integration_test::actions::{AddCollection, AddDoc, Request, UpdateDoc};
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::json;
 
 #[test]
@@ -12,6 +13,7 @@ use serde_json::json;
 fn query_one_to_many_with_child_update_and_first_cid_and_doc_id() {
     TestCase {
         id: integration_test::scenario_id!(),
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
         actions: vec![
             AddCollection {
                 sdl: r#"
@@ -88,50 +90,49 @@ fn query_one_to_many_with_child_update_and_first_cid_and_doc_id() {
                 ..Default::default()
             }
             .into(),
-            Request {
-                request: Text::concat([
-                    Text::from(r#"query { Author(docID: ""#),
-                    Text::reference("doc1_0"),
-                    Text::from(r#"") { _version { cid } } }"#),
-                ]),
-                common: Common {
-                    capture: captures([("CID1_0_1", "/data/Author/0/_version/0/cid")]),
-                    ..Default::default()
-                },
+            UpdateDoc {
+                collection: "Book".into(),
+                doc_id: Text::reference("doc0_0"),
+                doc_map: json!({ "rating": 4.5 }),
+                expected_data: json!({}),
                 ..Default::default()
             }
             .into(),
             Request {
                 request: Text::concat([
-                    Text::from(
-                        r#"query {
-					Book (
-							cid: ""#,
-                    ),
-                    Text::reference("CID0_0_0"),
-                    Text::from(
-                        r#"",
-							docID: ""#,
-                    ),
+                    Text::from(r#"query { Book(docID: ""#),
                     Text::reference("doc0_0"),
-                    Text::from(
-                        r#""
-						) {
-						name
-						author {
-							name
-							age
-						}
-					}
-				}"#,
-                    ),
+                    Text::from(r#"") { _version { cid } } }"#),
+                ]),
+                common: Common {
+                    capture: captures([("CID0_0_1", "/data/Book/0/_version/0/cid")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            UpdateDoc {
+                collection: "Author".into(),
+                doc_id: Text::reference("doc1_0"),
+                doc_map: json!({ "age": 33 }),
+                expected_data: json!({}),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: Text::concat([
+                    Text::from(r#"query { Book(cid: [""#),
+                    Text::reference("CID0_0_0"),
+                    Text::from(r#"", ""#),
+                    Text::reference("CID0_0_1"),
+                    Text::from(r#""], docID: ""#),
+                    Text::reference("doc0_0"),
+                    Text::from(r#"") { rating writer: author { name age } } }"#),
                 ]),
                 expected_data: json!({
                     "Book": [
-                        {
-                            "author": { "age": 22, "name": "John Grisham" },
-                            "name": "Painted House",
-                        },
+                        { "rating": 4.9, "writer": { "age": 65, "name": "John Grisham" } },
+                        { "rating": 4.5, "writer": { "age": 22, "name": "John Grisham" } },
                     ],
                 }),
                 common: Common {

@@ -391,10 +391,9 @@ A parent filter on a child field (`Author(filter: {published: {rating: {_gt: 4.8
 # `go.query.one_to_many.time-travel`: Querying a parent at a commit with its relation
 
 - **Parents:** ["go.query.one_to_many"]
-- **Scenarios:** ["query.one_to_many.with-child-update-and-first-cid-and-doc-id", "query.one_to_many.with-cid-and-doc-id", "query.one_to_many.with-parent-update-and-first-cid-and-doc-id", "query.one_to_many.with-parent-update-and-last-cid-and-doc-id"]
-- **Go-Bug-Suspect:** "TestQueryOneToManyWithChildUpdateAndFirstCidAndDocID is marked 'for documentation reasons only. This is not desired behaviour': the related author renders at its latest state (age 22), not as of the book's commit"
+- **Scenarios:** ["query.one_to_many.with-child-update-and-first-cid-and-doc-id", "query.one_to_many.with-cid-and-doc-id", "query.one_to_many.with-parent-update-and-first-cid-and-doc-id", "query.one_to_many.with-parent-update-and-last-cid-and-doc-id", "acp::dac::deleted_history::a_historical_relation_checks_the_related_documents_read_permission"]
 
-`Book(cid: C, docID: X) { author { ... } }` returns the book's fields as of commit C (first CID gives rating 4.9 after an update to 4.5; last CID gives 4.5) while the related author is rendered at its current state.
+`Book(cid: C, docID: X) { author { ... } }` returns the book's fields as of commit C (first CID gives rating 4.9 after an update to 4.5; last CID gives 4.5). Its stored author reference resolves against the related document versions applied by this node through C's first application to X, in the node's durable history order. Each CID in a list supplies its own cutoff. Related commits applied later on this node, including late replication, do not advance that cutoff. Read permissions are checked when the query runs. An unreadable related document, a related document absent or deleted at the cutoff, or a parent version without a recorded cutoff yields null for the relation.
 
 # `go.query.one_to_many.child-order-paging`: Ordering and limiting rendered children
 

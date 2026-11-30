@@ -361,9 +361,66 @@ impl<S: Store> VersionedFetcher<S> {
             })
     }
 
-    /// Collect all blocks from target CID back to genesis using BFS.
-    ///
-    /// Returns a map of CID -> Block for all blocks in the history.
+    pub(crate) async fn get_document_at_anchor(
+        &self,
+        collection: &Arc<CollectionVersion>,
+        doc_id: &str,
+        anchor: query::fetcher::HistoricalAnchor<'_>,
+    ) -> Result<Option<Document>> {
+        use super::related_history::{position, versions_through};
+        use crate::docid::map::{get_doc_id, peek_doc_ref, peek_doc_short_id};
+
+        let txn = self.txn.as_deref().ok_or(Error::TxnNotActive)?;
+        let store = txn.systemstore()?;
+        let Some(parent) = peek_doc_ref(&store, anchor.doc_id).await? else {
+            return Ok(None);
+        };
+        let cid = Self::parse_cid(anchor.cid)?;
+        let Some(cutoff) = position(&store, parent.doc_short_id, &cid).await? else {
+            return Ok(None);
+        };
+        let Some(short_id) =
+            peek_doc_short_id(&store, collection.resolved_root_id(), doc_id).await?
+        else {
+            return Ok(None);
+        };
+        let mut scan = versions_through(&store, short_id, cutoff).await?;
+        let blocks = async {
+            let mut blocks = RapidHashMap::new();
+            let mut budget = workers::Budget::new(128);
+            while let Some(row) = scan.next().await? {
+                budget.spend(1).await;
+                let root = Cid::try_from(row.value.as_ref()).map_err(|error| {
+                    Error::Serialization(format!("invalid history CID: {error}"))
+                })?;
+                if !blocks.contains_key(&root) {
+                    let block = self.load_block(txn, &root).await?;
+                    self.collect_history(txn, root, block, &mut blocks).await;
+                }
+            }
+            Ok::<_, Error>(blocks)
+        }
+        .await;
+        let closed = scan.close().await;
+        let mut blocks = blocks?;
+        closed?;
+        // A tombstone ends this short ID's lifetime, including on a concurrent branch.
+        if blocks.is_empty()
+            || blocks.values().any(|block| {
+                matches!(&block.delta, CrdtDelta::Composite(payload) if payload.status == 2)
+            })
+        {
+            return Ok(None);
+        }
+        let doc_id = get_doc_id(&store, short_id)
+            .await?
+            .ok_or_else(|| Error::InvalidDocument(format!("no DocID for document {short_id}")))?;
+        self.decrypt_blocks(txn, &cid, &mut blocks).await?;
+        let mut blocks: Vec<_> = blocks.into_iter().collect();
+        blocks.sort_unstable_by_key(|(cid, block)| (block.delta.priority(), *cid));
+        replay_deltas(txn.crdts(), collection, &blocks, &doc_id).map(Some)
+    }
+
     async fn collect_blocks_to_genesis(
         &self,
         txn: &DbTxn<S>,
@@ -371,64 +428,41 @@ impl<S: Store> VersionedFetcher<S> {
         start_block: &Block,
     ) -> Result<RapidHashMap<Cid, Block>> {
         let mut blocks = RapidHashMap::new();
-        let mut visited: RapidHashSet<Cid> = RapidHashSet::new();
-        let mut queue: VecDeque<Cid> = VecDeque::new();
-
-        // Start with the target block
-        blocks.insert(*start_cid, start_block.clone());
-        visited.insert(*start_cid);
-
-        // Queue up heads for traversal
-        if let Some(ref heads) = start_block.heads {
-            for head_cid in heads {
-                queue.push_back(*head_cid);
-            }
-        }
-
-        // Also traverse links (for composite blocks that link to field blocks)
-        if let Some(ref links) = start_block.links {
-            for link in links {
-                if !visited.contains(&link.link) {
-                    queue.push_back(link.link);
-                }
-            }
-        }
-
-        // BFS traversal
-        while let Some(cid) = queue.pop_front() {
-            if visited.contains(&cid) {
-                continue;
-            }
-            visited.insert(cid);
-
-            let block = match self.load_block(txn, &cid).await {
-                Ok(b) => b,
-                Err(_) => continue, // Skip missing blocks (genesis reached)
-            };
-
-            // Queue heads for further traversal
-            if let Some(ref heads) = block.heads {
-                for head_cid in heads {
-                    if !visited.contains(head_cid) {
-                        queue.push_back(*head_cid);
-                    }
-                }
-            }
-
-            // Queue links for composite blocks
-            if let Some(ref links) = block.links {
-                for link in links {
-                    if !visited.contains(&link.link) {
-                        queue.push_back(link.link);
-                    }
-                }
-            }
-
-            blocks.insert(cid, block);
-        }
-
+        self.collect_history(txn, *start_cid, start_block.clone(), &mut blocks)
+            .await;
         self.decrypt_blocks(txn, start_cid, &mut blocks).await?;
         Ok(blocks)
+    }
+
+    async fn collect_history(
+        &self,
+        txn: &DbTxn<S>,
+        start: Cid,
+        block: Block,
+        blocks: &mut RapidHashMap<Cid, Block>,
+    ) {
+        let mut queue = VecDeque::new();
+        let mut missing = RapidHashSet::new();
+        let mut budget = workers::Budget::new(128);
+        Self::enqueue_ancestors(&block, &mut queue);
+        blocks.insert(start, block);
+        while let Some(cid) = queue.pop_front() {
+            budget.spend(1).await;
+            if blocks.contains_key(&cid) || missing.contains(&cid) {
+                continue;
+            }
+            if let Ok(block) = self.load_block(txn, &cid).await {
+                Self::enqueue_ancestors(&block, &mut queue);
+                blocks.insert(cid, block);
+            } else {
+                missing.insert(cid);
+            }
+        }
+    }
+
+    fn enqueue_ancestors(block: &Block, queue: &mut VecDeque<Cid>) {
+        queue.extend(block.heads.iter().flatten().copied());
+        queue.extend(block.links.iter().flatten().map(|link| link.link));
     }
 
     /// Load a block from blockstore by CID, its payload as stored.

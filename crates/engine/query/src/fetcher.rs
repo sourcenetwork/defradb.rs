@@ -14,6 +14,13 @@ use crate::doc_stream::DocStream;
 use crate::error::Result;
 use crate::planner::index_selection::IndexScanParams;
 
+/// The document version whose application bounds a historical relation read.
+#[derive(Clone, Copy)]
+pub struct HistoricalAnchor<'query> {
+    pub cid: &'query str,
+    pub doc_id: &'query str,
+}
+
 /// Result of fetching documents by ID, including information about missing documents.
 #[derive(Debug, Clone)]
 pub struct FetchByIdsResult {
@@ -663,6 +670,17 @@ pub trait DocFetcher: MaybeSendSync {
         Err(crate::error::QueryError::execution(
             "CID-based time-travel queries are not supported by this fetcher".to_string(),
         ))
+    }
+
+    /// Read a related document at the parent version's local history position.
+    async fn get_document_at_anchor(
+        &self,
+        _collection: &std::sync::Arc<schema::CollectionVersion>,
+        _doc_id: &str,
+        _anchor: HistoricalAnchor<'_>,
+        _reader: Option<&Did>,
+    ) -> Result<Option<Document>> {
+        Ok(None)
     }
 
     /// Get all cached view items for a materialized view.
