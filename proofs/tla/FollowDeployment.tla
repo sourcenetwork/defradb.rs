@@ -65,7 +65,7 @@
 \*       admitted, admitted_read (admitted before each read, and at the same checked
 \*       term after it); provider/submission.rs (admitted again once the worker is held)
 \*   crates/engine/acp/src/external/voided.rs             ExternalDocumentAcp::owe_again
-\*   acp-light-client:src/term.rs                         certify, adopt (the head is dropped)
+\*   vera-light-client:src/term.rs                         certify, adopt (the head is dropped)
 \*
 \* Correspondence table (model -> Rust):
 \*   chain, TakeOver      the deployment's chain of requests, each executed or refused;
