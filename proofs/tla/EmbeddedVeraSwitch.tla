@@ -56,7 +56,9 @@
 \* What must never happen:
 \*   1. once the stop returned, a transport still reaches a Vera node
 \*      - INV_ClosedAfterStop;
-\*   2. a switch or restart starts a Vera node after the stop began
+\*   2. a switch or restart starts a Vera node in a step of its future that
+\*      began after the stop did: a step already running may spawn one
+\*      before it sees the stop, which the stop then waits for
 \*      - INV_NoStartAfterStop;
 \*   3. the slot holds a halted node while nobody writes it, so stop, term
 \*      and export answer for a node that is gone - INV_SlotRuns;
@@ -73,7 +75,9 @@
 \*      - LIVE_WatchWakes;
 \*   9. the stop never returns - LIVE_StopReturns;
 \*  10. a switch that left no node is never undone by a host that asks
-\*      - LIVE_Recovers;
+\*      with keys that can start one - LIVE_Recovers. Keys Vera refuses are
+\*      refused at every restart, which returns its error and leaves the
+\*      slot empty for another (INV_EmptyKeepsTarget, LIVE_SwitchEnds);
 \*  11. an empty slot, before the stop, records another device than the
 \*      one the switch that emptied it was heading to, so a restart starts
 \*      the wrong role - INV_EmptyKeepsTarget.
@@ -85,8 +89,9 @@
 \*   AskWithdraws   crates/engine/vera-embedded/src/host/held.rs Asking::drop,
 \*                  which withdraws the ask of a writer whose wait is dropped,
 \*                  as the stop's is at its deadline;
-\*   Reaps          crates/engine/vera-embedded/src/host.rs HostedNode::stop,
-\*                  which spawns the reaper at the deadline;
+\*   Reaps          crates/engine/vera-embedded/src/host.rs HostedNode::stop
+\*                  and Reaper::drop, which spawn the reaper at the deadline
+\*                  and when the stop's caller drops it before it returned;
 \*   AbortOnStop    crates/engine/vera-embedded/src/host.rs
 \*                  HostedNode::unless_stopped, which polls the `stopping`
 \*                  event before the switch's or restart's future, so a set
@@ -103,6 +108,11 @@
 \*   ObservesCommit HostedNode::follow, which recognizes the replacement by
 \*                  the certificate the running node holds and its role, and
 \*                  records it despite that error;
+\*   MatchesHeld    crates/engine/vera-embedded/src/host/switch.rs committed,
+\*                  behind Settling::settle, which compares that certificate
+\*                  with the one the switch accepted, so a refused
+\*                  certificate of a term at or below the node's records
+\*                  nothing;
 \*   OpensCommittedLink Settling::settle opens the link to that replacement;
 \*   SettlesOnDrop Settling::drop repairs the slot when the caller drops the future;
 \*   RefusesEmpty   HostedNode::switch, which returns before it builds the
@@ -127,8 +137,13 @@
 \* crates/entry-points/defra-node/tests/embedded_vera/switch_recovery.rs
 \* a_stop_during_a_switch_starts_no_node,
 \* a_stop_during_a_switch_waits_for_the_node and
-\* a_failed_take_over_is_completed_in_place and
-\* a_failed_follow_report_leaves_the_started_backup_running.
+\* a_failed_take_over_is_completed_in_place,
+\* a_dropped_switch_leaves_a_recoverable_slot and
+\* a_failed_follow_report_leaves_the_started_backup_running;
+\* crates/engine/vera-embedded/src/host/tests.rs
+\* a_stop_dropped_while_a_call_reads_the_node_still_stops_it; and
+\* crates/engine/vera-embedded/src/host/switch/tests.rs
+\* a_refused_certificate_of_an_earlier_term_is_no_commit.
 
 EXTENDS Naturals  \* numbers, for counting writers and readers
 
@@ -141,6 +156,7 @@ CONSTANTS
   RecordsTarget,  \* TRUE: a switch that succeeded records its new device
   ReportFails,    \* TRUE: the switch's discarded-submission report read fails
   ObservesCommit, \* TRUE: a failed report still records the replacement that runs
+  MatchesHeld,    \* TRUE: that check asks for the accepted certificate, not a term
   OpensCommittedLink, \* TRUE: a failed report still points the link at that node
   SettlesOnDrop,  \* TRUE: caller cancellation settles the slot
   RefusesEmpty,   \* TRUE: a switch on an empty slot leaves its device alone
@@ -174,10 +190,15 @@ VARIABLES
   wa,         \* the watch: "check", "got", "watching", "parked" or "done"
   rc,         \* the read call: "idle", "holding" or "done"
   rp,         \* the reaper: "none", "asking", "done" or "gaveup"
-  dropped     \* TRUE once the host dropped the HostedNode
+  dropped,    \* TRUE once the host dropped the HostedNode
+  stale,      \* TRUE while the switch holds a refusal of a certificate of a
+              \* term at or below the node's, for the role the node runs
+  startable   \* TRUE when the keys and device a launch is given can start
+              \* a node; FALSE for keys Vera refuses every time
 
 vars == <<slot, running, told, device, link, stopping, asking, readers,
-          writer, sw, mode, lateStart, st, taken, wa, rc, rp, dropped>> \* all
+          writer, sw, mode, lateStart, st, taken, wa, rc, rp, dropped,
+          stale, startable>> \* all
 
 TypeOK ==
   /\ slot \in Nodes \cup {"none"}                                      \* a known node
@@ -186,7 +207,7 @@ TypeOK ==
   /\ device \in {"from", "to", "elsewhere"}                            \* a known device
   /\ link \in {"old", "new", "closed"}                                 \* a known target
   /\ stopping \in BOOLEAN                                              \* a flag
-  /\ asking \in 0..3                                                   \* at most every writer
+  /\ asking \in 0..4                                                   \* at most every writer
   /\ readers \in 0..2                                                  \* the watch and the call
   /\ writer \in {"none", "switch", "stop", "reaper"}                   \* one writer at most
   /\ sw \in {"idle", "asking", "holding", "halting", "halted",
@@ -200,6 +221,8 @@ TypeOK ==
   /\ rc \in {"idle", "holding", "done"}                                \* a known step
   /\ rp \in {"none", "asking", "done", "gaveup"}                       \* a known step
   /\ dropped \in BOOLEAN                                               \* a flag
+  /\ stale \in BOOLEAN                                                 \* a flag
+  /\ startable \in BOOLEAN                                             \* a flag
 
 Init ==
   /\ slot = "old"         \* the first Vera node is in the slot
@@ -220,6 +243,8 @@ Init ==
   /\ rc = "idle"          \* the read call has not begun
   /\ rp = "none"          \* no reaper yet
   /\ dropped = FALSE      \* the host still holds the HostedNode
+  /\ stale = FALSE        \* no refusal yet
+  /\ startable \in BOOLEAN \* keys that start a node, or keys that never do
 
 \* The slot is free to write: no reader and no other writer.
 Free == readers = 0 /\ writer = "none"
@@ -247,7 +272,8 @@ NodeEnds(n) ==
   /\ n \in running /\ n \in told                  \* it runs and was told
   /\ running' = running \ {n}                     \* it ends
   /\ UNCHANGED <<slot, told, device, link, stopping, asking, readers, writer,
-                 sw, mode, lateStart, st, taken, wa, rc, rp, dropped>>
+                 sw, mode, lateStart, st, taken, wa, rc, rp, dropped,
+                 stale, startable>>
 
 \* ---- The switch, and the restart that reuses its steps ----
 
@@ -258,7 +284,8 @@ SwitchBegin ==
        THEN sw' = "done" /\ UNCHANGED asking     \* refused: the host stops
        ELSE sw' = "asking" /\ asking' = asking + 1 \* it asks for the slot
   /\ UNCHANGED <<slot, running, told, device, link, stopping, readers, writer,
-                 mode, lateStart, st, taken, wa, rc, rp, dropped>>
+                 mode, lateStart, st, taken, wa, rc, rp, dropped,
+                 stale, startable>>
 
 \* A switch left the slot empty; the host asks for a restart. Refused at
 \* once while stopping, as the switch is.
@@ -269,7 +296,8 @@ RestartBegin ==
   /\ sw' = "asking" /\ asking' = asking + 1       \* it asks for the slot
   /\ mode' = "restart"                            \* as a restart
   /\ UNCHANGED <<slot, running, told, device, link, stopping, readers, writer,
-                 lateStart, st, taken, wa, rc, rp, dropped>>
+                 lateStart, st, taken, wa, rc, rp, dropped,
+                 stale, startable>>
 
 \* It takes the slot once it is free. A restart has no node to halt.
 SwitchAcquire ==
@@ -278,14 +306,20 @@ SwitchAcquire ==
   /\ writer' = "switch"                           \* it writes now
   /\ sw' = IF mode = "restart" THEN "halted" ELSE "holding" \* and holds it
   /\ UNCHANGED <<slot, running, told, device, link, stopping, asking, readers,
-                 mode, lateStart, st, taken, wa, rc, rp, dropped>>
+                 mode, lateStart, st, taken, wa, rc, rp, dropped,
+                 stale, startable>>
 
 \* Vera refuses the switch before it stops anything: the old node runs on.
+\* The refused certificate may be one of a term at or below the node's,
+\* for the role the node already runs (a second take-over of an active
+\* device with a certificate of term 0): `stale` says which.
 SwitchRefused ==
   /\ sw = "holding" /\ MayLaunch                  \* holding, still polled
   /\ sw' = "started"                              \* ready to let go
+  /\ \E s \in BOOLEAN : stale' = s                \* either kind of refusal
   /\ UNCHANGED <<slot, running, told, device, link, stopping, asking, readers,
-                 writer, mode, lateStart, st, taken, wa, rc, rp, dropped>>
+                 writer, mode, lateStart, st, taken, wa, rc, rp, dropped,
+                 startable>>
 
 \* Vera accepts the certificate and tells the old node to stop. It waits
 \* for the thread next; the node runs on until it ends.
@@ -294,7 +328,8 @@ SwitchHalt ==
   /\ told' = told \cup InSlot                     \* the old node is told
   /\ sw' = "halting"                              \* and waited for
   /\ UNCHANGED <<slot, running, device, link, stopping, asking, readers,
-                 writer, mode, lateStart, st, taken, wa, rc, rp, dropped>>
+                 writer, mode, lateStart, st, taken, wa, rc, rp, dropped,
+                 stale, startable>>
 
 \* The old node's thread ended and Vera joined it. The node stays in the
 \* slot as an object whose thread has ended.
@@ -303,29 +338,34 @@ HaltJoined ==
   /\ slot \notin running                          \* its thread ended
   /\ sw' = "halted"                               \* the launch comes next
   /\ UNCHANGED <<slot, running, told, device, link, stopping, asking, readers,
-                 writer, mode, lateStart, st, taken, wa, rc, rp, dropped>>
+                 writer, mode, lateStart, st, taken, wa, rc, rp, dropped,
+                 stale, startable>>
 
 \* Vera claims the directory and spawns the new node's thread, which runs
 \* from here on. The claim needs a directory no thread holds; a restart
-\* asks again until then.
+\* asks again until then. Keys Vera refuses never get this far.
 LaunchSpawns ==
   /\ sw = "halted" /\ MayLaunch                   \* halted, still polled
+  /\ startable                                    \* keys Vera takes
   /\ running = {}                                 \* the directory is free
   /\ running' = {"new"}                           \* the new node runs
   /\ told' = told \ {"new"}                       \* told nothing yet
   /\ lateStart' = (lateStart \/ stopping)         \* late if the stop began
   /\ sw' = "launching"                            \* it waits for it to serve
   /\ UNCHANGED <<slot, device, link, stopping, asking, readers, writer, mode,
-                 st, taken, wa, rc, rp, dropped>>
+                 st, taken, wa, rc, rp, dropped,
+                 stale, startable>>
 
 \* Vera refuses the launch before any thread starts (its configuration,
-\* its stored term): the halted node is all that is left.
+\* its stored term, keys of another deployment): the halted node is all
+\* that is left. A restart with the same keys is refused the same way.
 LaunchRefused ==
   /\ sw = "halted" /\ MayLaunch                   \* halted, still polled
   /\ Leave                                        \* cleared, or left halted
   /\ sw' = "started"                              \* ready to let go
   /\ UNCHANGED <<running, told, link, stopping, asking, readers, writer, mode,
-                 lateStart, st, taken, wa, rc, rp, dropped>>
+                 lateStart, st, taken, wa, rc, rp, dropped,
+                 stale, startable>>
 
 \* The new node serves: it takes the slot.
 LaunchReady ==
@@ -333,7 +373,8 @@ LaunchReady ==
   /\ slot' = "new"                                \* the new node takes the slot
   /\ sw' = "started"                              \* ready to let go
   /\ UNCHANGED <<running, told, device, link, stopping, asking, readers,
-                 writer, mode, lateStart, st, taken, wa, rc, rp, dropped>>
+                 writer, mode, lateStart, st, taken, wa, rc, rp, dropped,
+                 stale, startable>>
 
 \* The new node's thread ends by itself before it serves, and Vera joins it.
 LaunchFails ==
@@ -342,20 +383,27 @@ LaunchFails ==
   /\ Leave                                        \* cleared, or left halted
   /\ sw' = "started"                              \* ready to let go
   /\ UNCHANGED <<told, link, stopping, asking, readers, writer, mode,
-                 lateStart, st, taken, wa, rc, rp, dropped>>
+                 lateStart, st, taken, wa, rc, rp, dropped,
+                 stale, startable>>
 
 \* The launch hangs: only the deadline or a stop ends it.
 LaunchHangs ==
   /\ sw = "launching" /\ MayLaunch                \* launching, still polled
   /\ sw' = "stuck"                                \* it waits
   /\ UNCHANGED <<slot, running, told, device, link, stopping, asking, readers,
-                 writer, mode, lateStart, st, taken, wa, rc, rp, dropped>>
+                 writer, mode, lateStart, st, taken, wa, rc, rp, dropped,
+                 stale, startable>>
 
 \* The switch is dropped where it stands, by a stop, the deadline or its
 \* caller. A node not yet halted runs on in the slot. Past that the slot is
 \* left as a failed launch leaves it, and whatever thread Vera was waiting
 \* for runs on with nobody waiting for it: the old node, already told to
-\* stop, or the new one, told to stop as its stop sender is dropped.
+\* stop, or the new one, told to stop as its stop sender is dropped. Vera
+\* marks a node whose switch was dropped once it began halting as
+\* interrupted, and such a node answers `failed` at once whether or not
+\* its thread has ended (EmbeddedNode::failed in vera.rs), so settle
+\* empties the slot while that thread may still run: `running` keeps it,
+\* and the stop waits for it by the directory (WaitsRelease).
 Interrupted(settles) ==
   /\ IF sw = "holding" \/ ~settles
        THEN UNCHANGED <<slot, device>>            \* the slot stays as it is
@@ -365,13 +413,28 @@ Interrupted(settles) ==
                ELSE told                          \* nothing more is told
   /\ sw' = "started"                              \* ready to let go
   /\ UNCHANGED <<running, link, stopping, asking, readers, writer, mode,
-                 lateStart, st, taken, wa, rc, rp, dropped>>
+                 lateStart, st, taken, wa, rc, rp, dropped,
+                 stale, startable>>
 
 \* A stop began: with AbortOnStop the switch is dropped.
 SwitchAborted ==
   /\ AbortOnStop /\ stopping                      \* the stop event fired
   /\ sw \in Interruptible                         \* while it runs
   /\ Interrupted(TRUE)                             \* it is dropped
+
+\* The caller drops the switch while it still asks for the slot, behind a
+\* reader or another writer. With AskWithdraws its ask goes with it; it
+\* never held the slot, so nothing else changes. A restart dropped there
+\* withdraws its ask the same way (Held::replace is shared); it is left
+\* out because a host that drops every restart it asks for never asks
+\* for the recovery LIVE_Recovers promises.
+SwitchWithdrawn ==
+  /\ sw = "asking" /\ mode = "switch"             \* it waits for the slot
+  /\ asking' = IF AskWithdraws THEN asking - 1 ELSE asking \* withdrawn, or left
+  /\ sw' = "done"                                 \* the call is gone
+  /\ UNCHANGED <<slot, running, told, device, link, stopping, readers, writer,
+                 mode, lateStart, st, taken, wa, rc, rp, dropped,
+                 stale, startable>>
 
 \* The start deadline passes first.
 SwitchElapses ==
@@ -397,26 +460,35 @@ SwitchOnEmpty ==
   /\ Free                                         \* it takes the slot a moment
   /\ device' = IF RefusesEmpty THEN device ELSE "elsewhere" \* and records
   /\ UNCHANGED <<slot, running, told, link, stopping, asking, readers, writer,
-                 sw, mode, lateStart, st, taken, wa, rc, rp, dropped>>
+                 sw, mode, lateStart, st, taken, wa, rc, rp, dropped,
+                 stale, startable>>
 
 \* It points the link at the node it started, records the device that node
 \* runs as, and lets go of the slot. With LinkShuts a closed link stays
-\* closed; without RecordsTarget the slot keeps the device it had.
+\* closed; without RecordsTarget the slot keeps the device it had. A
+\* switch that did not return its node looks at the node in the slot to
+\* tell whether it committed (ObservesCommit). With MatchesHeld it asks
+\* for the certificate the switch accepted and the role it heads to, so a
+\* stale refusal is no commit; without, a node whose term is at or above
+\* the certificate's passes, and that refusal records the target.
 SwitchRelease ==
   /\ sw = "started"                                     \* it is done
   /\ link' = IF slot = "new" /\ ~(LinkShuts /\ link = "closed")
                           /\ (~ReportFails \/ OpensCommittedLink)
               THEN "new"                                \* transports follow
               ELSE link                                 \* or stay as they are
-  /\ device' = IF slot = "new" /\ RecordsTarget
-                         /\ (~ReportFails \/ ObservesCommit)
-                THEN "to"                               \* the new role
+  /\ device' = IF \/ (slot = "new" /\ RecordsTarget
+                       /\ (~ReportFails \/ ObservesCommit)) \* the new role
+                   \/ (ObservesCommit /\ stale /\ ~MatchesHeld) \* stale, by term
+                THEN "to"                               \* recorded
                 ELSE device                             \* or as it was
   /\ writer' = "none"                                   \* it lets go
   /\ asking' = asking - 1                               \* and withdraws its ask
   /\ sw' = "done"                                       \* the call returns
+  /\ stale' = FALSE                                     \* the refusal is over
   /\ UNCHANGED <<slot, running, told, stopping, readers, mode, lateStart, st,
-                 taken, wa, rc, rp, dropped>>
+                 taken, wa, rc, rp, dropped,
+                 startable>>
 
 \* ---- The stop ----
 
@@ -428,7 +500,8 @@ StopBegin ==
   /\ asking' = asking + 1     \* it asks for the slot
   /\ st' = "asking"           \* and waits for it
   /\ UNCHANGED <<slot, running, told, device, readers, writer, sw, mode,
-                 lateStart, taken, wa, rc, rp, dropped>>
+                 lateStart, taken, wa, rc, rp, dropped,
+                 stale, startable>>
 
 \* The stop takes the slot once it is free.
 StopAcquire ==
@@ -437,7 +510,8 @@ StopAcquire ==
   /\ writer' = "stop"         \* it writes now
   /\ st' = "holding"          \* and holds it
   /\ UNCHANGED <<slot, running, told, device, link, stopping, asking, readers,
-                 sw, mode, lateStart, taken, wa, rc, rp, dropped>>
+                 sw, mode, lateStart, taken, wa, rc, rp, dropped,
+                 stale, startable>>
 
 \* Holding the slot, the stop takes the node out of it and tells it to stop.
 StopTake ==
@@ -447,7 +521,8 @@ StopTake ==
   /\ slot' = "none"                                \* and leaves the slot
   /\ st' = "joining"                               \* the stop waits for it
   /\ UNCHANGED <<running, device, link, stopping, asking, readers, writer, sw,
-                 mode, lateStart, wa, rc, rp, dropped>>
+                 mode, lateStart, wa, rc, rp, dropped,
+                 stale, startable>>
 
 \* What the stop does once it is through: it lets go of the slot and
 \* withdraws its ask.
@@ -464,7 +539,8 @@ StopJoined ==
        THEN st' = "releasing" /\ UNCHANGED <<writer, asking>> \* wait more
        ELSE st' = "done" /\ StopLetsGo                        \* or return
   /\ UNCHANGED <<slot, running, told, device, link, stopping, readers, sw,
-                 mode, lateStart, taken, wa, rc, rp, dropped>>
+                 mode, lateStart, taken, wa, rc, rp, dropped,
+                 stale, startable>>
 
 \* No Vera node thread holds the directory any more: the stop returns.
 StopReleased ==
@@ -473,12 +549,15 @@ StopReleased ==
   /\ st' = "done"                                  \* the stop returns
   /\ StopLetsGo                                    \* and lets go
   /\ UNCHANGED <<slot, running, told, device, link, stopping, readers, sw,
-                 mode, lateStart, taken, wa, rc, rp, dropped>>
+                 mode, lateStart, taken, wa, rc, rp, dropped,
+                 stale, startable>>
 
 \* The stop's deadline passes while it waits, for the slot, its node or the
-\* directory: it returns. Whatever it held is let go. With AskWithdraws its
-\* ask goes with it; without, the ask stays behind. With Reaps a reaper
-\* asks for the slot in its place.
+\* directory, or its caller drops it there (a cancelled Node::shutdown):
+\* it returns. Whatever it held is let go. With AskWithdraws its ask goes
+\* with it; without, the ask stays behind. With Reaps a reaper asks for the
+\* slot in its place, so a node a dropped stop never reached is still
+\* told to stop.
 StopElapses ==
   /\ st \in {"asking", "joining", "releasing"}              \* still waiting
   /\ writer' = IF st = "asking" THEN writer ELSE "none"     \* held: let go
@@ -487,7 +566,8 @@ StopElapses ==
   /\ rp' = IF Reaps THEN "asking" ELSE "none"               \* the reaper starts
   /\ st' = "elapsed"                                        \* the stop returns
   /\ UNCHANGED <<slot, running, told, device, link, stopping, readers, sw,
-                 mode, lateStart, taken, wa, rc, dropped>>
+                 mode, lateStart, taken, wa, rc, dropped,
+                 stale, startable>>
 
 \* The reaper takes the slot once it is free, drops the node it finds there,
 \* which tells it to stop, and lets go, in one step.
@@ -499,7 +579,8 @@ ReaperTakes ==
   /\ asking' = asking - 1         \* the reaper withdraws its ask
   /\ rp' = "done"                 \* and ends
   /\ UNCHANGED <<running, device, link, stopping, readers, writer, sw, mode,
-                 lateStart, st, taken, wa, rc, dropped>>
+                 lateStart, st, taken, wa, rc, dropped,
+                 stale, startable>>
 
 \* The reaper's own deadline passes first: it withdraws its ask and ends,
 \* leaving the node to the host's drop. Once the host dropped it too, the
@@ -512,7 +593,8 @@ ReaperGivesUp ==
        THEN slot' = "none" /\ told' = told \cup InSlot \* the slot goes
        ELSE UNCHANGED <<slot, told>>                   \* the host has it
   /\ UNCHANGED <<running, device, link, stopping, readers, writer, sw, mode,
-                 lateStart, st, taken, wa, rc, dropped>>
+                 lateStart, st, taken, wa, rc, dropped,
+                 stale, startable>>
 
 \* The host drops the HostedNode once its stop returned and none of its
 \* calls runs. Without a reaper holding it, the slot goes too, and the node
@@ -527,7 +609,8 @@ HostDrop ==
        ELSE /\ slot' = "none"                          \* the slot goes
             /\ told' = told \cup InSlot                \* its node is told
   /\ UNCHANGED <<running, device, link, stopping, asking, readers, writer, sw,
-                 mode, lateStart, st, taken, wa, rc, rp>>
+                 mode, lateStart, st, taken, wa, rc, rp,
+                 stale, startable>>
 
 \* ---- The read call ----
 
@@ -538,7 +621,8 @@ CallAcquire ==
   /\ readers' = readers + 1   \* it reads
   /\ rc' = "holding"          \* until it ends
   /\ UNCHANGED <<slot, running, told, device, link, stopping, asking, writer,
-                 sw, mode, lateStart, st, taken, wa, rp, dropped>>
+                 sw, mode, lateStart, st, taken, wa, rp, dropped,
+                 stale, startable>>
 
 \* Vera ends the call by itself, however long it takes.
 CallEnds ==
@@ -546,7 +630,8 @@ CallEnds ==
   /\ readers' = readers - 1   \* it lets go
   /\ rc' = "done"             \* and returns
   /\ UNCHANGED <<slot, running, told, device, link, stopping, asking, writer,
-                 sw, mode, lateStart, st, taken, wa, rp, dropped>>
+                 sw, mode, lateStart, st, taken, wa, rp, dropped,
+                 stale, startable>>
 
 \* ---- The watch ----
 
@@ -557,7 +642,8 @@ WatchAcquire ==
   /\ readers' = readers + 1   \* it reads
   /\ wa' = "got"              \* and looks again
   /\ UNCHANGED <<slot, running, told, device, link, stopping, asking, writer,
-                 sw, mode, lateStart, st, taken, rc, rp, dropped>>
+                 sw, mode, lateStart, st, taken, rc, rp, dropped,
+                 stale, startable>>
 
 \* Holding the slot, the watch lets go and parks when a writer asks, returns
 \* nothing when the slot is empty, and watches the node otherwise.
@@ -569,7 +655,8 @@ WatchLook ==
               THEN readers' = readers - 1 /\ wa' = "done" \* stopped: no answer
               ELSE wa' = "watching" /\ UNCHANGED readers \* it watches the node
   /\ UNCHANGED <<slot, running, told, device, link, stopping, asking, writer,
-                 sw, mode, lateStart, st, taken, rc, rp, dropped>>
+                 sw, mode, lateStart, st, taken, rc, rp, dropped,
+                 stale, startable>>
 
 \* A writer asks while the watch watches. With EvictWatch the watch hears it
 \* and lets go; without, it keeps the slot.
@@ -580,7 +667,8 @@ WatchEvicted ==
   /\ readers' = readers - 1   \* it lets go
   /\ wa' = "check"            \* and looks again later
   /\ UNCHANGED <<slot, running, told, device, link, stopping, asking, writer,
-                 sw, mode, lateStart, st, taken, rc, rp, dropped>>
+                 sw, mode, lateStart, st, taken, rc, rp, dropped,
+                 stale, startable>>
 
 \* No writer asks any more: the parked watch wakes and looks again.
 WatchWakes ==
@@ -588,7 +676,8 @@ WatchWakes ==
   /\ asking = 0               \* none asks now
   /\ wa' = "check"            \* it looks again
   /\ UNCHANGED <<slot, running, told, device, link, stopping, asking, readers,
-                 writer, sw, mode, lateStart, st, taken, rc, rp, dropped>>
+                 writer, sw, mode, lateStart, st, taken, rc, rp, dropped,
+                 stale, startable>>
 
 \* What the watch waits for happens: another device took the role.
 WatchResolves ==
@@ -596,7 +685,8 @@ WatchResolves ==
   /\ readers' = readers - 1   \* it lets go
   /\ wa' = "done"             \* and returns the answer
   /\ UNCHANGED <<slot, running, told, device, link, stopping, asking, writer,
-                 sw, mode, lateStart, st, taken, rc, rp, dropped>>
+                 sw, mode, lateStart, st, taken, rc, rp, dropped,
+                 stale, startable>>
 
 \* Every launch outcome, for the fairness that some outcome happens.
 Launch == LaunchSpawns \/ LaunchRefused \/ LaunchReady \/ LaunchFails \/ LaunchHangs
@@ -608,6 +698,7 @@ Next ==
   \/ SwitchBegin \/ RestartBegin \/ SwitchAcquire                       \* asking
   \/ SwitchRefused \/ SwitchHalt \/ HaltJoined \/ Launch                \* switching
   \/ SwitchAborted \/ SwitchElapses \/ SwitchCancelled \/ SwitchRelease \* ending
+  \/ SwitchWithdrawn                                                   \* dropped early
   \/ SwitchOnEmpty                                                     \* no node
   \/ StopBegin \/ StopAcquire \/ StopTake \/ StopWaits                  \* stop
   \/ ReaperTakes \/ ReaperGivesUp \/ HostDrop                           \* after it
@@ -616,11 +707,15 @@ Next ==
   \/ WatchAcquire \/ WatchLook \/ WatchEvicted \/ WatchWakes \/ WatchResolves \* watch
 
 \* Fairness: each step of the switch and the stop that can run does; a
-\* thread told to stop ends; a launch has some outcome, and one that keeps
-\* being tried spawns its thread and serves; a hung launch reaches its
+\* thread told to stop ends; a launch has some outcome, and one with keys
+\* Vera takes that keeps being tried spawns its thread and serves (one with
+\* keys it refuses can only be refused); a hung launch reaches its
 \* deadline and a stop drops it; the stop gets the slot, its node and the
 \* directory or reaches its deadline; the reaper gets the slot or gives up;
-\* Vera ends a read call; the watch keeps looking and hears an ask; a host
+\* Vera ends a read call; the watch keeps looking and hears an ask, and a
+\* parked watch is woken at every withdrawal (Asking::drop tells
+\* `released`), so one that keeps finding no writer at times wakes, even
+\* behind a host that retries a restart Vera refuses each time; a host
 \* whose switch left no node asks for a restart. Whether the host asks for
 \* a switch, a stop or a drop, and whether another device takes the role,
 \* are not promised.
@@ -638,7 +733,7 @@ Spec ==
   /\ WF_vars(ReaperTakes \/ ReaperGivesUp)                    \* the reaper ends
   /\ WF_vars(CallEnds)                                        \* a call ends
   /\ WF_vars(WatchAcquire) /\ WF_vars(WatchLook)              \* the watch looks
-  /\ WF_vars(WatchEvicted) /\ WF_vars(WatchWakes)             \* and yields
+  /\ WF_vars(WatchEvicted) /\ SF_vars(WatchWakes)             \* and yields
 
 \* ---- What must hold ----
 
@@ -692,8 +787,11 @@ LIVE_WatchWakes == (wa = "parked") ~> (wa # "parked")
 \* A stop that began returns.
 LIVE_StopReturns == (st # "idle") ~> Returned
 
-\* A switch that left no node gets one back, unless a stop begins.
+\* A switch that left no node gets one back from a restart with keys that
+\* can start one, unless a stop begins. Keys that never start one promise
+\* nothing here: each restart is refused, and the slot stays recoverable.
 LIVE_Recovers ==
-  (sw = "done" /\ slot = "none" /\ ~stopping) ~> (slot # "none" \/ stopping)
+  (sw = "done" /\ slot = "none" /\ ~stopping /\ startable)
+    ~> (slot # "none" \/ stopping)
 
 ====
