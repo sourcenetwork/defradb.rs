@@ -230,6 +230,7 @@ pub const ROUTES: &[Route] = &[
     // Utility
     row("/api/v0/debug/dump", GET, required(NodePermission::DocumentRead), false),
     row("/api/v0/purge", POST, required(NodePermission::DocumentUpdate), false),
+    row("/api/v0/storage/stats", GET, required(NodePermission::DocumentRead), false),
     row("/api/v0/node/options", GET, required(NodePermission::P2pPeerInfo), false),
     row("/api/v0/node/identity", GET, required(NodePermission::P2pPeerConnect), false),
 ];

@@ -309,7 +309,16 @@ The filter field must be a scalar, `@immutable` LWW field on the collection.
 
 ## Storage Diagnostics
 
-Stop the node before inspecting its on-disk store:
+Query a running node through the CLI or send `GET /api/v1/storage/stats`
+(`?versions=true` to include version counts). With Node Access Control enabled,
+the request requires the `read-document` permission.
+
+```bash
+defradb --url localhost:9181 client storage stats
+defradb --url localhost:9181 client storage stats --versions
+```
+
+For an offline report, stop the node and point the command at its on-disk store.
 
 ```bash
 defradb --rootdir /path/to/node storage stats

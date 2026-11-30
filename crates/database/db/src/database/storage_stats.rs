@@ -67,6 +67,7 @@ impl<S: Store> DB<S> {
 /// Document-version counting retains one counter per (collection, field, document).
 pub async fn collect(reader: &dyn Reader, count_versions: bool) -> Result<StorageStats> {
     let mut report = StorageStats::default();
+    let mut budget = workers::Budget::new(1024);
     let mut versions = BTreeMap::new();
     let mut short_ids = BTreeMap::new();
     let mut layouts: BTreeMap<u32, Vec<schema::IndexDescription>> = BTreeMap::new();
@@ -74,6 +75,7 @@ pub async fn collect(reader: &dyn Reader, count_versions: bool) -> Result<Storag
         .iterator(IterOptions::new().with_prefix(b"s/collection/id/".to_vec()))
         .await?;
     while let Some(pair) = schemas.next().await? {
+        budget.spend(1).await;
         let schema: schema::CollectionVersion =
             serde_json::from_slice(&pair.value).map_err(|_| {
                 crate::Error::Other("invalid stored collection schema during storage scan".into())
@@ -110,18 +112,7 @@ pub async fn collect(reader: &dyn Reader, count_versions: bool) -> Result<Storag
     let mut document_versions: BTreeMap<(String, String), BTreeMap<String, u64>> = BTreeMap::new();
     let mut iter = reader.iterator(IterOptions::new()).await?;
     while let Some(pair) = iter.next().await? {
-        if report.total.keys > 0 && report.total.keys % 1024 == 0 {
-            let mut yielded = false;
-            futures::future::poll_fn(|cx| {
-                if std::mem::replace(&mut yielded, true) {
-                    std::task::Poll::Ready(())
-                } else {
-                    cx.waker().wake_by_ref();
-                    std::task::Poll::Pending
-                }
-            })
-            .await;
-        }
+        budget.spend(1).await;
         report.total.record(&pair.key, &pair.value);
         let namespace = match pair.key.first() {
             Some(b'd') => "datastore",
@@ -221,6 +212,7 @@ pub async fn collect(reader: &dyn Reader, count_versions: bool) -> Result<Storag
                             .entry((id.clone(), field.to_string()))
                             .or_default();
                         while let Some(owner) = owners.next().await? {
+                            budget.spend(1).await;
                             if let Ok(doc) = std::str::from_utf8(&owner.key[prefix.len()..]) {
                                 *counts.entry(doc.to_owned()).or_default() += 1;
                             }
@@ -242,9 +234,16 @@ pub async fn collect(reader: &dyn Reader, count_versions: bool) -> Result<Storag
             .fields
             .get_mut(&field)
             .expect("counted field");
+        let mut versions = 0;
+        let mut max_versions = 0;
+        for &count in counts.values() {
+            budget.spend(1).await;
+            versions += count;
+            max_versions = max_versions.max(count);
+        }
         stats.documents = Some(counts.len() as u64);
-        stats.versions = Some(counts.values().sum());
-        stats.max_versions_per_document = Some(counts.values().copied().max().unwrap_or(0));
+        stats.versions = Some(versions);
+        stats.max_versions_per_document = Some(max_versions);
     }
     Ok(report)
 }

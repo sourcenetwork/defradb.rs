@@ -175,7 +175,9 @@ impl Node {
             database.clone(),
             query_setup.runner.clone(),
         );
-        server = server.with_backup_arc(backup_adapter);
+        server = server
+            .with_backup_arc(backup_adapter)
+            .with_storage_stats(database.clone());
         info!("Backup HTTP endpoints enabled");
 
         let block_adapter = crate::block_adapter::BlockAdapter::new_arc(

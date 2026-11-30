@@ -28,6 +28,7 @@ pub mod nac;
 pub mod openapi;
 pub mod p2p;
 pub mod schema;
+pub(crate) mod storage_stats;
 pub(crate) mod txn_header;
 pub mod utility;
 pub mod views;

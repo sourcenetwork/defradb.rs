@@ -8,6 +8,8 @@ use query::rest::RestOperations;
 use query::QueryLimits;
 use serde_json::Map;
 
+use crate::handlers::storage_stats::StorageStatsSource;
+
 use super::{
     BackupOperations, BlockOperations, CollectionLookup, CollectionManagementOperations,
     CollectionOperations, DocumentAcpOperations, DumpOperations, EncryptedIndexOperations,
@@ -33,6 +35,7 @@ pub struct AppStateFields {
     pub index: Option<Arc<dyn IndexOperations>>,
     pub encrypted_index: Option<Arc<dyn EncryptedIndexOperations>>,
     pub backup: Option<Arc<dyn BackupOperations>>,
+    pub(crate) storage_stats: Option<Arc<dyn StorageStatsSource>>,
     pub block: Option<Arc<dyn BlockOperations>>,
     pub schema: Option<Arc<dyn CollectionOperations>>,
     pub nac: Option<Arc<dyn NodeAcpOperations>>,
@@ -235,6 +238,7 @@ pub struct AppStateBuilder {
     index: Option<Arc<dyn IndexOperations>>,
     encrypted_index: Option<Arc<dyn EncryptedIndexOperations>>,
     backup: Option<Arc<dyn BackupOperations>>,
+    storage_stats: Option<Arc<dyn StorageStatsSource>>,
     block: Option<Arc<dyn BlockOperations>>,
     schema: Option<Arc<dyn CollectionOperations>>,
     nac: Option<Arc<dyn NodeAcpOperations>>,
@@ -265,6 +269,7 @@ impl AppStateBuilder {
             index: None,
             encrypted_index: None,
             backup: None,
+            storage_stats: None,
             block: None,
             schema: None,
             nac: None,
@@ -318,6 +323,11 @@ impl AppStateBuilder {
         encrypted_index: Arc<dyn EncryptedIndexOperations>,
     ) -> Self {
         self.encrypted_index = Some(encrypted_index);
+        self
+    }
+
+    pub(crate) fn with_storage_stats(mut self, source: Arc<dyn StorageStatsSource>) -> Self {
+        self.storage_stats = Some(source);
         self
     }
 
@@ -427,6 +437,7 @@ impl AppStateBuilder {
             index: self.index,
             encrypted_index: self.encrypted_index,
             backup: self.backup,
+            storage_stats: self.storage_stats,
             block: self.block,
             schema: self.schema,
             nac: self.nac,

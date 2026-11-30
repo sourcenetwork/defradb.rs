@@ -406,6 +406,11 @@ impl HttpClient {
         Ok(response)
     }
 
+    pub(super) async fn storage_stats(&self, versions: bool) -> Result<JsonValue> {
+        let url = format!("{}/api/v1/storage/stats?versions={versions}", self.base_url);
+        self.request_json("GET", &url, None).await
+    }
+
     async fn request_json<T: DeserializeOwned>(
         &self,
         method: &str,
