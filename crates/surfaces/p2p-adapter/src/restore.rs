@@ -18,6 +18,7 @@ pub async fn restore_p2p_state<S, B, T>(
     store: Arc<S>,
     transport: &T,
     coordinator: &Arc<SyncCoordinator<B, T>>,
+    pusher: Option<&Arc<dyn crate::TransportDocPusher>>,
 ) -> RapidHashSet<String>
 where
     S: storage::corekv::Store + 'static,
@@ -29,16 +30,9 @@ where
     match peerstore.list_replicators().await {
         Ok(entries) => {
             for (peer_id_str, data) in entries {
-                let replicator = match p2p::ReplicatorInfo::from_bytes(&data) {
-                    Ok(replicator) => replicator,
-                    Err(error) => {
-                        tracing::warn!(
-                            peer_id = %peer_id_str,
-                            error = %error,
-                            "failed to decode persisted P2P replicator"
-                        );
-                        continue;
-                    }
+                let Some(replicator) = crate::restored_replicator(pusher, &peer_id_str, &data)
+                else {
+                    continue;
                 };
                 let peer_id = p2p::transport::PeerId::new(replicator.peer_id_str().to_string());
                 // Restore the complete durable record. Reconstructing it from
