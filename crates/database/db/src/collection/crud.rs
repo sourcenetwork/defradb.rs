@@ -119,6 +119,24 @@ impl Collection {
         }))
     }
 
+    /// [`read_hint`](Self::read_hint) without the version, for a reader that
+    /// reads every version as stored: only the deletion marker is validated.
+    pub(crate) async fn read_stored_hint(
+        &self,
+        datastore: &NamespaceView,
+        doc_short_id: u64,
+    ) -> Result<Option<Document>> {
+        if datastore
+            .has(&self.deleted_key(doc_short_id))
+            .await
+            .map_err(Error::Storage)?
+        {
+            return Ok(None);
+        }
+        self.read_document_unvalidated(datastore, doc_short_id)
+            .await
+    }
+
     async fn fields_at(
         &self,
         datastore: &NamespaceView,
@@ -384,6 +402,22 @@ impl Collection {
     ) -> Result<Vec<Document>> {
         Ok(self
             .scan_documents(datastore, systemstore, false, None, true)
+            .await?
+            .into_iter()
+            .map(|(_, doc, _)| doc)
+            .collect())
+    }
+
+    /// Every retained document, deleted or live, validated as one scan.
+    /// Policy binding registers deleted history too, because the node keeps
+    /// those blocks and their readers still need the policy that governs them.
+    pub(crate) async fn get_all_with_datastore_including_deleted_validated(
+        &self,
+        datastore: &NamespaceView,
+        systemstore: &NamespaceView,
+    ) -> Result<Vec<Document>> {
+        Ok(self
+            .scan_documents(datastore, systemstore, true, None, true)
             .await?
             .into_iter()
             .map(|(_, doc, _)| doc)

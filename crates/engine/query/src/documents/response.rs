@@ -2,8 +2,11 @@ use super::{Error, Result};
 use serde_json::Value;
 
 use crate::executor::{
-    QueryResponse, DOCUMENT_ALREADY_EXISTS_ERROR_CODE, DOCUMENT_DELETED_ERROR_CODE,
-    SECONDARY_RELATION_ERROR_CODE, TXN_CONFLICT_ERROR_CODE, UNKNOWN_MUTATION_COLLECTION_ERROR_CODE,
+    QueryResponse, DELEGATION_OUTSIDE_WINDOW_ERROR_CODE, DOCUMENT_ALREADY_EXISTS_ERROR_CODE,
+    DOCUMENT_DELETED_ERROR_CODE, PERMISSION_DENIED_ERROR_CODE, SECONDARY_RELATION_ERROR_CODE,
+    STORAGE_FULL_ERROR_CODE, TXN_CONFLICT_ERROR_CODE, TXN_RETRY_EXHAUSTED_ERROR_CODE,
+    UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE, UNKNOWN_MUTATION_COLLECTION_ERROR_CODE,
+    WRITE_AUTHORITY_UNAVAILABLE_ERROR_CODE,
 };
 
 /// The `_docID` of each document mutation `op` on `collection` returned, or
@@ -53,6 +56,9 @@ fn refused(response: &QueryResponse) -> Result<()> {
         None => Ok(()),
         Some(error) => Err(match error.code() {
             Some(TXN_CONFLICT_ERROR_CODE) => Error::Conflict,
+            Some(UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE) => {
+                Error::UniqueViolation(error.message.clone())
+            }
             Some(SECONDARY_RELATION_ERROR_CODE) => {
                 Error::SecondaryRelation(quoted_field(&error.message))
             }
@@ -61,7 +67,16 @@ fn refused(response: &QueryResponse) -> Result<()> {
                 Error::AlreadyExists(named_doc_id(&error.message))
             }
             Some(DOCUMENT_DELETED_ERROR_CODE) => Error::Deleted(named_doc_id(&error.message)),
-            _ => Error::Request(error.message.clone()),
+            Some(STORAGE_FULL_ERROR_CODE) => Error::StorageFull(error.message.clone()),
+            Some(
+                TXN_RETRY_EXHAUSTED_ERROR_CODE
+                | PERMISSION_DENIED_ERROR_CODE
+                | DELEGATION_OUTSIDE_WINDOW_ERROR_CODE
+                | WRITE_AUTHORITY_UNAVAILABLE_ERROR_CODE,
+            ) => Error::Request(error.message.clone()),
+            Some(_) => Error::Backend(error.message.clone()),
+            None if error.is_invalid_request() => Error::Request(error.message.clone()),
+            None => Error::Backend(error.message.clone()),
         }),
     }
 }

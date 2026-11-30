@@ -13,6 +13,7 @@ use super::alias::{self, Saved, ALIAS_TAKEN};
 use super::batch::{Batch, Gathered};
 use super::classify_schema_fields;
 use super::host::{ImportHost, RunnerHost};
+use super::BackupError;
 use crate::DB;
 
 /// Statistics from a backup import operation.
@@ -53,7 +54,7 @@ pub async fn import_database<S>(
     database: &Arc<DB<S>>,
     runner: &Arc<dyn query::QueryExecutor>,
     data: &str,
-) -> Result<ImportStats, String>
+) -> Result<ImportStats, BackupError>
 where
     S: Store + 'static,
 {
@@ -89,6 +90,20 @@ where
 /// one document at a time, so a failure stops the import with every
 /// document before the one refused kept.
 pub async fn import_database_as<S>(
+    context: &defra_core::RequestContext,
+    database: &Arc<DB<S>>,
+    host: &dyn ImportHost,
+    data: &str,
+) -> Result<ImportStats, BackupError>
+where
+    S: Store + 'static,
+{
+    import(context, database, host, data)
+        .await
+        .map_err(BackupError::Import)
+}
+
+async fn import<S>(
     context: &defra_core::RequestContext,
     database: &Arc<DB<S>>,
     host: &dyn ImportHost,
@@ -477,7 +492,12 @@ where
                 .as_object()
                 .ok_or_else(|| invalid("expected a JSON object".into()))?;
             if let Some(key) = doc_map.keys().find(|key| {
-                *key != schema::CHUNK_TEXT_FIELD
+                ![
+                    schema::CHUNK_TEXT_FIELD,
+                    schema::CHUNK_SOURCE_ID_FIELD,
+                    schema::CHUNK_SOURCE_CID_FIELD,
+                ]
+                .contains(&key.as_str())
                     && !schema
                         .vector_embeddings
                         .iter()
@@ -492,6 +512,22 @@ where
                 .get(schema::CHUNK_TEXT_FIELD)
                 .and_then(JsonValue::as_str)
                 .ok_or_else(|| invalid("a chunk has no text".into()))?;
+            // The chunk keeps the commit it names, so it keeps its `_docID`.
+            if let (Some(parent), Some(source)) = (
+                doc_map
+                    .get(schema::CHUNK_SOURCE_ID_FIELD)
+                    .and_then(JsonValue::as_str),
+                doc_map
+                    .get(schema::CHUNK_SOURCE_CID_FIELD)
+                    .and_then(JsonValue::as_str),
+            ) {
+                let request = crate::chunk::source::imported_source_request(
+                    collection.resolved_root_id(),
+                    parent,
+                    &chunk_split::hash::text_hash(text),
+                );
+                known.insert(request, Arc::from(source.as_bytes()));
+            }
             let mut chunk = Document::new(collection.schema_arc());
             chunk
                 .set(

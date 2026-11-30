@@ -42,9 +42,12 @@ fn malformed_size_notices_are_rejected() {
         Value::Array(vec![notice(CAR_MAX_BYTES as i64)]),
         Value::Array(vec![Value::Array(vec![
             Value::Bytes(vec![0]),
-            Value::Integer((CAR_MAX_BYTES as u64 + 1).into()),
+            Value::Integer((CAR_MAX_REPLY_BYTES as u64 + 1).into()),
         ])]),
-        Value::Array(vec![notice(CAR_MAX_BYTES as i64 + 1); CAR_MAX_BLOCKS + 1]),
+        Value::Array(vec![
+            notice(CAR_MAX_REPLY_BYTES as i64 + 1);
+            CAR_MAX_BLOCKS + 1
+        ]),
     ] {
         let mut header = Vec::new();
         ciborium::into_writer(

@@ -36,7 +36,7 @@ pushes), with its own revocation, modelled in [`crates/database/p2p/src/explicit
 
 Backpressure is a property of the whole path, not a per-queue setting: bounded push
 queues (items and bytes), per-peer rate limits, bounded concurrent fetches, CAR caps
-(10,000 blocks / 16 MiB), doc-sync request caps (1000 IDs), pooled and persisted
+(10,000 blocks / 60 MiB of block payload), doc-sync request caps (1000 IDs), pooled and persisted
 pending-DAG storage, and the retry sweep on a fixed interval. Overload at the network
 edge waits on a semaphore; overload inside the node surfaces as queue depth, never as
 unbounded memory.
