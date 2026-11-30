@@ -199,7 +199,7 @@ where
             .await
             .map_err(|error| DocAcpError::CollectionLookup {
                 collection: collection.to_owned(),
-                source: crate::Error::Query(error),
+                source: Box::new(crate::Error::Query(error)),
             })?
             .ok_or_else(|| DocAcpError::CollectionMissing(collection.to_owned()))?;
         let policy = definition
@@ -221,7 +221,7 @@ where
             .get_collection(collection)
             .map_err(|error| DocAcpError::CollectionLookup {
                 collection: collection.to_owned(),
-                source: error,
+                source: Box::new(error),
             })?
             .ok_or_else(|| DocAcpError::CollectionMissing(collection.to_owned()))?;
         let Some(policy) = collection_version.schema().policy.clone() else {
