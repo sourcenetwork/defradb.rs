@@ -42,6 +42,7 @@ mod create_policy;
 mod exact_relationship;
 mod foreign;
 mod genesis;
+mod lineage;
 mod owed_request;
 mod reach;
 #[cfg(test)]

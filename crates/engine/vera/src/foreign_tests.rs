@@ -21,7 +21,7 @@ pub(super) struct Answers {
     commands: AtomicUsize,
     /// The policies this provider holds, when it is the node's own: what
     /// it was made with and what it created.
-    held: std::sync::Mutex<Vec<String>>,
+    held: regolith::sync::Mutex<Vec<String>>,
     /// The actor it creates policies as, under the ID the nonce names; a
     /// provider with no actor creates under `creates`.
     actor: Option<&'static str>,
@@ -53,7 +53,7 @@ impl Answers {
             owner,
             asked: AtomicUsize::new(0),
             commands: AtomicUsize::new(0),
-            held: std::sync::Mutex::new(Vec::new()),
+            held: regolith::sync::Mutex::new(Vec::new()),
             actor: None,
             creates: None,
             created: AtomicUsize::new(0),
@@ -65,8 +65,8 @@ impl Answers {
 
     /// The node's own provider, holding `policy`.
     fn holding(policy: &'static str) -> Arc<Self> {
-        let holding = Self::answering(Some(true), "did:key:z6Mkowner");
-        holding.held.lock().expect("held").push(policy.to_owned());
+        let mut holding = Self::answering(Some(true), "did:key:z6Mkowner");
+        holding.held = regolith::sync::Mutex::new(vec![policy.to_owned()]);
         Arc::new(holding)
     }
 
@@ -196,7 +196,7 @@ impl VeraProvider for Answers {
             (Some(_), None) => panic!("a create the node sent with no nonce"),
             (None, _) => self.creates.clone().expect("a provider that creates"),
         };
-        self.held.lock().expect("held").push(id.clone());
+        self.held.lock().await.push(id.clone());
         if let Some(gate) = &self.create_gate {
             gate.finished.set();
         }
@@ -259,7 +259,7 @@ impl VeraProvider for Answers {
         Ok(self
             .held
             .lock()
-            .expect("held")
+            .await
             .iter()
             .find(|held| *held == policy_id)
             .map(|held| crate::ProviderPolicyInfo {

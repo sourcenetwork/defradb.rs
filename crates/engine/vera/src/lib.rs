@@ -7,7 +7,7 @@ pub mod vera_rs;
 
 pub use acp::PolicyNonce;
 pub use dac::VeraDocumentACP;
-pub use foreign::{ForeignHome, ForeignPolicies};
+pub use foreign::{ForeignHome, ForeignPolicies, ForeignPolicyClaims};
 pub use provider::{
     owed_request_digest, AcpLightClientStatus, ActorRelationshipQuery, AssignmentPosition,
     AssignmentQuery, CertifiedAssignments, OwedCall, OwedRequestOutcome, ProviderError,

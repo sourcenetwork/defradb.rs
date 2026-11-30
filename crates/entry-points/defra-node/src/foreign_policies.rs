@@ -33,6 +33,12 @@ impl Node {
             .map_err(Error::VeraProvider)
     }
 
+    /// The policy routing and policy creation work in flight now, each
+    /// bounded at 1024; `None` on a node without Vera document ACP.
+    pub fn foreign_policy_claims(&self) -> Option<vera::ForeignPolicyClaims> {
+        self.vera_acp().map(|acp| acp.foreign_policies().claims())
+    }
+
     /// Decide `policy_id` against the node's own deployment again. Whether
     /// another deployment decided it.
     pub fn remove_foreign_policy(&self, policy_id: &str) -> bool {

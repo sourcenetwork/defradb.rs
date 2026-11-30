@@ -212,6 +212,12 @@ async fn route_foreign(node: &Node, route: &ForeignRoute) {
         }
     })
     .await;
+    let claims = node.foreign_policy_claims().expect("Vera document ACP");
+    assert_eq!(
+        (claims.adds, claims.creates),
+        (0, 0),
+        "an ended add holds no claim"
+    );
 }
 
 /// Make the `Users` collection under `policy`, asked again while the

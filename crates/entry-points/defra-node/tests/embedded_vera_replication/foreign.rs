@@ -12,7 +12,7 @@
 //! accounts. The guest's node routes the owner's policy in another spelling
 //! than the one its collection names it by.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use acp::DocumentACP as _;
 use defra_node::{DocumentPermission, ForeignHome};
@@ -38,6 +38,21 @@ fn retryable(error: &acp::Error) -> bool {
 }
 
 impl Peer {
+    /// When the newest revision of the owner's home that this guest's node
+    /// verified was finalized.
+    fn home_revision_time(&self) -> SystemTime {
+        let status = self
+            .node
+            .vera_acp()
+            .expect("vera.rs document ACP")
+            .foreign_policies()
+            .route(&self.policy)
+            .expect("the owner's policy is routed")
+            .acp_light_client_status()
+            .expect("the home's status");
+        UNIX_EPOCH + Duration::from_secs(status.chain_time.expect("a verified revision"))
+    }
+
     /// Where this peer's deployment is decided from by another account's
     /// node: its consensus key, its genesis identity and its JSON-RPC
     /// address.
@@ -416,12 +431,17 @@ fn with_the_owners_home_away_the_guests_node_fails_retryably_and_never_denies() 
             a, b, guest, doc, ..
         } = Shared::new(directory.path(), (9465, 9466), None).await;
         assert!(b.answer(&guest.did, DocumentPermission::Update, &doc).await);
+        let verified = b.home_revision_time();
         a.stop().await;
         let stopped = Instant::now();
 
+        let fresh_until = verified + FRESHNESS - SLACK;
         let stale = stopped + FRESHNESS + SLACK;
         loop {
             match b.may(&guest.did, DocumentPermission::Update, &doc).await {
+                Err(error) if retryable(&error) && SystemTime::now() < fresh_until => {
+                    panic!("stopped answering from a revision still fresh: {error}")
+                }
                 Err(error) if retryable(&error) => break,
                 Ok(false) => panic!("an away home was read as a denial"),
                 Ok(true) if Instant::now() < stale => pause().await,
