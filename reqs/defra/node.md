@@ -20,6 +20,13 @@ Which nameservers the node then uses (the host's accepted lines, or Go's `127.0.
 
 When an older resident-code DiskANN index fills the node's code budget and then goes cold, repeated searches of another resident-code index can reclaim the cold index's codes once enough storage reads are refused cache room. With room for the newer index's recurring working set, its execute explain reports fewer index fetches after warm-up. Searches on either index still return the same documents and scores. Reclamation stays within the configured budget and keeps retired codes charged until their readers release them. A graph refresh already in progress keeps its claim, and dropping an index removes its cache from reclamation.
 
+# `defra.node.start.peerless_quiet`: A node with no peers starts and stops without warnings
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["crates/entry-points/cli/tests/startup_warnings.rs::peerless_node_starts_and_stops_without_warnings"]
+
+A node started with libp2p networking and no peer to connect to starts, serves a schema add and a write, and stops on SIGTERM without a `WARN` or `ERROR` log, except `a worker setting fell back to a weaker one`, `a thread setting fell back to a weaker one`, `too few for this pool: one worker runs unpinned beside them`, and `a task held its worker past the limit` from the HTTP request task (`defra_http::pool_layer::OnPoolService`). Having no known peer is that node's normal state, so its DHT does not log `Failed to trigger bootstrap: No known peers.`; a bootstrap that cannot run is skipped and the next peer the node learns of starts one. Its database opens and its startup reads (NAC state, stored replicators and followed documents) run on the database's worker pool, so it never logs `a storage call ran off the worker pool its store is placed on`. Open migrations stay in bounded pages and await each page's transaction, so they do not run the whole store in one poll. Its P2P host is stopped before the shutdown command is sent, matching the library node; the send to the stopped host is ignored. `crates/database/p2p/src/behaviour/dual_kademlia_tests.rs::a_new_listen_address_with_no_peers_cancels_the_bootstrap_warning` checks the DHT cancellation on a memory transport.
+
 # `defra.node.ffi_peer_keyring`: A C host keeps the node's peer key in its own keyring
 
 - **Parents:** ["defra"]

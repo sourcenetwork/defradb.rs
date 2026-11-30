@@ -4,7 +4,7 @@ Marker tokens are allocated before a retried registration transaction. Allocatio
 
 A registration must observe both the captured peer incarnation and a marker no newer than its allocated token. The positive configuration checks both conditions; the two negative configurations remove one condition each and violate `ACT_RegistrationCannotCrossFence`, an action property over the marker each commit writes.
 
-The model also includes the caller in `broadcast.rs` (`admit_replicator_push`). A committed head lists the replicators and asks for every peer's registration at once, then waits for all of them before it queues. Each registration commits or is rejected for one of these reasons:
+The model also includes the caller in `crates/database/p2p/src/sync/coordinator/broadcast.rs` (`admit_replicator_push`). A committed head lists the replicators and asks for every peer's registration at once, then waits for all of them before it queues. Each registration commits or is rejected for one of these reasons:
 - the peer is gone;
 - the peer was re-incarnated (forget/re-add, or `create_replicator` on a present peer);
 - a newer marker covers the head;

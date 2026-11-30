@@ -88,7 +88,7 @@ impl MergeValidator for GrantValidator {
             other => return Ok(MergeVerdict::reject(format!("bad signature: {other:?}"))),
         };
         let fields = view
-            .composite_fields(candidate.cid)
+            .composite_fields_named(candidate.cid, &["grant"])
             .await?
             .unwrap_or_default();
         let grant = fields.iter().find_map(|(name, value)| match value {
@@ -100,7 +100,7 @@ impl MergeValidator for GrantValidator {
         let Some(grant) = grant else {
             return Ok(MergeVerdict::reject("note names no grant"));
         };
-        let Some(grant_fields) = view.composite_fields(&grant).await? else {
+        let Some(grant_fields) = view.composite_fields_named(&grant, &["writer"]).await? else {
             return Ok(MergeVerdict::defer("grant not held", [grant]));
         };
         let writer = grant_fields.iter().any(|(name, value)| {
@@ -1046,6 +1046,68 @@ fn awaiting_a_mutable_field_is_refused() {
 }
 
 type ImmutableRead = Option<Vec<(String, NormalValue)>>;
+type CompositeRead = Option<Vec<(String, FieldValue)>>;
+
+/// Reads one composite in full, by a named field, and by no fields at all.
+struct ReadComposite {
+    cid: Atom<Cid>,
+    full: Atom<Option<CompositeRead>>,
+    named: Atom<Option<CompositeRead>>,
+    empty: Atom<Option<CompositeRead>>,
+}
+
+#[async_trait]
+impl MergeValidator for ReadComposite {
+    async fn validate(
+        &self,
+        candidate: &MergeCandidate<'_>,
+        view: &dyn MergeView,
+    ) -> Result<MergeVerdict, String> {
+        if candidate.collection.name == "Notes" {
+            let cid = *self.cid.load();
+            self.full.store(Some(view.composite_fields(&cid).await?));
+            self.named
+                .store(Some(view.composite_fields_named(&cid, &["writer"]).await?));
+            self.empty
+                .store(Some(view.composite_fields_named(&cid, &[]).await?));
+        }
+        Ok(MergeVerdict::Accept)
+    }
+}
+
+#[test]
+fn a_named_read_is_the_full_read_narrowed_to_the_names() {
+    workers::block_on(async {
+        let validator = Arc::new(ReadComposite {
+            cid: Atom::new(Cid::default()),
+            full: Atom::new(None),
+            named: Atom::new(None),
+            empty: Atom::new(None),
+        });
+        let node = Node::with_immutable_grants(validator.clone()).await;
+        let writer = signer();
+        let grant = node
+            .create_locally(
+                "Grants",
+                &format!(r#"{{"writer":"{}","label":"mutable"}}"#, writer.did),
+            )
+            .await;
+        validator.cid.store(grant);
+
+        let note = genesis(&notes(), "grant", "anything", &writer);
+        assert_eq!(note.merge(&node, &writer.did).await, MergeOutcome::Merged);
+
+        let full = validator.full.load_clone().unwrap().unwrap();
+        let expected: Vec<_> = full
+            .into_iter()
+            .filter(|(name, _)| name == "writer")
+            .collect();
+        assert_eq!(expected.len(), 1);
+        assert_eq!(validator.named.load_clone().unwrap(), Some(expected));
+        assert_eq!(validator.empty.load_clone().unwrap(), Some(Vec::new()));
+    })
+    .unwrap()
+}
 
 /// Accepts when the immutable fields of the merged document `doc_id` in
 /// `collection` can be read; records what was read.

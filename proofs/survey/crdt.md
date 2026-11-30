@@ -6,16 +6,16 @@ implementation per type (`crates/building-blocks/crdt/src/field/`): the LWW regi
 counters (Int64 wrapping, Float32 at `f32`, Float64). Each answers what an operation
 does, what its block carries, how its state is stored and how two states merge;
 every write, merge, storage operand and replay path dispatches through it. The local
-document value format (`stored.rs`) merges componentwise, field by field. CRDTs hold
+document value format (`crates/building-blocks/crdt/src/stored.rs`) merges componentwise, field by field. CRDTs hold
 no storage: the merge handler and the storage merge operator own persistence.
 
 ## State machines
-- **LWW merge** (`lww.rs`): compare `(priority, value-bytes)`. Higher priority wins;
+- **LWW merge** (`crates/building-blocks/crdt/src/field/lww.rs`): compare `(priority, value-bytes)`. Higher priority wins;
   tie -> lexicographically greater value wins (empty/tombstone loses).
   Outcomes: `Applied | RejectedLowerPriority | RejectedTieBreak`.
-- **Counter merge** (`counter.rs`): unconditional addition; idempotency is delegated
+- **Counter merge** (`crates/building-blocks/crdt/src/field/counter.rs`): unconditional addition; idempotency is delegated
   upstream to the applied key and the durable merged-CID gate (`field_ops.rs`), not local.
-- **Document value merge** (`stored.rs`): apply each field part componentwise through
+- **Document value merge** (`crates/building-blocks/crdt/src/stored.rs`): apply each field part componentwise through
   its type's merge. Document status `ACTIVE(1)/DELETED(2)` rides on the composite block.
 
 ## Candidates

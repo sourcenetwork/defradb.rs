@@ -1,7 +1,8 @@
 ---- MODULE MC_Nac_Red_ReEnableLive ----
 EXTENDS Nac
 \* RED: re_enable authorized via the LIVE is_admin check (BugReEnableLive)
-\* instead of the persisted check (lib.rs:248). While DisabledTemporarily the
+\* instead of the persisted check (crates/database/db/src/nac/toggle.rs NacManager::require).
+\* While DisabledTemporarily the
 \* live check is true for EVERYONE, so a non-admin can re-enable NAC. Once
 \* Enabled, the live check collapses to the persisted one, so the non-admin who
 \* re-enabled is NOT actually an admin and the admin set stays gated -- BUT the

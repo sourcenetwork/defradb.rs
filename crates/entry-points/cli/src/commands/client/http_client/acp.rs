@@ -91,7 +91,7 @@ impl HttpClient {
     /// asked once: a node that cannot answer has no remote ACP to report.
     pub async fn acp_status(&self) -> Result<acp::LightClientStatus> {
         let url = format!("{}/api/v0/acp/status", self.base_url);
-        let response = self.send_with_retries("GET", &url, None, 0).await?;
+        let response = self.send_with_retries("GET", &url, None, 0, false).await?;
         if !response.status().is_success() {
             return Err(Self::extract_error(response).await);
         }

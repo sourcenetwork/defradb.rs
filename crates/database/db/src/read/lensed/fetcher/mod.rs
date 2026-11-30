@@ -626,6 +626,29 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
         self.get_by_index_scan_impl(collection_name, params).await
     }
 
+    async fn get_by_index_prefix_with_values(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        prefix_values: &[document::NormalValue],
+    ) -> query::error::Result<Option<Vec<query::fetcher::IndexScanEntry>>> {
+        let (collection, datastore, systemstore) =
+            crate::collection::loader::get_collection_with_lazy_load(
+                &*self.shared_txn()?,
+                collection_name,
+            )
+            .await?;
+        super::index_prefix::read_index_prefix(
+            &collection,
+            &datastore,
+            &systemstore,
+            &self.lens_store,
+            index_name,
+            prefix_values,
+        )
+        .await
+    }
+
     fn supports_index_queries(&self) -> bool {
         true
     }

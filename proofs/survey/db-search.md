@@ -5,7 +5,7 @@
 ## Purpose
 Vector + hybrid retrieval for DefraDB. Four small files:
 - `config.rs` — `EmbeddingClientConfig` (url/model/api_key builder).
-- `embedding.rs` — `set_embedding` (populate doc vector fields on create/update) and
+- `crates/database/db/src/search/embedding.rs` — `set_embedding` (populate doc vector fields on create/update) and
   `embed_text` (query-time embedding); both call an OpenAI-compatible `/embeddings`
   HTTP endpoint via `reqwest`.
 - `dense_search.rs` — `hybrid_search_dense`: validates a request, renders two GraphQL
@@ -30,7 +30,7 @@ determinism checks, not system-correctness invariants; the comparator already ch
 to a `doc_id` total-order tie-break, so the risk is low and integration/unit tests
 cover observable behavior. Everything else — HTTP embedding IO, GraphQL string
 rendering, JSON parsing, config fallback resolution, escaping — is plumbing covered
-by unit tests in `embedding.rs` and integration FTS tests.
+by unit tests in `crates/database/db/src/search/embedding.rs` and integration FTS tests.
 
 ## Verdict
 Plumbing crate. **Not model-worthy.** No TLA+ surface (no concurrency/distribution/
