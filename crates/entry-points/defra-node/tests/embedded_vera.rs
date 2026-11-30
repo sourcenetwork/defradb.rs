@@ -1385,6 +1385,22 @@ impl Grouped {
     }
 }
 
+/// The document ACP's refusal of `answer`, whether it came bare or, from a
+/// relationship change, wrapped in Go's `failed to <verb> document actor
+/// relationship with acp`.
+fn acp_refusal<T>(answer: &defra_node::Result<T>) -> Option<&acp::Error> {
+    match answer {
+        Err(defra_node::Error::Acp(error)) => Some(error),
+        Err(defra_node::Error::DocAcp(db::DocAcpError::RelationshipAcp { source, .. })) => {
+            match source.as_ref() {
+                db::DocAcpError::Acp(error) => Some(error),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Whether `result` is the chain's rejection of a submitted relationship
 /// change, and not a refusal made on this node.
 fn rejected_by_the_chain(result: &defra_node::Result<bool>, verb: &str) -> bool {
@@ -1486,10 +1502,7 @@ fn a_staged_userset_change_is_decided_on_its_actors_authority() {
         for doc in [&grouped.own, &grouped.theirs] {
             let refused = stage(&outsider, doc).await;
             assert!(
-                matches!(
-                    refused,
-                    Err(defra_node::Error::Acp(acp::Error::NotOwner { .. }))
-                ),
+                matches!(acp_refusal(&refused), Some(acp::Error::NotOwner { .. })),
                 "{refused:?}"
             );
         }
