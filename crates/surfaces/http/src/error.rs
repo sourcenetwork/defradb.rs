@@ -367,13 +367,17 @@ impl From<TransactionError> for HttpError {
         match err {
             TransactionError::NotFound(_) => HttpError::NotFound(message),
             TransactionError::AlreadyFinalized(_) => HttpError::Conflict(message),
-            TransactionError::Execution(message) | TransactionError::Operation(message) => {
+            TransactionError::Execution(message)
+            | TransactionError::Operation(message)
+            | TransactionError::CommitRefused { message, .. } => {
                 http_error_from_backend_message(message)
             }
             TransactionError::Storage(cause) if cause.is_storage_full() => {
                 HttpError::StorageFull(message)
             }
-            TransactionError::Storage(_) => HttpError::Internal(message),
+            TransactionError::Storage(_) | TransactionError::CommitUncertain(_) => {
+                HttpError::Internal(message)
+            }
             TransactionError::Conflict(_) => HttpError::TransactionConflict,
             TransactionError::LockPoisoned(_) | TransactionError::NeedsInput(_) => {
                 HttpError::Internal(message)

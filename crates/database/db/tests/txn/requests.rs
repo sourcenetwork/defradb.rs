@@ -170,7 +170,7 @@ fn a_commit_while_a_reader_is_still_open_is_refused_and_writes_nothing() {
 
     let refused = registry.commit(&handle).await;
     assert!(
-        matches!(&refused, Err(TransactionError::Execution(message)) if message.contains("still holds the transaction")),
+        matches!(&refused, Err(TransactionError::CommitRefused { message, .. }) if message.contains("still holds the transaction")),
         "{refused:?}"
     );
     assert_eq!(registry.active_transaction_count().unwrap(), 0);

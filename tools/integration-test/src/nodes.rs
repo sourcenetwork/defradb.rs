@@ -84,6 +84,8 @@ pub struct NodeSpec {
     /// The gate explicit commits pass before they begin, for a real-node
     /// scenario that holds a commit past its HTTP bound.
     pub commit_gate: Option<Arc<crate::commit_gate::TestCommitGate>>,
+    /// A persistent Rust node's WAL fault injector.
+    pub wal_faults: Option<Arc<crate::crash::CrashEnv>>,
     /// The HTTP server's bound on answering a commit; `None` leaves it off.
     pub commit_timeout: Option<Duration>,
     /// An in-process iroh node serving these stream protocols, in place of
@@ -469,6 +471,11 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
     }
     if let Some(docs) = spec.backfill_batch_docs {
         builder = builder.with_backfill_batch_docs(docs);
+    }
+    if let Some(env) = &spec.wal_faults {
+        let mut options = storage::RegolithStoreOptions::default();
+        options.engine = options.engine.env(env.clone());
+        builder = builder.with_regolith_options(options);
     }
     if let Some(gate) = &spec.commit_gate {
         builder = builder.with_commit_gate(gate.clone());

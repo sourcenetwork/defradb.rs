@@ -88,11 +88,16 @@ pub(crate) enum Outcome {
     Committed,
     /// The transaction ended without a commit.
     Aborted,
+    /// Storage could not establish the final effect.
+    Unknown,
 }
 
 impl Outcome {
     fn is_final(self) -> bool {
-        matches!(self, Outcome::Committed | Outcome::Aborted)
+        matches!(
+            self,
+            Outcome::Committed | Outcome::Aborted | Outcome::Unknown
+        )
     }
 
     pub(crate) fn store_committing_if_open(status: &AtomicU8) {
@@ -118,6 +123,7 @@ impl TryFrom<u8> for Outcome {
             1 => Ok(Outcome::Open),
             2 => Ok(Outcome::Committed),
             3 => Ok(Outcome::Aborted),
+            4 => Ok(Outcome::Unknown),
             _ => Err(value),
         }
     }

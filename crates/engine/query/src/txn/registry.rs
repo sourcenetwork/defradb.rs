@@ -572,6 +572,8 @@ pub enum TransactionOutcome {
     Committed,
     /// The transaction ended without a commit.
     Aborted,
+    /// The effect of the commit could not be determined.
+    Unknown,
 }
 
 impl TransactionOutcome {
@@ -582,6 +584,7 @@ impl TransactionOutcome {
             Self::Committing => "committing",
             Self::Committed => "committed",
             Self::Aborted => "aborted",
+            Self::Unknown => "unknown",
         }
     }
 }

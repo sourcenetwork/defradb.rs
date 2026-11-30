@@ -333,7 +333,12 @@ pub fn commit_query_error(error: Error) -> query::error::QueryError {
     } else if error.is_txn_conflict() {
         query::error::QueryError::transaction_conflict(message)
     } else {
-        storage_query_error(error, "commit error")
+        match storage_query_error(error, "commit error") {
+            query::error::QueryError::Execution(message) => {
+                query::error::QueryError::CommitUncertain(message)
+            }
+            other => other,
+        }
     }
 }
 

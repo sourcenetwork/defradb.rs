@@ -10,7 +10,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         axis: Tla,
         anchor: "crates/engine/query/src/runner/mutation.rs explicit transaction mutation execution; crates/database/db/src/txn/mod.rs statement savepoint; crates/engine/storage/src/backends/regolith/transaction.rs savepoint callbacks",
         model_ref: "MC_StatementAtomicity_Green.cfg / MC_StatementAtomicity_Red_*.cfg",
-        tiers: &[Boundary],
-        bound_by: "",
+        tiers: &[Behavioral],
+        bound_by: "crates/database/db/tests/txn/statement_savepoint.rs cancelling_a_statement_rolls_back_only_that_statement_before_commit, timing_out_a_statement_rolls_back_only_that_statement_before_commit, failed_partial_batch_keeps_prior_statements_and_discards_its_own_writes",
     },
 ];

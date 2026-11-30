@@ -351,6 +351,13 @@ pub struct QueryResponseErrorExtensions {
         skip_serializing_if = "Option::is_none"
     )]
     pub provider_time: Option<u64>,
+    /// Outcome of the failed storage attempt, when classified.
+    #[serde(
+        default,
+        rename = "commitOutcome",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub commit_outcome: Option<crate::CommitOutcome>,
 }
 
 /// A GraphQL error in the response.
@@ -410,6 +417,7 @@ impl QueryResponseError {
         self.extensions = Some(QueryResponseErrorExtensions {
             code: code.into(),
             provider_time: None,
+            commit_outcome: None,
         });
         self
     }
@@ -447,6 +455,13 @@ impl QueryResponseError {
         self.extensions
             .as_ref()
             .map(|extensions| extensions.code.as_str())
+    }
+
+    /// Outcome of the failed storage attempt, when classified.
+    pub fn commit_outcome(&self) -> Option<crate::CommitOutcome> {
+        self.extensions
+            .as_ref()
+            .and_then(|extensions| extensions.commit_outcome)
     }
 
     /// Convert a query error while retaining machine-readable failure metadata.
@@ -521,6 +536,24 @@ impl QueryResponseError {
         } else {
             response_error
         };
+        let outcome = if is_transaction_conflict || is_transaction_retry_exhausted {
+            Some(crate::CommitOutcome::NotCommitted)
+        } else if matches!(
+            &error,
+            crate::error::QueryError::Storage(_) | crate::error::QueryError::CommitUncertain(_)
+        ) {
+            Some(crate::CommitOutcome::Unknown)
+        } else {
+            None
+        };
+        if let Some(outcome) = outcome {
+            if response_error.extensions.is_none() {
+                response_error = response_error.with_code("COMMIT_OUTCOME_UNKNOWN");
+            }
+            if let Some(extensions) = response_error.extensions.as_mut() {
+                extensions.commit_outcome = Some(outcome);
+            }
+        }
         response_error.retry_input = retry_input;
         response_error.invalid_request = invalid_request;
         response_error

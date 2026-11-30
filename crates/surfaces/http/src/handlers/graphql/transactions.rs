@@ -12,7 +12,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use query::error::TransactionError;
+use query::{CommitOutcome, TransactionError};
 use serde::{Deserialize, Serialize};
 
 use crate::error::HttpError;
@@ -89,17 +89,22 @@ pub async fn tx_commit(
     CallerContext(context): CallerContext,
     Path(params): Path<TxPathParam>,
 ) -> Result<impl IntoResponse, HttpError> {
-    let _txn_id: defra_core::TxnId = params
-        .id
-        .parse()
-        .map_err(|_| HttpError::BadRequest("invalid transaction id".to_string()))?;
+    if params.id.parse::<defra_core::TxnId>().is_err() {
+        return Ok(with_commit_outcome(
+            HttpError::BadRequest("invalid transaction id".into()).into_response(),
+            CommitOutcome::NotCommitted,
+        ));
+    }
     let handle = query::TransactionHandle::new(params.id);
 
     match state.executor.commit_txn_as(&context, &handle).await {
         Ok(()) => {
             tracing::info!(txn_id = %handle, "Transaction committed");
             // Go returns 200 OK with empty body
-            Ok(StatusCode::OK.into_response())
+            Ok(with_commit_outcome(
+                StatusCode::OK.into_response(),
+                CommitOutcome::Committed,
+            ))
         }
         Err(e) => {
             tracing::error!(txn_id = %handle, error = %e, "Failed to commit transaction");
@@ -111,22 +116,33 @@ pub async fn tx_commit(
 /// A typed registry conflict is decided before the storage commit record.
 /// Text-classified conflicts do not carry this receipt.
 fn commit_error_response(error: TransactionError) -> Response {
-    if commit_has_abort_receipt(Some(&error)) {
+    let outcome = error.commit_outcome();
+    let response = if commit_has_abort_receipt(Some(&error)) {
         #[derive(Serialize)]
         struct ConfirmedConflict {
             error: &'static str,
             outcome: &'static str,
         }
-        return (
+        (
             StatusCode::CONFLICT,
             Json(ConfirmedConflict {
                 error: query::executor::TXN_CONFLICT_MESSAGE,
                 outcome: "transaction_conflict_aborted",
             }),
         )
-            .into_response();
-    }
-    HttpError::from(error).into_response()
+            .into_response()
+    } else {
+        HttpError::from(error).into_response()
+    };
+    with_commit_outcome(response, outcome)
+}
+
+pub(crate) fn with_commit_outcome(mut response: Response, outcome: CommitOutcome) -> Response {
+    response.headers_mut().insert(
+        "x-defradb-commit-outcome",
+        axum::http::HeaderValue::from_static(outcome.as_str()),
+    );
+    response
 }
 
 fn commit_has_abort_receipt(error: Option<&TransactionError>) -> bool {

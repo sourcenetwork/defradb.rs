@@ -22,6 +22,7 @@ pub use query::{
     graphql, graphql_get, graphql_transactional, graphql_ws_handler, GraphqlQueryParams,
     TransactionalQueryRequest,
 };
+pub(crate) use transactions::with_commit_outcome;
 pub use transactions::{
     tx_begin, tx_commit, tx_discard, tx_outcome, TxBeginQuery, TxBeginResponse, TxPathParam,
 };

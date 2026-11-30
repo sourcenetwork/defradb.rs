@@ -80,6 +80,9 @@ pub struct NewNode {
     /// A Rust node whose explicit commits pass the test's commit gate.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub commit_gate: bool,
+    /// A persistent Rust node whose next WAL sync can fail on demand.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wal_faults: bool,
     /// A Rust node whose HTTP server bounds its answer on a commit to this
     /// many milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -185,6 +188,7 @@ impl Op for NewNode {
         (probe.ttl_millis, probe.tick_millis, probe.buckets) = (None, None, None);
         probe.index_gate = None;
         probe.commit_gate = false;
+        probe.wal_faults = false;
         probe.commit_timeout_ms = None;
         probe.max_txn_retries = None;
         probe.own_process = false;
@@ -214,6 +218,18 @@ impl Op for NewNode {
                 Self::name(),
                 state.client_type()
             )));
+        }
+        if self.wal_faults
+            && (self.database_dir.is_none()
+                || self.own_process
+                || !matches!(
+                    state.client_type(),
+                    ClientType::InProcess | ClientType::RustHttp
+                ))
+        {
+            return Err(Failure::unsupported(
+                "WAL faults need a persistent Rust node in this process",
+            ));
         }
         self.check_own_process(state.client_type())?;
         self.check_refuse_reads(state.client_type())?;
@@ -258,6 +274,9 @@ impl Op for NewNode {
                 .commit_gate
                 .then(crate::commit_gate::TestCommitGate::default)
                 .map(Arc::new),
+            wal_faults: self
+                .wal_faults
+                .then(|| Arc::new(crate::crash::CrashEnv::default())),
             commit_timeout: self.commit_timeout_ms.map(Duration::from_millis),
             max_txn_retries,
             vera: Self::shared_vera(state)?,

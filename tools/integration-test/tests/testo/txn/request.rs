@@ -7,7 +7,7 @@ use integration_test::test_case::TestCase;
 use serde_json::json;
 
 #[test]
-#[mantra_macros::req_test("go.txn.docs.commit-visible")]
+#[mantra_macros::req_test("go.txn.docs.commit-visible", "defra.txn.commit-outcome")]
 fn txn_request_with_commit_succeeds() {
     TestCase {
         id: integration_test::scenario_id!(),
@@ -48,7 +48,13 @@ fn txn_request_with_commit_succeeds() {
                 ..Default::default()
             }
             .into(),
+            TxnBegin {
+                read_only: true,
+                ..Default::default()
+            }
+            .into(),
             Request {
+                txn: Some(1),
                 request: r#"
                     query {
                         Users {
@@ -62,6 +68,11 @@ fn txn_request_with_commit_succeeds() {
                 expected_data: json!({
                     "Users": [{ "_docID": m::same("createdDocID"), "age": 27, "name": "John" }],
                 }),
+                ..Default::default()
+            }
+            .into(),
+            TxnDiscard {
+                txn: 1,
                 ..Default::default()
             }
             .into(),

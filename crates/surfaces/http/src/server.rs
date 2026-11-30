@@ -105,10 +105,8 @@ fn is_commit_request(request: &axum::extract::Request) -> bool {
         let Some(path) = request.uri().path().strip_prefix(prefix) else {
             return false;
         };
-        matches!(
-            path.split('/').collect::<Vec<_>>().as_slice(),
-            ["", "tx", _]
-        )
+        path.strip_prefix("/tx/")
+            .is_some_and(|id| !id.contains('/'))
     })
 }
 
@@ -579,17 +577,20 @@ impl Server {
                                 commit_timeout_ms = limit.as_millis(),
                                 "transaction commit exceeded its server-side bound"
                             );
-                            (
-                                StatusCode::SERVICE_UNAVAILABLE,
-                                Json(serde_json::json!({
-                                    "error": format!(
-                                        "commit outcome unknown after {} milliseconds",
-                                        limit.as_millis()
-                                    ),
-                                    "outcome": "unknown",
-                                })),
+                            crate::handlers::graphql::with_commit_outcome(
+                                (
+                                    StatusCode::SERVICE_UNAVAILABLE,
+                                    Json(serde_json::json!({
+                                        "error": format!(
+                                            "commit outcome unknown after {} milliseconds",
+                                            limit.as_millis()
+                                        ),
+                                        "outcome": "unknown",
+                                    })),
+                                )
+                                    .into_response(),
+                                query::CommitOutcome::Unknown,
                             )
-                                .into_response()
                         }
                     }
                 },
@@ -608,9 +609,20 @@ impl Server {
             let limit = Duration::from_secs(self.config.request_timeout);
             router = router.layer(axum::middleware::from_fn(
                 move |request: axum::extract::Request, next: axum::middleware::Next| async move {
+                    let is_commit = is_commit_request(&request);
                     nuclei::time::timeout(limit, next.run(request))
                         .await
-                        .unwrap_or_else(|_| StatusCode::REQUEST_TIMEOUT.into_response())
+                        .unwrap_or_else(|_| {
+                            let response = StatusCode::REQUEST_TIMEOUT.into_response();
+                            if is_commit {
+                                crate::handlers::graphql::with_commit_outcome(
+                                    response,
+                                    query::CommitOutcome::Unknown,
+                                )
+                            } else {
+                                response
+                            }
+                        })
                 },
             ));
         }
@@ -663,6 +675,7 @@ impl Server {
             ])
             // Headers matching Go DefraDB: Content-Type, Authorization
             .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION])
+            .expose_headers([header::HeaderName::from_static("x-defradb-commit-outcome")])
             // MaxAge matching Go DefraDB: 300 seconds
             .max_age(Duration::from_secs(300));
 

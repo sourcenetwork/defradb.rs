@@ -24,9 +24,25 @@ impl HttpClient {
         let url = format!("{}/api/v0/tx/{}", self.base_url, txn_id);
         // Never resent: a commit answered with an unknown outcome may still
         // land, and a second attempt would report it as not found.
-        let response = self.send_with_retries("POST", &url, None, 0).await?;
+        use query::CommitOutcome;
+        let response = self
+            .send_with_retries("POST", &url, None, 0)
+            .await
+            .map_err(|source| crate::error::Error::Commit {
+                outcome: CommitOutcome::Unknown,
+                source: Box::new(source),
+            })?;
         if !response.status().is_success() {
-            return Err(Self::extract_error(response).await);
+            let outcome = match response.headers().get("x-defradb-commit-outcome") {
+                Some(value) if value == CommitOutcome::NotCommitted.as_str() => {
+                    CommitOutcome::NotCommitted
+                }
+                _ => CommitOutcome::Unknown,
+            };
+            return Err(crate::error::Error::Commit {
+                outcome,
+                source: Box::new(Self::extract_error(response).await),
+            });
         }
         Ok(())
     }

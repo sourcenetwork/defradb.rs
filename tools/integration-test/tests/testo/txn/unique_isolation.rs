@@ -72,7 +72,7 @@ fn users(expected: serde_json::Value) -> Actions {
 
 /// Two explicit transactions add alice with different ages after each read
 /// her as absent; transaction 0 commits first.
-fn interleaved(sdl: &str, loser_error: Option<&str>) -> Vec<Actions> {
+fn interleaved(sdl: &str, commit_second: Actions) -> Vec<Actions> {
     vec![
         collection(sdl),
         TxnBegin::default().into(),
@@ -82,14 +82,23 @@ fn interleaved(sdl: &str, loser_error: Option<&str>) -> Vec<Actions> {
         add(Some(0), r#"name: "alice", age: 1"#, None),
         add(Some(1), r#"name: "alice", age: 2"#, Some("loser")),
         commit(0, None),
-        commit(1, loser_error),
+        commit_second,
     ]
 }
 
 /// The unique race, its aftermath, and the loser's create run again, with
 /// the refusal's code checked when `code` is set.
-fn unique_race(code: Option<&str>) -> Vec<Actions> {
-    let mut actions = interleaved(UNIQUE, Some(CONFLICT));
+fn unique_race(code: Option<&str>, outcome: Option<query::CommitOutcome>) -> Vec<Actions> {
+    let mut actions = interleaved(
+        UNIQUE,
+        TxnCommit {
+            txn: 1,
+            expected_error: Some(CONFLICT.into()),
+            expected_outcome: outcome,
+            ..Default::default()
+        }
+        .into(),
+    );
     actions.extend([
         users(json!([{ "name": "alice", "age": 1 }])),
         Request {
@@ -117,18 +126,20 @@ fn unique_race(code: Option<&str>) -> Vec<Actions> {
 #[test]
 #[mantra_macros::req_test("defra.txn.isolation.unique-explicit")]
 fn the_second_commit_of_a_unique_value_is_a_conflict() {
-    TestCase::from_actions(unique_race(None)).execute();
+    TestCase::from_actions(unique_race(None, None)).execute();
 }
 
 #[test]
 #[mantra_macros::req_test(
     "defra.txn.isolation.unique-explicit",
-    "defra.txn.isolation.unique-explicit-retry"
+    "defra.txn.isolation.unique-explicit-retry",
+    "defra.txn.commit-outcome"
 )]
 fn the_losers_rerun_is_refused_with_the_unique_code() {
+    let actions = unique_race(Some(CODE), Some(query::CommitOutcome::NotCommitted));
     TestCase {
         client_types: Some(&[ClientType::InProcess, ClientType::RustHttp]),
-        ..TestCase::from_actions(unique_race(Some(CODE)))
+        ..TestCase::from_actions(actions)
     }
     .execute();
 }
@@ -185,7 +196,7 @@ fn a_nil_writers_filter_for_nil_decides_nothing() {
 #[test]
 #[mantra_macros::req_test("defra.txn.isolation.no-index-not-refused")]
 fn without_an_index_both_commit() {
-    let mut actions = interleaved(PLAIN, None);
+    let mut actions = interleaved(PLAIN, commit(1, None));
     actions.push(users(json!([
         { "name": "alice", "age": 1 },
         { "name": "alice", "age": 2 },

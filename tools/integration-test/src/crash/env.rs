@@ -24,9 +24,16 @@ struct Trigger {
     armed: AtomicU8,
     /// A log write has run since the point was armed.
     written: AtomicBool,
+    fail_sync: AtomicBool,
 }
 
 impl CrashEnv {
+    /// Report an I/O error from WAL sync after syncing the record.
+    pub fn fail_wal_sync(&self) {
+        self.trigger.written.store(false, Ordering::Release);
+        self.trigger.fail_sync.store(true, Ordering::Release);
+    }
+
     /// From now on, the next commit's log kills the process at `point`.
     pub fn arm(&self, point: CrashPoint) {
         self.trigger.written.store(false, Ordering::Release);
@@ -73,12 +80,19 @@ impl LogFile for CrashLog {
         if self.trigger.armed().is_some() {
             let bytes: Vec<u8> = bufs.iter().flat_map(|buf| buf.iter().copied()).collect();
             self.before_write(offset, &bytes)?;
+        } else if self.trigger.fail_sync.load(Ordering::Acquire) {
+            self.trigger.written.store(true, Ordering::Release);
         }
         self.inner.write_all_vectored_at(offset, bufs)
     }
 
     fn sync_data(&self) -> io::Result<()> {
         self.inner.sync_data()?;
+        if self.trigger.written.load(Ordering::Acquire)
+            && self.trigger.fail_sync.swap(false, Ordering::AcqRel)
+        {
+            return Err(io::Error::other("injected WAL sync failure"));
+        }
         if self.trigger.armed() == Some(CrashPoint::AfterLogSync)
             && self.trigger.written.load(Ordering::Acquire)
         {

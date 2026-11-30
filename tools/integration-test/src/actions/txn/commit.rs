@@ -15,6 +15,8 @@ pub struct TxnCommit {
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_outcome: Option<query::CommitOutcome>,
     #[serde(flatten)]
     pub common: Common,
 }
@@ -39,8 +41,16 @@ impl Op for TxnCommit {
             state.node_on(self.common.node())?,
             state.scope_as(None, identity),
         );
-        state
-            .block_on(scope.scoped(&node).with_transaction(id).commit())
+        let result = state.block_on(scope.scoped(&node).with_transaction(id).commit());
+        if let Some(expected) = self.expected_outcome {
+            let actual = result
+                .as_ref()
+                .map_or_else(defra_node::Error::commit_outcome, |()| {
+                    query::CommitOutcome::Committed
+                });
+            assert_eq!(actual, expected);
+        }
+        result
             .map(|()| json!({}))
             .map_err(|e| Failure::operation(e.to_string()))
     }
@@ -69,10 +79,18 @@ impl HttpRun for TxnCommit {
         crate::scenario::execute_with(self, state, |action, state| {
             let identity = action.common.client_identity(Self::name())?;
             let id = action.id(state)?.to_string();
-            state
-                .http_as(action.common.node(), identity, |client| async move {
-                    client.tx_commit(&id).await
-                })?
+            let result = state.http_as(action.common.node(), identity, |client| async move {
+                client.tx_commit(&id).await
+            })?;
+            if let Some(expected) = action.expected_outcome {
+                let actual = match &result {
+                    Ok(()) => query::CommitOutcome::Committed,
+                    Err(cli::error::Error::Commit { outcome, .. }) => *outcome,
+                    Err(error) => panic!("commit error lacks its outcome: {error}"),
+                };
+                assert_eq!(actual, expected);
+            }
+            result
                 .map(|()| json!({}))
                 .map_err(|e| Failure::operation(e.to_string()))
         });

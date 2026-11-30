@@ -245,30 +245,28 @@ impl<S: Store + 'static> TransactionRegistry for DbTransactionRegistry<S> {
         self.gated(async {
             let outcome = self
                 .owners()
-                .map_err(|error| unavailable(error, handle))?
+                .map_err(|error| commit_unavailable(error, handle))?
                 .outcome_status(id, &self.caller(context));
             if let Some(outcome) = outcome.as_ref() {
                 crate::txn::owner::Outcome::store_committing_if_open(outcome);
             }
             self.owners()
-                .map_err(|error| unavailable(error, handle))?
+                .map_err(|error| commit_unavailable(error, handle))?
                 .finish(id, &self.caller(context), move |owned| {
                     Box::pin(async move {
                         report_slow_phase("commit", "queue", queued);
                         let started = Instant::now();
-                        let result = owned.commit().await;
-                        if let Some(outcome) = outcome.as_ref() {
-                            match result {
-                                Ok(()) => crate::txn::owner::Outcome::Committed.store(outcome),
-                                Err(_) => crate::txn::owner::Outcome::Aborted.store(outcome),
-                            }
-                        }
+                        let result = owned
+                            .commit()
+                            .await
+                            .map_err(|error| commit_error(&label, error));
+                        record_commit_outcome(outcome.as_deref(), &result);
                         report_slow_phase("commit", "execute", started);
-                        result.map_err(|error| commit_error(&label, error))
+                        result
                     })
                 })
                 .await
-                .map_err(|error| unavailable(error, handle))?
+                .map_err(|error| commit_unavailable(error, handle))?
         })
         .await
     }
@@ -286,30 +284,28 @@ impl<S: Store + 'static> TransactionRegistry for DbTransactionRegistry<S> {
         self.gated(async {
             let outcome = self
                 .owners()
-                .map_err(|error| unavailable(error, handle))?
+                .map_err(|error| commit_unavailable(error, handle))?
                 .outcome_status(id, &self.caller(context));
             if let Some(outcome) = outcome.as_ref() {
                 crate::txn::owner::Outcome::store_committing_if_open(outcome);
             }
             self.owners()
-                .map_err(|error| unavailable(error, handle))?
+                .map_err(|error| commit_unavailable(error, handle))?
                 .finish_detached(id, &self.caller(context), move |owned| {
                     Box::pin(async move {
                         report_slow_phase("commit", "queue", queued);
                         let started = Instant::now();
-                        let result = owned.commit().await;
-                        if let Some(outcome) = outcome.as_ref() {
-                            match result {
-                                Ok(()) => crate::txn::owner::Outcome::Committed.store(outcome),
-                                Err(_) => crate::txn::owner::Outcome::Aborted.store(outcome),
-                            }
-                        }
+                        let result = owned
+                            .commit()
+                            .await
+                            .map_err(|error| commit_error(&label, error));
+                        record_commit_outcome(outcome.as_deref(), &result);
                         report_slow_phase("commit", "execute", started);
-                        result.map_err(|error| commit_error(&label, error))
+                        result
                     })
                 })
                 .await
-                .map_err(|error| unavailable(error, handle))?
+                .map_err(|error| commit_unavailable(error, handle))?
         })
         .await
     }
@@ -328,48 +324,40 @@ impl<S: Store + 'static> TransactionRegistry for DbTransactionRegistry<S> {
             async {
                 let outcome = self
                     .owners()
-                    .map_err(|error| unavailable(error, handle))?
+                    .map_err(|error| commit_unavailable(error, handle))?
                     .outcome_status(id, &self.caller(context));
                 if let Some(outcome) = outcome.as_ref() {
                     crate::txn::owner::Outcome::store_committing_if_open(outcome);
                 }
                 self.owners()
-                    .map_err(|error| unavailable(error, handle))?
+                    .map_err(|error| commit_unavailable(error, handle))?
                     .finish_unless(id, &self.caller(context), move |owned| {
                         Box::pin(async move {
                             report_slow_phase("commit", "queue", queued);
                             let started = Instant::now();
-                            let ending =
-                                match owned.commit_unless_told().await {
-                                    crate::txn::owner::Ending::Ended(result) => {
-                                        if let Some(outcome) = outcome.as_ref() {
-                                            match result {
-                                                Ok(_) => crate::txn::owner::Outcome::Committed
-                                                    .store(outcome),
-                                                Err(_) => crate::txn::owner::Outcome::Aborted
-                                                    .store(outcome),
-                                            }
-                                        }
-                                        crate::txn::owner::Ending::Ended(
-                                            result.map_err(|error| commit_error(&label, error)),
-                                        )
+                            let ending = match owned.commit_unless_told().await {
+                                crate::txn::owner::Ending::Ended(result) => {
+                                    let result =
+                                        result.map_err(|error| commit_error(&label, error));
+                                    record_commit_outcome(outcome.as_deref(), &result);
+                                    crate::txn::owner::Ending::Ended(result)
+                                }
+                                crate::txn::owner::Ending::Kept(owned, result) => {
+                                    if let Some(outcome) = outcome.as_ref() {
+                                        crate::txn::owner::Outcome::Open.store(outcome);
                                     }
-                                    crate::txn::owner::Ending::Kept(owned, result) => {
-                                        if let Some(outcome) = outcome.as_ref() {
-                                            crate::txn::owner::Outcome::Open.store(outcome);
-                                        }
-                                        crate::txn::owner::Ending::Kept(
-                                            owned,
-                                            result.map_err(|error| commit_error(&label, error)),
-                                        )
-                                    }
-                                };
+                                    crate::txn::owner::Ending::Kept(
+                                        owned,
+                                        result.map_err(|error| commit_error(&label, error)),
+                                    )
+                                }
+                            };
                             report_slow_phase("commit", "execute", started);
                             ending
                         })
                     })
                     .await
-                    .map_err(|error| unavailable(error, handle))?
+                    .map_err(|error| commit_unavailable(error, handle))?
             },
             |outcome| matches!(outcome, Ok(requests) if !requests.is_empty()),
         )
@@ -389,33 +377,25 @@ impl<S: Store + 'static> TransactionRegistry for DbTransactionRegistry<S> {
         self.gated(async {
             let outcome = self
                 .owners()
-                .map_err(|error| unavailable(error, handle))?
+                .map_err(|error| commit_unavailable(error, handle))?
                 .outcome_status(id, &self.caller(context));
             if let Some(outcome) = outcome.as_ref() {
                 crate::txn::owner::Outcome::store_committing_if_open(outcome);
             }
             self.owners()
-                .map_err(|error| unavailable(error, handle))?
+                .map_err(|error| commit_unavailable(error, handle))?
                 .finish(id, &self.caller(context), move |owned| {
                     Box::pin(async move {
-                        owned
+                        let result = owned
                             .commit_confirmed(&confirmations)
                             .await
-                            .map_err(|error| commit_error(&label, error))
-                            .inspect(|()| {
-                                if let Some(outcome) = outcome.as_ref() {
-                                    crate::txn::owner::Outcome::Committed.store(outcome);
-                                }
-                            })
-                            .inspect_err(|_| {
-                                if let Some(outcome) = outcome.as_ref() {
-                                    crate::txn::owner::Outcome::Aborted.store(outcome);
-                                }
-                            })
+                            .map_err(|error| commit_error(&label, error));
+                        record_commit_outcome(outcome.as_deref(), &result);
+                        result
                     })
                 })
                 .await
-                .map_err(|error| unavailable(error, handle))?
+                .map_err(|error| commit_unavailable(error, handle))?
         })
         .await
     }
@@ -849,8 +829,34 @@ impl<S: Store + 'static> TransactionRegistry for DbTransactionRegistry<S> {
                 crate::txn::owner::Outcome::Committing => TransactionOutcome::Committing,
                 crate::txn::owner::Outcome::Committed => TransactionOutcome::Committed,
                 crate::txn::owner::Outcome::Aborted => TransactionOutcome::Aborted,
+                crate::txn::owner::Outcome::Unknown => TransactionOutcome::Unknown,
             })
             .ok_or_else(|| TransactionError::not_found(format!("transaction '{handle}' not found")))
+    }
+}
+
+fn commit_unavailable(error: Unavailable, handle: &TransactionHandle) -> TransactionError {
+    match unavailable(error, handle) {
+        TransactionError::Execution(message) => TransactionError::CommitUncertain(message),
+        error => error,
+    }
+}
+
+fn record_commit_outcome<T>(
+    status: Option<&std::sync::atomic::AtomicU8>,
+    result: &std::result::Result<T, TransactionError>,
+) {
+    use crate::txn::owner::Outcome;
+
+    if let Some(status) = status {
+        match result {
+            Ok(_) => Outcome::Committed,
+            Err(error) if error.commit_outcome() == query::CommitOutcome::NotCommitted => {
+                Outcome::Aborted
+            }
+            Err(_) => Outcome::Unknown,
+        }
+        .store(status);
     }
 }
 
@@ -859,6 +865,11 @@ fn commit_error(handle: &str, error: crate::error::Error) -> TransactionError {
     let message = format!("commit error for transaction '{handle}': {error}");
     if error.is_txn_conflict() {
         TransactionError::conflict(message)
+    } else if matches!(error, crate::error::Error::TxnInUse) {
+        TransactionError::CommitRefused {
+            message,
+            retryable: true,
+        }
     } else {
         match crate::error::transaction_error(error) {
             TransactionError::Storage(storage::Error::Io(cause)) => {
@@ -866,7 +877,7 @@ fn commit_error(handle: &str, error: crate::error::Error) -> TransactionError {
                     cause.with_context(format!("commit error for transaction '{handle}'")),
                 ))
             }
-            _ => TransactionError::execution(message),
+            _ => TransactionError::CommitUncertain(message),
         }
     }
 }

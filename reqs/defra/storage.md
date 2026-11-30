@@ -399,6 +399,23 @@ An explicit transaction that creates two documents in a collection with an index
 
 An explicit transaction whose commit answered success has all its writes after its node is killed with SIGKILL straight after the answer and started again on the same directory. A Go node keeps them too.
 
+# `defra.txn.commit-outcome`: Client commit acknowledgement
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["txn::request::txn_request_with_commit_succeeds", "txn::crash::a_commit_answered_success_survives_a_kill", "txn::unique_isolation::the_losers_rerun_is_refused_with_the_unique_code", "txn::commit_outcome::a_wal_sync_error_reports_unknown", "txn::commit_outcome::an_autocommit_wal_sync_error_reports_unknown"]
+
+An acknowledged commit on a persistent node is visible to a new transaction
+and survives a crash and restart. A conflict refusal leaves no effects from
+the losing transaction and reports `transaction conflict. Please retry`.
+
+The commit API classifies results as `Committed`, `NotCommitted` or `Unknown`.
+The HTTP commit endpoint reports the class in `X-DefraDB-Commit-Outcome`
+as `committed`, `not_committed` or `unknown`. An I/O error at commit
+retains its existing message and reports `Unknown`. The outcome lookup
+must never report that an indeterminate commit aborted. A GraphQL autocommit
+whose WAL sync fails carries `Unknown` in `errors[].extensions.commitOutcome`
+and the code `COMMIT_OUTCOME_UNKNOWN` when no more specific code applies.
+
 # `defra.txn.no_neighbour_conflict`: Updating one document does not conflict with its neighbour
 
 - **Parents:** ["defra.txn"]

@@ -191,6 +191,7 @@ client_actions! {
         ListAllEncryptedIndexes,
         NewNode,
         NodeVersion,
+        FailWalSync,
         HoldCommit,
         Kill,
         ReleaseCommit,

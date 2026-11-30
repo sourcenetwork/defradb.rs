@@ -8,7 +8,7 @@ use query::{TransactionError, TransactionHandle};
 use super::NodeCore;
 use crate::ops::transaction_error;
 use crate::transaction::OwnedTransaction;
-use crate::{refused_transaction, Error, Result};
+use crate::{Error, Result};
 
 /// A transaction [`NodeCore::begin`] began: abandoned when dropped unfinalized.
 pub(crate) struct Begun {
@@ -58,7 +58,7 @@ impl NodeCore<'_> {
         self.node
             .as_request(async move { runner.commit_txn_as(&caller, &handle(id)).await })
             .await
-            .unwrap_or_else(|error| Err(refused_transaction(error, "committed")))
+            .unwrap_or_else(|error| Err(refused_commit(error)))
             .map_err(transaction_error)
     }
 
@@ -69,7 +69,7 @@ impl NodeCore<'_> {
         self.node
             .as_request(begun.transaction.commit(begun.owner))
             .await
-            .unwrap_or_else(|error| Err(refused_transaction(error, "committed")))
+            .unwrap_or_else(|error| Err(refused_commit(error)))
             .map_err(transaction_error)
     }
 
@@ -95,4 +95,8 @@ impl NodeCore<'_> {
 
 fn handle(id: TxnId) -> TransactionHandle {
     TransactionHandle::new(id.to_string())
+}
+
+fn refused_commit(error: edge::EdgeError) -> TransactionError {
+    TransactionError::CommitUncertain(format!("transaction task failed: {error}"))
 }

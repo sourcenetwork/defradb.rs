@@ -345,3 +345,47 @@ its old document-scan carve-out. The real point-read write-skew regression remai
 bound to regolith's pinned DefraLevel configurations (`RepeatableRead.tla`, `MC_DefraLevel_*`) as an engine boundary; it does not
 claim that every DefraLevel read class provides serializable scans. Historical
 survey material describes the retired implementation and is retained as such.
+
+## Client commit outcomes
+
+A successful explicit commit acknowledges `Committed`. On a persistent node,
+the committed transaction survives a crash and reopening the same store. Reads
+using snapshots taken after acknowledgement see its effects subject to later
+writes, query filters, and access control. Existing snapshots keep their view.
+An in-memory store provides visibility for the lifetime of that store.
+
+`NotCommitted` means the attempt left no effects. An explicit commit rejected
+by typed optimistic validation is in this class. A statement refused before
+commit (for example, invalid input, a unique constraint violation, or an
+authorization denial) leaves no effects from that statement. Earlier successful
+statements in the same open transaction can still commit.
+
+`Unknown` means an effect may survive. Treat storage or completion failures,
+a lost response, a timeout, and cancellation after submission as unknown.
+A missing or finalized transaction cannot establish the result of a previous
+commit for that ID. In particular, resending a commit and receiving “transaction
+not found” does not establish that the first attempt aborted.
+
+Embedded callers can classify a returned commit error with
+`Error::commit_outcome()`. HTTP explicit commit responses include
+`X-DefraDB-Commit-Outcome` when a classification is available. The values are
+`committed`, `not_committed`, and `unknown`. Without a response or a recognized
+classification, treat errors as unknown. GraphQL exposes classified storage
+attempt errors in `errors[].extensions.commitOutcome`.
+
+The HTTP owner can query `GET /api/v0/tx/{id}` for a retained commit outcome.
+These records are process-local and bounded, so after restart or eviction use
+application evidence, such as reading a precomputed document ID or an
+application operation marker in a fresh snapshot. An absent row while the
+original attempt can still finish is inconclusive. For writes that cannot be
+identified by their resulting state, resolve the outcome before resubmitting.
+
+The engine retries validation conflicts only after the losing attempt has
+left no effects. Once a write is acknowledged, a client replay is a new
+request. A GraphQL request can contain operations that commit independently,
+so the classification of a failed storage attempt applies to that attempt.
+
+Changing an established outcome classification changes the client contract.
+The SIGKILL conformance tests exercise process-crash recovery. The
+power-loss guarantee relies on the storage engine's immediate durability
+mode and the filesystem honoring its sync operations.

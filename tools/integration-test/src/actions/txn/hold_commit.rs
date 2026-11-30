@@ -51,7 +51,7 @@ impl Op for HoldCommit {
         let error = match state.client_type() {
             ClientType::RustHttp => {
                 let url = state.url_on(self.common.node())?;
-                let (status, body) = state
+                let (status, header, body) = state
                     .block_on(network_edge().spawn(async move {
                         let client = net::http::Client::new(network_edge());
                         let mut request = client.post(format!("{url}/api/v0/tx/{id}"));
@@ -65,14 +65,19 @@ impl Op for HoldCommit {
                         }
                         let response = request.body("").send().await?;
                         let status = response.status().as_u16();
-                        Ok::<_, net::http::Error>((status, response.text().await?))
+                        let header = response.headers().get("x-defradb-commit-outcome").cloned();
+                        Ok::<_, net::http::Error>((status, header, response.text().await?))
                     }))
                     .map_err(|error| Failure::operation(error.to_string()))?
                     .map_err(|error| Failure::operation(error.to_string()))?;
                 let value: Value = serde_json::from_str(&body).map_err(|error| {
                     Failure::operation(format!("bad bounded-commit body {body:?}: {error}"))
                 })?;
-                if status != 503 || value["outcome"] != json!("unknown") {
+                if status != 503
+                    || value["outcome"] != json!("unknown")
+                    || !header
+                        .is_some_and(|header| header == query::CommitOutcome::Unknown.as_str())
+                {
                     return Err(Failure::operation(format!(
                         "the bounded commit answered {status}: {value}"
                     )));

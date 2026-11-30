@@ -529,8 +529,15 @@ impl Error {
         }
     }
 
-    /// Whether running the same work again may succeed: a lost write
-    /// conflict, or a transaction failure the engine marks retryable.
+    /// What the caller can conclude when this error is returned from commit.
+    pub fn commit_outcome(&self) -> query::CommitOutcome {
+        match self {
+            Self::Transaction(error) | Self::TransactionConflict(error) => error.commit_outcome(),
+            _ => query::CommitOutcome::Unknown,
+        }
+    }
+
+    /// Whether retrying the operation can succeed.
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::TransactionConflict(_) => true,

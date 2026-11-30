@@ -56,12 +56,13 @@ where
                 .await
             })
             .await
-            .map_err(|error| {
-                TransactionError::execution(format!(
+            .map_err(|error| TransactionError::CommitRefused {
+                message: format!(
                     "the document ACP provider could not confirm the owners this transaction \
-                     was told, so nothing was committed and the transaction is still open; \
-                     commit it again: {error}"
-                ))
+                         was told, so nothing was committed and the transaction is still open; \
+                         commit it again: {error}"
+                ),
+                retryable: true,
             })?;
         let confirmations = requests
             .into_iter()

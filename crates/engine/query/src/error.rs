@@ -5,6 +5,29 @@ use thiserror::Error;
 /// Result type alias for query operations
 pub type Result<T> = std::result::Result<T, QueryError>;
 
+/// What the caller can conclude about a commit attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommitOutcome {
+    /// Acknowledged after the write became durable and visible.
+    Committed,
+    /// The attempt left no effects.
+    NotCommitted,
+    /// The caller needs independent evidence before replaying the write.
+    Unknown,
+}
+
+impl CommitOutcome {
+    /// Stable spelling used on the wire.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Committed => "committed",
+            Self::NotCommitted => "not_committed",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 /// Error type for transaction operations.
 ///
 /// This provides structured errors for transaction lifecycle operations
@@ -32,6 +55,14 @@ pub enum TransactionError {
     #[error("transaction storage error: {0}")]
     Storage(#[from] storage::corekv::Error),
 
+    /// Admission or validation refused the commit before storage submission.
+    #[error("transaction error: {message}")]
+    CommitRefused { message: String, retryable: bool },
+
+    /// The commit ended without a confirmed result.
+    #[error("transaction error: {0}")]
+    CommitUncertain(String),
+
     /// The commit lost a write conflict; re-running the transaction may succeed.
     #[error("transaction conflict: {0}")]
     Conflict(String),
@@ -57,6 +88,25 @@ pub enum TransactionError {
 }
 
 impl TransactionError {
+    /// Classify this error when returned from a commit.
+    pub fn commit_outcome(&self) -> CommitOutcome {
+        match self {
+            Self::Conflict(_)
+            | Self::NotSupported(_)
+            | Self::Operation(_)
+            | Self::UnsupportedFieldType(_)
+            | Self::NeedsInput(_)
+            | Self::CommitRefused { .. } => CommitOutcome::NotCommitted,
+            Self::Storage(source) if source.is_txn_conflict() => CommitOutcome::NotCommitted,
+            Self::NotFound(_)
+            | Self::AlreadyFinalized(_)
+            | Self::Execution(_)
+            | Self::Storage(_)
+            | Self::LockPoisoned(_)
+            | Self::CommitUncertain(_) => CommitOutcome::Unknown,
+        }
+    }
+
     /// Create a not found error.
     pub fn not_found(msg: impl Into<String>) -> Self {
         Self::NotFound(msg.into())
@@ -109,6 +159,8 @@ impl TransactionError {
     ///   with a new transaction.
     /// - `Storage`: Uses the storage owner's classification; a full disk or
     ///   uncertain WAL does not authorize replay.
+    /// - `CommitRefused`: Uses the admission or validation decision.
+    /// - `CommitUncertain`: Retrying could apply the same effect twice.
     /// - `Conflict`: Retryable - another commit won a write conflict.
     /// - `LockPoisoned`: Not retryable - indicates a panic occurred and the system
     ///   may be in a corrupted state.
@@ -121,9 +173,10 @@ impl TransactionError {
             Self::NotSupported(_) => false,
             Self::Operation(_) | Self::UnsupportedFieldType(_) => false,
             Self::Execution(_) => true,
+            Self::CommitRefused { retryable, .. } => *retryable,
             Self::Storage(source) => source.is_retriable(),
             Self::Conflict(_) => true,
-            Self::LockPoisoned(_) => false,
+            Self::LockPoisoned(_) | Self::CommitUncertain(_) => false,
             Self::NeedsInput(_) => false,
         }
     }
@@ -251,6 +304,10 @@ pub enum QueryError {
     #[error("{0}")]
     Execution(String),
 
+    /// A storage commit failed without a confirmed outcome.
+    #[error("{0}")]
+    CommitUncertain(String),
+
     /// Document not found
     #[error("document not found: {0}")]
     DocumentNotFound(String),
@@ -353,6 +410,7 @@ impl QueryError {
             | Self::NeedsInput(_)
             | Self::IndexOwed(_)
             | Self::Execution(_)
+            | Self::CommitUncertain(_)
             | Self::UniqueViolation(_)
             | Self::DocumentNotFound(_)
             | Self::Internal(_)

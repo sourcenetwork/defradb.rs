@@ -11,6 +11,14 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Error {
+    /// An explicit commit failure and the certainty of its outcome.
+    #[error("{source}")]
+    Commit {
+        outcome: query::CommitOutcome,
+        #[source]
+        source: Box<Error>,
+    },
+
     #[error("failed to determine home directory")]
     HomeDirectory,
 
@@ -182,6 +190,7 @@ impl Error {
         match self {
             Self::ServerRefused { code, .. } => Some(code),
             Self::Documents(error) => error.code(),
+            Self::Commit { source, .. } => source.code(),
             _ => None,
         }
     }

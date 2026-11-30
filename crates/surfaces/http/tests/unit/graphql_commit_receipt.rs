@@ -11,6 +11,14 @@ async fn only_typed_commit_conflict_carries_abort_receipt() {
     ] {
         let response = commit_error_response(error);
         assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            response.headers()["x-defradb-commit-outcome"],
+            if confirmed {
+                "not_committed"
+            } else {
+                "unknown"
+            }
+        );
         let body = axum::body::to_bytes(response.into_body(), 1024)
             .await
             .unwrap();
@@ -40,4 +48,27 @@ fn commit_receipt_matches_model() {
         .map(commit_has_abort_receipt)
         .collect();
     assert_eq!(actual, expected);
+}
+
+#[test]
+#[ignore = "Requires Lean; run in the Lean Conformance job"]
+fn commit_outcome_wire_values_match_model() {
+    use query::CommitOutcome::*;
+    let output = std::process::Command::new("lake")
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../proofs/lean"))
+        .args(["env", "lean", "--run", "CommitOutcome.lean"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let actual = [Committed, NotCommitted, Unknown].map(|outcome| {
+        let response = with_commit_outcome(StatusCode::OK.into_response(), outcome);
+        response.headers()["x-defradb-commit-outcome"]
+            .to_str()
+            .unwrap()
+            .to_owned()
+    });
+    assert_eq!(
+        actual.join(" "),
+        String::from_utf8(output.stdout).unwrap().trim()
+    );
 }

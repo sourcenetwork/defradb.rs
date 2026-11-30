@@ -168,7 +168,7 @@ pub use p2p::pinc::spawn_hub as spawn_pinc_hub;
 pub use peer_keyring::PeerKeyring;
 pub use query::owners::{DocumentAccessDecision, DocumentAccessMode};
 pub use query::QueryLimits;
-pub use query::{QueryExecutor, QueryRequest, QueryResponse, TransactionHandle};
+pub use query::{CommitOutcome, QueryExecutor, QueryRequest, QueryResponse, TransactionHandle};
 pub use schema::CollectionVersion;
 pub use scope::{ActingFor, ScopedNode, TxnNode};
 pub use signer_credential::SignerCredential;
