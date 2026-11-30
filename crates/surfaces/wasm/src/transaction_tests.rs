@@ -47,4 +47,53 @@ mod tests {
 
         registry.discard(&handle).await.unwrap();
     }
+
+    #[wasm_bindgen_test]
+    async fn browser_patch_is_visible_only_in_its_transaction_until_commit() {
+        use crate::client::DefraClient;
+        use wasm_bindgen::JsValue;
+
+        let config = js_sys::JSON::parse(
+            &json!({"dbName": format!("txn-patch-{}", js_sys::Date::now())}).to_string(),
+        )
+        .unwrap();
+        let mut client = DefraClient::create(config).await.unwrap();
+        client
+            .add_collection("type Account { name: String }")
+            .await
+            .unwrap();
+        let txn = client.txn_begin(false).await.unwrap();
+        client
+            .patch_collection(
+                r#"[{"op":"add","path":"/Account/Fields/-","value":{"Name":"email","Kind":11}}]"#,
+                JsValue::UNDEFINED,
+                Some(txn.clone()),
+            )
+            .await
+            .unwrap();
+
+        let options = js_sys::JSON::parse(&json!({"txnId": txn}).to_string()).unwrap();
+        let uncommitted = client
+            .exec_request("{ Account { email } }", options)
+            .await
+            .unwrap();
+        let uncommitted: serde_json::Value = crate::bindings::from_js(uncommitted).unwrap();
+        assert_eq!(uncommitted["gql"]["data"], json!({"Account": []}));
+
+        let outside = client
+            .exec_request("{ Account { email } }", JsValue::UNDEFINED)
+            .await
+            .unwrap();
+        let outside: serde_json::Value = crate::bindings::from_js(outside).unwrap();
+        assert!(outside["gql"]["errors"].is_array());
+
+        client.txn_commit(&txn).await.unwrap();
+        let committed = client
+            .exec_request("{ Account { email } }", JsValue::UNDEFINED)
+            .await
+            .unwrap();
+        let committed: serde_json::Value = crate::bindings::from_js(committed).unwrap();
+        assert_eq!(committed["gql"]["data"], json!({"Account": []}));
+        client.close().await.unwrap();
+    }
 }

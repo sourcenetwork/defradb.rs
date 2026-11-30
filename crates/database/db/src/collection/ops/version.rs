@@ -26,14 +26,35 @@ impl<S: Store> crate::database::DB<S> {
         context: &defra_core::RequestContext,
         version_id: &str,
     ) -> Result<()> {
-        self.check_node_access_as(context, acp::nac::NodePermission::CollectionPatch)
+        let txn = self.new_txn(false).await?;
+        let target = self
+            .stage_active_collection_version(&txn, context, version_id)
             .await?;
+        txn.commit().await?;
+        tracing::info!(
+            collection_name = %target.name,
+            version_id = %version_id,
+            "Set active collection version"
+        );
+        self.settle_owed_reindexes_after_commit().await;
+        Ok(())
+    }
+
+    pub(crate) async fn stage_active_collection_version(
+        &self,
+        txn: &DbTxn<S>,
+        context: &defra_core::RequestContext,
+        version_id: &str,
+    ) -> Result<CollectionVersion> {
+        self.check_node_access_in_txn(
+            context,
+            txn.acpstore()?,
+            acp::nac::NodePermission::CollectionPatch,
+        )
+        .await?;
         if version_id.is_empty() {
             return Err(Error::CollectionVersionIDEmpty);
         }
-
-        // Load the target collection from persistent store by version_id
-        let txn = self.new_txn(false).await?;
 
         // Extract the target schema and perform all systemstore operations in a block
         // so the systemstore reference is dropped before calling txn.commit()
@@ -219,23 +240,15 @@ impl<S: Store> crate::database::DB<S> {
 
         let collection =
             Collection::load_index_actions(target_schema.clone(), &txn.systemstore()?).await?;
+        if txn.is_explicit() {
+            txn.cache_collection(collection.clone());
+        }
         let cache = std::sync::Arc::clone(&self.collections);
         let registered_name = name.clone();
         txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
             cache.publish_named(&registered_name, collection, &[]);
         })))?;
-        txn.commit().await?;
-
-        tracing::info!(
-            collection_name = %name,
-            version_id = %version_id,
-            "Set active collection version"
-        );
-
-        // After switching the active version, rebuild the indexes the switch owes.
-        self.settle_owed_reindexes_after_commit().await;
-
-        Ok(())
+        Ok(target_schema)
     }
 
     /// Get a collection by version ID from the cache.
@@ -481,6 +494,9 @@ impl<S: Store> crate::database::DB<S> {
         }
 
         if target_schema.is_active {
+            if txn.is_explicit() {
+                txn.uncache_collection(&name);
+            }
             txn.datastore()?
                 .project_document(&name, "")
                 .await

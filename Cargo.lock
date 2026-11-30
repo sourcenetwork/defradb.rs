@@ -3600,6 +3600,7 @@ dependencies = [
  "identity",
  "iroh",
  "js-sys",
+ "lens",
  "mantra-macros",
  "p2p",
  "query",

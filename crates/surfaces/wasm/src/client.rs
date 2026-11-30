@@ -3,6 +3,8 @@
 //! Provides a high-level API for browser applications to interact with DefraDB.
 //! This wraps the `db` crate's `DB` type with a JavaScript-friendly interface.
 
+mod collection_ops;
+
 use std::sync::Arc;
 
 use wasm_bindgen::prelude::*;
