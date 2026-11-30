@@ -42,6 +42,9 @@ pub struct NodeSpec {
     pub nac_owner: Option<u64>,
     /// The node's admission limits, if not the defaults.
     pub admission: Option<crate::actions::AdmissionSpec>,
+    /// The collection whose reads the node's app read validator refuses; the
+    /// node runs on iroh, the only transport that takes access hooks.
+    pub refused_reads: Option<String>,
     /// The node's connection manager, if not the default.
     pub connection_manager: Option<crate::actions::ConnectionManagerSpec>,
     /// The `resolv.conf` text the node's libp2p DNS layers read in place of
@@ -397,7 +400,7 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
     if let Some(dir) = &spec.dir {
         builder = builder.data_path(dir.path());
     }
-    if spec.network && spec.iroh_network {
+    if (spec.network && spec.iroh_network) || spec.refused_reads.is_some() {
         builder = builder.with_p2p(defra_node::P2PConfig {
             bind_addr: Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
             relay_mode: p2p::iroh::IrohRelayModeConfig::Disabled,
@@ -421,6 +424,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
             libp2p.sync.rate_limit_rate = limits.rate_limit_rate;
             if let Some(bytes) = limits.deferral_peer_bytes {
                 libp2p.sync.gossip_deferral_peer_bytes = bytes;
+            }
+            if let Some(max) = limits.max_doc_sync_request_doc_ids {
+                libp2p.sync.max_doc_sync_request_doc_ids = max;
             }
         }
         if let Some(manager) = &spec.connection_manager {
@@ -448,6 +454,12 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
         builder = builder.with_http(config);
     } else if let Some((ttl, tick)) = spec.txn_ttl {
         builder = builder.with_transaction_idle_timeout(ttl, tick);
+    }
+    if let Some(collection) = &spec.refused_reads {
+        let validator = crate::refused_reads::RefusedReads::new(collection.clone());
+        builder = builder.with_access_hooks(
+            defra_node::AccessHooks::default().with_read_validator(Arc::new(validator)),
+        );
     }
     if let Some(retries) = spec.max_txn_retries {
         builder = builder.with_max_txn_retries(retries);
@@ -526,6 +538,9 @@ fn pinc_transport(
         config.sync.rate_limit_rate = limits.rate_limit_rate;
         if let Some(bytes) = limits.deferral_peer_bytes {
             config.sync.gossip_deferral_peer_bytes = bytes;
+        }
+        if let Some(max) = limits.max_doc_sync_request_doc_ids {
+            config.sync.max_doc_sync_request_doc_ids = max;
         }
     }
     builder.with_pinc(config)

@@ -6,6 +6,7 @@
 mod fetch;
 pub mod migration;
 mod migration_cache;
+mod probe;
 mod scan;
 pub mod stream;
 mod vector;
@@ -184,8 +185,28 @@ impl<S: Store + 'static> DocFetcher for LensedAutoCommitFetcher<S> {
         self.get_by_index_scan_impl(collection_name, params).await
     }
 
+    async fn get_by_index_prefix_with_values(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        prefix_values: &[document::NormalValue],
+    ) -> query::error::Result<Option<Vec<query::fetcher::IndexScanEntry>>> {
+        self.get_by_index_prefix_with_values_impl(collection_name, index_name, prefix_values)
+            .await
+    }
+
     fn supports_index_queries(&self) -> bool {
         true
+    }
+
+    async fn index_prefix_entries(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        prefixes: &[Vec<document::NormalValue>],
+    ) -> query::error::Result<Option<Vec<Vec<query::fetcher::IndexEntryValues>>>> {
+        self.index_prefix_entries_impl(collection_name, index_name, prefixes)
+            .await
     }
 
     async fn estimate_index_scan(

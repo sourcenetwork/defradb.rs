@@ -53,16 +53,16 @@
 \*
 \*   | Model              | Rust                                                     |
 \*   |--------------------|----------------------------------------------------------|
-\*   | Subscribe          | Node::subscribe in topics.rs: mark raw, add to the       |
+\*   | Subscribe          | Node::subscribe in crates/database/p2p/src/pinc/topics.rs: mark raw, add to the |
 \*   |                    | subscribed set, then ep.join                             |
 \*   | Unsubscribe        | Node::unsubscribe: out of the set, the hold ends, then   |
 \*   |                    | Node::leave                                              |
 \*   | MarkRaw (RED)      | the raw mark made after the join                         |
 \*   | Hold               | Node::hold_fanout, called by Node::publish: the topic    |
 \*   |                    | into the fanout map, joined if new and not subscribed    |
-\*   | Expire             | Node::expire_fanout from sweep_loop in endpoint.rs: out  |
+\*   | Expire             | Node::expire_fanout from sweep_loop in crates/database/p2p/src/pinc/endpoint.rs: out |
 \*   |                    | of the map, ep.leave unless subscribed                   |
-\*   | Link, Unlink       | Node::connected / Node::disconnected in endpoint.rs      |
+\*   | Link, Unlink       | Node::connected / Node::disconnected in crates/database/p2p/src/pinc/endpoint.rs |
 \*   | Publish            | ep.publish, and pinc's hub pushing to the members        |
 \*   | inflight           | what the hub pushed and pinc queued as events            |
 \*   | Deliver            | Node::topic_events and Node::delivery: the subscribed    |

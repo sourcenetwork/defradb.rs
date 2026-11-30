@@ -5,7 +5,7 @@
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use document::{CommitRow, Document};
+use document::{CommitRow, Document, NormalValue};
 use identity::Did;
 use rapidhash::{HashMapExt, RapidHashMap};
 use storage::corekv::MaybeSendSync;
@@ -66,6 +66,13 @@ impl FetchByIdsResult {
     }
 }
 
+/// One index entry: the document it points to and the values it indexes, in field order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IndexEntryValues {
+    pub doc_short_id: u64,
+    pub values: Vec<document::NormalValue>,
+}
+
 /// Result of an index scan, including raw fetch count and deduplicated document IDs.
 ///
 /// For array-indexed fields, the same document can appear multiple times in the index
@@ -79,6 +86,13 @@ pub struct IndexScanResult {
     /// Raw number of index entries fetched (before deduplication)
     raw_fetches: u64,
     doc_short_ids: Option<Vec<u64>>,
+}
+
+/// One document named by an index entry, with the indexed values that named it.
+#[derive(Debug, Clone)]
+pub struct IndexScanEntry {
+    pub doc_id: String,
+    pub values: Vec<NormalValue>,
 }
 
 impl IndexScanResult {
@@ -507,6 +521,32 @@ pub trait DocFetcher: MaybeSendSync {
         Err(crate::error::QueryError::execution(
             "Index-based queries are not supported by this fetcher".to_string(),
         ))
+    }
+
+    /// For each prefix, the entries of `index_name` whose leading values equal
+    /// it, read from the index alone in one call; `None` when this fetcher
+    /// can't read entries.
+    async fn index_prefix_entries(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        prefixes: &[Vec<document::NormalValue>],
+    ) -> Result<Option<Vec<Vec<IndexEntryValues>>>> {
+        let _ = (collection_name, index_name, prefixes);
+        Ok(None)
+    }
+
+    /// Read the documents under an index prefix together with their indexed
+    /// values. Callers that need one field from many entries can then avoid a
+    /// separate index seek for every document. String keys can be returned
+    /// as raw UTF-8 bytes by the storage index.
+    async fn get_by_index_prefix_with_values(
+        &self,
+        _collection_name: &str,
+        _index_name: &str,
+        _prefix_values: &[NormalValue],
+    ) -> Result<Option<Vec<IndexScanEntry>>> {
+        Ok(None)
     }
 
     /// Check if this fetcher supports index-based queries.
