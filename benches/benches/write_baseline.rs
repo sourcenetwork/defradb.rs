@@ -20,7 +20,7 @@ mod common;
 #[path = "write_baseline/workload.rs"]
 mod workload;
 use common::{counts, git, positive};
-use workload::{Measurement, Scenario};
+use workload::Measurement;
 
 fn metrics(sample: &Measurement) -> Vec<(&'static str, &'static str, bool, f64)> {
     let before = sample.retries_before;
