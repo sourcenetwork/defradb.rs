@@ -1925,6 +1925,48 @@ mod tests {
         })
         .unwrap();
     }
+
+    #[test]
+    fn doc_sync_request_eviction_is_counted() {
+        workers::block_on(async {
+            let store = Arc::new(RegolithStore::in_memory().unwrap());
+            let blockstore = Arc::new(DefraBlockstore::new(store, true));
+            let (coordinator, _events) = SyncCoordinator::new(
+                TestTransport::new(),
+                blockstore,
+                crate::network::test_network(),
+                SyncConfig::default(),
+            )
+            .await
+            .expect("coordinator");
+            let peer = PeerId::new("source-peer".to_string());
+            let track = |index: usize| {
+                let mut request = DocSyncRequest::new(vec!["parent".to_string()]);
+                request.message_id = format!("doc-sync-{index}");
+                coordinator.track_doc_sync_request(&peer, &request);
+            };
+            let bound = crate::sync::doc_sync_continuation::MAX_TRACKED_DOC_SYNC_REQUESTS;
+
+            (0..bound).for_each(track);
+            assert_eq!(
+                coordinator
+                    .sync_status()
+                    .await
+                    .doc_sync_requests_evicted_total,
+                0
+            );
+
+            track(bound);
+            assert_eq!(
+                coordinator
+                    .sync_status()
+                    .await
+                    .doc_sync_requests_evicted_total,
+                1
+            );
+        })
+        .unwrap();
+    }
 }
 
 #[cfg(test)]

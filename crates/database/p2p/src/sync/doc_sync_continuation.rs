@@ -12,7 +12,7 @@ use crate::transport::PeerId;
 
 pub(crate) const MAX_DOC_SYNC_CONTINUATION_PAGES: u32 = 1024;
 const DOC_SYNC_EXPECTATION_TTL: Duration = Duration::from_secs(60);
-const MAX_TRACKED_DOC_SYNC_REQUESTS: usize = 256;
+pub(crate) const MAX_TRACKED_DOC_SYNC_REQUESTS: usize = 256;
 
 /// What the requester expects the server to answer for one DocSync request.
 #[derive(Debug, Clone, PartialEq, Eq)]
