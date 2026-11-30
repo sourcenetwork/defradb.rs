@@ -23,6 +23,7 @@ use schema::{CType, CollectionVersion};
 use storage::corekv::Store;
 
 use crate::chunk::hash::distinct;
+use crate::chunk::owner::ChunkOwner;
 use crate::chunk::split::split;
 use crate::collection::Collection;
 use crate::database::DB;
@@ -39,6 +40,7 @@ fn json(doc: &Document) -> Option<serde_json::Value> {
 
 /// The chunk documents one field's new text needs.
 pub(crate) struct FieldChunks {
+    collection: String,
     field: String,
     chunk_collection: String,
     chunks: Vec<(String, String)>,
@@ -89,6 +91,7 @@ pub(crate) fn plan_chunks(
             .field_by_name(field)
             .is_some_and(|field| field.crdt_type == CType::Text);
         let plan = FieldChunks {
+            collection: schema.name.clone(),
             field: field.to_string(),
             chunk_collection: chunked.collection(&schema.name),
             chunks,
@@ -180,15 +183,26 @@ where
         let mut missing = Vec::new();
         let mut first_miss = None;
         for plan in plans {
+            let owner = ChunkOwner {
+                collection: &plan.collection,
+                field: &plan.field,
+                doc_id: parent_doc_id,
+            };
             let source = links
                 .iter()
                 .find(|link| link.name == plan.field)
                 .map(|link| link.link);
-            let target = self.open(&plan.chunk_collection).await?;
+            let target = self
+                .open(&plan.chunk_collection)
+                .await
+                .map_err(|error| owner.name_in(error))?;
             let planned: RapidHashSet<&str> =
                 plan.chunks.iter().map(|(_, hash)| hash.as_str()).collect();
             // TODO(https://github.com/sourcenetwork/defradb.rs/issues/3381): reuse trusts the vector of a chunk any peer sent.
-            let stored = target.stored_of(parent_doc_id).await?;
+            let stored = target
+                .stored_of(parent_doc_id)
+                .await
+                .map_err(|error| owner.name_in(error))?;
             let settled = target
                 .settle(
                     parent_doc_id,
@@ -197,14 +211,19 @@ where
                     source.as_ref(),
                     source.as_ref(),
                 )
-                .await?;
+                .await
+                .map_err(|error| owner.name_in(error))?;
             let mut docs = Vec::new();
             for (text, hash) in plan.chunks {
                 if settled.held.contains(&hash) {
                     continue;
                 }
-                let mut doc = Self::chunk_document(&target, parent_doc_id, text, hash.clone())?;
-                let named = match self.imported_source(&target, parent_doc_id, &hash)? {
+                let mut doc = Self::chunk_document(&target, parent_doc_id, text, hash.clone())
+                    .map_err(|error| owner.name_in(error))?;
+                let named = match self
+                    .imported_source(&target, parent_doc_id, &hash)
+                    .map_err(|error| owner.name_in(error))?
+                {
                     // The commit is the backup's, so the chunk must not wait for it to merge here.
                     Some(named) => {
                         crate::docid::map::set_block_doc_id_mapping(
@@ -213,21 +232,31 @@ where
                             parent_doc_id,
                         )
                         .await
-                        .map_err(|e| QueryError::execution(e.to_string()))?;
+                        .map_err(|e| owner.name_in(QueryError::execution(e.to_string())))?;
                         named
                     }
                     None => source.ok_or_else(|| {
-                        QueryError::execution(format!("parent block has no {} link", plan.field))
+                        owner.name_in(QueryError::execution("parent block has no field link"))
                     })?,
                 };
                 crate::chunk::source::set_source(&mut doc, &named)
-                    .map_err(|e| QueryError::execution(e.to_string()))?;
-                if let Some(miss) = self.embed(&target, &mut doc)? {
+                    .map_err(|e| owner.name_in(QueryError::execution(e.to_string())))?;
+                if let Some(miss) = self
+                    .embed(&target, &mut doc)
+                    .map_err(|error| owner.name_in(error))?
+                {
                     first_miss.get_or_insert(miss);
                 }
                 docs.push((doc, hash));
             }
-            missing.push((target, settled.delete, plan.encrypt, docs));
+            missing.push((
+                plan.collection,
+                plan.field,
+                target,
+                settled.delete,
+                plan.encrypt,
+                docs,
+            ));
         }
         // TODO(https://github.com/sourcenetwork/defradb.rs/issues/3380): one deadline bounds the whole wave.
         // On a miss nothing is written; every miss is noted for one wave.
@@ -235,15 +264,25 @@ where
             return Err(QueryError::NeedsInput(miss));
         }
         let mut written = Vec::new();
-        for (target, unneeded, encrypt, docs) in missing {
+        for (collection, field, target, unneeded, encrypt, docs) in missing {
+            let owner = ChunkOwner {
+                collection: &collection,
+                field: &field,
+                doc_id: parent_doc_id,
+            };
             for doc_short_id in unneeded {
-                written.extend(self.delete(&target, doc_short_id).await?);
+                written.extend(
+                    self.delete(&target, doc_short_id)
+                        .await
+                        .map_err(|error| owner.name_in(error))?,
+                );
             }
             for (doc, hash) in docs {
-                written.push(
-                    self.create(&target, parent_doc_id, doc, hash, encrypt)
-                        .await?,
-                );
+                let write = self
+                    .create(&target, parent_doc_id, doc, hash, encrypt)
+                    .await
+                    .map_err(|error| owner.name_in(error))?;
+                written.push(write);
             }
         }
         Ok(written)
@@ -257,14 +296,31 @@ where
     ) -> Result<Vec<DerivedWrite>> {
         let mut written = Vec::new();
         for chunked in &parent.chunked_fields {
-            let target = self.open(&chunked.collection(&parent.name)).await?;
-            for doc_short_id in target.chunks_of(parent_doc_id).await? {
-                if let Some(write) = self.delete(&target, doc_short_id).await? {
-                    written.push(write);
-                }
-            }
+            let owner = ChunkOwner {
+                collection: &parent.name,
+                field: &chunked.field_name,
+                doc_id: parent_doc_id,
+            };
+            self.delete_field(&owner, &chunked.collection(&parent.name), &mut written)
+                .await
+                .map_err(|error| owner.name_in(error))?;
         }
         Ok(written)
+    }
+
+    async fn delete_field(
+        &self,
+        owner: &ChunkOwner<'_>,
+        chunk_collection: &str,
+        written: &mut Vec<DerivedWrite>,
+    ) -> Result<()> {
+        let target = self.open(chunk_collection).await?;
+        for doc_short_id in target.chunks_of(owner.doc_id).await? {
+            if let Some(write) = self.delete(&target, doc_short_id).await? {
+                written.push(write);
+            }
+        }
+        Ok(())
     }
 }
 
