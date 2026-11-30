@@ -106,34 +106,30 @@ pub struct NodeInitOptions {
     /// HTTP idle timeout in milliseconds. Not supported yet.
     pub http_idle_timeout_ms: i64,
 
-    /// Document ACP: "local" (default). Go's "remote" is not supported, and
-    /// neither are the `remote_dac_` and `vera_` fields that configure it.
-    /// Those fields stay because fields are only ever appended: callers
-    /// built against this layout, Go's rustffi test client among them, name
-    /// them, and setting one fails `defra_node_new`.
+    /// Document ACP: "local" (default). The legacy remote ACP fields
+    /// remain part of the C API and must be unset.
     pub document_acp_type: *const c_char,
     /// Separate document ACP store path. Not supported: document ACP lives
     /// in the node's store.
     pub document_acp_path: *const c_char,
-    /// Remote document ACP log ID. Not supported.
+    /// Unsupported remote ACP option. Leave null or pass an empty string.
     pub remote_dac_log_id: *const c_char,
-    /// Remote document ACP gRPC address. Not supported.
+    /// Unsupported remote ACP option. Leave null or pass an empty string.
     pub remote_dac_grpc_address: *const c_char,
-    /// Remote document ACP CometBFT RPC address. Not supported.
+    /// Unsupported remote ACP option. Leave null or pass an empty string.
     pub remote_dac_comet_rpc_address: *const c_char,
 
     /// Separate node ACP store path. Not supported: node ACP lives in the
     /// node's store.
     pub node_acp_path: *const c_char,
 
-    /// Remote document ACP chain ID. Not supported.
+    /// Unsupported remote ACP option. Leave null or pass an empty string.
     pub vera_chain_id: *const c_char,
-    /// Remote document ACP signer key bytes. Not supported.
+    /// Unsupported remote ACP option. Leave null.
     pub vera_signer_key: *const u8,
-    /// Length of `vera_signer_key` in bytes.
+    /// Unsupported remote ACP option. Leave zero.
     pub vera_signer_key_len: c_int,
-    /// Reserved, so the struct has no padding: leave it zero. It never
-    /// becomes a field; new fields go after the struct's last one.
+    /// Reserved padding. Leave zero.
     pub _reserved3: u32,
     /// P2P transport: "libp2p" (default) or "iroh".
     pub p2p_transport: *const c_char,

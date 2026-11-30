@@ -407,3 +407,9 @@ The first upsert of a score creates one document using the add input, setting it
 - **Scenarios:** ["mutation::branchable_batch::a_subscriber_receives_every_aliased_create"]
 
 With a peer subscribed to a branchable collection, a GraphQL mutation with three aliased creates returns the three named results. The writer and subscriber both read all three documents once, with the same document IDs.
+# `defra.net.transfer.large_car`: A CAR reply carries a document larger than the old 16 MiB collector bound
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["net::large_block::two_values_larger_than_the_old_reply_budget_replicate", "net::large_block::two_immutable_values_larger_than_the_old_reply_budget_replicate", "net::large_block::one_value_larger_than_the_old_reply_budget_replicates"]
+
+A Rust peer collects up to 60 MiB of block payload for a CAR reply inside the bounded 64 MiB stream budget the host and Iroh transports already use. A document with two String values that together exceed 16 MiB reaches a replica added with `AddReplicator` intact, whether the values are mutable or share one `@immutable` block. A document with one String value larger than 16 MiB also replicates. A document whose total CAR payload exceeds 60 MiB still requires continuation to replicate; #3569 tracks that work.
