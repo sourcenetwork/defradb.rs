@@ -275,16 +275,13 @@ impl<'held> Settling<'held> {
     fn settle(&mut self) -> bool {
         self.settled = true;
         if !self.switched {
-            // The node holds the certificate this switch accepted, so a
-            // refused one of another term or holder records nothing.
             self.switched = self.slot.node.as_ref().is_some_and(|node| {
-                node.term_certificate()
-                    .is_some_and(|held| held.change == self.committed)
-                    && match &self.target {
-                        HostDevice::Active { .. } => node.export().is_ok(),
-                        HostDevice::Backup { .. } => node.export().is_err(),
-                        HostDevice::Alone => true,
-                    }
+                committed(
+                    node.term_certificate().as_ref(),
+                    node.export().is_ok(),
+                    &self.committed,
+                    &self.target,
+                )
             });
         }
         let running = settle(&mut self.slot, self.target.clone(), self.switched);
@@ -317,6 +314,26 @@ impl Drop for Settling<'_> {
     }
 }
 
+/// Whether a node that holds `held` and can (`exports`) or cannot export
+/// key material runs as the switch to `target` that accepted `change`
+/// left it: it holds that certificate and runs in that role. A refused
+/// certificate of any term or holder records nothing, also one whose term
+/// is at or below the node's (proofs/tla/EmbeddedVeraSwitch.tla,
+/// MatchesHeld).
+fn committed(
+    held: Option<&TermCertificate>,
+    exports: bool,
+    change: &TermChange,
+    target: &HostDevice,
+) -> bool {
+    held.is_some_and(|held| held.change == *change)
+        && match target {
+            HostDevice::Active { .. } => exports,
+            HostDevice::Backup { .. } => !exports,
+            HostDevice::Alone => true,
+        }
+}
+
 /// Whether the slot's node still runs after a switch ended, however it
 /// ended; one that does not leaves the slot, which then names `target`, the
 /// device the switch was heading to. A switch that `switched` runs its node
@@ -324,11 +341,14 @@ impl Drop for Settling<'_> {
 /// node running as it was (proofs/tla/EmbeddedVeraSwitch.tla, ClearsHalted
 /// and RecordsTarget).
 ///
-/// Vera stops the node before it starts the next one in its place, and a
-/// node it stopped, or whose start failed, is left halted: its exit has
-/// been taken, so asking for it completes at once. A running node's exit
-/// is still to come. A halted node is dropped unpolled again, as a
-/// completed exit must not be awaited twice.
+/// Vera stops the node before it starts the next one in its place. A
+/// switch that failed or was dropped once Vera began that stop leaves the
+/// node marked as interrupted, and its exit then completes at once
+/// (`EmbeddedNode::failed` in vera.rs), whether or not the thread it was
+/// stopping or starting has ended: that thread was told to stop, and
+/// [`HostedNode::stop`] waits for it by the directory's lock. A running
+/// node's exit is still to come. A node whose exit completed is dropped
+/// unpolled again, as a completed exit must not be awaited twice.
 pub(super) fn settle(slot: &mut Slot, target: HostDevice, switched: bool) -> bool {
     let running = slot
         .node
@@ -395,3 +415,6 @@ fn following(device: &HostDevice, holder: &[u8]) -> HostDevice {
 fn running(slot: &Slot) -> Result<&EmbeddedNode, HostError> {
     slot.node.as_ref().ok_or(HostError::NotRunning)
 }
+
+#[cfg(test)]
+mod tests;

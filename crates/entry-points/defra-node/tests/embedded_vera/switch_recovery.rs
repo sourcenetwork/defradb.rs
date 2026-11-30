@@ -262,48 +262,71 @@ fn a_failed_take_over_is_completed_in_place() {
     .unwrap();
 }
 
-/// Dropping an in-flight switch leaves the device slot recoverable.
+/// A caller that drops a take-over once the backup it replaces has stopped
+/// finds the slot settled: empty and naming the take-over's device, which
+/// completes the switch, or holding the new node in the role it runs.
 #[test]
 #[mantra_macros::req_test("defra.acp.vera_embedded_switching")]
 fn a_dropped_switch_leaves_a_recoverable_slot() {
     workers::block_on(async {
         let edge = edge::testing::edge();
-        let mut dropped = false;
-        for delay in [100, 300] {
-            let stranded = stranded().await;
-            let hosted = vera(&stranded.phone);
-            {
-                let switching = hosted.take_over(
-                    stranded.deployment.keys().clone(),
-                    stranded.certificate.clone(),
-                );
-                let timer = edge.sleep(Duration::from_millis(delay));
-                futures::pin_mut!(switching, timer);
-                match futures::future::select(switching, timer).await {
-                    futures::future::Either::Left((result, _)) => result.expect("take-over"),
-                    futures::future::Either::Right(_) => dropped = true,
+        let stranded = stranded().await;
+        let hosted = vera(&stranded.phone);
+        let probe = hosted.transport(Duration::from_secs(1));
+        probe
+            .call("vera_nodeStatus", Value::Null, 4096)
+            .await
+            .expect("the backup serves");
+        {
+            let switching = hosted.take_over(
+                stranded.deployment.keys().clone(),
+                stranded.certificate.clone(),
+            );
+            // The backup's method table closes as its thread ends: after the
+            // take-over accepted the certificate and told the backup to stop,
+            // and before it points the transports at the node it starts.
+            let halted = async {
+                while probe
+                    .call("vera_nodeStatus", Value::Null, 4096)
+                    .await
+                    .is_ok()
+                {
+                    edge.sleep(Duration::from_millis(2)).await;
+                }
+            };
+            let halted = edge.timeout(PATIENCE, halted);
+            futures::pin_mut!(switching, halted);
+            match futures::future::select(switching, halted).await {
+                futures::future::Either::Left((switched, _)) => {
+                    panic!("the take-over ended before the backup stopped: {switched:?}")
+                }
+                futures::future::Either::Right((halted, _)) => {
+                    halted.expect("the backup stops for the take-over");
                 }
             }
-
-            match hosted.term().await {
-                Err(HostError::NotRunning) => {
-                    hosted
-                        .complete_switch()
-                        .await
-                        .expect("recover dropped switch");
-                }
-                Ok(_) => {
-                    assert_eq!(
-                        hosted.is_active().await,
-                        hosted.export().await.is_ok(),
-                        "the slot must name the running node's role"
-                    );
-                }
-                Err(error) => panic!("could not inspect the slot: {error}"),
-            }
-            stranded.phone.shutdown().await.expect("phone shutdown");
         }
-        assert!(dropped, "at least one take-over must still be in progress");
+
+        match hosted.term().await {
+            Err(HostError::NotRunning) => hosted
+                .complete_switch()
+                .await
+                .expect("the dropped take-over is completed"),
+            Ok(_) => {}
+            Err(error) => panic!("could not inspect the slot: {error}"),
+        }
+        assert!(
+            hosted.is_active().await,
+            "the slot names the take-over's role"
+        );
+        assert!(
+            hosted.export().await.is_ok(),
+            "the node runs as the active device"
+        );
+        assert_eq!(
+            hosted.term().await.expect("the node runs"),
+            stranded.certificate.change.term
+        );
+        stranded.phone.shutdown().await.expect("phone shutdown");
     })
     .unwrap();
 }
