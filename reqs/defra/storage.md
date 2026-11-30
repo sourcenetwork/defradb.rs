@@ -436,7 +436,7 @@ A document created in an explicit transaction whose commit answered success read
 # `defra.txn.commit_outcome.not_committed`: A refused commit leaves nothing and says `aborted`
 
 - **Parents:** ["defra.txn.commit_outcome"]
-- **Scenarios:** ["txn::commit_outcome::a_conflict_refusal_leaves_nothing_and_reports_aborted"]
+- **Scenarios:** ["txn::commit_outcome::a_conflict_refusal_leaves_nothing_and_reports_aborted", "txn::commit_outcome::a_before_commit_refusal_leaves_nothing_and_reports_aborted"]
 
 A commit refused before anything is durable (a write conflict, a unique-index violation, a validation or ACP refusal, any error before the storage commit, or a storage refusal regolith documents as applying nothing: a stall, a closed store, a content mismatch, a panicking callback) answers `"outcome": "aborted"`, and none of its writes is visible. Every commit failure that is not `indeterminate` below is such a refusal: it keeps its HTTP status and text and carries `"outcome": "aborted"`, as `GET /api/v0/tx/{id}` then does. A store latched by an earlier failed log sync refuses every later commit with that I/O error, and such a refusal is reported `indeterminate`, the safe side. A commit that loses a write conflict answers HTTP 409 with `{"error": "transaction conflict. Please retry", "outcome": "aborted"}`, and the CLI exits with status 3. `GET /api/v0/tx/{id}` then answers `{"outcome": "aborted"}`.
 
@@ -464,7 +464,7 @@ The HTTP client sends a request other than GET (a commit, a REST write, any `POS
 # `defra.txn.commit_outcome.cli_exit`: The CLI's exit status names the outcome
 
 - **Parents:** ["defra.txn.commit_outcome"]
-- **Scenarios:** ["txn::commit_outcome::a_conflict_refusal_leaves_nothing_and_reports_aborted", "txn::commit_outcome::an_injected_io_failure_at_commit_reports_indeterminate", "txn::commit_outcome::a_commit_on_a_finished_transaction_reports_retained_status"]
+- **Scenarios:** ["txn::commit_outcome::a_conflict_refusal_leaves_nothing_and_reports_aborted", "txn::commit_outcome::a_before_commit_refusal_leaves_nothing_and_reports_aborted", "txn::commit_outcome::an_injected_io_failure_at_commit_reports_indeterminate", "txn::commit_outcome::a_commit_on_a_finished_transaction_reports_retained_status"]
 
 `defradb client` exits 0 on success, 1 for an error with no commit outcome (as Go's does for every error), 3 when the server answered `"outcome": "aborted"` and 4 when it answered `"outcome": "indeterminate"`. Status 2 stays clap's usage error. Every failure still prints `Error: <message>` on stderr.
 

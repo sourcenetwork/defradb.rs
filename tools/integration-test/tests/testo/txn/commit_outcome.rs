@@ -144,6 +144,36 @@ fn a_conflict_refusal_leaves_nothing_and_reports_aborted() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.txn.commit_outcome.not_committed")]
+#[mantra_macros::req_test("defra.txn.commit_outcome.cli_exit")]
+fn a_before_commit_refusal_leaves_nothing_and_reports_aborted() {
+    TestCase {
+        client_types: Some(RUST_CLIENTS),
+        ..TestCase::from_actions(vec![
+            add_collection(),
+            TxnBegin::default().into(),
+            add_in(0, "Shahzad"),
+            ArmCommitFault {
+                txn: 0,
+                fault: CommitFault::BeforeCommit,
+                ..Default::default()
+            }
+            .into(),
+            TxnCommit {
+                txn: 0,
+                expected_error: Some("injected before-commit refusal".into()),
+                expected_commit_outcome: Some("aborted".into()),
+                expected_exit_code: Some(3),
+                ..Default::default()
+            }
+            .into(),
+            users(json!([])),
+        ])
+    }
+    .execute();
+}
+
+#[test]
 #[mantra_macros::req_test("defra.txn.commit_outcome.indeterminate")]
 #[mantra_macros::req_test("defra.txn.commit_outcome.cli_exit")]
 fn an_injected_io_failure_at_commit_reports_indeterminate() {

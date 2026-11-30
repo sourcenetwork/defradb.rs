@@ -16,6 +16,7 @@ default = ["p2p", "native", "wasmtime-runtime"]
 p2p = ["dep:libp2p", "p2p/libp2p-transport"]
 native = ["events/channel", "acp/native"]
 wasmtime-runtime = ["lens/wasmtime-runtime"]
+testing = []
 
 [lib]
 bench = false
