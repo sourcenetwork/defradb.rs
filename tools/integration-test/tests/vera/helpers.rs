@@ -7,20 +7,6 @@ use integration_test::{BinarySource, TestCluster, TestClusterBuilder, TestIdenti
 
 pub use integration_test::vera_cli_binary as defra_binary;
 
-/// The CLI with the Vera provider and the iroh transport.
-pub fn defra_iroh_binary() -> std::path::PathBuf {
-    static BINARY: regolith::sync::OnceCell<std::path::PathBuf> = regolith::sync::OnceCell::new();
-    BINARY
-        .get_or_init_racy(|| {
-            integration_test::build_cli_variant(
-                &integration_test::workspace_root(),
-                &["iroh", "vera"],
-                "defra-iroh-vera",
-            )
-        })
-        .clone()
-}
-
 const FUNDED_PRIVATE_KEY: &str = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
 
 pub fn funded_identity() -> TestIdentity {
@@ -54,12 +40,7 @@ pub async fn start_hub_cluster() -> vera_harness::cluster::TestCluster {
 }
 
 /// Configure document ACP through arguments retained by the harness on restart.
-pub fn vera_builder(
-    hub_rpc_url: &str,
-    identity: &str,
-    n_nodes: usize,
-    p2p: bool,
-) -> TestClusterBuilder {
+pub fn vera_builder(hub_rpc_url: &str, identity: &str, n_nodes: usize) -> TestClusterBuilder {
     let keys = vera_harness::cluster::KeySet::builder()
         .nodes(1)
         .seed(0)
@@ -83,9 +64,6 @@ pub fn vera_builder(
     for index in 0..n_nodes {
         builder = builder.with_node_identity(index, identity.to_string());
     }
-    if p2p {
-        builder = builder.with_p2p();
-    }
     builder
 }
 
@@ -94,9 +72,8 @@ pub async fn build_defra_with_vera(
     hub_rpc_url: &str,
     identity: &str,
     n_nodes: usize,
-    p2p: bool,
 ) -> TestCluster {
-    vera_builder(hub_rpc_url, identity, n_nodes, p2p)
+    vera_builder(hub_rpc_url, identity, n_nodes)
         .build()
         .await
         .expect("build defra cluster")

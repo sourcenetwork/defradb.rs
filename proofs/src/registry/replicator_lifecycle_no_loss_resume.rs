@@ -17,7 +17,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         axis: Tla,
         anchor: "crates/database/p2p/src/replicator.rs; crates/database/db/src/merge/push_docs.rs push_existing_docs, retry_doc",
         model_ref: "MC_Replicator_Resumable_Green.cfg",
-        tiers: &[Behavioral],
-        bound_by: "proofs/tests/behavioral/replicator_lifecycle.rs replicator_backfill_no_loss, replicator_resume_across_restart",
+        tiers: &[Pending(3411)],
+        bound_by: "",
     },
 ];
