@@ -473,15 +473,17 @@ where
             std::time::Duration::from_secs(5)
         };
 
-        p2p::rt::time::timeout(dial_timeout, self.transport.dial(&peer_id, direct_addrs))
-            .await
-            .map_err(|_| {
-                P2PError::transport(format!("failed to connect: timeout dialing {peer_id}"))
-            })?
-            .map_err(|error| match error {
-                p2p::error::Error::Unauthorized(message) => P2PError::unauthorized(message),
-                error => P2PError::transport(format!("failed to connect: {error}")),
-            })?;
+        // A caller named the peer: the dial lifts a `DisconnectPeers` of it.
+        p2p::rt::time::timeout(
+            dial_timeout,
+            self.transport.dial_explicit(&peer_id, direct_addrs),
+        )
+        .await
+        .map_err(|_| P2PError::transport(format!("failed to connect: timeout dialing {peer_id}")))?
+        .map_err(|error| match error {
+            p2p::error::Error::Unauthorized(message) => P2PError::unauthorized(message),
+            error => P2PError::transport(format!("failed to connect: {error}")),
+        })?;
 
         self.peer_addresses
             .insert(peer_id.to_string(), addr.to_string());
@@ -677,7 +679,7 @@ where
         // entry is still refreshed either way.
         if !self.is_transport_connected(&peer_id).await {
             self.transport
-                .dial(&peer_id, direct_addrs)
+                .dial_explicit(&peer_id, direct_addrs)
                 .await
                 .map_err(|error| {
                     P2PError::transport(format!("failed to connect to replicator peer: {error}"))

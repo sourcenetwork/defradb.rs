@@ -18,6 +18,7 @@ use tower_http::trace::TraceLayer;
 
 use query::executor::QueryExecutor;
 use query::rest::RestOperations;
+use query::txn::WriteOutcome;
 use query::QueryLimits;
 use serde_json::Map;
 
@@ -586,7 +587,7 @@ impl Server {
                                         "commit outcome unknown after {} milliseconds",
                                         limit.as_millis()
                                     ),
-                                    "outcome": "unknown",
+                                    "outcome": WriteOutcome::Unknown,
                                 })),
                             )
                                 .into_response()

@@ -95,7 +95,8 @@ fn a_peer_seen_once_is_dialed_by_id_alone() {
         })
         .await
         .unwrap();
-        a.transport.dial(&b.id, Vec::new()).await.unwrap();
+        // An explicit dial, as `ConnectPeers` sends: it lifts the disconnect.
+        a.transport.dial_explicit(&b.id, Vec::new()).await.unwrap();
         a.transport
             .poll_until_connected(&b.id, IO_TIMEOUT)
             .await
