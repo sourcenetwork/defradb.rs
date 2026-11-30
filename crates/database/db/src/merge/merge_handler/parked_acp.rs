@@ -24,9 +24,15 @@ use defra_core::thread_bounds::MaybeSendSync;
 use storage::corekv::Store;
 
 use crate::database::spawn::spawn_task;
-use crate::merge::governance::{WaitKey, SWEEP_BUDGET};
+use crate::merge::governance::{WaitKey, MAX_DEFERRED_COMPOSITES, REDRIVE_BUDGET, SWEEP_BUDGET};
 use crate::merge::merge_handler::policy_redrives::PolicyRedrives;
 use crate::merge::merge_handler::DbMergeHandler;
+
+/// How many budgets of re-drive one policy notice runs while released
+/// changes wait: enough to drain every change the index can hold, so a grant
+/// that releases more than one budget does not leave the rest to unrelated
+/// merge traffic.
+const REDRIVE_PASSES: usize = MAX_DEFERRED_COMPOSITES.div_ceil(REDRIVE_BUDGET);
 
 /// Releases what is parked under an object when this node changes the
 /// object's relationships, or when the home of a policy another deployment
@@ -73,7 +79,10 @@ where
         spawn_task(pool.as_ref(), "db::parked_acp_policy_redrive", async move {
             loop {
                 turn.released(handler.deferred.release_policy(&policy));
-                if handler.deferred.has_ready() {
+                for _ in 0..REDRIVE_PASSES {
+                    if !handler.deferred.has_ready() {
+                        break;
+                    }
                     handler.redrive_deferred().await;
                 }
                 if !turn.again() {
@@ -91,6 +100,7 @@ where
         let Some(handler) = self.handler.upgrade() else {
             return;
         };
+        self.redrives.forget(policy_id);
         let forgotten = handler.deferred.forget_policy(policy_id);
         if forgotten > 0 {
             tracing::warn!(
