@@ -14,6 +14,8 @@ mod held;
 mod release;
 mod restart;
 mod switch;
+#[cfg(test)]
+mod tests;
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -363,10 +365,14 @@ impl HostedNode {
     /// node the stop reached has been told to stop and finishes alone, and
     /// one a call still held is told to stop, by a task on the network
     /// runtime that waits one more stop deadline for the call to let go of
-    /// it. Stopping again waits only for a thread still running there.
+    /// it. Dropping the stop before it returns, as a cancelled
+    /// `Node::shutdown` does, leaves that same task, so a node the stop had
+    /// not reached is still told to stop. Stopping again waits only for a
+    /// thread still running there.
     pub async fn stop(&self) -> Result<(), HostError> {
         self.stopping.set();
         self.link.close();
+        let reaper = Reaper(Some(self));
         let stopped = async {
             let mut held = self.held.replace().await;
             let stopped = match held.node.take() {
@@ -379,24 +385,43 @@ impl HostedNode {
             stopped.and(released)
         };
         match self.edge.timeout(self.stop_deadline, stopped).await {
-            Ok(stopped) => stopped,
-            Err(edge::EdgeError::Deadline(_)) => {
-                // Nobody else would take a node left in the slot. The reaper
-                // gives up after one more stop deadline, so it holds up the
-                // network runtime's drain no longer; a node it did not reach,
-                // or that a closing runtime refused it, is told to stop when
-                // the host drops the slot.
-                let held = Arc::clone(&self.held);
-                let edge = self.edge.clone();
-                let deadline = self.stop_deadline;
-                drop(self.edge.spawn(async move {
-                    let reaped = async { drop(held.replace().await.node.take()) };
-                    drop(edge.timeout(deadline, reaped).await);
-                }));
-                Err(HostError::StopElapsed(self.stop_deadline))
+            Ok(stopped) => {
+                reaper.disarm();
+                stopped
             }
+            Err(edge::EdgeError::Deadline(_)) => Err(HostError::StopElapsed(self.stop_deadline)),
             Err(error) => Err(HostError::Runtime(error)),
         }
+    }
+}
+
+/// The stop's hand-over of the slot to a reaper on the network runtime,
+/// unless the stop returned what it waited for: at its deadline, and when
+/// its caller drops it first (proofs/tla/EmbeddedVeraSwitch.tla, Reaps).
+/// Nobody else would take a node left in the slot. The reaper gives up
+/// after one more stop deadline, so it holds up the network runtime's drain
+/// no longer; a node it did not reach, or that a closing runtime refused
+/// it, is told to stop when the host drops the slot.
+struct Reaper<'host>(Option<&'host HostedNode>);
+
+impl Reaper<'_> {
+    fn disarm(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Reaper<'_> {
+    fn drop(&mut self) {
+        let Some(host) = self.0.take() else {
+            return;
+        };
+        let held = Arc::clone(&host.held);
+        let edge = host.edge.clone();
+        let deadline = host.stop_deadline;
+        drop(host.edge.spawn(async move {
+            let reaped = async { drop(held.replace().await.node.take()) };
+            drop(edge.timeout(deadline, reaped).await);
+        }));
     }
 }
 
