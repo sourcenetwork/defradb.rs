@@ -463,6 +463,37 @@ impl<S: Store + 'static, B: blockstore::Blockstore + 'static> DbMergeHandler<S, 
         let block =
             Block::from_dag_cbor(block_data).map_err(|e| MergeError::BlockDecode(e.to_string()))?;
 
+        if matches!(
+            &block.delta,
+            CrdtDelta::CollectionDefinition(payload) if payload.is_local
+        ) {
+            return Ok(MergeOutcome::terminal_skip(
+                "local-only collection definitions are not replicated",
+            ));
+        }
+        if metadata.collection_id.is_some_and(|collection_id| {
+            self.db
+                .find_collection_by_id(collection_id)
+                .ok()
+                .flatten()
+                .is_some_and(|collection| collection.schema().is_local)
+        }) {
+            return Ok(MergeOutcome::terminal_skip(
+                "local-only collections are not replicated",
+            ));
+        }
+        if let Some(version_id) = block.delta.collection_version_id() {
+            if self
+                .db
+                .get_collection_by_version_id(version_id)?
+                .is_some_and(|collection| collection.schema().is_local)
+            {
+                return Ok(MergeOutcome::terminal_skip(
+                    "local-only collections are not replicated",
+                ));
+            }
+        }
+
         // Verify block signature (batch path). Clone metadata so we can
         // set verified_creator from the cryptographic verification result.
         let mut metadata = metadata.clone();

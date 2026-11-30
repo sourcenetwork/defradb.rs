@@ -93,6 +93,9 @@ impl Node {
             .map_err(Error::P2P)?;
 
         let failure_rx = db::merge::attach_failure_channel(&mut coordinator, 1024);
+        coordinator.set_collection_replication_policy(
+            defra_p2p_adapter::DbCollectionReplicationPolicy::new_arc(Arc::clone(&database)),
+        );
         let coordinator = Arc::new(coordinator);
         // Its durable registrations change on the database's worker pool.
         coordinator
@@ -213,9 +216,9 @@ impl Node {
 
         // A replication filter also judges pushes before their blocks are
         // fetched; the merge keeps its own check.
-        if let Some(gate) = db::receive_gate::DbReceiveGate::new(Arc::clone(&database)) {
-            coordinator.set_receive_gate(Arc::new(gate));
-        }
+        coordinator.set_receive_gate(Arc::new(db::receive_gate::DbReceiveGate::new(Arc::clone(
+            &database,
+        ))));
         // Receiver's re-arm loop (#1116 stage 2): dispatches due pending
         // roots at a tight cadence. Sibling of the resync sweep above.
         let coordinator_for_retry_clock = coordinator.clone();

@@ -53,6 +53,8 @@ pub struct CollectionJs<'a> {
     is_materialized: bool,
     #[serde(rename = "IsBranchable")]
     is_branchable: bool,
+    #[serde(rename = "IsLocal")]
+    is_local: bool,
     #[serde(rename = "IsEmbeddedOnly")]
     is_embedded_only: bool,
     #[serde(rename = "IsPlaceholder")]
@@ -166,6 +168,7 @@ impl<'a> From<&'a CollectionVersion> for CollectionJs<'a> {
             is_active: collection.is_active,
             is_materialized: collection.is_materialized,
             is_branchable: collection.is_branchable,
+            is_local: collection.is_local,
             is_embedded_only: collection.is_embedded_only,
             is_placeholder: collection.is_placeholder,
             vector_embeddings: &collection.vector_embeddings,

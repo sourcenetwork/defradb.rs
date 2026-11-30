@@ -443,6 +443,7 @@ impl<B: Blockstore + 'static> P2POperations for P2PAdapter<B> {
         let parsed = p2p::parse_multiaddr_with_peer_id(addr_str)
             .map_err(|error| P2PError::invalid_input(error.to_string()))?;
 
+        let explicit_collections = !collections.is_empty();
         let effective_collections = if collections.is_empty() {
             if let Some(ref pusher) = self.doc_pusher {
                 pusher.list_collections()?
@@ -454,6 +455,12 @@ impl<B: Blockstore + 'static> P2POperations for P2PAdapter<B> {
         } else {
             collections
         };
+        if explicit_collections {
+            crate::reject_explicit_local_collections(
+                self.doc_pusher.as_ref(),
+                &effective_collections,
+            )?;
+        }
         let effective_collections =
             crate::with_chunk_collections(self.doc_pusher.as_ref(), effective_collections)?;
 

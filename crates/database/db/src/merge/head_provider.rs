@@ -56,6 +56,13 @@ impl<S: Store + 'static> DocumentHeadProvider for DbHeadProvider<S> {
         else {
             return Ok(Vec::new());
         };
+        if self
+            .db
+            .find_collection_by_root_id(doc_ref.collection_short_id)
+            .is_some_and(|collection| collection.schema().is_local)
+        {
+            return Ok(Vec::new());
+        }
         let doc_short_id = doc_ref.doc_short_id;
 
         // Query composite heads with prefix /d/{doc_short_id}/C/
@@ -233,6 +240,15 @@ impl<S: Store + 'static> DocumentHeadProvider for DbHeadProvider<S> {
     }
 
     async fn get_collection_heads(&self, collection_id: &str) -> p2p::error::Result<Vec<Cid>> {
+        if self
+            .db
+            .find_collection_by_id(collection_id)
+            .ok()
+            .flatten()
+            .is_some_and(|collection| collection.schema().is_local)
+        {
+            return Ok(Vec::new());
+        }
         let txn = self.db.new_txn(true).await.map_err(|e| {
             p2p::error::Error::HeadProvider(format!("failed to create transaction: {}", e))
         })?;

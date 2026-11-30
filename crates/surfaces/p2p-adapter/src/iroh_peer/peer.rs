@@ -12,8 +12,8 @@ use super::events::spawn_event_handler;
 use super::shutdown::IrohPeerShutdown;
 use crate::manage::hooks::ManageHooksCell;
 use crate::{
-    DbBlockClassifier, DbBlockReadGate, DbTransportDocPusher, DbTransportVersionSyncer,
-    IrohP2PAdapter, P2POperations, TransportDocPusher,
+    DbBlockClassifier, DbBlockReadGate, DbCollectionReplicationPolicy, DbTransportDocPusher,
+    DbTransportVersionSyncer, IrohP2PAdapter, P2POperations, TransportDocPusher,
 };
 
 pub type IrohBlockstore<S> = blockstore::DefraBlockstore<S>;
@@ -134,6 +134,9 @@ impl<S: Store + 'static> IrohPeer<S> {
             };
 
         let failure_rx = db::merge::attach_failure_channel(&mut coordinator, 1024);
+        coordinator.set_collection_replication_policy(DbCollectionReplicationPolicy::new_arc(
+            Arc::clone(&database),
+        ));
         let coordinator = Arc::new(coordinator);
         // Its durable registrations change on the database's worker pool.
         coordinator
@@ -268,9 +271,9 @@ impl<S: Store + 'static> IrohPeer<S> {
         });
         // A replication filter also judges pushes before their blocks are
         // fetched; the merge keeps its own check.
-        if let Some(gate) = db::receive_gate::DbReceiveGate::new(Arc::clone(&database)) {
-            coordinator.set_receive_gate(Arc::new(gate));
-        }
+        coordinator.set_receive_gate(Arc::new(db::receive_gate::DbReceiveGate::new(Arc::clone(
+            &database,
+        ))));
         let retry_clock_coordinator = Arc::clone(&coordinator);
         coordinator.spawn_background_task("pending_dag_retry_clock", async move {
             retry_clock_coordinator

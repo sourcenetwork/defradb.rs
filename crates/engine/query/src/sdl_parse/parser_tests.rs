@@ -575,6 +575,21 @@ fn test_branchable_directive() {
 }
 
 #[test]
+fn test_local_directive() {
+    let collections = parse_sdl(
+        r#"
+        type LocalDoc @local {
+            content: String
+        }
+    "#,
+    )
+    .unwrap();
+
+    assert!(collections[0].is_local);
+    assert!(!parse_sdl("type RemoteDoc { content: String }").unwrap()[0].is_local);
+}
+
+#[test]
 fn test_materialized_directive_with_if_false() {
     let sdl = r#"
         type NotCached @materialized(if: false) {

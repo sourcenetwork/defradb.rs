@@ -6,7 +6,10 @@ use crate::libp2p_recovery::{restore_libp2p_documents, restore_libp2p_replicator
 use crate::libp2p_tasks::{spawn_libp2p_event_handler, spawn_node_task, spawn_replication_loop};
 use crate::managed_p2p::{ManagedP2PSystem, ShutdownHandle, TransportKind};
 use crate::p2p_runtime::{tee_se_key, P2PSetup};
-use defra_p2p_adapter::{DbTransportDocPusher, DbVersionSyncer, P2PAdapter, TransportDocPusher};
+use defra_p2p_adapter::{
+    DbCollectionReplicationPolicy, DbTransportDocPusher, DbVersionSyncer, P2PAdapter,
+    TransportDocPusher,
+};
 use defra_p2p_adapter::{ReplicatorPushOptions, ReplicatorPushOptionsState};
 use p2p::sync::SyncConfig;
 use p2p::topics::DefraTopic;
@@ -185,6 +188,9 @@ where
         };
 
     let failure_rx = db::merge::attach_failure_channel(&mut coordinator, 1024);
+    coordinator.set_collection_replication_policy(DbCollectionReplicationPolicy::new_arc(
+        Arc::clone(&database),
+    ));
     let coordinator = Arc::new(coordinator);
     // Its durable registrations change on the database's worker pool.
     coordinator
@@ -234,9 +240,9 @@ where
 
     // A replication filter also judges pushes before their blocks are
     // fetched; the merge keeps its own check.
-    if let Some(gate) = db::receive_gate::DbReceiveGate::new(Arc::clone(&database)) {
-        coordinator.set_receive_gate(Arc::new(gate));
-    }
+    coordinator.set_receive_gate(Arc::new(db::receive_gate::DbReceiveGate::new(Arc::clone(
+        &database,
+    ))));
     // Receiver's re-arm loop (#1116 stage 2): dispatches due pending roots
     // at a tight cadence. Sibling of the resync sweep above.
     let coordinator_for_retry_clock = coordinator.clone();

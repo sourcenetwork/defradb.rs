@@ -287,6 +287,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                     shutdown,
                     dispatch_diagnostics: Arc::new(crate::sync::DispatchDiagnostics::default()),
                     filter_matcher,
+                    collection_policy: regolith::sync::OnceCell::new(),
                 },
                 manager,
                 access: SyncAccessState {

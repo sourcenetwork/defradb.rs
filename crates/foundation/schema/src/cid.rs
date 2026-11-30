@@ -45,6 +45,8 @@ pub struct Commitments<'a> {
     pub governance_root: Option<&'a str>,
     /// Whether the collection's history is one verifiable entity.
     pub is_branchable: bool,
+    /// Whether the collection is local to this node.
+    pub is_local: bool,
     /// The collection's policy, as a CID over its reference.
     ///
     /// **Version ID only.** The collection ID derivation leaves this unset, so
@@ -88,6 +90,7 @@ impl<'a> Commitments<'a> {
         Self {
             governance_root: version.governance_root.as_deref(),
             is_branchable: version.is_branchable,
+            is_local: version.is_local,
             policy_cid: policy_commitment(version.policy.as_ref()),
             chunked_fields: &version.chunked_fields,
             chunk_of: version.chunk_of.as_ref(),
@@ -284,6 +287,9 @@ fn build_collection_delta(
         if let Some(policy) = commitments.policy_cid {
             delta = delta.with_policy_cid(policy);
         }
+    }
+    if commitments.is_local {
+        delta = delta.with_local(true);
     }
     // Sorted, so the order fields appear in the SDL doesn't change the identity.
     let mut chunked: Vec<ChunkedFieldDelta> = commitments

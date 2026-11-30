@@ -434,6 +434,12 @@ pub(super) fn validate_branchable_not_mutated(
                 new_col.name
             ));
         }
+        if new_col.is_local != old_col.is_local {
+            errs.push(format!(
+                "mutating IsLocal is not supported. Collection: {}",
+                new_col.name
+            ));
+        }
     }
     errs
 }

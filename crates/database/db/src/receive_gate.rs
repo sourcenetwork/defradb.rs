@@ -25,13 +25,34 @@ impl<S> DbReceiveGate<S>
 where
     S: Store,
 {
-    /// A gate for `db`, or `None` when it has no replication filter, so
-    /// there is nothing to ask and the receive path stays as it was.
-    pub fn new(db: Arc<crate::database::DB<S>>) -> Option<Self> {
-        db.options()
-            .replication_filter
-            .is_some()
-            .then_some(Self { db })
+    /// A gate for `db`. It always enforces local-only collections; a
+    /// configured replication filter adds its document decision.
+    pub fn new(db: Arc<crate::database::DB<S>>) -> Self {
+        Self { db }
+    }
+
+    fn version_is_local(&self, version_id: &str) -> bool {
+        self.db
+            .get_collection_by_version_id(version_id)
+            .ok()
+            .flatten()
+            .is_some_and(|collection| collection.schema().is_local)
+    }
+
+    fn block_targets_local_collection(&self, block: &Block) -> bool {
+        matches!(
+            &block.delta,
+            CrdtDelta::CollectionDefinition(payload) if payload.is_local
+        ) || block
+            .delta
+            .collection_version_id()
+            .is_some_and(|version_id| self.version_is_local(version_id))
+            || matches!(&block.delta, CrdtDelta::CollectionDefinition(_))
+                && block.heads.as_ref().is_some_and(|heads| {
+                    heads
+                        .iter()
+                        .any(|head| self.version_is_local(&head.to_string()))
+                })
     }
 }
 
@@ -48,10 +69,16 @@ where
         head: &[u8],
         blocks: &dyn GateBlocks,
     ) -> bool {
-        let Some(filter) = self.db.options().replication_filter.as_ref() else {
+        if Block::from_dag_cbor(head).is_ok_and(|head| self.block_targets_local_collection(&head)) {
+            return false;
+        }
+        let Ok(Some(collection)) = self.db.find_collection_by_id(collection_id) else {
             return true;
         };
-        let Ok(Some(collection)) = self.db.find_collection_by_id(collection_id) else {
+        if collection.schema().is_local {
+            return false;
+        }
+        let Some(filter) = self.db.options().replication_filter.as_ref() else {
             return true;
         };
         // A branchable collection's head commits many documents at once.

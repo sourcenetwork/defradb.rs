@@ -7,6 +7,8 @@ use async_trait::async_trait;
 use blockstore::{verify_block_cid, Blockstore};
 use bytes::Bytes;
 use cid::Cid;
+use defra_core::block::CrdtDelta;
+use defra_core::Block;
 
 use super::SyncCoordinator;
 use crate::message::PushLogBroadcast;
@@ -32,6 +34,24 @@ where
     B: Blockstore + 'static,
     T: P2PTransport,
 {
+    pub(super) fn block_is_local_collection(&self, data: &[u8]) -> bool {
+        Block::from_dag_cbor(data).is_ok_and(|block| {
+            matches!(
+                &block.delta,
+                CrdtDelta::CollectionDefinition(payload) if payload.is_local
+            ) || block
+                .delta
+                .collection_version_id()
+                .is_some_and(|version_id| self.collection_version_is_local(version_id))
+                || matches!(&block.delta, CrdtDelta::CollectionDefinition(_))
+                    && block.heads.as_ref().is_some_and(|heads| {
+                        heads
+                            .iter()
+                            .any(|head| self.collection_version_is_local(&head.to_string()))
+                    })
+        })
+    }
+
     /// Check every pushed document with `gate` before its blocks are fetched
     /// or stored. The merge keeps its own check as the backstop.
     pub fn set_receive_gate(&self, gate: SharedReceiveGate) {
@@ -43,6 +63,16 @@ where
     /// nothing fetched. A head whose bytes do not match its CID goes on, so
     /// the ingest refuses it as before.
     pub(super) async fn gate_arrival(&self, message: &PushLogBroadcast) -> bool {
+        if self.collection_is_local(&message.collection_id)
+            || self.block_is_local_collection(&message.block)
+        {
+            tracing::debug!(
+                doc_id = %message.doc_id,
+                collection_id = %message.collection_id,
+                "Rejected local-only collection push before storage"
+            );
+            return false;
+        }
         let Some(gate) = self.manager.receive_gate.get() else {
             return true;
         };
@@ -78,12 +108,28 @@ where
     /// discharged as a terminal skip, as the merge discharges a refusal, so
     /// it is not fetched again.
     pub(super) async fn gate_fetched(&self, root: &Cid, blocks: &[(Cid, Vec<u8>)]) -> bool {
+        if blocks
+            .iter()
+            .any(|(_, data)| self.block_is_local_collection(data))
+        {
+            tracing::debug!(root = %root, "Rejected fetched CAR carrying a local-only collection definition");
+            if let Err(error) = self.manager.mark_as_merged(root).await {
+                tracing::warn!(root = %root, %error, "Could not discharge a refused root");
+            }
+            return false;
+        }
         let Some(gate) = self.manager.receive_gate.get() else {
             return true;
         };
         let Some(pending) = self.manager.pending_dag_snapshot(root) else {
             return true;
         };
+        if self.collection_is_local(&pending.collection_id) {
+            if let Err(error) = self.manager.mark_as_merged(root).await {
+                tracing::warn!(root = %root, %error, "Could not discharge a refused root");
+            }
+            return false;
+        }
         let stored = StoredBlocks(self.manager.blockstore().as_ref());
         let car = CarBlocks::new(
             blocks

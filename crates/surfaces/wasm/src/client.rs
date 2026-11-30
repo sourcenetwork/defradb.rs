@@ -1157,6 +1157,7 @@ mod tests {
                 "IsActive",
                 "IsMaterialized",
                 "IsBranchable",
+                "IsLocal",
                 "IsEmbeddedOnly",
                 "IsPlaceholder",
                 "VectorEmbeddings",

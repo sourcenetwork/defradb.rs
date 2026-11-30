@@ -393,3 +393,10 @@ A node holding none of a document with 11 updates, told of its next head, fetche
 - **Scenarios:** ["net::simple::replicator::with_offline_push::a_push_to_a_stopped_peer_is_parked_until_it_restarts"]
 
 A replicator pushes a document to a stopped target without treating the offline target as a failed job: before the target starts again, the source's `push_backlog.failed_total` is no more than zero and `push_backlog.parked_total` is at least one. When the target restarts with its data, it receives the document.
+
+# `defra.net.local_only`: Local-only collections never cross the network
+
+- **Parents:** ["defra.collection_version.local_only"]
+- **Scenarios:** ["collection_version::local_directive::explicit_local_replicator_is_rejected", "collection_version::local_directive::all_collection_replicator_skips_local_only_collections"]
+
+Gossip, replicator pushes, document sync, branchable sync, push retries, and CAR/Bitswap serving never send blocks from a collection whose definition says `IsLocal: true`. An inbound PushLog head, CAR block or head, or block-sync block for such a collection is rejected before storage or merge. Adding a replicator that explicitly names a local-only collection fails with `collection is local-only. Name: <name>`; a replicator whose collection list is empty means all replicable collections and therefore skips local-only collections.

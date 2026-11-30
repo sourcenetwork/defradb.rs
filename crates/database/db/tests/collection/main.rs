@@ -9,6 +9,7 @@ mod create_gate;
 mod delete;
 mod encrypted_index_client;
 mod encrypted_index_concurrent;
+mod local_only;
 mod map;
 mod name;
 mod part_ids;

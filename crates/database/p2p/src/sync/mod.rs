@@ -14,6 +14,7 @@ mod broadcast_coalescer;
 mod broadcaster;
 pub(crate) mod car;
 mod car_authorization;
+mod collection_policy;
 mod collection_store;
 mod coordinator;
 mod dag_sync;
@@ -39,6 +40,7 @@ pub mod receive_gate;
 mod replication;
 
 pub use broadcaster::{BroadcastResult, Broadcaster};
+pub use collection_policy::{CollectionReplicationPolicy, SharedCollectionReplicationPolicy};
 pub use collection_store::{
     pooled_collection_store, MemoryCollectionStorage, P2PCollectionStorage, P2PCollectionStore,
 };

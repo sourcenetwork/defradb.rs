@@ -341,6 +341,13 @@ where
                 }
             };
 
+            if collection.schema().is_local {
+                if selected {
+                    return Err(format!("collection '{col_name}' is local-only"));
+                }
+                continue;
+            }
+
             let doc_ids = selection::document_ids(
                 &collection,
                 &datastore,
@@ -984,6 +991,9 @@ pub async fn retry_doc<S: Store + 'static, T: P2PTransport>(
         .find_collection_by_id(collection_id)
         .map_err(|e| format!("failed to get collection: {}", e))?
         .ok_or_else(|| format!("collection '{}' not found", collection_id))?;
+    if collection.schema().is_local {
+        return Ok(());
+    }
     let deciding = follow::Deciding::of(db, &collection).map_err(|e| e.to_string())?;
     let decision = {
         let txn = db
@@ -1268,6 +1278,13 @@ pub async fn retry_collection_commit<S: Store + 'static, T: P2PTransport>(
     marker_generation: u64,
     car_authority: &p2p::sync::HeadHintCarAuthority,
 ) -> Result<(), String> {
+    if db
+        .find_collection_by_id(collection_id)
+        .map_err(|error| format!("failed to get collection: {error}"))?
+        .is_some_and(|collection| collection.schema().is_local)
+    {
+        return Ok(());
+    }
     let network = db.network().map_err(|error| error.to_string())?;
     let creator = transport.local_peer_id().to_string();
     let txn = db

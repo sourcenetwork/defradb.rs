@@ -7,6 +7,18 @@ use cid::Cid;
 use p2p::transport::PeerId;
 use p2p::P2PTransport;
 
+fn retain_replicable_collections<S: storage::corekv::Store>(
+    db: &db::DB<S>,
+    collections: &mut Vec<String>,
+) {
+    collections.retain(|name| {
+        !db.get_collection(name)
+            .ok()
+            .flatten()
+            .is_some_and(|collection| collection.schema().is_local)
+    });
+}
+
 /// Type-erased interface for transport-generic push operations.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
@@ -135,6 +147,11 @@ pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
     }
 
     fn get_collection_name(&self, collection_id: &str) -> P2PResult<Option<String>>;
+
+    /// Whether `name` is a local-only collection.
+    fn collection_is_local(&self, _name: &str) -> P2PResult<bool> {
+        Ok(false)
+    }
 
     fn list_collections(&self) -> P2PResult<Vec<String>>;
 
@@ -538,9 +555,21 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
     }
 
     fn list_collections(&self) -> P2PResult<Vec<String>> {
-        self.db
+        let mut collections = self
+            .db
             .list_collections()
-            .map_err(|error| P2PError::internal(format!("failed to list collections: {error}")))
+            .map_err(|error| P2PError::internal(format!("failed to list collections: {error}")))?;
+        retain_replicable_collections(&self.db, &mut collections);
+        Ok(collections)
+    }
+
+    fn collection_is_local(&self, name: &str) -> P2PResult<bool> {
+        self.db
+            .get_collection(name)
+            .map(|collection| collection.is_some_and(|collection| collection.schema().is_local))
+            .map_err(|error| {
+                P2PError::internal(format!("failed to load collection '{name}': {error}"))
+            })
     }
 
     fn validate_replication_filters(&self, filters: &p2p::ReplicationFilters) -> P2PResult<()> {
@@ -664,5 +693,37 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
                 "failed to find collection: {error}"
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use storage::RegolithStore;
+
+    use super::retain_replicable_collections;
+
+    #[test]
+    fn all_collection_replication_skips_local_only_collections() {
+        workers::block_on(async {
+            let db = Arc::new(db::DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+            db.add_collection(
+                &defra_core::RequestContext::ambient(),
+                "type LocalUsers @local { name: String }",
+            )
+            .await
+            .unwrap();
+            db.add_collection(
+                &defra_core::RequestContext::ambient(),
+                "type Users { name: String }",
+            )
+            .await
+            .unwrap();
+            let mut collections = db.list_collections().unwrap();
+            retain_replicable_collections(&db, &mut collections);
+            assert_eq!(collections, vec!["Users"]);
+        })
+        .unwrap();
     }
 }

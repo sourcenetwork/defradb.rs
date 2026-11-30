@@ -54,15 +54,16 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         doc_id: &str,
         heads: Vec<Cid>,
     ) -> Vec<Cid> {
-        if self.access.access_mode.is_open() {
-            return heads;
-        }
-
+        let open = self.access.access_mode.is_open();
         let mut authorized = Vec::with_capacity(heads.len());
         for cid in heads {
             let block_data = match self.manager.blockstore().get(&cid).await {
                 Ok(Some(data)) => data,
                 Ok(None) => {
+                    if open {
+                        authorized.push(cid);
+                        continue;
+                    }
                     tracing::debug!(
                         peer_id = %peer_id,
                         doc_id = %doc_id,
@@ -84,6 +85,10 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             };
 
             let Some(collection_id) = block_context_from_data(&block_data).collection_id else {
+                if open {
+                    authorized.push(cid);
+                    continue;
+                }
                 tracing::debug!(
                     peer_id = %peer_id,
                     doc_id = %doc_id,
@@ -92,6 +97,21 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                 );
                 continue;
             };
+
+            if self.collection_is_local(&collection_id) {
+                tracing::debug!(
+                    peer_id = %peer_id,
+                    doc_id = %doc_id,
+                    cid = %cid,
+                    collection_id = %collection_id,
+                    "Skipping DocSync head for local-only collection"
+                );
+                continue;
+            }
+            if open {
+                authorized.push(cid);
+                continue;
+            }
 
             let is_collection_replicator = self
                 .authorizer

@@ -81,6 +81,19 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         cid: Cid,
         data: Vec<u8>,
     ) -> Result<()> {
+        if self.block_is_local_collection(&data) {
+            tracing::debug!(cid = %cid, "Rejecting local-only collection block from block sync");
+            return Ok(());
+        }
+        if self
+            .manager
+            .query_root(query_id)
+            .and_then(|root| self.manager.pending_dag_snapshot(&root))
+            .is_some_and(|pending| self.collection_is_local(&pending.collection_id))
+        {
+            tracing::debug!(cid = %cid, "Rejecting block sync for local-only collection");
+            return Ok(());
+        }
         tracing::info!(
             query_id = query_id.0,
             cid = %cid,
@@ -273,7 +286,10 @@ mod tests {
     use async_trait::async_trait;
     use blockstore::DefraBlockstore;
     use bytes::Bytes;
-    use defra_core::{Block, CompositeDeltaPayload, CrdtDelta, DAGLink, LwwDeltaPayload};
+    use defra_core::{
+        Block, CollectionDefinitionDeltaPayload, CompositeDeltaPayload, CrdtDelta, DAGLink,
+        LwwDeltaPayload,
+    };
     use kovan_queue::seg_queue::SegQueue;
     use std::sync::Arc;
     use std::time::Duration;
@@ -638,6 +654,38 @@ mod tests {
             1,
             "DAG completion remains receiver-owned until terminal merge/mark"
         );
+    }
+
+    #[nuclei::test]
+    async fn block_sync_rejects_local_only_collection_definitions_before_storage() {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(DefraBlockstore::new(store, true));
+        let (coordinator, _events) = SyncCoordinator::new(
+            TestTransport::new(),
+            blockstore.clone(),
+            crate::network::test_network(),
+            SyncConfig::default(),
+        )
+        .await
+        .expect("coordinator");
+        let block = Block::new(
+            CrdtDelta::CollectionDefinition(
+                CollectionDefinitionDeltaPayload::new(1)
+                    .with_name("Secrets")
+                    .with_local(true),
+            ),
+            vec![],
+            vec![],
+        );
+        let bytes = block.to_dag_cbor().unwrap();
+        let cid = block.generate_cid().unwrap();
+
+        coordinator
+            .handle_block_sync_block_received(QueryId(42), cid, bytes)
+            .await
+            .unwrap();
+
+        assert!(!blockstore.has(&cid).await.unwrap());
     }
 
     #[nuclei::test]

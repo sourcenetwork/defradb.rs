@@ -1034,6 +1034,10 @@ pub(super) struct SyncRuntime<T: P2PTransport> {
 
     /// Filter matcher used to evaluate replication filters during push.
     pub(super) filter_matcher: Arc<dyn ReplicationFilterMatcher>,
+
+    /// Database-owned collection visibility policy.
+    pub(super) collection_policy:
+        regolith::sync::OnceCell<super::collection_policy::SharedCollectionReplicationPolicy>,
 }
 
 /// Access control and peer identity state for the coordinator.
@@ -1124,6 +1128,28 @@ pub struct SyncCoordinator<B: Blockstore, T: P2PTransport> {
 }
 
 impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
+    /// Install the database's collection visibility policy.
+    pub fn set_collection_replication_policy(
+        &self,
+        policy: super::collection_policy::SharedCollectionReplicationPolicy,
+    ) {
+        let _ = self.runtime.collection_policy.set(policy);
+    }
+
+    pub(super) fn collection_is_local(&self, collection_id: &str) -> bool {
+        self.runtime
+            .collection_policy
+            .get()
+            .is_some_and(|policy| policy.is_local_collection(collection_id))
+    }
+
+    pub(super) fn collection_version_is_local(&self, version_id: &str) -> bool {
+        self.runtime
+            .collection_policy
+            .get()
+            .is_some_and(|policy| policy.is_local_collection_version(version_id))
+    }
+
     /// Drain one transport event stream through the shared bounded scheduler.
     pub async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
         &self,

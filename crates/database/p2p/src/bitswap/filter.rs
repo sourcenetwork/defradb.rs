@@ -75,13 +75,12 @@ async fn check_access<S: Store>(
     peer_id: &PeerId,
     cid: &Cid,
 ) -> bool {
-    if mode.is_open() {
-        return true;
-    }
-
     let block = match store.get(cid).await {
         Ok(b) => b,
         Err(error) => {
+            if mode.is_open() {
+                return true;
+            }
             // Miss or I/O error: deny without leaking block presence.
             // Matches Go's error path in hasAccess (returns false on
             // blockstore.Get failure).
@@ -98,11 +97,22 @@ async fn check_access<S: Store>(
 
     match classifier.classify(cid, data).await {
         BlockClass::Allow => true,
+        BlockClass::Local => {
+            debug!(cid = %cid, peer = %peer_id, "bitswap request denied for local-only collection");
+            false
+        }
         BlockClass::Deny => {
             debug!(cid = %cid, peer = %peer_id, "bitswap request denied by block classifier");
             false
         }
         BlockClass::Data(meta) => {
+            if meta.is_local {
+                debug!(cid = %cid, peer = %peer_id, "bitswap request denied for local-only collection");
+                return false;
+            }
+            if mode.is_open() {
+                return true;
+            }
             let peer_str = peer_id.to_string();
             if registry.is_filtered_replicator(&meta.collection_id, &peer_str) {
                 debug!(
@@ -239,6 +249,7 @@ mod tests {
         let classifier = StaticClassifier(BlockClass::Data(BlockAcpMeta {
             collection_id: collection_id.to_string(),
             is_branchable: false,
+            is_local: false,
             policy: None,
             doc_ids: vec!["doc1".to_string()],
         }));
@@ -513,6 +524,7 @@ mod tests {
         let classifier = StaticClassifier(BlockClass::Data(BlockAcpMeta {
             collection_id: "users".to_string(),
             is_branchable: true,
+            is_local: false,
             policy: Some(("policy1".to_string(), "user".to_string())),
             doc_ids: vec!["doc1".to_string()],
         }));
@@ -548,6 +560,7 @@ mod tests {
         let classifier = StaticClassifier(BlockClass::Data(BlockAcpMeta {
             collection_id: "users".to_string(),
             is_branchable: true,
+            is_local: false,
             policy: Some(("policy1".to_string(), "user".to_string())),
             doc_ids: vec!["doc1".to_string()],
         }));
@@ -568,6 +581,54 @@ mod tests {
         assert!(
             allowed,
             "replicator passthrough must not depend on serve ACP initialization"
+        );
+    }
+
+    #[nuclei::test]
+    async fn open_mode_still_denies_local_only_blocks() {
+        let registry = Arc::new(ReplicatorRegistry::new());
+        let store = InMemoryStore::default();
+        let cid = cid_for(b"local-block");
+        store.put(cid, b"local-block".to_vec());
+        let classifier = StaticClassifier(BlockClass::Local);
+        let serve_acp = LateBoundServeAcp::new();
+        let peer = PeerId::random();
+
+        assert!(
+            !check_access(
+                AccessMode::Open,
+                &registry,
+                &store,
+                &classifier,
+                &serve_acp,
+                &peer,
+                &cid,
+            )
+            .await
+        );
+    }
+
+    #[nuclei::test]
+    async fn controlled_mode_still_allows_shared_definition_blocks() {
+        let registry = Arc::new(ReplicatorRegistry::new());
+        let store = InMemoryStore::default();
+        let cid = cid_for(b"shared-definition");
+        store.put(cid, b"shared-definition".to_vec());
+        let classifier = StaticClassifier(BlockClass::Allow);
+        let serve_acp = LateBoundServeAcp::new();
+        let peer = PeerId::random();
+
+        assert!(
+            check_access(
+                AccessMode::Controlled,
+                &registry,
+                &store,
+                &classifier,
+                &serve_acp,
+                &peer,
+                &cid,
+            )
+            .await
         );
     }
 

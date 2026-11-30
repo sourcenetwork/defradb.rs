@@ -78,6 +78,7 @@ impl BlockClassifier for StaticDataClassifier {
         BlockClass::Data(BlockAcpMeta {
             collection_id: self.collection_id.clone(),
             is_branchable: false,
+            is_local: false,
             policy: None,
             doc_ids: vec!["doc1".to_string()],
         })
@@ -100,6 +101,7 @@ impl BlockClassifier for PayloadOnlyClassifier {
         BlockClass::Data(BlockAcpMeta {
             collection_id: self.collection_id.clone(),
             is_branchable: false,
+            is_local: false,
             policy: None,
             doc_ids: vec!["doc1".to_string()],
         })
@@ -156,6 +158,7 @@ impl BlockClassifier for CollectionHeadClassifier {
         BlockClass::Data(BlockAcpMeta {
             collection_id: self.collection_id.clone(),
             is_branchable: false,
+            is_local: false,
             policy: None,
             // Collection commits are intentionally not mapped to one document.
             doc_ids: Vec::new(),
@@ -396,6 +399,7 @@ fn create_test_coordinator_with_blockstore_and_head_provider<B: Blockstore + 'st
             shutdown: shutdown.clone(),
             dispatch_diagnostics: Arc::new(crate::sync::DispatchDiagnostics::default()),
             filter_matcher: Arc::new(crate::replicator::EqOnlyFilterMatcher),
+            collection_policy: regolith::sync::OnceCell::new(),
         },
         manager,
         access: SyncAccessState {
