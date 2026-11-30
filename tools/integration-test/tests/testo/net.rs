@@ -3,6 +3,7 @@ mod connection_manager;
 mod disjoint_groups;
 mod gossip_admission;
 mod iroh_large_update;
+mod large_block;
 mod peerless_writes;
 mod stream_protocols;
 mod info {

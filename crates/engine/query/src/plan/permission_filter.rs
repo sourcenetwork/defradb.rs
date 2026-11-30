@@ -159,6 +159,14 @@ pub struct PermissionFilterNode {
 
     /// Whether the wrapped source has no more documents to enqueue.
     source_exhausted: bool,
+
+    /// Documents the request may read, and the fields they carried.
+    visible_docs: u64,
+    visible_fields: u64,
+
+    /// Documents the permission filter removed. Their reads are not reported.
+    hidden_docs: u64,
+    hidden_fields: u64,
 }
 
 impl PermissionFilterNode {
@@ -199,6 +207,10 @@ impl PermissionFilterNode {
             document_mapping,
             pending: SyncWrapper::new(FuturesOrdered::new()),
             source_exhausted: false,
+            visible_docs: 0,
+            visible_fields: 0,
+            hidden_docs: 0,
+            hidden_fields: 0,
         }
     }
 
@@ -244,6 +256,10 @@ impl PermissionFilterNode {
             document_mapping,
             pending: SyncWrapper::new(FuturesOrdered::new()),
             source_exhausted: false,
+            visible_docs: 0,
+            visible_fields: 0,
+            hidden_docs: 0,
+            hidden_fields: 0,
         }
     }
 
@@ -265,6 +281,10 @@ impl PermissionFilterNode {
             document_mapping,
             pending: SyncWrapper::new(FuturesOrdered::new()),
             source_exhausted: false,
+            visible_docs: 0,
+            visible_fields: 0,
+            hidden_docs: 0,
+            hidden_fields: 0,
         }
     }
 
@@ -378,6 +398,10 @@ impl PlanNode for PermissionFilterNode {
         *self.pending.get_mut() = FuturesOrdered::new();
         self.source_exhausted = false;
         self.current_doc = Doc::default();
+        self.visible_docs = 0;
+        self.visible_fields = 0;
+        self.hidden_docs = 0;
+        self.hidden_fields = 0;
         self.source.init().await
     }
 
@@ -418,18 +442,24 @@ impl PlanNode for PermissionFilterNode {
                 if let Some(Some(result)) = self.pending.get_mut().next().now_or_never() {
                     let (doc, allowed) = result?;
                     if allowed {
+                        self.record_visible(&doc);
                         self.current_doc = doc;
                         return Ok(true);
                     }
+                    self.record_hidden(&doc);
                 }
             }
 
             match self.pending.get_mut().next().await {
                 Some(Ok((doc, true))) => {
+                    self.record_visible(&doc);
                     self.current_doc = doc;
                     return Ok(true);
                 }
-                Some(Ok((_, false))) => continue,
+                Some(Ok((doc, false))) => {
+                    self.record_hidden(&doc);
+                    continue;
+                }
                 Some(Err(error)) => return Err(error),
                 None => return Ok(false),
             }
@@ -474,6 +504,65 @@ impl PlanNode for PermissionFilterNode {
     fn kind(&self) -> &'static str {
         "permissionFilterNode"
     }
+
+    fn explain_execute_inner(&self) -> serde_json::Value {
+        let mut explanation = self.source.explain_execute();
+        if self.hidden_docs > 0 {
+            subtract_scan_metrics(&mut explanation, self.hidden_docs, self.hidden_fields);
+        }
+        explanation
+    }
+}
+
+impl PermissionFilterNode {
+    fn record_visible(&mut self, doc: &Doc) {
+        self.visible_docs += 1;
+        self.visible_fields += doc.stored_field_count as u64;
+    }
+
+    fn record_hidden(&mut self, doc: &Doc) {
+        self.hidden_docs += 1;
+        self.hidden_fields += doc.stored_field_count as u64;
+    }
+}
+
+/// Remove the hidden rows' reads from the first scan's counters.
+fn subtract_scan_metrics(value: &mut serde_json::Value, docs: u64, fields: u64) -> bool {
+    match value {
+        serde_json::Value::Object(object) => {
+            if object
+                .get("scanNode")
+                .is_some_and(serde_json::Value::is_object)
+            {
+                subtract_count(object, "iterations", docs);
+                subtract_count(object, "filterMatches", docs);
+                let scan = object
+                    .get_mut("scanNode")
+                    .and_then(serde_json::Value::as_object_mut)
+                    .expect("the scan was checked above");
+                subtract_count(scan, "iterations", docs);
+                subtract_count(scan, "docFetches", docs);
+                subtract_count(scan, "fieldFetches", fields);
+                subtract_count(scan, "indexFetches", docs);
+                return true;
+            }
+            object
+                .values_mut()
+                .any(|child| subtract_scan_metrics(child, docs, fields))
+        }
+        serde_json::Value::Array(items) => items
+            .iter_mut()
+            .any(|child| subtract_scan_metrics(child, docs, fields)),
+        _ => false,
+    }
+}
+
+fn subtract_count(object: &mut serde_json::Map<String, serde_json::Value>, key: &str, amount: u64) {
+    let value = object.get(key).and_then(serde_json::Value::as_u64);
+    object.insert(
+        key.to_string(),
+        serde_json::json!(value.unwrap_or(0).saturating_sub(amount)),
+    );
 }
 
 #[cfg(test)]
@@ -556,6 +645,20 @@ mod tests {
 
         fn kind(&self) -> &'static str {
             "mockSource"
+        }
+
+        fn explain_execute_inner(&self) -> serde_json::Value {
+            let iterations = self.docs.len() as u64 + 1;
+            serde_json::json!({
+                "iterations": iterations,
+                "filterMatches": self.docs.len(),
+                "scanNode": {
+                    "iterations": iterations,
+                    "docFetches": self.docs.len(),
+                    "fieldFetches": 0,
+                    "indexFetches": self.docs.len(),
+                },
+            })
         }
     }
 
@@ -794,6 +897,67 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn execute_explain_does_not_count_rows_the_caller_cannot_read() {
+        workers::block_on(async {
+            let doc_ids = vec!["denied".to_string(), "allowed".to_string()];
+            let acp = Arc::new(MockAcp::new(None, RapidHashMap::new()));
+            let mut node = permission_filter(&doc_ids, Arc::new(AtomicUsize::new(0)), acp);
+            node.init().await.unwrap();
+            node.start().await.unwrap();
+            while node.next().await.unwrap() {}
+
+            let explain = node.explain_execute();
+            let inner = &explain["permissionFilterNode"]["mockSource"];
+            assert_eq!(inner["filterMatches"], serde_json::json!(1));
+            assert_eq!(inner["iterations"], serde_json::json!(2));
+            assert_eq!(inner["scanNode"]["docFetches"], serde_json::json!(1));
+            assert_eq!(inner["scanNode"]["iterations"], serde_json::json!(2));
+            assert_eq!(inner["scanNode"]["indexFetches"], serde_json::json!(1));
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn execute_explain_reports_an_empty_scan_when_every_row_is_hidden() {
+        workers::block_on(async {
+            let doc_ids = vec!["denied".to_string()];
+            let acp = Arc::new(MockAcp::new(None, RapidHashMap::new()));
+            let mut node = permission_filter(&doc_ids, Arc::new(AtomicUsize::new(0)), acp);
+            node.init().await.unwrap();
+            node.start().await.unwrap();
+            assert!(!node.next().await.unwrap());
+
+            let explain = node.explain_execute();
+            let inner = &explain["permissionFilterNode"]["mockSource"];
+            assert_eq!(inner["filterMatches"], serde_json::json!(0));
+            assert_eq!(inner["scanNode"]["docFetches"], serde_json::json!(0));
+            assert_eq!(inner["scanNode"]["iterations"], serde_json::json!(1));
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn execute_explain_keeps_ordinary_counters_when_nothing_is_hidden() {
+        workers::block_on(async {
+            let doc_ids = vec!["first".to_string(), "second".to_string()];
+            let acp = Arc::new(MockAcp::new(None, RapidHashMap::new()));
+            let mut node = permission_filter(&doc_ids, Arc::new(AtomicUsize::new(0)), acp);
+            node.init().await.unwrap();
+            node.start().await.unwrap();
+            while node.next().await.unwrap() {}
+
+            let explain = node.explain_execute();
+            let inner = &explain["permissionFilterNode"]["mockSource"];
+            assert_eq!(inner["filterMatches"], serde_json::json!(2));
+            assert_eq!(inner["iterations"], serde_json::json!(3));
+            assert_eq!(inner["scanNode"]["docFetches"], serde_json::json!(2));
+            assert_eq!(inner["scanNode"]["fieldFetches"], serde_json::json!(0));
+            assert_eq!(inner["scanNode"]["indexFetches"], serde_json::json!(2));
+        })
+        .unwrap();
+    }
+
     /// The rows a strict permission filter over `doc_ids` yields, or the
     /// error that ends it.
     fn strict_rows(doc_ids: &[&str]) -> crate::error::Result<Vec<String>> {
@@ -811,6 +975,49 @@ mod tests {
             Ok(rows)
         })
         .unwrap()
+    }
+
+    #[test]
+    fn execute_explain_redacts_the_root_scan_not_an_orphan_scan() {
+        let mut explanation = serde_json::json!({
+            "selectNode": {
+                "iterations": 6,
+                "filterMatches": 5,
+                "scanNode": {
+                    "iterations": 6,
+                    "docFetches": 5,
+                    "fieldFetches": 7,
+                    "indexFetches": 5,
+                },
+                "typeIndexJoin": {
+                    "typeJoinMany": {
+                        "subType": {
+                            "selectNode": {
+                                "iterations": 3,
+                                "filterMatches": 2,
+                                "scanNode": {
+                                    "iterations": 3,
+                                    "docFetches": 2,
+                                    "fieldFetches": 4,
+                                    "indexFetches": 2,
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        });
+
+        assert!(subtract_scan_metrics(&mut explanation, 4, 5));
+        assert_eq!(explanation["selectNode"]["filterMatches"], 1);
+        assert_eq!(explanation["selectNode"]["scanNode"]["docFetches"], 1);
+        assert_eq!(explanation["selectNode"]["scanNode"]["fieldFetches"], 2);
+        assert_eq!(explanation["selectNode"]["scanNode"]["indexFetches"], 1);
+        assert_eq!(
+            explanation["selectNode"]["typeIndexJoin"]["typeJoinMany"]["subType"]["selectNode"]
+                ["scanNode"]["docFetches"],
+            2
+        );
     }
 
     #[test]

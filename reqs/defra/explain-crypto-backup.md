@@ -57,6 +57,13 @@ One-to-one joins (single, two in parallel, two levels deep, and from the seconda
 
 With `@index` on `age`, filtering `age: {_eq: 30}` over three docs reports `scanNode{iterations: 3, docFetches: 2, fieldFetches: 4, indexFetches: 2}`; ordering by the indexed field, by an indexed relation field with `@exhaustive`, and a child ordered by an indexed related field report index fetches instead of a sort.
 
+# `defra.explain.execute.permission`: Execute explain counts documents after filtering and document ACP
+
+- **Parents:** ["go.explain.execute"]
+- **Scenarios:** ["explain.execute.acp.execute_explain_counts_only_documents_the_caller_may_read", "explain.execute.acp.execute_explain_filtered_empty_keeps_the_scan_counters", "explain.execute.acp_mutation.execute_explain_refuses_unpermitted_updates_and_deletes", "explain.execute.acp_mutation.execute_explain_bypass_admin_updates_the_document", "explain.execute.acp_mutation.plain_mutation_bypass_admin_updates_and_deletes_the_document", "explain.execute.acp_owner.execute_explain_owner_keeps_ordinary_scan_counters", "explain.execute.acp_transaction.execute_explain_bypass_admin_updates_in_its_transaction", "explain.execute.acp_transaction.execute_explain_mutation_stays_in_its_discarded_transaction", "explain.execute.acp_transaction.execute_explain_query_bypass_admin_keeps_its_counters"]
+
+For a policy-backed collection, `@explain(type: execute)` reports `filterMatches`, `docFetches`, `fieldFetches`, `indexFetches` and scan `iterations` after the permission filter drops documents that matched the request filter and that document ACP hides. A caller with no relation to the only matching document sees zero matches and fetches; a caller whose request filter rejects every document still reports what the scan read. An authenticated caller with the request's DAC bypass sees the document, its ordinary counters, and may read it or update or delete it through both plain and explained operations. An autocommit explained mutation runs as one batch attempt, so its DAC bypass and document checks use the attempt's transaction; an explained query or mutation in an explicit transaction uses that transaction and its bypass, and a mutation is discarded with it.
+
 # `defra.explain.index_name`: Index scans name their index in Rust plans
 
 - **Parents:** ["defra"]

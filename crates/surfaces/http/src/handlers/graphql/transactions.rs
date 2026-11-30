@@ -13,6 +13,7 @@ use axum::{
     Json,
 };
 use query::error::TransactionError;
+use query::txn::WriteOutcome;
 use serde::{Deserialize, Serialize};
 
 use crate::error::HttpError;
@@ -115,13 +116,13 @@ fn commit_error_response(error: TransactionError) -> Response {
         #[derive(Serialize)]
         struct ConfirmedConflict {
             error: &'static str,
-            outcome: &'static str,
+            outcome: WriteOutcome,
         }
         return (
             StatusCode::CONFLICT,
             Json(ConfirmedConflict {
                 error: query::executor::TXN_CONFLICT_MESSAGE,
-                outcome: "transaction_conflict_aborted",
+                outcome: WriteOutcome::TransactionConflictAborted,
             }),
         )
             .into_response();
@@ -193,7 +194,9 @@ pub async fn tx_outcome(
             .into_response()),
         Err(TransactionError::NotFound(_)) => Ok((
             StatusCode::OK,
-            Json(TxOutcomeResponse { outcome: "unknown" }),
+            Json(TxOutcomeResponse {
+                outcome: WriteOutcome::Unknown.as_str(),
+            }),
         )
             .into_response()),
         Err(error) => Err(HttpError::from(error)),
