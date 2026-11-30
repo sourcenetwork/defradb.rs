@@ -83,11 +83,6 @@ async function runSearch() {
     { ...blank[3], count: fmt(r.rows.length), detail: mode === "books" ? "one score per book, its best chunk's" : "one score per chunk", chips: hues },
     { ...blank[4], count: fmt(r.rows.length), detail: `node answered in ${r.queryMs} ms`, chips: hues },
   ];
-  for (let i = 0; i < stages.length; i++) {
-    drawPipe(stages, i);
-    await wait(350);
-    if (me !== run) return;
-  }
   $("#res-h").textContent = mode === "books" ? "Books, by their best passage" : "Top passages";
   $("#res-sub").textContent = `${r.rows.length} results`;
   $("#results").innerHTML =
@@ -103,6 +98,12 @@ async function runSearch() {
       .join("") || `<p class="muted">No matches. Add a book first.</p>`;
   $("#q-sent").innerHTML = hl(r.sent);
   $("#explain").textContent = JSON.stringify(ex, null, 2) + (r.warnings ? `\n\n// response extensions\n${JSON.stringify(r.warnings, null, 2)}` : "");
+  // Results show at once; the steps light up after them.
+  for (let i = 0; i < stages.length; i++) {
+    if (me !== run) return;
+    drawPipe(stages, i);
+    await wait(150);
+  }
 }
 
 export function initSearch() {
