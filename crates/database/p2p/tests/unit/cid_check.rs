@@ -107,7 +107,7 @@ async fn a_synced_block_not_matching_its_cid_is_refused() {
         .handle_transport_event(TransportEvent::BlockSyncBlockReceived {
             query_id: QueryId(1),
             cid: field_cid,
-            data: tampered(&field),
+            data: tampered(&field).into(),
         })
         .await;
 

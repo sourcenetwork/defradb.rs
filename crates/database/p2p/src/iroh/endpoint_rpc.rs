@@ -916,7 +916,10 @@ async fn request_car_response(
             }
         };
 
-    let request = CarFetchRequest::full_dag(root_cid);
+    let request = CarFetchRequest {
+        accept_chunked: true,
+        ..CarFetchRequest::full_dag(root_cid)
+    };
     if let Err(error) = protocols::write_message(&mut send, &request).await {
         evict_if_closed(cache, peer_id, &connection);
         return Err(error);
@@ -929,7 +932,7 @@ async fn request_car_response(
         return Err(error);
     }
 
-    let response = protocols::read_to_end_observed(&mut recv, protocols::MAX_CAR_SIZE, |len| {
+    let response = protocols::read_car_reply(&mut recv, protocols::MAX_CAR_SIZE, &request, |len| {
         timer.received(len)
     });
     let read = crate::rt::time::timeout(REQUEST_RESPONSE_TIMEOUT, response).await;
@@ -1071,6 +1074,10 @@ async fn try_fetch_from_provider(
             }
         };
 
+    let request = CarFetchRequest {
+        accept_chunked: true,
+        ..request
+    };
     if let Err(e) = protocols::write_message(&mut send, &request).await {
         evict_if_closed(cache, provider, &connection);
         debug!(
@@ -1106,8 +1113,9 @@ async fn try_fetch_from_provider(
         "CAR fetch: request sent, waiting for response"
     );
 
-    let response =
-        protocols::read_to_end_observed(&mut recv, 64 * 1024 * 1024, |len| timer.received(len));
+    let response = protocols::read_car_reply(&mut recv, protocols::MAX_CAR_SIZE, &request, |len| {
+        timer.received(len)
+    });
     let read = crate::rt::time::timeout(REQUEST_RESPONSE_TIMEOUT, response).await;
     timer.saw_rtt(selected_path_rtt(&connection));
     let car_data = match read {
@@ -1261,32 +1269,17 @@ impl BlockSyncResources {
 pub(super) async fn handle_block_sync(
     resources: BlockSyncResources,
     query_id: QueryId,
-    root: cid::Cid,
+    request: CarFetchRequest,
     providers: Vec<PeerId>,
-    missing: Vec<cid::Cid>,
-    max_depth: Option<u32>,
-    haves: Vec<cid::Cid>,
 ) {
     use edge::TaskSet;
 
-    if !missing.is_empty() {
-        debug!(
-            root = %root,
-            missing_count = missing.len(),
-            "Block sync requested with {} missing CIDs",
-            missing.len()
-        );
+    let root = request.root_cid;
+    let missing = &request.wanted_cids;
+    let full_dag = missing.as_slice() == [root] && request.max_depth.is_none();
+    if !full_dag {
+        debug!(%root, missing_count = missing.len(), "Selective CAR fetch");
     }
-
-    let request = if missing.is_empty() {
-        CarFetchRequest::full_dag(root)
-    } else {
-        CarFetchRequest {
-            max_depth,
-            ..CarFetchRequest::selective_dag(root, missing.clone())
-        }
-        .with_haves(haves)
-    };
 
     let BlockSyncResources {
         edge,
@@ -1332,11 +1325,7 @@ pub(super) async fn handle_block_sync(
     let mut size_limited = false;
     let mut failures = Vec::new();
     let provider_count = providers.len();
-    let kind = if missing.is_empty() {
-        "full-dag"
-    } else {
-        "selective"
-    };
+    let kind = if full_dag { "full-dag" } else { "selective" };
 
     while let Some(task) = tasks.join_next().await {
         match task {
@@ -1362,10 +1351,10 @@ pub(super) async fn handle_block_sync(
     let error = if any_success {
         None
     } else {
-        let missing_summary = if missing.is_empty() {
+        let missing_summary = if full_dag {
             String::new()
         } else {
-            format!("; missing_sample=[{}]", summarize_cid_sample(&missing))
+            format!("; missing_sample=[{}]", summarize_cid_sample(missing))
         };
         Some(format!(
             "{} CAR fetch failed: {} provider(s) tried, none returned usable blocks (root={}); outcomes=[{}]{}",

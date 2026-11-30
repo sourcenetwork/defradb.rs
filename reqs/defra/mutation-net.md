@@ -427,4 +427,11 @@ A replicator pushes a document to a stopped target without treating the offline 
 - **Parents:** ["defra"]
 - **Scenarios:** ["net::large_block::two_values_larger_than_the_old_reply_budget_replicate", "net::large_block::two_immutable_values_larger_than_the_old_reply_budget_replicate", "net::large_block::one_value_larger_than_the_old_reply_budget_replicates"]
 
-A Rust peer collects up to 60 MiB of block payload for a CAR reply inside the bounded 64 MiB stream budget the host and Iroh transports already use. A document with two String values that together exceed 16 MiB reaches a replica added with `AddReplicator` intact, whether the values are mutable or share one `@immutable` block. A document with one String value larger than 16 MiB also replicates. A document whose total CAR payload exceeds 60 MiB still requires continuation to replicate; #3569 tracks that work.
+A Rust peer collects up to 60 MiB of block payload for a CAR reply inside the bounded 64 MiB stream budget the host and Iroh transports already use. A document with two String values that together exceed 16 MiB reaches a replica added with `AddReplicator` intact, whether the values are mutable or share one `@immutable` block. A document with one String value larger than 16 MiB also replicates. The ordinary reply keeps its 60 MiB payload cap across all blocks in the reply. Issue #3569 tracks explicit continuation pages for multi-block replies.
+
+# `defra.net.transfer.chunked_block`: Large blocks replicate intact
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["net::large_block::one_value_larger_than_the_reply_budget_replicates", "net::large_block::immutable_block_larger_than_the_reply_budget_replicates"]
+
+Rust peers replicate one immutable or LWW block above the one-transfer limit using bounded chunks. The replica stores the original block under its original CID only after receiving the complete byte sequence and verifying its CID. A CAR transfer caps the block at 64 MiB. The Rust Bitswap transfer caps the response payload at 65 MiB, including the protobuf envelope. A declaration above the applicable cap is refused before buffering the payload with `chunked CAR response exceeds transfer bounds` for CAR or `max transmission size` for Bitswap. An incomplete or invalid transfer stores no block. Standard Bitswap peers continue to exchange unchunked blocks with the same message limit.

@@ -100,6 +100,54 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         let served = self
             .filter_car_response_blocks(&peer_id, &request.root_cid, collected)
             .await;
+        #[cfg(any(feature = "iroh-transport", feature = "pinc-transport"))]
+        let served = {
+            let mut served = served;
+            if request.accept_chunked && !served.oversized_blocks.is_empty() {
+                let frontier = crate::sync::car::chunked::frontier(&request);
+                let candidate = served.oversized_blocks.iter().find(|(cid, size)| {
+                    *size <= crate::sync::car::chunked::MAX_BLOCK_BYTES && frontier.contains(cid)
+                });
+                if let Some((cid, size)) = candidate.copied() {
+                    if let Some(token) = token {
+                        // Release the ordinary collection before reading the large block.
+                        drop(served.blocks);
+                        let block = self
+                            .manager
+                            .blockstore()
+                            .get(&cid)
+                            .await
+                            .map_err(crate::error::Error::from_blockstore)?
+                            .filter(|data| data.len() == size);
+                        let reply = if let Some(block) = block {
+                            let reply =
+                                crate::sync::car::chunked::encode(&request.root_cid, &cid, &block)?;
+                            self.manager.diagnostics.record_car_served_bytes(size);
+                            self.manager.diagnostics.record_car_serve_counts(
+                                request.wanted_cids.len(),
+                                blockstore_hit_count,
+                                1,
+                                collected_count.saturating_sub(1),
+                            );
+                            reply
+                        } else {
+                            encode_car_response(&response_roots, &[], &served.oversized_blocks)?
+                        };
+                        return self
+                            .runtime
+                            .transport
+                            .send_car_response_token(token, reply)
+                            .await;
+                    }
+                }
+                if token.is_some() && !served.blocks.is_empty() {
+                    served
+                        .oversized_blocks
+                        .retain(|(_, size)| *size > crate::sync::car::chunked::MAX_BLOCK_BYTES);
+                }
+            }
+            served
+        };
         let blocks = served.blocks;
         let kept_count = blocks.len();
         let filtered_count = collected_count.saturating_sub(kept_count);

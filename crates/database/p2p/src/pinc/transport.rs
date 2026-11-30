@@ -665,8 +665,11 @@ impl P2PTransport for PincTransport {
         providers: Vec<PeerId>,
         missing: Vec<Cid>,
     ) -> Result<QueryId> {
-        self.sync(car_request(root, missing, None, Vec::new()), providers)
-            .await
+        self.sync(
+            CarFetchRequest::block_sync(root, missing, None, Vec::new(), Vec::new()),
+            providers,
+        )
+        .await
     }
 
     async fn sync_blocks_within(
@@ -677,8 +680,21 @@ impl P2PTransport for PincTransport {
         max_depth: u32,
         haves: Vec<Cid>,
     ) -> Result<QueryId> {
+        self.sync_blocks_with_frontier(root, providers, missing, max_depth, haves, Vec::new())
+            .await
+    }
+
+    async fn sync_blocks_with_frontier(
+        &self,
+        root: Cid,
+        providers: Vec<PeerId>,
+        missing: Vec<Cid>,
+        max_depth: u32,
+        haves: Vec<Cid>,
+        chunk_frontier: Vec<Cid>,
+    ) -> Result<QueryId> {
         self.sync(
-            car_request(root, missing, Some(max_depth), haves),
+            CarFetchRequest::block_sync(root, missing, Some(max_depth), haves, chunk_frontier),
             providers,
         )
         .await
@@ -754,25 +770,6 @@ impl PincTransport {
             reply,
         })
         .await
-    }
-}
-
-/// The CAR request a block sync sends each provider: the whole DAG below
-/// `root`, or the closure below the missing frontier, cut at `max_depth`.
-fn car_request(
-    root: Cid,
-    missing: Vec<Cid>,
-    max_depth: Option<u32>,
-    haves: Vec<Cid>,
-) -> CarFetchRequest {
-    if missing.is_empty() {
-        CarFetchRequest::full_dag(root)
-    } else {
-        CarFetchRequest {
-            max_depth,
-            ..CarFetchRequest::selective_dag(root, missing)
-        }
-        .with_haves(haves)
     }
 }
 

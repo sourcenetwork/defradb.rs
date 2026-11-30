@@ -79,7 +79,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         &self,
         query_id: crate::QueryId,
         cid: Cid,
-        data: Vec<u8>,
+        data: bytes::Bytes,
     ) -> Result<()> {
         tracing::info!(
             query_id = query_id.0,
@@ -114,6 +114,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             }
         }
 
+        drop(data);
         let completed_roots = self.manager.retry_pending_dags_waiting_on(&cid).await?;
         if !completed_roots.is_empty() {
             tracing::debug!(
@@ -613,7 +614,7 @@ mod tests {
         );
 
         coordinator
-            .handle_block_sync_block_received(QueryId(42), field_cid, field_block)
+            .handle_block_sync_block_received(QueryId(42), field_cid, field_block.into())
             .await
             .expect("block-sync block received");
 
@@ -662,7 +663,7 @@ mod tests {
 
         crate::rt::time::timeout(
             Duration::from_millis(100),
-            coordinator.handle_block_sync_block_received(QueryId(42), cid, block.clone()),
+            coordinator.handle_block_sync_block_received(QueryId(42), cid, block.clone().into()),
         )
         .await
         .expect("contended block event must not wait for the CID owner")
@@ -679,7 +680,7 @@ mod tests {
 
         drop(owner);
         coordinator
-            .handle_block_sync_block_received(QueryId(43), cid, block)
+            .handle_block_sync_block_received(QueryId(43), cid, block.into())
             .await
             .expect("block stores after the owner releases");
         assert!(blockstore.has(&cid).await.unwrap());

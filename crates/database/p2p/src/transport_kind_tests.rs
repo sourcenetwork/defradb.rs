@@ -21,7 +21,7 @@ fn transport_block_sync_events_use_transport_neutral_labels() {
         TransportEvent::<()>::BlockSyncBlockReceived {
             query_id: QueryId(1),
             cid,
-            data: b"block".to_vec(),
+            data: bytes::Bytes::from_static(b"block"),
         },
     ];
 

@@ -30,6 +30,16 @@ pub struct CarFetchRequest {
     pub max_depth: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub have_cids: Vec<Cid>,
+    /// Whether the requester accepts a bounded chunked reply.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub accept_chunked: bool,
+    /// The receiver's actual missing CIDs when the walk starts above them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chunk_frontier: Vec<Cid>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 fn default_recursive() -> bool {
@@ -44,6 +54,8 @@ impl CarFetchRequest {
             recursive: true,
             max_depth: None,
             have_cids: Vec::new(),
+            accept_chunked: false,
+            chunk_frontier: Vec::new(),
         }
     }
 
@@ -54,6 +66,8 @@ impl CarFetchRequest {
             recursive: false,
             max_depth: None,
             have_cids: Vec::new(),
+            accept_chunked: false,
+            chunk_frontier: Vec::new(),
         }
     }
 
@@ -67,7 +81,36 @@ impl CarFetchRequest {
             recursive: true,
             max_depth: None,
             have_cids: Vec::new(),
+            accept_chunked: false,
+            chunk_frontier: Vec::new(),
         }
+    }
+
+    #[cfg(any(feature = "iroh-transport", feature = "pinc-transport"))]
+    pub(crate) fn block_sync(
+        root: Cid,
+        wanted: Vec<Cid>,
+        max_depth: Option<u32>,
+        haves: Vec<Cid>,
+        mut frontier: Vec<Cid>,
+    ) -> Self {
+        if wanted.is_empty() {
+            return Self {
+                accept_chunked: true,
+                ..Self::full_dag(root)
+            };
+        }
+        if frontier == wanted {
+            frontier.clear();
+        }
+        frontier.truncate(crate::sync::car::CAR_MAX_BLOCKS);
+        Self {
+            max_depth,
+            accept_chunked: true,
+            chunk_frontier: frontier,
+            ..Self::selective_dag(root, wanted)
+        }
+        .with_haves(haves)
     }
 
     /// The same request, naming merged blocks the receiver holds.

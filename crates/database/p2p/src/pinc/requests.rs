@@ -164,7 +164,10 @@ impl<H: Hosted + 'static> Node<H> {
         root_cid: Cid,
         haves: Vec<Cid>,
     ) -> Result<()> {
-        let request = CarFetchRequest::full_dag(root_cid).with_haves(haves);
+        let request = CarFetchRequest {
+            accept_chunked: true,
+            ..CarFetchRequest::full_dag(root_cid).with_haves(haves)
+        };
         let car = self.fetch_car(peer_id, &request).await?;
         if self
             .events
@@ -190,7 +193,7 @@ impl<H: Hosted + 'static> Node<H> {
         let (connection, _send, mut recv) = self
             .open_request(peer_id, services::STREAM_CAR, &wire::encode(request)?)
             .await?;
-        let read = wire::read_to_end_observed(&mut recv, MAX_CAR_SIZE, |_| {});
+        let read = wire::read_car_reply(&mut recv, MAX_CAR_SIZE, request);
         futures::select_biased! {
             car = crate::rt::time::timeout(REQUEST_RESPONSE_TIMEOUT, read).fuse() => {
                 car.map_err(|_| Error::ResponseTimeout)?

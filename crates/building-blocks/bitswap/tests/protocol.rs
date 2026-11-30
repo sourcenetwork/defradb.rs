@@ -21,7 +21,8 @@ fn default_config_prefers_newest_first() {
             "/ipfs/bitswap/1.2.0",
             "/ipfs/bitswap/1.1.0",
             "/ipfs/bitswap/1.0.0",
-            "/ipfs/bitswap"
+            "/ipfs/bitswap",
+            "/defra/bitswap/chunked/1.0.0"
         ]
     );
 }

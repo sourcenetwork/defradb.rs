@@ -11,6 +11,12 @@ pub enum BitswapHandlerError {
     /// The message exceeds the maximum transmission size.
     #[error("max transmission size")]
     MaxTransmissionSize,
+    /// The chunked response was malformed or failed CID verification.
+    #[error("invalid chunked Bitswap message")]
+    InvalidChunkedMessage,
+    /// The aggregate budget is currently occupied.
+    #[error("chunked Bitswap receive budget exhausted")]
+    ChunkedBudgetExhausted,
     /// Protocol negotiation timeout.
     #[error("negotiation timeout")]
     NegotiationTimeout,

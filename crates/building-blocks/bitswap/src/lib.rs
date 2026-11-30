@@ -3,6 +3,7 @@
 
 pub mod behaviour;
 pub mod block;
+mod chunked;
 pub mod client;
 pub mod codec;
 pub mod error;

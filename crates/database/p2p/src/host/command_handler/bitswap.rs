@@ -87,7 +87,7 @@ impl<S: Store> P2PHost<S> {
                                 .send(HostEvent::BitswapBlockReceived {
                                     query_id,
                                     cid: *block.cid(),
-                                    data: block.data().to_vec(),
+                                    data: block.data().clone(),
                                 })
                                 .await
                             {

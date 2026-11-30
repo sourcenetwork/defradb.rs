@@ -65,6 +65,7 @@ impl Encoder for BitswapCodec {
         let message = match self.protocol {
             ProtocolId::Legacy | ProtocolId::Bitswap100 => item.encode_as_proto_v0(),
             ProtocolId::Bitswap110 | ProtocolId::Bitswap120 => item.encode_as_proto_v1()?,
+            ProtocolId::Chunked => return Err(BitswapHandlerError::InvalidChunkedMessage),
         };
 
         self.length_codec

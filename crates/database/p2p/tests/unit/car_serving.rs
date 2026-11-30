@@ -113,7 +113,14 @@ async fn ungranted_oversized_candidates_authorize_without_payload_reads() {
     .unwrap();
 
     coordinator
-        .handle_transport_event(selective_car_fetch_event(peer, root, vec![oversized]))
+        .handle_transport_event(TransportEvent::CarFetchRequest {
+            peer_id: peer,
+            request: crate::message::CarFetchRequest {
+                accept_chunked: true,
+                ..crate::message::CarFetchRequest::selective_blocks(root, vec![oversized])
+            },
+            token: Some(0),
+        })
         .await
         .unwrap();
 

@@ -66,6 +66,7 @@ pub struct Bitswap<S: Store> {
     out_events: OutEvents,
     protocol_config: ProtocolConfig,
     idle_timeout: Duration,
+    chunk_budget: crate::chunked::ReceiveBudget,
     peers: RapidHashMap<PeerId, PeerState>,
     /// Every live connection per peer, from the swarm's own established/closed events. `peers` records one
     /// connection and one protocol; this records reachability, which is what deciding whether to dial and
@@ -98,6 +99,7 @@ impl<S: Store> Bitswap<S> {
             out_events,
             protocol_config: config.protocol,
             idle_timeout: config.idle_timeout,
+            chunk_budget: Default::default(),
             peers: Default::default(),
             connections: Default::default(),
             dials: Default::default(),
@@ -203,6 +205,7 @@ impl<S: Store> Bitswap<S> {
 
     fn new_handler(&self) -> BitswapHandler {
         BitswapHandler::new(self.protocol_config.clone(), self.idle_timeout)
+            .with_chunk_budget(self.chunk_budget.clone())
     }
 
     fn on_connection_established(
@@ -317,8 +320,12 @@ impl<S: Store> NetworkBehaviour for Bitswap<S> {
                 protocol,
             } => {
                 self.set_peer_state(&peer_id, PeerState::Responsive(connection, protocol));
-                message.verify_blocks();
-                self.receive_message(peer_id, message);
+                if protocol == ProtocolId::Chunked {
+                    self.on_message(&peer_id, &message);
+                } else {
+                    message.verify_blocks();
+                    self.receive_message(peer_id, message);
+                }
             }
             HandlerEvent::FailedToSendMessage { error } => {
                 debug!(%peer_id, %error, "substream failed");

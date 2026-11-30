@@ -20,11 +20,16 @@ fn on(node: &str) -> Common {
 }
 
 fn pair(sdl: &str) -> Vec<Actions> {
+    pair_with_iroh(sdl, false)
+}
+
+fn pair_with_iroh(sdl: &str, iroh: bool) -> Vec<Actions> {
     let mut actions = Vec::new();
     for node in ["db0", "db1"] {
         actions.push(
             NewNode {
                 network: true,
+                iroh,
                 common: on(node),
                 ..Default::default()
             }
@@ -131,6 +136,40 @@ fn one_value_larger_than_the_old_reply_budget_replicates() {
     actions.push(add(first.clone(), second.clone()));
     actions.push(receiver_has(first, second));
     execute(actions);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.transfer.chunked_block")]
+fn one_value_larger_than_the_reply_budget_replicates() {
+    check_chunked_block(
+        "type Large { first: String second: String }",
+        "f".repeat(61 * 1024 * 1024),
+        "small".to_owned(),
+        false,
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.transfer.chunked_block")]
+fn immutable_block_larger_than_the_reply_budget_replicates() {
+    check_chunked_block(
+        "type Large { first: String @immutable second: String @immutable }",
+        "f".repeat(31 * 1024 * 1024),
+        "g".repeat(31 * 1024 * 1024),
+        true,
+    );
+}
+
+fn check_chunked_block(sdl: &str, first: String, second: String, iroh: bool) {
+    let mut actions = pair_with_iroh(sdl, iroh);
+    actions.push(add(first.clone(), second.clone()));
+    actions.push(receiver_has(first, second));
+
+    let mut case = TestCase::from_actions(actions);
+    case.without_db = true;
+    case.client_types = Some(&[ClientType::InProcess]);
+    case.multiplier_excludes = &[SecondaryIndex::NAME];
+    case.execute();
 }
 
 fn execute(actions: Vec<Actions>) {

@@ -159,18 +159,54 @@ pub async fn read_body(recv: &mut RecvStream, len: usize) -> crate::error::Resul
 
 /// Reads a stream to its end, as `RecvStream::read_to_end` does, calling
 /// `on_chunk` with the size of each chunk as it arrives.
-pub async fn read_to_end_observed<OnChunk>(
+pub async fn read_car_reply<OnChunk>(
     recv: &mut RecvStream,
     size_limit: usize,
+    request: &crate::message::CarFetchRequest,
     mut on_chunk: OnChunk,
 ) -> crate::error::Result<Vec<u8>>
 where
     OnChunk: FnMut(usize),
 {
-    // Chunks are kept and copied once into an exact-size buffer, as
-    // `read_to_end` does, rather than regrowing one buffer per chunk.
-    let mut chunks = Vec::new();
-    let mut len = 0;
+    use crate::sync::car::chunked;
+
+    let Some(first) = recv
+        .read_chunk(size_limit + 1)
+        .await
+        .map_err(|error| crate::error::Error::Transport(error.to_string()))?
+    else {
+        return Ok(Vec::new());
+    };
+    on_chunk(first.len());
+    if first.first() == Some(&chunked::MARKER) {
+        let mut held = &first[1..];
+        let mut reader = chunked::Reader::new();
+        loop {
+            let buf = reader.buffer();
+            let count = if let Some(n) = chunked::take_held(&mut held, buf) {
+                Some(n)
+            } else {
+                let count = recv
+                    .read(buf)
+                    .await
+                    .map_err(|error| crate::error::Error::Transport(error.to_string()))?;
+                if let Some(n) = count {
+                    on_chunk(n);
+                }
+                count
+            };
+            if reader.received(count)? {
+                return reader.finish(request);
+            }
+        }
+    }
+    let mut len = first.len();
+    if len > size_limit {
+        return Err(crate::error::Error::Transport(format!(
+            "stream longer than {size_limit} bytes"
+        )));
+    }
+    let mut chunks = vec![first];
     while let Some(chunk) = recv
         .read_chunk(size_limit + 1 - len)
         .await

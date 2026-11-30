@@ -90,25 +90,54 @@ where
     Ok(Some(payload))
 }
 
-/// Read a stream to its end, at most `limit` bytes, calling `on_chunk` with
-/// each chunk's size.
-pub async fn read_to_end_observed<H, OnChunk>(
+/// Read a bounded legacy CAR or an oversized block sent in bounded frames.
+pub async fn read_car_reply<H>(
     recv: &mut RecvStream<H>,
     limit: usize,
-    mut on_chunk: OnChunk,
+    request: &crate::message::CarFetchRequest,
 ) -> Result<Vec<u8>>
 where
     H: Hosted,
-    OnChunk: FnMut(usize),
 {
-    let mut out = Vec::new();
+    use crate::sync::car::chunked;
+
     let mut buf = vec![0u8; pinc::stream::BLOCK];
+    let Some(first) = recv
+        .read(&mut buf)
+        .await
+        .map_err(|e| pinc_error("read CAR", e))?
+    else {
+        return Ok(Vec::new());
+    };
+    if first > 0 && buf[0] == chunked::MARKER {
+        let mut held = &buf[1..first];
+        let mut reader = chunked::Reader::new();
+        loop {
+            let buf = reader.buffer();
+            let count = if let Some(n) = chunked::take_held(&mut held, buf) {
+                Some(n)
+            } else {
+                recv.read(buf)
+                    .await
+                    .map_err(|error| pinc_error("read chunked CAR", error))?
+            };
+            if reader.received(count)? {
+                return reader.finish(request);
+            }
+        }
+    }
+
+    if first > limit {
+        return Err(Error::Transport(format!(
+            "stream longer than {limit} bytes"
+        )));
+    }
+    let mut out = buf[..first].to_vec();
     while let Some(n) = recv
         .read(&mut buf)
         .await
         .map_err(|e| pinc_error("read CAR", e))?
     {
-        on_chunk(n);
         if out.len() + n > limit {
             return Err(Error::Transport(format!(
                 "stream longer than {limit} bytes"

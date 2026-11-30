@@ -204,7 +204,7 @@ pub enum TransportEvent<ResponseToken> {
     BlockSyncBlockReceived {
         query_id: QueryId,
         cid: Cid,
-        data: Vec<u8>,
+        data: bytes::Bytes,
     },
     TwoStreamRequest {
         peer_id: PeerId,
@@ -692,6 +692,21 @@ pub trait P2PTransport: Clone + Send + Sync + 'static {
         _haves: Vec<Cid>,
     ) -> Result<QueryId> {
         self.sync_blocks(root, providers, missing).await
+    }
+
+    /// A rooted request also names the actual missing blocks when the walk
+    /// begins above them, so a chunked reply can carry a solicited block.
+    async fn sync_blocks_with_frontier(
+        &self,
+        root: Cid,
+        providers: Vec<PeerId>,
+        wanted: Vec<Cid>,
+        max_depth: u32,
+        haves: Vec<Cid>,
+        _frontier: Vec<Cid>,
+    ) -> Result<QueryId> {
+        self.sync_blocks_within(root, providers, wanted, max_depth, haves)
+            .await
     }
 
     /// Whether `sync_blocks(root, providers, [])` is a cancellable recursive

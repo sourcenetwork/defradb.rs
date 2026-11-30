@@ -59,11 +59,14 @@ async fn block_sync_sends_the_receivers_depth_cut() {
                         Default::default(),
                     ),
                     QueryId(90),
-                    root,
+                    CarFetchRequest::block_sync(
+                        root,
+                        vec![root],
+                        max_depth,
+                        haves.clone(),
+                        Vec::new(),
+                    ),
                     vec![provider],
-                    vec![root],
-                    max_depth,
-                    haves.clone(),
                 )
                 .await;
 
@@ -73,6 +76,7 @@ async fn block_sync_sends_the_receivers_depth_cut() {
                 ));
                 client.close().await;
                 let expected = CarFetchRequest {
+                    accept_chunked: true,
                     max_depth,
                     ..CarFetchRequest::selective_dag(root, vec![root])
                 }

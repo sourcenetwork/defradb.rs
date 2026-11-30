@@ -26,6 +26,8 @@ pub enum ProtocolId {
     Bitswap110 = 2,
     /// `/ipfs/bitswap/1.2.0`.
     Bitswap120 = 3,
+    /// Rust-only bounded frames for an oversized Bitswap response.
+    Chunked = 4,
 }
 
 impl ProtocolId {
@@ -36,6 +38,7 @@ impl ProtocolId {
             ProtocolId::Bitswap100 => "/ipfs/bitswap/1.0.0",
             ProtocolId::Bitswap110 => "/ipfs/bitswap/1.1.0",
             ProtocolId::Bitswap120 => "/ipfs/bitswap/1.2.0",
+            ProtocolId::Chunked => "/defra/bitswap/chunked/1.0.0",
         }
     }
 
@@ -51,6 +54,7 @@ impl ProtocolId {
             "/ipfs/bitswap/1.0.0" => Some(ProtocolId::Bitswap100),
             "/ipfs/bitswap/1.1.0" => Some(ProtocolId::Bitswap110),
             "/ipfs/bitswap/1.2.0" => Some(ProtocolId::Bitswap120),
+            "/defra/bitswap/chunked/1.0.0" => Some(ProtocolId::Chunked),
             _ => None,
         }
     }
@@ -64,7 +68,7 @@ impl ProtocolId {
 
     /// Whether the protocol carries HAVE and DONT_HAVE.
     pub fn supports_have(self) -> bool {
-        matches!(self, ProtocolId::Bitswap120)
+        matches!(self, ProtocolId::Bitswap120 | ProtocolId::Chunked)
     }
 }
 
@@ -91,6 +95,7 @@ impl Default for ProtocolConfig {
                 ProtocolId::Bitswap110,
                 ProtocolId::Bitswap100,
                 ProtocolId::Legacy,
+                ProtocolId::Chunked,
             ],
             max_transmit_size: MAX_BUF_SIZE,
         }

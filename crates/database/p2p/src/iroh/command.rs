@@ -5,9 +5,9 @@ use cid::Cid;
 use iroh::endpoint::SendStream;
 
 use crate::message::{
-    BranchableSyncRequest, DocSyncRequest, ManageQueryReply, ManageQueryRequest, ManageReply,
-    ManageRequest, PushLogBroadcast, PushLogReply, PushLogRequest, PushSEArtifactsRequest,
-    QuerySEArtifactsReply, QuerySEArtifactsRequest,
+    BranchableSyncRequest, CarFetchRequest, DocSyncRequest, ManageQueryReply, ManageQueryRequest,
+    ManageReply, ManageRequest, PushLogBroadcast, PushLogReply, PushLogRequest,
+    PushSEArtifactsRequest, QuerySEArtifactsReply, QuerySEArtifactsRequest,
 };
 use crate::replicator::ReplicatorInfo;
 use crate::transport::{MessageId, PeerAddr, PeerId};
@@ -246,13 +246,8 @@ pub enum IrohCommand {
 
     // Block sync
     SyncBlocks {
-        root: Cid,
+        request: CarFetchRequest,
         providers: Vec<PeerId>,
-        missing: Vec<Cid>,
-        /// Links below each missing CID to walk; `None` is the whole closure.
-        max_depth: Option<u32>,
-        /// Merged blocks held here whose closures the provider leaves out.
-        haves: Vec<Cid>,
         reply: oneshot::Sender<crate::error::Result<QueryId>>,
     },
     CancelSync {

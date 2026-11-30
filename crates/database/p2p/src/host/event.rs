@@ -88,7 +88,7 @@ pub enum HostEvent {
     BitswapBlockReceived {
         query_id: QueryId,
         cid: Cid,
-        data: Vec<u8>,
+        data: bytes::Bytes,
     },
 
     /// Received a PushLog request via two-stream protocol (Go compatibility).

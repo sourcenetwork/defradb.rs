@@ -19,8 +19,10 @@ use libp2p::swarm::{
     ConnectionHandler, ConnectionHandlerEvent, Stream, StreamUpgradeError, SubstreamProtocol,
 };
 use nuclei::sync::oneshot;
+use prost::Message;
 use tracing::{debug, trace};
 
+use crate::chunked::{self, ReceiveBudget};
 use crate::codec::BitswapCodec;
 use crate::handler_error::BitswapHandlerError;
 use crate::message::BitswapMessage;
@@ -75,6 +77,7 @@ pub struct BitswapHandler {
     upgrade_errors: VecDeque<StreamUpgradeError<BitswapHandlerError>>,
     keep_alive_until: Option<Instant>,
     protected: bool,
+    chunk_budget: ReceiveBudget,
 }
 
 impl Debug for BitswapHandler {
@@ -102,7 +105,13 @@ impl BitswapHandler {
             upgrade_errors: VecDeque::new(),
             keep_alive_until: Some(Instant::now() + INITIAL_KEEP_ALIVE),
             protected: false,
+            chunk_budget: Default::default(),
         }
+    }
+
+    pub(crate) fn with_chunk_budget(mut self, budget: ReceiveBudget) -> Self {
+        self.chunk_budget = budget;
+        self
     }
 
     fn note_activity(&mut self) {
@@ -117,8 +126,30 @@ impl BitswapHandler {
         }: FullyNegotiatedInbound<ProtocolConfig, ()>,
     ) {
         trace!("new inbound substream: {:?}", substream.codec().protocol);
-        self.inbound_substreams
-            .push(Box::pin(inbound_substream(substream)));
+        if substream.codec().protocol == ProtocolId::Chunked {
+            let budget = self.chunk_budget.clone();
+            let max_message = substream.codec().length_codec.max_len();
+            let mut stream = substream.into_inner();
+            self.inbound_substreams
+                .push(Box::pin(stream::once(async move {
+                    let read = chunked::read(&mut stream, &budget, max_message);
+                    let event =
+                        match nuclei::time::timeout(crate::client::REQUEST_TIMEOUT, read).await {
+                            Ok(Ok(message)) => HandlerEvent::Message {
+                                message,
+                                protocol: ProtocolId::Chunked,
+                            },
+                            Ok(Err(error)) => HandlerEvent::FailedToSendMessage { error },
+                            Err(_) => HandlerEvent::FailedToSendMessage {
+                                error: BitswapHandlerError::Io(std::io::ErrorKind::TimedOut.into()),
+                            },
+                        };
+                    ConnectionHandlerEvent::NotifyBehaviour(event)
+                })));
+        } else {
+            self.inbound_substreams
+                .push(Box::pin(inbound_substream(substream)));
+        }
     }
 
     fn on_fully_negotiated_outbound(
@@ -194,8 +225,28 @@ impl ConnectionHandler for BitswapHandler {
         }
 
         if let Some(message) = self.send_queue.pop_front() {
+            let mut protocol = self.listen_protocol.upgrade().clone();
+            let oversized = message
+                .0
+                .blocks()
+                .any(|block| block.data().len() > protocol.max_transmit_size.saturating_sub(128));
+            let chunked = oversized
+                && protocol.protocol_ids.contains(&ProtocolId::Chunked)
+                && message
+                    .0
+                    .encode_as_proto_v1()
+                    .is_ok_and(|proto| proto.encoded_len() > protocol.max_transmit_size);
+            if chunked {
+                protocol
+                    .protocol_ids
+                    .retain(|id| *id == ProtocolId::Chunked);
+            } else {
+                protocol
+                    .protocol_ids
+                    .retain(|id| *id != ProtocolId::Chunked);
+            }
             return Poll::Ready(ConnectionHandlerEvent::OutboundSubstreamRequest {
-                protocol: self.listen_protocol.clone().map_info(|()| message),
+                protocol: SubstreamProtocol::new(protocol, message),
             });
         }
 
@@ -302,6 +353,20 @@ pub fn outbound_substream<T: AsyncRead + AsyncWrite + Unpin>(
         |state| async move {
             match state {
                 Outbound::Sending(mut substream, message, response) => {
+                    if substream.codec().protocol == ProtocolId::Chunked {
+                        let max_message = substream.codec().length_codec.max_len();
+                        let mut stream = substream.into_inner();
+                        let write = chunked::write(&mut stream, message, max_message);
+                        let written = nuclei::time::timeout(crate::client::REQUEST_TIMEOUT, write)
+                            .await
+                            .unwrap_or_else(|_| {
+                                Err(BitswapHandlerError::Io(std::io::ErrorKind::TimedOut.into()))
+                            });
+                        response
+                            .send(written.map_err(|error| SendError::Other(error.to_string())))
+                            .ok();
+                        return None;
+                    }
                     let written = match substream.feed(message).await {
                         Ok(()) => substream.flush().await,
                         Err(error) => Err(error),

@@ -24,6 +24,9 @@ mod size_notice_tests;
 #[path = "../../tests/unit/car_depth.rs"]
 mod depth_tests;
 
+#[cfg(any(feature = "iroh-transport", feature = "pinc-transport"))]
+pub(crate) mod chunked;
+
 mod region;
 pub use region::{collect_missing_region, MAX_HAVE_CIDS};
 

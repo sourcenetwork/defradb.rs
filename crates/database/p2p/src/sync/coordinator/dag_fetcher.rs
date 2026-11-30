@@ -1061,12 +1061,13 @@ async fn poll_fetch_rooted_provider<B: Blockstore, T: P2PTransport>(
     let (wants, depth) =
         rooted_request(blockstore.as_ref(), root_cid, watch_cids, context, depth).await;
     let query_id = match transport
-        .sync_blocks_within(
+        .sync_blocks_with_frontier(
             *root_cid,
             vec![source_peer.clone()],
             wants,
             depth.get(),
             context.haves().to_vec(),
+            watch_cids.to_vec(),
         )
         .await
     {
@@ -1406,12 +1407,13 @@ async fn poll_fetch_blocks<B: Blockstore, T: P2PTransport>(
         (missing.clone(), depth)
     };
     let query_id = match transport
-        .sync_blocks_within(
+        .sync_blocks_with_frontier(
             *root_cid,
             vec![source_peer.clone()],
             wants,
             depth.get(),
             context.haves().to_vec(),
+            missing.clone(),
         )
         .await
     {

@@ -15,9 +15,10 @@ use iroh::SecretKey;
 use crate::error::{Error, Result};
 use crate::explicit_replay::ExplicitReplayCapabilityCache;
 use crate::message::{
-    BranchableSyncReply, BranchableSyncRequest, DocSyncReply, DocSyncRequest, ManageQueryReply,
-    ManageQueryRequest, ManageReply, ManageRequest, PushLogBroadcast, PushLogReply, PushLogRequest,
-    PushSEArtifactsRequest, QuerySEArtifactsReply, QuerySEArtifactsRequest,
+    BranchableSyncReply, BranchableSyncRequest, CarFetchRequest, DocSyncReply, DocSyncRequest,
+    ManageQueryReply, ManageQueryRequest, ManageReply, ManageRequest, PushLogBroadcast,
+    PushLogReply, PushLogRequest, PushSEArtifactsRequest, QuerySEArtifactsReply,
+    QuerySEArtifactsRequest,
 };
 use crate::replicator::ReplicatorInfo;
 use crate::signing::sign_with_transport;
@@ -579,10 +580,16 @@ impl P2PTransport for IrohTransport {
         mut send_stream: Self::ResponseToken,
         car_data: Vec<u8>,
     ) -> Result<()> {
-        send_stream
-            .write_all(&car_data)
-            .await
-            .map_err(|e| Error::ResponseSend(format!("write CAR data: {}", e)))?;
+        let chunked = car_data.first() == Some(&crate::sync::car::chunked::MARKER);
+        let write = send_stream.write_all(&car_data);
+        let written = if chunked {
+            crate::rt::time::timeout(super::endpoint_rpc::REQUEST_RESPONSE_TIMEOUT, write)
+                .await
+                .map_err(|_| Error::ResponseTimeout)?
+        } else {
+            write.await
+        };
+        written.map_err(|e| Error::ResponseSend(format!("write CAR data: {e}")))?;
         send_stream
             .finish()
             .map_err(|e| Error::ResponseSend(format!("finish CAR stream: {}", e)))?;
@@ -696,11 +703,8 @@ impl P2PTransport for IrohTransport {
         missing: Vec<Cid>,
     ) -> Result<QueryId> {
         self.send_command(|reply| IrohCommand::SyncBlocks {
-            root,
+            request: CarFetchRequest::block_sync(root, missing, None, Vec::new(), Vec::new()),
             providers,
-            missing,
-            max_depth: None,
-            haves: Vec::new(),
             reply,
         })
         .await
@@ -714,12 +718,28 @@ impl P2PTransport for IrohTransport {
         max_depth: u32,
         haves: Vec<Cid>,
     ) -> Result<QueryId> {
+        self.sync_blocks_with_frontier(root, providers, missing, max_depth, haves, Vec::new())
+            .await
+    }
+
+    async fn sync_blocks_with_frontier(
+        &self,
+        root: Cid,
+        providers: Vec<PeerId>,
+        missing: Vec<Cid>,
+        max_depth: u32,
+        haves: Vec<Cid>,
+        chunk_frontier: Vec<Cid>,
+    ) -> Result<QueryId> {
         self.send_command(|reply| IrohCommand::SyncBlocks {
-            root,
+            request: CarFetchRequest::block_sync(
+                root,
+                missing,
+                Some(max_depth),
+                haves,
+                chunk_frontier,
+            ),
             providers,
-            missing,
-            max_depth: Some(max_depth),
-            haves,
             reply,
         })
         .await
