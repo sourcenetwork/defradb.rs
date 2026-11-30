@@ -10,9 +10,9 @@ variable's value, and the walk skips the positions the parser recorded.
 
 What must never happen: a variable's value adds or hides a literal error.
 
-This models `walk::literal` in
+This models `literal` in
 `crates/engine/query/src/query_parse/filter_shape/walk.rs`, which
-`filter_shape::check` (in `filter_shape/mod.rs`) runs on every filter
+`check` (in `crates/engine/query/src/query_parse/filter_shape/mod.rs`) runs on every filter
 `validate_operation` sees: selects, relation selections and `GROUP`,
 `_commits` and the `links` and `heads` below it or a `_version`, mutation
 filters, and aggregate selectors parsed by

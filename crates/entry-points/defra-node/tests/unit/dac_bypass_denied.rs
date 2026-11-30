@@ -6,11 +6,9 @@
 //! denial belongs to the request: a transaction begun with it does not deny
 //! a later request in that transaction.
 //!
-//! In-process, the identity-based bypass reaches only a query and a commits
-//! query. An administrator without the denial already counts 0, reads nothing
-//! from a subscription's scoped query and changes nothing by a mutation, so
-//! there the denied 0 is what document access control gives either way, not
-//! a sign of the denial.
+//! In-process, the identity-based bypass reaches queries, writes and explained
+//! writes. An administrator without the denial can therefore read and change
+//! the hidden document, while the same administrator with the denial cannot.
 
 use defra_core::RequestContext;
 use query::QueryRequest;
@@ -180,11 +178,10 @@ fn an_administrator_without_the_denial_keeps_the_bypass() {
         let [query, commits, count, subscribed] = reads(&node, &actor(ADMIN), &doc, &cid).await;
         assert_eq!(query, 1);
         assert!(commits >= 1);
-        // The identity-based bypass does not reach an aggregate, a
-        // subscription's scoped query or a mutation, so an administrator
-        // without the denial gets there what document access control gives.
+        // The identity-based bypass reaches writes. An administrator without
+        // the denial can therefore update and delete the protected document.
         assert_eq!((count, subscribed), (0, 0));
-        assert_eq!(writes(&node, &actor(ADMIN), &doc).await, (0, 0));
+        assert_eq!(writes(&node, &actor(ADMIN), &doc).await, (1, 1));
         node.shutdown().await.unwrap();
 
         let (node, doc, _) = fixture().await;
