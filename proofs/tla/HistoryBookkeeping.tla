@@ -12,7 +12,7 @@
 \* partway through because its message is rejected, its context changes, or
 \* its admission slot is reclaimed; cleanup then pages through the partial
 \* stack and marks.
-\* What must never happen: the root's progress miscounts its keys; a finished,
+\* What must never happen: the root's progress miscounts its keys or bytes; a finished,
 \* applied node keeps a mark (bookkeeping then grows with the whole history,
 \* not with the open walk); a node is processed twice; bookkeeping outlives the
 \* walk. No node count stops a valid walk: there is no cutoff to model.
@@ -43,11 +43,21 @@ MaySkip == {2, 3, 5}
 \* applied: what the headstore records as applied.
 \* processed: how many times each node was processed.
 \* keys: the bookkeeping count the root's progress stores.
+\* bytes: the bookkeeping byte count the root's progress stores, in modeled key units.
 \* stage: the walk, then its cleanup, then nothing left.
 \* skipped: which blocks this run's processing skips, fixed at the start.
-VARIABLES stack, mark, applied, processed, keys, stage, skipped
+VARIABLES stack, mark, applied, processed, keys, bytes, stage, skipped
 \* All the state in one tuple for UNCHANGED and fairness.
-vars == <<stack, mark, applied, processed, keys, stage, skipped>>
+vars == <<stack, mark, applied, processed, keys, bytes, stage, skipped>>
+
+\* Mark values have fixed length. A frame may grow when its parent cursor
+\* advances, independent of how many keys the walk holds.
+MarkBytes == 1
+FrameBytes(frame) == 1 + frame.next
+RECURSIVE FrameTotal(_)
+FrameTotal(frames) ==
+    IF Len(frames) = 0 THEN 0
+    ELSE FrameBytes(Head(frames)) + FrameTotal(Tail(frames))
 
 \* Admission writes the root's frame and its open mark: two keys.
 Init == /\ stack = << [n |-> Root, next |-> 1] >>
@@ -55,11 +65,14 @@ Init == /\ stack = << [n |-> Root, next |-> 1] >>
         /\ applied = {1}
         /\ processed = [n \in Nodes |-> 0]
         /\ keys = 2
+        /\ bytes = FrameBytes([n |-> Root, next |-> 1]) + MarkBytes
         /\ stage = "walk"
         /\ skipped \in SUBSET MaySkip
 
 \* The frame on top of the stack.
 Top == stack[Len(stack)]
+Advance == [Top EXCEPT !.next = @ + 1]
+RewriteDelta == IF Bug = "norewritebytes" THEN 0 ELSE FrameBytes(Advance) - FrameBytes(Top)
 \* The stack without its top frame.
 Popped == SubSeq(stack, 1, Len(stack) - 1)
 \* The stage after popping: the walk ends when the root's frame goes.
@@ -76,6 +89,9 @@ PopApplied == /\ stage = "walk"
               /\ keys' = CASE Bug = "keepmark" -> keys - 1
                            [] Bug = "noaccount" -> keys
                            [] OTHER -> keys - 2
+              /\ bytes' = CASE Bug = "keepmark" -> bytes - FrameBytes(Top)
+                            [] Bug = "noaccount" \/ Bug = "nobytes" -> bytes
+                            [] OTHER -> bytes - FrameBytes(Top) - MarkBytes
               /\ stack' = Popped
               /\ stage' = AfterPop
               /\ UNCHANGED <<applied, processed, skipped>>
@@ -85,7 +101,8 @@ SkipDone == /\ stage = "walk"
             /\ Top.n \notin applied \/ Bug = "noappliedcheck"
             /\ Top.next <= Len(Parents[Top.n])
             /\ mark[Parents[Top.n][Top.next]] = "done"
-            /\ stack' = [stack EXCEPT ![Len(stack)].next = @ + 1]
+            /\ stack' = [stack EXCEPT ![Len(stack)] = Advance]
+            /\ bytes' = bytes + RewriteDelta
             /\ UNCHANGED <<mark, applied, processed, keys, stage, skipped>>
 
 \* A parent with no mark is pushed: a new frame and an open mark, two keys.
@@ -94,8 +111,9 @@ Push == /\ stage = "walk"
         /\ Top.next <= Len(Parents[Top.n])
         /\ LET p == Parents[Top.n][Top.next] IN
            /\ mark[p] = "none"
-           /\ stack' = Append([stack EXCEPT ![Len(stack)].next = @ + 1],
-                              [n |-> p, next |-> 1])
+           /\ LET frame == [n |-> p, next |-> 1] IN
+              /\ stack' = Append([stack EXCEPT ![Len(stack)] = Advance], frame)
+              /\ bytes' = bytes + RewriteDelta + FrameBytes(frame) + MarkBytes
            /\ mark' = [mark EXCEPT ![p] = "open"]
         /\ keys' = keys + 2
         /\ UNCHANGED <<applied, processed, stage, skipped>>
@@ -115,6 +133,7 @@ Process == /\ stage = "walk"
               /\ applied' = IF n \in skipped THEN applied ELSE applied \cup {n}
               /\ mark' = [mark EXCEPT ![n] = IF keep THEN "done" ELSE "none"]
               /\ keys' = keys - (IF keep THEN 1 ELSE 2)
+              /\ bytes' = bytes - FrameBytes(Top) - (IF keep THEN 0 ELSE MarkBytes)
            /\ stack' = Popped
            /\ stage' = AfterPop
            /\ UNCHANGED skipped
@@ -123,7 +142,7 @@ Process == /\ stage = "walk"
 \* cleanup to page through.
 Abort == /\ stage = "walk"
          /\ stage' = "clean"
-         /\ UNCHANGED <<stack, mark, applied, processed, keys, skipped>>
+         /\ UNCHANGED <<stack, mark, applied, processed, keys, bytes, skipped>>
 
 \* The marks currently occupying bookkeeping keys.
 Marked == {n \in Nodes : mark[n] # "none"}
@@ -136,6 +155,7 @@ CleanupMark == /\ stage = "clean"
                 /\ \E n \in Marked :
                      /\ mark' = [m \in Nodes |-> IF m = n THEN "none" ELSE mark[m]]
                      /\ keys' = (IF Bug = "cleanupnoaccount" THEN keys ELSE keys - 1)
+                     /\ bytes' = (IF Bug = "cleanupnoaccount" \/ Bug = "nobytes" THEN bytes ELSE bytes - MarkBytes)
                      /\ UNCHANGED <<stack, applied, processed, skipped, stage>>
 
 \* Deleting one frame is the other cleanup-page step.
@@ -143,6 +163,7 @@ CleanupFrame == /\ stage = "clean"
                  /\ Len(stack) > 0
                  /\ stack' = Popped
                  /\ keys' = (IF Bug = "cleanupnoaccount" THEN keys ELSE keys - 1)
+                 /\ bytes' = (IF Bug = "cleanupnoaccount" \/ Bug = "nobytes" THEN bytes ELSE bytes - FrameBytes(Top))
                  /\ UNCHANGED <<mark, applied, processed, skipped, stage>>
 
 CleanupPage == CleanupMark \/ CleanupFrame
@@ -151,6 +172,7 @@ CleanupPage == CleanupMark \/ CleanupFrame
 CleanupDone == /\ stage = "clean"
                /\ Len(stack) + Cardinality(Marked) = 0
                /\ keys' = 0
+               /\ bytes' = 0
                /\ stage' = "gone"
                /\ UNCHANGED <<stack, mark, applied, processed, skipped>>
 
@@ -162,15 +184,20 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
 
 \* The number of keys that exist: every frame and every mark.
 Stored == Len(stack) + Cardinality(Marked)
+\* The bytes those keys occupy in the model.
+StoredBytes == FrameTotal(stack) + MarkBytes * Cardinality(Marked)
 
 \* The progress counts exactly the bookkeeping keys that exist.
 INV_Accounted == keys = Stored
+\* The progress also counts exactly the modeled bytes that exist.
+INV_BytesAccounted == bytes = StoredBytes
 \* Only the open walk and the skipped nodes hold marks: an applied node keeps none.
 INV_Retention == \A n \in Nodes : mark[n] = "done" => n \in skipped
 \* No node is processed twice, applied or skipped.
 INV_ProcessedOnce == \A n \in Nodes : processed[n] <= 1
 \* Once the walk or its cleanup is over, no key is left.
 INV_CleanEnd == stage = "gone" => /\ keys = 0
+                                  /\ bytes = 0
                                   /\ Stored = 0
 \* The walk always finishes and leaves no bookkeeping.
 LIVE_Finishes == <>(stage = "gone")
