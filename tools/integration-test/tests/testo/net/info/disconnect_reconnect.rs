@@ -90,7 +90,16 @@ fn net_info_disconnect_sticks_until_explicit_reconnect() {
             .into(),
             ConnectPeers {
                 target: "db1".into(),
-                expected_error: Some("connection timed out".into()),
+                // libp2p drops the refused dial unanswered; pinc closes it
+                // in the handshake (`defra.net.peers.sticky_disconnect.pinc_inbound_refused`).
+                expected_error: Some(
+                    if integration_test::transport_choice::TransportChoice::from_env().is_pinc() {
+                        "failed to connect: transport error: dial: connection closed"
+                    } else {
+                        "connection timed out"
+                    }
+                    .into(),
+                ),
                 common: Common {
                     node: Some("db0".into()),
                     ..Default::default()
