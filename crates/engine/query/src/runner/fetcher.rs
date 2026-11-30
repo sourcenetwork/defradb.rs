@@ -125,6 +125,23 @@ impl DocFetcher for FetcherWrapper {
             .await
     }
 
+    async fn vector_search_with_options(
+        &self,
+        collection_name: &str,
+        index_id: u32,
+        query_vector: &[f64],
+        k: usize,
+        options: crate::fetcher::VectorSearchOptions<'_>,
+    ) -> Result<crate::fetcher::VectorCandidates> {
+        self.get_fetcher()
+            .vector_search_with_options(collection_name, index_id, query_vector, k, options)
+            .await
+    }
+
+    fn supports_vector_search_excluding(&self) -> bool {
+        self.get_fetcher().supports_vector_search_excluding()
+    }
+
     fn supports_vector_search(&self) -> bool {
         self.get_fetcher().supports_vector_search()
     }

@@ -1,14 +1,14 @@
 //! The routed search: the nearest chunks first, widened until they rank `k` parents.
 
-use document::Document;
+use document::{Document, NormalValue};
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use tracing::debug;
 
 use super::best::{best_per_parent, top_with_ties};
 use super::listed::{best_scores, drain, page_full, Held, Wanted};
 use super::target::{ChunkTarget, Reads};
-use crate::error::Result;
-use crate::fetcher::DocFetcher;
+use crate::error::{QueryError, Result};
+use crate::fetcher::{DocFetcher, VectorSearchOptions};
 use crate::plan::chunk_parent::{chunk_parent_id, verified_hash};
 use crate::plan::scan::MAX_VECTOR_CANDIDATES;
 
@@ -99,21 +99,40 @@ impl ChunkSearch<'_> {
         let mut parents: RapidHashMap<String, Document> = RapidHashMap::new();
         let mut hits: Vec<(String, f64)> = Vec::new();
         let mut held: RapidHashMap<String, RapidHashMap<String, Held>> = RapidHashMap::new();
+        let mut excluded = RapidHashSet::new();
+        let mut can_scope =
+            self.target.source_index.is_some() && self.fetcher.supports_vector_search_excluding();
         let gave_up = loop {
-            if width > budget {
+            if width == 0 || width > budget {
                 break GaveUp::Budget;
             }
-            let ids = self
-                .fetcher
-                .vector_search(
-                    &self.target.chunks,
-                    self.index_id,
-                    &self.target.vector,
-                    width,
-                    None,
-                )
-                .await?
-                .short_ids;
+            let was_scoped = !excluded.is_empty();
+            let ids = if was_scoped {
+                self.fetcher
+                    .vector_search_with_options(
+                        &self.target.chunks,
+                        self.index_id,
+                        &self.target.vector,
+                        width,
+                        VectorSearchOptions {
+                            effort: None,
+                            excluded: Some(&excluded),
+                        },
+                    )
+                    .await?
+                    .short_ids
+            } else {
+                self.fetcher
+                    .vector_search(
+                        &self.target.chunks,
+                        self.index_id,
+                        &self.target.vector,
+                        width,
+                        None,
+                    )
+                    .await?
+                    .short_ids
+            };
             searches += 1;
             let ran_out = ids.len() < width;
             let fresh: Vec<u64> = ids.into_iter().filter(|id| seen.insert(*id)).collect();
@@ -123,6 +142,7 @@ impl ChunkSearch<'_> {
             let chunks = self.read_chunks(&fresh, &mut reads).await?;
             self.decide_parents(&chunks, check, &mut decided, &mut parents, &mut reads)
                 .await?;
+            let mut found = Vec::new();
             for chunk in &chunks {
                 let accepted = match (chunk_parent_id(chunk), verified_hash(chunk)) {
                     (Some(parent), Some(hash)) => decided
@@ -145,8 +165,11 @@ impl ChunkSearch<'_> {
                     continue;
                 };
                 hits.push((parent.to_string(), score));
-                held.entry(parent.to_string())
-                    .or_default()
+                let copies = held.entry(parent.to_string()).or_default();
+                if copies.is_empty() {
+                    found.push(parent);
+                }
+                copies
                     .entry(hash.to_string())
                     .and_modify(|held| held.add(score))
                     .or_insert_with(|| Held::new(score));
@@ -176,7 +199,29 @@ impl ChunkSearch<'_> {
             if ran_out {
                 break GaveUp::RanOut;
             }
-            width = width.saturating_mul(2);
+            if can_scope && !found.is_empty() {
+                can_scope = self
+                    .exclude_found(&found, &mut excluded, &mut reads)
+                    .await?;
+                if !can_scope {
+                    excluded.clear();
+                }
+            }
+            if can_scope && !excluded.is_empty() {
+                if was_scoped {
+                    excluded.extend(fresh);
+                } else {
+                    excluded.extend(seen.iter().copied());
+                }
+                width = if found.is_empty() {
+                    width.saturating_mul(2)
+                } else {
+                    self.k - best.len()
+                }
+                .min(budget.saturating_sub(seen.len()));
+            } else {
+                width = width.saturating_mul(2).max(seen.len().saturating_add(1));
+            }
         };
         debug!(
             chunks = %self.target.chunks,
@@ -207,6 +252,44 @@ impl ChunkSearch<'_> {
             searches,
             reads,
         })
+    }
+
+    async fn exclude_found(
+        &self,
+        found: &[&str],
+        excluded: &mut RapidHashSet<u64>,
+        reads: &mut Reads,
+    ) -> Result<bool> {
+        let Some(index) = &self.target.source_index else {
+            return Ok(false);
+        };
+        let prefixes: Vec<_> = found
+            .iter()
+            .map(|parent| vec![NormalValue::String((*parent).to_owned())])
+            .collect();
+        let Some(entries) = self
+            .fetcher
+            .index_prefix_entries(&self.target.chunks, index, &prefixes)
+            .await?
+        else {
+            return Ok(false);
+        };
+        if entries.len() != prefixes.len() {
+            return Err(QueryError::internal(format!(
+                "{} answered {} of {} index prefixes",
+                self.target.chunks,
+                entries.len(),
+                prefixes.len()
+            )));
+        }
+        reads.index_lookups += 1;
+        excluded.extend(
+            entries
+                .into_iter()
+                .flatten()
+                .map(|entry| entry.doc_short_id),
+        );
+        Ok(true)
     }
 
     /// The exact scores of the parents that can make the page, read a page of parents at a time.

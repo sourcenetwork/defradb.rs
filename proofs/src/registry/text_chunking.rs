@@ -145,12 +145,21 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Text chunking",
-        name: "prefix_best_exact / unread_ranks_no_higher / prefix_top_is_top / rescore_never_lowers / cut_stays_below / top_of_kept_is_top",
+        name: "prefix_best_exact / unread_ranks_no_higher / prefix_top_is_top / rescore_never_lowers / cut_stays_below / top_of_kept_is_top / excluding_found_keeps_other_articles / excluding_found_keeps_discovery",
         axis: Lean,
         anchor: "crates/engine/query/src/plan/chunk_similarity/best.rs best_per_parent, top_with_ties; crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::run, ChunkSearch::rescore",
         model_ref: "ChunkSimilarity (lake build)",
         tiers: &[Boundary],
         bound_by: "",
+    },
+    Property {
+        family: "Text chunking",
+        name: "INV_Checked / INV_Bounded",
+        axis: Tla,
+        anchor: "crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::run, ChunkSearch::exclude_found",
+        model_ref: "MC_ChunkCandidateScope_Green.cfg / MC_ChunkCandidateScope_Red_ReadFound.cfg / MC_ChunkCandidateScope_Red_AcceptInvalid.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/chunk/rank_best_chunk.rs many_near_chunks_do_not_hide_the_next_article",
     },
     Property {
         family: "Text chunking",

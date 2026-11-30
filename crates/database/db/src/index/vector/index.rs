@@ -10,7 +10,7 @@ use schema::{IndexDescription, VectorAlgorithm, VectorIndexDescription};
 use storage::corekv::{MaybeSend, Reader, Writer};
 use storage::index::CollectionIndex;
 
-use super::engine::ann::{Admit, EngineKind, Neighbor, VectorIndexEngine};
+use super::engine::ann::{Admit, AdmitAll, EngineKind, Neighbor, VectorIndexEngine};
 use super::engine::diskann::{CodeCache, CodeCaches, DiskAnn, DiskAnnParams, MergePlan};
 use super::engine::dispatch::Engine;
 use super::engine::flat::Flat;
@@ -181,9 +181,30 @@ impl VectorIndex {
         T: Reader + Writer + MaybeSend,
         E: Element,
     {
+        self.search_where_counted(txn, query, k, effort, &AdmitAll)
+            .await
+    }
+
+    /// The counted search with a predicate on candidate IDs.
+    pub(crate) async fn search_where_counted<T, E, A>(
+        &self,
+        txn: &mut T,
+        query: &[E],
+        k: usize,
+        effort: Option<usize>,
+        admit: &A,
+    ) -> Result<(Vec<Neighbor>, u64)>
+    where
+        T: Reader + Writer + MaybeSend,
+        E: Element,
+        A: Admit,
+    {
         let reads = AtomicU64::new(0);
         let store = self.store(txn).counting_reads(&reads);
-        let hits = self.engine_over(store)?.search(query, k, effort).await?;
+        let hits = self
+            .engine_over(store)?
+            .search_where(query, k, effort, admit)
+            .await?;
         Ok((hits, reads.into_inner()))
     }
 

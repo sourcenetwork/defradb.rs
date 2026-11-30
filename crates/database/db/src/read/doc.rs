@@ -103,28 +103,27 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
             .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)))
     }
 
-    async fn vector_search(
+    async fn vector_search_with_options(
         &self,
         collection_name: &str,
         index_id: u32,
         query_vector: &[f64],
         k: usize,
-        effort: Option<usize>,
+        options: query::fetcher::VectorSearchOptions<'_>,
     ) -> query::error::Result<query::fetcher::VectorCandidates> {
-        let (collection, datastore, _) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
-        let codes = self.shared_txn()?.vector_codes().clone();
-
-        crate::read::vector::search_vector_index(
-            &collection,
-            &datastore,
-            &codes,
+        crate::read::vector::search_in_txn(
+            &*self.shared_txn()?,
+            collection_name,
             index_id,
             query_vector,
             k,
-            effort,
+            options,
         )
         .await
+    }
+
+    fn supports_vector_search_excluding(&self) -> bool {
+        true
     }
 
     fn supports_vector_search(&self) -> bool {

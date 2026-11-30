@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use document::{CommitRow, Document, NormalValue};
 use identity::Did;
-use rapidhash::{HashMapExt, RapidHashMap};
+use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 use storage::corekv::MaybeSendSync;
 
 use crate::doc_stream::DocStream;
@@ -157,6 +157,14 @@ pub struct VectorCandidates {
     /// Index entries the search read from storage, which an execute explain
     /// reports as `indexFetches`.
     pub index_reads: u64,
+}
+
+/// Search effort and IDs to skip in the results. The index can still traverse
+/// excluded nodes to reach other candidates.
+#[derive(Default)]
+pub struct VectorSearchOptions<'a> {
+    pub effort: Option<usize>,
+    pub excluded: Option<&'a RapidHashSet<u64>>,
 }
 
 /// Storage abstraction for fetching documents.
@@ -593,10 +601,39 @@ pub trait DocFetcher: MaybeSendSync {
         k: usize,
         effort: Option<usize>,
     ) -> Result<VectorCandidates> {
-        let _ = (collection_name, index_id, query_vector, k, effort);
+        self.vector_search_with_options(
+            collection_name,
+            index_id,
+            query_vector,
+            k,
+            VectorSearchOptions {
+                effort,
+                excluded: None,
+            },
+        )
+        .await
+    }
+
+    /// Nearest candidates under the given settings. Check
+    /// [`supports_vector_search_excluding`](Self::supports_vector_search_excluding)
+    /// before supplying excluded IDs.
+    async fn vector_search_with_options(
+        &self,
+        collection_name: &str,
+        index_id: u32,
+        query_vector: &[f64],
+        k: usize,
+        options: VectorSearchOptions<'_>,
+    ) -> Result<VectorCandidates> {
+        let _ = (collection_name, index_id, query_vector, k, options);
         Err(crate::error::QueryError::execution(
-            "Vector search is not supported by this fetcher".to_string(),
+            "Vector search is not supported by this fetcher",
         ))
+    }
+
+    /// Whether this fetcher can exclude IDs at the vector index.
+    fn supports_vector_search_excluding(&self) -> bool {
+        false
     }
 
     /// Whether [`vector_search`](Self::vector_search) can be used.
