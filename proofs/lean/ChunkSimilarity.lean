@@ -33,6 +33,13 @@ code keeps only the articles that score at least the `k`-th best among the
 chunks read, ties included, and drops the rest. `cut_stays_below` and
 `top_of_kept_is_top` say why that gives the same page.
 
+When the page needs more articles than the chunks read name, the query gives
+up. If the index ran out, it returned fewer chunks than asked, so it returned
+every chunk it holds. Then each article's best among them is its true best,
+whatever order they came in, and an article none of them names has no chunk to
+score (`ran_out_answer_is_exhaustive`, `ran_out_unfound_scores_none`). So the
+fallback reads no chunk again.
+
 Scores are natural numbers here: only their order matters, and larger is nearer.
 Two chunks of one article may hold the same text, so the same hash, with
 different vectors: peers that sign or encrypt keep a chunk each. Each is its
@@ -42,6 +49,8 @@ Code it models:
   crates/engine/query/src/plan/chunk_similarity/best.rs   best_per_parent
   crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::run (stops at k accepted articles)
   crates/engine/query/src/plan/chunk_similarity/best.rs   top_with_ties (the articles kept for the page)
+  crates/engine/query/src/plan/chunk_similarity/search.rs GaveUp::index_read_all, Known::returned_best
+  crates/engine/query/src/plan/chunk_similarity/routed.rs scoring (the fallback once the index ran out)
 -/
 
 namespace ChunkSimilarity
@@ -313,5 +322,45 @@ theorem top_of_kept_is_top (pre rest : List Chunk) (kept cut top : List Nat) (f 
     have := cut_stays_below pre rest p q f near hpf hqf hpk hqc
     -- Strictly lower is no higher.
     exact Nat.le_of_lt this
+
+-- Reading the same chunks in another order gives every article the same best.
+theorem best_perm (p : Nat) {a b : List Chunk} (h : a.Perm b) :
+    -- The order the chunks come in never changes a best.
+    best p a = best p b := by
+  -- Follow how one list was reordered into the other.
+  induction h with
+  -- Two empty lists: both bests are 0.
+  | nil => rfl
+  -- The same chunk in front of two reordered rests: the rests' bests agree.
+  | cons c _ ih => simp only [best, ih]
+  -- Two chunks in front trade places: split on whether each one counts.
+  | swap x y l =>
+    -- Each case is the same maxima taken in another order.
+    by_cases hx : counts p x <;> by_cases hy : counts p y <;>
+      simp only [best, hx, hy, if_true, if_false, Bool.false_eq_true] <;> omega
+  -- Two reorderings in a row: chain the two equalities.
+  | trans _ _ ih1 ih2 => exact ih1.trans ih2
+
+-- Promise (ran_out_answer_is_exhaustive): once the index ran out, the chunks it
+-- returned are every chunk it holds, in some order. Each article's best among
+-- them is its true best, so nothing has to be read again.
+theorem ran_out_answer_is_exhaustive (p : Nat) (returned all : List Chunk)
+    (h : returned.Perm all) :
+    -- The best over what was returned is the best over every chunk.
+    best p returned = best p all :=
+  -- The two lists hold the same chunks.
+  best_perm p h
+
+-- Promise (ran_out_unfound_scores_none): once the index ran out, an article no
+-- returned chunk counts for has no chunk that counts at all, so it scores
+-- nothing, which the query shows as null.
+theorem ran_out_unfound_scores_none (p : Nat) (returned all : List Chunk)
+    (h : returned.Perm all) (hp : ¬ found returned p) :
+    -- Its true best is 0.
+    best p all = 0 := by
+  -- Its true best is its best over what was returned,
+  rw [← best_perm p h]
+  -- and nothing returned counts for it.
+  exact best_of_not_found p returned hp
 
 end ChunkSimilarity

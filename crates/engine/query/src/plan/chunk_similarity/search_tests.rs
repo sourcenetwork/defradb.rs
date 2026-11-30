@@ -571,6 +571,31 @@ fn an_index_that_runs_out_before_k_parents_reports_it() {
 }
 
 #[test]
+fn a_wider_search_that_finds_nothing_new_has_read_the_whole_index() {
+    let index = Index::new(vec![chunk("A", 0.9), chunk("A", 0.8), chunk("B", 0.7)]);
+    let gave_up = gave_up(&index, 3).unwrap();
+    assert_eq!(gave_up, GaveUp::NothingNew);
+    assert!(gave_up.index_read_all());
+    // Three chunks for three, then the same three for six.
+    assert_eq!(index.widest.load(Ordering::Relaxed), 6);
+}
+
+#[test]
+fn only_a_budget_give_up_leaves_chunks_unread() {
+    let ran_out = Index::new(vec![chunk("A", 0.9), chunk("B", 0.8)]);
+    let budget = Index::new(
+        (0..=MAX_VECTOR_CANDIDATES)
+            .map(|_| superseded("A", 0.5))
+            .collect(),
+    );
+    for (index, k) in [(ran_out, 3), (budget, 1)] {
+        let gave_up = gave_up(&index, k).unwrap();
+        let read_all = index.widest.load(Ordering::Relaxed) >= index.chunks.len();
+        assert_eq!(gave_up.index_read_all(), read_all, "{gave_up:?}");
+    }
+}
+
+#[test]
 fn the_search_stops_at_the_candidate_budget() {
     let chunks = (0..=MAX_VECTOR_CANDIDATES)
         .map(|_| superseded("A", 0.5))
@@ -643,6 +668,8 @@ fn a_search_that_runs_out_keeps_what_it_scored_for_the_fallback() {
     };
     assert_eq!(gave_up, GaveUp::RanOut);
     let ids = [parent_id("A"), parent_id("B")];
+    let returned: Vec<Option<f64>> = ids.iter().map(|id| known[id].returned_best()).collect();
+    assert_eq!(returned, vec![Some(0.9), Some(0.8)]);
     let wanted: Vec<Wanted<'_>> = ids
         .iter()
         .map(|id| Wanted {
@@ -676,7 +703,7 @@ fn two_copies_of_one_hash_read_together_rank_by_the_better() {
 }
 
 #[test]
-fn the_fallback_reads_a_held_hash_again_when_the_index_missed_a_better_copy() {
+fn the_exact_score_reads_a_held_hash_again_when_the_index_missed_a_better_copy() {
     let found = chunk("A", 0.5);
     for lookup in LOOKUPS {
         let mut index = Index::new(vec![
@@ -700,6 +727,8 @@ fn the_fallback_reads_a_held_hash_again_when_the_index_missed_a_better_copy() {
             panic!("two parents can't fill a page of three");
         };
         let id = parent_id("A");
+        // Run out, the index's answer is the copy it returned.
+        assert_eq!(known[&id].returned_best(), Some(0.5));
         let wanted = [Wanted {
             parent_id: &id,
             listed: &known[&id].listed,

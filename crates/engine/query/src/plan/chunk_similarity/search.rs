@@ -39,6 +39,13 @@ pub(crate) struct Known {
     pub held: RapidHashMap<String, Held>,
 }
 
+impl Known {
+    /// The best listed chunk the index returned for this parent.
+    pub(crate) fn returned_best(&self) -> Option<f64> {
+        self.held.values().map(|held| held.best).reduce(f64::max)
+    }
+}
+
 /// Why a routed search gave up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GaveUp {
@@ -58,6 +65,12 @@ impl GaveUp {
             Self::NothingNew => "nothingNew",
             Self::RanOut => "ranOut",
         }
+    }
+
+    /// Whether the index returned every chunk it holds.
+    pub(crate) fn index_read_all(self) -> bool {
+        // Earlier widths sum to less than this one, so nothing new means fewer came back than asked.
+        self != Self::Budget
     }
 }
 

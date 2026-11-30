@@ -96,8 +96,9 @@ impl ChunkSimilarityScanNode {
         let Some(stream) = self.fallback.as_mut() else {
             return Ok(());
         };
+        let read_all = self.gave_up.is_some_and(GaveUp::index_read_all);
         let mut reads = Reads::default();
-        let mut page: Vec<(Document, Option<Cow<'_, RapidHashSet<String>>>)> = Vec::new();
+        let mut page: Vec<(Document, Scoring<'_>)> = Vec::new();
         let mut chunks = 0;
         let mut drained = false;
         while !page_full(page.len(), chunks) {
@@ -109,11 +110,11 @@ impl ChunkSimilarityScanNode {
             if !Accepts.accepts(&parent)? {
                 continue;
             }
-            let listed = reuse_listed(&self.known, &self.target, &parent)
-                .map(Cow::Borrowed)
-                .or_else(|| self.target.listed(&parent).map(Cow::Owned));
-            chunks += listed.as_ref().map_or(0, |listed| listed.len());
-            page.push((parent, listed));
+            let scoring = scoring(&self.known, &self.target, read_all, &parent);
+            if let Scoring::Listed(listed) = &scoring {
+                chunks += listed.len();
+            }
+            page.push((parent, scoring));
         }
         let none = RapidHashMap::new();
         let ids: Vec<Option<String>> = page
@@ -124,17 +125,26 @@ impl ChunkSimilarityScanNode {
             .iter()
             .zip(&ids)
             .enumerate()
-            .filter_map(|(slot, ((_, listed), id))| {
+            .filter_map(|(slot, ((_, scoring), id))| {
+                let Scoring::Listed(listed) = scoring else {
+                    return None;
+                };
                 let id = id.as_deref()?;
                 let wanted = Wanted {
                     parent_id: id,
-                    listed: listed.as_deref()?,
+                    listed,
                     held: held_of(&self.known, id).unwrap_or(&none),
                 };
                 Some((slot, wanted))
             })
             .unzip();
-        let mut scores = vec![None; page.len()];
+        let mut scores: Vec<Option<f64>> = page
+            .iter()
+            .map(|(_, scoring)| match scoring {
+                Scoring::Scored(score) => *score,
+                Scoring::Listed(_) => None,
+            })
+            .collect();
         if !wanted.is_empty() {
             let found =
                 best_scores(self.fetcher.as_ref(), &self.target, &wanted, &mut reads).await?;
@@ -159,15 +169,40 @@ impl ChunkSimilarityScanNode {
     }
 }
 
-/// The hashes the search cut from `parent`'s text, while that text is unchanged.
-fn reuse_listed<'a>(
+/// How the fallback scores one parent.
+enum Scoring<'a> {
+    /// Scored already, with nothing to read.
+    Scored(Option<f64>),
+    /// Scored from the chunks its text lists, read with the rest of the page.
+    Listed(Cow<'a, RapidHashSet<String>>),
+}
+
+/// How the fallback scores `parent`, given whether the index returned every chunk it holds.
+fn scoring<'a>(
     known: &'a RapidHashMap<String, Known>,
     target: &ChunkTarget,
+    read_all: bool,
     parent: &Document,
-) -> Option<&'a RapidHashSet<String>> {
-    let known = known.get(&parent.id()?.to_string())?;
+) -> Scoring<'a> {
+    let known = parent.id().and_then(|id| known.get(&id.to_string()));
+    match known {
+        Some(known) if same_text(known, target, parent) => match read_all {
+            true => Scoring::Scored(known.returned_best()),
+            false => Scoring::Listed(Cow::Borrowed(&known.listed)),
+        },
+        // The index returned every chunk it holds and none of this parent's.
+        None if read_all => Scoring::Scored(None),
+        _ => match target.listed(parent) {
+            Some(listed) => Scoring::Listed(Cow::Owned(listed)),
+            None => Scoring::Scored(None),
+        },
+    }
+}
+
+/// Whether `parent`'s text is the one the search cut.
+fn same_text(known: &Known, target: &ChunkTarget, parent: &Document) -> bool {
     let field = &target.chunked.field_name;
-    (known.parent.get(field) == parent.get(field)).then_some(&known.listed)
+    known.parent.get(field) == parent.get(field)
 }
 
 fn held_of<'a>(
@@ -286,10 +321,14 @@ impl PlanNode for ChunkSimilarityScanNode {
         {
             obj["vectorIndex"] = JsonValue::String(name.to_string());
         }
-        // A search that gave up scored every parent, so the index did not answer.
+        // Why the search gave up and the scan read every parent.
         if let Some(gave_up) = self.gave_up {
             obj["fallback"] = JsonValue::String(gave_up.name().to_string());
         }
         obj
     }
 }
+
+#[cfg(test)]
+#[path = "routed_tests.rs"]
+mod tests;
