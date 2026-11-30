@@ -122,6 +122,10 @@ UNIT_NAMES = (
     "provider::registration_list::tests::a_list_beyond_what_vera_rs_applies_at_once_is_not_built",
     "provider::registration_list::tests::a_list_carries_each_registration_in_order_under_one_token",
     "provider::registration_list::tests::a_policy_identifier_that_names_no_policy_is_a_query_error_as_alone",
+    "provider::term_read::tests::a_failed_read_and_a_refused_admission_are_returned_as_they_are",
+    "provider::term_read::tests::a_read_a_term_overtook_is_asked_again_at_the_checked_term",
+    "provider::term_read::tests::a_read_no_term_overtook_is_answered_once",
+    "provider::term_read::tests::a_read_overtaken_at_every_ask_ends_in_the_refusal",
     "provider::terms::tests::a_check_that_failed_closed_says_why_even_with_nothing_replayed",
     "provider::terms::tests::a_lost_policy_creation_is_named_with_its_creator",
     "provider::terms::tests::the_event_keeps_what_is_owed_again_and_the_cut_of_its_term",
@@ -266,19 +270,20 @@ def sdk_versions(text):
 
 def revision(root):
     """Return the pinned Vera harness revision after checking the SDK and node crate declarations."""
-    pins, versions = [], []
+    pins, versions = set(), []
     for name in SDK_MANIFESTS:
         text = (root / name).read_text()
-        pins += git_pins(text)
+        pins.update(git_pins(text))
         versions += sdk_versions(text)
     if len(versions) != 6 or len(set(versions)) != 1:
         raise Guard("published native SDK declarations disagree or are missing")
     if len(pins) != 1:
         raise Guard("native harness revision is missing or ambiguous")
+    pin = next(iter(pins))
     for name in NODE_MANIFESTS:
-        if set(git_pins((root / name).read_text())) != {pins[0]}:
+        if set(git_pins((root / name).read_text())) != {pin}:
             raise Guard("node crates and the native harness pin different Vera revisions")
-    return pins[0]
+    return pin
 
 
 def runtime_revision(value):

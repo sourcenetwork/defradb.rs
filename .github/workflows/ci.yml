@@ -602,7 +602,7 @@ jobs:
           cargo nextest run --cargo-profile super-dev -p cli --features embedded-vera --test embedded_vera --test embedded_vera_config
       - if: matrix.group == 'vera'
         run: |
-          cargo nextest run --cargo-profile super-dev -p vera-embedded --features node --test hosted_node --test node_placement
+          cargo nextest run --cargo-profile super-dev -p vera-embedded --features node --lib --test hosted_node --test node_placement
           cargo nextest run --cargo-profile super-dev -p defra-node --features embedded-vera,http --test embedded_vera
           # The create gate scenario runs on an in-process Vera node and needs no verad and no
           # CLI binary, so the nextest setup scripts are told not to build them.
