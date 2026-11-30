@@ -34,6 +34,7 @@ pub fn embedding_of(text: &str) -> Vec<f64> {
 struct Model {
     url: String,
     embedded: Atom<Vec<(String, String)>>,
+    limits: Atom<Vec<(String, u32)>>,
     /// The model names that answer every request with a server error.
     failing: Atom<Vec<String>>,
     runs: AtomicU64,
@@ -53,6 +54,7 @@ fn model() -> &'static Model {
         Model {
             url,
             embedded: Atom::new(Vec::new()),
+            limits: Atom::new(Vec::new()),
             failing: Atom::new(Vec::new()),
             runs: AtomicU64::new(0),
         }
@@ -63,6 +65,10 @@ fn answer(mut stream: TcpStream) {
     let mut reader = BufReader::new(stream.try_clone().expect("clone the stream"));
     let mut length = 0;
     let mut line = String::new();
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line).is_err() {
+        return;
+    }
     while reader.read_line(&mut line).is_ok_and(|read| read > 0) {
         let header = line.trim().to_ascii_lowercase();
         if header.is_empty() {
@@ -75,6 +81,39 @@ fn answer(mut stream: TcpStream) {
     }
     let mut body = vec![0; length];
     if reader.read_exact(&mut body).is_err() {
+        return;
+    }
+    let mut request_parts = request_line.split_whitespace();
+    let method = request_parts.next().unwrap_or_default();
+    let path = request_parts.next().unwrap_or_default();
+    if method == "GET" {
+        if let Some(name) = path.strip_prefix("/models/") {
+            if let Some((_, limit)) = model()
+                .limits
+                .load_clone()
+                .into_iter()
+                .find(|(model, _)| model == name)
+            {
+                let body = json!({ "max_input_tokens": limit }).to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                return;
+            }
+        }
+        let _ = write!(
+            stream,
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        return;
+    }
+    if method != "POST" || path != "/embeddings" {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
         return;
     }
     let request: Value = serde_json::from_slice(&body).unwrap_or_default();
@@ -115,6 +154,8 @@ fn answer(mut stream: TcpStream) {
 pub struct EmbeddingModel {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failing: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_input_tokens: Option<u32>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -164,6 +205,17 @@ impl Op for EmbeddingModel {
                     names.push(name.clone());
                 }
                 names
+            });
+        }
+        if let Some(limit) = self.max_input_tokens {
+            model.limits.rcu(|limits| {
+                let mut limits: Vec<(String, u32)> = limits
+                    .iter()
+                    .filter(|(seen, _)| *seen != name)
+                    .cloned()
+                    .collect();
+                limits.push((name.clone(), limit));
+                limits
             });
         }
         let seen = state.captures[SEEN_CAPTURE].as_u64().unwrap_or(0) as usize;

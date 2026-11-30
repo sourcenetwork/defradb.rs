@@ -70,6 +70,75 @@ fn chunk_takes_max_chars_and_overlap() {
 }
 
 #[test]
+fn an_embedded_chunk_defaults_to_the_models_input_limit() {
+    let collections = parse_sdl(
+        r#"type Note {
+            body: String @chunk
+            body_v: [Float32!] @embedding(fields: ["body"], provider: "openai", model: "m", maxTokens: 100)
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(collections[0].chunked_field("body").unwrap().max_chars, 100);
+    assert_eq!(collections[1].vector_embeddings[0].max_tokens, Some(100));
+}
+
+#[test]
+fn an_explicit_chunk_width_is_capped_by_the_model_limit() {
+    let collections = parse_sdl(
+        r#"type Note {
+            body: String @chunk(maxChars: 200)
+            body_v: [Float32!] @embedding(fields: ["body"], provider: "openai", model: "m", maxTokens: 100)
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(collections[0].chunked_field("body").unwrap().max_chars, 100);
+}
+
+#[test]
+fn an_embedded_chunk_with_an_unknown_model_uses_the_conservative_default() {
+    let collections = parse_sdl(
+        r#"type Note {
+            body: String @chunk
+            body_v: [Float32!] @embedding(fields: ["body"], provider: "openai", model: "m")
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(collections[0].chunked_field("body").unwrap().max_chars, 512);
+}
+
+#[test]
+fn an_embedded_chunk_below_the_chunk_minimum_is_refused() {
+    let err = parse_sdl(
+        r#"type Note {
+            body: String @chunk
+            body_v: [Float32!] @embedding(fields: ["body"], provider: "openai", model: "m", maxTokens: 10)
+        }"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("@chunk maxChars must be at least 64, got 10. Field: Note.body"),
+        "{err}"
+    );
+}
+
+#[test]
+fn embedding_max_tokens_must_be_positive() {
+    let err = parse_sdl(
+        r#"type Note {
+            body: String
+            body_v: [Float32!] @embedding(fields: ["body"], provider: "openai", model: "m", maxTokens: 0)
+        }"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("@embedding maxTokens must be at least 1. Field: Note.body_v"),
+        "{err}"
+    );
+}
+
+#[test]
 fn chunk_fields_are_sorted_whatever_the_sdl_order() {
     let collections =
         parse_sdl("type Note { summary: String @chunk body: String @chunk }").unwrap();

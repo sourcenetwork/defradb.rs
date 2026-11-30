@@ -700,6 +700,7 @@ fn set_embedding_and_a_hybrid_query_embed_from_a_thread_without_a_runtime() {
             provider: "openai".to_string(),
             template: String::new(),
             url: server.url.clone(),
+            max_tokens: None,
         };
         let mut doc = text_document("bravo");
         let generated = db::search::set_embedding(

@@ -56,7 +56,14 @@ pub fn known_directive_arguments(directive_name: &str) -> &'static [&'static str
         "branchable" => &["if"],
         "policy" => &["id", "resource", "relation"],
         "governed" => &["root"],
-        "embedding" => &["provider", "model", "url", "fields", "template"],
+        "embedding" => &[
+            "provider",
+            "model",
+            "url",
+            "fields",
+            "template",
+            "maxTokens",
+        ],
         "encryptedIndex" => &["type"],
         "fulltext" => &["language", "k1", "b"],
         "immutable" => &[],
@@ -167,6 +174,7 @@ pub struct EmbeddingConfig {
     pub url: String,
     pub fields: Vec<String>,
     pub template: String,
+    pub max_tokens: Option<u32>,
 }
 
 /// Parsed directive information from a field

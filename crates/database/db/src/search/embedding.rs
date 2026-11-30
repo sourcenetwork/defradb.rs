@@ -1,7 +1,10 @@
 use crate::error::{Error, Result as DbResult};
 use crate::search::EmbeddingClientConfig;
 use document::{Document, NormalValue};
-use inputs::embeddings::{call_embedding, EmbeddingCallError, EMBEDDING_TIMEOUT};
+use inputs::embeddings::{
+    call_embedding, embedding_input_tokens, truncate_embedding_input, EmbeddingCallError,
+    EMBEDDING_TIMEOUT,
+};
 use rapidhash::RapidHashSet;
 use schema::VectorEmbeddingDescription;
 use serde::{Deserialize, Serialize};
@@ -140,6 +143,7 @@ fn embedding_keys(
             url: resolved_config.url.to_string(),
             model: resolved_config.model.to_string(),
             api_key: embedding_config.api_key.clone(),
+            max_tokens: embedding.max_tokens,
             text: source_text(embedding, doc),
         };
         wanted.push((
@@ -241,6 +245,8 @@ struct PreparedEmbeddingRequest {
     url: String,
     model: String,
     api_key: String,
+    #[serde(default)]
+    max_tokens: Option<u32>,
     text: String,
 }
 
@@ -259,6 +265,7 @@ pub(crate) fn prepared_embedding_request(
         url: resolved.url.to_string(),
         model: resolved.model.to_string(),
         api_key: config.api_key.clone(),
+        max_tokens: embedding.max_tokens,
         text: source_text(embedding, doc),
     };
     let bytes = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
@@ -275,13 +282,14 @@ pub(crate) fn prepared_embedding_request(
 pub(crate) async fn resolve_prepared_embedding_request(request: &[u8]) -> Result<Vec<u8>, String> {
     let request = EmbeddingInput::decode(request)?;
     let client = inputs::embeddings::client(&edge::testing::edge());
+    let limit = embedding_input_tokens(&request.provider, &request.model, request.max_tokens);
     let embedding = call_embedding(
         &client,
         &request.provider,
         &request.url,
         &request.model,
         &request.api_key,
-        &request.text,
+        truncate_embedding_input(&request.text, limit),
         EMBEDDING_TIMEOUT,
     )
     .await
@@ -296,6 +304,7 @@ pub(crate) struct EmbeddingInput {
     pub url: String,
     pub model: String,
     pub api_key: String,
+    pub max_tokens: Option<u32>,
     pub text: String,
 }
 
@@ -309,6 +318,7 @@ impl EmbeddingInput {
             url: request.url,
             model: request.model,
             api_key: request.api_key,
+            max_tokens: request.max_tokens,
             text: request.text,
         })
     }
@@ -335,13 +345,14 @@ pub async fn embed_text_with_provider(
 ) -> DbResult<Vec<f64>> {
     let input = query_input(embedding_config, provider, text, model).map_err(Error::other)?;
     let client = inputs::embeddings::shared_client()?;
+    let limit = embedding_input_tokens(&input.provider, &input.model, input.max_tokens);
     call_embedding(
         &client,
         &input.provider,
         &input.url,
         &input.model,
         &input.api_key,
-        &input.text,
+        truncate_embedding_input(&input.text, limit),
         embedding_config.timeout.unwrap_or(EMBEDDING_TIMEOUT),
     )
     .await
@@ -390,6 +401,7 @@ fn query_input(
         url: url.to_string(),
         model: model.to_string(),
         api_key: embedding_config.api_key.clone(),
+        max_tokens: None,
         text: text.to_string(),
     })
 }
@@ -490,6 +502,7 @@ mod prepared_input_tests {
                 provider: "openai".to_string(),
                 template: String::new(),
                 url: String::new(),
+                max_tokens: None,
             };
             let config = EmbeddingClientConfig::new()
                 .with_url(server.url())

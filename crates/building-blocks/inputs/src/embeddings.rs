@@ -18,6 +18,11 @@ use reqwest as http_client;
 /// How long one embedding request may take unless the config sets another.
 pub const EMBEDDING_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The input limit used when neither the provider nor a known model reports
+/// one. Tokenizers spend at least one byte for every token, so this is also a
+/// conservative byte cap for text sent to the model.
+pub const DEFAULT_EMBEDDING_INPUT_TOKENS: u32 = 512;
+
 /// Ollama's `prompt` form embeds one text per request: this many at once.
 const SINGLE_TEXT_CONCURRENCY: usize = 16;
 
@@ -79,6 +84,167 @@ pub fn shared_client() -> Result<Client, EmbeddingCallError> {
 /// are one endpoint everywhere a URL is compared or joined.
 pub fn normalized_embedding_url(url: &str) -> &str {
     url.trim().trim_end_matches('/')
+}
+
+/// A model's input limit in tokens: the explicit override, the value known
+/// for the supported model, or [`DEFAULT_EMBEDDING_INPUT_TOKENS`].
+pub fn embedding_input_tokens(provider: &str, model: &str, override_tokens: Option<u32>) -> u32 {
+    override_tokens
+        .filter(|tokens| *tokens > 0)
+        .or_else(|| known_embedding_input_tokens(provider, model))
+        .unwrap_or(DEFAULT_EMBEDDING_INPUT_TOKENS)
+}
+
+/// The input limit published for a supported model.
+pub fn known_embedding_input_tokens(provider: &str, model: &str) -> Option<u32> {
+    match (provider, model) {
+        (
+            "openai",
+            "text-embedding-3-small" | "text-embedding-3-large" | "text-embedding-ada-002",
+        ) => Some(8191),
+        ("ollama", "nomic-embed-text" | "bge-m3") => Some(8192),
+        ("ollama", "all-minilm") => Some(256),
+        ("ollama", "mxbai-embed-large") => Some(512),
+        _ => None,
+    }
+}
+
+/// `text` limited to at most `tokens` UTF-8 bytes, cut only between characters.
+///
+/// Tokenizers with byte fallback cannot produce more tokens than there are
+/// bytes, so this keeps the request within the model's limit without guessing
+/// at a provider-specific tokenizer.
+pub fn truncate_embedding_input(text: &str, tokens: u32) -> &str {
+    let limit = tokens as usize;
+    if text.len() <= limit {
+        return text;
+    }
+    let mut end = 0;
+    for (at, ch) in text.char_indices() {
+        let next = at + ch.len_utf8();
+        if next > limit {
+            break;
+        }
+        end = next;
+    }
+    &text[..end]
+}
+
+/// The input limit a provider reports for `model`, when it reports one.
+///
+/// OpenAI-compatible servers may expose it as `max_input_tokens` (or a common
+/// synonym) under the model object. Ollama reports it in `model_info` from
+/// `/show`. A provider that does not report a limit, or is unavailable, leaves
+/// the caller on the known-model or conservative default.
+pub async fn reported_embedding_input_limit(
+    client: &Client,
+    provider: &str,
+    url: &str,
+    model: &str,
+    api_key: &str,
+    timeout: Duration,
+) -> Option<u32> {
+    let base = normalized_embedding_url(url);
+    let candidates = match provider {
+        "openai" => vec![
+            (format!("{base}/models/{model}"), None),
+            (format!("{base}/models"), None),
+        ],
+        "ollama" => vec![(
+            format!("{base}/show"),
+            Some(serde_json::json!({ "model": model })),
+        )],
+        _ => return None,
+    };
+    let exchange = async {
+        for (endpoint, body) in candidates {
+            let mut request = client.get(&endpoint);
+            if provider == "openai" && !api_key.is_empty() {
+                request = request.bearer_auth(api_key);
+            }
+            let response = match body {
+                Some(body) => request.json(&body).send().await,
+                None => request.send().await,
+            };
+            let Ok(response) = response else {
+                continue;
+            };
+            if !response.status().is_success() {
+                continue;
+            }
+            let Ok(answer) = response.json::<serde_json::Value>().await else {
+                continue;
+            };
+            if let Some(limit) = reported_limit_for_model(&answer, model) {
+                return Some(limit);
+            }
+        }
+        None
+    };
+    with_deadline(timeout, exchange).await.ok().flatten()
+}
+
+fn reported_limit_for_model(answer: &serde_json::Value, model: &str) -> Option<u32> {
+    if let Some(entries) = answer.get("data").and_then(serde_json::Value::as_array) {
+        return entries
+            .iter()
+            .find(|entry| {
+                ["id", "model", "name"].iter().any(|key| {
+                    entry
+                        .get(*key)
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|name| name == model)
+                })
+            })
+            .and_then(reported_limit);
+    }
+    reported_limit(answer)
+}
+
+fn reported_limit(answer: &serde_json::Value) -> Option<u32> {
+    const NAMES: &[&str] = &[
+        "max_input_tokens",
+        "max_input_length",
+        "max_model_len",
+        "context_length",
+        "context_window",
+        "n_ctx",
+    ];
+    fn positive(value: &serde_json::Value) -> Option<u32> {
+        value
+            .as_u64()
+            .and_then(|value| u32::try_from(value).ok())
+            .filter(|value| *value > 0)
+    }
+    fn at_names(value: &serde_json::Value) -> Option<u32> {
+        let object = value.as_object()?;
+        NAMES
+            .iter()
+            .find_map(|name| object.get(*name).and_then(positive))
+    }
+    fn walk(value: &serde_json::Value) -> Option<u32> {
+        if let Some(limit) = at_names(value) {
+            return Some(limit);
+        }
+        match value {
+            serde_json::Value::Array(values) => values.iter().find_map(walk),
+            serde_json::Value::Object(object) => {
+                if let Some(serde_json::Value::Object(model_info)) = object.get("model_info") {
+                    if let Some(limit) = model_info
+                        .iter()
+                        .filter(|(name, _)| name.ends_with(".context_length"))
+                        .filter_map(|(_, value)| positive(value))
+                        .max()
+                    {
+                        return Some(limit);
+                    }
+                }
+                object.values().find_map(walk)
+            }
+            _ => None,
+        }
+    }
+    walk(answer)
 }
 
 /// Embeds one text at one endpoint.
@@ -312,5 +478,56 @@ mod tests {
         let err = parse_embedding_vector(&values).unwrap_err();
 
         assert_eq!(err, "embedding value at index 1 is not numeric");
+    }
+
+    #[test]
+    fn input_limit_uses_override_then_known_model_then_default() {
+        assert_eq!(
+            embedding_input_tokens("openai", "text-embedding-3-small", Some(12)),
+            12
+        );
+        assert_eq!(
+            embedding_input_tokens("openai", "text-embedding-3-small", None),
+            8191
+        );
+        assert_eq!(embedding_input_tokens("ollama", "all-minilm", None), 256);
+        assert_eq!(embedding_input_tokens("", "unknown", None), 512);
+    }
+
+    #[test]
+    fn truncation_keeps_whole_characters_within_the_byte_limit() {
+        assert_eq!(truncate_embedding_input("abcdef", 4), "abcd");
+        assert_eq!(truncate_embedding_input("aéclair", 3), "aé");
+        assert_eq!(truncate_embedding_input("short", 20), "short");
+    }
+
+    #[test]
+    fn provider_metadata_reads_common_limit_fields() {
+        assert_eq!(
+            reported_limit(&serde_json::json!({"max_input_tokens": 99})),
+            Some(99)
+        );
+        assert_eq!(
+            reported_limit(&serde_json::json!({
+                "model_info": {"bert.context_length": 8192, "general.context_length": 4096}
+            })),
+            Some(8192)
+        );
+        assert_eq!(
+            reported_limit(&serde_json::json!({"data": [{"max_model_len": 2048}]})),
+            Some(2048)
+        );
+        assert_eq!(
+            reported_limit_for_model(
+                &serde_json::json!({
+                    "data": [
+                        {"id": "other", "max_input_tokens": 1024},
+                        {"id": "wanted", "max_input_tokens": 2048}
+                    ]
+                }),
+                "wanted"
+            ),
+            Some(2048)
+        );
     }
 }

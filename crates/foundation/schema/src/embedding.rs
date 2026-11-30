@@ -39,6 +39,11 @@ pub struct VectorEmbeddingDescription {
     /// If not provided, uses the default URL for the given provider.
     #[serde(rename = "URL", default)]
     pub url: String,
+
+    /// An explicit cap on the model's input tokens. When absent, the limit is
+    /// derived from the provider or model.
+    #[serde(rename = "MaxTokens", default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
 }
 
 /// Whether a Go `template` reads `field`, as `.field` inside `{{ }}`.
@@ -116,6 +121,7 @@ impl VectorEmbeddingDescription {
             provider: provider.into(),
             template: String::new(),
             url: String::new(),
+            max_tokens: None,
         }
     }
 
@@ -139,6 +145,18 @@ impl VectorEmbeddingDescription {
     /// Set the API URL.
     pub fn with_url(mut self, url: impl Into<String>) -> Self {
         self.url = url.into();
+        self
+    }
+
+    /// Set the explicit input-token limit.
+    pub fn with_max_tokens(mut self, max_tokens: u32) -> Self {
+        self.max_tokens = Some(max_tokens);
+        self
+    }
+
+    /// Set the explicit input-token limit when one is present.
+    pub fn with_optional_max_tokens(mut self, max_tokens: Option<u32>) -> Self {
+        self.max_tokens = max_tokens;
         self
     }
 }
@@ -173,6 +191,19 @@ mod tests {
 
         let parsed: VectorEmbeddingDescription = serde_json::from_str(&json).unwrap();
         assert_eq!(embedding, parsed);
+    }
+
+    #[test]
+    fn max_tokens_is_written_only_when_explicit() {
+        let derived = VectorEmbeddingDescription::new("vec", "text-embedding-3-small", "openai");
+        let json = serde_json::to_value(&derived).unwrap();
+        assert!(json.get("MaxTokens").is_none());
+
+        let explicit = derived.with_max_tokens(100);
+        let json = serde_json::to_value(&explicit).unwrap();
+        assert_eq!(json["MaxTokens"], 100);
+        let parsed: VectorEmbeddingDescription = serde_json::from_value(json).unwrap();
+        assert_eq!(parsed.max_tokens, Some(100));
     }
 
     #[test]

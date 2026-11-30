@@ -17,7 +17,9 @@ use std::time::Duration;
 
 use defra_core::thread_bounds::MaybeBoxFuture;
 use inputs::embeddings::{
-    call_embeddings, normalized_embedding_url, Client, EmbeddingCallError, EMBEDDING_TIMEOUT,
+    call_embeddings, embedding_input_tokens, normalized_embedding_url,
+    reported_embedding_input_limit, truncate_embedding_input, Client, EmbeddingCallError,
+    EMBEDDING_TIMEOUT,
 };
 use sha2::{Digest, Sha256};
 
@@ -51,6 +53,7 @@ impl Embedding {
                 url: Arc::from(normalized_embedding_url(&input.url)),
                 model: Arc::from(input.model.as_str()),
                 api_key: Arc::from(input.api_key.as_str()),
+                max_tokens: input.max_tokens.filter(|tokens| *tokens > 0),
             },
             digest: Sha256::digest(input.text.as_bytes()).into(),
             fresh,
@@ -67,6 +70,7 @@ impl PartialEq for Embedding {
         self.endpoint.provider == other.endpoint.provider
             && self.endpoint.url == other.endpoint.url
             && self.endpoint.model == other.endpoint.model
+            && self.endpoint.max_tokens == other.endpoint.max_tokens
             && self.digest == other.digest
             && self.fresh == other.fresh
     }
@@ -82,6 +86,7 @@ impl Hash for Embedding {
         self.endpoint.provider.hash(state);
         self.endpoint.url.hash(state);
         self.endpoint.model.hash(state);
+        self.endpoint.max_tokens.hash(state);
         self.digest.hash(state);
         self.fresh.hash(state);
     }
@@ -95,6 +100,7 @@ pub(crate) struct Endpoint {
     url: Arc<str>,
     model: Arc<str>,
     api_key: Arc<str>,
+    max_tokens: Option<u32>,
 }
 
 /// The embedding source, with the client its requests go out on, or why
@@ -150,7 +156,26 @@ impl inputs::Source for Embeddings {
     ) -> MaybeBoxFuture<'a, inputs::Answers<Arc<[f64]>, EmbeddingCallError>> {
         Box::pin(async move {
             let client = self.client.as_ref().map_err(Clone::clone)?;
-            let texts: Vec<&str> = keys.iter().map(|key| key.input.text.as_str()).collect();
+            let max_tokens = match endpoint.max_tokens {
+                Some(tokens) => tokens,
+                None => reported_embedding_input_limit(
+                    client,
+                    &endpoint.provider,
+                    &endpoint.url,
+                    &endpoint.model,
+                    &endpoint.api_key,
+                    EMBEDDING_TIMEOUT,
+                )
+                .await
+                .unwrap_or_else(|| {
+                    embedding_input_tokens(&endpoint.provider, &endpoint.model, None)
+                }),
+            };
+            let texts: Vec<String> = keys
+                .iter()
+                .map(|key| truncate_embedding_input(&key.input.text, max_tokens).to_owned())
+                .collect();
+            let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
             let vectors = call_embeddings(
                 client,
                 &endpoint.provider,

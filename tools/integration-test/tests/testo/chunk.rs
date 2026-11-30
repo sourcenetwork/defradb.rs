@@ -18,6 +18,7 @@ mod embed_backup;
 mod embed_chunks;
 mod embed_declare;
 mod embed_failure;
+mod embed_input_limit;
 mod embed_patch;
 mod embed_replicate;
 mod embed_search;

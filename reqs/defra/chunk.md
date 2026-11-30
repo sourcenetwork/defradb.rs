@@ -454,6 +454,13 @@ After an article with four paragraphs is created, changing its second paragraph 
 
 Creating an article inside an explicit transaction and committing it asks the model for each chunk once, and every chunk holds its vector.
 
+# `defra.chunk.embed.input_limit`: The model's input limit sizes embedding input
+
+- **Parents:** ["defra.chunk.embed"]
+- **Scenarios:** ["chunk::embed_input_limit::a_provider_reported_limit_truncates_the_request", "chunk::embed_input_limit::an_explicit_limit_overrides_the_provider", "chunk::embed_input_limit::an_explicit_limit_sizes_the_default_chunks", "chunk::embed_input_limit::an_explicit_chunk_width_is_capped_by_the_model_limit"]
+
+An `@embedding` field carries `maxTokens` when the model's input-token limit is set explicitly, and `maxTokens: 0` fails with `@embedding maxTokens must be at least 1. Field: Article.body_v`. Without an override, a supported model uses its known limit, and any other model uses the conservative default of 512 tokens. Text sent to the embedding provider is cut to at most that many UTF-8 bytes, only between characters, and a provider that reports a limit through its model metadata is preferred over the known-model value or default when the request is made. On a `@chunk` field whose `@embedding` declares `maxTokens: 100`, the generated chunk collection uses at most 100 characters per chunk; `@chunk(maxChars: 200)` is capped to 100. A derived width below `@chunk`'s minimum of 64 is refused.
+
 # `defra.chunk.embed.replicate`: A peer gets the vectors with the chunks
 
 - **Parents:** ["defra.chunk.embed"]

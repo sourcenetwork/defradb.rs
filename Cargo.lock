@@ -5570,6 +5570,7 @@ dependencies = [
  "blockstore",
  "bs58",
  "chrono",
+ "chunk-split",
  "ciborium",
  "cid",
  "clap",

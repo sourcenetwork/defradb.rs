@@ -1,7 +1,7 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "chunk-split, schema, db, query, p2p, p2p-adapter";
+pub(super) const CRATES: &str = "chunk-split, inputs, schema, db, query, p2p, p2p-adapter";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
@@ -64,6 +64,15 @@ pub(super) const PROPERTIES: &[Property] = &[
         axis: Lean,
         anchor: "crates/foundation/schema/src/cid.rs build_collection_delta; crates/engine/query/src/sdl_parse/chunk.rs synthesize_chunk_types; crates/database/db/src/merge/merge_handler/definition.rs process_collection_definition_delta; crates/foundation/defra-core/src/block_delta.rs ChunkedFieldDelta, DEFAULT_SPLITTER_VERSION, is_default_splitter_version; crates/foundation/defra-core/src/ipld/to_ipld.rs; crates/foundation/defra-core/src/ipld/from_ipld.rs",
         model_ref: "ChunkSplit (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "Text chunking",
+        name: "override_takes_precedence / known_model_is_derived / unknown_model_uses_default / truncate_bounded / truncate_is_prefix / accepted_chunk_width_respects_limit / accepted_chunk_width_respects_configured / below_minimum_is_refused / minimum_width_is_accepted: an explicit input limit wins, supported models derive their published limit, unknown models use the conservative default, provider-bound text is a bounded prefix, and chunk width is capped by the model while still meeting the chunk minimum",
+        axis: Lean,
+        anchor: "crates/building-blocks/inputs/src/embeddings.rs embedding_input_tokens, known_embedding_input_tokens, truncate_embedding_input; crates/engine/query/src/sdl_parse/chunk.rs synthesize_chunk_types; crates/database/db/src/remote_inputs/embeddings.rs Embeddings::fetch",
+        model_ref: "EmbeddingInputLimit (lake build)",
         tiers: &[Boundary],
         bound_by: "",
     },
