@@ -244,6 +244,9 @@ pub struct NodeInitOptions {
     >,
     /// Passed back to the host keyring's callbacks on every call.
     pub peer_keyring_context: usize,
+    /// Seconds one query or mutation may run. 0 keeps the default of 30; a
+    /// negative value turns the limit off.
+    pub query_timeout_secs: i64,
 }
 
 impl Default for NodeInitOptions {
@@ -321,6 +324,7 @@ impl Default for NodeInitOptions {
             peer_keyring_get: None,
             peer_keyring_set: None,
             peer_keyring_context: 0,
+            query_timeout_secs: 0,
         }
     }
 }

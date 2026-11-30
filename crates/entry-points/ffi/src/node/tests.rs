@@ -179,3 +179,20 @@ fn an_encrypted_store_reopens_only_with_its_key() {
     let error = refused(options(&short));
     assert!(error.contains("32 bytes"), "{error}");
 }
+
+#[test]
+#[mantra_macros::req_test("defra.node.query_timeout.ffi")]
+fn query_timeout_secs_sets_the_query_timeout() {
+    let timeout = |secs| {
+        let options = NodeInitOptions {
+            query_timeout_secs: secs,
+            ..NodeInitOptions::default()
+        };
+        unsafe { options::read(&options) }
+            .map(|setup| setup.config.query_timeout)
+            .unwrap()
+    };
+    assert_eq!(timeout(0), None);
+    assert_eq!(timeout(5), Some(std::time::Duration::from_secs(5)));
+    assert_eq!(timeout(-1), Some(std::time::Duration::ZERO));
+}
