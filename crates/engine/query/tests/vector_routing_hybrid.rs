@@ -83,6 +83,19 @@ fn the_dense_ranked_hybrid_query_routes() {
     assert_eq!(routed.index_id, 5);
     assert_eq!(routed.query_vector, VECTOR);
     assert_eq!(routed.k, 20);
+    assert!(routed.include_pending);
+}
+
+#[test]
+fn include_pending_false_reaches_the_route() {
+    let query = hybrid_query(None, SIMILARITY_ALIAS, 20).replace(
+        "SIMILARITY(embedding: {",
+        "SIMILARITY(embedding: {includePending: false, ",
+    );
+
+    let routed = route_query(&query).expect("the graph-only query must route");
+
+    assert!(!routed.include_pending);
 }
 
 #[test]

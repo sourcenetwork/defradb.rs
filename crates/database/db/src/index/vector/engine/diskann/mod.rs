@@ -15,7 +15,8 @@
 //! code; it writes no graph record and no shared state, so concurrent writers
 //! do not conflict. A delete tombstones the node, and walks still pass through
 //! any record it has until a merge consolidates it. Searches walk the graph,
-//! scan the pending codes, and re-rank both.
+//! scan the pending codes unless the query asks for graph-only results, and
+//! re-rank the candidates.
 //!
 //! [`merge`](DiskAnn::merge) is the paper's StreamingMerge, in its three
 //! phases: consolidate tombstones (Algorithm 4), insert pending vectors with
@@ -285,9 +286,25 @@ impl<S: VectorNodeStore> VectorIndexEngine for DiskAnn<S> {
         effort: Option<usize>,
         admit: &A,
     ) -> Result<Vec<Neighbor>> {
+        self.search_where_with_pending(query, k, effort, admit, true)
+            .await
+    }
+
+    async fn search_where_with_pending<E: Element, A: Admit>(
+        &self,
+        query: &[E],
+        k: usize,
+        effort: Option<usize>,
+        admit: &A,
+        include_pending: bool,
+    ) -> Result<Vec<Neighbor>> {
         match self.trained().await? {
-            None => self.staging.search_where(query, k, effort, admit).await,
-            Some(trained) => self.search_graph(&trained, query, k, effort, admit).await,
+            None if include_pending => self.staging.search_where(query, k, effort, admit).await,
+            None => Ok(Vec::new()),
+            Some(trained) => {
+                self.search_graph(&trained, query, k, effort, admit, include_pending)
+                    .await
+            }
         }
     }
 }

@@ -36,6 +36,8 @@ pub struct VectorRoute {
     /// `limit + offset`, because the offset skips results the graph still has
     /// to produce; the limit node applies the offset afterwards.
     pub k: usize,
+    /// Whether a deferred index includes writes still pending maintenance.
+    pub include_pending: bool,
 }
 
 /// Why a query was not routed. Diagnostic only, but it is what an explain
@@ -122,6 +124,8 @@ pub struct SimilarityField {
     /// the field. `None` means the field's only index, or cosine when it has
     /// none.
     pub metric: Option<DistanceMetric>,
+    /// Whether a deferred index may score writes still pending maintenance.
+    pub include_pending: bool,
 }
 
 /// The single order-by key of a routable query.
@@ -154,6 +158,7 @@ pub fn similarity_query(select: &Select) -> SimilarityQuery {
                     vector: similarity.vector.clone(),
                     output_name: similarity.output_name().to_string(),
                     metric: similarity.metric,
+                    include_pending: similarity.include_pending,
                 }),
                 _ => None,
             })
@@ -216,6 +221,7 @@ pub fn route(
         index_id,
         query_vector: similarity.vector.clone(),
         k: limit.saturating_add(query.offset),
+        include_pending: similarity.include_pending,
     })
 }
 

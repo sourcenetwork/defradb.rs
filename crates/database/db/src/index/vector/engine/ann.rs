@@ -120,6 +120,20 @@ pub trait VectorIndexEngine: MaybeSendSync {
         effort: Option<usize>,
         admit: &A,
     ) -> Result<Vec<Neighbor>>;
+
+    /// [`search_where`](Self::search_where), optionally leaving out the kind's
+    /// deferred pending candidates. Kinds without a separate pending set ignore
+    /// the choice.
+    async fn search_where_with_pending<E: Element, A: Admit>(
+        &self,
+        query: &[E],
+        k: usize,
+        effort: Option<usize>,
+        admit: &A,
+        _include_pending: bool,
+    ) -> Result<Vec<Neighbor>> {
+        self.search_where(query, k, effort, admit).await
+    }
 }
 
 /// Distinct from `schema::IndexKind`, which says whether an index is ordered or

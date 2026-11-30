@@ -173,16 +173,23 @@ pub(super) fn build_aggregate_types_for_collection(
                     }
                     _ => unreachable!(),
                 };
-                let similarity_selector =
-                    InputObject::new(format!("{}__{}__SimilaritySelector", coll_name, field.name))
-                        .field(
-                            InputValue::new("vector", TypeRef::named_nn_list_nn(vector_type))
-                                .description(SIMILARITY_VECTOR_DESCRIPTION),
-                        )
-                        .field(InputValue::new(
-                            "metric",
-                            TypeRef::named("VectorDistanceMetric"),
-                        ));
+                let similarity_selector = InputObject::new(format!(
+                    "{}__{}__SimilaritySelector",
+                    coll_name, field.name
+                ))
+                .field(
+                    InputValue::new("vector", TypeRef::named_nn_list_nn(vector_type))
+                        .description(SIMILARITY_VECTOR_DESCRIPTION),
+                )
+                .field(InputValue::new(
+                    "metric",
+                    TypeRef::named("VectorDistanceMetric"),
+                ))
+                .field(
+                    InputValue::new("includePending", TypeRef::named("Boolean")).description(
+                        "Whether a deferred vector index scores writes still pending maintenance.",
+                    ),
+                );
                 types.push(similarity_selector.into());
 
                 if !metric_enum_registered {

@@ -218,6 +218,7 @@ impl ScanNode {
                 &route.query_vector,
                 next_k,
                 None,
+                route.include_pending,
             )
             .await?;
 
@@ -286,7 +287,11 @@ impl ScanNode {
         let (Some(route), Some(fetcher)) = (self.vector_route.clone(), self.fetcher.clone()) else {
             return Ok(false);
         };
-        if self.vector_fell_back || !self.vector_exhausted || self.emitted >= route.k {
+        if !route.include_pending
+            || self.vector_fell_back
+            || !self.vector_exhausted
+            || self.emitted >= route.k
+        {
             return Ok(false);
         }
 
@@ -441,9 +446,19 @@ impl PlanNode for ScanNode {
         self.emitted = 0;
 
         if !self.docs_provided {
-            if self.vector_route.is_some() && self.open_vector_stream().await? {
-                self.initialized = true;
-                return Ok(());
+            if self.vector_route.is_some() {
+                if self.open_vector_stream().await? {
+                    self.initialized = true;
+                    return Ok(());
+                }
+                if self
+                    .vector_route
+                    .as_ref()
+                    .is_some_and(|route| !route.include_pending)
+                {
+                    self.initialized = true;
+                    return Ok(());
+                }
             }
             if let Some(ref fetcher) = self.fetcher {
                 // get_by_ids excludes deleted documents; showDeleted retains

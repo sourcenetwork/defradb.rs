@@ -657,6 +657,7 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
         query_vector: &[f64],
         k: usize,
         effort: Option<usize>,
+        include_pending: bool,
     ) -> query::error::Result<query::fetcher::VectorCandidates> {
         let (collection, datastore, _) = crate::collection::loader::get_collection_with_lazy_load(
             &*self.shared_txn()?,
@@ -671,8 +672,11 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
             &codes,
             index_id,
             query_vector,
-            k,
-            effort,
+            crate::read::vector::VectorSearchParams {
+                k,
+                effort,
+                include_pending,
+            },
         )
         .await
     }

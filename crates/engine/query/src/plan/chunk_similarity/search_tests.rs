@@ -321,6 +321,7 @@ impl DocFetcher for Index {
         _query: &[f64],
         k: usize,
         _effort: Option<usize>,
+        _include_pending: bool,
     ) -> Result<VectorCandidates> {
         assert_eq!(collection, CHUNKS);
         self.searches.fetch_add(1, Ordering::Relaxed);
@@ -373,6 +374,7 @@ fn target(lookup: Lookup) -> ChunkTarget {
         field: "v".into(),
         vector: vec![1.0, 0.0],
         metric: Metric::NegativeDot,
+        include_pending: true,
         app: None,
         splitter: ChunkConfig::new(defra_core::DEFAULT_SPLITTER_VERSION, 64, 0).ok(),
     }

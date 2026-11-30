@@ -572,8 +572,16 @@ pub trait DocFetcher: MaybeSendSync {
         query_vector: &[f64],
         k: usize,
         effort: Option<usize>,
+        include_pending: bool,
     ) -> Result<VectorCandidates> {
-        let _ = (collection_name, index_id, query_vector, k, effort);
+        let _ = (
+            collection_name,
+            index_id,
+            query_vector,
+            k,
+            effort,
+            include_pending,
+        );
         Err(crate::error::QueryError::execution(
             "Vector search is not supported by this fetcher".to_string(),
         ))

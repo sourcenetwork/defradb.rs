@@ -29,6 +29,8 @@ pub(crate) struct ChunkTarget {
     pub vector: Vec<f64>,
     /// The metric the chunk field's index ranks by.
     pub metric: Metric,
+    /// Whether the chunk vector index may score pending maintenance writes.
+    pub include_pending: bool,
     /// The chunk collection's own app read check, as a chunk query runs it.
     pub app: Option<AppReadCheck>,
     /// `None` when this node can't run the field's splitter, so nothing scores.
@@ -77,6 +79,7 @@ impl ChunkTarget {
                 similarity.metric,
             )
             .engine_metric(),
+            include_pending: similarity.include_pending,
             app: None,
             splitter: splitter(chunked).ok(),
         })

@@ -48,6 +48,7 @@ fn similarity(field: &str, output_name: &str) -> SimilarityField {
         vector: vec![1.0, 0.0, 0.0, 0.0],
         output_name: output_name.to_string(),
         metric: None,
+        include_pending: true,
     }
 }
 

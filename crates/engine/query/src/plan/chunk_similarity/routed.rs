@@ -208,11 +208,13 @@ impl PlanNode for ChunkSimilarityScanNode {
                 self.gave_up = Some(gave_up);
                 self.ranked = VecDeque::new();
                 self.known = known;
-                self.fallback = Some(
-                    self.fetcher
-                        .stream_all_with_deleted(&self.collection.name, false)
-                        .await?,
-                );
+                if self.target.include_pending {
+                    self.fallback = Some(
+                        self.fetcher
+                            .stream_all_with_deleted(&self.collection.name, false)
+                            .await?,
+                    );
+                }
             }
         }
         Ok(())

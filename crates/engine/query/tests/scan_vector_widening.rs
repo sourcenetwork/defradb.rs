@@ -149,6 +149,7 @@ impl DocFetcher for WideningFetcher {
         _query_vector: &[f64],
         k: usize,
         _effort: Option<usize>,
+        _include_pending: bool,
     ) -> Result<query::fetcher::VectorCandidates> {
         self.max_requested.fetch_max(k, Ordering::Relaxed);
         self.searches.fetch_add(1, Ordering::Relaxed);
@@ -213,6 +214,7 @@ fn a_single_batch_closes_its_stream() {
                 index_id: 0,
                 query_vector: vec![1.0],
                 k: 4,
+                include_pending: true,
             });
 
         assert_eq!(drain(&mut node).await, 4);
@@ -243,6 +245,7 @@ fn widening_has_a_fixed_budget_and_falls_back_without_losing_matches() {
                 index_id: 0,
                 query_vector: vec![1.0],
                 k: 4,
+                include_pending: true,
             });
         for _ in 0..2 {
             assert_eq!(drain(&mut node).await, 1);
@@ -268,6 +271,7 @@ fn oversized_initial_page_skips_the_index() {
                 index_id: 0,
                 query_vector: vec![1.0],
                 k: 4097,
+                include_pending: true,
             });
         assert_eq!(drain(&mut node).await, CORPUS as usize);
         assert_eq!(fetcher.searches.load(Ordering::Relaxed), 0);
@@ -297,6 +301,7 @@ fn every_replaced_stream_is_closed() {
                 index_id: 0,
                 query_vector: vec![1.0],
                 k: 4,
+                include_pending: true,
             });
 
         assert_eq!(drain(&mut node).await, 0, "the filter matches nothing");
@@ -332,6 +337,7 @@ fn an_exhausted_index_falls_back_to_the_collection() {
                 index_id: 0,
                 query_vector: vec![1.0],
                 k: (CORPUS as usize) + 8,
+                include_pending: true,
             });
 
         let rows = drain(&mut node).await;

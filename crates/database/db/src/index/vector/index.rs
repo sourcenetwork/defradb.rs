@@ -176,6 +176,7 @@ impl VectorIndex {
         query: &[E],
         k: usize,
         effort: Option<usize>,
+        include_pending: bool,
     ) -> Result<(Vec<Neighbor>, u64)>
     where
         T: Reader + Writer + MaybeSend,
@@ -183,7 +184,16 @@ impl VectorIndex {
     {
         let reads = AtomicU64::new(0);
         let store = self.store(txn).counting_reads(&reads);
-        let hits = self.engine_over(store)?.search(query, k, effort).await?;
+        let hits = self
+            .engine_over(store)?
+            .search_where_with_pending(
+                query,
+                k,
+                effort,
+                &super::engine::ann::AdmitAll,
+                include_pending,
+            )
+            .await?;
         Ok((hits, reads.into_inner()))
     }
 

@@ -111,6 +111,7 @@ impl ChunkSearch<'_> {
                     &self.target.vector,
                     width,
                     None,
+                    self.target.include_pending,
                 )
                 .await?
                 .short_ids;

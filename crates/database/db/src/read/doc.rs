@@ -110,6 +110,7 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
         query_vector: &[f64],
         k: usize,
         effort: Option<usize>,
+        include_pending: bool,
     ) -> query::error::Result<query::fetcher::VectorCandidates> {
         let (collection, datastore, _) =
             get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
@@ -121,8 +122,11 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
             &codes,
             index_id,
             query_vector,
-            k,
-            effort,
+            crate::read::vector::VectorSearchParams {
+                k,
+                effort,
+                include_pending,
+            },
         )
         .await
     }

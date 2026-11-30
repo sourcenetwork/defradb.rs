@@ -495,6 +495,13 @@ Within `_version`, `links` and `heads` can be selected several times under diffe
 
 On a field with `@index(vector: {dimensions: 3, hnsw: {metric: COSINE}})`, `User(order: {_alias: {sim: DESC}}, limit: k, offset: m)` with `sim: SIMILARITY(vector: {...})` returns the k nearest documents after skipping m, reading only those through the index (`@explain(type: execute)` shows a positive index-fetch count and k doc fetches; Go reports 1, defradb.rs the index entries the search read, see `defra.explain.execute.vector_index_fetches`). Updated vectors are re-ranked, deleted documents are excluded, and similarity ignores magnitude (`[10,0,0]` and `[1,0,0]` both score 1).
 
+# `go.query.simple.similarity.graph-only`: A similarity query can skip pending vector writes
+
+- **Parents:** ["go.query.simple.similarity"]
+- **Scenarios:** ["query::simple::with_similarity_graph_only::graph_only_similarity_skips_pending_writes"]
+
+`includePending` is an optional Boolean on every `SIMILARITY` selector and defaults to true. On a trained DISKANN index, `SIMILARITY(vector: {vector: [...], includePending: false})` searches only the graph: a document inserted after training whose vector is still pending is omitted, while the same query with `includePending` absent or true includes it. A graph-only query that cannot fill its limit from the graph does not fall back to a collection scan, because that would read the pending writes the caller asked it to skip. On vector indexes without a separate pending set, the option does not change the result.
+
 # `defra.query.simple.similarity.filtered_vector_warning`: A non-empty filter exhausts a vector query
 
 - **Parents:** ["go.query.simple.similarity"]
