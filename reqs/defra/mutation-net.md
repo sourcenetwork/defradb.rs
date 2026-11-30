@@ -443,3 +443,9 @@ With a peer subscribed to a branchable collection, a GraphQL mutation with three
 
 With a peer subscribed to a branchable collection, a GraphQL mutation whose second aliased create repeats the first document fails with `a document with the given ID already exists`. The writer keeps neither create, and after a later create of another document both the writer and the subscriber read only that later document.
 
+# `defra.net.replicator.symmetric_restart`: A restarted target keeps accepting a symmetric peer's updates
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["net::simple::replicator::with_symmetric_restart::a_restarted_replicator_target_keeps_accepting_its_peers_updates"]
+
+Two nodes that each list the other as a replicator for a collection continue to converge after one of them, as the other's target, restarts. The restart does not add the replicated collection to the target's P2P collection subscriptions. A document pushed before the restart is present on both. After the restarted target returns and reconnects, an update made on the node that did not restart reaches the restarted node.

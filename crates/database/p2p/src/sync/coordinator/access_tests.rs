@@ -3490,23 +3490,22 @@ async fn gossip_document_topic_allows_outbound_replicator_target() {
 }
 
 #[nuclei::test(threads = 0)]
-async fn gossip_open_mode_rejects_unsubscribed_outbound_replicator_target() {
+async fn gossip_open_mode_ignores_unsubscribed_outbound_replicator_target() {
     let replicators = Arc::new(ReplicatorRegistry::new());
     let peer_state = Arc::new(PeerStateTracker::new());
     let peer = random_peer_id();
     replicators.add_replicator("collection1", peer.as_str());
 
-    let (coordinator, _events) = create_test_coordinator(AccessMode::Open, replicators, peer_state);
+    let (coordinator, _events) =
+        create_test_coordinator(AccessMode::Open, replicators, peer_state.clone());
 
     let result = coordinator
         .handle_transport_event(gossip_event(peer.clone(), "collection1"))
         .await;
 
-    assert!(
-        matches!(&result, Err(Error::AccessDenied { .. })),
-        "unsubscribed outbound replicator targets must not become gossip sources, got {:?}",
-        result
-    );
+    assert!(result.is_ok(), "{result:?}");
+    let cid = Cid::try_from(pushlog_request("collection1").cid.as_ref()).unwrap();
+    assert!(!peer_state.peer_has(peer.as_str(), &cid));
     assert_eq!(
         coordinator
             .sync_status()
@@ -3656,9 +3655,16 @@ async fn create_replicator_update_keeps_outbound_targets_from_gossip_sources() {
         old_collection_result
     );
     assert!(
-        matches!(&new_collection_result, Err(Error::AccessDenied { .. })),
-        "updating a replicator must not turn the outbound target into a gossip source, got {:?}",
+        new_collection_result.is_ok(),
+        "a hint for the new outbound-only collection is ignored, got {:?}",
         new_collection_result
+    );
+    assert_eq!(
+        coordinator
+            .sync_status()
+            .await
+            .gossip_direction_filtered_total,
+        1
     );
 }
 
