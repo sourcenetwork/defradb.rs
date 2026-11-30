@@ -91,3 +91,26 @@ async fn a_narrowed_record_takes_a_new_incarnation() {
     assert_eq!(stored.collections, ids(&["notes"]));
     assert!(store.get_replicator_incarnation(PEER).await.unwrap() > before);
 }
+
+#[nuclei::test]
+async fn a_removal_that_drops_nothing_keeps_the_incarnation() {
+    let store = store();
+    let info = p2p::ReplicatorInfo::from_raw(PEER.into(), ids(&["users", "notes"]), Vec::new());
+    store
+        .create_replicator(PEER, &info.to_bytes().unwrap())
+        .await
+        .unwrap();
+    let before = store.get_replicator_incarnation(PEER).await.unwrap();
+
+    narrow(&store, retry(), PEER, &ids(&["articles"]))
+        .await
+        .unwrap();
+
+    let stored = store.get_replicator(PEER).await.unwrap().unwrap();
+    let stored = p2p::ReplicatorInfo::from_bytes(&stored).unwrap();
+    assert_eq!(stored, info);
+    assert_eq!(
+        store.get_replicator_incarnation(PEER).await.unwrap(),
+        before
+    );
+}
