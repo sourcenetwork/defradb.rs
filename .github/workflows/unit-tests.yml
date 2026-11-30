@@ -58,9 +58,9 @@ jobs:
     steps:
       # macOS builds one feature set for every step: each cargo command with other
       # features or packages rebuilt a large part of the tree (about 25 of a 63-minute
-      # job). So `all` turns on the node's P2P features and the iroh transport, and
-      # takes conformance's library tests into the same run. Linux still covers the
-      # crates without those features.
+      # job). The `all` group builds the workspace with `defra-node/p2p` and
+      # includes conformance's library tests. Keep the HTTP and transport features
+      # explicit so every command uses the same graph. Linux covers the smaller sets.
       - name: Pick the packages
         env:
           GROUP: ${{ matrix.group }}
@@ -109,7 +109,10 @@ jobs:
       # queue kept failing on (#3308); they reuse this group's p2p build.
       - if: matrix.group == 'network'
         run: cargo nextest run --cargo-profile super-dev -p conformance --lib
-      # Same packages and features as the run above, so nothing is rebuilt.
+      # Same packages and features as the run above, so it reuses that build.
+      # This holds only while defra-node's build script leaves `.git/index`
+      # unwritten: a rewritten index reruns it and rebuilds defra-node, ffi and
+      # benches (about 20 minutes on macOS).
       - name: Check loopback gateway discovery listeners
         if: runner.os == 'macOS'
         run: >-
