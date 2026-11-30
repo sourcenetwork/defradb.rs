@@ -34,7 +34,11 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             );
             return Ok(());
         }
-        let recovery_source = self.authorize_gossip_hint(&propagation_source, &message, &topic)?;
+        let Some(recovery_source) =
+            self.authorize_gossip_hint(&propagation_source, &message, &topic)?
+        else {
+            return Ok(());
+        };
 
         // Gossip authenticates the propagation hop and the signed origin, but
         // it is not the explicit-replicator handshake. In particular, a
@@ -82,8 +86,9 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
     ) {
         let kept = match self.authorize_gossip_hint(&propagation_source, &message, &topic) {
             // A head the receive gate refuses is not stored, kept or counted.
-            Ok(_) if !self.gate_arrival(&message).await => Ok(()),
-            Ok(recovery_source) => {
+            Ok(None) => Ok(()),
+            Ok(Some(_)) if !self.gate_arrival(&message).await => Ok(()),
+            Ok(Some(recovery_source)) => {
                 self.manager
                     .defer_gossip_head(&message, recovery_source.as_str())
                     .await
@@ -109,7 +114,8 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         message: PushLogBroadcast,
         topic: String,
     ) {
-        let Ok(recovery_source) = self.authorize_gossip_hint(&propagation_source, &message, &topic)
+        let Ok(Some(recovery_source)) =
+            self.authorize_gossip_hint(&propagation_source, &message, &topic)
         else {
             return;
         };
@@ -128,13 +134,13 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
     }
 
     /// Check a gossip head hint against the replication policy and its
-    /// authenticated origin; returns the origin as its recovery provider.
+    /// authenticated origin. A direction-filtered hint has no recovery provider.
     fn authorize_gossip_hint(
         &self,
         propagation_source: &PeerId,
         message: &PushLogBroadcast,
         topic: &str,
-    ) -> Result<PeerId> {
+    ) -> Result<Option<PeerId>> {
         tracing::debug!(
             peer_id = %propagation_source,
             source_peer_id = ?message.source_peer_id,
@@ -155,16 +161,22 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             && is_outbound_replicator_target
             && !is_subscribed;
 
+        if is_direction_filtered {
+            self.access
+                .gossip_direction_filtered
+                .fetch_add(1, Ordering::Relaxed);
+            tracing::debug!(
+                peer_id = %propagation_source,
+                collection_id = %message.collection_id,
+                doc_id = %message.doc_id,
+                "Ignoring collection gossip from an outbound replicator target"
+            );
+            return Ok(None);
+        }
+
         if !topic_matches_document
-            && (!topic_matches_collection
-                || is_direction_filtered
-                || (!is_open_access && !is_subscribed))
+            && (!topic_matches_collection || (!is_open_access && !is_subscribed))
         {
-            if is_direction_filtered {
-                self.access
-                    .gossip_direction_filtered
-                    .fetch_add(1, Ordering::Relaxed);
-            }
             tracing::warn!(
                 peer_id = %propagation_source,
                 topic = %topic,
@@ -174,7 +186,6 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                 topic_matches_document,
                 is_subscribed,
                 is_outbound_replicator_target,
-                is_direction_filtered,
                 "Dropping GossipSub message outside accepted replication policy"
             );
             return Err(crate::error::Error::AccessDenied {
@@ -275,6 +286,6 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             }
         }
 
-        Ok(recovery_source)
+        Ok(Some(recovery_source))
     }
 }
