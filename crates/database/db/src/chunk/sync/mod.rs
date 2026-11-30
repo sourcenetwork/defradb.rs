@@ -43,6 +43,9 @@ pub(crate) struct FieldChunks {
     chunk_collection: String,
     chunks: Vec<(String, String)>,
     encrypt: bool,
+    /// The parent is protected, so its writer signs the chunks: a peer
+    /// merges a chunk only from a signer who may update the parent.
+    sign: bool,
 }
 
 /// Splits every chunked field this write sets to a text.
@@ -79,6 +82,7 @@ pub(crate) fn plan_chunks(
             chunk_collection: chunked.collection(&schema.name),
             chunks,
             encrypt: encryption.is_some_and(|config| config.should_encrypt_field(field)),
+            sign: schema.policy.is_some(),
         });
     }
     Ok(plans)
@@ -208,7 +212,7 @@ where
                 }
                 docs.push((doc, hash));
             }
-            missing.push((target, settled.delete, plan.encrypt, docs));
+            missing.push((target, settled.delete, plan.encrypt, plan.sign, docs));
         }
         // TODO(https://github.com/sourcenetwork/defradb.rs/issues/3380): one deadline bounds the whole wave.
         // On a miss nothing is written; every miss is noted for one wave.
@@ -216,13 +220,13 @@ where
             return Err(QueryError::NeedsInput(miss));
         }
         let mut written = Vec::new();
-        for (target, unneeded, encrypt, docs) in missing {
+        for (target, unneeded, encrypt, sign, docs) in missing {
             for doc_short_id in unneeded {
                 written.extend(self.delete(&target, doc_short_id).await?);
             }
             for (doc, hash) in docs {
                 written.push(
-                    self.create(&target, parent_doc_id, doc, hash, encrypt)
+                    self.create(&target, parent_doc_id, doc, hash, encrypt, sign)
                         .await?,
                 );
             }
