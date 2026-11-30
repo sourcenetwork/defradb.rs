@@ -412,6 +412,13 @@ impl<'a> SdlParser<'a> {
                 "governed" => {
                     result.governance_root = Some(parse_governed_directive(directive)?);
                 }
+                "embedding" => {
+                    result.embedding_defaults = schema::VectorEmbeddingDefaults {
+                        provider: get_directive_string(directive, "provider").unwrap_or_default(),
+                        model: get_directive_string(directive, "model").unwrap_or_default(),
+                        url: get_directive_string(directive, "url").unwrap_or_default(),
+                    };
+                }
                 _ => {
                     // Unknown directive - emit warning for forward compatibility
                     self.warnings.push(ParseWarning::UnknownDirective {

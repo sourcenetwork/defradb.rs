@@ -251,6 +251,7 @@ impl<S: Store + 'static> DocMutator for AutoCommitMutator<S> {
     fn requires_write_preparation_as(&self, context: &RequestContext) -> bool {
         let embedding = self.db.options().embedding_config();
         self.db.kms().is_some()
+            || !embedding.provider.is_empty()
             || !embedding.url.is_empty()
             || !embedding.model.is_empty()
             || context.signing().is_some()

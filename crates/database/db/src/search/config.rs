@@ -3,6 +3,8 @@
 /// Embedding client configuration for OpenAI-compatible endpoints.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct EmbeddingClientConfig {
+    /// Fallback provider for embeddings that do not name one.
+    pub provider: String,
     pub url: String,
     pub model: String,
     pub api_key: String,
@@ -12,6 +14,7 @@ pub struct EmbeddingClientConfig {
 impl std::fmt::Debug for EmbeddingClientConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EmbeddingClientConfig")
+            .field("provider", &self.provider)
             .field("url", &self.url)
             .field("model", &self.model)
             .field("api_key_configured", &!self.api_key.is_empty())
@@ -26,6 +29,11 @@ impl EmbeddingClientConfig {
 
     pub fn with_url(mut self, url: impl Into<String>) -> Self {
         self.url = url.into();
+        self
+    }
+
+    pub fn with_provider(mut self, provider: impl Into<String>) -> Self {
+        self.provider = provider.into();
         self
     }
 

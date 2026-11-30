@@ -32,6 +32,8 @@ pub struct SdlParser<'a> {
     pub(super) known_collections: RapidHashMap<String, String>,
     /// Accumulated errors from parsing (for multi-error reporting)
     pub(super) errors: Vec<String>,
+    /// Node-level settings inherited by every collection's embedding fields.
+    pub(super) embedding_defaults: schema::VectorEmbeddingDefaults,
 }
 
 /// A parsed type definition (either type or interface) with its fields and type-level directives.
@@ -59,6 +61,7 @@ pub(super) struct ParsedTypeDirectives {
     pub(super) governance_root: Option<String>,
     pub(super) chunked_fields: Vec<schema::ChunkedField>,
     pub(super) chunk_of: Option<schema::ChunkSource>,
+    pub(super) embedding_defaults: schema::VectorEmbeddingDefaults,
 }
 
 impl Default for ParsedTypeDirectives {
@@ -75,6 +78,7 @@ impl Default for ParsedTypeDirectives {
             governance_root: None,
             chunked_fields: Vec::new(),
             chunk_of: None,
+            embedding_defaults: schema::VectorEmbeddingDefaults::default(),
         }
     }
 }
@@ -118,6 +122,7 @@ impl<'a> SdlParser<'a> {
             current_type: None,
             known_collections: RapidHashMap::new(),
             errors: Vec::new(),
+            embedding_defaults: schema::VectorEmbeddingDefaults::default(),
         }
     }
 
@@ -125,6 +130,12 @@ impl<'a> SdlParser<'a> {
     /// collection ID.
     pub fn with_known_collections(mut self, collections: RapidHashMap<String, String>) -> Self {
         self.known_collections = collections;
+        self
+    }
+
+    /// Sets the node-level defaults inherited by embedding fields.
+    pub fn with_embedding_defaults(mut self, defaults: schema::VectorEmbeddingDefaults) -> Self {
+        self.embedding_defaults = defaults;
         self
     }
 
@@ -288,6 +299,19 @@ pub fn parse_sdl_with_known_collections(
     known_collections: RapidHashMap<String, String>,
 ) -> Result<Vec<CollectionVersion>> {
     let mut parser = SdlParser::new(sdl).with_known_collections(known_collections);
+    parser.parse()
+}
+
+/// Parse SDL that may relate to collections that exist already, with the
+/// node's embedding defaults inherited by every embedding field.
+pub fn parse_sdl_with_known_collections_and_embedding_defaults(
+    sdl: &str,
+    known_collections: RapidHashMap<String, String>,
+    embedding_defaults: schema::VectorEmbeddingDefaults,
+) -> Result<Vec<CollectionVersion>> {
+    let mut parser = SdlParser::new(sdl)
+        .with_known_collections(known_collections)
+        .with_embedding_defaults(embedding_defaults);
     parser.parse()
 }
 

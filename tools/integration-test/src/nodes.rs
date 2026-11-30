@@ -73,6 +73,10 @@ pub struct NodeSpec {
     /// How many times the node re-runs a transaction that lost a race, if
     /// not the default.
     pub max_txn_retries: Option<u32>,
+    /// Embedding settings inherited by collections created on this node.
+    pub embedding_provider: Option<String>,
+    pub embedding_model: Option<String>,
+    pub embedding_url: Option<String>,
     /// The node's own searchable-encryption key, as Go's harness gives each
     /// node one under `EnableSearchableEncryption`.
     pub se_key: Option<[u8; 32]>,
@@ -460,6 +464,15 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
     }
     if let Some(retries) = spec.max_txn_retries {
         builder = builder.with_max_txn_retries(retries);
+    }
+    if let Some(provider) = &spec.embedding_provider {
+        builder = builder.with_embedding_provider(provider.clone());
+    }
+    if let Some(model) = &spec.embedding_model {
+        builder = builder.with_embedding_model(model.clone());
+    }
+    if let Some(url) = &spec.embedding_url {
+        builder = builder.with_embedding_url(url.clone());
     }
     if let Some(gate) = &spec.index_gate {
         builder = builder.with_index_build_gate(gate.clone());

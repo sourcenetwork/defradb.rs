@@ -98,6 +98,11 @@ impl<S: Store> crate::database::DB<S> {
             // root_id is runtime storage metadata, absent from the patched JSON.
             if let Some(old_schema) = old_schema {
                 new_schema.root_id = old_schema.root_id;
+                resolve_changed_embedding_defaults(
+                    &mut new_schema,
+                    old_schema,
+                    &self.options().embedding_defaults(),
+                );
             }
             match old_schema {
                 Some(old_schema) if new_schema != *old_schema => {
@@ -231,6 +236,23 @@ impl<S: Store> crate::database::DB<S> {
         }
         validate_index_fields(new_schema)?;
         Ok(())
+    }
+}
+
+fn resolve_changed_embedding_defaults(
+    new_schema: &mut CollectionVersion,
+    old_schema: &CollectionVersion,
+    node_defaults: &schema::VectorEmbeddingDefaults,
+) {
+    let defaults = new_schema.vector_embedding_defaults.clone();
+    for embedding in &mut new_schema.vector_embeddings {
+        let unchanged = old_schema
+            .vector_embeddings
+            .iter()
+            .any(|old| old == embedding);
+        if !unchanged {
+            *embedding = embedding.clone().with_defaults(&defaults, node_defaults);
+        }
     }
 }
 

@@ -79,6 +79,7 @@ fn default_start_args() -> StartArgs {
         acp_request_timeout: None,
         acp_receipt_timeout: None,
         embedding_url: None,
+        embedding_provider: None,
         embedding_model: None,
         embedding_api_key_env: None,
     }
@@ -212,6 +213,7 @@ fn test_apply_to_config_all_flags() {
         acp_request_timeout: Some(10),
         acp_receipt_timeout: Some(90),
         embedding_url: Some("http://localhost:11434/v1".to_string()),
+        embedding_provider: Some("ollama".to_string()),
         embedding_model: Some("nomic-embed-text".to_string()),
         embedding_api_key_env: Some("CUSTOM_EMBEDDING_KEY".to_string()),
     };
@@ -272,6 +274,7 @@ fn test_apply_to_config_all_flags() {
     assert_eq!(config.api.pg_address, "127.0.0.1:5433");
     assert_eq!(config.acp.request_timeout, 10);
     assert_eq!(config.acp.receipt_timeout, 90);
+    assert_eq!(config.embedding.provider, "ollama");
     assert_eq!(config.embedding.url, "http://localhost:11434/v1");
     assert_eq!(config.embedding.model, "nomic-embed-text");
     assert_eq!(config.embedding.api_key_env, "CUSTOM_EMBEDDING_KEY");
@@ -424,8 +427,12 @@ const QUERY_START_FLAGS: &[&str] = &[
 const ACP_START_FLAGS: &[&str] = &["acp-request-timeout", "acp-receipt-timeout"];
 
 // Consumed by start/server.rs when constructing DbOptions.
-const EMBEDDING_START_FLAGS: &[&str] =
-    &["embedding-url", "embedding-model", "embedding-api-key-env"];
+const EMBEDDING_START_FLAGS: &[&str] = &[
+    "embedding-provider",
+    "embedding-url",
+    "embedding-model",
+    "embedding-api-key-env",
+];
 
 const CONFIG_BACKED_START_FLAG_GROUPS: &[&[&str]] = &[
     STORAGE_START_FLAGS,

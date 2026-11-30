@@ -11,6 +11,7 @@ mod chunk;
 mod collection;
 mod collection_version;
 mod cursor;
+mod embedding;
 mod encryption;
 mod explain;
 mod export;

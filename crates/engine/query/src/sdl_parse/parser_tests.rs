@@ -1491,6 +1491,28 @@ fn test_embedding_directive_parses_config() {
 }
 
 #[test]
+fn embedding_field_provider_overrides_shared_model_before_url_inference() {
+    let sdl = r#"
+        type Document @embedding(model: "nomic-embed-text") {
+            content: String
+            content_v: [Float32!] @embedding(provider: "openai", fields: ["content"])
+        }
+    "#;
+
+    let collections = SdlParser::new(sdl).parse().unwrap();
+    let embedding = &collections[0].vector_embeddings[0];
+
+    assert_eq!(embedding.provider, "openai");
+    assert_eq!(embedding.model, "nomic-embed-text");
+    assert_eq!(embedding.url, "https://api.openai.com/v1");
+    assert_eq!(
+        collections[0].vector_embedding_defaults.model,
+        "nomic-embed-text"
+    );
+    assert_eq!(collections[0].vector_embedding_defaults.url, "");
+}
+
+#[test]
 fn test_embedding_directive_unknown_argument_emits_warning() {
     let sdl = r#"
         type Document {

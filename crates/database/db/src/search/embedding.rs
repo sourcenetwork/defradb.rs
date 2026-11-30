@@ -7,9 +7,6 @@ use schema::VectorEmbeddingDescription;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434/api";
-const DEFAULT_OPENAI_URL: &str = "https://api.openai.com/v1";
-
 #[cfg(not(target_arch = "wasm32"))]
 type EmbeddingError = Box<dyn std::error::Error + Send + Sync>;
 #[cfg(target_arch = "wasm32")]
@@ -136,7 +133,7 @@ fn embedding_keys(
         };
 
         let input = EmbeddingInput {
-            provider: embedding.provider.clone(),
+            provider: resolved_config.provider.to_string(),
             url: resolved_config.url.to_string(),
             model: resolved_config.model.to_string(),
             api_key: embedding_config.api_key.clone(),
@@ -255,7 +252,7 @@ pub(crate) fn prepared_embedding_request(
             MissingEmbeddingConfig::Model => "embedding model is empty".to_string(),
         })?;
     let request = PreparedEmbeddingRequest {
-        provider: embedding.provider.clone(),
+        provider: resolved.provider.to_string(),
         url: resolved.url.to_string(),
         model: resolved.model.to_string(),
         api_key: config.api_key.clone(),
@@ -413,6 +410,7 @@ pub enum MissingEmbeddingConfig {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ResolvedEmbeddingConfig<'a> {
+    pub provider: &'a str,
     pub url: &'a str,
     pub model: &'a str,
 }
@@ -421,18 +419,6 @@ pub fn resolve_embedding_config<'a>(
     embedding: &'a VectorEmbeddingDescription,
     embedding_config: &'a EmbeddingClientConfig,
 ) -> Result<ResolvedEmbeddingConfig<'a>, MissingEmbeddingConfig> {
-    let url = if !embedding.url.is_empty() {
-        embedding.url.as_str()
-    } else if !embedding_config.url.is_empty() {
-        embedding_config.url.as_str()
-    } else {
-        match embedding.provider.as_str() {
-            "ollama" => DEFAULT_OLLAMA_URL,
-            "openai" => DEFAULT_OPENAI_URL,
-            _ => return Err(MissingEmbeddingConfig::Url),
-        }
-    };
-
     let model = if embedding.model.is_empty() {
         embedding_config.model.as_str()
     } else {
@@ -442,7 +428,34 @@ pub fn resolve_embedding_config<'a>(
         return Err(MissingEmbeddingConfig::Model);
     }
 
-    Ok(ResolvedEmbeddingConfig { url, model })
+    let configured_url = if !embedding.url.is_empty() {
+        Some(embedding.url.as_str())
+    } else if !embedding_config.url.is_empty() {
+        Some(embedding_config.url.as_str())
+    } else {
+        None
+    };
+    let shared_has_config = !embedding_config.provider.is_empty()
+        || !embedding_config.model.is_empty()
+        || !embedding_config.url.is_empty();
+    let provider = if !embedding.provider.is_empty() {
+        embedding.provider.as_str()
+    } else if !embedding_config.provider.is_empty() {
+        embedding_config.provider.as_str()
+    } else if shared_has_config {
+        schema::infer_provider(model, configured_url.unwrap_or_default()).unwrap_or_default()
+    } else {
+        ""
+    };
+    let url = configured_url
+        .or_else(|| schema::default_url(provider))
+        .ok_or(MissingEmbeddingConfig::Url)?;
+
+    Ok(ResolvedEmbeddingConfig {
+        provider,
+        url,
+        model,
+    })
 }
 
 impl From<EmbeddingCallError> for Error {

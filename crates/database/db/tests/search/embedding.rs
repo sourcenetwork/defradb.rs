@@ -32,6 +32,7 @@ fn resolve_embedding_config_prefers_schema_values() {
     assert_eq!(
         resolved,
         ResolvedEmbeddingConfig {
+            provider: "openai",
             url: "https://schema.example/v1",
             model: "schema-model",
         }
@@ -50,8 +51,42 @@ fn resolve_embedding_config_falls_back_to_node_values() {
     assert_eq!(
         resolved,
         ResolvedEmbeddingConfig {
+            provider: "openai",
             url: "https://node.example/v1",
             model: "node-model",
+        }
+    );
+}
+
+#[test]
+fn resolve_embedding_config_falls_back_to_node_provider() {
+    let embedding = embedding_with_provider("", "", "");
+    let config = EmbeddingClientConfig::new()
+        .with_provider("ollama")
+        .with_url("https://node.example/api")
+        .with_model("node-model");
+
+    assert_eq!(
+        resolve_embedding_config(&embedding, &config).unwrap(),
+        ResolvedEmbeddingConfig {
+            provider: "ollama",
+            url: "https://node.example/api",
+            model: "node-model",
+        }
+    );
+}
+
+#[test]
+fn resolve_embedding_config_infers_provider_from_a_node_model() {
+    let embedding = embedding_with_provider("", "", "");
+    let config = EmbeddingClientConfig::new().with_model("nomic-embed-text");
+
+    assert_eq!(
+        resolve_embedding_config(&embedding, &config).unwrap(),
+        ResolvedEmbeddingConfig {
+            provider: "ollama",
+            url: "http://localhost:11434/api",
+            model: "nomic-embed-text",
         }
     );
 }
@@ -64,6 +99,7 @@ fn resolve_embedding_config_uses_openai_default_url() {
     assert_eq!(
         resolve_embedding_config(&embedding, &config).unwrap(),
         ResolvedEmbeddingConfig {
+            provider: "openai",
             url: "https://api.openai.com/v1",
             model: "schema-model",
         }
@@ -78,6 +114,7 @@ fn resolve_embedding_config_uses_ollama_default_url() {
     assert_eq!(
         resolve_embedding_config(&embedding, &config).unwrap(),
         ResolvedEmbeddingConfig {
+            provider: "ollama",
             url: "http://localhost:11434/api",
             model: "schema-model",
         }

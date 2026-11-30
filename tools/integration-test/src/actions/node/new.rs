@@ -65,6 +65,12 @@ pub struct NewNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_txn_retries: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database_dir: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub kms: bool,
@@ -184,6 +190,9 @@ impl Op for NewNode {
         probe.commit_gate = false;
         probe.commit_timeout_ms = None;
         probe.max_txn_retries = None;
+        probe.embedding_provider = None;
+        probe.embedding_model = None;
+        probe.embedding_url = None;
         probe.own_process = false;
         if probe != Self::default() {
             let options = serde_json::to_string(&probe).unwrap_or_default();
@@ -257,6 +266,9 @@ impl Op for NewNode {
                 .map(Arc::new),
             commit_timeout: self.commit_timeout_ms.map(Duration::from_millis),
             max_txn_retries,
+            embedding_provider: self.embedding_provider.clone(),
+            embedding_model: self.embedding_model.clone(),
+            embedding_url: self.embedding_url.clone(),
             vera: Self::shared_vera(state)?,
             own_process: self.own_process,
             ..Default::default()

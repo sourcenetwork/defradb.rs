@@ -1040,6 +1040,7 @@ impl<'a> SdlParser<'a> {
             .collect();
 
         // Build vector embeddings from @embedding directives
+        let declared_embedding_defaults = type_def.directives.embedding_defaults.clone();
         let vector_embeddings: Vec<VectorEmbeddingDescription> = type_def
             .fields
             .iter()
@@ -1049,6 +1050,7 @@ impl<'a> SdlParser<'a> {
                         .with_fields(emb.fields.clone())
                         .with_url(&emb.url)
                         .with_template(&emb.template)
+                        .with_defaults(&declared_embedding_defaults, &self.embedding_defaults)
                 })
             })
             .collect();
@@ -1059,6 +1061,7 @@ impl<'a> SdlParser<'a> {
         collection.encrypted_indexes = encrypted_indexes;
         collection.fulltext_indexes = fulltext_indexes;
         collection.vector_embeddings = vector_embeddings;
+        collection.vector_embedding_defaults = declared_embedding_defaults;
         collection.is_materialized = type_def.directives.is_materialized;
         collection.downsample_interval = type_def.directives.downsample_interval.clone();
         collection.downsample_time_field = type_def.directives.downsample_time_field.clone();
