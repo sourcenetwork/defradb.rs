@@ -56,6 +56,7 @@ impl ExplainType {
 impl ParsedOperation {
     /// Whether mutation preparation has work to do: mutations, with no
     /// explain request standing in their way.
+    #[cfg(test)]
     pub(crate) fn has_unexplained_mutations(&self) -> bool {
         matches!(
             self,

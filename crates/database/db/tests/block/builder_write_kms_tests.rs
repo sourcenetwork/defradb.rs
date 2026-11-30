@@ -1,7 +1,8 @@
 //! KMS interaction on the write path: key generation and inherited-key
 //! resolution when a `KmsService` is configured.
 //!
-//! Split out of `write.rs` to keep that file within the repo's size guidance.
+//! Split out of `crates/database/db/src/block/builder/write.rs` to keep that
+//! file within the repo's size guidance.
 
 use async_trait::async_trait;
 use cid::Cid;

@@ -33,7 +33,7 @@
 \*   |              | spawns send_record, and share_peers for a new peer          |
 \*   | shared       | crates/database/p2p/src/pinc/exchange.rs Node::share_peers: |
 \*   |              | each other peer with its route address and its record       |
-\*   | Learn        | exchange.rs Node::learn_peers: dial by the address          |
+\*   | Learn        | crates/database/p2p/src/pinc/exchange.rs Node::learn_peers: dial by the address |
 \*   | Settle       | pinc's relay client classifies the node and homes it        |
 \*   | SendRecord   | crates/database/p2p/src/pinc/serve.rs Node::send_record,    |
 \*   |              | once_settled: signed_record again while pinc says busy      |
