@@ -70,8 +70,9 @@ pub use peer_details::PeerPushRetries;
 pub use pinc::PincP2PAdapter;
 #[cfg(all(feature = "pinc", not(target_arch = "wasm32")))]
 pub use pinc_peer::{
-    PincBlockstore, PincCoordinator, PincManageChannel, PincPeer, PincPeerConfig, PincPeerShutdown,
-    PincReplicationStack,
+    ApplicationTopicMessage, ApplicationTopicSubscription, ApplicationTopics, PincBlockstore,
+    PincCoordinator, PincManageChannel, PincPeer, PincPeerConfig, PincPeerShutdown,
+    PincReplicationStack, APPLICATION_TOPIC_PREFIX, MAX_APPLICATION_TOPIC_PAYLOAD,
 };
 #[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
 pub use pooled_doc_pusher::pooled;

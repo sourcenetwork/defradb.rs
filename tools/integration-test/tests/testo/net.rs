@@ -1,3 +1,4 @@
+mod application_topics;
 mod cid_check;
 mod connection_manager;
 mod disjoint_groups;

@@ -60,3 +60,7 @@ pub use hub::spawn_hub;
 pub use services::{ALPN_MUX, SERVICE_POINTER_LEN};
 pub use token::PincResponseToken;
 pub use transport::{PincPeerIdentityResolver, PincTransport};
+
+/// The largest payload a pinc topic carries, matching pinc's 64 KiB topic
+/// message limit.
+pub const MAX_TOPIC_PAYLOAD: usize = 64 * 1024;

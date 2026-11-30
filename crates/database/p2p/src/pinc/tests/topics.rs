@@ -183,6 +183,33 @@ fn a_head_hint_over_the_topic_message_limit_is_refused() {
     });
 }
 
+#[test]
+fn a_raw_topic_publish_over_the_message_limit_is_refused_before_it_is_sent() {
+    run(async {
+        let hub = hub().await;
+        let a = node_on(&hub).await;
+        assert_eq!(
+            a.transport.max_raw_publish(),
+            Some(crate::pinc::MAX_TOPIC_PAYLOAD)
+        );
+        let result = a
+            .transport
+            .publish_raw(
+                "application".to_owned(),
+                vec![7; crate::pinc::MAX_TOPIC_PAYLOAD + 1],
+            )
+            .await;
+        assert!(matches!(
+            result,
+            Err(crate::error::Error::GossipTooLarge {
+                size,
+                limit: crate::pinc::MAX_TOPIC_PAYLOAD,
+            }) if size == crate::pinc::MAX_TOPIC_PAYLOAD + 1
+        ));
+        a.shutdown().await;
+    });
+}
+
 /// The KMS shape: a raw request on one topic, answered on the requester's own
 /// response topic, neither decoded as a PushLog.
 #[test]

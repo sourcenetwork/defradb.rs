@@ -351,6 +351,12 @@ impl P2PTransport for PincTransport {
     }
 
     async fn publish_raw(&self, topic: String, data: Vec<u8>) -> Result<MessageId> {
+        if data.len() > super::MAX_TOPIC_PAYLOAD {
+            return Err(Error::GossipTooLarge {
+                size: data.len(),
+                limit: super::MAX_TOPIC_PAYLOAD,
+            });
+        }
         // A KMS request or reply: published before any member is known, it
         // reaches nobody.
         self.send_command(|reply| Command::Publish {
@@ -360,6 +366,10 @@ impl P2PTransport for PincTransport {
             reply,
         })
         .await
+    }
+
+    fn max_raw_publish(&self) -> Option<usize> {
+        Some(super::MAX_TOPIC_PAYLOAD)
     }
 
     async fn subscribe_raw(&self, topic: String) -> Result<bool> {

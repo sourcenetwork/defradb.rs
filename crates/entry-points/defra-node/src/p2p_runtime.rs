@@ -55,6 +55,9 @@ pub(crate) struct P2PSetup {
     /// agree on message_id correlation.
     pub manage_correlator: p2p::ManageCorrelator,
     pub manage_query_correlator: p2p::ManageQueryCorrelator,
+    /// Application-owned raw topics on the pinc peer.
+    #[cfg(feature = "pinc")]
+    pub application_topics: Option<defra_p2p_adapter::ApplicationTopics>,
 }
 
 /// Tee the SE key material from runtime `set_se_options` into the lazy handle
@@ -213,5 +216,7 @@ where
         manage_controller: Arc::clone(&peer.ops),
         manage_correlator: peer.manage.correlator.clone(),
         manage_query_correlator: peer.manage.query_correlator.clone(),
+        #[cfg(feature = "pinc")]
+        application_topics: None,
     })
 }

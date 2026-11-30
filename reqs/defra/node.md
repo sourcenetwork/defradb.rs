@@ -1,3 +1,10 @@
+# `defra.node.p2p_application_topics`: An embedder publishes and subscribes to application P2P topics
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["net::application_topics::application_topics_publish_subscribe_attribute_and_bound_payloads"]
+
+An embedder running the pinc transport can call `Node::subscribe_p2p_topic` and `Node::publish_p2p_topic` with an application topic name such as `station/up`; the name must be non-empty and must not start, end, or repeat `/`, otherwise the call fails with `invalid request: application topic name must be non-empty and must not start, end, or repeat '/'`. The wire topic is always `/defra-app/<name>`, so it cannot collide with DefraDB's document, collection, KMS, or sync topics. An application payload is at most 65,536 bytes (`Node::max_p2p_topic_payload()`); a larger payload fails with `invalid request: application topic payload is <size> bytes, over the 65536 byte limit` and is not sent. A subscriber receives each message with the application topic name, the authenticated pinc publisher identity, and the original bytes; its bounded queue holds 64 messages, and further messages for a full subscriber are dropped. A message whose publisher identity has been revoked is dropped before it reaches any subscriber. These operations require pinc and fail with `application topics require the pinc transport` on a node with another transport or no P2P.
+
 # `defra.node.start.no_nameservers`: A libp2p node starts when the host lists no DNS nameservers
 
 - **Parents:** ["go.node"]

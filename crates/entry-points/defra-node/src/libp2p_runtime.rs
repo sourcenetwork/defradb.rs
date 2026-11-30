@@ -484,5 +484,7 @@ where
         manage_controller,
         manage_correlator,
         manage_query_correlator,
+        #[cfg(feature = "pinc")]
+        application_topics: None,
     })
 }

@@ -644,8 +644,16 @@ where
     // resumed build holds the database until it stops.
     database.start_resumed_index_backfills();
 
+    #[cfg(feature = "pinc")]
+    let mut application_topics = None;
     #[cfg(any(feature = "p2p", feature = "libp2p"))]
-    let p2p = p2p_setup.map(|setup| setup.system);
+    let p2p = p2p_setup.map(|setup| {
+        #[cfg(feature = "pinc")]
+        {
+            application_topics = setup.application_topics;
+        }
+        setup.system
+    });
     #[cfg(all(feature = "managed-p2p", not(any(feature = "p2p", feature = "libp2p"))))]
     let p2p: Option<Arc<crate::ManagedP2PSystem>> = None;
 
@@ -685,6 +693,8 @@ where
         background_tasks,
         #[cfg(feature = "managed-p2p")]
         p2p,
+        #[cfg(feature = "pinc")]
+        application_topics,
         shutdown_started: AtomicBool::new(false),
         shutdown_finished: AtomicBool::new(false),
         shutdown_notify: Notify::new(),

@@ -143,6 +143,11 @@ pub use config::{P2PConfig, PeerKeySource};
 pub use db::index::build_gate::{GateWait, IndexBuildGate};
 pub use db::merge::{ReplicaOwnership, ReplicaRegistration};
 pub use db::{CommitGate, CommitWait};
+#[cfg(feature = "pinc")]
+pub use defra_p2p_adapter::{
+    ApplicationTopicMessage as P2pTopicMessage,
+    ApplicationTopicSubscription as P2pTopicSubscription,
+};
 #[cfg(feature = "managed-p2p")]
 pub use defra_p2p_adapter::{
     ReplicationFilter, ReplicationFilters, ReplicatorPushOptions, ReplicatorPushOptionsState,
@@ -272,6 +277,9 @@ pub struct Node {
     background_tasks: Arc<BackgroundTasks>,
     #[cfg(feature = "managed-p2p")]
     p2p: Option<Arc<ManagedP2PSystem>>,
+    /// Application-owned raw topics on the pinc peer.
+    #[cfg(feature = "pinc")]
+    application_topics: Option<defra_p2p_adapter::ApplicationTopics>,
     /// Idempotency guard for [`Node::shutdown`]: set by its first caller.
     shutdown_started: std::sync::atomic::AtomicBool,
     /// Set once the teardown has finished.
@@ -359,6 +367,10 @@ impl VerifiedClientGraph for db::block::builder::VerifiedClientMutation {
 }
 
 impl Node {
+    /// The largest payload [`Self::publish_p2p_topic`] accepts.
+    #[cfg(feature = "pinc")]
+    pub const MAX_P2P_TOPIC_PAYLOAD: usize = defra_p2p_adapter::MAX_APPLICATION_TOPIC_PAYLOAD;
+
     /// Start building a new node.
     pub fn builder() -> NodeBuilder {
         NodeBuilder::default()
@@ -598,6 +610,41 @@ impl Node {
     ) -> events::DocumentChangeSubscription {
         self.event_bus
             .subscribe_collection_changes(collection_ids.into_iter().collect())
+    }
+
+    /// The largest application P2P topic payload, in bytes.
+    #[cfg(feature = "pinc")]
+    pub fn max_p2p_topic_payload(&self) -> usize {
+        Self::MAX_P2P_TOPIC_PAYLOAD
+    }
+
+    /// Subscribe to the application P2P topic `topic` over pinc.
+    ///
+    /// The wire topic is namespaced as `/defra-app/<topic>`, away from every
+    /// DefraDB document, collection and KMS topic. Each delivered message
+    /// names the pinc identity that published it.
+    #[cfg(feature = "pinc")]
+    pub async fn subscribe_p2p_topic(&self, topic: &str) -> Result<P2pTopicSubscription> {
+        self.application_topics
+            .as_ref()
+            .ok_or(Error::P2pTopicTransport)?
+            .subscribe(topic)
+            .await
+            .map_err(Error::from)
+    }
+
+    /// Publish `payload` on the application P2P topic `topic` over pinc.
+    ///
+    /// The payload is limited by [`Self::max_p2p_topic_payload`].
+    #[cfg(feature = "pinc")]
+    pub async fn publish_p2p_topic(&self, topic: &str, payload: Vec<u8>) -> Result<()> {
+        self.application_topics
+            .as_ref()
+            .ok_or(Error::P2pTopicTransport)?
+            .publish(topic, payload)
+            .await
+            .map(|_| ())
+            .map_err(Error::from)
     }
 
     async fn begin_owned_transaction(
