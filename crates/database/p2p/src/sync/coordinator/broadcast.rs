@@ -339,6 +339,33 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
 
     async fn push_jobs(&self, push: &PendingPush) -> Result<Vec<PushJobSpec>> {
         let replicators = self.list_replicators_for_push().await?;
+        let filtered_document = if push.document.is_none()
+            && push.collection_id == push.decided_in
+            && !push.doc_id.is_empty()
+            && replicators
+                .iter()
+                .any(|rep| rep.is_filtered_for_collection(&push.decided_in))
+        {
+            match self
+                .subscriptions
+                .head_provider
+                .get_document_json(&push.collection_id, &push.doc_id)
+                .await
+            {
+                Ok(document) => document,
+                Err(error) => {
+                    tracing::warn!(
+                        collection_id = %push.collection_id,
+                        doc_id = %push.doc_id,
+                        %error,
+                        "Failed to read a document for filtered replicators"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let mut jobs = Vec::new();
         let mut collection_misses = 0usize;
         let mut missing_documents = 0usize;
@@ -362,7 +389,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                 self.runtime.filter_matcher.as_ref(),
                 &push.collection_id,
                 &push.decided_in,
-                push.document.as_deref(),
+                push.document.as_deref().or(filtered_document.as_ref()),
             );
             if admission != Admission::Admit
                 && (push.decided_in != push.collection_id

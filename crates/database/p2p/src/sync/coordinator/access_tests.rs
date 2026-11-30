@@ -681,6 +681,7 @@ pub(super) struct NoopTransport {
     peer_id: PeerId,
     pubkey: Vec<u8>,
     replicators: Arc<Atom<rapidhash::RapidHashMap<String, Vec<String>>>>,
+    replicator_filters: Arc<Atom<rapidhash::RapidHashMap<String, ReplicationFilters>>>,
     connected_peers: Arc<Atom<Vec<PeerId>>>,
     doc_sync_replies: Arc<Atom<Vec<DocSyncReply>>>,
     car_responses: Arc<Atom<Vec<Vec<u8>>>>,
@@ -721,6 +722,7 @@ impl NoopTransport {
             peer_id: PeerId::new("local-peer".to_string()),
             pubkey: vec![1, 2, 3],
             replicators: Arc::new(Atom::new(rapidhash::RapidHashMap::new())),
+            replicator_filters: Arc::new(Atom::new(rapidhash::RapidHashMap::new())),
             connected_peers: Arc::new(Atom::new(Vec::new())),
             doc_sync_replies: Arc::new(Atom::new(Vec::new())),
             car_responses: Arc::new(Atom::new(Vec::new())),
@@ -751,6 +753,24 @@ impl NoopTransport {
     pub(super) fn set_publish_open(&self, open: bool) {
         self.publish_open
             .store(open, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(super) fn create_filtered_replicator(
+        &self,
+        peer_id: &PeerId,
+        collections: Vec<String>,
+        filters: ReplicationFilters,
+    ) {
+        self.replicators.rcu(|replicators| {
+            let mut next = replicators.clone();
+            next.insert(peer_id.to_string(), collections.clone());
+            next
+        });
+        self.replicator_filters.rcu(|current| {
+            let mut next = current.clone();
+            next.insert(peer_id.to_string(), filters.clone());
+            next
+        });
     }
 
     /// The topics publishes reached, in order.
@@ -1033,26 +1053,46 @@ impl P2PTransport for NoopTransport {
             next.remove(peer_id.as_str());
             next
         });
+        self.replicator_filters.rcu(|filters| {
+            let mut next = filters.clone();
+            next.remove(peer_id.as_str());
+            next
+        });
         Ok(())
     }
 
     async fn list_replicators(&self) -> crate::Result<Vec<ReplicatorInfo>> {
+        let filters = self.replicator_filters.peek(|filters| filters.clone());
         Ok(self.replicators.peek(|replicators| {
             replicators
                 .iter()
                 .map(|(peer_id, collections)| {
-                    ReplicatorInfo::from_raw(peer_id.clone(), collections.clone(), Vec::new())
+                    ReplicatorInfo::from_raw_with_filters(
+                        peer_id.clone(),
+                        collections.clone(),
+                        Vec::new(),
+                        filters.get(peer_id).cloned().unwrap_or_default(),
+                    )
                 })
                 .collect()
         }))
     }
 
     async fn get_replicator(&self, peer_id: &PeerId) -> crate::Result<Option<ReplicatorInfo>> {
+        let filters = self
+            .replicator_filters
+            .peek(|filters| filters.get(peer_id.as_str()).cloned())
+            .unwrap_or_default();
         Ok(self
             .replicators
             .peek(|replicators| replicators.get(peer_id.as_str()).cloned())
             .map(|collections| {
-                ReplicatorInfo::from_raw(peer_id.to_string(), collections, Vec::new())
+                ReplicatorInfo::from_raw_with_filters(
+                    peer_id.to_string(),
+                    collections,
+                    Vec::new(),
+                    filters,
+                )
             }))
     }
 
