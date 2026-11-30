@@ -1,0 +1,215 @@
+//! The provider against a home double that serves headers, light blocks and
+//! ancestry proofs: what it reads once the home's revisions are, or are not,
+//! proven to descend from the configured genesis.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use acp_light_client::{GossipHeader, HeaderStream, TransportError};
+use futures::channel::mpsc;
+use futures::future::BoxFuture;
+use futures::{FutureExt as _, StreamExt as _};
+use regolith::sync::{Mutex, SegQueue};
+use serde_json::Value;
+use vera_domain::testing::TestDeployment;
+use vera_domain::Block;
+
+use super::*;
+
+const ACTOR: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
+
+/// A home that serves `history` by height, except a first block of another
+/// history when it has one, and refuses every permission proof.
+struct Home {
+    deployment: TestDeployment,
+    history: Vec<Block>,
+    first: Option<Block>,
+    headers: Mutex<Option<mpsc::UnboundedReceiver<GossipHeader>>>,
+    spans: SegQueue<(u64, u64)>,
+    evidence: AtomicUsize,
+}
+
+impl AcpTransport for Home {
+    fn call(
+        &self,
+        method: &'static str,
+        params: Value,
+        _max_bytes: usize,
+    ) -> BoxFuture<'_, Result<Value, TransportError>> {
+        let height = |index: usize| params[index].as_u64().expect("a height") as usize;
+        let answer = match method {
+            "vera_getLightBlock" => {
+                let block = match (&self.first, height(0)) {
+                    (Some(first), 1) => first,
+                    (_, at) => &self.history[at],
+                };
+                serde_json::to_value(self.deployment.light_block(block))
+                    .map_err(TransportError::other)
+            }
+            "vera_getAncestryProof" => {
+                let (from, to) = (height(0), height(1));
+                self.spans.push((from as u64, to as u64));
+                let ids: Vec<_> = self.history[from..to].iter().map(Block::id).collect();
+                self.history[from]
+                    .ancestry
+                    .prove(from as u64, &ids, from as u64)
+                    .map_err(TransportError::other)
+                    .and_then(|proof| serde_json::to_value(proof).map_err(TransportError::other))
+            }
+            "vera_getCurrentPermissionProof" => {
+                self.evidence.fetch_add(1, Ordering::SeqCst);
+                Err(TransportError::Rpc {
+                    method,
+                    code: -32000,
+                    message: "no evidence is served by this double".into(),
+                })
+            }
+            _ => Err(TransportError::other(method)),
+        };
+        async move { answer }.boxed()
+    }
+
+    fn subscribe_headers(&self) -> BoxFuture<'_, Result<HeaderStream, TransportError>> {
+        let headers = self.headers.try_lock().and_then(|mut held| held.take());
+        async move {
+            let headers = headers.ok_or_else(|| TransportError::other("already subscribed"))?;
+            Ok(headers.map(Ok).boxed())
+        }
+        .boxed()
+    }
+}
+
+struct Quiet;
+
+impl HomeStateListener for Quiet {
+    fn state_changed(&self) {}
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_secs()
+}
+
+/// The blocks at heights `0..=length` of one history, finalized now.
+fn history(deployment: &TestDeployment, genesis_root: u8, length: usize) -> Vec<Block> {
+    let mut blocks = vec![deployment.block(0, B256::ZERO, 0, B256::repeat_byte(genesis_root))];
+    for _ in 0..length {
+        let mut next = deployment.child(&blocks[blocks.len() - 1], 0, B256::repeat_byte(0x11));
+        next.timestamp = now();
+        blocks.push(next);
+    }
+    blocks
+}
+
+struct Fixture {
+    home: Arc<Home>,
+    headers: mpsc::UnboundedSender<GossipHeader>,
+    provider: ForeignProvider,
+}
+
+impl Fixture {
+    async fn new(history: Vec<Block>, first: Option<Block>, genesis: &Block) -> Self {
+        let deployment = TestDeployment::new(7);
+        let key = hex::encode(commonware_codec::Encode::encode(&deployment.key()));
+        let (headers, receiver) = mpsc::unbounded();
+        let home = Arc::new(Home {
+            deployment,
+            history,
+            first,
+            headers: Mutex::new(Some(receiver)),
+            spans: SegQueue::new(),
+            evidence: AtomicUsize::new(0),
+        });
+        let provider = ForeignProvider::connect(
+            home.clone(),
+            &key,
+            genesis.id().0 .0,
+            Arc::new(Quiet),
+            &edge::testing::edge(),
+        )
+        .await
+        .expect("provider");
+        Self {
+            home,
+            headers,
+            provider,
+        }
+    }
+
+    /// Announces the block at `height` and waits until the light client
+    /// verified it.
+    async fn reach(&self, height: usize) {
+        let header = GossipHeader::from_block(&self.home.history[height], 1, 0);
+        self.headers.unbounded_send(header).expect("header stream");
+        let light_client = Arc::clone(&self.provider.light_client);
+        edge::compat(async move {
+            light_client
+                .wait_for_height(height as u64, Duration::from_secs(10))
+                .await
+        })
+        .await
+        .expect("the light client verifies the announced block");
+    }
+
+    async fn decide(&self) -> Result<bool, ProviderError> {
+        self.provider
+            .verify_access("ab".repeat(32).as_str(), "users", "doc", "read", ACTOR)
+            .await
+    }
+
+    fn spans(&self) -> Vec<(u64, u64)> {
+        std::iter::from_fn(|| self.home.spans.pop()).collect()
+    }
+}
+
+/// A transport that serves the configured deployment's first block but
+/// another history's finalized revisions under the same key is refused,
+/// and stays refused, before any evidence is asked for.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.foreign_policy")]
+async fn a_home_serving_another_history_is_refused_before_any_evidence() {
+    let deployment = TestDeployment::new(7);
+    let configured = history(&deployment, 0x0a, 1);
+    let other = history(&deployment, 0x0b, 3);
+    let fixture = Fixture::new(other, Some(configured[1].clone()), &configured[0]).await;
+    fixture.reach(3).await;
+
+    assert!(matches!(
+        fixture.decide().await,
+        Err(ProviderError::Config(_))
+    ));
+    assert_eq!(fixture.spans(), vec![(0, 3)]);
+    assert!(matches!(
+        fixture.decide().await,
+        Err(ProviderError::Config(_))
+    ));
+    assert_eq!(fixture.spans(), vec![]);
+    assert_eq!(fixture.home.evidence.load(Ordering::SeqCst), 0);
+}
+
+/// A home whose revisions descend from the configured genesis is asked for
+/// its evidence, and each later revision is proven from the one before.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.foreign_policy")]
+async fn a_home_on_the_configured_history_is_read_at_each_new_revision() {
+    let deployment = TestDeployment::new(7);
+    let configured = history(&deployment, 0x0a, 3);
+    let genesis = configured[0].clone();
+    let fixture = Fixture::new(configured, None, &genesis).await;
+    fixture.reach(2).await;
+
+    assert!(matches!(
+        fixture.decide().await,
+        Err(ProviderError::Query(_))
+    ));
+    assert_eq!(fixture.home.evidence.load(Ordering::SeqCst), 1);
+    fixture.reach(3).await;
+    assert!(matches!(
+        fixture.decide().await,
+        Err(ProviderError::Query(_))
+    ));
+    assert_eq!(fixture.home.evidence.load(Ordering::SeqCst), 2);
+    assert_eq!(fixture.spans(), vec![(0, 2), (2, 3)]);
+}

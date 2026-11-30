@@ -20,9 +20,17 @@
 //! is a home not yet proven to serve the given genesis. Each new state root
 //! of the home is reported to the registry that built the provider, which
 //! re-drives what waits on the policies that home owns.
+//!
+//! Every read is bound to the revision it was answered at: an answer counts
+//! only once that revision is proven to descend from the given genesis
+//! ([`Lineage`]), is of the term the light client certified last and is no
+//! older than the freshness bound.
 
+use std::error::Error;
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use acp_light_client::{AcpLightClient, AcpTransport, FreshnessPolicy};
 use alloy_primitives::B256;
@@ -31,6 +39,7 @@ use defra_core::thread_bounds::MaybeSendSync;
 use vera_domain::ConsensusPublicKey;
 use vera_modules::acp::types::PolicyRecord;
 
+use super::lineage::{Lineage, Proven, Revision};
 use super::{access_request, exact_relationship, format_root, genesis, reach, verified};
 use crate::provider::{
     AcpLightClientStatus, ActorRelationshipQuery, ProviderError, ProviderPolicyInfo, SubjectRef,
@@ -49,12 +58,19 @@ const UNCHECKED: u8 = 0;
 const MATCHES: u8 = 1;
 const DIFFERS: u8 = 2;
 
+/// How many times one read is answered again when the revision it was
+/// answered at is of another term than the one the light client holds.
+const TERM_ATTEMPTS: usize = 4;
+
+type ReadError = Box<dyn Error + Send + Sync>;
+
 /// A read-only provider of a deployment other than the node's own.
 pub struct ForeignProvider {
     light_client: Arc<AcpLightClient>,
-    transport: Arc<dyn AcpTransport>,
+    lineage: Arc<Lineage>,
     trusted: ConsensusPublicKey,
     genesis_id: [u8; 32],
+    freshness: FreshnessPolicy,
     served: Arc<AtomicU8>,
     last_invalidation_height: Arc<AtomicU64>,
     _observer: edge::Service,
@@ -75,34 +91,33 @@ impl ForeignProvider {
     ) -> Result<Self, ProviderError> {
         let trusted = super::trusted_key(trusted_consensus_key)?;
         let key = trusted_consensus_key.to_owned();
-        let transport = Arc::clone(&acp);
+        let lineage = Arc::new(Lineage::new(Arc::clone(&acp), trusted, genesis_id));
+        let freshness = FreshnessPolicy::default();
         let light_client = edge::compat(async move {
-            AcpLightClient::for_deployment(
-                acp,
-                &key,
-                B256::from(genesis_id),
-                10,
-                FreshnessPolicy::default(),
-            )
+            AcpLightClient::for_deployment(acp, &key, B256::from(genesis_id), 10, freshness)
         })
         .await
         .map(Arc::new)
         .map_err(|e| ProviderError::Config(format!("foreign light client: {e}")))?;
         let served = Arc::new(AtomicU8::new(UNCHECKED));
         let last_invalidation_height = Arc::new(AtomicU64::new(0));
-        let _observer = edge.spawn_service(edge::compat(observe(
-            light_client.clone(),
-            trusted,
-            genesis_id,
-            served.clone(),
-            Arc::clone(&last_invalidation_height),
+        let _observer = edge.spawn_service(edge::compat(observer::observe(
+            observer::Observed {
+                light_client: light_client.clone(),
+                lineage: Arc::clone(&lineage),
+                trusted,
+                genesis_id,
+                served: served.clone(),
+                last_invalidation_height: Arc::clone(&last_invalidation_height),
+            },
             listener,
         )));
         Ok(Self {
             light_client,
-            transport,
+            lineage,
             trusted,
             genesis_id,
+            freshness,
             served,
             last_invalidation_height,
             _observer,
@@ -126,7 +141,7 @@ impl ForeignProvider {
             .light_client
             .header_chain()
             .fresh_state()
-            .map_err(|e| ProviderError::Unavailable(format!("the foreign home is away: {e}")))?;
+            .map_err(away)?;
         if served == UNCHECKED {
             match genesis::read(self.light_client.proof_client(), &self.trusted).await {
                 Ok(id) if id == self.genesis_id => {
@@ -149,22 +164,36 @@ impl ForeignProvider {
                 }
             }
         }
-        match genesis::descends_from(
-            self.light_client.proof_client(),
-            self.transport.as_ref(),
-            &self.trusted,
-            self.genesis_id,
-            &state,
-        )
-        .await
+        self.descends(Revision::of(&state)).await
+    }
+
+    /// Whether an answer at `revision` counts: once `revision` is proven to
+    /// descend from the given genesis, is of the term the light client holds
+    /// and is fresh. A revision of another history refuses the home for
+    /// good; one of another term is overtaken; one not yet proven, or stale,
+    /// is retryably unavailable.
+    async fn descends(&self, revision: Revision) -> Result<(), ProviderError> {
+        let held = self
+            .light_client
+            .header_chain()
+            .fresh_state()
+            .map_err(away)?;
+        match self
+            .lineage
+            .proves(self.light_client.proof_client(), revision)
+            .await
         {
-            Ok(true) => {
-                if served != MATCHES {
+            Ok(Some(proven)) => {
+                if proven.term != held.term {
+                    return Err(ProviderError::ProofsOvertaken("foreign term"));
+                }
+                fresh(self.freshness, proven)?;
+                if self.served.load(Ordering::Acquire) != MATCHES {
                     self.served.store(MATCHES, Ordering::Release);
                 }
                 Ok(())
             }
-            Ok(false) => {
+            Ok(None) => {
                 self.served.store(DIFFERS, Ordering::Release);
                 Err(ProviderError::Config(format!(
                     "the foreign home changed to a history that does not descend from 0x{}",
@@ -178,13 +207,36 @@ impl ForeignProvider {
         }
     }
 
+    /// Runs `read` once the home serves the given deployment, and answers
+    /// with its value once the revision it was answered at counts
+    /// ([`Self::descends`]). A read answered in another term than the one
+    /// the light client holds is asked again.
+    async fn read<T, F, Fut>(&self, what: &str, mut read: F) -> Result<T, ProviderError>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<(T, Revision), ReadError>>,
+    {
+        self.serves_given().await?;
+        let mut asked = 1;
+        loop {
+            let (value, revision) = verified(self.light_client.header_chain(), &mut read)
+                .await
+                .map_err(|error| self.unreached(what, error))?;
+            match self.descends(revision).await {
+                Err(ProviderError::ProofsOvertaken(_)) if asked < TERM_ATTEMPTS => asked += 1,
+                outcome => return outcome.map(|()| value),
+            }
+        }
+    }
+
+    /// The height a read asks the home's evidence to be at least at.
+    fn minimum(&self) -> Result<u64, ReadError> {
+        Ok(self.light_client.header_chain().fresh_state()?.height)
+    }
+
     /// The error of an observation read as `what`: a query error the home
     /// gave while the light client holds no fresh state did not reach it.
-    fn unreached(
-        &self,
-        what: &str,
-        error: Box<dyn std::error::Error + Send + Sync>,
-    ) -> ProviderError {
+    fn unreached(&self, what: &str, error: ReadError) -> ProviderError {
         match error.downcast::<ProviderError>() {
             Ok(error) => match *error {
                 ProviderError::Query(message)
@@ -222,64 +274,37 @@ fn serving(served: u8, genesis_id: [u8; 32]) -> Result<(), ProviderError> {
     }
 }
 
+fn away(error: impl std::fmt::Display) -> ProviderError {
+    ProviderError::Unavailable(format!("the foreign home is away: {error}"))
+}
+
+/// Refuses a proven revision whose block time lies outside `freshness`: one
+/// older than its age bound, or ahead of the local clock by more than its
+/// skew.
+fn fresh(freshness: FreshnessPolicy, proven: Proven) -> Result<(), ProviderError> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let time = Duration::from_secs(proven.timestamp);
+    if time > now.saturating_add(freshness.max_future_skew) {
+        return Err(ProviderError::Unavailable(
+            "the foreign home's revision lies ahead of the local clock".into(),
+        ));
+    }
+    if now.saturating_sub(time) >= freshness.max_age {
+        return Err(ProviderError::Unavailable(
+            "the foreign home's revision is older than its freshness bound".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// A command refused: what changes a foreign policy's state is made on the
 /// home that owns it.
 fn owned_elsewhere(what: &str) -> ProviderError {
     ProviderError::Unsupported(format!(
         "{what} under a policy another deployment owns is made on that deployment's home"
     ))
-}
-
-/// Follows the home's verified heads: proves its genesis identity once, and
-/// tells `listener` of every state root that differs from the one before.
-async fn observe(
-    light_client: Arc<AcpLightClient>,
-    trusted: ConsensusPublicKey,
-    genesis_id: [u8; 32],
-    served: Arc<AtomicU8>,
-    last_invalidation_height: Arc<AtomicU64>,
-    listener: Arc<dyn HomeStateListener>,
-) {
-    let mut next_height = 1u64;
-    let mut previous_root = None;
-    loop {
-        let sync = match light_client
-            .wait_for_height(next_height, super::NEXT_HEIGHT)
-            .await
-        {
-            Ok(sync) => sync,
-            Err(_) => {
-                next_height = light_client
-                    .header_chain()
-                    .latest_height()
-                    .saturating_add(1);
-                continue;
-            }
-        };
-        if served.load(Ordering::Acquire) == UNCHECKED {
-            match genesis::read(light_client.proof_client(), &trusted).await {
-                Ok(id) if id == genesis_id => served.store(MATCHES, Ordering::Release),
-                Ok(id) => {
-                    tracing::warn!(
-                        served = %hex::encode(id),
-                        given = %hex::encode(genesis_id),
-                        "a foreign home serves another deployment than the one its policy names"
-                    );
-                    served.store(DIFFERS, Ordering::Release);
-                }
-                Err(error) => tracing::debug!(%error, "foreign genesis identity not yet proven"),
-            }
-        }
-        if previous_root != Some(sync.module_state_root) {
-            light_client
-                .cache()
-                .invalidate_stale(sync.module_state_root);
-            last_invalidation_height.store(sync.height, Ordering::Relaxed);
-            listener.state_changed();
-        }
-        previous_root = Some(sync.module_state_root);
-        next_height = sync.height.saturating_add(1);
-    }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -364,14 +389,17 @@ impl VeraProvider for ForeignProvider {
         &self,
         policy_id: &str,
     ) -> Result<Option<ProviderPolicyInfo>, ProviderError> {
-        self.serves_given().await?;
         let id = Self::policy_key(policy_id)?;
-        let proof = verified(self.light_client.header_chain(), || {
-            self.light_client.read_policy(&id)
-        })
-        .await
-        .map_err(|e| reach::read_error(&self.light_client, "foreign policy proof", e))?;
-        self.serves_given().await?;
+        let proof = self
+            .read("foreign policy proof", || async {
+                let record = self.light_client.read_policy(&id).await?;
+                let revision = Revision {
+                    height: record.verified_at_height,
+                    root: record.module_state_root,
+                };
+                Ok((record, revision))
+            })
+            .await?;
         let Some(bytes) = proof.value.as_deref() else {
             return Ok(None);
         };
@@ -395,18 +423,21 @@ impl VeraProvider for ForeignProvider {
         resource: &str,
         object_id: &str,
     ) -> Result<(bool, String), ProviderError> {
-        self.serves_given().await?;
         let policy = Self::policy_key(policy_id)?;
         let object = acp_light_client::Object {
             resource: resource.into(),
             id: object_id.into(),
         };
-        let owner = verified(self.light_client.header_chain(), || {
-            self.light_client.read_object_owner(&policy, &object)
-        })
-        .await
-        .map_err(|e| reach::read_error(&self.light_client, "foreign owner proof", e))?;
-        self.serves_given().await?;
+        let owner = self
+            .read("foreign owner proof", || async {
+                let (revision, owner) = self
+                    .light_client
+                    .proof_client()
+                    .read_current_object_owner(&policy, &object, self.minimum()?)
+                    .await?;
+                Ok((owner, Revision::of(&revision)))
+            })
+            .await?;
         Ok(match owner {
             Some(owner) => (true, did_spelling::defra(owner.0.as_str()).into_owned()),
             None => (false, String::new()),
@@ -417,32 +448,24 @@ impl VeraProvider for ForeignProvider {
         &self,
         query: ActorRelationshipQuery<'_>,
     ) -> Result<bool, ProviderError> {
-        self.serves_given().await?;
-        let result = verified(self.light_client.header_chain(), || async {
-            exact_relationship::query(&self.light_client, query)
+        self.read("foreign relationship", || async {
+            exact_relationship::query_at(&self.light_client, query)
                 .await
-                .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)
+                .map_err(|error| Box::new(error) as ReadError)
         })
         .await
-        .map_err(|error| self.unreached("foreign relationship", error));
-        self.serves_given().await?;
-        result
     }
 
     async fn verify_transport_sentinel(
         &self,
         query: &acp::TransportSentinelQuery,
     ) -> Result<bool, ProviderError> {
-        self.serves_given().await?;
-        let result = verified(self.light_client.header_chain(), || async {
-            exact_relationship::sentinel(&self.light_client, query)
+        self.read("foreign sentinel", || async {
+            exact_relationship::sentinel_at(&self.light_client, query)
                 .await
-                .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)
+                .map_err(|error| Box::new(error) as ReadError)
         })
         .await
-        .map_err(|error| self.unreached("foreign sentinel", error));
-        self.serves_given().await?;
-        result
     }
 
     async fn verify_access(
@@ -453,15 +476,16 @@ impl VeraProvider for ForeignProvider {
         permission: &str,
         actor_did: &str,
     ) -> Result<bool, ProviderError> {
-        self.serves_given().await?;
         let request = access_request(resource, object_id, permission, actor_did)?;
-        let result = verified(self.light_client.header_chain(), || {
-            self.light_client.verify_access(policy_id, &request)
+        self.read("foreign verified permission", || async {
+            let (revision, allowed) = self
+                .light_client
+                .proof_client()
+                .verify_current_permission(policy_id, &request, self.minimum()?)
+                .await?;
+            Ok((allowed, Revision::of(&revision)))
         })
         .await
-        .map_err(|e| reach::read_error(&self.light_client, "foreign verified permission", e));
-        self.serves_given().await?;
-        result
     }
 
     /// Every decision is a permission proof of the home verified at a
@@ -496,6 +520,13 @@ impl VeraProvider for ForeignProvider {
     }
 }
 
+#[path = "foreign_observer.rs"]
+mod observer;
+
 #[cfg(test)]
 #[path = "foreign_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "foreign_home_tests.rs"]
+mod home_tests;

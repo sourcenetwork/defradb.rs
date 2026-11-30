@@ -9,16 +9,23 @@ use vera_modules::acp::{
     types::{PolicyRecord, Relationship, RelationshipRecord, Subject},
 };
 
+use super::lineage::Revision;
 use crate::provider::{ActorRelationshipQuery, ProviderError};
 
 pub(super) async fn query(
     client: &Arc<AcpLightClient>,
     query: ActorRelationshipQuery<'_>,
 ) -> Result<bool, ProviderError> {
+    query_at(client, query).await.map(|(present, _)| present)
+}
+
+/// [`query`], with the revision every proof of the answer was taken at.
+pub(super) async fn query_at(
+    client: &Arc<AcpLightClient>,
+    query: ActorRelationshipQuery<'_>,
+) -> Result<(bool, Revision), ProviderError> {
     let subject = entity_subject(query.actor)?;
-    query_subject(client, query, subject, false)
-        .await
-        .map(|(present, _)| present)
+    query_subject(client, query, subject, false).await
 }
 
 async fn query_subject(
@@ -26,7 +33,7 @@ async fn query_subject(
     query: ActorRelationshipQuery<'_>,
     subject: Subject,
     require_owner: bool,
-) -> Result<(bool, B256), ProviderError> {
+) -> Result<(bool, Revision), ProviderError> {
     async {
         let fail = |error: String| ProviderError::Query(error);
         let policy_id = hex::encode(super::VeraRsProvider::policy_id_to_bytes32(query.policy)?);
@@ -44,6 +51,10 @@ async fn query_subject(
         if record.policy.id.as_str() != policy_id {
             return Err(fail("policy identity does not match its proof".into()));
         }
+        let revision = Revision {
+            height: policy.verified_at_height,
+            root: policy.module_state_root,
+        };
         record
             .relations
             .validate(&record.policy)
@@ -162,10 +173,10 @@ async fn query_subject(
                 serde_json::from_slice(proof.value.as_deref().expect("present record"))
                     .map_err(|error| ProviderError::Query(error.to_string()))?;
             if !issued_by(&found.metadata.owner_did, query.requester) {
-                return Ok((false, policy.module_state_root));
+                return Ok((false, revision));
             }
         }
-        Ok((present, policy.module_state_root))
+        Ok((present, revision))
     }
     .await
 }
@@ -174,6 +185,16 @@ pub(super) async fn sentinel(
     client: &Arc<AcpLightClient>,
     selection: &acp::TransportSentinelQuery,
 ) -> Result<bool, ProviderError> {
+    sentinel_at(client, selection)
+        .await
+        .map(|(present, _)| present)
+}
+
+/// [`sentinel`], with the revision every proof of the answer was taken at.
+pub(super) async fn sentinel_at(
+    client: &Arc<AcpLightClient>,
+    selection: &acp::TransportSentinelQuery,
+) -> Result<(bool, Revision), ProviderError> {
     let acp::TransportSentinelQuery {
         policy,
         resource,
@@ -235,10 +256,10 @@ pub(super) async fn sentinel(
         true,
     )
     .await?;
-    at_policy_root(root, parent_root, "sentinel parent")?;
-    at_policy_root(root, device_root, "device admission")?;
-    at_policy_root(root, group_root, "device group")?;
-    Ok(parented && parent_owned && admitted && member)
+    at_policy_root(root.root, parent_root.root, "sentinel parent")?;
+    at_policy_root(root.root, device_root.root, "device admission")?;
+    at_policy_root(root.root, group_root.root, "device group")?;
+    Ok((parented && parent_owned && admitted && member, root))
 }
 
 fn entity_subject(actor: &str) -> Result<Subject, ProviderError> {
