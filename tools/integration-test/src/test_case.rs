@@ -32,6 +32,8 @@ pub struct State {
     /// `defradb hub` processes by name, with the rootdir each keeps across
     /// a stop.
     pub cli_hubs: RapidHashMap<String, Arc<crate::actions::CliHub>>,
+    /// Root-only pushers kept connected for the rest of the test.
+    pub pushers: crate::actions::KeptPushers,
     /// How many nodes the test has started, Go's next node index.
     pub go_nodes_started: u64,
     /// The Vera node the test's nodes share for document ACP, once a
