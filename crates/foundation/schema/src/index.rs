@@ -5,6 +5,8 @@
 use defra_core::vector::Metric;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::{DeferredVectorIndexConfig, VectorIndexMaintenance};
+
 /// Describes a field within an index.
 /// Matches Go's IndexedFieldDescription.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -604,6 +606,16 @@ pub struct VectorIndexDescription {
     /// Present when `algorithm` is DISKANN.
     #[serde(rename = "DISKANN", default, skip_serializing_if = "Option::is_none")]
     pub diskann: Option<DiskAnnParams>,
+    /// When writes reach the graph. Omitted for the default synchronous mode.
+    #[serde(
+        rename = "Maintenance",
+        default,
+        skip_serializing_if = "VectorIndexMaintenance::is_sync"
+    )]
+    pub maintenance: VectorIndexMaintenance,
+    /// Configuration of deferred maintenance. Omitted unless DEFERRED is set.
+    #[serde(rename = "Deferred", default, skip_serializing_if = "Option::is_none")]
+    pub deferred: Option<DeferredVectorIndexConfig>,
 }
 
 /// DiskANN build and search parameters.
@@ -811,6 +823,8 @@ impl VectorIndexDescription {
             ivfflat: matches!(algorithm, VectorAlgorithm::IvfFlat).then(IvfFlatParams::default),
             ssg: matches!(algorithm, VectorAlgorithm::Ssg).then(SsgParams::default),
             diskann: matches!(algorithm, VectorAlgorithm::DiskAnn).then(DiskAnnParams::default),
+            maintenance: VectorIndexMaintenance::Sync,
+            deferred: None,
         }
     }
 
@@ -836,6 +850,11 @@ impl VectorIndexDescription {
                 "index '{index_name}' cannot rank by {}: the {} algorithm does not order it",
                 self.metric.as_str(),
                 self.algorithm.as_str()
+            ));
+        }
+        if self.deferred.is_some() && !self.maintenance.is_deferred() {
+            errs.push(format!(
+                "index '{index_name}' cannot set deferred parameters unless maintenance is DEFERRED"
             ));
         }
         errs

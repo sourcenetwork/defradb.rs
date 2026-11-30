@@ -911,10 +911,19 @@ impl<S: Store> DB<S> {
         &self.vector_codes
     }
 
+    /// The drains this database owes and the pending counts of its deferred
+    /// vector indexes.
+    pub fn deferred_drains(&self) -> &crate::index::deferred::DrainRequests {
+        &self.deferred_drains
+    }
+
     /// Drops this node's in-memory caches of an index, once its drop has
     /// committed.
     pub fn evict_index_caches(&self, collection_short_id: u32, index_id: u32) {
         self.vector_codes.evict(collection_short_id, index_id);
+        self.deferred_drains
+            .backlogs()
+            .forget(collection_short_id, index_id);
     }
 
     /// Execute a function within a transaction.

@@ -54,6 +54,8 @@ pub struct ActionExecution {
     pub status: ActionStatus,
     #[serde(rename = "Reason")]
     pub reason: String,
+    #[serde(rename = "Pending", default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<u64>,
 }
 
 #[cfg(test)]
@@ -78,6 +80,26 @@ mod tests {
                 "Subject": "",
                 "Status": 2,
                 "Reason": "failed",
+            })
+        );
+    }
+
+    #[test]
+    fn action_execution_reports_pending_when_known() {
+        let execution = ActionExecution {
+            pending: Some(7),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            serde_json::to_value(execution).unwrap(),
+            serde_json::json!({
+                "CollectionID": "",
+                "Action": 0,
+                "Subject": "",
+                "Status": 0,
+                "Reason": "",
+                "Pending": 7,
             })
         );
     }

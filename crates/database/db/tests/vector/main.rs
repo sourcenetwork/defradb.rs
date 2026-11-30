@@ -25,6 +25,7 @@ mod ssg_vs_hnsw;
 mod support;
 mod vector_aux_store;
 mod vector_collection_index;
+mod vector_deferred_pending;
 mod vector_dimensions;
 mod vector_disk_cost;
 mod vector_distance_metrics;

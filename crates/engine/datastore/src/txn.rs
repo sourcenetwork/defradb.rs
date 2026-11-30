@@ -474,6 +474,12 @@ impl BasicTxn {
             });
         }
 
+        let settle_error = self
+            .shared_txn
+            .queued()
+            .settle_into(&mut self.callbacks)
+            .err()
+            .map(Error::Storage);
         let (_, aborted) = std::mem::take(&mut self.callbacks).into_ends();
         self.state = TxnState::Discarded;
         // The discard happens whatever else still holds the transaction: its
@@ -488,6 +494,6 @@ impl BasicTxn {
             Err(_) => Err(Error::TxnStillInUse),
         };
         aborted.run_now();
-        released
+        settle_error.map_or(released, Err)
     }
 }

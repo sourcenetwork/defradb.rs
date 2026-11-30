@@ -682,6 +682,8 @@ impl<'a> SdlParser<'a> {
                     };
                     config.algorithm = Some(text.clone());
                 }
+                "maintenance" => config.maintenance = Some(read_maintenance(member_value)?),
+                "deferred" => config.deferred = Some(read_deferred_config(member_value)?),
                 block if block == schema::VectorAlgorithm::Flat.sdl_block() => {
                     let mut block = FlatConfig::default();
                     for (name, value) in vector_block(member, member_value)? {
@@ -797,6 +799,15 @@ impl<'a> SdlParser<'a> {
                     )))
                 }
             }
+        }
+        if config.deferred.is_some()
+            && !config
+                .maintenance
+                .is_some_and(schema::VectorIndexMaintenance::is_deferred)
+        {
+            return Err(QueryError::parse(
+                "@index vector deferred requires maintenance DEFERRED",
+            ));
         }
         Ok(config)
     }
@@ -1063,6 +1074,52 @@ fn read_metric(block: &str, value: &SchemaValue<'_>) -> Result<String> {
             "@index vector {block} metric must be a metric"
         ))),
     }
+}
+
+fn read_maintenance(value: &SchemaValue<'_>) -> Result<schema::VectorIndexMaintenance> {
+    let (SchemaValue::Enum(name) | SchemaValue::String(name)) = value else {
+        return Err(QueryError::parse(
+            "@index vector maintenance must be SYNC or DEFERRED",
+        ));
+    };
+    schema::VectorIndexMaintenance::from_name(name).ok_or_else(|| {
+        QueryError::parse(format!(
+            "In field \"maintenance\": Expected type \"VectorIndexMaintenance\", found {name}."
+        ))
+    })
+}
+
+fn read_deferred_config(value: &SchemaValue<'_>) -> Result<schema::DeferredVectorIndexConfig> {
+    let SchemaValue::Object(members) = value else {
+        return Err(QueryError::parse(
+            "@index vector deferred must be an object of parameters",
+        ));
+    };
+    let mut pending_limit = None;
+    for (name, value) in members {
+        match name.as_str() {
+            "pendingLimit" => {
+                let SchemaValue::Int(number) = value else {
+                    return Err(QueryError::parse(
+                        "@index vector deferred pendingLimit must be an integer",
+                    ));
+                };
+                pending_limit = Some(number.as_i64().ok_or_else(|| {
+                    QueryError::parse(
+                        "@index vector deferred pendingLimit must be a signed 64-bit integer",
+                    )
+                })?);
+            }
+            other => {
+                return Err(QueryError::parse(format!(
+                    "@index vector deferred has no argument named '{other}'"
+                )))
+            }
+        }
+    }
+    let pending_limit = pending_limit
+        .ok_or_else(|| QueryError::parse("@index vector deferred must set pendingLimit"))?;
+    Ok(schema::DeferredVectorIndexConfig::new(pending_limit))
 }
 
 fn read_block_u32(name: &str, value: &SchemaValue<'_>) -> Result<u32> {

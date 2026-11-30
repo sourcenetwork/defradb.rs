@@ -162,7 +162,28 @@ impl<S: Store + 'static> IndexOperations for IndexAdapter<S> {
                 .list_index_actions_as(&self.context(), col.collection_id())
                 .await
                 .map_err(|e| format!("{}", e))?;
+            let short_id = col.resolved_root_id();
             for idx in col.get_indexes() {
+                let mut execution = actions.get(&idx.id).cloned();
+                if idx
+                    .vector()
+                    .is_some_and(|vector| vector.maintenance.is_deferred())
+                {
+                    let pending = self
+                        .database
+                        .deferred_drains()
+                        .backlogs()
+                        .get(short_id, idx.id)
+                        .pending();
+                    execution
+                        .get_or_insert_with(|| defra_core::ActionExecution {
+                            collection_id: col.collection_id().to_string(),
+                            subject: idx.id.to_string(),
+                            status: defra_core::ActionStatus::COMPLETED,
+                            ..Default::default()
+                        })
+                        .pending = Some(pending);
+                }
                 result.push(IndexInfo {
                     kind: idx.kind,
                     id: idx.id,
@@ -182,7 +203,7 @@ impl<S: Store + 'static> IndexOperations for IndexAdapter<S> {
                         })
                         .collect(),
                     unique: idx.unique,
-                    execution: actions.get(&idx.id).cloned(),
+                    execution,
                 });
             }
         }

@@ -255,6 +255,10 @@ pub struct VectorIndexConfig {
     /// Present when the `hnsw` argument was given. Its absence still means
     /// HNSW, with defaults.
     pub hnsw: Option<HnswConfig>,
+    /// From `maintenance:`; absent means `SYNC`.
+    pub maintenance: Option<schema::VectorIndexMaintenance>,
+    /// From `deferred:`. It is valid only with `maintenance: DEFERRED`.
+    pub deferred: Option<schema::DeferredVectorIndexConfig>,
 }
 
 /// The `flat` block, which has only a metric.

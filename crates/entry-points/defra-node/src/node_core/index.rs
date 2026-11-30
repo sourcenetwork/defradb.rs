@@ -5,6 +5,7 @@ use std::sync::Arc;
 use acp::nac::NodePermission;
 use db::IndexManager;
 use defra_core::{ActionExecution, RequestContext};
+use rapidhash::RapidHashMap;
 use schema::{IndexDescription, IndexedFieldDescription, VectorIndexDescription};
 use serde::Serialize;
 
@@ -125,7 +126,25 @@ impl NodeCore<'_> {
                 .indexes_in_txn_as(&caller, collection)
                 .await
                 .map_err(transaction_error)?;
-            return Ok(listings(&version, &actions));
+            let short_id = version.resolved_root_id();
+            let mut pending = RapidHashMap::default();
+            for index in &version.indexes {
+                if index
+                    .vector()
+                    .is_some_and(|vector| vector.maintenance.is_deferred())
+                {
+                    pending.insert(
+                        index.id,
+                        self.node
+                            .database()
+                            .deferred_drains()
+                            .backlogs()
+                            .get(short_id, index.id)
+                            .pending(),
+                    );
+                }
+            }
+            return Ok(listings(&version, &actions, &pending));
         }
         let database = Arc::clone(self.node.database());
         let context = caller;
@@ -144,7 +163,24 @@ impl NodeCore<'_> {
                 let actions = database
                     .list_index_actions_as(&context, collection.collection_id())
                     .await?;
-                Ok(listings(collection.schema(), &actions))
+                let short_id = collection.resolved_root_id();
+                let mut pending = RapidHashMap::default();
+                for index in collection.get_indexes() {
+                    if index
+                        .vector()
+                        .is_some_and(|vector| vector.maintenance.is_deferred())
+                    {
+                        pending.insert(
+                            index.id,
+                            database
+                                .deferred_drains()
+                                .backlogs()
+                                .get(short_id, index.id)
+                                .pending(),
+                        );
+                    }
+                }
+                Ok(listings(collection.schema(), &actions, &pending))
             })
             .await
     }
@@ -199,13 +235,17 @@ impl NodeCore<'_> {
 fn listings(
     version: &schema::CollectionVersion,
     actions: &rapidhash::RapidHashMap<u32, ActionExecution>,
+    pending: &RapidHashMap<u32, u64>,
 ) -> Vec<IndexListing> {
     db::index_listing(version, actions)
         .into_iter()
-        .map(|(index, execution)| IndexListing {
-            description: index.clone(),
-            collection_name: version.name.clone(),
-            execution,
+        .map(|(index, mut execution)| {
+            execution.pending = pending.get(&index.id).copied();
+            IndexListing {
+                description: index.clone(),
+                collection_name: version.name.clone(),
+                execution,
+            }
         })
         .collect()
 }

@@ -635,3 +635,65 @@ fn a_float32_field_takes_a_vector_index() {
     assert_eq!(vector.dimensions, 8);
     assert_eq!(vector.algorithm, VectorAlgorithm::Hnsw);
 }
+
+#[test]
+fn deferred_maintenance_reads_its_pending_limit() {
+    let vector = only_vector(
+        r#"type Doc { e: [Float32!] @index(vector: {dimensions: 8, maintenance: DEFERRED, deferred: {pendingLimit: 10000}}) }"#,
+    );
+    assert_eq!(vector.maintenance, schema::VectorIndexMaintenance::Deferred);
+    assert_eq!(
+        vector.deferred,
+        Some(schema::DeferredVectorIndexConfig::new(10_000))
+    );
+}
+
+#[test]
+fn deferred_parameters_require_deferred_maintenance() {
+    for maintenance in ["", "maintenance: SYNC, "] {
+        let error = parse_sdl(&format!(
+            "type Doc {{ e: [Float32!] @index(vector: {{dimensions: 8, {maintenance}deferred: {{pendingLimit: 10}}}}) }}"
+        ))
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("@index vector deferred requires maintenance DEFERRED"),
+            "got: {error}"
+        );
+    }
+}
+
+#[test]
+fn deferred_pending_limit_must_be_present_and_integral() {
+    for (sdl, expected) in [
+        (
+            "type Doc { e: [Float32!] @index(vector: {dimensions: 8, maintenance: DEFERRED, deferred: {}}) }",
+            "must set pendingLimit",
+        ),
+        (
+            "type Doc { e: [Float32!] @index(vector: {dimensions: 8, maintenance: DEFERRED, deferred: {pendingLimit: 1.5}}) }",
+            "must be an integer",
+        ),
+        (
+            "type Doc { e: [Float32!] @index(vector: {dimensions: 8, maintenance: DEFERRED, deferred: {limit: 1}}) }",
+            "no argument named 'limit'",
+        ),
+    ] {
+        let error = parse_sdl(sdl).unwrap_err();
+        assert!(error.to_string().contains(expected), "got: {error}");
+    }
+}
+
+#[test]
+fn an_unknown_maintenance_is_refused() {
+    let error =
+        parse_sdl("type Doc { e: [Float32!] @index(vector: {dimensions: 8, maintenance: LAZY}) }")
+            .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains(r#"Expected type "VectorIndexMaintenance", found LAZY"#),
+        "got: {error}"
+    );
+}

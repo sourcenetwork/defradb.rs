@@ -354,6 +354,8 @@ pub(crate) fn description() -> IndexDescription {
             m: params().m,
             ..Default::default()
         }),
+        maintenance: schema::VectorIndexMaintenance::Sync,
+        deferred: None,
     })
 }
 

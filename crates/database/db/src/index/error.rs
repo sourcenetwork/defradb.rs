@@ -30,6 +30,21 @@ pub enum Error {
     #[error("DiskANN resident codes outgrow a u32 slot at node {id}")]
     DiskAnnCodeSlots { id: u64 },
 
+    #[error("malformed vector pending entry. NodeID: {node}, Length: {length}")]
+    MalformedVectorPending { node: u64, length: usize },
+
+    #[error("unknown vector pending entry op. NodeID: {node}, Op: {op}")]
+    UnknownVectorPendingOp { node: u64, op: u8 },
+
+    #[error(
+        "deferred vector index pending limit reached. Index: {index}, Pending: {pending}, Limit: {limit}"
+    )]
+    DeferredVectorPendingLimit {
+        index: String,
+        pending: u64,
+        limit: u64,
+    },
+
     #[error("{0}")]
     Other(String),
 

@@ -8,7 +8,7 @@ use bytes::Bytes;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use storage::corekv::{
-    Error, IterOptions, Iterator, OnCommit, QueuedCallbacks, Reader, Result, Txn, Writer,
+    Error, IterOptions, Iterator, OnAbort, OnCommit, QueuedCallbacks, Reader, Result, Txn, Writer,
 };
 use storage::namespace::Namespace;
 
@@ -547,6 +547,12 @@ impl NamespaceView {
     /// Register `callback` to run once if the shared transaction commits.
     pub async fn on_commit(&self, callback: OnCommit) -> Result<()> {
         self.txn.on_commit(callback).await
+    }
+
+    /// Register `callback` to run once if the shared transaction ends without
+    /// committing.
+    pub fn on_abort_shared(&self, callback: OnAbort) {
+        self.txn.queued().on_abort(callback);
     }
 }
 

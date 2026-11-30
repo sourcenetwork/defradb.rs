@@ -159,6 +159,13 @@ impl IndexManager {
         Error::Storage(storage::corekv::Error::UniqueConstraintViolation)
     }
 
+    fn is_deferred_vector(index: &IndexType) -> bool {
+        index
+            .description()
+            .vector()
+            .is_some_and(|vector| vector.maintenance.is_deferred())
+    }
+
     /// Create a new empty IndexManager.
     pub fn new(collection_short_id: u32) -> Self {
         Self {
@@ -174,6 +181,13 @@ impl IndexManager {
     /// Asks `drains` for a drain of each deferred index a write owes.
     pub fn with_drains(mut self, drains: Option<&crate::index::deferred::DrainRequests>) -> Self {
         self.drains = drains.cloned();
+        if let Some(drains) = drains {
+            for index in self.indexes.values_mut() {
+                if let IndexType::Vector(vector) = index {
+                    vector.defer_through(drains.backlogs());
+                }
+            }
+        }
         self.asked = match drains {
             Some(_) => self
                 .indexes
@@ -594,6 +608,7 @@ impl IndexManager {
         schema: &CollectionVersion,
     ) -> Result<Vec<events::UniqueIndexConflictData>> {
         require_doc_short_id(doc_short_id)?;
+        self.ask_vector_drains(datastore).await?;
         let doc_id = doc
             .id()
             .ok_or_else(|| Error::InvalidDocument("document must have an ID".to_string()))?
@@ -622,6 +637,7 @@ impl IndexManager {
                 );
             }
         }
+        self.ask_vector_drains(datastore).await?;
         Ok(conflicts)
     }
 
@@ -637,6 +653,7 @@ impl IndexManager {
         schema: &CollectionVersion,
     ) -> Result<Vec<events::UniqueIndexConflictData>> {
         require_doc_short_id(doc_short_id)?;
+        self.ask_vector_drains(datastore).await?;
         let doc_id = new_doc
             .id()
             .ok_or_else(|| Error::InvalidDocument("document must have an ID".to_string()))?
@@ -654,6 +671,18 @@ impl IndexManager {
             let old_value_sets = self.extract_index_values(old_doc, index.description(), schema)?;
             let new_value_sets = self.extract_index_values(new_doc, index.description(), schema)?;
             if old_value_sets != new_value_sets {
+                if Self::is_deferred_vector(index) {
+                    index
+                        .update(
+                            &mut mutable_datastore,
+                            doc_short_id,
+                            &old_value_sets[0],
+                            &new_value_sets[0],
+                        )
+                        .await
+                        .map_err(Error::Storage)?;
+                    continue;
+                }
                 for old_values in &old_value_sets {
                     index
                         .delete(&mut mutable_datastore, doc_short_id, old_values)
@@ -676,6 +705,7 @@ impl IndexManager {
                 }
             }
         }
+        self.ask_vector_drains(datastore).await?;
         Ok(conflicts)
     }
 
@@ -688,6 +718,7 @@ impl IndexManager {
         schema: &CollectionVersion,
     ) -> Result<()> {
         require_doc_short_id(doc_short_id)?;
+        self.ask_vector_drains(datastore).await?;
 
         let mut mutable_datastore = datastore.clone();
 
@@ -720,6 +751,7 @@ impl IndexManager {
             }
         }
 
+        self.ask_vector_drains(datastore).await?;
         Ok(())
     }
 
@@ -737,6 +769,7 @@ impl IndexManager {
         schema: &CollectionVersion,
     ) -> Result<()> {
         require_doc_short_id(doc_short_id)?;
+        self.ask_vector_drains(datastore).await?;
 
         let mut mutable_datastore = datastore.clone();
 
@@ -750,6 +783,18 @@ impl IndexManager {
             let new_value_sets = self.extract_index_values(new_doc, index.description(), schema)?;
 
             if old_value_sets != new_value_sets {
+                if Self::is_deferred_vector(index) {
+                    index
+                        .update(
+                            &mut mutable_datastore,
+                            doc_short_id,
+                            &old_value_sets[0],
+                            &new_value_sets[0],
+                        )
+                        .await
+                        .map_err(Error::Storage)?;
+                    continue;
+                }
                 if let Some(values) = Self::duplicate_value_set(index, &new_value_sets) {
                     return Err(Self::naming_the_updater(
                         Self::unique_violation(),
@@ -779,6 +824,7 @@ impl IndexManager {
             }
         }
 
+        self.ask_vector_drains(datastore).await?;
         Ok(())
     }
 
@@ -795,6 +841,7 @@ impl IndexManager {
         modified: &rapidhash::RapidHashSet<String>,
     ) -> Result<()> {
         require_doc_short_id(doc_short_id)?;
+        self.ask_vector_drains(datastore).await?;
         let mut mutable_datastore = datastore.clone();
         for index in self.indexes.values() {
             if !index
@@ -815,6 +862,18 @@ impl IndexManager {
             let old_value_sets = self.extract_index_values(old_doc, index.description(), schema)?;
             let new_value_sets = self.extract_index_values(new_doc, index.description(), schema)?;
             if old_value_sets == new_value_sets {
+                continue;
+            }
+            if Self::is_deferred_vector(index) {
+                index
+                    .update(
+                        &mut mutable_datastore,
+                        doc_short_id,
+                        &old_value_sets[0],
+                        &new_value_sets[0],
+                    )
+                    .await
+                    .map_err(Error::Storage)?;
                 continue;
             }
             if let Some(values) = Self::duplicate_value_set(index, &new_value_sets) {
@@ -844,6 +903,7 @@ impl IndexManager {
                 })?;
             }
         }
+        self.ask_vector_drains(datastore).await?;
         Ok(())
     }
 
@@ -856,6 +916,7 @@ impl IndexManager {
         schema: &CollectionVersion,
     ) -> Result<()> {
         require_doc_short_id(doc_short_id)?;
+        self.ask_vector_drains(datastore).await?;
 
         let mut mutable_datastore = datastore.clone();
 
@@ -874,6 +935,7 @@ impl IndexManager {
             }
         }
 
+        self.ask_vector_drains(datastore).await?;
         Ok(())
     }
 

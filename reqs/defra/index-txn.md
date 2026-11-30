@@ -364,6 +364,21 @@ With node access control enabled and owned by identity 1, an identity-only node 
 
 The wire ID is Go-compatible numeric `u64`. For compatibility, a bare numeric route whose high bits are zero is still accepted; it names the reserved legacy start `0`, which no new transaction uses. Every new ID is below 2^53, so a client that reads it as a JSON number, as JavaScript does, gets the same ID back.
 
+# `defra.index.vector.deferred`: Deferred vector index maintenance
+
+- **Parents:** ["go.index.vector"]
+
+`@index(vector: {maintenance: DEFERRED})` records vector writes in a pending set and applies them to the graph later, while searches include those pending writes.
+
+# `defra.index.vector.deferred.pending-limit`: Bound a deferred vector index's pending writes
+
+- **Parents:** ["defra.index.vector.deferred"]
+- **Scenarios:** ["index::vector_deferred_pending::deferred_pending_limit_round_trips_and_is_reported", "index::vector_deferred_pending::deferred_parameters_without_deferred_maintenance_are_refused", "index::vector_deferred_pending::a_positive_pending_limit_rejects_the_next_document_retryably", "index::vector_deferred_pending::a_negative_pending_limit_accepts_every_document"]
+
+`@index(vector: {maintenance: DEFERRED, deferred: {pendingLimit: N}})` sets `KindDescription.Deferred.PendingLimit` to `N`, and the listed index's `Execution.Pending` reports how many writes await the drain. A `deferred` object without `maintenance: DEFERRED` is refused with `@index vector deferred requires maintenance DEFERRED`.
+
+A `pendingLimit` below zero keeps the pending set unbounded. A `pendingLimit` of zero updates the graph in the writing transaction and leaves nothing pending. A positive `pendingLimit` defers writes while fewer than that many documents have pending entries, lets a write replace an entry the same document already has, and otherwise refuses the write with `deferred vector index pending limit reached. Index: <name>, Pending: <count>, Limit: <limit>`. The refused write changes neither its document nor the pending set, and can succeed after the drain makes room.
+
 # `defra.index.owed_reindex.resume`: A migration's reindex that stops part way resumes
 
 - **Parents:** ["go.index.backfill"]

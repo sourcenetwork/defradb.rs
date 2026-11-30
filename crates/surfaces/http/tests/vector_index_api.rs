@@ -58,6 +58,8 @@ fn the_response_reports_the_kind() {
             ivfflat: None,
             ssg: None,
             diskann: None,
+            maintenance: schema::VectorIndexMaintenance::Sync,
+            deferred: None,
         }),
     };
     let json = serde_json::to_value(&described).unwrap();

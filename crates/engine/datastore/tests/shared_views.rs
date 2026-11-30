@@ -128,10 +128,12 @@ fn a_discard_runs_every_abort_callback_even_with_a_view_still_open() {
         let view = txn.datastore();
         view.set(b"key", b"never").await.unwrap();
         txn.on_abort_shared(seen.abort("lent"));
+        view.on_abort_shared(seen.abort("view"));
+        view.on_commit(seen.commit("view committed")).await.unwrap();
         txn.on_commit_shared(seen.commit("committed")).unwrap();
         assert!(matches!(txn.discard(), Err(Error::TxnStillInUse)));
         drop(view);
-        assert_eq!(seen.take(), vec!["lent"]);
+        assert_eq!(seen.take(), vec!["lent", "view"]);
 
         let reader = store.new_txn(true).await.unwrap();
         assert_eq!(reader.get(b"dkey").await.unwrap(), None);

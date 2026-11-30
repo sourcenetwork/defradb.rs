@@ -1,11 +1,12 @@
 //! The writes of a deferred index (`crate::index::deferred`).
 
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use datastore::NamespaceView;
 use document::NormalValue;
 use schema::{CollectionVersion, IndexDescription};
-use storage::corekv::OnCommit;
+use storage::corekv::{OnAbort, OnCommit};
 use storage::keys::{index_pending_log, index_position_key};
 
 use super::{IndexManager, IndexType};
@@ -40,6 +41,50 @@ impl IndexManager {
                 .on_commit(OnCommit::Sync(Box::new(move || drains.request(target))))
                 .await
                 .map_err(Error::Storage)?;
+        }
+        Ok(())
+    }
+
+    /// Asks, once the write commits, for a drain of each deferred vector
+    /// index it gave pending writes. A pending entry is counted when it is
+    /// written so another write in the same transaction sees it; an aborted
+    /// write gives that count back.
+    pub(crate) async fn ask_vector_drains(&self, datastore: &NamespaceView) -> Result<()> {
+        let Some(drains) = self.drains.as_ref() else {
+            return Ok(());
+        };
+        for index in self.indexes.values() {
+            let IndexType::Vector(vector) = index else {
+                continue;
+            };
+            let Some(backlog) = vector.backlog() else {
+                continue;
+            };
+            let id = index.description().id;
+            if !self.first_owe(id) {
+                continue;
+            }
+            let (drains, target) = (drains.clone(), (self.collection_short_id, id));
+            let (backlog, owed, superseded) = (
+                Arc::clone(backlog),
+                Arc::clone(vector.owed()),
+                Arc::clone(vector.superseded()),
+            );
+            let (abort_backlog, abort_owed) = (Arc::clone(&backlog), Arc::clone(&owed));
+            datastore
+                .on_commit(OnCommit::Sync(Box::new(move || {
+                    let owed = owed.load(Ordering::Relaxed);
+                    backlog.commit_reserved(owed);
+                    backlog.sub(superseded.load(Ordering::Relaxed));
+                    if owed > 0 {
+                        drains.request(target);
+                    }
+                })))
+                .await
+                .map_err(Error::Storage)?;
+            datastore.on_abort_shared(OnAbort::Sync(Box::new(move || {
+                abort_backlog.abort_reserved(abort_owed.load(Ordering::Relaxed));
+            })));
         }
         Ok(())
     }

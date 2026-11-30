@@ -17,6 +17,8 @@ fn vector_description() -> VectorIndexDescription {
         ivfflat: None,
         ssg: None,
         diskann: None,
+        maintenance: schema::VectorIndexMaintenance::Sync,
+        deferred: None,
     }
 }
 
@@ -240,6 +242,8 @@ fn index_kinds() -> impl Strategy<Value = IndexKind> {
                         ivfflat,
                         ssg,
                         diskann,
+                        maintenance: schema::VectorIndexMaintenance::Sync,
+                        deferred: None,
                     })
                 }
             )
