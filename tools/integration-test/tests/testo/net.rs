@@ -5,6 +5,7 @@ mod gossip_admission;
 mod iroh_large_update;
 mod large_block;
 mod peerless_writes;
+mod pinc_sticky_disconnect;
 mod stream_protocols;
 mod info {
     mod connect_peers;

@@ -186,6 +186,15 @@ impl HttpClient {
         error.is_connect() || error.is_timeout()
     }
 
+    /// Whether an error body says the server refused a write before it could
+    /// land. A missing or different outcome is not safe to resend.
+    fn outcome_allows_retry(body: &str) -> bool {
+        serde_json::from_str::<types::ErrorResponse>(body)
+            .ok()
+            .and_then(|response| response.outcome)
+            == Some(query::txn::WriteOutcome::Aborted)
+    }
+
     /// Execute a request with retry logic for transient failures
     async fn send_with_retry(
         &self,
@@ -193,7 +202,9 @@ impl HttpClient {
         url: &str,
         body: Option<&str>,
     ) -> Result<Response> {
-        self.send_with_retries(method, url, body, MAX_RETRIES).await
+        let is_write = !matches!(method, "GET" | "HEAD");
+        self.send_with_retries(method, url, body, MAX_RETRIES, is_write)
+            .await
     }
 
     /// Execute a request, retrying a transient failure at most `max_retries`
@@ -204,6 +215,7 @@ impl HttpClient {
         url: &str,
         body: Option<&str>,
         max_retries: u32,
+        is_write: bool,
     ) -> Result<Response> {
         let mut last_error = None;
         let mut backoff_ms = INITIAL_BACKOFF_MS;
@@ -269,32 +281,55 @@ impl HttpClient {
                         eprintln!("<<< HTTP {}", response.status());
                     }
 
-                    // Don't retry successful responses or client errors (4xx except specific ones)
-                    if response.status().is_success()
-                        || (response.status().is_client_error()
-                            && !Self::is_retryable_status(response.status()))
-                    {
+                    if response.status().is_success() {
                         return Ok(response);
                     }
 
-                    // Check if this status is retryable
-                    if Self::is_retryable_status(response.status()) && attempt < max_retries {
-                        if self.verbose {
-                            eprintln!("Retryable status code: {}", response.status());
+                    if !Self::is_retryable_status(response.status()) {
+                        return Ok(response);
+                    }
+
+                    // A write is resent only when the server says it did not
+                    // run. A status alone cannot distinguish a refusal from a
+                    // handler cut off after the commit.
+                    if !is_write {
+                        if attempt < max_retries {
+                            if self.verbose {
+                                eprintln!("Retryable status code: {}", response.status());
+                            }
+                            last_error = Some(Error::Server(format!("HTTP {}", response.status())));
+                            continue;
                         }
-                        last_error = Some(Error::Server(format!("HTTP {}", response.status())));
+                        return Ok(response);
+                    }
+
+                    let status = response.status();
+                    let body = response
+                        .text()
+                        .await
+                        .unwrap_or_else(|error| format!("[failed to read body: {error}]"));
+                    if !Self::outcome_allows_retry(&body) {
+                        return Err(server_error::server_error(status, &body));
+                    }
+                    if attempt < max_retries {
+                        if self.verbose {
+                            eprintln!("Retryable aborted write: {}", status);
+                        }
+                        last_error = Some(Error::Server(format!("HTTP {status}")));
                         continue;
                     }
 
-                    return Ok(response);
+                    return Err(server_error::server_error(status, &body));
                 }
                 Err(e) => {
                     if self.verbose {
                         eprintln!("<<< Error: {}", e);
                     }
 
-                    // Only retry on transient errors
-                    if Self::is_retryable_error(&e) && attempt < max_retries {
+                    // A write may be resent after a failed connection setup;
+                    // a timeout or lost answer can follow its commit.
+                    let retryable = Self::is_retryable_error(&e) && (!is_write || e.is_connect());
+                    if retryable && attempt < max_retries {
                         if self.verbose {
                             eprintln!("Retryable error, will retry...");
                         }
@@ -472,4 +507,21 @@ impl HttpClient {
     // Node
     endpoint!(node_identity,       GET  "/api/v0/node/identity"      => JsonValue);
     endpoint!(purge,               POST "/api/v0/purge");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HttpClient;
+
+    #[test]
+    fn only_an_explicit_abort_allows_a_write_retry() {
+        assert!(HttpClient::outcome_allows_retry(
+            r#"{"error":"database is closed","outcome":"aborted"}"#
+        ));
+        assert!(!HttpClient::outcome_allows_retry(
+            r#"{"error":"request may have landed","outcome":"indeterminate"}"#
+        ));
+        assert!(!HttpClient::outcome_allows_retry(r#"{"error":"internal"}"#));
+        assert!(!HttpClient::outcome_allows_retry("upstream down"));
+    }
 }

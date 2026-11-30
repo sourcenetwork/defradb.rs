@@ -182,6 +182,12 @@ pub enum TransportEvent<ResponseToken> {
         topic: String,
         hub: PeerId,
     },
+    /// pinc: a peer list `peer_id` sent was read, and every discovery dial
+    /// it scheduled has landed, failed or been skipped. A test waits on it
+    /// instead of a window long enough for the dials.
+    PeersLearned {
+        peer_id: PeerId,
+    },
     BlockSyncProgress {
         query_id: QueryId,
         missing_count: usize,
@@ -287,6 +293,7 @@ impl<ResponseToken> TransportEvent<ResponseToken> {
             Self::PeerSubscribed { .. } => "peer_subscribed",
             Self::PeerUnsubscribed { .. } => "peer_unsubscribed",
             Self::TopicMissed { .. } => "topic_missed",
+            Self::PeersLearned { .. } => "peers_learned",
             Self::BlockSyncProgress { .. } => "block_sync_progress",
             Self::BlockSyncComplete { .. } => "block_sync_complete",
             Self::BlockSyncBlockReceived { .. } => "block_sync_block_received",
@@ -316,7 +323,8 @@ impl<ResponseToken> TransportEvent<ResponseToken> {
             BlockSyncProgress,
             BlockSyncComplete,
             BlockSyncBlockReceived,
-            Self::TopicMissed { .. }
+            Self::TopicMissed { .. },
+            Self::PeersLearned { .. }
         )
     }
 }
@@ -332,6 +340,22 @@ pub struct InboundClassSnapshot {
     pub busy_resets: u64,
     /// Streams reset because their message exceeded the tag's limit.
     pub oversized_resets: u64,
+}
+
+/// What a transport's disconnect gate holds (#3510): the peers a
+/// `DisconnectPeers` keeps away on each side.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct DisconnectGateSnapshot {
+    /// Peers this node disconnected and refuses.
+    pub blocked: usize,
+    /// Peers that disconnected this node, which it does not dial.
+    pub quiet: usize,
+    /// How many peers each set keeps.
+    pub capacity: usize,
+    /// Blocked peers a full set forgot.
+    pub blocked_evicted_total: u64,
+    /// Quiet peers a full set forgot.
+    pub quiet_evicted_total: u64,
 }
 
 /// Point-in-time measurements of the CAR fetches we made to one peer.
@@ -435,6 +459,11 @@ pub trait P2PTransport: Clone + Send + Sync + 'static {
     /// bodies against one.
     async fn inbound_budget(&self) -> Result<Vec<InboundClassSnapshot>> {
         Ok(Vec::new())
+    }
+
+    /// The disconnect gate's occupancy, for transports that keep one.
+    async fn disconnect_gate(&self) -> Result<Option<DisconnectGateSnapshot>> {
+        Ok(None)
     }
 
     /// Per-peer measurements of our CAR fetches, for transports that keep them.
