@@ -21,6 +21,7 @@ mod embed_failure;
 mod embed_patch;
 mod embed_replicate;
 mod embed_search;
+mod embed_source;
 mod embed_support;
 mod embed_transaction;
 mod embed_writes;

@@ -2,6 +2,7 @@
 //!
 //! Converts Select operations into executable plan trees.
 
+mod chunk_scope;
 mod cursor;
 mod filter_prep;
 mod groupby;
@@ -534,6 +535,8 @@ impl Planner {
             }
             if let Some(route) = vector_route {
                 scan = scan.with_vector_route(route);
+            } else if let Some(index) = self.chunk_source_index(select, &collection) {
+                scan = scan.with_chunk_source_index(index);
             }
             // Keep separately supplied document IDs out of the scan filter.
             if let Some(ref doc_ids) = select.doc_ids {
