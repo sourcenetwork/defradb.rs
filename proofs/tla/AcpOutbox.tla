@@ -146,8 +146,8 @@
 \*                                          TransactionOutbox::stage, over
 \*                                          crates/engine/acp/src/outbox/ops.rs stage,
 \*                                          called by DocumentRelationships::in_txn in
-\*                                          crates/database/db/src/access/dac/client/
-\*                                          in_txn.rs;
+\*                                          crates/database/db/src/access/dac/
+\*                                          client/in_txn.rs;
 \*   the deny overlay on committed state    crates/engine/acp/src/outbox/deny.rs
 \*                                          owed_denial, read by
 \*                                          ExternalDocumentAcp::revoked;
