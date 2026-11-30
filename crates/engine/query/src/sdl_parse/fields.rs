@@ -106,6 +106,18 @@ impl<'a> SdlParser<'a> {
                     result.fulltext = Some(super::directives::FullTextConfig { language, k1, b });
                 }
                 "immutable" => result.immutable = true,
+                "function" => {
+                    let transform =
+                        get_directive_string(directive, "transform").ok_or_else(|| {
+                            QueryError::parse(
+                                "@function directive requires a string 'transform' argument",
+                            )
+                        })?;
+                    if cid::Cid::try_from(transform.as_str()).is_err() {
+                        return Err(QueryError::parse("@function transform must be a valid CID"));
+                    }
+                    result.function_transform = Some(transform);
+                }
                 "chunk" => {
                     let owner = format!("{type_name}.{field_name}");
                     if result.chunk.is_some() {

@@ -182,7 +182,7 @@ pub(super) fn build_mutation_input_type(collection: &CollectionVersion) -> Input
     // Add fields from collection definition
     for field in &collection.fields {
         // Skip _docID, which mutations generate.
-        if field.name == "_docID" {
+        if field.name == "_docID" || field.function.is_some() {
             continue;
         }
         let type_ref = field_kind_to_input_type_ref(&field.kind);

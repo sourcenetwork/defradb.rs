@@ -17,6 +17,7 @@ mod embedding;
 mod error;
 mod field;
 mod field_kind;
+mod function;
 mod index;
 mod policy;
 mod policy_binding;
@@ -54,6 +55,7 @@ pub use embedding::{template_reads, VectorEmbeddingDescription};
 pub use error::{Result, SchemaError};
 pub use field::FieldDescription;
 pub use field_kind::{FieldKind, ScalarArrayKind, ScalarKind};
+pub use function::FunctionDescription;
 pub use index::{
     DiskAnnParams, DistanceMetric, EncryptedIndexDescription, EncryptedIndexType,
     FullTextIndexDescription, HnswParams, IndexDescription, IndexKind, IndexedFieldDescription,

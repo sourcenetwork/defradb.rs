@@ -21,6 +21,7 @@ pub const KNOWN_FIELD_DIRECTIVES: &[&str] = &[
     "immutable",
     "policy", // `relation:` binds the field to a policy relation
     "chunk",
+    "function",
 ];
 
 /// Known type-level directives
@@ -61,6 +62,7 @@ pub fn known_directive_arguments(directive_name: &str) -> &'static [&'static str
         "fulltext" => &["language", "k1", "b"],
         "immutable" => &[],
         "chunk" => &["maxChars", "overlap"],
+        "function" => &["transform"],
         _ => &[],
     }
 }
@@ -203,6 +205,8 @@ pub struct ParsedDirectives {
     pub policy_relation: Option<String>,
     /// Settings from a `@chunk` directive.
     pub chunk: Option<ChunkDirective>,
+    /// The Lens transform from `@function(transform:)`.
+    pub function_transform: Option<String>,
 }
 
 /// Settings from a `@chunk` directive.

@@ -337,6 +337,7 @@ impl<S: storage::corekv::Store + 'static, B: Blockstore + 'static, T: P2PTranspo
 
             let mut fetch_queue: VecDeque<cid::Cid> = linked_cids.into_iter().collect();
             let mut fetched: RapidHashSet<String> = RapidHashSet::new();
+            let mut lens_transforms: RapidHashSet<String> = RapidHashSet::new();
             fetched.insert(version_cid.to_string());
             while let Some(link_cid) = fetch_queue.pop_front() {
                 if fetched.contains(&link_cid.to_string()) {
@@ -389,6 +390,16 @@ impl<S: storage::corekv::Store + 'static, B: Blockstore + 'static, T: P2PTranspo
                     if let Ok(link_block) = defra_core::Block::from_dag_cbor(&link_data) {
                         if matches!(
                             &link_block.delta,
+                            defra_core::block::CrdtDelta::FieldDefinition(_)
+                        ) {
+                            if let Some(transform_cid) =
+                                link_block.get_link_by_name(defra_core::block::FUNCTION_LINK_NAME)
+                            {
+                                lens_transforms.insert(transform_cid.to_string());
+                            }
+                        }
+                        if matches!(
+                            &link_block.delta,
                             defra_core::block::CrdtDelta::CollectionDefinition(_)
                         ) {
                             for sub_cid in link_block.all_links() {
@@ -401,30 +412,33 @@ impl<S: storage::corekv::Store + 'static, B: Blockstore + 'static, T: P2PTranspo
                 }
             }
 
+            if let Ok(block) = defra_core::Block::from_dag_cbor(&block_data) {
+                if let defra_core::CrdtDelta::CollectionDefinition(ref payload) = block.delta {
+                    if let Some(ref transform_cid) = payload.query_transform {
+                        lens_transforms.insert(transform_cid.to_string());
+                    }
+                }
+            }
+            for transform in lens_transforms {
+                let Ok(transform_cid) = cid::Cid::try_from(transform.as_str()) else {
+                    continue;
+                };
+                sync_lens(
+                    &transform_cid,
+                    &self.blockstore,
+                    &self.transport,
+                    &self.db,
+                    &connected_peers,
+                )
+                .await?;
+            }
+
             crate::schema_history::merge_schema_history(
                 version_cid,
                 self.blockstore.as_ref(),
                 self.merge_handler.as_ref(),
             )
             .await?;
-
-            if let Ok(block) = defra_core::Block::from_dag_cbor(&block_data) {
-                if let defra_core::CrdtDelta::CollectionDefinition(ref payload) = block.delta {
-                    if let Some(ref transform_cid) = payload.query_transform {
-                        if let Err(error) = sync_lens(
-                            transform_cid,
-                            &self.blockstore,
-                            &self.transport,
-                            &self.db,
-                            &connected_peers,
-                        )
-                        .await
-                        {
-                            tracing::warn!(error = %error, "lens sync failed");
-                        }
-                    }
-                }
-            }
         }
 
         Ok(())

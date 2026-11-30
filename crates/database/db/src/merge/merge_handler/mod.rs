@@ -52,7 +52,7 @@ use cid::Cid;
 use datastore::NamespaceView;
 use defra_core::block::{
     Block, CollectionDefinitionDeltaPayload, CrdtDelta, FieldDefinitionDeltaPayload,
-    IMMUTABLE_LINK_NAME,
+    FUNCTION_LINK_NAME, IMMUTABLE_LINK_NAME,
 };
 use defra_core::merge::{BlockMetadata, MergeErrorDisposition, MergeHandler, MergeOutcome};
 use document::{DocID, Document, NormalValue};

@@ -120,6 +120,9 @@ pub fn lens_doc_to_document(
         if field.name == DOC_ID_FIELD {
             continue;
         }
+        if field.function.is_some() {
+            continue;
+        }
         if let Some(value) = lens_doc.remove(&field.name) {
             doc.set_unchecked(
                 field.name.clone(),

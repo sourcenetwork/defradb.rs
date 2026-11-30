@@ -242,7 +242,12 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
 
         // Check if migration is needed
         if !Self::doc_needs_migration(&doc, target_version_id, has_migrations) {
-            return Ok(doc);
+            return super::super::functions::apply_function_fields(
+                doc,
+                collection,
+                &self.lens_store,
+            )
+            .await;
         }
 
         let doc_version = doc.collection_version_id().unwrap_or("unknown").to_string();
@@ -265,7 +270,12 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
                 target_version = %target_version_id,
                 "Document version is unknown locally; returning it unchanged"
             );
-            return Ok(doc);
+            return super::super::functions::apply_function_fields(
+                doc,
+                collection,
+                &self.lens_store,
+            )
+            .await;
         }
 
         // Convert document to LensDoc
@@ -302,7 +312,8 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
         self.update_datastore(datastore, collection, &doc, &migrated_doc)
             .await?;
 
-        Ok(migrated_doc)
+        super::super::functions::apply_function_fields(migrated_doc, collection, &self.lens_store)
+            .await
     }
 
     /// Update the datastore with migrated document values.

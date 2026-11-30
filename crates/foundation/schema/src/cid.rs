@@ -6,7 +6,8 @@
 use cid::Cid;
 use defra_core::{
     Block, ChunkedFieldDelta, CollectionDefinitionDeltaPayload, CollectionSetDeltaPayload,
-    CrdtDelta, DAGLink, FieldDefinitionDeltaPayload, DAG_CBOR_CODEC, SHA2_256_CODE,
+    CrdtDelta, DAGLink, FieldDefinitionDeltaPayload, DAG_CBOR_CODEC, FUNCTION_LINK_NAME,
+    SHA2_256_CODE,
 };
 use multihash::Multihash;
 use sha2::{Digest, Sha256};
@@ -133,7 +134,8 @@ pub fn generate_field_cid_with_priority_and_heads(
     governed: bool,
 ) -> crate::Result<Cid> {
     let delta = field_to_delta_with_priority(field, priority, governed)?;
-    let block = Block::new(CrdtDelta::FieldDefinition(delta), heads.to_vec(), vec![]);
+    let links = field_function_links(field)?;
+    let block = Block::new(CrdtDelta::FieldDefinition(delta), heads.to_vec(), links);
     generate_block_cid(&block)
 }
 
@@ -342,9 +344,24 @@ pub fn generate_field_block_with_priority_and_heads(
     governed: bool,
 ) -> crate::Result<BlockWithCid> {
     let delta = field_to_delta_with_priority(field, priority, governed)?;
-    let block = Block::new(CrdtDelta::FieldDefinition(delta), heads.to_vec(), vec![]);
+    let links = field_function_links(field)?;
+    let block = Block::new(CrdtDelta::FieldDefinition(delta), heads.to_vec(), links);
     let (cid, bytes) = generate_block_cid_and_bytes(&block)?;
     Ok(BlockWithCid { cid, bytes })
+}
+
+/// Links a field block to the Lens transform that computes it.
+fn field_function_links(field: &FieldDescription) -> crate::Result<Vec<DAGLink>> {
+    let Some(function) = &field.function else {
+        return Ok(Vec::new());
+    };
+    let cid = Cid::try_from(function.transform.as_str()).map_err(|error| {
+        crate::SchemaError::CidGeneration(format!(
+            "Invalid function transform '{}' on field '{}': {}",
+            function.transform, field.name, error
+        ))
+    })?;
+    Ok(vec![DAGLink::new(FUNCTION_LINK_NAME, cid)])
 }
 
 /// Generate a collection definition block with CID and bytes for storage.

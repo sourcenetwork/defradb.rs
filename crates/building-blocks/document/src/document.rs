@@ -265,6 +265,9 @@ impl Document {
             .collection
             .field_by_name(&field_name)
             .ok_or_else(|| Error::FieldNotExist(field_name.clone()))?;
+        if definition.function.is_some() {
+            return Err(Error::FunctionFieldWrite(field_name));
+        }
         if (definition.kind.is_relation() || definition.relation_name.is_some())
             && !definition.is_primary
         {
@@ -300,6 +303,11 @@ impl Document {
             fv.mark_dirty();
         }
         self.is_dirty = true;
+    }
+
+    /// Set a read-time value that is not part of the document's stored state.
+    pub fn set_virtual(&mut self, field: String, value: NormalValue) {
+        self.load(field, value);
     }
 
     /// Remove a field from the document.
@@ -476,5 +484,56 @@ impl<'de> Deserialize<'de> for Document {
 impl PartialEq for Document {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id && self.values == other.values
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use schema::{CollectionBuilder, FieldDescription, FieldKind};
+
+    fn collection_with_function() -> Arc<CollectionVersion> {
+        Arc::new(
+            CollectionBuilder::new("Users", "bafyusers")
+                .field(FieldDescription::new(
+                    "1",
+                    "name",
+                    FieldKind::string(),
+                    CType::LwwRegister,
+                ))
+                .field(
+                    FieldDescription::new(
+                        "2",
+                        "displayName",
+                        FieldKind::string(),
+                        CType::LwwRegister,
+                    )
+                    .with_function("bafyreiabmrtgxy5dgotuc53gfaamuqhlzugyeetzbuv7s3x6ufmlr5ylga"),
+                )
+                .build(),
+        )
+    }
+
+    #[test]
+    fn function_fields_cannot_be_written() {
+        let mut doc = Document::new(collection_with_function());
+        let error = doc
+            .set("displayName", NormalValue::String("Ada".into()))
+            .unwrap_err();
+
+        assert!(matches!(error, Error::FunctionFieldWrite(field) if field == "displayName"));
+    }
+
+    #[test]
+    fn virtual_values_do_not_mark_the_document_dirty() {
+        let mut doc = Document::new(collection_with_function());
+        doc.clean();
+        doc.set_virtual("displayName".into(), NormalValue::String("Ada".into()));
+
+        assert!(!doc.is_dirty());
+        assert_eq!(
+            doc.get("displayName").and_then(NormalValue::as_str),
+            Some("Ada")
+        );
     }
 }

@@ -408,6 +408,33 @@ impl<'a> SdlParser<'a> {
                 known_collection_ids,
             )?;
 
+            if parsed_field.directives.function_transform.is_some() {
+                if parsed_field.directives.is_primary
+                    || parsed_field.directives.relation_name.is_some()
+                    || parsed_field.directives.crdt_type.is_some()
+                    || parsed_field.directives.default_value.is_some()
+                    || !parsed_field.directives.index.is_empty()
+                    || !parsed_field.directives.vector_index.is_empty()
+                    || parsed_field.directives.encrypted_index
+                    || parsed_field.directives.embedding.is_some()
+                    || parsed_field.directives.fulltext.is_some()
+                    || parsed_field.directives.immutable
+                    || parsed_field.directives.policy_relation.is_some()
+                    || parsed_field.directives.chunk.is_some()
+                {
+                    return Err(QueryError::parse(format!(
+                        "@function cannot be combined with storage directives. Field: {}.{}",
+                        type_def.name, parsed_field.name
+                    )));
+                }
+                if kind.is_relation() {
+                    return Err(QueryError::parse(format!(
+                        "@function requires a scalar or scalar-array field. Field: {}.{}",
+                        type_def.name, parsed_field.name
+                    )));
+                }
+            }
+
             // Determine if this relation creates an implicit _id field (FK):
             // - Single-object relations (not arrays) get an implicit {field}_id field
             // - But only on the PRIMARY side (the side with @primary OR the default primary)
@@ -480,6 +507,9 @@ impl<'a> SdlParser<'a> {
 
             let mut field =
                 FieldDescription::new(&field_id, &parsed_field.name, kind.clone(), crdt_type);
+            if let Some(ref transform) = parsed_field.directives.function_transform {
+                field = field.with_function(transform);
+            }
 
             // Set is_primary based on our earlier computation
             if is_primary {

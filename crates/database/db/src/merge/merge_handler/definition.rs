@@ -102,8 +102,11 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                 })?;
 
                 if let CrdtDelta::FieldDefinition(field_payload) = &field_block.delta {
-                    let field_desc = self
-                        .field_definition_to_description(field_payload, &field_cid.to_string())?;
+                    let field_desc = self.field_definition_to_description(
+                        field_payload,
+                        &field_cid.to_string(),
+                        field_block.get_link_by_name(FUNCTION_LINK_NAME),
+                    )?;
                     new_fields.push(field_desc);
                 } else {
                     tracing::warn!(
@@ -420,6 +423,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         &self,
         payload: &FieldDefinitionDeltaPayload,
         field_id: &str,
+        function_transform: Option<&Cid>,
     ) -> Result<FieldDescription, MergeError> {
         let name = payload
             .name
@@ -456,6 +460,8 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         // identity, so they round-trip.
         field.immutable = payload.immutable;
         field.policy_relation = payload.policy_relation.clone();
+        field.function =
+            function_transform.map(|cid| schema::FunctionDescription::new(cid.to_string()));
         Ok(field)
     }
 }

@@ -59,6 +59,29 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "crates/foundation/defra-core/tests/lens_block_id.rs every_module_and_argument_value_counts, an_empty_lens_has_gos_config_block_cid",
     },
     Property {
+        // A query's function field may answer only after its Lens transform
+        // is registered, and the read never writes the stored document.
+        family: "Schema-evolution operations in the core",
+        name: "INV_TransformBeforeValue / INV_ReadNoWrite / INV_Deterministic",
+        axis: Tla,
+        anchor: "crates/database/db/src/read/lensed/functions.rs apply_function_fields; crates/database/db/src/read/lensed/fetcher/migration.rs process_document; crates/database/db/src/read/lensed/autocommit/migration.rs process_document",
+        model_ref: "MC_QueryFunctionFields_{Green,Red_NoTransform}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/issues/t_3516.rs function_fields_are_available_to_selection_filter_and_order, function_fields_require_registered_transforms_and_are_read_only",
+    },
+    Property {
+        // Computing a function field updates only that virtual map entry and
+        // leaves the stored document fields, including their writeability,
+        // unchanged.
+        family: "Schema-evolution operations in the core",
+        name: "QueryFunctionFields.setComputed_preserves_other / setComputed_reads_value / setComputed_idempotent / computed_not_writable / other_writable",
+        axis: Lean,
+        anchor: "crates/database/db/src/read/lensed/functions.rs apply_function_fields; crates/building-blocks/document/src/document.rs Document::set_virtual, Document::set",
+        model_ref: "QueryFunctionFields (lake build)",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/issues/t_3516.rs function_fields_are_available_to_selection_filter_and_order, function_fields_require_registered_transforms_and_are_read_only",
+    },
+    Property {
         // #2517: a document saved at another version is stored with that
         // version's layout only when it is a real definition of the same
         // collection; a placeholder (often in the orphan collection) is

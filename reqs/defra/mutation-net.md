@@ -281,6 +281,13 @@ An upsert on a `@crdt(type: text)` field that finds no document adds it with the
 
 When `SyncCollectionVersions` fetches a view version whose query source names a lens, the receiving node commits that lens's config as if it had added the lens itself, then registers it. A view on the receiving node can then name the lens with `AddView(transform_cid)`, before and after the node restarts; it never fails with `lens CID not found`.
 
+# `defra.net.sync.function_is_kept`: A function transform syncs with its collection version
+
+- **Parents:** ["defra.net.sync"]
+- **Scenarios:** ["issues::t_3516::a_function_transform_synced_with_its_collection_version_answers_on_the_peer"]
+
+When `SyncCollectionVersions` fetches a collection version whose field declares `@function(transform: "<lens-cid>")`, the receiving node fetches that field's Lens transform and registers it before the version can answer queries. A document replicated to that node then returns the same computed field value as on the source node, without the receiver adding the lens separately.
+
 # `defra.net.migrated_counter_merge`: An old-version counter update merges through a lens once
 
 - **Parents:** ["defra"]

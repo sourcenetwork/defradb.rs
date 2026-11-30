@@ -136,6 +136,7 @@ impl<S: Store> crate::database::DB<S> {
 
         schema::definition_validation::validate_collection_changes(&old_versions, &new_versions)
             .map_err(Error::InvalidPatch)?;
+        self.require_lens_transforms(&txn, &new_versions).await?;
         for version in &added {
             validate::check_added_ids(&txn, version).await?;
             Collection::validate_default_values(version)?;
