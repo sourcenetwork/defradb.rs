@@ -280,7 +280,7 @@ mod tests {
             "echo 'ERROR Failed to bind HTTP server error=Address already in use (os error 48)'; \
              echo 'ERROR HTTP server exited unexpectedly'; exec sleep 30",
         );
-        let config = test_config("logged-addrinuse");
+        let config = test_config("logged-bind");
         let result = tokio::time::timeout(
             Duration::from_secs(5),
             start_node(&node, config, Duration::from_secs(30)),

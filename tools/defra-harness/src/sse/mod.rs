@@ -164,15 +164,24 @@ pub async fn wait_for_acp_invalidation(events: &SseEvents, min_height: u64, time
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_block_is_decoded_whole() {
-        let block = "event: next\ndata: {\"name\":\"café\"}".as_bytes();
-        let (first, second) = block.split_at(block.len() - 3);
-        let mut joined = first.to_vec();
-        joined.extend_from_slice(second);
+    #[tokio::test]
+    async fn a_character_split_across_chunks_is_decoded_whole() {
+        let block = "event: next\ndata: {\"name\":\"café\"}\n\n".as_bytes();
+        let split = block.iter().position(|&b| b == 0xC3).expect("é") + 1;
+        let (first, second) = block.split_at(split);
+        let chunks =
+            futures::stream::iter([Ok::<_, std::io::Error>(first.to_vec()), Ok(second.to_vec())]);
+        let response =
+            reqwest::Response::from(http::Response::new(reqwest::Body::wrap_stream(chunks)));
+        let events = SseEvents::new();
+
+        collect(response, &events)
+            .await
+            .expect("the stream ends cleanly");
+
         assert_eq!(
-            next_event(&joined),
-            Some(serde_json::json!({"name": "café"}))
+            events.snapshot().as_slice(),
+            &[serde_json::json!({"name": "café"})]
         );
     }
 

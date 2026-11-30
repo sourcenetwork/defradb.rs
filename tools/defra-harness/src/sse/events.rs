@@ -261,11 +261,19 @@ mod tests {
     #[tokio::test]
     async fn an_event_received_before_the_failure_satisfies_the_wait() {
         let events = SseEvents::new();
-        events.push(serde_json::json!(1));
-        events.fail("the server ended the event stream");
+        let writer = events.clone();
+        let mut first = true;
 
+        // The event and the failure land after the waiter's first snapshot,
+        // before it reads the error.
         let got = events
-            .wait_until(Duration::from_secs(1), |e| e.len() == 1)
+            .wait_until(Duration::from_secs(1), |e| {
+                if std::mem::take(&mut first) {
+                    writer.push(serde_json::json!(1));
+                    writer.fail("the server ended the event stream");
+                }
+                e.len() == 1
+            })
             .await
             .expect("the event arrived before the stream ended");
         assert_eq!(got.as_slice(), &[serde_json::json!(1)]);

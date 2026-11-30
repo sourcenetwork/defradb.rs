@@ -3386,6 +3386,7 @@ name = "defra-harness"
 version = "0.1.0"
 dependencies = [
  "futures",
+ "http",
  "libc",
  "rand 0.10.3",
  "rapidhash",
