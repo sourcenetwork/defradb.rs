@@ -87,15 +87,68 @@ const RUNS_HERE: &[(GoReason, &str)] = &[
         COUNTERS,
     ),
     (
-        GoReason::Cites("https://github.com/sourcenetwork/defradb/issues/4722"),
-        "defradb.rs patches a collection whose fields have dependent indexes; removing \
-         or replacing an indexed field is refused, as Go's, and excluded in `ENTRIES`.",
+        GoReason::Test(
+            "tests/integration/collection_version/updates/remove/col_source_transform_test.go",
+            "TestColVersionUpdateRemoveCollectionSourceTransform",
+        ),
+        "Removing a collection source transform leaves the indexed fields intact.",
+    ),
+    (
+        GoReason::Test(
+            "tests/integration/txn/patch_collection_test.go",
+            "TestTxn_PatchCollection_WithCommit_Succeeds",
+        ),
+        TXN_PATCH,
+    ),
+    (
+        GoReason::Test(
+            "tests/integration/txn/patch_collection_test.go",
+            "TestTxn_PatchCollection_WithoutCommit_PatchNotApplied",
+        ),
+        TXN_PATCH,
+    ),
+    (
+        GoReason::Test(
+            "tests/integration/collection_version/migrations/query/simple_test.go",
+            "TestCollectionMigrationQuery_WithMigrationsAcrossMultipleVersions_AppliesAllMigrations",
+        ),
+        INCREMENTAL_MIGRATIONS,
+    ),
+    (
+        GoReason::Test(
+            INCREMENTAL_MIGRATIONS_PATH,
+            "TestCollectionMigrationQuery_ThreeIncrementalMigrations_ShouldMigrateAcrossAllThree",
+        ),
+        INCREMENTAL_MIGRATIONS,
+    ),
+    (
+        GoReason::Test(
+            INCREMENTAL_MIGRATIONS_PATH,
+            "TestCollectionMigrationQuery_IntermediateMigrationRegisteredLast_ShouldProduceFullyMigratedResults",
+        ),
+        INCREMENTAL_MIGRATIONS,
+    ),
+    (
+        GoReason::Test(
+            INCREMENTAL_MIGRATIONS_PATH,
+            "TestCollectionMigrationQuery_IntermediateStampSurvivesRestart_ShouldRemigrateAfterRestart",
+        ),
+        INCREMENTAL_MIGRATIONS,
     ),
 ];
 
 const GO_4439: &str = "https://github.com/sourcenetwork/defradb/issues/4439";
 
 const COUNTERS: &str = "defradb.rs indexes counter fields.";
+
+const TXN_PATCH: &str =
+    "Keep covering transactional patches in this lane when the client supports them.";
+
+const INCREMENTAL_MIGRATIONS_PATH: &str =
+    "tests/integration/collection_version/migrations/query/with_incremental_migrations_test.go";
+
+const INCREMENTAL_MIGRATIONS: &str =
+    "The indexed query sees the newly registered migration in defradb.rs.";
 
 /// Which Go exclusions a `RUNS_HERE` entry covers.
 enum GoReason {
@@ -218,14 +271,30 @@ mod tests {
     }
 
     #[test]
-    fn report_omits_a_go_override_still_excluded_by_an_entry() {
+    fn migration_override_is_local_to_the_reviewed_scenario() {
+        let go = excluded("Same root cause as #4736.");
+        let test = "TestCollectionMigrationQuery_IntermediateStampSurvivesRestart_ShouldRemigrateAfterRestart";
+        assert_eq!(resolve(INCREMENTAL_MIGRATIONS_PATH, test, &go), None);
+        assert_eq!(
+            reported_runs_here(INCREMENTAL_MIGRATIONS_PATH, test, &go, &[]),
+            vec![("secondary-index", INCREMENTAL_MIGRATIONS)]
+        );
+        assert!(resolve("another_test.go", test, &go).is_some());
+        assert!(
+            reported_runs_here(INCREMENTAL_MIGRATIONS_PATH, test, &go, SECONDARY_INDEX).is_empty()
+        );
+    }
+
+    #[test]
+    fn indexed_field_removal_keeps_its_explicit_exclusion() {
         let path = "tests/integration/collection_version/updates/remove/fields/simple_test.go";
         let test = "TestCollectionVersionUpdatesRemoveField";
         let go = excluded("https://github.com/sourcenetwork/defradb/issues/4722");
-        let (emitted, _) = resolve(path, test, &go).unwrap();
+        let (emitted, reason) = resolve(path, test, &go).unwrap();
 
+        assert_eq!(emitted, SECONDARY_INDEX);
+        assert_eq!(reason, INDEXED_FIELD_PATCH);
         assert!(reported_runs_here(path, test, &go, &emitted).is_empty());
-        assert_eq!(reported_runs_here(path, test, &go, &[]).len(), 1);
     }
 
     #[test]

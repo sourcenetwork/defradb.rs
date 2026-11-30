@@ -325,6 +325,47 @@ func TestB(t *testing.T) {}
     }
 
     #[test]
+    fn reads_live_exclusions_and_their_reason_from_the_pinned_test() {
+        let path = "sample_test.go";
+        let mut go = GoSource::new(PathBuf::new(), "pin".to_owned());
+        go.files.insert(
+            path.to_owned(),
+            Some(
+                r#"
+package sample
+func TestA(t *testing.T) {
+    run(TestCase{
+        Description: `MultiplierExcludes: []string{multiplier.SecondaryIndex}`,
+        // Counter fields cannot be indexed.
+        // https://github.com/sourcenetwork/defradb/issues/4439
+        MultiplierExcludes: []multiplier.Name{
+            multiplier.SecondaryIndex,
+            multiplier.SignedDocs,
+        },
+    })
+}
+"#
+                .to_owned(),
+            ),
+        );
+
+        let Excludes::Listed(excludes) = go.multiplier_excludes(path, "TestA") else {
+            panic!("expected the inline exclusions");
+        };
+        assert_eq!(
+            excludes,
+            vec![GoExclude {
+                multiplier: "secondary-index",
+                reason: "Counter fields cannot be indexed. https://github.com/sourcenetwork/defradb/issues/4439".to_owned(),
+            }]
+        );
+        assert_eq!(
+            super::super::multiplier_excludes::resolve(path, "TestA", &excludes),
+            None
+        );
+    }
+
+    #[test]
     fn reads_an_inline_list_without_comments() {
         let rest = "[]state.ClientType{\n// state.CLIClientType is out\nstate.HTTPClientType,\nstate.JSClientType}),\n";
         assert_eq!(list(rest), vec!["RustHttp", "GoHttp"]);

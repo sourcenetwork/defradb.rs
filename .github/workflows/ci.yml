@@ -198,16 +198,14 @@ jobs:
             // A pull request runs testo through the in-process client, plain and
             // with every field indexed (the secondary-index multiplier), so a green
             // pull request has run the scenarios; the queue runs every client.
-            const testoClients = ['in-process', 'in-process-secondary-index', ...['rust-http', 'go-http', 'cli', 'legacy']
+            const indexedClient = 'in-process-secondary-index';
+            const testoClients = ['in-process', indexedClient, ...['rust-http', 'go-http', 'cli', 'legacy']
               .filter((client) => want(`testo-${client}`))];
             core.setOutput('testo_clients', testoClients.join(','));
             core.setOutput('testo_matrix', JSON.stringify({
-              include: testoClients.map((client) => ({
-                client,
-                defra_client: client === 'in-process-secondary-index' ? 'in-process' : client,
-                multipliers: client === 'in-process-secondary-index' ? 'secondary-index' : '',
-                shard: 1,
-              })),
+              include: testoClients.map((client) => client === indexedClient
+                ? { client, defra_client: 'in-process', multipliers: 'secondary-index', shard: 1 }
+                : { client, defra_client: client, multipliers: '', shard: 1 }),
             }));
 
             const suites = [
@@ -242,6 +240,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+      - uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: 1.3.6
+      - run: bun test ./.github/scripts/testo-ci.test.ts
       - run: cargo fmt --all -- --check
       - run: .github/scripts/install-linux-ci-deps.sh
       - uses: mozilla-actions/sccache-action@v0.0.11
@@ -1072,7 +1074,7 @@ jobs:
       - name: Pick the tests
         env:
           CLIENT: ${{ matrix.client }}
-          DEFRA_CLIENT_NAME: ${{ matrix.defra_client || matrix.client }}
+          DEFRA_CLIENT_NAME: ${{ matrix.defra_client }}
           PIN: ${{ needs.go-defradb.outputs.pin }}
         run: |
           chmod +x target/ci/defradb target/ci/defradb-iroh
