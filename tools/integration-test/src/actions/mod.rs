@@ -201,6 +201,7 @@ client_actions! {
         SyncCounters,
         Wait,
         WaitForBlocks,
+        BlocksAbsent,
         WaitForIndexReady,
         WaitForPeersEvents,
         WaitForSESync,

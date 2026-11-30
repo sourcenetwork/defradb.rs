@@ -287,6 +287,15 @@ When the first of two unconnected nodes sets the body of an article both hold to
 
 With only `Article__body_chunk` replicated from one node to another, the second node gets the chunks of a three-paragraph article and of an edit of it before the article itself. Once it syncs the article, it lists the same chunk `_docID`s as the first node, and still does after the first node changes the body back and the second syncs it again. Two unconnected nodes add the same article and each updates its body to a text of its own, one keeping the first paragraph. After they connect and each syncs the article from the other, both show the winning body and list the same chunk `_docID`s.
 
+# `defra.chunk.replicate.late_node`: A node that merges edits made apart after the others holds the same chunks
+
+- **Parents:** ["defra.chunk.replicate"]
+- **Scenarios:** ["chunk::replicate_late_node::a_node_that_joins_after_a_merge_holds_the_same_chunks", "chunk::replicate_late_node::a_node_that_gets_the_winners_chunks_before_each_edit_holds_the_same_chunks"]
+
+Two unconnected nodes add the same article, a heading and three paragraphs, and each updates one paragraph of its own. After they connect and each syncs the article from the other, both show the winning body and list the same chunk `_docID`s. A third node that both then replicate to shows the same body and the same four chunk `_docID`s.
+
+A third node that added the same article first gets the chunk documents of the node that merged both edits before either edit, then the winning edit alone, then the other edit. After the winning edit, and again after the other, it shows the winning body and the same four chunk `_docID`s as the merging node, none missing. When a node holds two documents of one chunk that both name a commit it has merged, it keeps the one that names the winning commit, since a later merge may need that document and a deleted chunk ID is never made again.
+
 # `defra.chunk.replicate.signed`: Signing peers that write the same text show each chunk once
 
 - **Parents:** ["defra.chunk.replicate"]
@@ -505,7 +514,7 @@ An `upsert_Article` that finds no article creates one, asks the model for each o
 
 - **Parents:** ["defra.chunk.embed"]
 
-`SIMILARITY(body_v: ...)` on `Article`, where `body_v` embeds a `@chunk` field, scores each article by its best chunk: the highest similarity among the chunks its current text lists. Each article appears once. A query the vector index can answer, as for a single-vector field, reads the chunk index nearest first, widens until the chunks it read name enough articles, and scores every article from its listed chunks when the index runs out. A routed article's score is always its best listed chunk's; which articles make the page is as exact as the index, so an approximate index such as HNSW, the default, can leave out an article an exact one would return. Any other query scores every article from its listed chunks, with the same `VECTOR_INDEX_UNUSED` warning a single-vector field gives.
+`SIMILARITY(body_v: ...)` on `Article`, where `body_v` embeds a `@chunk` field, scores each article by its best chunk: the highest similarity among the chunks its current text lists. Each article appears once. A query the vector index can answer, as for a single-vector field, reads the chunk index nearest first, widens until the chunks it read name enough articles, and scores every article from its listed chunks when the index runs out. A routed article's score is the best of the chunks the index returned that its current text lists and the reader may read: the index's answer is the answer, as for a single-vector field, and no other chunk of the article is read. With an exact index (flat) that is its best listed chunk's. An approximate index such as HNSW, the default, can miss an article's best chunk, so it can score an article lower or leave out an article an exact one would return. Any other query scores every article from its listed chunks, with the same `VECTOR_INDEX_UNUSED` warning a single-vector field gives.
 
 # `defra.chunk.rank.best_chunk`: Articles rank by their best chunk, through the chunk index
 
@@ -513,6 +522,13 @@ An `upsert_Article` that finds no article creates one, asks the model for each o
 - **Scenarios:** ["chunk::rank_best_chunk::articles_rank_by_their_best_chunk_through_the_chunk_index"]
 
 With an article whose second paragraph is about rivers, one about rivers and engines, and one about music, `Article(order: {_alias: {sim: DESC}}, limit: 2) { title sim: SIMILARITY(body_v: {vector: [1, 0, 0]}) }` returns the first with similarity 1 and the second with similarity 0.7071. Under `@explain(type: execute)`, the article scan names the chunk collection's vector index in `vectorIndex` and reads it once.
+
+# `defra.chunk.rank.index_answers`: A routed article reads only the chunks the index returned
+
+- **Parents:** ["defra.chunk.rank"]
+- **Scenarios:** ["chunk::rank_index_answers::a_routed_article_reads_only_the_chunks_the_index_returned"]
+
+With an exact (`flat`) vector index on `body_v`, an article whose first paragraph is about rivers and whose 40 other paragraphs are about music, and one about rivers and engines, `Article(order: {_alias: {sim: DESC}}, limit: 1) { title sim: SIMILARITY(body_v: {vector: [1, 0, 0]}) }` returns the first with similarity 1. Under `@explain(type: execute)`, the article scan reads the chunk vector index once and fetches two documents: the rivers chunk and its article, none of the article's 40 music chunks.
 
 # `defra.chunk.rank.filtered`: A filtered query scores the matching articles without the index
 

@@ -14,6 +14,12 @@
 \* again under its new commit, a new ID (ChunkCleanup.tla models that). Here
 \* a chunk is named by its hash alone.
 \*
+\* Once the article is here, every chunk in this model names a commit merged
+\* here. In the code a peer's chunk can also arrive before the commit it
+\* names: it then waits, stored even when the text here does not use it,
+\* until that commit merges. ChunkCleanup.tla models that waiting chunk, so
+\* this model leaves it out.
+\*
 \* Who acts: a local user, who creates the article once; a peer, whose copy of
 \* the same article sends its chunks first (P2P order is arbitrary, so chunks
 \* can arrive before their article); and the writers (each updates the text to
@@ -31,7 +37,8 @@
 \* What must never happen:
 \*   - a live article whose text uses a chunk that doesn't exist (INV_TextChunksExist);
 \*   - a chunk left behind after its article was deleted (INV_NoChunkOfDeletedParent);
-\*   - a live article keeps a chunk its text no longer uses (INV_OnlyTextChunks);
+\*   - a live article keeps a chunk its text no longer uses, other than one
+\*     that waits for its commit (INV_OnlyTextChunks);
 \*   - a valid create or update refused, because one of its chunks exists or
 \*     because it sent its text back unchanged (INV_ValidWritesSucceed).
 \*
@@ -40,7 +47,8 @@
 \*               text has no plan), ChunkWrites::sync_chunks,
 \*               ChunkWrites::delete_all (missing and unused chunks, and the cascade on delete)
 \*   lookup.rs   ChunkCollection::stored_of, ChunkCollection::settle (the parent's chunks: one
-\*               scan of its chunk index, including writes staged in the transaction)
+\*               scan of its chunk index, including writes staged in the transaction; only
+\*               chunks of merged commits, a waiting one is ChunkCleanup.tla's)
 \*   crates/database/db/src/write/autocommit/one_op.rs AutoCommitMutator::in_batch (a single write runs as one batch)
 \*   crates/database/db/src/write/autocommit/batch.rs  BatchMutator::update_as, delete_as (call the hook)
 \*   crates/database/db/src/write/doc.rs               DbDocMutator update and delete (call the hook)
@@ -312,7 +320,8 @@ MergeBare(t) ==
   /\ alive
   /\ t # text
   /\ merged' = TRUE
-  \* The text is t now, and only t's chunks may stay.
+  \* The text is t now, and only t's chunks may stay. No chunk here waits
+  \* for a commit (see the story), so none is kept aside.
   /\ text' = t
   /\ chunks' = chunks \cap ChunksOf(t)
   \* Some of t's chunks are missing, so the text waits for them.
@@ -407,6 +416,8 @@ INV_NoChunkOfDeletedParent == (created /\ ~alive /\ ~failed) => chunks = {}
 \* No valid create or update is refused.
 INV_ValidWritesSucceed == ~failed
 
-\* A live article holds only the chunks its text uses.
+\* A live article holds only the chunks its text uses. A chunk that waits for
+\* a commit not merged here is not in this model; ChunkCleanup.tla's
+\* INV_StoredIsSplit sets it aside the same way.
 INV_OnlyTextChunks == alive => chunks \subseteq ChunksOf(text)
 ====

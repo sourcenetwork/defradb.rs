@@ -58,7 +58,11 @@ impl RetryAttemptFn for Narrow {
             };
             // An unreadable record's filters are unknown; rewriting it would drop them.
             let stored = p2p::ReplicatorInfo::from_bytes(&bytes).map_err(storage_error)?;
-            let info = narrowed(stored, &self.removed);
+            let info = narrowed(stored.clone(), &self.removed);
+            // A new incarnation would fail an install still replaying for nothing.
+            if info == stored {
+                return Ok(Box::new(Outcome::Done) as RetryAttemptValue);
+            }
             txn.set(&row_key, &info.to_bytes().map_err(storage_error)?)
                 .await?;
             txn.set(

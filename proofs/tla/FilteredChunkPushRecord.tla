@@ -41,7 +41,8 @@
 \*   crates/surfaces/p2p-adapter/src/lib.rs  set_chunk_sources, pair_chunk_sources (keeps a
 \*     stored pair whose lookup fails, and fails with none), collections_to_remove
 \*   crates/surfaces/p2p-adapter/src/replicator_persist.rs  narrow (one transaction reads
-\*     and rewrites the record on disk, and only drops what the removal removed)
+\*     and rewrites the record on disk, only drops what the removal removed, and leaves
+\*     an unreadable record as it is)
 \*   crates/surfaces/p2p-adapter/src/transport_doc_pusher.rs  retry_doc (an unreadable
 \*     record sends nothing)
 \*   crates/database/db/src/merge/push_docs.rs  retry_doc (a removed collection sends nothing)
@@ -50,6 +51,9 @@
 \*     (an unreadable or unpairable record is skipped, a loaded one is paired again)
 \*   crates/database/p2p/src/replicator.rs  ReplicatorInfo::admission, remove_collection,
 \*     retain_chunk_sources
+\* A removal that leaves nothing deletes both records in one step here. The
+\* code changes memory first, and an add of the same peer can land before the
+\* delete on disk; that race is #3599.
 \* Finite sets are all this model needs.
 EXTENDS FiniteSets, Naturals
 
@@ -64,7 +68,8 @@ CONSTANTS
   KeepStoredPair,     \* TRUE: a restart whose lookup fails keeps the pair on disk (the fix)
   PersistInOneTxn,    \* TRUE: a removal reads and rewrites the record on disk in one transaction (the fix)
   PersistOnlyNarrows, \* TRUE: a removal only drops collections from the record on disk, never adds one (the fix)
-  BadRecordFailsClosed, \* TRUE: an unreadable record never decides as an unfiltered one (the fix)
+  RetryFailsClosed,   \* TRUE: a retry that reads an unreadable record sends nothing (the fix)
+  PersistKeepsBadRecord, \* TRUE: a removal leaves an unreadable record on disk as it is (the fix)
   OldRecord,          \* TRUE: the node starts from a record written before chunk pairs existed
   RestartPairs,       \* TRUE: loading a record pairs its chunk collection again (the fix)
   UnpairedFailsClosed, \* TRUE: a failed lookup with no stored pair skips the record (the fix)
@@ -80,7 +85,9 @@ ASSUME LookupCanFail \in BOOLEAN /\ CanCorrupt \in BOOLEAN /\ AddPairs \in BOOLE
 \* More switches, each yes-or-no.
 ASSUME RemoveTakesChunks \in BOOLEAN /\ KeepStoredPair \in BOOLEAN
 \* The last switches, each yes-or-no.
-ASSUME PersistInOneTxn \in BOOLEAN /\ PersistOnlyNarrows \in BOOLEAN /\ BadRecordFailsClosed \in BOOLEAN
+ASSUME PersistInOneTxn \in BOOLEAN /\ PersistOnlyNarrows \in BOOLEAN
+\* The switches for an unreadable record, each yes-or-no.
+ASSUME RetryFailsClosed \in BOOLEAN /\ PersistKeepsBadRecord \in BOOLEAN
 \* The switches for old records, each yes-or-no.
 ASSUME OldRecord \in BOOLEAN /\ RestartPairs \in BOOLEAN /\ UnpairedFailsClosed \in BOOLEAN
 \* The switches for removals, each yes-or-no.
@@ -238,7 +245,7 @@ PersistWrite ==
          narrowed == IF DropOnlyRemoved THEN base.cols \ rm.drop ELSE base.cols \cap rm.cols \* only drops
          cols == IF PersistOnlyNarrows THEN narrowed ELSE rm.cols \* what it keeps
      IN IF bad
-        THEN IF BadRecordFailsClosed
+        THEN IF PersistKeepsBadRecord
              THEN UNCHANGED <<stored, corrupt>>                           \* the rewrite is refused
              ELSE /\ stored' = Tidy(rm.cols, FALSE, FALSE)                \* bug: an unfiltered record
                   /\ corrupt' = FALSE                                     \* that reads fine
@@ -287,7 +294,7 @@ Forward(a) ==
 \* nothing and clears the marker; the bug sends it as if unfiltered.
 RetryBadRecord(a, k) ==
   /\ added /\ a \in written /\ corrupt                   \* a marker and an unreadable record
-  /\ ~BadRecordFailsClosed                               \* the fix sends nothing, so nothing changes
+  /\ ~RetryFailsClosed                                   \* the fix sends nothing, so nothing changes
   /\ recv' = recv \cup {<<a, k>>}                        \* the bug sends it
   /\ UNCHANGED <<live, stored, corrupt, added, rm, removed, written, restarts>> \* nothing else moves
 

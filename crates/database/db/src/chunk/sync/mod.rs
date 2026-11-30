@@ -171,7 +171,13 @@ where
             // TODO(https://github.com/sourcenetwork/defradb.rs/issues/3381): reuse trusts the vector of a chunk any peer sent.
             let stored = target.stored_of(parent_doc_id).await?;
             let settled = target
-                .settle(parent_doc_id, &planned, &stored, source.as_ref())
+                .settle(
+                    parent_doc_id,
+                    &planned,
+                    &stored,
+                    source.as_ref(),
+                    source.as_ref(),
+                )
                 .await?;
             let mut docs = Vec::new();
             for (text, hash) in plan.chunks {

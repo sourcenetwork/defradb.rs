@@ -4,8 +4,8 @@ use integration_test::actions::{Actions, AddReplicator};
 use serde_json::{json, Value};
 
 use super::{
-    article_on, articles_are, body, chunks_are, connect, filtered, later_body, node_with,
-    public_body, restart, secret_body, SCHEMA,
+    article_on, articles_are, body, chunk_cids, chunks_are, connect, filtered, later_body,
+    no_chunk_blocks, node_with, public_body, restart, secret_body, SCHEMA,
 };
 use crate::chunk::support::on;
 
@@ -36,7 +36,8 @@ fn relay(persistent: bool) -> Vec<Actions> {
 
 /// A secret article goes from `db0` to `db1`, which then holds the articles
 /// of `on_db1`. A public one written on `db1` after it is the last push to
-/// `db2`, so `db2` then shows exactly the public articles of `on_db2`.
+/// `db2`, so `db2` then shows exactly the public articles of `on_db2` and
+/// holds no block of the secret article's chunks.
 fn secret_then_public(
     secret: (&str, &str),
     public: (&str, &str),
@@ -44,15 +45,17 @@ fn secret_then_public(
     on_db2: &[&str],
 ) -> Vec<Actions> {
     let kinds: Vec<&str> = on_db1.iter().map(|(kind, _)| *kind).collect();
-    let texts: Vec<&str> = on_db1.iter().map(|(_, text)| *text).collect();
+    let bodies: Vec<&str> = on_db1.iter().map(|(_, text)| *text).collect();
     let publics = vec!["public"; on_db2.len()];
     vec![
         article_on("db0", secret.0, "secret", secret.1),
-        chunks_are("db1", &texts),
+        chunks_are("db1", &bodies),
+        chunk_cids("db1", secret.0, secret.1),
         articles_are("db1", &kinds),
         article_on("db1", public.0, "public", public.1),
         chunks_are("db2", on_db2),
         articles_are("db2", &publics),
+        no_chunk_blocks("db2", secret.0, secret.1),
     ]
 }
 
