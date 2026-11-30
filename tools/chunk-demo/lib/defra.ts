@@ -4,7 +4,7 @@ export const ARTICLE_MAX_CHARS = 240;
 
 export function bookSdl(dimensions: number, model: string): string {
   const embedding = dimensions
-    ? `\n  body_v: [Float32!] @embedding(fields: ["body"], provider: "ollama", model: "${model}") @index(vector: {dimensions: ${dimensions}})`
+    ? `\n  body_v: [Float32!] @embedding(fields: ["body"], provider: "ollama", model: "${model}") @index(vector: {dimensions: ${dimensions}, alg: DISKANN})`
     : "";
   return `type Book {
   title: String
