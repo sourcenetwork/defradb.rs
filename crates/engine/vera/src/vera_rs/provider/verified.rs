@@ -63,15 +63,15 @@ const BUSY: i64 = -32002;
 
 /// How the light client's refusal of an overtaken answer starts, both from
 /// `HeaderChain::accept_response` and from
-/// `AcpLightClient::verify_access_decision` (`acp-light-client:src/header_sync.rs`
-/// and `acp-light-client:src/lib.rs` at the backbone rev Cargo.lock pins, whose
+/// `AcpLightClient::verify_access_decision` (`vera-light-client:src/header_sync.rs`
+/// and `vera-light-client:src/lib.rs` at the vera.rs rev Cargo.lock pins, whose
 /// errors carry no type to match). A bump of the light client rechecks this
 /// wording.
 const OVERTAKEN: &str = "ACP state changed during";
 
 /// The light client's refusal to read while its newest revision is older
-/// than its freshness limit (`acp-light-client:src/freshness.rs` at the
-/// backbone rev Cargo.lock pins). A bump of the light client rechecks this
+/// than its freshness limit (`vera-light-client:src/freshness.rs` at the
+/// vera.rs rev Cargo.lock pins). A bump of the light client rechecks this
 /// wording.
 const STALE: &str = "verified revision is stale";
 
