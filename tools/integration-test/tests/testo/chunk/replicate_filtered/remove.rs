@@ -8,8 +8,8 @@ use integration_test::scenario::{captures, Common, Text};
 use serde_json::{json, Value};
 
 use super::{
-    article_on, body, connect, filtered, node_with, peer_articles_are, peer_chunks_are,
-    public_body, restart, SCHEMA,
+    article_on, body, chunk_cids, connect, filtered, no_chunk_blocks, node_with, peer_articles_are,
+    peer_chunks_are, public_body, restart, SCHEMA,
 };
 use crate::chunk::support::{eventually, on};
 
@@ -58,14 +58,18 @@ fn peer_notes_are(texts: &[&str]) -> Actions {
 }
 
 /// A public article written on `db0` sends nothing, as the public note
-/// written after it shows: `db1` still has only the first article.
+/// written after it shows: `db1` still has only the first article, and no
+/// block of the new article's chunks.
 fn article_sends_nothing(name: &str, notes: &[&str], public: &str) -> Vec<Actions> {
+    let text = body(1, name);
     vec![
-        article_on("db0", name, "public", &body(1, name)),
+        article_on("db0", name, "public", &text),
+        chunk_cids("db0", name, &text),
         note(notes.last().unwrap()),
         peer_notes_are(notes),
         peer_chunks_are(&[public]),
         peer_articles_are(&["public"]),
+        no_chunk_blocks("db1", name, &text),
     ]
 }
 

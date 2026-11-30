@@ -1,15 +1,15 @@
 //! A filtered replicator ships a matching parent with its chunks (`defra.chunk.replicate.filtered`).
 
 use integration_test::actions::{
-    Actions, AddCollection, AddDoc, AddReplicator, Close, ConnectPeers, DeleteDoc, NewNode,
-    Request, Start, TxnBegin, TxnCommit, UpdateDoc, WaitForPeersEvents,
+    Actions, AddCollection, AddDoc, AddReplicator, BlocksAbsent, Close, ConnectPeers, DeleteDoc,
+    NewNode, Request, Start, TxnBegin, TxnCommit, UpdateDoc, WaitForPeersEvents,
 };
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::{json, Value};
 
-use super::support::{body, chunk_texts_are, eventually, gql, on, CHUNKS};
+use super::support::{body, chunk_texts_are, eventually, gql, on, texts, CHUNKS};
 
 mod negative;
 mod relay;
@@ -230,6 +230,46 @@ fn peer_chunks_are(bodies: &[&str]) -> Actions {
 /// `node` eventually holds exactly the chunks of `bodies`.
 fn chunks_are(node: &str, bodies: &[&str]) -> Actions {
     eventually(chunk_texts_are(bodies, Some(node)))
+}
+
+/// Names the head commits of the chunks of `parent`'s `text` on `node`
+/// `<parent>_chunk0` and up.
+fn chunk_cids(node: &str, parent: &str, text: &str) -> Actions {
+    let n = texts(text).len();
+    let mut common = on(Some(node));
+    common.capture = (0..n)
+        .map(|i| {
+            (
+                format!("{parent}_chunk{i}"),
+                format!("/data/{CHUNKS}/{i}/_version/0/cid"),
+            )
+        })
+        .collect();
+    Request {
+        request: Text::concat([
+            Text::from(format!(
+                r#"query {{ {CHUNKS}(filter: {{_sourceID: {{_eq: ""#
+            )),
+            Text::reference(parent),
+            Text::from(r#""}}) { _version { cid } } }"#),
+        ]),
+        expected_data: json!({ CHUNKS: integration_test::m::length(n as u64) }),
+        common,
+        ..Default::default()
+    }
+    .into()
+}
+
+/// `node` holds none of the blocks [`chunk_cids`] named for `parent`'s `text`.
+fn no_chunk_blocks(node: &str, parent: &str, text: &str) -> Actions {
+    BlocksAbsent {
+        cids: (0..texts(text).len())
+            .map(|i| Text::reference(&format!("{parent}_chunk{i}")))
+            .collect(),
+        common: on(Some(node)),
+        ..Default::default()
+    }
+    .into()
 }
 
 fn filtered(actions: Vec<Actions>) -> TestCase {
