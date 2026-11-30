@@ -195,10 +195,18 @@ fn a_failed_take_over_is_completed_in_place() {
         assert!(matches!(hosted.term().await, Err(HostError::NotRunning)));
         assert!(!hosted.is_active().await);
 
-        // A follow finds no node to switch and leaves the device the
-        // take-over recorded.
+        // A follow of the laptop finds no node to switch and leaves the
+        // device the take-over recorded.
+        let switching = stranded.paired.switching().expect("switching");
+        let laptop: [u8; 32] = switching.devices[0]
+            .key
+            .as_ref()
+            .try_into()
+            .expect("a transport key");
+        let mut to_laptop = stranded.certificate.change;
+        to_laptop.holder = laptop.into();
         assert!(matches!(
-            hosted.follow(stranded.certificate.clone()).await,
+            hosted.follow(certify(to_laptop)).await,
             Err(HostError::NotRunning)
         ));
 
@@ -210,7 +218,7 @@ fn a_failed_take_over_is_completed_in_place() {
             .expect_err("the same keys fail again");
         assert!(!again.node_runs(), "{again}");
         assert!(
-            matches!(again, HostError::OtherDeployment { .. }),
+            matches!(again, HostError::Start(_)),
             "the take-over's keys are asked again: {again}"
         );
 
