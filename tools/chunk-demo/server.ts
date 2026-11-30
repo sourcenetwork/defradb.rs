@@ -26,10 +26,13 @@ class HttpError extends Error {
   }
 }
 
-async function addNode(): Promise<DemoNode> {
+async function addNode(persist = false): Promise<DemoNode> {
   if (nodes.nodes.length >= MAX_NODES) throw new HttpError(400, `this demo runs at most ${MAX_NODES} nodes`);
-  const node = await nodes.start();
-  await rest(node.url, "POST", "/collections", schemas, true);
+  const node = await nodes.start(persist);
+  const have = ((await rest(node.url, "GET", "/collections")) ?? []) as { Name: string }[];
+  if (!have.some((c) => c.Name === "Book")) await rest(node.url, "POST", "/collections", schemas, true);
+  // Peers from an earlier run are gone; pushing to them would only retry forever.
+  for (const r of await nodes.replicators(node)) await rest(node.url, "DELETE", "/p2p/replicators", { ID: r.ID });
   for (const other of nodes.nodes) {
     if (other === node || !other.connected) continue;
     await nodes.link(other, node, REPLICATED);
@@ -195,8 +198,8 @@ const server = createServer(async (req, res) => {
 async function boot() {
   embedding = await checkOllama();
   schemas = `${bookSdl(embedding.ok ? embedding.dimensions : 0, embedding.model)}\n\n${ARTICLE_SDL}`;
-  const db0 = await addNode();
-  articleID = await createArticle(db0);
+  const db0 = await addNode(true);
+  articleID = (await articleOn(db0)).docID ?? (await createArticle(db0));
   await new Promise<void>((ok) => server.listen(PORT, "127.0.0.1", ok));
   console.log(`chunk demo on http://127.0.0.1:${PORT}  (db0 at ${db0.url}, search ${embedding.ok ? "on" : `off: ${embedding.reason}`})`);
 }

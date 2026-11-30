@@ -9,6 +9,10 @@ import { OLLAMA_URL } from "./ollama.ts";
 const REPO = resolve(import.meta.dirname, "..", "..", "..");
 export const BINARY = process.env.DEFRADB_BIN ?? join(REPO, "target", "debug", "defradb");
 const RUN_DIR = join(tmpdir(), `chunk-demo-${process.pid}`);
+/** db0 keeps its data here across restarts; `CHUNK_DEMO_MEMORY=1` keeps it in memory instead. */
+export const DATA_DIR = process.env.CHUNK_DEMO_MEMORY === "1"
+  ? ""
+  : resolve(process.env.CHUNK_DEMO_DATA ?? join(import.meta.dirname, "..", ".cache", "data"));
 const LOG_LINES = 200;
 
 export interface DemoNode {
@@ -54,18 +58,19 @@ export class NodeManager {
     return n;
   }
 
-  async start(): Promise<DemoNode> {
+  async start(persist = false): Promise<DemoNode> {
     if (!existsSync(BINARY)) {
       throw new Error(`defradb binary not found at ${BINARY}. Build it with --features pinc and set DEFRADB_BIN.`);
     }
     const name = `db${this.seq++}`;
     const port = await freePort();
-    const root = join(RUN_DIR, name);
+    const onDisk = persist && DATA_DIR !== "";
+    const root = join(onDisk ? DATA_DIR : RUN_DIR, name);
     mkdirSync(root, { recursive: true });
     const args = [
       "--rootdir", root, "--no-log-color", "start",
       "--url", `127.0.0.1:${port}`,
-      "--no-keyring", "--store", "memory", "--no-telemetry",
+      "--no-keyring", "--store", onDisk ? "regolith" : "memory", "--no-telemetry",
       "--no-encryption", "--no-searchable-encryption", "--no-signing",
       "--p2p-transport", "pinc",
       "--embedding-url", `${OLLAMA_URL}/api`,

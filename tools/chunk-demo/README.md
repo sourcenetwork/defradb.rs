@@ -46,7 +46,7 @@ DEFRADB_BIN=/path/to/defradb node tools/chunk-demo/server.ts
 ```
 
 Then open http://127.0.0.1:7700. Stop it with Ctrl-C; that stops every node it
-started. Each run starts fresh: the nodes keep their data in memory.
+started. db0 keeps its data in `.cache/data/db0`, so books survive a restart; nodes added later live in memory. To start fresh, move `.cache/data` away. A changed `CHUNK_DEMO_MAX_CHARS` or model needs a fresh start, since db0 keeps the schema it was made with.
 
 Settings, all optional:
 
@@ -57,6 +57,8 @@ Settings, all optional:
 | `CHUNK_DEMO_MAX_CHARS` | `1200` | `@chunk(maxChars)` for `Book` |
 | `OLLAMA_URL` | `http://localhost:11434` | |
 | `CHUNK_DEMO_MODEL` | `nomic-embed-text` | the embedding model |
+| `CHUNK_DEMO_DATA` | `.cache/data` | where db0 keeps its data |
+| `CHUNK_DEMO_MEMORY` | unset | `1` keeps db0 in memory too |
 
 Gutenberg downloads are cached in `tools/chunk-demo/.cache/`.
 
