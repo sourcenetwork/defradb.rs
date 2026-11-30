@@ -53,9 +53,7 @@ Rust owners:
   `verify_block_cid`, run on a replicator push
   (crates/database/p2p/src/sync/manager/process/pushlog.rs
   `process_block_inner`, the usual way a fresh genesis reaches a peer), on
-  gossip, block sync and CAR fetch; and
-  crates/building-blocks/bitswap/src/message/mod.rs `verify_hash` on a
-  bitswap fetch.
+  gossip, block sync and CAR fetch.
 * crates/database/db/src/definition/migration/shortid.rs
   `resolve_legacy_identities` (a legacy ID moves to its genesis's ID and
   stays as an alias).
