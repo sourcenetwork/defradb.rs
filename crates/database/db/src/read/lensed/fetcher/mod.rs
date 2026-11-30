@@ -593,7 +593,7 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
             query::error::QueryError::execution(format!("failed to create index manager: {}", e))
         })?;
 
-        let idx_name = crate::index::fulltext_index_name(field_name);
+        let idx_name = collection.fulltext_index_for_query(field_name)?;
         let ft_index = index_manager
             .get_index(&idx_name)
             .and_then(|idx| idx.as_fulltext())

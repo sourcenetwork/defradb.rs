@@ -52,10 +52,10 @@ const JSON_FIELDS: &[&str] = &["document", "variables", "resultTypes"];
 const JSON_LISTS: &[&str] = &["documents", "children"];
 
 /// Fields of the shared types that are optional.
-const OPTIONAL_SHARED: &[&str] = &["ordered", "vector", "value", "Lenses"];
+const OPTIONAL_SHARED: &[&str] = &["ordered", "vector", "fulltext", "value", "Lenses"];
 
 /// Fields of the shared types that hold arbitrary JSON.
-const JSON_SHARED: &[&str] = &["ordered", "vector", "value", "Arguments"];
+const JSON_SHARED: &[&str] = &["ordered", "vector", "fulltext", "value", "Arguments"];
 
 fn snake(name: &str) -> String {
     let mut out = String::new();
@@ -162,7 +162,7 @@ fn shared_literal(ty: &str, v: &Value, used: &mut Used, indent: usize) -> String
         out.push_str(&format!("{inner}{name}: {expr},\n"));
     }
     let optional: &[&str] = match ty {
-        "IndexSpec" => &["ordered", "vector"],
+        "IndexSpec" => &["ordered", "vector", "fulltext"],
         "Lens" => &["Lenses"],
         "Filter" => &["value"],
         _ => &[],
@@ -635,4 +635,25 @@ pub fn file_header(
 
 pub fn function_name(loaded: &Loaded) -> String {
     names::test_fn(loaded)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{shared_literal, Used};
+
+    #[test]
+    fn fulltext_configuration_emits_optional_json() {
+        let render = |fulltext| {
+            shared_literal(
+                "IndexSpec",
+                &json!({ "fulltext": fulltext }),
+                &mut Used::default(),
+                0,
+            )
+        };
+        assert!(render(json!(true)).contains("fulltext: Some(json!(true)),"));
+        assert!(render(json!({ "K1": 1.4 })).contains(r#"fulltext: Some(json!({ "K1": 1.4 })),"#));
+    }
 }
