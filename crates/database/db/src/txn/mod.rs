@@ -183,7 +183,7 @@ pub struct DbTxn<S: Store> {
     /// loads with the same definition reuses the cached handle's decoded state.
     shared_collections: Option<Arc<crate::collection::epoch::EpochedCollections>>,
     /// Where a commit that owes a deferred index asks for its drain.
-    deferred_drains: Option<crate::index::deferred::DrainRequests>,
+    owed_requests: Option<crate::owed::Requests>,
     statement_savepoint: Option<StatementSavepoint>,
     /// How many relationship changes owed to an external ACP provider this
     /// transaction has staged (see [`acp::outbox`]). Made when the first one
@@ -263,7 +263,7 @@ impl<S: Store> DbTxn<S> {
             catalog: Catalog::new(),
             vector_codes,
             shared_collections: None,
-            deferred_drains: None,
+            owed_requests: None,
             statement_savepoint: None,
             owed_staged: regolith::sync::OnceCell::new(),
             observed_owners: regolith::sync::OnceCell::new(),
@@ -300,16 +300,13 @@ impl<S: Store> DbTxn<S> {
         &self.vector_codes
     }
 
-    pub(crate) fn with_deferred_drains(
-        mut self,
-        drains: crate::index::deferred::DrainRequests,
-    ) -> Self {
-        self.deferred_drains = Some(drains);
+    pub(crate) fn with_owed_requests(mut self, drains: crate::owed::Requests) -> Self {
+        self.owed_requests = Some(drains);
         self
     }
 
-    pub(crate) fn deferred_drains(&self) -> Option<&crate::index::deferred::DrainRequests> {
-        self.deferred_drains.as_ref()
+    pub(crate) fn owed_requests(&self) -> Option<&crate::owed::Requests> {
+        self.owed_requests.as_ref()
     }
 
     pub(crate) fn with_shared_collections(

@@ -247,8 +247,8 @@ pub struct DB<S: Store> {
     pub(crate) collections: Arc<crate::collection::epoch::EpochedCollections>,
     /// PQ codes of resident-codes DiskANN indexes, shared by every search.
     pub(crate) vector_codes: Arc<crate::index::vector::engine::diskann::CodeCaches>,
-    /// The deferred indexes a commit owes a drain.
-    pub(crate) deferred_drains: crate::index::deferred::DrainRequests,
+    /// Work commits owe, and how it stands (`crate::owed`).
+    pub(crate) owed: crate::owed::Owed,
     document_projector: regolith::sync::OnceCell<Arc<dyn datastore::DocumentMutationProjector>>,
     /// The actor and document ACP the installed projector was bound to.
     projection_binding: regolith::sync::OnceCell<ProjectionBinding>,
@@ -357,7 +357,7 @@ impl<S: Store> DB<S> {
             closed: AtomicBool::new(false),
             closing: regolith::sync::Event::new(),
             commit_fences: Arc::default(),
-            deferred_drains: Default::default(),
+            owed: Default::default(),
             collections: Arc::new(crate::collection::epoch::EpochedCollections::new(
                 crate::collection::CollectionMap::default(),
             )),
@@ -435,7 +435,7 @@ impl<S: Store> DB<S> {
             closed: AtomicBool::new(false),
             closing: regolith::sync::Event::new(),
             commit_fences: Arc::default(),
-            deferred_drains: Default::default(),
+            owed: Default::default(),
             collections: Arc::new(crate::collection::epoch::EpochedCollections::new(
                 crate::collection::CollectionMap::default(),
             )),
@@ -836,7 +836,7 @@ impl<S: Store> DB<S> {
         }
         DbTxn::of_database(basic_txn, self.vector_codes.clone())
             .with_shared_collections(Arc::clone(&self.collections))
-            .with_deferred_drains(self.deferred_drains.clone())
+            .with_owed_requests(self.owed.requests.clone())
     }
 
     /// Install a trusted host projection before the database serves requests.

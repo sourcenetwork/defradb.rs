@@ -1,0 +1,80 @@
+//! The targets asked to drain once the writes that owe them commit.
+
+use std::sync::Arc;
+
+use rapidhash::fast::RandomState;
+use rapidhash::{HashSetExt, RapidHashSet};
+use regolith::sync::{HopscotchMap, Notify};
+
+use super::Target;
+
+/// The drains a database owes, shared by every handle of it.
+#[derive(Clone)]
+pub struct Requests(Arc<Inner>);
+
+struct Inner {
+    /// Keyed by target, so it never holds more entries than there are
+    /// targets, however many commits ask.
+    asked: HopscotchMap<Target, (), RandomState>,
+    wake: Notify,
+}
+
+impl Default for Requests {
+    fn default() -> Self {
+        Self(Arc::new(Inner {
+            asked: HopscotchMap::with_hasher(RandomState::default()),
+            wake: Notify::default(),
+        }))
+    }
+}
+
+impl Requests {
+    pub(crate) fn request(&self, target: Target) {
+        self.0.asked.insert(target, ());
+        self.0.wake.notify_one();
+    }
+
+    /// Keeps `target` for a later pass without waking the drain.
+    pub(crate) fn defer(&self, target: Target) {
+        self.0.asked.insert(target, ());
+    }
+
+    /// Waits until a drain is asked for.
+    pub(crate) async fn requested(&self) {
+        self.0.wake.notified().await;
+    }
+
+    /// Every target asked for since the last take.
+    pub(crate) fn take(&self) -> RapidHashSet<Target> {
+        let mut targets = RapidHashSet::new();
+        for target in self.asked() {
+            if self.0.asked.remove(&target).is_some() {
+                targets.insert(target);
+            }
+        }
+        targets
+    }
+
+    /// Takes `target` alone, if it was asked for.
+    pub(crate) fn take_one(&self, target: Target) -> RapidHashSet<Target> {
+        let mut targets = RapidHashSet::new();
+        if self.0.asked.remove(&target).is_some() {
+            targets.insert(target);
+        }
+        targets
+    }
+
+    /// The targets asked for now, left in place.
+    pub(crate) fn asked(&self) -> Vec<Target> {
+        self.0.asked.keys().collect()
+    }
+
+    /// How many targets wait for a drain.
+    pub fn len(&self) -> usize {
+        self.0.asked.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}

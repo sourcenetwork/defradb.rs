@@ -367,7 +367,7 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
         })?;
         let index_manager = index_manager
             .with_vector_caches(self.db.vector_codes())
-            .with_drains(Some(&self.db.deferred_drains));
+            .with_drains(Some(&self.db.owed.requests));
         let result: query::error::Result<(Document, usize, Cid, Bytes, Option<(Cid, Bytes)>)> =
             async {
                 let stores = WriteStores {

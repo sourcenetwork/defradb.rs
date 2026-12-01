@@ -15,7 +15,6 @@ use schema::{
     CollectionVersion, FullTextIndexDescription, IndexDescription, IndexKind,
     IndexedFieldDescription, OrderedIndexDescription, VectorIndexDescription,
 };
-use std::sync::atomic::AtomicBool;
 use storage::corekv::Key;
 use storage::index::FullTextIndex;
 
@@ -163,11 +162,9 @@ pub struct IndexManager {
     indexes: RapidHashMap<String, IndexType>,
     /// The node's CRDT types, which say whether an index is deferred.
     crdts: crdt::Crdts,
-    /// Where a commit that owes a deferred index asks for its drain.
-    drains: Option<crate::index::deferred::DrainRequests>,
-    /// The indexes this manager already asked a drain for. A manager lives
-    /// for one transaction attempt, so one commit callback per index is enough.
-    asked: Box<[(u32, AtomicBool)]>,
+    /// Where a commit that owes a deferred index asks for its drain. A
+    /// manager lives for one transaction attempt, so its asks do too.
+    asks: Option<crate::owed::Asks>,
 }
 
 impl IndexManager {
@@ -201,22 +198,21 @@ impl IndexManager {
             collection_id: String::new(),
             indexes: RapidHashMap::new(),
             crdts: crdt::Crdts::default(),
-            drains: None,
-            asked: Box::default(),
+            asks: None,
         }
     }
 
     /// Asks `drains` for a drain of each deferred index a write owes.
-    pub fn with_drains(mut self, drains: Option<&crate::index::deferred::DrainRequests>) -> Self {
-        self.drains = drains.cloned();
-        self.asked = match drains {
-            Some(_) => self
-                .indexes
-                .values()
-                .map(|index| (index.description().id, AtomicBool::new(false)))
-                .collect(),
-            None => Box::default(),
-        };
+    pub fn with_drains(mut self, drains: Option<&crate::owed::Requests>) -> Self {
+        let short_id = self.collection_short_id;
+        self.asks = drains.map(|requests| {
+            crate::owed::Asks::new(
+                requests.clone(),
+                self.indexes
+                    .values()
+                    .map(|index| crate::index::deferred::target(short_id, index.description().id)),
+            )
+        });
         self
     }
 

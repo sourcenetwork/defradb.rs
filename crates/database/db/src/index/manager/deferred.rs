@@ -1,15 +1,12 @@
 //! The writes of a deferred index (`crate::index::deferred`).
 
-use std::sync::atomic::Ordering;
-
 use datastore::NamespaceView;
 use document::NormalValue;
 use schema::{CollectionVersion, IndexDescription};
-use storage::corekv::OnCommit;
 use storage::keys::{index_pending_log, index_position_key};
 
 use super::{IndexManager, IndexType};
-use crate::index::deferred::{decode_record, encode_record, Frame};
+use crate::index::deferred::{decode_record, encode_record, target, Frame};
 use crate::index::error::{Error, Result};
 
 impl IndexManager {
@@ -17,40 +14,22 @@ impl IndexManager {
         crdt::deferred_index(index, schema, &self.crdts)
     }
 
-    /// Owes `index` an update of the document: a blind append, never a
-    /// conflict. The drain is asked for once the write commits, by one
-    /// callback however many documents the write owes.
+    /// Owes `index` an update of the document (`crate::owed::owe`).
     pub(crate) async fn owe(
         &self,
         datastore: &NamespaceView,
         index: &IndexDescription,
         doc_short_id: u64,
     ) -> Result<()> {
-        datastore
-            .append(
-                &index_pending_log(self.collection_short_id, index.id),
-                &doc_short_id.to_be_bytes(),
-                None,
-            )
-            .await
-            .map_err(Error::Storage)?;
-        if let Some(drains) = self.drains.as_ref().filter(|_| self.first_owe(index.id)) {
-            let (drains, target) = (drains.clone(), (self.collection_short_id, index.id));
-            datastore
-                .on_commit(OnCommit::Sync(Box::new(move || drains.request(target))))
-                .await
-                .map_err(Error::Storage)?;
-        }
-        Ok(())
-    }
-
-    /// Whether this is the manager's first owe of `index`. An index it was
-    /// not built with always counts as first.
-    fn first_owe(&self, index: u32) -> bool {
-        self.asked
-            .iter()
-            .find(|(id, _)| *id == index)
-            .is_none_or(|(_, asked)| !asked.swap(true, Ordering::Relaxed))
+        crate::owed::owe(
+            datastore,
+            &index_pending_log(self.collection_short_id, index.id),
+            target(self.collection_short_id, index.id),
+            doc_short_id,
+            self.asks.as_ref(),
+        )
+        .await
+        .map_err(Error::Storage)
     }
 
     /// The keys of the entries `index` holds for a document with these values.

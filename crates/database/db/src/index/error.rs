@@ -65,6 +65,15 @@ pub enum Error {
     UpdateIndex { index: String, source: Box<Error> },
 }
 
+impl From<crate::owed::Error> for Error {
+    fn from(error: crate::owed::Error) -> Self {
+        match error {
+            crate::owed::Error::Storage(error) => Error::Storage(error),
+            other => Error::Other(other.to_string()),
+        }
+    }
+}
+
 impl Error {
     /// Whether this is a unique-index rejection, as opposed to a transient
     /// storage failure that should retry.

@@ -140,7 +140,7 @@ where
             collection.crdts(),
         )?
         .with_vector_caches(self.vector_codes())
-        .with_drains(Some(&self.deferred_drains));
+        .with_drains(Some(&self.owed.requests));
         let mut seen = RapidHashSet::new();
         let mut targets = Vec::with_capacity(doc_ids.len());
         let mut aliases_to_delete = RapidHashSet::new();
