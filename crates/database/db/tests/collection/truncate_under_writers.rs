@@ -179,6 +179,10 @@ fn an_unfiltered_truncate_finishes_while_every_attempt_meets_a_writer() {
         db.truncate_collection_as(&RequestContext::ambient(), "U", None)
             .await
             .expect("a truncate whose every attempt meets a writer still finishes");
+        assert!(
+            attempts.load(Ordering::SeqCst) >= 2,
+            "the truncate ran its attempts through the racing store"
+        );
 
         let remaining = AutoCommitFetcher::new(Arc::clone(&writer_db))
             .get_all_with_deleted("U", true)
