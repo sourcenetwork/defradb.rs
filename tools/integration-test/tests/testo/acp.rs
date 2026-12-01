@@ -157,6 +157,7 @@ mod nac {
     mod delete_p2p_replicator;
     mod disable_nac;
     mod disconnect_p2p_peer;
+    mod explain_sources;
     mod get_collection_by_id;
     mod get_collection_by_name;
     mod get_collection_by_version;

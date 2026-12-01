@@ -156,4 +156,31 @@ impl HttpClient {
         })?;
         self.request_json("DELETE", &url, Some(&body)).await
     }
+
+    /// Stage one edge of a node permission's source graph in transaction
+    /// `txn_id`, `POST /api/v0/acp/node/source-permission`: `{"changed": …}`.
+    pub async fn nac_change_source_permission(
+        &self,
+        txn_id: &str,
+        edge: &query::txn::SourcePermission,
+    ) -> Result<JsonValue> {
+        let url = format!("{}/api/v0/acp/node/source-permission", self.base_url);
+        let body = serde_json::to_string(edge)?;
+        let response = self.post_json_text(&url, &body, txn_id).await?;
+        if !response.status().is_success() {
+            return Err(Self::extract_error(response).await);
+        }
+        response.json().await
+    }
+
+    /// Every way `subject` holds each node permission,
+    /// `GET /api/v0/acp/node/explain`.
+    pub async fn nac_explain(&self, subject: &str) -> Result<JsonValue> {
+        let url = format!(
+            "{}/api/v0/acp/node/explain?subject={}",
+            self.base_url,
+            encode(subject)
+        );
+        self.request_json("GET", &url, None).await
+    }
 }
