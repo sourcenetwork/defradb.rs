@@ -278,7 +278,7 @@ impl IndexManager {
         for ft_desc in &schema.fulltext_indexes {
             let desc = fulltext_index_description(ft_desc);
             let idx_name = desc.name.clone();
-            let ft_index = FullTextIndex::try_new(collection_short_id, desc, ft_desc.clone())?;
+            let ft_index = FullTextIndex::new(collection_short_id, desc, ft_desc.clone());
             manager
                 .indexes
                 .insert(idx_name, IndexType::FullText(ft_index));
@@ -426,7 +426,10 @@ impl IndexManager {
         kind: IndexKind,
     ) -> Result<IndexDescription> {
         if let IndexKind::FullText(fulltext) = &kind {
+            #[cfg(not(target_arch = "wasm32"))]
             let errors = fulltext.validation_errors();
+            #[cfg(target_arch = "wasm32")]
+            let errors = fulltext.parameter_errors();
             if !errors.is_empty() {
                 return Err(Error::Other(errors.join("; ")));
             }

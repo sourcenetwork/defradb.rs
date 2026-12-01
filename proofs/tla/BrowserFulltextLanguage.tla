@@ -1,49 +1,58 @@
 ----------------------- MODULE BrowserFulltextLanguage -----------------------
-\* A client opens a full-text index for a language supported by native builds.
-\* Both can open English. The browser must refuse a language it cannot analyze.
-\* Rust owner: crates/engine/storage/src/index/fulltext.rs, FullTextIndex::try_new.
-EXTENDS TLC
+\* A client creates an index, searches its postings, or uses an existing collection.
+\* A missing analyzer stops creation and search, not ordinary collection access.
+\* Rust owners: english_fulltext::check_language and FullTextIndex::{new, try_new, search_scored}.
+\* GraphQL reports missing analyzers through nested_fulltext::check_fulltext_analyzer.
 
-\* The red run disables the language check.
-CONSTANT EnforceLanguage
+\* Red runs turn off one protection at a time.
+CONSTANTS EnforceLanguage, AcceptAlias, KeepCollectionUsable
 
-\* Each state records the build, requested language and result of opening.
-VARIABLES build, language, result
+\* Remember who asked, the name, the operation, and its answer.
+VARIABLES build, language, operation, result
 
-\* Start with either build and one of the two classes of language name.
+\* Start with any request that has not yet received an answer.
 Init ==
-    \* Pick the build that received the request.
+    \* Either kind of build can receive a request.
     /\ build \in {"native", "browser"}
-    \* Pick whether the request names English or another language.
-    /\ language \in {"english", "other"}
-    \* The request has not been answered yet.
+    \* An alias is any name that falls back to English on native.
+    /\ language \in {"english", "alias", "other"}
+    \* Ordinary access includes reading, writing and removing the index.
+    /\ operation \in {"create", "search", "ordinary"}
+    \* Nobody has answered yet.
     /\ result = "pending"
 
-\* Open the index if its analyzer is available, or return an error.
-Open ==
-    \* Answer the request once.
-    /\ result = "pending"
-    \* The check rejects an unavailable analyzer before the index opens.
-    /\ result' = IF EnforceLanguage /\ build = "browser" /\ language = "other"
-                 THEN "error" ELSE "opened"
-    \* Answering never rewrites the request.
-    /\ UNCHANGED <<build, language>>
+\* Only browser requests for a recognized non-English language lack an analyzer.
+Unavailable == build = "browser" /\ language = "other"
 
-\* After opening or rejecting the index, there is no more work.
+\* Answer once, without changing what the client asked for.
+Answer ==
+    \* Do not answer an already completed request again.
+    /\ result = "pending"
+    \* Refuse unavailable analysis, not access to the collection itself.
+    /\ result' = IF (EnforceLanguage /\ Unavailable
+                      /\ (operation # "ordinary" \/ ~KeepCollectionUsable))
+                    \/ (~AcceptAlias /\ build = "browser" /\ language = "alias")
+                 THEN "error" ELSE "ok"
+    \* The request stays the same.
+    /\ UNCHANGED <<build, language, operation>>
+
+\* An answered request stays answered.
 Done ==
-    \* Wait only after returning the result.
+    \* Wait only once there is an answer.
     /\ result # "pending"
-    \* Keep the request and the answer intact.
-    /\ UNCHANGED <<build, language, result>>
+    \* Keep the request and answer intact.
+    /\ UNCHANGED <<build, language, operation, result>>
 
-\* One request runs to completion and then leaves the result in place.
-Next == Open \/ Done
+\* Either answer the request or keep the answer.
+Next == Answer \/ Done
 
-\* No browser index opens without its requested analyzer.
+\* The browser never creates or searches an index without its analyzer.
 BrowserUsesSupportedLanguage ==
-    (build = "browser" /\ result = "opened") => language = "english"
+    (Unavailable /\ operation # "ordinary") => result # "ok"
 
-\* Native indexes and English browser indexes always have an analyzer.
-SupportedLanguageOpens ==
-    result = "error" => (build = "browser" /\ language = "other")
+\* Every supported name, including aliases, works on both builds.
+SupportedLanguageWorks == ~Unavailable => result # "error"
+
+\* An existing index never blocks ordinary use of the collection.
+CollectionStaysUsable == operation = "ordinary" => result # "error"
 =============================================================================

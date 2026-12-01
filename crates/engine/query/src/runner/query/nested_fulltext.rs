@@ -52,6 +52,10 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                             fts,
                             scope_path.len(),
                         ) {
+                            #[cfg(target_arch = "wasm32")]
+                            for target_field in &fts.target_fields {
+                                Self::check_fulltext_analyzer(&current_collection, target_field)?;
+                            }
                             continue;
                         }
 
@@ -73,6 +77,10 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                                     }
                                 }
                                 Err(error @ QueryError::FullTextIndexNotReady { .. }) => {
+                                    return Err(error);
+                                }
+                                #[cfg(target_arch = "wasm32")]
+                                Err(error @ QueryError::FullTextAnalyzerUnavailable(_)) => {
                                     return Err(error);
                                 }
                                 Err(_) => {}
@@ -178,6 +186,8 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         }
 
         let leaf_field = path_segments[path_segments.len() - 1];
+        #[cfg(target_arch = "wasm32")]
+        Self::check_fulltext_analyzer(&current_collection, leaf_field)?;
         let mut scores = fetcher
             .search_fulltext_scored(&current_collection.name, leaf_field, query)
             .await?;
@@ -197,6 +207,25 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         }
 
         Ok(scores)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn check_fulltext_analyzer(collection: &CollectionVersion, field: &str) -> Result<()> {
+        let fulltext = collection
+            .fulltext_indexes
+            .iter()
+            .chain(
+                collection
+                    .indexes
+                    .iter()
+                    .filter_map(schema::IndexDescription::fulltext),
+            )
+            .find(|index| index.field_name == field);
+        if let Some(index) = fulltext {
+            storage::index::english_fulltext::check_language(&index.language)
+                .map_err(QueryError::FullTextAnalyzerUnavailable)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn should_defer_relation_scoped_fulltext(

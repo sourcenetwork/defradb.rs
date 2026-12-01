@@ -29,10 +29,12 @@ Compatible with Go DefraDB v1.0.0-rc1. Full feature parity across CLI, HTTP API 
 - **FFI bindings** — C-compatible static library for embedding in Go and other languages
 - **Docker** — multi-arch images at `ghcr.io/sourcenetwork/defradb-rs`
 
-The browser build selects `storage/fts-english` for BM25 stemming and stop
-words. English is the `@fulltext` default, so schemas that omit `language`
-work in the browser. Browser builds reject indexes that specify another
-language. Native builds retain all their existing languages.
+The browser ships English BM25 stemming and stop words. It accepts the
+`@fulltext` default and any name that native builds resolve to English, such
+as `en`. Existing non-English indexes do not block ordinary browser reads
+or writes, but their postings are neither searchable nor maintained there.
+Drop and recreate an index with English to search it in a browser, or rebuild
+it on a native build to use its original analyzer.
 
 ## Building
 

@@ -525,9 +525,11 @@ Native and browser BM25 match `running` with `runs` on an English full-text fiel
 # `defra.bm25.browser_language`: Full-text language support by target
 
 - **Parents:** ["defra.bm25"]
-- **Scenarios:** ["query::bm25::simple::native_fulltext_retains_spanish_analysis"]
+- **Scenarios:** ["query::bm25::simple::native_fulltext_retains_spanish_analysis", "query::bm25::simple::english_fallback_names_use_english_analysis"]
 
-Browser full-text indexes support English. `english` is matched case-insensitively. Creating a browser full-text index with another language fails with `unsupported browser full-text language '<language>'; use 'english'`. Native full-text indexes retain their multilingual support.
+Browser full-text indexes accept every name that native resolves to English, including `en` and unrecognized names. Creating a browser full-text index with a recognized non-English language fails with `unsupported browser full-text language '<language>'; use 'english'`. Native full-text indexes retain their multilingual support.
+
+Existing non-English indexes do not prevent ordinary browser reads, writes, replication, or index removal. The browser does not maintain their postings. BM25 queries targeting those indexed fields fail with `fulltext search error: unsupported browser full-text language '<language>'; use 'english'`. Rebuild those indexes before using their postings on a build with the corresponding analyzer.
 
 # `defra.bm25.score`: Matching documents score above zero
 

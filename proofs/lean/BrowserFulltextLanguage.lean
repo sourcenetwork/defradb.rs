@@ -1,39 +1,44 @@
 /-!
-A full-text index asks for one of the languages native builds already support.
-The browser ships an English analyzer. A browser index using another language
-must never open with a different analyzer.
-
-Rust owner: crates/engine/storage/src/index/fulltext.rs, FullTextIndex::try_new.
+A name picks an analyzer. Native has all the analyzers; the browser only has
+English. An unavailable analyzer must not be replaced with the wrong one.
+Rust owners: fulltext::parse_language, english_fulltext::check_language and
+FullTextIndex::{new, try_new, search_scored} in crates/engine/storage/src/index/.
 -/
 namespace BrowserFulltextLanguage
 
--- The language name is recognized by the native tokenizer.
-inductive Language where
+-- Distinguish a literal English name, a fallback name and a recognized non-English name.
+inductive LanguageName where
+  | english
+  | alias
+  | other
+
+-- The analyzer is English or the specific non-English analyzer requested.
+inductive Analyzer where
   | english
   | other
 
--- A browser can open an English index. Native can open either kind.
-def openIndex (browser : Bool) (language : Language) : Option Language :=
-  match browser, language with
-  | true, .other => none
-  | _, language => some language
+-- Native maps both kinds of English name to the same analyzer.
+def nativeAnalyzer : LanguageName → Analyzer
+  | .english | .alias => .english
+  | .other => .other
 
--- Opening an index always uses the language it requested.
-theorem usesRequestedLanguage (browser : Bool) (language actual : Language)
-    (opened : openIndex browser language = some actual) : language = actual := by
-  cases browser <;> cases language <;> cases opened <;> rfl
+-- The browser has the native analyzer exactly when it is English.
+def browserAnalyzer (language : LanguageName) : Option Analyzer :=
+  match nativeAnalyzer language with
+  | .english => some .english
+  | .other => none
 
--- English opens on every build.
-theorem englishOpens (browser : Bool) :
-    openIndex browser .english = some .english := by
-  cases browser <;> rfl
+-- When the browser can analyze a name, it uses the same analyzer as native.
+theorem usesNativeAnalyzer (language : LanguageName) (actual : Analyzer)
+    (available : browserAnalyzer language = some actual) : nativeAnalyzer language = actual := by
+  cases language <;> cases available <;> rfl
 
--- The browser refuses an index with an unavailable analyzer.
-theorem browserRefusesOther : openIndex true .other = none := rfl
+-- Every name native treats as English works in the browser.
+theorem englishNamesWork (language : LanguageName)
+    (english : nativeAnalyzer language = .english) : browserAnalyzer language = some .english := by
+  simp [browserAnalyzer, english]
 
--- Native preserves the requested analyzer.
-theorem nativeOpens (language : Language) :
-    openIndex false language = some language := by
-  cases language <;> rfl
+-- A browser does not analyze a non-English index with a fallback tokenizer.
+theorem browserRefusesOther : browserAnalyzer .other = none := rfl
 
 end BrowserFulltextLanguage

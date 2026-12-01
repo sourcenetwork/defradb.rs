@@ -336,6 +336,13 @@ impl FullTextIndexDescription {
                 LANGUAGES.join(", ")
             ));
         }
+        errors.extend(self.parameter_errors());
+        errors
+    }
+
+    /// Validate scoring parameters independently of the build's language policy.
+    pub fn parameter_errors(&self) -> Vec<String> {
+        let mut errors = Vec::new();
         if !self.k1.is_finite() || self.k1 <= 0.0 {
             errors.push("full-text k1 must be finite and greater than zero".to_string());
         }

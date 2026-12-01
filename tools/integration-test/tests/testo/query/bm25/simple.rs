@@ -250,3 +250,36 @@ fn native_fulltext_retains_spanish_analysis() {
         ],
     );
 }
+
+#[test]
+#[mantra_macros::req_test("defra.bm25.browser_language")]
+fn english_fallback_names_use_english_analysis() {
+    case(
+        integration_test::scenario_id!(),
+        vec![
+            AddCollection {
+                sdl: r#"type Article {
+                    title: String @fulltext(language: "en")
+                    body: String @fulltext(language: "English ")
+                    category: String @fulltext(language: "unknown")
+                }"#
+                .into(),
+                ..Default::default()
+            }
+            .into(),
+            article("The athlete is running", "The athlete is running"),
+            request(
+                r#"{ Article {
+                    alias: BM25(query: "runs", fields: ["title"])
+                    trailingSpace: BM25(query: "runs", fields: ["body"])
+                    fallback: BM25(query: "tech", fields: ["category"])
+                    stop: BM25(query: "the", fields: ["title", "body"])
+                } }"#,
+                json!({ "Article": [{
+                    "alias": m::positive(), "trailingSpace": m::positive(),
+                    "fallback": m::positive(), "stop": 0.0
+                }] }),
+            ),
+        ],
+    );
+}

@@ -34,6 +34,8 @@
 
 #[cfg(target_arch = "wasm32")]
 pub mod english_fulltext;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod english_fulltext;
 mod eq_iterator;
 mod fulltext;
 mod in_iterator;

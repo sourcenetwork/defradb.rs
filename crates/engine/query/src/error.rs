@@ -247,6 +247,10 @@ pub enum QueryError {
     #[error("fulltext index for field '{field}' is not ready on collection '{collection}'")]
     FullTextIndexNotReady { field: String, collection: String },
 
+    #[cfg(target_arch = "wasm32")]
+    #[error("fulltext search error: {0}")]
+    FullTextAnalyzerUnavailable(storage::corekv::Error),
+
     /// Schema validation error
     #[error("schema error: {0}")]
     Schema(#[from] schema::SchemaError),
@@ -326,6 +330,8 @@ impl QueryError {
     /// budget is not: the same request may succeed later.
     pub fn is_invalid_request(&self) -> bool {
         match self {
+            #[cfg(target_arch = "wasm32")]
+            Self::FullTextAnalyzerUnavailable(_) => true,
             Self::Parse(_)
             | Self::UnknownMutationCollection(_)
             | Self::UnsupportedFieldType(_)

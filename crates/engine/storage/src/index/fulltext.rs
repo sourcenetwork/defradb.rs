@@ -18,7 +18,7 @@ use rapidhash::{HashMapExt, RapidHashMap};
 use schema::{FullTextIndexDescription, IndexDescription};
 
 #[cfg(target_arch = "wasm32")]
-use super::english_fulltext::{check_language, EnglishTokenizer as FullTextTokenizer};
+use super::english_fulltext::EnglishTokenizer as FullTextTokenizer;
 use super::validate_doc_short_id;
 use super::CollectionIndex;
 use crate::corekv::{IterOptions, MaybeSend, Reader, Result, Writer};
@@ -28,28 +28,41 @@ const METADATA_PREFIX: u8 = 0xff;
 const STATS_SHARD_TAG: u8 = b's';
 const STATS_SHARD_HASH: u64 = 0x9e37_79b9_7f4a_7c15;
 
-/// Map a language string to the bm25 crate's Language enum.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn parse_language(lang: &str) -> Language {
-    match lang.to_lowercase().as_str() {
-        "arabic" => Language::Arabic,
-        "danish" => Language::Danish,
-        "dutch" => Language::Dutch,
-        "french" => Language::French,
-        "german" => Language::German,
-        "greek" => Language::Greek,
-        "hungarian" => Language::Hungarian,
-        "italian" => Language::Italian,
-        "norwegian" => Language::Norwegian,
-        "portuguese" => Language::Portuguese,
-        "romanian" => Language::Romanian,
-        "russian" => Language::Russian,
-        "spanish" => Language::Spanish,
-        "swedish" => Language::Swedish,
-        "tamil" => Language::Tamil,
-        "turkish" => Language::Turkish,
-        _ => Language::English,
-    }
+macro_rules! language_names {
+    ($($name:literal => $variant:ident),+ $(,)?) => {
+        #[cfg(not(target_arch = "wasm32"))]
+        pub fn parse_language(lang: &str) -> Language {
+            match lang.to_lowercase().as_str() {
+                $($name => Language::$variant,)+
+                _ => Language::English,
+            }
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        pub(super) fn is_english(lang: &str) -> bool {
+            lang.eq_ignore_ascii_case("english")
+                || !matches!(lang.to_lowercase().as_str(), $($name)|+)
+        }
+    };
+}
+
+language_names! {
+    "arabic" => Arabic,
+    "danish" => Danish,
+    "dutch" => Dutch,
+    "french" => French,
+    "german" => German,
+    "greek" => Greek,
+    "hungarian" => Hungarian,
+    "italian" => Italian,
+    "norwegian" => Norwegian,
+    "portuguese" => Portuguese,
+    "romanian" => Romanian,
+    "russian" => Russian,
+    "spanish" => Spanish,
+    "swedish" => Swedish,
+    "tamil" => Tamil,
+    "turkish" => Turkish,
 }
 
 /// A BM25 full-text search index.
@@ -60,18 +73,23 @@ pub struct FullTextIndex {
     collection_short_id: u32,
     desc: IndexDescription,
     ft_desc: FullTextIndexDescription,
+    #[cfg(not(target_arch = "wasm32"))]
     tokenizer: FullTextTokenizer,
+    #[cfg(target_arch = "wasm32")]
+    tokenizer: Option<FullTextTokenizer>,
 }
 
 impl FullTextIndex {
-    #[cfg(not(target_arch = "wasm32"))]
+    /// Load an existing index. A browser can retain and drop indexes it cannot analyze.
     pub fn new(
         collection_short_id: u32,
         desc: IndexDescription,
         ft_desc: FullTextIndexDescription,
     ) -> Self {
-        let lang = parse_language(&ft_desc.language);
-        let tokenizer = FullTextTokenizer::new(lang);
+        #[cfg(not(target_arch = "wasm32"))]
+        let tokenizer = FullTextTokenizer::new(parse_language(&ft_desc.language));
+        #[cfg(target_arch = "wasm32")]
+        let tokenizer = is_english(&ft_desc.language).then(FullTextTokenizer::default);
         Self {
             collection_short_id,
             desc,
@@ -80,24 +98,30 @@ impl FullTextIndex {
         }
     }
 
+    /// Construct a new index only if this build can maintain it.
     pub fn try_new(
         collection_short_id: u32,
         desc: IndexDescription,
         ft_desc: FullTextIndexDescription,
     ) -> Result<Self> {
+        let index = Self::new(collection_short_id, desc, ft_desc);
+        #[cfg(target_arch = "wasm32")]
+        index.tokenizer()?;
+        Ok(index)
+    }
+
+    fn tokenizer(&self) -> Result<&FullTextTokenizer> {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            Ok(Self::new(collection_short_id, desc, ft_desc))
+            Ok(&self.tokenizer)
         }
 
         #[cfg(target_arch = "wasm32")]
         {
-            check_language(&ft_desc.language)?;
-            Ok(Self {
-                collection_short_id,
-                desc,
-                ft_desc,
-                tokenizer: FullTextTokenizer::default(),
+            self.tokenizer.as_ref().ok_or_else(|| {
+                crate::corekv::Error::UnsupportedBrowserFulltextLanguage(
+                    self.ft_desc.language.clone(),
+                )
             })
         }
     }
@@ -155,13 +179,13 @@ impl FullTextIndex {
     }
 
     /// Tokenize text and return term frequencies.
-    fn tokenize_with_freqs(&self, text: &str) -> RapidHashMap<String, u32> {
-        let tokens = self.tokenizer.tokenize(text);
+    fn tokenize_with_freqs(&self, text: &str) -> Result<RapidHashMap<String, u32>> {
+        let tokens = self.tokenizer()?.tokenize(text);
         let mut freqs = RapidHashMap::new();
         for token in tokens {
             *freqs.entry(token).or_insert(0u32) += 1;
         }
-        freqs
+        Ok(freqs)
     }
 
     fn decode_stats(value: Option<Bytes>) -> (u64, u64) {
@@ -245,7 +269,7 @@ impl FullTextIndex {
         doc_short_id: u64,
         text: &str,
     ) -> Result<u64> {
-        let freqs = self.tokenize_with_freqs(text);
+        let freqs = self.tokenize_with_freqs(text)?;
         let field_len = freqs.values().sum::<u32>() as u64;
         for (term, freq) in &freqs {
             let key = self.posting_key(term, doc_short_id);
@@ -264,7 +288,7 @@ impl FullTextIndex {
         doc_short_id: u64,
         text: &str,
     ) -> Result<u64> {
-        let freqs = self.tokenize_with_freqs(text);
+        let freqs = self.tokenize_with_freqs(text)?;
         let field_len = freqs.values().sum::<u32>() as u64;
         for term in freqs.keys() {
             let key = self.posting_key(term, doc_short_id);
@@ -280,7 +304,7 @@ impl FullTextIndex {
         txn: &R,
         query: &str,
     ) -> Result<Vec<(u64, Vec<(String, u32, u64)>)>> {
-        let query_terms = self.tokenizer.tokenize(query);
+        let query_terms = self.tokenizer()?.tokenize(query);
         let mut doc_postings: RapidHashMap<u64, Vec<(String, u32, u64)>> = RapidHashMap::new();
 
         for term in &query_terms {
@@ -343,7 +367,7 @@ impl FullTextIndex {
         txn: &R,
         query: &str,
     ) -> Result<RapidHashMap<u64, f64>> {
-        let query_terms = self.tokenizer.tokenize(query);
+        let query_terms = self.tokenizer()?.tokenize(query);
         if query_terms.is_empty() {
             return Ok(RapidHashMap::new());
         }
@@ -413,6 +437,10 @@ impl CollectionIndex for FullTextIndex {
         doc_short_id: u64,
         values: &[NormalValue],
     ) -> Result<()> {
+        #[cfg(target_arch = "wasm32")]
+        if self.tokenizer.is_none() {
+            return Ok(());
+        }
         validate_doc_short_id(doc_short_id, &self.desc.name)?;
         let text = Self::extract_text(values);
         if text.is_empty() {
@@ -430,6 +458,10 @@ impl CollectionIndex for FullTextIndex {
         old_values: &[NormalValue],
         new_values: &[NormalValue],
     ) -> Result<()> {
+        #[cfg(target_arch = "wasm32")]
+        if self.tokenizer.is_none() {
+            return Ok(());
+        }
         validate_doc_short_id(doc_short_id, &self.desc.name)?;
         let old_text = Self::extract_text(old_values);
         let new_text = Self::extract_text(new_values);
@@ -463,6 +495,10 @@ impl CollectionIndex for FullTextIndex {
         doc_short_id: u64,
         values: &[NormalValue],
     ) -> Result<()> {
+        #[cfg(target_arch = "wasm32")]
+        if self.tokenizer.is_none() {
+            return Ok(());
+        }
         validate_doc_short_id(doc_short_id, &self.desc.name)?;
         let text = Self::extract_text(values);
         if text.is_empty() {

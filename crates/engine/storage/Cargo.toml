@@ -60,21 +60,20 @@ hex = "0.4"
 [features]
 # regolith is the only backend, on every target, so there is nothing here to
 # select between. `wasm` marks the browser build, not a different store.
-default = ["fts-english"]
-wasm = ["fts-english"]
-fts-english = ["dep:deunicode", "dep:rust-stemmers", "dep:stop-words", "dep:unicode-segmentation"]
+default = []
+wasm = []
 # The backend conformance suite (`backends::test_suite`), for a test that
 # links the library.
 test-suite = []
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 uuid = { workspace = true, features = ["v4", "js"] }
-deunicode = { version = "1.6", optional = true }
-rust-stemmers = { version = "1.2", optional = true }
-unicode-segmentation = { version = "1.12", optional = true }
+deunicode = "1.6"
+rust-stemmers = "1.2"
+unicode-segmentation.workspace = true
 
 [build-dependencies]
-stop-words = { version = "0.9", default-features = false, features = ["nltk"], optional = true }
+stop-words = { version = "0.9", default-features = false, features = ["nltk"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 bm25 = { workspace = true, features = ["default_tokenizer"] }
@@ -84,6 +83,9 @@ futures.workspace = true
 crypto = { path = "../../foundation/crypto" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+deunicode = "1.6"
+rust-stemmers = "1.2"
+unicode-segmentation.workspace = true
 regolith = { workspace = true, features = ["testing"] }
 # The crate's own conformance suite, for its integration test.
 storage = { path = ".", features = ["test-suite"] }
