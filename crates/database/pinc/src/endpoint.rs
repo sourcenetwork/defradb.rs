@@ -325,7 +325,10 @@ pub(super) struct Node<H: Hosted + 'static> {
     pub(super) fetch_stats: Arc<FetchStats>,
 }
 
-impl<H: Hosted + 'static> Node<H> {
+impl<H> Node<H>
+where
+    H: Hosted + 'static,
+{
     /// An id for a message pinc gives none to yet: a counter, unique on this
     /// node, rather than a random UUID per message.
     pub(super) fn next_message_id(&self) -> MessageId {
