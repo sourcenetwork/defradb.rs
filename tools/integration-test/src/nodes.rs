@@ -45,6 +45,8 @@ pub struct NodeSpec {
     /// The collection whose reads the node's app read validator refuses; the
     /// node runs on iroh, the only transport that takes access hooks.
     pub refused_reads: Option<String>,
+    /// The model URL the node embeds with when an `@embedding` gives none.
+    pub embedding_url: Option<String>,
     /// The node's connection manager, if not the default.
     pub connection_manager: Option<crate::actions::ConnectionManagerSpec>,
     /// The `resolv.conf` text the node's libp2p DNS layers read in place of
@@ -464,6 +466,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
     }
     if let Some(retries) = spec.max_txn_retries {
         builder = builder.with_max_txn_retries(retries);
+    }
+    if let Some(url) = &spec.embedding_url {
+        builder = builder.with_embedding_url(url.clone());
     }
     if let Some(gate) = &spec.index_gate {
         builder = builder.with_index_build_gate(gate.clone());

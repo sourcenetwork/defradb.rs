@@ -127,7 +127,7 @@ For a chunk document of an existing article, updating it or deleting it fails wi
 
 Every write to an `Article` writes, replaces or removes its chunks in the same transaction, and `Article__body_chunk` shows exactly the chunks of the current text: a chunk the new text no longer uses is deleted, so storage follows the size of the text, not the number of edits.
 
-A chunk's `sourceCID` is the CID of the `body` commit that set the text it was first cut from, and it is part of the chunk's `_docID`. A chunk the next text still uses keeps its document, so it keeps that `sourceCID`. While the `body` history has one head, a new chunk names that head. When edits made apart leave several heads, every chunk moves to the winning one: the head with the highest priority, then the winning text, then the largest CID. So every node that holds the same `body` history holds the same chunk documents, and a text written again is a new commit, so its chunks never take the `_docID` of a deleted one. Chunks with vectors and chunks of an encrypted text don't move, since a merge can't make them.
+A chunk's `sourceCID` is the CID of the `body` commit that set the text it was first cut from. A chunk's `_docID` is made from its article's docID, its `sourceCID` and its text, never from its vector, so every node that holds that commit gives the chunk the same `_docID` whatever its model answers. A chunk of an encrypted text is the exception: another node can't read its fields, so its `_docID` comes from its first block, vector included. A chunk the next text still uses keeps its document, so it keeps that `sourceCID`. While the `body` history has one head, a new chunk names that head. When edits made apart leave several heads, every chunk moves to the winning one: the head with the highest priority, then the winning text, then the largest CID. So every node that holds the same `body` history holds the same chunk documents, and a text written again is a new commit, so its chunks never take the `_docID` of a deleted one. Chunks with vectors and chunks of an encrypted text don't move, since a merge can't make them.
 
 # `defra.chunk.write.graphql`: GraphQL create, update and delete keep the chunks exact
 
@@ -184,6 +184,13 @@ A GraphQL subscription on `Article__body_chunk { text }` gets one event for each
 - **Scenarios:** ["chunk::write_cleanup::an_edit_deletes_the_chunks_it_no_longer_uses", "chunk::write_cleanup::a_null_text_deletes_every_chunk"]
 
 An article with a three-paragraph body about `rivers` has three chunk documents with one `sourceCID`. Updating the body to its first paragraph followed by two paragraphs about `mountains` keeps the first paragraph's chunk with its `_docID` and `sourceCID`, deletes the other two, and makes two `mountains` chunks whose `sourceCID` is another one, shared by both. Updating the body to null then leaves no chunk document.
+
+# `defra.chunk.write.repeated_paragraph`: A paragraph written twice is one chunk
+
+- **Parents:** ["defra.chunk.write"]
+- **Scenarios:** ["chunk::write_repeated_paragraph::a_paragraph_written_twice_is_one_chunk"]
+
+A chunk is named by its text, not by where the text holds it. An article whose body holds one paragraph, another paragraph, the first paragraph again and a last paragraph has three chunk documents: the repeated paragraph has one, with one `_docID`. Updating the body to drop the second copy keeps all three chunk documents with their `_docID`s.
 
 # `defra.chunk.write.revert`: Changing a text back makes its deleted chunks again
 
@@ -452,7 +459,14 @@ Replacing the model of `/Article__body_chunk/VectorEmbeddings/0`, or removing it
 - **Parents:** ["defra.chunk.embed"]
 - **Scenarios:** ["chunk::embed_chunks::each_chunk_is_embedded_on_its_own_text"]
 
-Creating an article with four paragraphs asks the model to embed each chunk's text, followed by a newline, once. Every chunk of `Article__body_chunk` then holds the vector the model gave for its text. A chunk's `_docID` is derived from its content, its vector included, so the same text embedded by another model gets another `_docID`.
+Creating an article with four paragraphs asks the model to embed each chunk's text, followed by a newline, once. Every chunk of `Article__body_chunk` then holds the vector the model gave for its text. The vector is no part of the chunk's `_docID` (`defra.chunk.embed.same_id`).
+
+# `defra.chunk.embed.same_id`: Nodes whose models give different vectors name a chunk the same
+
+- **Parents:** ["defra.chunk.embed"]
+- **Scenarios:** ["chunk::embed_same_id::nodes_whose_models_differ_give_a_chunk_the_same_id"]
+
+Two unconnected nodes hold the same `Article`, whose `@embedding` names a model but no URL, so each node embeds with the URL it was started with, and the second node's model answers every vector one higher in each dimension. Both add the same three-paragraph article. Each chunk then has the same `_docID` on both nodes, each with its own node's vector. After the nodes connect and each syncs the article from the other, both show each chunk once, under that `_docID`, with the same vector: of the two, the one whose encoded bytes are greater, here the second node's.
 
 # `defra.chunk.embed.edit`: An edit embeds only the chunks it changes
 
