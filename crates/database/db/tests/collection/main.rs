@@ -12,6 +12,7 @@ mod encrypted_index_concurrent;
 mod map;
 mod name;
 mod part_ids;
+mod prune_history_pages;
 mod purge;
 mod relation_identity;
 mod retriever;
