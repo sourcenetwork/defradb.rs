@@ -65,7 +65,7 @@
 \*   6. shutdown never finishes - LIVE_ShutdownTerminates.
 \*
 \* The Rust code each guard models:
-\*   RedriveInSet    crates/entry-points/defra-node/src/node_acp.rs gate_external_acp: the
+\*   RedriveInSet    crates/entry-points/defra-node/src/assemble.rs assemble: the
 \*                   redrive is a workers::spawn_background task the node pushes
 \*                   into BackgroundTasks, instead of drop(network.spawn(..));
 \*   AwaitServices   crates/foundation/edge/src/task.rs Service::stopped, called by
