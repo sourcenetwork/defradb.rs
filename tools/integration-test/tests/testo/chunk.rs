@@ -24,6 +24,7 @@ mod embed_failure;
 mod embed_kept;
 mod embed_lanes;
 mod embed_patch;
+mod embed_peer_order;
 mod embed_refused;
 mod embed_replicate;
 mod embed_same_id;

@@ -774,8 +774,8 @@ On a node that signs its blocks, the update that writes a chunk's vector is sign
 # `defra.chunk.embed.deferred.peer_order`: A peer drops a vector that arrives after the chunk's delete
 
 - **Parents:** ["defra.chunk.embed.deferred"]
-- **Scenarios:** ["db::merge::chunk_vector_update::a_vector_that_reaches_a_peer_after_the_chunks_delete_is_dropped", "db::merge::chunk_vector_update::a_vector_that_follows_its_chunk_merges_and_may_change", "db::chunk::guard::a_merged_chunk_takes_a_vector_and_no_other_change"]
-- **Scope:** "a database test: testo cannot order one chunk's vector update after its delete on a peer"
+- **Scenarios:** ["chunk::embed_peer_order::a_late_vector_reaches_a_live_chunk_and_brings_no_deleted_one_back", "db::merge::chunk_vector_update::a_vector_that_reaches_a_peer_after_the_chunks_delete_is_dropped", "db::merge::chunk_vector_update::a_vector_that_follows_its_chunk_merges_and_may_change", "db::chunk::guard::a_merged_chunk_takes_a_vector_and_no_other_change"]
+- **Scope:** "the database tests cover what no client can see or write: what a deleted chunk holds, and a change of another field"
 
 A peer that has deleted a chunk, by the writer's delete or by its own merge of the article, drops a later vector update of that chunk: the chunk stays deleted, holds no vector, and is not found by the passage search. A peer that has the chunk live takes its vector update, also when the chunk already holds a vector, since two nodes that wrote the same commit embed its chunks each; the vectors merge by last-writer-wins, and every node ends with the same one. A peer refuses a later update that changes a chunk's `_sourceID`, `text`, `hash` or `sourceCID` with `a chunk cannot change after it is created. Field: <field>`.
 
