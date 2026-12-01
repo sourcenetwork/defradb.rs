@@ -660,18 +660,6 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R
     ) -> Result<JsonValue> {
         let fetcher: Arc<dyn crate::fetcher::DocFetcher> =
             fetcher_override.unwrap_or_else(|| self.fetcher.clone());
-        let prepared = if self.context().dac_bypass()
-            && matches!(
-                mutation.mutation_type,
-                MutationType::Update | MutationType::Delete | MutationType::Upsert
-            ) {
-            // Preparation may have run before this attempt resolved the
-            // caller's bypass, so its target set can be narrower than the
-            // authorized set. Re-select the targets in this attempt.
-            None
-        } else {
-            prepared
-        };
         let mut selected_mutation = mutation.clone();
         let mut authorization = None;
         if let Some(ids) = prepared.and_then(|prepared| prepared.doc_ids.as_ref()) {

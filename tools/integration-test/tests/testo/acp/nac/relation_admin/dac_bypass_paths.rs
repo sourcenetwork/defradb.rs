@@ -234,6 +234,9 @@ fn a_nac_admin_bypasses_dac_on_commits_aggregates_subscriptions_and_writes() {
             .into(),
             request(1, "query { Users { name } }".into(), json!({ "Users": [] })).into(),
         ],
+        // Go's node policy has no `get-collection` relation to grant `READER`:
+        // its NAC refuses the grant with `relation not in resource`.
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
         ..Default::default()
     }
     .execute();
@@ -335,6 +338,69 @@ fn an_anonymous_write_does_not_inherit_a_node_admins_bypass() {
                     r#"mutation { update_Users(filter: {}, input: {name: "Anonymous"}) { name } }"#
                         .into(),
                 expected_data: json!({ "update_Users": [] }),
+                ..Default::default()
+            },
+        )
+        .into_iter()
+        .map(Into::into)
+        .collect(),
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.nac_admin_dac_bypass_paths")]
+fn an_anonymous_explained_write_does_not_inherit_a_node_admins_bypass() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: anonymous_write_actions(
+            Start {
+                enable_nac: true,
+                node_identity_seed: Some(2),
+                default_identity_seed: Some(2),
+                common: seed(1),
+                ..Default::default()
+            },
+            Request {
+                request: r#"mutation @explain(type: execute) { update_Users(filter: {}, input: {name: "Anonymous"}) { name } }"#.into(),
+                // The write ran and updated nothing: under the admin's bypass
+                // it would fail on a target its preparation did not pick, or
+                // rename the document.
+                expected_data: json!({
+                    "explain": {
+                        "executionSuccess": true,
+                        "operationNode": [{
+                            "selectTopNode": {
+                                "selectNode": {
+                                    "filterMatches": 0,
+                                    "iterations": 1,
+                                    "updateNode": {
+                                        "iterations": 1,
+                                        "selectTopNode": {
+                                            "permissionFilterNode": {
+                                                "selectNode": {
+                                                    "filterMatches": 0,
+                                                    "iterations": 1,
+                                                    "scanNode": {
+                                                        "docFetches": 0,
+                                                        "fieldFetches": 0,
+                                                        "indexFetches": 0,
+                                                        "iterations": 1
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        "updates": 0
+                                    }
+                                }
+                            }
+                        }],
+                        "planExecutions": 2,
+                        "sizeOfResult": 1
+                    }
+                }),
                 ..Default::default()
             },
         )

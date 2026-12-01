@@ -250,22 +250,6 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         let mapping = authorized.mapping;
         let resolved_doc_ids = authorized.resolved_doc_ids;
         let acp_filtered_doc_ids = authorized.acp_filtered_doc_ids;
-        let bypass_expanded_targets = self.context().dac_bypass()
-            && matches!(
-                mutation.mutation_type,
-                MutationType::Update | MutationType::Upsert
-            )
-            && prepared_mutation.as_ref().is_some_and(|prepared| {
-                acp_filtered_doc_ids
-                    .as_ref()
-                    .or(resolved_doc_ids.as_ref())
-                    .is_some_and(|ids| ids.iter().any(|id| !prepared.update_targets.contains(id)))
-            });
-        if bypass_expanded_targets {
-            // Preparation ran before the attempt resolved the caller's bypass,
-            // so none of the targets it saw may be used for this attempt.
-            prepared_mutation = None;
-        }
 
         let node_kind = match mutation.mutation_type {
             MutationType::Add => "addNode",
