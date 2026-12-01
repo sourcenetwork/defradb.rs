@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::nodes::NodeSpec;
-use crate::scenario::{Common, Failure, Op};
+use crate::scenario::{Common, Failure, Op, Text};
 use crate::test_case::State;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -29,17 +29,6 @@ pub struct AdmissionSpec {
     /// The most documents one doc sync request may cover; `None` keeps the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_doc_sync_request_doc_ids: Option<usize>,
-}
-
-/// A Rust node's connection manager: it trims to `low_water` once it holds
-/// more than `high_water` connections, sparing those younger than
-/// `grace_period_ms`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ConnectionManagerSpec {
-    pub low_water: u32,
-    pub high_water: u32,
-    pub grace_period_ms: u64,
 }
 
 /// Starts a node. Without options it is a plain in-process node; every option below is one of the corpus's ways to start one.
@@ -99,12 +88,6 @@ pub struct NewNode {
     /// A Rust node with the given admission limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admission: Option<AdmissionSpec>,
-    /// A Rust node with this connection manager.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub connection_manager: Option<ConnectionManagerSpec>,
-    /// A Rust node whose network is iroh rather than libp2p.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub iroh: bool,
     /// A Rust node whose app read validator refuses every read of this
     /// collection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -114,10 +97,6 @@ pub struct NewNode {
     /// rather than loading it from a key it is given.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub registered_identity: bool,
-    /// A Rust node whose libp2p DNS layers read this `resolv.conf` text in
-    /// place of the host's file.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resolv_conf: Option<String>,
     /// A Rust node with no node identity at all, neither one of Go's
     /// `NodeIdentity(i)` nor a key of its own, so it neither signs nor
     /// authenticates as a node.
@@ -132,6 +111,21 @@ pub struct NewNode {
     /// Badger datastore Go DefraDB keeps there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub go_datastore: bool,
+    /// A Rust node naming the process's relaying hub (pinc's relay role) in
+    /// place of its topic-only one, so it reaches the other nodes naming it
+    /// by peer id alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub relay_hub: bool,
+    /// A Rust node whose pinc endpoint binds where `defra-node` binds an
+    /// embedder that names no bind, in place of the harness's loopback one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default_pinc_bind: bool,
+    /// `defradb start` flags (`--peers <addr>`, `--pinc-bind-addr ..`) the
+    /// CLI's loader reads into the node's config, over `go_config` when that
+    /// is set: a Rust node under every client, configured as `defradb start`
+    /// with those flags would be.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub start_args: Vec<Text>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -165,14 +159,14 @@ impl Op for NewNode {
         probe.network = false;
         probe.database_dir = None;
         probe.admission = None;
-        probe.connection_manager = None;
-        probe.resolv_conf = None;
-        probe.iroh = false;
         probe.refuse_reads = None;
         probe.registered_identity = false;
         probe.without_node_identity = false;
         probe.go_config = None;
         probe.go_datastore = false;
+        probe.relay_hub = false;
+        probe.default_pinc_bind = false;
+        probe.start_args = Vec::new();
         probe.node_identity_seed = None;
         probe.enable_signing = false;
         probe.key_type = None;
@@ -230,20 +224,41 @@ impl Op for NewNode {
                 Failure::operation(format!("could not write the Go datastore's MANIFEST: {e}"))
             })?;
         }
-        let (network, listen) = match &self.go_config {
-            Some(body) => go_config_network(body)?,
-            None => (self.network, Vec::new()),
+        let cli_config = self.go_config.is_some() || !self.start_args.is_empty();
+        if cli_config {
+            // A node the CLI's loader configures is a Rust node under
+            // go-http, and its flags may name a Go node's libp2p address,
+            // which the loader refuses: check the mix before loading them.
+            let rust = NodeSpec {
+                network: true,
+                go_config: true,
+                ..Default::default()
+            };
+            state.check_p2p_peers(self.common.node(), &rust)?;
+        }
+        let (network, pinc_bind, pinc_public_addrs, bootstrap_peers) = match cli_config {
+            true => {
+                let args: Vec<&str> = self.start_args.iter().map(Text::as_str).collect();
+                cli_config_network(self.go_config.as_deref(), &args)?
+            }
+            false => (
+                self.network,
+                self.default_pinc_bind
+                    .then(|| defra_node::PincConfig::default().bind),
+                Vec::new(),
+                Vec::new(),
+            ),
         };
         let spec = NodeSpec {
             network,
             dir,
-            listen,
-            go_config: self.go_config.is_some(),
+            pinc_bind,
+            pinc_public_addrs,
+            go_config: cli_config,
+            bootstrap_peers,
+            relay_hub: self.relay_hub,
             go_datastore: self.go_datastore,
             admission: self.admission.clone(),
-            connection_manager: self.connection_manager.clone(),
-            resolv_conf: self.resolv_conf(state.client_type())?,
-            iroh_network: self.iroh,
             refused_reads: self.refuse_reads.clone(),
             node_identity,
             registered_identity,
@@ -264,6 +279,7 @@ impl Op for NewNode {
             own_process: self.own_process,
             ..Default::default()
         };
+        state.check_p2p_peers(self.common.node(), &spec)?;
         state.try_start_node(self.common.node(), spec)?;
         Ok(json!({}))
     }
@@ -277,22 +293,55 @@ const GO_BADGER_MANIFEST: [u8; 32] = [
     0x00, 0x00, 0x00, 0x08, 0xb1, 0xdb, 0xb0, 0x99, 0x0a, 0x06, 0x08, 0x01, 0x20, 0x01, 0x30, 0x01,
 ];
 
-/// Loads a Go-written `config.yaml` through the CLI's loader, as `defradb
-/// --rootdir <dir>` does, and answers whether the node runs P2P and the
-/// addresses it listens on.
-fn go_config_network(body: &str) -> Result<(bool, Vec<String>), Failure> {
+/// Whether a node runs P2P, its pinc bind, the public addresses it lists and
+/// the peers it dials at start.
+type CliNetwork = (
+    bool,
+    Option<std::net::SocketAddr>,
+    Vec<std::net::SocketAddr>,
+    Vec<String>,
+);
+
+/// Loads a Go-written `config.yaml` (when given) and `defradb start` flags
+/// (when given) through the CLI's loader, as `defradb --rootdir <dir> start
+/// <flags>` does, and answers whether the node runs P2P, where `defradb
+/// start` binds its pinc endpoint for it, the public addresses it lists
+/// first and the peers (`net.peers`, `--peers`) it dials once started. Go's
+/// listen addresses are libp2p's, which a pinc node has no use for, so the
+/// bind is the CLI's own: loopback unless `net.pinc_bind_addr` names another.
+fn cli_config_network(body: Option<&str>, start_args: &[&str]) -> Result<CliNetwork, Failure> {
     use clap::Parser;
     let root = tempfile::tempdir()
         .map_err(|e| Failure::operation(format!("could not make the node's rootdir: {e}")))?;
-    std::fs::write(root.path().join("config.yaml"), body)
-        .map_err(|e| Failure::operation(format!("could not write config.yaml: {e}")))?;
+    if let Some(body) = body {
+        std::fs::write(root.path().join("config.yaml"), body)
+            .map_err(|e| Failure::operation(format!("could not write config.yaml: {e}")))?;
+    }
     let rootdir = root.path().to_string_lossy().into_owned();
-    let args = ["defradb", "--rootdir", rootdir.as_str(), "version"];
+    // A config alone is read as any command reads it; flags as `start`'s.
+    let command: &[&str] = match start_args.is_empty() {
+        true => &["version"],
+        false => &["start"],
+    };
+    let prefix = ["defradb", "--rootdir", rootdir.as_str()];
+    let args = prefix.iter().chain(command).chain(start_args).copied();
     let args = cli::cli::Cli::try_parse_from(args)
         .map_err(|e| Failure::operation(format!("could not parse the CLI arguments: {e}")))?;
-    let config = cli::config::Config::load(&args)
+    let mut config = cli::config::Config::load(&args)
         .map_err(|e| Failure::operation(format!("could not load config.yaml: {e}")))?;
-    Ok((!config.net.p2p_disabled, config.net.p2p_addresses))
+    // `defradb start` applies its own flags over the loaded config, then checks it.
+    if let cli::cli::Command::Start(start) = &args.command {
+        start
+            .apply_to_config(&mut config)
+            .and_then(|()| config.validate())
+            .map_err(|e| Failure::operation(format!("invalid start flags: {e}")))?;
+    }
+    Ok((
+        !config.net.p2p_disabled,
+        Some(config.net.pinc_bind()),
+        config.net.pinc_public_addrs.clone(),
+        config.net.peers.clone(),
+    ))
 }
 
 impl NewNode {
@@ -354,18 +403,6 @@ impl NewNode {
         key.try_into()
             .map(Some)
             .map_err(|_| Failure::operation("an AES-256 key is 32 bytes".into()))
-    }
-
-    /// The `resolv.conf` text the node's DNS layers read. Only a unix host
-    /// reads one, so elsewhere the option is unsupported.
-    fn resolv_conf(&self, client: ClientType) -> Result<Option<String>, Failure> {
-        match (&self.resolv_conf, cfg!(unix)) {
-            (Some(_), false) => Err(Failure::unsupported(format!(
-                "{} argument resolvConf under {client:?}: only a unix host reads resolv.conf",
-                Self::name()
-            ))),
-            (text, _) => Ok(text.clone()),
-        }
     }
 
     /// The gate the node's index backfills pass, Go's `db.IndexBuildGate`. It
