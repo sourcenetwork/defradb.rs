@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-eb42c12f.js";
+            window.path_to_searchindex_js = "../searchindex-2d7b9971.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-88eb4745.js"></script>
@@ -194,8 +194,7 @@ handed an <code>Edge</code> at construction. Nothing finds a runtime ambiently: 
 <code>OnPool</code> layer, document-named paths to the document’s worker
 (<a href="https://github.com/sourcenetwork/defradb.rs/blob/main/crates/surfaces/http/src/pool_layer.rs"><code>crates/surfaces/http/src/pool_layer.rs</code></a>); transaction routes, SSE and subscriptions stay on
 the edge (they are streams, not database work).</li>
-<li><strong>P2P</strong>: the iroh endpoint task (all protocols muxed over one ALPN), or the libp2p
-swarm where that transport is used.</li>
+<li><strong>P2P</strong>: the pinc endpoint task (all protocols muxed over one connection per peer).</li>
 <li><strong>Remote input services</strong>: the KMS pubsub transport, Vera clients, the embeddings
 client: single-flight, batching, byte-bounded caches.</li>
 <li><strong>pg-compat</strong> (the Postgres wire server) and telemetry export.</li>

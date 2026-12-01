@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-eb42c12f.js";
+            window.path_to_searchindex_js = "../searchindex-2d7b9971.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-88eb4745.js"></script>
@@ -182,25 +182,22 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="providers-admission-budgets"><a class="header" href="#providers-admission-budgets">Providers, admission, budgets</a></h1>
-<h2 id="provider-discovery-signed-service-records"><a class="header" href="#provider-discovery-signed-service-records">Provider discovery: signed service records</a></h2>
-<p>How do peers find who has what? Nodes publish <strong>service records</strong>: a signed, expiring
-statement of what this node offers (collections with roles Replica/Archive/Reader,
-replicator service, searchable-encryption query service, KMS, relay, custom roles),
-published via pkarr, served on query streams, and announced on a discovery topic
-(<code>crates/database/p2p/src/iroh/records/</code>). Readers keep the newest valid record per node in a
-book and pick fetch candidates and gossip neighbours from it. Record freshness,
-fan-in of replies, and the alternate-slot rule for the best provider are modelled:
-the provider record family has TLA+ and Lean proofs (see
-<a href="../proofs/index.html">Verification</a>).</p>
+<h2 id="provider-discovery-peer-records-and-peer-exchange"><a class="header" href="#provider-discovery-peer-records-and-peer-exchange">Provider discovery: peer records and peer exchange</a></h2>
+<p>How do peers find each other? Each node signs a record of the addresses it can be
+dialed at and hands it to every peer it connects to, so a peer can later dial it by id;
+a connected node also hands each new peer the peers it holds (peer exchange,
+<a href="https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/pinc/src/exchange.rs"><code>crates/database/pinc/src/exchange.rs</code></a>).
+Fetch candidates for a DAG come from the peers that announced its heads and from the
+provider ranking in the sync engine.</p>
 <h2 id="admission-who-may-connect"><a class="header" href="#admission-who-may-connect">Admission: who may connect</a></h2>
 <ul>
-<li><strong>Allowlists</strong> (<a href="https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/p2p/src/iroh/endpoint_config.rs"><code>crates/database/p2p/src/iroh/endpoint_config.rs</code></a>): <code>AcceptAll</code> (default) or an explicit
-endpoint set, mutable at runtime. Removing from the allowlist stops <em>new</em> admissions;
+<li><strong>Allowlists</strong> (<a href="https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/pinc/src/admission.rs"><code>crates/database/pinc/src/admission.rs</code></a>): <code>AcceptAll</code> (default) or an explicit
+peer set, mutable at runtime. Removing from the allowlist stops <em>new</em> admissions;
 <strong><code>PeerAdmission::revoke</code></strong> is the operation that actually bars a peer, and the
 admission authority makes revoke -&gt; re-admit a lockstep state machine so a revoked
 peer cannot slip back in through a stale allowlist update.</li>
 <li><strong>Peer identity challenges</strong> (optional): bind the Defra identity to the connection.</li>
-<li><strong>Inbound budgets</strong> (<a href="https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/p2p/src/iroh/inbound_budget.rs"><code>crates/database/p2p/src/iroh/inbound_budget.rs</code></a>): concurrent inbound streams are
+<li><strong>Inbound budgets</strong> (<a href="https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/pinc/src/inbound_budget.rs"><code>crates/database/pinc/src/inbound_budget.rs</code></a>): concurrent inbound streams are
 bounded; excess is refused, not queued unboundedly.</li>
 </ul>
 <h2 id="trust-and-capability-on-the-sync-path"><a class="header" href="#trust-and-capability-on-the-sync-path">Trust and capability on the sync path</a></h2>

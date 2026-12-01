@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-eb42c12f.js";
+            window.path_to_searchindex_js = "../searchindex-2d7b9971.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-88eb4745.js"></script>
@@ -182,37 +182,69 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="transports-and-the-peer"><a class="header" href="#transports-and-the-peer">Transports and the peer</a></h1>
-<p>defradb.rs speaks two P2P stacks, feature-gated in one crate (<code>crates/database/p2p</code>):</p>
+<p>defradb.rs speaks one P2P transport, <a href="https://github.com/sourcenetwork/pinc">pinc</a>, in
+its own crate (<code>crates/database/pinc</code>). The sync engine it drives lives in
+<code>crates/database/p2p</code>.</p>
 <ul>
-<li><strong>iroh (QUIC)</strong>: the default for <code>defra-node</code>, the CLI’s <code>defra start</code>, the embedded
-and FFI nodes, and the browser. One background task owns all iroh state and is
-commanded over a channel (<a href="https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/p2p/src/iroh/endpoint.rs"><code>crates/database/p2p/src/iroh/endpoint.rs</code></a>); every Defra protocol, including
-gossip, is multiplexed over a single ALPN (with a v1 fallback), so there is one
-connection per peer, not one per subsystem. An optional self-hosted relay server
-exists for NAT traversal.</li>
-<li><strong>libp2p</strong>: a full swarm (gossipsub, kad, identify, relay, QUIC) used where the
-libp2p ecosystem is the deployment requirement. The standalone <code>crates/building-blocks/bitswap</code>
-(wantlists, ledgers, peer task queue) serves block fetches on this path.</li>
+<li><strong>Direct connections (QUIC over UDP)</strong>: every Defra protocol, embedder stream
+protocols included, is a tagged stream on one connection per peer. One endpoint task
+owns all pinc state and is commanded over a bounded channel
+(<a href="https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/pinc/src/endpoint.rs"><code>crates/database/pinc/src/endpoint.rs</code></a>);
+it runs on one edge thread over a nuclei UDP socket.</li>
+<li><strong>Topics through hubs</strong>: gossip head hints and the KMS key exchange are published on
+topics that hubs carry to every node that joined them
+(<a href="https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/pinc/src/topics.rs"><code>crates/database/pinc/src/topics.rs</code></a>).
+A node names its hubs (<code>net.pinc_hubs</code>); <code>defradb hub</code> runs one. A node that names
+none syncs only over direct requests. A topic message is at most 64 KiB: a larger
+publish fails with <code>GossipTooLarge</code> before anything is sent, and the KMS splits its
+key requests so that each request and its reply fit (470 keys a request).</li>
+<li><strong>Relay through a hub</strong>: <code>defradb hub --relay</code> (off by default) also relays sessions
+between its members, so two nodes behind NATs reach each other by peer id alone,
+without knowing each other’s address, until a direct path works. It relays over UDP
+only: a node whose UDP is blocked is not reached.</li>
+<li><strong>Peer exchange</strong>: a node hands each new peer the peers it is connected to, so peers of
+a peer connect (<a href="https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/pinc/src/exchange.rs"><code>crates/database/pinc/src/exchange.rs</code></a>).</li>
 </ul>
-<p>Both stacks sit behind the same adapter surface, so the sync mechanisms, the read gate
-and the security model are shared. All P2P runs on the edge runtime
-(<a href="https://github.com/sourcenetwork/defradb.rs/blob/main/crates/entry-points/defra-node/src/p2p_runtime.rs"><code>crates/entry-points/defra-node/src/p2p_runtime.rs</code></a>).</p>
+<p>The adapter surface (<code>crates/surfaces/p2p-adapter</code>) wraps the peer for the CLI, the
+embedded node and the FFI. All P2P runs on the edge runtime
+(<a href="https://github.com/sourcenetwork/defradb.rs/blob/main/crates/entry-points/defra-node/src/pinc_runtime.rs"><code>crates/entry-points/defra-node/src/pinc_runtime.rs</code></a>).
+The browser client runs no P2P.</p>
+<h2 id="binding-and-addresses"><a class="header" href="#binding-and-addresses">Binding and addresses</a></h2>
+<p><code>defradb start</code> binds <code>net.pinc_bind_addr</code>, <code>127.0.0.1</code> when unset, on
+<code>net.pinc_bind_port</code> (a port the OS picks when unset). Bound where other hosts can
+reach it with an empty <code>net.pinc_allowed_peers</code>, it logs a warning: any peer may
+connect. An embedder (<code>defra-node</code>, the FFI) that names no bind binds <code>127.0.0.1</code> on a
+port the OS picks too; it names <code>0.0.0.0:&lt;port&gt;</code> to listen on every interface.</p>
+<p>A node bound on a wildcard address lists one address per interface, never loopback or
+IPv6 link-local. The addresses in <code>net.pinc_public_addrs</code> (<code>--pinc-public-addrs</code>; for a
+hub, <code>--public-addr</code>), such as a public address in front of a NAT, are listed first.
+A hub on a wildcard bind with no address to list fails to start.</p>
+<p>A block sync (a CAR fetch) waits <code>block_sync_timeout</code> (30 s by default; the FFI’s
+<code>p2p_block_sync_timeout_ms</code>) for a provider’s blocks.</p>
+<p>An embedder stream protocol’s handler is dropped at its deadline and its stream reset
+with code 7, even when its last write is blocked on an opener that stopped reading.
+A handler that returns stops the stream with code 8 instead: an opener’s finish holds
+on code 8 and fails on code 7, so an upload the deadline cut does not read as delivered.
+An open refused as busy writes nothing, so a retried open runs its handler once.</p>
+<p>A handler runs on the endpoint’s thread, the one thread that carries every connection
+of the node. It must yield: database work goes through the node’s request path
+(<code>Node::execute_request</code>), and CPU-heavy or blocking work goes to a worker, never
+inline, or every connection and keepalive of the node waits on it.</p>
 <h2 id="peer-identity"><a class="header" href="#peer-identity">Peer identity</a></h2>
-<p>A node has one peer key (Ed25519, from the keyring: name <code>peer-key</code>), shared across
-transports; a node that predates the shared key keeps its existing identity. On iroh,
-the QUIC layer already authenticates the connection; on top of it, an optional Defra
-identity challenge binds the peer’s Defra DID to the connection
-(<a href="https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/p2p/src/peer_identity.rs"><code>crates/database/p2p/src/peer_identity.rs</code></a>).</p>
+<p>A node has one peer key (Ed25519, from the keyring: name <code>peer-key</code>); its seed is the
+pinc identity, and a peer is addressed as <code>&lt;peer id&gt;@&lt;udp address&gt;</code>. The QUIC layer
+authenticates the connection; on top of it, an optional Defra identity challenge binds
+the peer’s Defra DID to the connection. An FFI node keeps its peer key in its store, so
+a node reopened on the same store keeps its peer id.</p>
 <h2 id="the-read-gate"><a class="header" href="#the-read-gate">The read gate</a></h2>
 <p>Replication carries data across a trust boundary, and gated access applies the same
 ACP read rules as a local query before a block is served
-(<a href="https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/p2p/src/bitswap/read_gate.rs"><code>crates/database/p2p/src/bitswap/read_gate.rs</code></a>, <a href="https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/db/src/block/verify.rs"><code>crates/database/db/src/block/verify.rs</code></a>). Two
-deployment choices deliberately bypass the gate: an open Bitswap access mode serves
-without ACP checks, and a replicator registered for a collection without filters
-receives it; a filtered replicator’s access is checked against its filters. A peer
-with a connection is not a peer with permission where the gate applies:
-document-level ACP remains the authoritative boundary, and replicated blocks are
-checked (CID integrity, attached signatures) before merge.</p>
+(<a href="https://github.com/sourcenetwork/defradb.rs/blob/main/crates/surfaces/p2p-adapter/src/read_gate.rs"><code>crates/surfaces/p2p-adapter/src/read_gate.rs</code></a>, <a href="https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/db/src/block/verify.rs"><code>crates/database/db/src/block/verify.rs</code></a>). A
+replicator registered for a collection without filters receives it; a filtered
+replicator’s access is checked against its filters. A peer with a connection is not a
+peer with permission where the gate applies: document-level ACP remains the
+authoritative boundary, and replicated blocks are checked (CID integrity, attached
+signatures) before merge.</p>
 <blockquote>
 <p><strong>Why one endpoint task.</strong> A shared socket must have one owner. Endpoint state
 scattered across tasks (each subsystem dialing its own connections) produces

@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-eb42c12f.js";
+            window.path_to_searchindex_js = "../searchindex-2d7b9971.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-88eb4745.js"></script>
@@ -202,14 +202,15 @@ indexes (including Go-compatible encrypted indexes).</li>
 <p>Auth: bearer-token middleware, per-route NAC permission mapping, optional TLS.
 Defaults: <code>127.0.0.1:9181</code>, 300 s timeout, bounded concurrency.</p>
 <h2 id="cli-cratesentry-pointscli"><a class="header" href="#cli-cratesentry-pointscli">CLI (<code>crates/entry-points/cli</code>)</a></h2>
-<p><code>defra</code> starts a node (HTTP, optional pg-compat, iroh or libp2p, keyring-backed keys,
+<p><code>defra</code> starts a node (HTTP, optional pg-compat, P2P over pinc, keyring-backed keys,
 optional at-rest encryption, Vera or local ACP) and carries a full HTTP client surface
 (<code>defra client ...</code>: acp, backup, blocks, collections, documents, graphql, indexes,
-lens, p2p, txns, views), plus keyring, identity and SDL utilities.</p>
+lens, p2p, txns, views), plus a pinc hub (<code>defra hub</code>), keyring, identity and SDL
+utilities.</p>
 <h2 id="embedded-cratesentry-pointsdefra-node"><a class="header" href="#embedded-cratesentry-pointsdefra-node">Embedded (<code>crates/entry-points/defra-node</code>)</a></h2>
 <p>One node assembly, reached through <code>NodeBuilder</code>, which opens a regolith store (server or
 embedded sizing profile, in memory or at a path). The builder fills in one <code>NodeConfig</code>
-(transport: libp2p or iroh, signing, document ACP, node access control, query limits, sync
+(transport: pinc or none, signing, document ACP, node access control, query limits, sync
 knobs) and places the store on a pool (<code>storage::start_pool</code>); a node with no network starts
 no network runtime. FFI is built on it.</p>
 <h2 id="ffi-cratesentry-pointsffi"><a class="header" href="#ffi-cratesentry-pointsffi">FFI (<code>crates/entry-points/ffi</code>)</a></h2>

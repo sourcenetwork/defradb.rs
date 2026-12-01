@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-eb42c12f.js";
+            window.path_to_searchindex_js = "../searchindex-2d7b9971.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-88eb4745.js"></script>
@@ -182,15 +182,15 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="replication"><a class="header" href="#replication">Replication</a></h1>
-<p>Documents replicate as blocks, over two transport stacks behind one sync model. This
+<p>Documents replicate as blocks, over pinc. This
 part covers the transports, the push/pull mechanisms, and the discovery and admission
 machinery around them.</p>
 <ul>
-<li><a href="transports.html">Transports and the peer</a>: iroh/QUIC and libp2p, the endpoint task,
+<li><a href="transports.html">Transports and the peer</a>: pinc, the endpoint task, hubs and topics,
 the peer identity.</li>
 <li><a href="sync.html">Push and pull</a>: PushLog gossip, doc sync, DAG fetching, CAR transfer,
 and how merges run on the pool.</li>
-<li><a href="providers.html">Providers, admission, budgets</a>: signed service records, allowlists,
+<li><a href="providers.html">Providers, admission, budgets</a>: peer records and exchange, allowlists,
 inbound budgets, backpressure.</li>
 </ul>
 
