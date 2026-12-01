@@ -65,9 +65,13 @@ const state = {
 };
 
 function saveEditors() {
-  localStorage.setItem(STORAGE.schema, els.schemaEditor.value);
-  localStorage.setItem(STORAGE.query, els.queryEditor.value);
-  localStorage.setItem(STORAGE.variables, els.variablesEditor.value);
+  try {
+    localStorage.setItem(STORAGE.schema, els.schemaEditor.value);
+    localStorage.setItem(STORAGE.query, els.queryEditor.value);
+    localStorage.setItem(STORAGE.variables, els.variablesEditor.value);
+  } catch (error) {
+    log(`Could not save the editors: ${error.message}`, "error");
+  }
 }
 
 function restoreEditors() {
@@ -224,6 +228,23 @@ async function connectRemote() {
   }
 }
 
+// defra-wasm hands back JSON objects as `Map`s, which JSON.stringify writes as `{}`.
+function plain(value) {
+  if (value === undefined) return undefined;
+  return JSON.parse(JSON.stringify(value, (_, item) => (item instanceof Map ? Object.fromEntries(item) : item)));
+}
+
+// The request has already committed when the OPFS flush runs, so a failed
+// flush is reported on its own: the page shows data a reload would lose.
+async function persistWasm(client = state.wasmClient) {
+  if (!client) return;
+  try {
+    await client.persist();
+  } catch (error) {
+    log(`Could not save the browser database; a reload will lose recent changes: ${error?.message ?? error}`, "error");
+  }
+}
+
 async function loadWasm() {
   if (state.wasmClient) return state.wasmClient;
   if (state.wasmLoading) return state.wasmLoading;
@@ -253,8 +274,12 @@ async function loadWasm() {
 
 async function restartWasm() {
   if (state.wasmClient) {
-    try { await state.wasmClient.persist(); } catch {}
-    try { await state.wasmClient.close(); } catch {}
+    await persistWasm();
+    try {
+      await state.wasmClient.close();
+    } catch (error) {
+      log(`Could not close the browser database: ${error?.message ?? error}`, "error");
+    }
   }
   state.wasmClient = null;
   await loadWasm();
@@ -262,7 +287,7 @@ async function restartWasm() {
 
 async function collectionsForWasm() {
   if (!state.wasmClient) return [];
-  const value = await state.wasmClient.getCollections();
+  const value = plain(await state.wasmClient.getCollections());
   return Array.isArray(value) ? value : [];
 }
 
@@ -322,8 +347,8 @@ async function applyRemoteSchema() {
 
 async function applyWasmSchema() {
   const client = await loadWasm();
-  const result = await client.addCollection(els.schemaEditor.value.trim());
-  await client.persist();
+  const result = plain(await client.addCollection(els.schemaEditor.value.trim()));
+  await persistWasm(client);
   return result;
 }
 
@@ -361,8 +386,8 @@ async function executeRemote(query, variables) {
 
 async function executeWasm(query, variables) {
   const client = await loadWasm();
-  const result = await client.execRequest(query, { variables });
-  await client.persist();
+  const result = plain(await client.execRequest(query, { variables }));
+  await persistWasm(client);
   return result?.gql ?? result;
 }
 
@@ -497,12 +522,12 @@ document.addEventListener("keydown", (event) => {
 });
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden" && state.wasmClient) {
-    state.wasmClient.persist().catch(() => {});
+    persistWasm();
   }
 });
 window.addEventListener("beforeunload", () => {
   saveEditors();
-  if (state.wasmClient) state.wasmClient.persist().catch(() => {});
+  persistWasm();
 });
 
 if (state.mode === "wasm") switchMode("wasm", true);
