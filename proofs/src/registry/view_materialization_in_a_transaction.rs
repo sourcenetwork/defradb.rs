@@ -1,0 +1,42 @@
+use super::{Axis::*, Property, Tier::*};
+
+pub(super) const CRATES: &str = "db";
+
+pub(super) const PROPERTIES: &[Property] = &[
+    Property {
+        family: "View materialization in a transaction",
+        name: "INV_Isolated / INV_OwnWrites / INV_Savepoint / INV_WholeCommit",
+        axis: Tla,
+        anchor: "crates/database/db/src/view/ops.rs DB::refresh_views_with_txn; crates/database/db/src/txn/registry/views.rs DbTransactionRegistry::add_view_collections, DbTransactionRegistry::refresh_views_in_txn; crates/database/db/src/downsample/execute.rs DB::bootstrap_downsamples_with_txn",
+        model_ref: "MC_ViewInTxn_{Green,Red_*}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/txn/view_materialization.rs refresh_replaces_the_cache_at_the_statement_and_can_be_discarded, failed_refresh_in_txn_keeps_the_cache_and_earlier_writes, explicit_refresh_conflict_preserves_the_newer_cache",
+    },
+    Property {
+        family: "View materialization in a transaction",
+        name: "INV_NoPartialStart / INV_VisibleOutcome",
+        axis: Tla,
+        anchor: "crates/database/db/src/view/ops.rs DB::register_refresh_actions, DB::refresh_views_with_actions",
+        model_ref: "MC_RefreshActionVisibility_{Green,Red_*}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/view/ops.rs refresh_registration_failure_preserves_previous_action; tools/integration-test/tests/testo/txn/view_materialization.rs failed_refresh_in_txn_leaves_a_visible_action",
+    },
+    Property {
+        family: "View materialization in a transaction",
+        name: "INV_OneClaim / INV_CommitCompletion",
+        axis: Tla,
+        anchor: "crates/database/db/src/txn/registry/views.rs DbTransactionRegistry::add_view_collections, DbTransactionRegistry::add_view_attempt",
+        model_ref: "MC_AddViewAction_{Green,Red_*}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/access/external_registration.rs a_branchable_view_completes_one_action_across_registration_attempts, a_failed_branchable_view_undoes_its_external_registration",
+    },
+    Property {
+        family: "View materialization in a transaction",
+        name: "AddViewAction.retries_keep_claims / success_completes_claims / failure_has_no_completions",
+        axis: Lean,
+        anchor: "crates/database/db/src/txn/registry/views.rs DbTransactionRegistry::add_view_collections, DbTransactionRegistry::add_view_attempt",
+        model_ref: "AddViewAction (lake build)",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/txn/view_materialization.rs autocommit_add_view_completes_its_refresh_action",
+    },
+];

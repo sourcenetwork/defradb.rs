@@ -1342,6 +1342,7 @@ fn refresh_collection_list_action_lists_uncompleted_refresh() {
 
 #[test]
 #[mantra_macros::req_test("go.collection.refresh_actions")]
+#[mantra_macros::req_test("defra.view.atomic_materialization.actions")]
 fn refresh_collection_list_action_records_error_against_refresh_action() {
     TestCase {
         id: integration_test::scenario_id!(),

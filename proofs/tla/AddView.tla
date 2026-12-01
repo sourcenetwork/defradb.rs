@@ -11,14 +11,14 @@
 \*   3. one        the source query parses and selects exactly one source;
 \*   4. cid        a lens CID, when one is given, is not blank;
 \*   5. chunk      no view field is a chunk;
-\*   6. downsample every downsample view's definition is valid;
-\*   7. policy     every @policy names a policy and resource the node holds,
+\*   6. policy     every @policy names a policy and resource the node holds,
 \*                 on a node with document ACP;
-\*   8. identity   the acting identity, when there is one, is a DID.
+\*   7. identity   the acting identity, when there is one, is a DID;
+\*   8. downsample every downsample view's definition is valid in that transaction.
 \* Only when all pass does it create the view collections, in one
 \* transaction, so every view of the SDL exists afterwards or none does.
 \* CreateMode can instead model the bug where each view is created on its own.
-\* After that commit, and only then, it builds the materialized ones.
+\* The same commit publishes their materialization; ViewInTxn explores that work.
 \*
 \* Who acts: the request moving through each way in. Whether each check
 \* would pass, and whether the create itself would fail, is chosen up front
@@ -32,9 +32,9 @@
 \* Code it models:
 \*   crates/database/db/src/view/client/mod.rs DbTransactionRegistry::add_view
 \*     the whole sequence, and view_source (checks one, cid and trim)
-\*   crates/database/db/src/collection/ops/create.rs DB::create_view_collections_as
+\*   crates/database/db/src/collection/ops/create.rs DB::stage_new_collections
 \*     the all-or-nothing create; crates/database/db/src/txn/registry/views.rs
-\*     DbTransactionRegistry::add_view_in_txn the same inside a transaction
+\*     DbTransactionRegistry::add_view_collections for both transaction modes
 \*   crates/entry-points/defra-node/src/db_impls.rs DbSchemaOps::add_view and
 \*     crates/entry-points/cli/src/view_adapter.rs ViewAdapter::add_view, the
 \*     two ways in, which only forward to the core
@@ -46,10 +46,10 @@ CONSTANTS
   ServerChecks, \* which checks the `defradb start` server runs: the core's when it forwards
   DocumentAcp,  \* the ways in whose node has document ACP, so the policy check applies
   CreateMode,   \* "Atomic" for one transaction, or "OneByOne" for the bug the RED checks
-  BuildFirst    \* TRUE when materialized views are built before the create is known to have landed
+  BuildFirst    \* TRUE when materialized rows can be published even if the create failed
 
 \* The eight checks, in the order they run.
-Checks == <<"nac", "sdl", "one", "cid", "chunk", "downsample", "policy", "identity">>
+Checks == <<"nac", "sdl", "one", "cid", "chunk", "policy", "identity", "downsample">>
 
 \* The same checks as a set.
 AllChecks == {Checks[i] : i \in 1..Len(Checks)}
@@ -74,10 +74,9 @@ Enforced(e) ==
 \* required only where document ACP is configured.
 Required(e) == IF e \in DocumentAcp THEN AllChecks ELSE AllChecks \ {"policy"}
 
-\* Where a request is: 1..8 is the next check, 9 the create, 10 the build, 11 finished.
+\* Where a request is: 1..8 is the next check, 9 creates and builds, 10 is finished.
 CreateStep == Len(Checks) + 1
-BuildStep == Len(Checks) + 2
-DoneStep == Len(Checks) + 3
+DoneStep == Len(Checks) + 2
 
 VARIABLES
   ok,       \* ok[c] says whether check c would pass, ok["create"] whether the create would succeed
@@ -120,18 +119,18 @@ RunCheck(e) ==
             /\ UNCHANGED refused
   /\ UNCHANGED <<ok, created, built>>
 
-\* The code's create: one transaction makes every view or none. With BuildFirst
-\* the views are built here, whether or not the create lands.
+\* One commit publishes both definitions and rows. BuildFirst wrongly
+\* publishes rows even when the create fails.
 CreateAtomic(e) ==
   /\ step[e] = CreateStep /\ CreateMode = "Atomic"
   /\ IF ok["create"]
        THEN /\ created' = [created EXCEPT ![e] = Views]
-            /\ step' = [step EXCEPT ![e] = BuildStep]
+            /\ step' = [step EXCEPT ![e] = DoneStep]
             /\ UNCHANGED refused
        ELSE /\ created' = [created EXCEPT ![e] = {}]
             /\ refused' = [refused EXCEPT ![e] = TRUE]
             /\ step' = [step EXCEPT ![e] = DoneStep]
-  /\ built' = IF BuildFirst THEN [built EXCEPT ![e] = Views] ELSE built
+  /\ built' = IF ok["create"] \/ BuildFirst THEN [built EXCEPT ![e] = Views] ELSE built
   /\ UNCHANGED ok
 
 \* The bug: each view is its own create, so a request can leave some behind.
@@ -159,16 +158,9 @@ CreateOneDone(e) ==
   /\ step' = [step EXCEPT ![e] = DoneStep]
   /\ UNCHANGED <<ok, created, built, refused>>
 
-\* After the commit: build the materialized views the create made.
-Build(e) ==
-  /\ step[e] = BuildStep
-  /\ built' = [built EXCEPT ![e] = created[e]]
-  /\ step' = [step EXCEPT ![e] = DoneStep]
-  /\ UNCHANGED <<ok, created, refused>>
-
 \* Either way in takes its next step.
 Next == \E e \in Edges :
-  RunCheck(e) \/ CreateAtomic(e) \/ CreateOne(e) \/ CreateOneFails(e) \/ CreateOneDone(e) \/ Build(e)
+  RunCheck(e) \/ CreateAtomic(e) \/ CreateOne(e) \/ CreateOneFails(e) \/ CreateOneDone(e)
 
 \* Both requests finished stay finished.
 Done == (\A e \in Edges : step[e] = DoneStep) /\ UNCHANGED vars

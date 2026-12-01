@@ -56,16 +56,16 @@ where
 impl<S, F, T> RetryAttemptFn for DbAttemptWithTxn<S, F>
 where
     S: Store + 'static,
-    F: MaybeSend + for<'t> FnMut(&'t LentTxn<S>) -> MaybeBoxFuture<'t, Result<T>>,
+    F: MaybeSend + for<'t> FnMut(&'t mut LentTxn<S>) -> MaybeBoxFuture<'t, Result<T>>,
     T: Send + 'static,
 {
     fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
         Box::pin(async move {
             let io = retry.begin_attempt_io()?;
-            let txn: LentTxn<S> = Arc::new(self.db.new_db_txn(
+            let mut txn: LentTxn<S> = Arc::new(self.db.new_db_txn(
                 datastore::BasicTxn::from_retry_attempt_io(io, 0, self.db.crdts().clone()),
             ));
-            let value = (self.run)(&txn)
+            let value = (self.run)(&mut txn)
                 .await
                 .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
             let txn = Arc::try_unwrap(txn).map_err(|_| {
@@ -114,7 +114,7 @@ where
     /// gone, so the engine can commit the attempt it read and wrote in.
     pub(crate) async fn transact_db_with_txn<T, F>(self: &Arc<Self>, run: F) -> Result<T>
     where
-        F: MaybeSend + 'static + for<'t> FnMut(&'t LentTxn<S>) -> MaybeBoxFuture<'t, Result<T>>,
+        F: MaybeSend + 'static + for<'t> FnMut(&'t mut LentTxn<S>) -> MaybeBoxFuture<'t, Result<T>>,
         T: Send + 'static,
     {
         let attempt = DbAttemptWithTxn {

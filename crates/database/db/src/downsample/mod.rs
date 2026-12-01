@@ -8,5 +8,6 @@ mod task;
 mod types;
 mod validate;
 
+pub(crate) use execute::BootstrapInputs;
 pub use types::GcDownsampleHistoriesOptions;
 pub(crate) use types::SERIES_FIELD;

@@ -28,7 +28,10 @@ where
                 .refresh_views_in_txn(context, &txn.to_string(), selector)
                 .await
                 .map_err(ViewError::Refresh),
-            None => db.refresh_views(selector).await.map_err(ViewError::Refresh),
+            None => db
+                .refresh_views_as(Some(context), selector)
+                .await
+                .map_err(ViewError::Refresh),
         }
     }
 

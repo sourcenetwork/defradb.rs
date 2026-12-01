@@ -161,3 +161,10 @@ testo explain::execute::vector_index_fetches::ivfflat_search_counts_its_reads
 testo explain::execute::vector_index_fetches::ivfpq_search_counts_its_reads
 testo explain::execute::vector_index_fetches::ssg_search_counts_its_reads
 testo explain::execute::vector_index_fetches::diskann_search_counts_its_reads
+# Go clears the previous cache on a failed refresh. Rust restores it.
+testo txn::view_materialization::failed_autocommit_refresh_keeps_the_previous_cache
+# Go clears the previous cache outside the explicit transaction and can conflict at commit. Rust restores the statement savepoint.
+testo txn::view_materialization::failed_refresh_in_txn_keeps_the_cache_and_earlier_writes
+# Go rejects the missing source during query validation before starting a refresh.
+# Rust reaches the build, rolls back the view and records the failed refresh action.
+testo txn::view_materialization::failed_autocommit_add_view_leaves_a_visible_action

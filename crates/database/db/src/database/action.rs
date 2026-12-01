@@ -280,15 +280,23 @@ impl<S: Store> crate::database::DB<S> {
     pub async fn complete_action(&self, lease: ActionExecutionLease) -> Result<()> {
         let txn = self.new_txn(false).await?;
         let systemstore = txn.systemstore()?;
-        delete_keys(
-            &systemstore,
-            &action_record_keys(lease.collection_id(), lease.action(), lease.subject()),
-        )
-        .await?;
+        self.stage_action_completion(&systemstore, &lease).await?;
         drop(systemstore);
         txn.commit().await?;
         self.publish_completed_action(&lease);
         Ok(())
+    }
+
+    pub(crate) async fn stage_action_completion(
+        &self,
+        systemstore: &datastore::NamespaceView,
+        lease: &ActionExecutionLease,
+    ) -> Result<()> {
+        delete_keys(
+            systemstore,
+            &action_record_keys(lease.collection_id(), lease.action(), lease.subject()),
+        )
+        .await
     }
 
     /// Announce that the action of `lease` completed, once the commit that

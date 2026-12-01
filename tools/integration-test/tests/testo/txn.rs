@@ -33,5 +33,6 @@ mod unique_filter_read;
 mod unique_isolation;
 mod update_doc;
 mod verify_signature;
+mod view_materialization;
 mod view_nac;
 mod write_outcome;

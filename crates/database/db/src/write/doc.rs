@@ -113,6 +113,14 @@ impl<S: Store + 'static> DbDocMutator<S> {
         }
     }
 
+    pub(crate) fn with_prepared_inputs_value(
+        mut self,
+        inputs: query::prepared::PreparedInputMemo,
+    ) -> Self {
+        self.prepared_inputs = inputs;
+        self
+    }
+
     /// Take the transaction out of the mutator (for commit/discard). `None`
     /// once it was taken, or while another handle still holds it.
     pub async fn take_txn(&self) -> Option<DbTxn<S>> {
