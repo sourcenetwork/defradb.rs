@@ -3,9 +3,11 @@
 //! heads, and loses the older composites and every field block no kept
 //! composite links and no field still has as its head. Nothing is replicated.
 //!
-//! Snapshot scans list the documents a page at a time, in short ID order;
-//! each one of a page is then pruned in its own engine-retried attempt that reads its heads, its commits and the owners of
-//! every block it deletes. A block another document comes to own while the
+//! Snapshot scans list the documents a page at a time, in short ID order and
+//! below a short-ID fence reserved when the prune starts, so documents written
+//! while it runs never extend it. Each document of a page is then pruned in its
+//! own engine-retried attempt that reads its heads, its commits and the owners
+//! of every block it deletes. A block another document comes to own while the
 //! attempt runs makes it run again. The priority index entries of pruned
 //! commits stay: they record that the commits were published, so a pruned
 //! commit a peer sends again is recognised as applied and never becomes a
@@ -58,11 +60,12 @@ where
         if collection.schema().retention_max_depth.is_none() {
             return Ok(0);
         }
+        let fence = self.reserve_doc_short_id_fence().await?;
         let mut pruned = 0;
         let mut after = None;
         loop {
             let page = self
-                .history_doc_short_ids(&collection, after, HISTORY_PAGE)
+                .history_doc_short_ids(&collection, after, fence, HISTORY_PAGE)
                 .await?;
             for &doc_short_id in &page {
                 pruned += self
@@ -79,13 +82,14 @@ where
     }
 
     /// Up to `limit` short IDs of the collection's documents, deleted ones
-    /// included, in ascending order and above `after`, from a snapshot: the
-    /// scan lists, it decides nothing. Each prefix gives at most `limit`, so
-    /// the smallest `limit` of both are the page.
+    /// included, in ascending order, above `after` and below `fence`, from a
+    /// snapshot: the scan lists, it decides nothing. Each prefix gives at most
+    /// `limit`, so the smallest `limit` of both are the page.
     async fn history_doc_short_ids(
         &self,
         collection: &Collection,
         after: Option<u64>,
+        fence: u64,
         limit: usize,
     ) -> Result<Vec<u64>> {
         let txn = self.new_txn(true).await?;
@@ -97,7 +101,9 @@ where
                 prefix.extend_from_slice(collection.schema().collection_id.as_bytes());
                 prefix.push(b'/');
                 let prefix_len = prefix.len();
-                let mut options = IterOptions::new().with_keys_only(true);
+                let mut end = prefix.clone();
+                push_doc_short_id(&mut end, fence);
+                let mut options = IterOptions::new().with_keys_only(true).with_end(end);
                 match after.map(|after| after.checked_add(1)) {
                     Some(None) => continue,
                     Some(Some(first)) => {
