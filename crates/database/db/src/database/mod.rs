@@ -778,8 +778,8 @@ impl<S: Store> DB<S> {
         let _ = self.background_signer.set(did);
     }
 
-    /// The context background work writes in: no identity, and the node's own
-    /// signer when it signs its blocks.
+    /// The context background work writes in: no identity, and the signer the
+    /// node uses for a request that names none.
     pub(crate) fn background_context(&self) -> Result<defra_core::RequestContext> {
         let Some(did) = self.background_signer.get() else {
             return Ok(defra_core::RequestContext::default());
