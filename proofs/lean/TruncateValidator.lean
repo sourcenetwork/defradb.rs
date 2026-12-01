@@ -1,5 +1,6 @@
 -- A truncate may remove rows only after its embedder accepts the request.
 -- Rust: crates/engine/query/src/runner/mutation.rs authorize_truncate gates execute_parsed_mutations.
+-- Rust: crates/engine/query/src/runner/prepare.rs prepare_mutations asks only for an executable truncate.
 namespace TruncateValidator -- Keep these promises separate from other proofs.
 structure Request where -- The memo key carries the whole authorization context.
   identity : Option Nat -- A canonical identity, or the anonymous caller.
@@ -17,4 +18,9 @@ theorem refusal_preserves (selected : Bool) : -- Refusal preserves every row.
 theorem acceptance_preserves_filter (selected : Bool) : -- Acceptance keeps the original selection.
     removes true selected = selected := by
   simp [removes] -- True acceptance leaves the filter unchanged.
+def preparesTruncate (containsTruncate explained : Bool) : Bool := -- These are the plan checks before asking.
+  containsTruncate && !explained -- Only an actual truncate needs a decision.
+theorem no_explain_preparation (containsTruncate : Bool) : -- Explain never prepares a truncate callback.
+    preparesTruncate containsTruncate true = false := by
+  simp [preparesTruncate] -- The explain guard rules out preparation.
 end TruncateValidator -- These promises cover the gate, not storage internals.

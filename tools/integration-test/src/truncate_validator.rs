@@ -1,8 +1,24 @@
 use async_trait::async_trait;
 use query::access_hooks::{WriteRequest, WriteValidator};
 use query::mapper::MutationType;
+use serde_json::Value;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-pub struct TruncateValidator(pub bool);
+pub struct TruncateValidator {
+    accept: bool,
+    expected_filters: Vec<Value>,
+    next_filter: AtomicUsize,
+}
+
+impl TruncateValidator {
+    pub fn new(accept: bool, expected_filters: &[Value]) -> Self {
+        Self {
+            accept,
+            expected_filters: expected_filters.to_vec(),
+            next_filter: AtomicUsize::new(0),
+        }
+    }
+}
 
 #[async_trait]
 impl WriteValidator for TruncateValidator {
@@ -16,7 +32,18 @@ impl WriteValidator for TruncateValidator {
         assert!(request.update_input.is_empty());
         assert!(request.update_ops.is_empty());
         assert_eq!(request.collection.name, "Notes");
-        if self.0 {
+        if !self.expected_filters.is_empty() {
+            let index = self.next_filter.fetch_add(1, Ordering::Relaxed);
+            let actual = request.truncate_filter.map_or(Value::Null, |filter| {
+                Value::Object(filter.conditions().clone())
+            });
+            if self.expected_filters.get(index) != Some(&actual) {
+                return Err(format!(
+                    "unexpected truncate filter at call {index}: {actual}"
+                ));
+            }
+        }
+        if self.accept {
             Ok(())
         } else {
             Err("truncate refused by application".into())

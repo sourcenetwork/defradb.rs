@@ -46,6 +46,7 @@ pub struct NodeSpec {
     /// node runs its transport so it can install the read hooks.
     pub refused_reads: Option<String>,
     pub accept_truncate: Option<bool>,
+    pub expected_truncate_filters: Vec<serde_json::Value>,
     /// The node was configured through the Rust CLI's loader, from a
     /// Go-written `config.yaml` or `defradb start` flags, so it is a Rust
     /// node under every client.
@@ -431,9 +432,12 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
         hooks = hooks.with_read_validator(Arc::new(validator));
     }
     if let Some(accept) = spec.accept_truncate {
-        hooks = hooks.with_write_validator(Arc::new(crate::truncate_validator::TruncateValidator(
-            accept,
-        )));
+        hooks = hooks.with_write_validator(Arc::new(
+            crate::truncate_validator::TruncateValidator::new(
+                accept,
+                &spec.expected_truncate_filters,
+            ),
+        ));
     }
     if spec.refused_reads.is_some() || spec.accept_truncate.is_some() {
         builder = builder.with_access_hooks(hooks);

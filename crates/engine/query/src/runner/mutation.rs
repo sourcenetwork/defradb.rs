@@ -425,10 +425,11 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R
         let Some(validator) = &self.write_validator else {
             return Ok(());
         };
+        let identity = identity.as_ref().or(self.default_identity.as_ref());
         let collection = self.get_collection(&mutation.collection_name).await?;
         let input = crate::access_hooks::write::WriteValidationInput {
             validator: Arc::as_ptr(validator) as *const () as usize,
-            identity: identity.as_ref().map(ToString::to_string),
+            identity: identity.map(ToString::to_string),
             collection: (*collection).clone(),
             kind: MutationType::Truncate.as_prefix().to_string(),
             truncate_filter: filter.map(|filter| (filter.conditions().clone(), filter.max_depth())),
@@ -446,7 +447,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R
         } else {
             validator
                 .validate_write(&crate::access_hooks::WriteRequest {
-                    identity: identity.as_ref(),
+                    identity,
                     collection: &collection,
                     kind: MutationType::Truncate,
                     truncate_filter: filter,
@@ -1494,27 +1495,59 @@ mod tests {
         }
     }
 
+    fn truncate_validation_runner(
+        validator: Arc<CapturingTruncateValidator>,
+        truncator: Arc<CapturingTruncator>,
+    ) -> QueryRunner<MockFetcher> {
+        QueryRunner::new(
+            MockFetcher::new(),
+            vec![CollectionVersion::new(
+                "User",
+                "v1",
+                "coll-user",
+                vec![FieldDescription::new(
+                    "1",
+                    "_docID",
+                    FieldKind::doc_id(),
+                    schema::CType::LwwRegister,
+                )],
+            )],
+        )
+        .with_mutator(Arc::new(CapturingMutator::new()))
+        .with_collection_truncator(truncator)
+        .with_write_validator(validator)
+    }
+
+    #[test]
+    fn truncate_explain_does_not_ask_validator() {
+        workers::block_on(async {
+            let validator = Arc::new(CapturingTruncateValidator::default());
+            let truncator = Arc::new(CapturingTruncator::default());
+            let runner = truncate_validation_runner(validator.clone(), truncator.clone());
+            let response = runner
+                .execute(QueryRequest::new(
+                    "mutation @explain(type: execute) { truncate_User }",
+                ))
+                .await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            assert_eq!(
+                response.data.unwrap()["explain"]["executionErrors"],
+                serde_json::json!(["truncate mutations cannot be explained"])
+            );
+            assert!(validator.requests.pop().is_none());
+            assert!(truncator.calls.pop().is_none());
+        })
+        .unwrap();
+    }
+
     #[test]
     fn truncate_validator_receives_identity_and_effective_selection_once() {
         workers::block_on(async {
             let validator = Arc::new(CapturingTruncateValidator::default());
-            let runner = QueryRunner::new(
-                MockFetcher::new(),
-                vec![CollectionVersion::new(
-                    "User",
-                    "v1",
-                    "coll-user",
-                    vec![FieldDescription::new(
-                        "1",
-                        "_docID",
-                        FieldKind::doc_id(),
-                        schema::CType::LwwRegister,
-                    )],
-                )],
-            )
-            .with_mutator(Arc::new(CapturingMutator::new()))
-            .with_collection_truncator(Arc::new(CapturingTruncator::default()))
-            .with_write_validator(validator.clone());
+            let runner = truncate_validation_runner(
+                validator.clone(),
+                Arc::new(CapturingTruncator::default()),
+            );
             let identity = Did::new("did:key:validator-caller").unwrap();
             for query in [
                 "mutation { truncate_User }",
@@ -1531,6 +1564,29 @@ mod tests {
                 assert_eq!(filter, expected);
                 assert!(validator.requests.pop().is_none());
             }
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn anonymous_truncate_validates_once_with_default_identity() {
+        workers::block_on(async {
+            let validator = Arc::new(CapturingTruncateValidator::default());
+            let identity = Did::new("did:key:validator-default").unwrap();
+            let runner = truncate_validation_runner(
+                validator.clone(),
+                Arc::new(CapturingTruncator::default()),
+            )
+            .with_default_identity(identity.clone());
+            runner
+                .execute_mutation("mutation { truncate_User }")
+                .await
+                .unwrap();
+            assert_eq!(
+                validator.requests.pop(),
+                Some((Some(identity.to_string()), None))
+            );
+            assert!(validator.requests.pop().is_none());
         })
         .unwrap();
     }

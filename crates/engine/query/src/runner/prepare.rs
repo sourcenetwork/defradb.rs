@@ -149,15 +149,17 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                     "truncate mutation must be the only field in an operation",
                 ));
             }
-            let filter = mutations[0].truncate_filter();
-            self.authorize_truncate(
-                &mutations[0],
-                &identity,
-                filter.as_ref(),
-                Some(&prepared.inputs),
-                false,
-            )
-            .await?;
+            if explain.is_none() {
+                let filter = mutations[0].truncate_filter();
+                self.authorize_truncate(
+                    &mutations[0],
+                    &identity,
+                    filter.as_ref(),
+                    Some(&prepared.inputs),
+                    false,
+                )
+                .await?;
+            }
         }
         let mut projected_ids = rapidhash::RapidHashSet::default();
         for mutation in mutations {
