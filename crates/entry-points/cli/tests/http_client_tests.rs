@@ -404,10 +404,45 @@ fn a_request_that_commits_nothing_has_no_outcome() {
 /// A 200 whose body is cut off: its headers promise more than the server
 /// sends before it closes the connection.
 fn cut_off_reply() -> Option<String> {
-    Some(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{\"data\":"
-            .to_owned(),
-    )
+    cut_off("200 OK")
+}
+
+/// An answer with `status` whose body is cut off, as [`cut_off_reply`].
+fn cut_off(status: &str) -> Option<String> {
+    Some(format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{{\"error\":"
+    ))
+}
+
+/// An error answer whose body is cut off after a commit was sent is a lost
+/// answer: `indeterminate` with its status kept, and sent once, a 503's
+/// included. A request that commits nothing has no outcome for it
+/// (`defra.txn.commit_outcome.indeterminate`).
+#[test]
+fn a_commit_whose_error_body_is_cut_off_is_indeterminate() {
+    for status in ["503 Service Unavailable", "409 Conflict"] {
+        let (url, hits) = canned_server(cut_off(status));
+        let edge = edge::testing::edge();
+        let client = HttpClient::new(&url, &edge).unwrap();
+        let error = edge
+            .block_on(client.tx_commit("123"))
+            .unwrap()
+            .expect_err("the commit failed");
+        let label = format!("{status}: {error}");
+        assert_eq!(hits.swap(0, Ordering::SeqCst), 1, "{label}");
+        assert_eq!(
+            error.commit_outcome(),
+            Some(defra_core::CommitOutcome::Indeterminate),
+            "{label}"
+        );
+        let text = format!("server returned error: HTTP {status}: [failed to read body:");
+        assert!(error.to_string().starts_with(&text), "{label}");
+        let begin = edge
+            .block_on(client.tx_begin(false))
+            .unwrap()
+            .expect_err("the begin failed");
+        assert_eq!(begin.commit_outcome(), None, "{status}: {begin}");
+    }
 }
 
 /// A request that commits and whose success answer is cut off mid-body may
