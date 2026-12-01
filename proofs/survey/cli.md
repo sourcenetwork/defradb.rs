@@ -12,7 +12,7 @@ into the node at `start` time and forwards client commands over HTTP.
 None native to this crate. A grep for `enum *State/Status/Phase`, `transition`,
 or `StateMachine` returns nothing. The modules that *look* stateful are pure
 forwarders:
-- `version_syncer.rs` / `transport_version_syncer.rs` — recursive CID ancestry
+- `transport_version_syncer.rs` — recursive CID ancestry
   walk (`VecDeque` + `HashSet`), but the merge decision lives in
   `db::merge::DbMergeHandler`; this is the same walk B3 abstracts from
   `dag_fetcher.rs`.
