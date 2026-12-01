@@ -1,4 +1,4 @@
-//! The reindex a schema change owes its collection.
+//! The reindex a committed schema change or off-version merge owes its collection.
 //!
 //! Registering a migration, or switching a collection's active version, commits
 //! first; rebuilding the collection's secondary indexes over the documents the
@@ -7,9 +7,10 @@
 //! transaction records the reindex it owes the collection, and only the rebuild
 //! page that finishes clears the record, in its own transaction. The follow-up
 //! after the commit settles it; one that fails is reported and stays owed,
-//! settled again after the next schema change commits and at every open, from
+//! settled again on maintenance sweeps, after schema changes and at open, from
 //! the last page that committed. A crash between the commit and the rebuild
-//! loses nothing.
+//! loses nothing. Off-version merges queue settlement on the maintenance task
+//! through their commit callbacks, without waiting for the rebuild.
 //!
 //! Each record carries a random token, and a settle clears only the record it
 //! read: a reindex owed by a later change is never cleared by a rebuild that
@@ -346,13 +347,14 @@ where
         let mut report = ReindexReport::default();
         for collection_id in self.owed_reindexes().await? {
             match self.settle_owed_reindex(&collection_id).await {
-                Ok(()) => report.settled += 1,
+                Ok(true) => report.settled += 1,
+                Ok(false) => {}
                 Err(error) => {
                     report.failed += 1;
                     tracing::warn!(
                         %collection_id,
                         %error,
-                        "A reindex owed after a schema change failed; it runs again after the next schema change and at open"
+                        "An owed reindex failed; maintenance, schema changes and open retry it"
                     );
                 }
             }
@@ -366,12 +368,28 @@ where
         if let Err(error) = self.settle_owed_reindexes().await {
             tracing::warn!(
                 %error,
-                "Owed reindexes could not be read; they are settled at the next schema change and at open"
+                "Owed reindexes could not be read; maintenance, schema changes and open retry them"
             );
         }
     }
 
-    async fn settle_owed_reindex(&self, collection_id: &str) -> Result<()> {
+    pub(crate) async fn settle_owed_reindex(&self, collection_id: &str) -> Result<bool> {
+        let Some(mut owner) = self.reindex_settlements.request(collection_id) else {
+            return Ok(false);
+        };
+        loop {
+            owner.begin();
+            self.settle_owed_reindex_once(collection_id).await?;
+            let txn = self.new_txn(true).await?;
+            let remains = reindex_owed(&txn.systemstore()?, collection_id).await?;
+            txn.discard()?;
+            if !remains && owner.finish() {
+                return Ok(true);
+            }
+        }
+    }
+
+    async fn settle_owed_reindex_once(&self, collection_id: &str) -> Result<()> {
         let txn = self.new_txn(true).await?;
         let owed = read_owed(&txn.systemstore()?, collection_id).await?;
         txn.discard()?;

@@ -14,9 +14,9 @@
 //!
 //! Each page commits its cursor with its work ([`progress`]), so a rebuild a
 //! failure or a crash stops resumes after the last page that committed, the
-//! next time the reindex is settled (after the next schema change, at every
-//! open) or asked for. Until the last page commits, the owed record stands and
-//! no index of the collection answers queries, which plan scans instead.
+//! next time the reindex is settled (by maintenance, after a schema change,
+//! at every open) or asked for. Until the last page commits, the owed record
+//! stands and no index of the collection answers queries, which plan scans instead.
 //!
 //! Writers keep every index that takes writes current for their own documents
 //! throughout. A document whose entries the clear removed was committed before
@@ -33,6 +33,10 @@ mod failure;
 mod owed;
 mod page;
 mod progress;
+mod settlement;
+mod task;
+
+pub(crate) use settlement::Settlements;
 
 use std::sync::Arc;
 

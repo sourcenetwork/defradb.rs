@@ -1,6 +1,8 @@
 //! When deferred indexes drain: at open, on each commit that owes one, and on
 //! a sweep for work nobody asked for, such as a request a crash lost
 //! (`proofs/tla/DeferredDrainTask.tla`).
+//! The same wakes settle owed reindexes with per-collection failure backoff
+//! (`proofs/tla/OwedReindexSettlement.tla`).
 
 use std::future::Future;
 use std::pin::Pin;
@@ -46,6 +48,7 @@ struct TurnReport {
 /// forward, kept by the drain task with each index's next plan size.
 #[derive(Default)]
 struct Failures {
+    reindexes: RapidHashSet<String>,
     indexes: RapidHashMap<IndexRef, u32>,
     docs: RapidHashMap<IndexRef, RapidHashMap<u64, u32>>,
     sizes: RapidHashMap<IndexRef, PlanSize>,
@@ -314,6 +317,8 @@ where
 
     /// The first pass after open is a sweep: requests made before a crash are gone.
     async fn settle(&self, failures: &mut Failures) {
+        self.settle_requested_reindexes(&mut failures.reindexes, true)
+            .await;
         let indexes = self.drain_pass(failures, true).await;
         if indexes > 0 {
             tracing::info!(indexes, "deferred indexes owed work at open; draining it");
@@ -351,9 +356,13 @@ where
                 };
                 match wake {
                     Wake::Request => {
+                        db.settle_requested_reindexes(&mut failures.reindexes, false)
+                            .await;
                         db.drain_pass(&mut failures, false).await;
                     }
                     Wake::Sweep => {
+                        db.settle_requested_reindexes(&mut failures.reindexes, true)
+                            .await;
                         db.drain_pass(&mut failures, true).await;
                         break;
                     }
@@ -383,9 +392,13 @@ where
                 loop {
                     match next_wake(&self.deferred_drains, sweep.as_mut()).await {
                         Wake::Request => {
+                            self.settle_requested_reindexes(&mut failures.reindexes, false)
+                                .await;
                             self.drain_pass(&mut failures, false).await;
                         }
                         Wake::Sweep => {
+                            self.settle_requested_reindexes(&mut failures.reindexes, true)
+                                .await;
                             self.drain_pass(&mut failures, true).await;
                             break;
                         }
