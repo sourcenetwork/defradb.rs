@@ -22,21 +22,21 @@ fn main() {
     println!("cargo:rustc-env=DEFRA_NODE_GIT_HASH={}", git_hash.trim());
 
     // Git dirty flag
-    let dirty = std::env::var("DEFRA_NODE_GIT_DIRTY_OVERRIDE")
-        .ok()
-        .unwrap_or_else(|| {
-            let dirty = Command::new("git")
-                .args(["status", "--porcelain", "--untracked-files=no"])
-                .output()
-                .ok()
-                .map(|o| !o.stdout.is_empty())
-                .unwrap_or(false);
-            if dirty {
-                "-dirty".into()
-            } else {
-                String::new()
-            }
-        });
+    let dirty_override = std::env::var("DEFRA_NODE_GIT_DIRTY_OVERRIDE").ok();
+    let watch_index = dirty_override.is_none();
+    let dirty = dirty_override.unwrap_or_else(|| {
+        let dirty = Command::new("git")
+            .args(["status", "--porcelain", "--untracked-files=no"])
+            .output()
+            .ok()
+            .map(|o| !o.stdout.is_empty())
+            .unwrap_or(false);
+        if dirty {
+            "-dirty".into()
+        } else {
+            String::new()
+        }
+    });
     println!("cargo:rustc-env=DEFRA_NODE_GIT_DIRTY={}", dirty.trim());
 
     let release_tag = std::env::var("DEFRA_NODE_RELEASE_TAG_OVERRIDE")
@@ -90,8 +90,13 @@ fn main() {
     // Resolved as in defra-version's build script: `--git-path` finds each
     // file in a linked worktree, refs/heads is watched as a directory so a
     // packed branch that moves is seen, and reftable covers that backend.
-    // `index` is watched too, for the dirty flag.
+    // `index` is watched only for the dirty flag: with it overridden, any git
+    // command that refreshes the index would otherwise rebuild this crate and
+    // relink everything above it.
     for entry in ["HEAD", "index", "refs/heads", "packed-refs", "reftable"] {
+        if entry == "index" && !watch_index {
+            continue;
+        }
         if let Some(path) = git(&["rev-parse", "--git-path", entry]) {
             rerun_if_exists(&path);
         }
