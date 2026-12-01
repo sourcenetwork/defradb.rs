@@ -87,6 +87,8 @@ pub struct NodeSpec {
     /// The gate the node's index backfills pass before each batch; it lives
     /// across a restart, as Go's package-level hook does.
     pub index_gate: Option<Arc<crate::index_gate::TestIndexGate>>,
+    /// The gate for a scenario that lists a running collection action.
+    pub(crate) action_gate: Option<Arc<crate::action_gate::TestActionGate>>,
     /// Documents an index backfill may index in one transaction.
     pub backfill_batch_docs: Option<usize>,
     /// The gate explicit commits pass before they begin, for a real-node
@@ -218,7 +220,12 @@ impl TestNode {
                 Ok(Self::new(None, Some(url), spec, Some(node), Vec::new()))
             }
             ClientType::GoHttp => {
-                let binary = go_binary().unwrap_or_else(|error| panic!("{error}"));
+                let binary = if spec.action_gate.is_some() {
+                    crate::client_type::go_action_gate_binary()
+                        .map_err(|error| error.to_string())?
+                } else {
+                    go_binary().unwrap_or_else(|error| panic!("{error}"))
+                };
                 let options = GoOptions {
                     p2p: spec.network.then_some(listen),
                     dir: spec.dir.as_ref().map(|dir| dir.path().to_owned()),
@@ -229,6 +236,11 @@ impl TestNode {
                     node_key: go_node_key(&spec),
                     signing: spec.signing.is_some(),
                     se_key: spec.se_key,
+                    action_gate_dir: spec
+                        .action_gate
+                        .as_deref()
+                        .and_then(crate::action_gate::TestActionGate::go_dir)
+                        .map(std::path::Path::to_owned),
                 };
                 let node = GoNode::start(&binary, &options).map_err(|error| error.to_string())?;
                 let url = node.api_url().to_owned();
@@ -451,6 +463,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
     }
     if let Some(retries) = spec.max_txn_retries {
         builder = builder.with_max_txn_retries(retries);
+    }
+    if let Some(gate) = &spec.action_gate {
+        builder = builder.with_action_start_gate(gate.clone());
     }
     if let Some(gate) = &spec.index_gate {
         builder = builder.with_index_build_gate(gate.clone());

@@ -387,6 +387,8 @@ pub struct NodeConfig {
     pub replication_filter: Option<ReplicationFilterHandle>,
     /// The gate index backfills pass before each batch; `None` holds none.
     pub index_build_gate: Option<IndexBuildGateHandle>,
+    /// The gate collection actions pass after committing their start record.
+    pub action_start_gate: Option<ActionStartGateHandle>,
     /// Documents an index backfill may index in one transaction; `None`
     /// uses the built-in page size.
     pub backfill_batch_docs: Option<usize>,
@@ -409,6 +411,24 @@ impl std::fmt::Debug for IndexBuildGateHandle {
 }
 
 impl PartialEq for IndexBuildGateHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// An embedder's [`ActionStartGate`], compared by identity.
+#[derive(Clone)]
+pub struct ActionStartGateHandle(pub Arc<dyn crate::ActionStartGate>);
+
+impl std::fmt::Debug for ActionStartGateHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ActionStartGateHandle")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for ActionStartGateHandle {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }

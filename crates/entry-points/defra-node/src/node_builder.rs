@@ -331,6 +331,12 @@ impl NodeBuilder {
         self
     }
 
+    /// Pause a collection action once its in-progress record is visible.
+    pub fn with_action_start_gate(mut self, gate: Arc<dyn crate::ActionStartGate>) -> Self {
+        self.config.action_start_gate = Some(crate::ActionStartGateHandle(gate));
+        self
+    }
+
     /// Hold every index backfill at `gate` before each of its batches, so a
     /// test can watch a build half done. Go's `db.IndexBuildGate`.
     pub fn with_index_build_gate(

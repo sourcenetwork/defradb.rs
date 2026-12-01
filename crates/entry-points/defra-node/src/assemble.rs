@@ -97,6 +97,7 @@ where
         introspection_cache,
         replication_filter,
         index_build_gate,
+        action_start_gate,
         backfill_batch_docs,
         commit_gate,
     } = config;
@@ -179,6 +180,9 @@ where
     }
     if let Some(gate) = index_build_gate {
         db_options = db_options.with_index_build_gate(gate.0);
+    }
+    if let Some(gate) = action_start_gate {
+        db_options = db_options.with_action_start_gate(gate.0);
     }
     if let Some(docs) = backfill_batch_docs {
         db_options = db_options.with_backfill_batch_docs(docs);
