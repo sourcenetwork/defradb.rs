@@ -364,10 +364,10 @@ impl HttpClient {
                     // distinguish a refusal from a handler cut off after the
                     // commit (`defra.txn.commit_outcome.no_resend`).
                     let status = response.status();
-                    let body = response
-                        .text()
-                        .await
-                        .unwrap_or_else(|error| format!("[failed to read body: {error}]"));
+                    let body = match response.text().await {
+                        Ok(body) => body,
+                        Err(error) => return Err(Self::unread_body(commits, status, error)),
+                    };
                     if !Self::outcome_allows_retry(&body) {
                         return Err(Self::reply_error(commits, status, &body));
                     }
@@ -414,15 +414,31 @@ impl HttpClient {
     /// Extract error details from a failed answer and return an error: the
     /// server's `{"error": …}` text unchanged, as Go's client returns it, or
     /// the status and raw body when the body is not that shape, classified
-    /// by [`Self::reply_error`].
+    /// by [`Self::reply_error`]; [`Self::unread_body`] when the body did not
+    /// come back whole.
     async fn extract_error(answer: Answer) -> Error {
         let Answer { response, commits } = answer;
         let status = response.status();
-        let body = response
-            .text()
-            .await
-            .unwrap_or_else(|e| format!("[failed to read body: {}]", e));
-        Self::reply_error(commits, status, &body)
+        match response.text().await {
+            Ok(body) => Self::reply_error(commits, status, &body),
+            Err(error) => Self::unread_body(commits, status, error),
+        }
+    }
+
+    /// The error an answer with `status` whose body could not be read ends
+    /// in, its status kept in the text. A body cut off after a request that
+    /// commits was sent is a lost answer, `indeterminate` whatever the
+    /// status, a 503's included, as in [`Self::body_error`]; a body that
+    /// arrived but does not decode is classified by its status alone, as
+    /// [`Self::reply_error`] does (`defra.txn.commit_outcome.indeterminate`).
+    fn unread_body(commits: bool, status: StatusCode, error: net::http::Error) -> Error {
+        let body = format!("[failed to read body: {error}]");
+        match Self::body_error(commits, error) {
+            Error::Unanswered(_) => {
+                Error::Server(format!("HTTP {status}: {body}")).unless_outcome_known()
+            }
+            _ => Self::reply_error(commits, status, &body),
+        }
     }
 
     /// The error a request answered `status` with `body` ends in. A request
