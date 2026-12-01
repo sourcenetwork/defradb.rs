@@ -74,6 +74,50 @@ impl<S: Store> crate::database::DB<S> {
             let name = target_schema.name.clone();
             let collection_id = target_schema.collection_id.clone();
 
+            // Binding is an activation step, not a temporary patch. Moving
+            // back to a version with another policy would silently change who
+            // may read the retained history, so every active switch keeps the
+            // policy bound to the collection's lineage.
+            let version_prefix = CollectionVersionKey::collection_prefix(&collection_id);
+            let opts = IterOptions::new().with_prefix(version_prefix);
+            let mut iter = systemstore.iterator(opts).await.map_err(Error::Storage)?;
+            while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
+                let key_str = String::from_utf8_lossy(&pair.key);
+                let Some(other_version_id) = key_str.rsplit('/').next() else {
+                    continue;
+                };
+                if other_version_id == version_id {
+                    continue;
+                }
+                let other_key = CollectionKey::new(other_version_id);
+                let Some(other_bytes) = systemstore
+                    .get(&other_key.bytes())
+                    .await
+                    .map_err(Error::Storage)?
+                else {
+                    continue;
+                };
+                let other_schema = match serde_json::from_slice::<CollectionVersion>(&other_bytes) {
+                    Ok(schema) => schema,
+                    Err(error) => {
+                        iter.close().await.map_err(Error::Storage)?;
+                        return Err(Error::collection_schema_json(
+                            format!(
+                                "failed to deserialize schema for version_id '{other_version_id}'"
+                            ),
+                            error,
+                        ));
+                    }
+                };
+                if other_schema.policy.is_some() && other_schema.policy != target_schema.policy {
+                    iter.close().await.map_err(Error::Storage)?;
+                    return Err(Error::InvalidPatch(
+                        crate::collection::acp::POLICY_IMMUTABLE.to_string(),
+                    ));
+                }
+            }
+            iter.close().await.map_err(Error::Storage)?;
+
             // Update target to be active
             target_schema.is_active = true;
 

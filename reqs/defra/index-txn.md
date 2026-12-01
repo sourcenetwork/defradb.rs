@@ -334,6 +334,15 @@ With `type User { name: String @index(unique: true) age: Int }`, an explicit tra
 
 `POST /api/v0/collections/{name}/indexes` takes an optional boolean `BuildInBackground`, a field Go's request does not have. Left out or `false`, the response is sent once the backfill over the collection's existing documents has ended, so a listing straight after it never shows the index building. With `true`, the response is sent once the index definition has committed, with the same body (`Name`, `ID`, `Fields`, `Unique`, `Kind`), and the backfill goes on by itself: `ListIndexes` reports the index with `Execution` `Status: 1, Action: 3` (building) and filtered queries full-scan until the backfill ends, then `Status: 3, Action: 0` (ready) and queries use the index. The field decides only when the response is sent, never what is built: a `Vector` configuration sent with it creates a vector index, and without one the index is an ordered one. Under `x-defradb-tx` the field changes nothing, because that backfill runs when the transaction commits.
 
+# `defra.index.fulltext.manage`: Add, list and remove a full-text index dynamically
+
+- **Parents:** ["defra.bm25"]
+- **Scenarios:** ["index::dynamic_fulltext::a_populated_collection_gains_lists_and_loses_a_fulltext_index", "index::dynamic_fulltext::a_fulltext_backfill_resumes_after_restart_and_indexes_writes_made_while_gated", "index::dynamic_fulltext::fulltext_creation_validates_requests", "index::dynamic_fulltext::sdl_index_can_be_replaced_with_a_transactional_index_using_defaults", "index::dynamic_fulltext::fulltext_creation_requires_node_authorization"]
+
+The native scope operations and `POST /api/v0/collections/{name}/indexes` accept a `FullText` configuration on one `String` field, with `Language` defaulting to `english`, `K1` to `1.2` and `B` to `0.75`. The definition is added to the existing collection without changing its identity or documents, and the existing bounded, checkpointed backfill indexes the documents already stored. Writes made while the backfill is building maintain the index themselves. `ListIndexes` reports kind `2`, the configuration, the canonical name `__fulltext__:field` and the backfill action state; it reports the index ready only after backfill completes, and after a restart an unfinished build remains building until it resumes. `BM25(query:, fields:)` reads the dynamic index once backfill completes, including after reopen. An explicit name must match the canonical name. Listing and deletion also include indexes declared with SDL `@fulltext`. `DELETE /api/v0/collections/{name}/indexes/__fulltext__:field` accepts the listed canonical name, removes the definition and entries, and a reopen does not reconstruct it. Collection reads and index creation check `get-collection` and `create-index`, listing checks `list-indexes`, and removal checks `delete-index`.
+
+The path uses the existing `IndexDropBackfill.tla`, `IndexBuildGateClose.tla` and `IndexMaintenanceConsistency.tla` models; a dynamic full-text index gets a fresh retired-sequence ID like every other created index, and its backfill and removal use the same validated definition and checkpoint owners as ordered and vector indexes.
+
 # `defra.txn.indexes.concurrent-encrypted-changes`: Concurrent encrypted index changes outside a transaction
 
 - **Parents:** ["go.txn.indexes"]
@@ -354,6 +363,13 @@ A node that has an identity but does not sign (Go's `NodeIdentity` with `EnableS
 - **Scenarios:** ["node::identity_only::an_identity_only_node_checks_an_anonymous_write_in_its_transaction_under_nac"]
 
 With node access control enabled and owned by identity 1, an identity-only node gives no anonymous call the node's access, inside a transaction it began as outside one: adding a `Users` document without an identity in that transaction fails with `not authorized to perform operation. Permission: get-collection`, as the same write outside a transaction does, and nothing is written. A refused write in a transaction never answers with empty data. Identity 1 adds and reads documents as usual.
+
+# `defra.node.vector_memory_budget`: A node-level budget caps what vector indexes keep in memory
+
+- **Parents:** ["go.node"]
+- **Scenarios:** ["node::vector_memory_budget::a_node_with_no_vector_memory_returns_the_nearest_documents"]
+
+`defradb start --vector-memory-budget <bytes>`, the `datastore.vector_memory_budget` key of `config.yaml`, and `NodeBuilder::with_vector_memory_budget` set how many bytes the node's vector indexes may keep in memory between searches, all indexes on the node together: DiskANN's resident codes, the codes a search reads on a miss, and the copies of pending lists. Unset, the budget is `268435456` (256 MiB). This is a steady-state bound: a reload can briefly overlap its old and new generation while in-flight searches finish. What does not fit is read from storage when a search needs it, so a smaller budget makes searches slower, mostly at the tail, and never changes what they return: under any budget, `0` included, a similarity query returns the same documents in the same order with the same scores. Room is first-come: a partial load is retried when its generation is refreshed or the index is evicted, not because another index later frees room. The node logs the first refusal, and exports `defradb.vector.memory.used`, `.limit` and `.refusals` through telemetry. Go has no such setting at the pinned v1.2.0 (sourcenetwork/defradb#5074 is still open), so the key and its default are the Rust node's own, and there is no per-index override.
 
 # `defra.txn.outcome-query`: HTTP transaction outcome after a lost commit answer
 
