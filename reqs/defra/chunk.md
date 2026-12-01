@@ -120,7 +120,7 @@ For a chunk document of an existing article, updating it or deleting it fails wi
 
 Every write to an `Article` writes, replaces or removes its chunks in the same transaction, and `Article__body_chunk` shows exactly the chunks of the current text: a chunk the new text no longer uses is deleted, so storage follows the size of the text, not the number of edits.
 
-A chunk's `sourceCID` is the CID of the `body` commit that set the text it was first cut from, and it is part of the chunk's `_docID`. A chunk the next text still uses keeps its document, so it keeps that `sourceCID`. While the `body` history has one head, a new chunk names that head. When edits made apart leave several heads, every chunk moves to the winning one: the head with the highest priority, then the winning text, then the largest CID. So every node that holds the same `body` history holds the same chunk documents, and a text written again is a new commit, so its chunks never take the `_docID` of a deleted one. Chunks with vectors and chunks of an encrypted text don't move, since a merge can't make them.
+A chunk's `sourceCID` is the CID of the `body` commit that set the text it was first cut from, and it is part of the chunk's `_docID`. A chunk the next text still uses keeps its document, so it keeps that `sourceCID`. While the `body` history has one head, a new chunk names that head. When edits made apart leave several heads, every chunk moves to the winning one: the head with the highest priority, then the winning text, then the largest CID. So every node that holds the same `body` history holds the same chunk documents, and a text written again is a new commit, so its chunks never take the `_docID` of a deleted one. Chunks of an embedded chunk collection and chunks of an encrypted text don't move, since a merge can't make them.
 
 # `defra.chunk.write.graphql`: GraphQL create, update and delete keep the chunks exact
 
@@ -267,7 +267,7 @@ A replicator set up for `Article` alone gives the second node exactly the same c
 
 Two unconnected nodes add the same article. One updates its body to three paragraphs about `north`, the other to three about `south`. After they connect and each syncs the article from the other, both show the `south` body and exactly its chunks. A node that syncs a newer body it has no chunks for shows that body and exactly its chunks.
 
-A merge makes the chunks it lacks only when they carry no vector and the text is not encrypted: only the writer's model gives a vector, and an encrypted chunk takes a key of its own on each node, so those come from the writer with the article. A merge deletes the chunks the merged text no longer uses, vectors or not. It leaves the chunks of an encrypted text as they are, since it can't read that text: they go when the writer's own deletes arrive or the article is deleted.
+A merge makes the chunks it lacks only when the chunk collection has no embedding and the text is not encrypted: only the node that wrote a chunk asks the model for its vector, and an encrypted chunk takes a key of its own on each node, so those come from the writer with the article. A merge deletes the chunks the merged text no longer uses, vectors or not. It leaves the chunks of an encrypted text as they are, since it can't read that text: they go when the writer's own deletes arrive or the article is deleted.
 
 # `defra.chunk.replicate.cleanup`: A peer deletes and makes again the chunks the writer does
 
@@ -308,7 +308,7 @@ Two nodes that sign their blocks share an article. While disconnected, both upda
 - **Parents:** ["defra.chunk.replicate"]
 - **Scenarios:** ["chunk::replicate_doc_sync::a_document_sync_brings_the_parents_chunks", "chunk::replicate_doc_sync::an_article_with_more_chunks_than_the_request_limit_syncs"]
 
-A second node that syncs one article by its docID from the first gets the article and exactly its chunks in `Article__body_chunk`. The reply names the chunks only when they carry vectors or the text is encrypted, since the second node's merge makes the others itself. So an article of twelve chunks syncs from a node whose doc sync request limit is ten. Chunks with vectors or of an encrypted text count against that limit with the documents asked for, each once, and a request past it is refused with `DocSyncRequest with its documents' chunks exceeds the limit of <limit> doc IDs`.
+A second node that syncs one article by its docID from the first gets the article and exactly its chunks in `Article__body_chunk`. The reply names the chunks only when the chunk collection has an embedding or the text is encrypted, since the second node's merge makes the others itself. So an article of twelve chunks syncs from a node whose doc sync request limit is ten. Chunks of an embedded chunk collection or of an encrypted text count against that limit with the documents asked for, each once, and a request past it is refused with `DocSyncRequest with its documents' chunks exceeds the limit of <limit> doc IDs`.
 
 # `defra.chunk.replicate.filtered`: A filtered replicator ships a matching parent's chunks
 
@@ -322,7 +322,7 @@ With `type Article { kind: String @immutable body: String @chunk(maxChars: 64) }
 - **Parents:** ["defra.chunk.replicate.filtered"]
 - **Scenarios:** ["chunk::replicate_filtered::negative::a_negative_filter_ships_only_the_chunks_of_the_parents_it_matches", "chunk::replicate_filtered::negative::a_negative_filter_replays_only_the_chunks_of_the_parents_it_matches", "chunk::replicate_filtered::negative::a_negative_filter_retries_only_the_chunks_of_the_parents_it_matches"]
 
-A chunk has none of its parent's fields, so on its own document no chunk passes the filter `{kind: {_ne: "secret"}}`. With `type Article { kind: String @immutable body: String @chunk(maxChars: 64) body_v: [Float32!] @embedding(fields: ["body"], ...) }` the second node still gets exactly the public articles' chunks, each with the vector the first node's model made, and none of the secret article's; only the first node asks the model. A node never makes an embedded chunk from a merged text, so these are the chunks the first node sent. It holds when the articles are written after the replicator is added, when adding it replays them, and when the second node was offline and the first restarted, so only its stored retries send the pushes once the second node is back.
+A chunk has none of its parent's fields, so on its own document no chunk passes the filter `{kind: {_ne: "secret"}}`. With `type Article { kind: String @immutable body: String @chunk(maxChars: 64) body_v: [Float32!] @embedding(fields: ["body"], ...) }` the second node still gets exactly the public articles' chunks, each with the vector the first node's model made, sent as a later update of the chunk and decided by the same filter on its parent, and none of the secret article's chunks or vectors; only the first node asks the model. A node never makes an embedded chunk from a merged text, so these are the chunks the first node sent. It holds when the articles are written after the replicator is added, when adding it replays them, and when the second node was offline and the first restarted, so only its stored retries send the pushes once the second node is back.
 
 # `defra.chunk.replicate.filtered.chunk_filter`: A replicator filter on a chunk collection is refused
 
@@ -403,7 +403,7 @@ On a node that signs its blocks, Alice adds an article with five paragraphs unde
 
 - **Parents:** ["defra.chunk"]
 
-An `@embedding` of a `@chunk` field gives every chunk its own vector, made from the chunk's text before the write's transaction.
+An `@embedding` of a `@chunk` field gives every chunk its own vector, made from the chunk's own text after the write commits. A write never waits for the model: its chunks commit without vectors, and the node that wrote them asks the model in the background and writes each vector as an update of its chunk (`defra.chunk.embed.deferred`). An embedding of a field that is not chunked still makes its vector before the write's transaction.
 
 # `defra.chunk.embed.declare`: The embedding lives on the chunks
 
@@ -431,28 +431,28 @@ Replacing the model of `/Article__body_chunk/VectorEmbeddings/0`, or removing it
 - **Parents:** ["defra.chunk.embed"]
 - **Scenarios:** ["chunk::embed_chunks::each_chunk_is_embedded_on_its_own_text"]
 
-Creating an article with four paragraphs asks the model to embed each chunk's text, followed by a newline, once. Every chunk of `Article__body_chunk` then holds the vector the model gave for its text. A chunk's `_docID` is derived from its content, its vector included, so the same text embedded by another model gets another `_docID`.
+Creating an article with four paragraphs asks the model to embed each chunk's text, followed by a newline, once. Once its vectors are written, every chunk of `Article__body_chunk` holds the vector the model gave for its text. A chunk's `_docID` is derived from its parent, text, hash and `sourceCID`, not from its vector, so the same text embedded by another model keeps its `_docID`.
 
 # `defra.chunk.embed.edit`: An edit embeds only the chunks it changes
 
 - **Parents:** ["defra.chunk.embed"]
 - **Scenarios:** ["chunk::embed_chunks::editing_one_paragraph_embeds_only_its_new_chunk"]
 
-After an article with four paragraphs is created, changing its second paragraph sends the model that one new chunk's text. The chunks are then the three unchanged ones with their old vectors and the new one with its own.
+After an article with four paragraphs is created and its vectors are written, changing its second paragraph sends the model that one new chunk's text. Once that vector is written, the chunks are the three unchanged ones with their old vectors and the new one with its own.
 
 # `defra.chunk.embed.transaction`: A create in an explicit transaction embeds its chunks
 
 - **Parents:** ["defra.chunk.embed"]
 - **Scenarios:** ["chunk::embed_transaction::an_explicit_transaction_embeds_its_chunks"]
 
-Creating an article inside an explicit transaction and committing it asks the model for each chunk once, and every chunk holds its vector.
+Creating an article inside an explicit transaction asks the model for nothing until the transaction commits. After the commit the model is asked for each chunk once, and every chunk holds its vector. A transaction that creates an article and is discarded leaves nothing owed: the model is never asked, and the embedding status of `Article__body_chunk` shows `pending: 0`.
 
 # `defra.chunk.embed.replicate`: A peer gets the vectors with the chunks
 
 - **Parents:** ["defra.chunk.embed"]
 - **Scenarios:** ["chunk::embed_replicate::a_peer_gets_the_vectors_without_calling_the_model"]
 
-With `Article` and `Article__body_chunk` replicated from one node to another, an article created on the first gives the second the same chunks with the same vectors. The model is asked only by the first node, once per chunk. The second node builds none of these chunks itself when it merges the article, so it holds each chunk once.
+With `Article` and `Article__body_chunk` replicated from one node to another, an article created on the first gives the second the same chunks, and then, as an update of each chunk, the same vectors. The model is asked only by the first node, once per chunk; the second node's embedding status shows `pending: 0` throughout, and a second node whose model answers every request with 500 holds the same vectors. The second node builds none of these chunks itself when it merges the article, so it holds each chunk once.
 
 # `defra.chunk.embed.replicate_cleanup`: A peer's merge deletes the chunks with vectors its text no longer uses
 
@@ -475,33 +475,33 @@ With three articles about engines, rivers and music, `Article__body_chunk(order:
 
 Under a local policy, with Alice's article about rivers and a public article about engines created with no identity, the same search returns Alice's two chunks to Alice, and the public article's two chunks, with similarity 0, to Bob and to a request with no identity.
 
-# `defra.chunk.embed.failure`: A failing model fails the write
+# `defra.chunk.embed.failure`: A failing model leaves the chunks owed until it answers
 
 - **Parents:** ["defra.chunk.embed"]
-- **Scenarios:** ["chunk::embed_failure::a_failing_model_fails_the_write_and_stores_nothing"]
+- **Scenarios:** ["chunk::embed_failure::a_failing_model_leaves_the_chunks_owed_until_it_answers"]
 
-While the model answers every request with 500, adding an article fails with `embedding error: embedding provider returned 500 Internal Server Error`, and afterwards `Article` and `Article__body_chunk` are both empty.
+While the model answers every request with 500, adding an article with three paragraphs succeeds. `Article__body_chunk` lists its three chunks, each with `body_v` `null`, and the embedding status of `Article__body_chunk` shows `pending: 3`, `failing: 3` and `error: "embedding provider returned 500 Internal Server Error"`. Once the model answers again, with no other write, every chunk holds its vector within the drain's longest retry wait, 60 seconds by default, and the status shows `pending: 0`, `failing: 0` and no `error`. The scenario starts its node with a longest wait of 1 second.
 
 # `defra.chunk.embed.backup`: A backup keeps the chunk vectors
 
 - **Parents:** ["defra.chunk.embed"]
 - **Scenarios:** ["chunk::embed_backup::importing_a_backup_keeps_the_chunk_vectors", "chunk::embed_backup::importing_an_edited_articles_backup_keeps_its_chunk_ids"]
 
-A backup of `Article` also holds `Article__body_chunk`: each current chunk's `_sourceID`, `sourceCID` and `text` once, with its `body_v`. Importing it into a second node while that node's model answers every request with 500 succeeds and asks the model for nothing. Every chunk there holds the vector and `sourceCID` from the backup, under the same `_docID` it has on the first node, also when the body was changed away and back before the export, so its chunks name the commit that changed it back.
+A backup of `Article` also holds `Article__body_chunk`: each current chunk's `_sourceID`, `sourceCID` and `text` once, with its `body_v`, or without one while the chunk still waits for it. Importing it into a second node while that node's model answers every request with 500 succeeds and asks the model for nothing; the second node's embedding status shows `pending: 0`. Every chunk there holds the vector and `sourceCID` from the backup, under the same `_docID` it has on the first node, also when the body was changed away and back before the export, so its chunks name the commit that changed it back.
 
 # `defra.chunk.embed.backup_reembeds`: A backup without chunk vectors embeds the chunks again
 
 - **Parents:** ["defra.chunk.embed"]
-- **Scenarios:** ["chunk::embed_backup::importing_a_backup_without_vectors_embeds_the_chunks_again", "chunk::embed_backup::importing_a_backup_without_vectors_while_the_model_fails_reports_it"]
+- **Scenarios:** ["chunk::embed_backup::importing_a_backup_without_vectors_embeds_the_chunks_again", "chunk::embed_backup::importing_a_backup_without_vectors_while_the_model_fails_owes_them", "chunk::embed_backup::importing_a_backup_taken_while_chunks_waited_embeds_them"]
 
-Importing a backup whose `Article` has a body and which holds no `Article__body_chunk` asks the node's model for each chunk once, and every chunk holds its vector. While the model answers with 500, the import fails with `embedding error: embedding provider returned 500 Internal Server Error`, and the node has no `Article` and no chunks.
+Importing a backup whose `Article` has a body and which holds no `Article__body_chunk` asks the node's model for each chunk once, and every chunk holds its vector. While the model answers with 500, the import succeeds, the node has the `Article` and its chunks without vectors, and the embedding status of `Article__body_chunk` shows `pending` and `failing` equal to the number of chunks; once the model answers, every chunk holds its vector. A backup exported while some chunks still waited for their vectors holds those chunks without `body_v`; importing it asks the importing node's model for exactly those chunks, once each.
 
 # `defra.chunk.embed.encrypted`: An encrypted article's chunks get their vectors
 
 - **Parents:** ["defra.chunk.embed"]
 - **Scenarios:** ["chunk::embed_writes::an_encrypted_article_gets_its_chunk_vectors"]
 
-Adding an article with `body` encrypted asks the model for each chunk once, and every chunk holds its vector.
+Adding an article with `body` encrypted asks the model for each chunk once, and every chunk holds its vector. The update that writes a chunk's vector is encrypted like the chunk: its `body_v` delta in `_commits` is not the plain encoding of the vector.
 
 # `defra.chunk.embed.upsert`: An upsert embeds the chunks it creates
 
@@ -509,6 +509,83 @@ Adding an article with `body` encrypted asks the model for each chunk once, and 
 - **Scenarios:** ["chunk::embed_writes::an_upsert_embeds_the_chunks_it_creates"]
 
 An `upsert_Article` that finds no article creates one, asks the model for each of its chunks once, and every chunk holds its vector.
+
+# `defra.chunk.embed.deferred`: Chunk vectors follow the write
+
+- **Parents:** ["defra.chunk.embed"]
+
+A write that makes chunks commits without their vectors and records, in the same transaction, that each new chunk is owed one. The node that wrote the chunks asks the model in the background, many chunks per request, and writes each vector as an update of its chunk in a transaction of its own. The record survives a restart and a failing model, and goes only when the vector is written or the chunk is gone. A chunk without a vector is not found by a search through the vector index and scores `null` elsewhere, as a chunk of an article with no body does. Only the node that wrote a chunk asks the model for it: a peer gets the vector as an update of the chunk.
+
+# `defra.chunk.embed.deferred.commit_first`: A write commits before its chunk vectors
+
+- **Parents:** ["defra.chunk.embed.deferred"]
+- **Scenarios:** ["chunk::embed_deferred::a_write_commits_before_its_chunk_vectors"]
+
+While the model holds back every answer, adding an article with four paragraphs returns its `_docID`. `Article__body_chunk { text body_v }` then lists its four chunks, each with `body_v` `null`, and the embedding status of `Article__body_chunk` shows `pending: 4` and `failing: 0`. Once the model answers, every chunk holds the vector the model gave for its own text, and the status shows `pending: 0`.
+
+# `defra.chunk.embed.deferred.status`: The embedding status counts the chunks still owed
+
+- **Parents:** ["defra.chunk.embed.deferred"]
+- **Scenarios:** ["chunk::embed_deferred::the_embedding_status_counts_the_chunks_still_owed"]
+
+The embedding status of a collection is `{"pending": <n>, "failing": <m>}`, with `"error": "<text>"` when `failing` is above 0: `pending` counts the chunks of the collection owed a vector on this node, `failing` those among them whose last model call failed, and `error` is that call's error. It is read through `DB::embedding_status`, `GET /api/v0/collections/{name}/embeddings` and `defradb client collection embeddings --name <name>`, and node access control asks for the permission to get a collection. A collection with no embedding, or whose chunks all have vectors, shows `{"pending": 0, "failing": 0}`. A collection that does not exist fails as getting it does. Go has no embedding status, so a Go node reports this scenario as unsupported.
+
+# `defra.chunk.embed.deferred.search_meanwhile`: Search skips the chunks still owed a vector
+
+- **Parents:** ["defra.chunk.embed.deferred"]
+- **Scenarios:** ["chunk::embed_deferred::search_skips_chunks_still_owed_a_vector"]
+
+With an article about rivers whose chunks have their vectors, and a second article about rivers added while the model holds back its answers, `Article__body_chunk(order: {_alias: {sim: DESC}}, limit: 4) { sim: SIMILARITY(body_v: {vector: [1, 0, 0]}) source { title } }` returns only the first article's chunks. `Article(order: {_alias: {sim: DESC}}, limit: 2) { title sim: SIMILARITY(body_v: {vector: [1, 0, 0]}) }` returns the first article with similarity 1 and the second with similarity `null`. Once the model answers, both articles have similarity 1 and the passage search returns the chunks of both.
+
+# `defra.chunk.embed.deferred.own_text`: An owed chunk gets the vector of its own text
+
+- **Parents:** ["defra.chunk.embed.deferred"]
+- **Scenarios:** ["chunk::embed_deferred::a_paragraph_inserted_before_an_owed_chunk_leaves_it_its_own_vector"]
+
+While the model holds back its answers, an article with two paragraphs is added, and then a paragraph is inserted before them. Once the model answers, `Article__body_chunk` holds the three chunks of the new text, each with the vector of its own text, and the model was asked for each of the three texts once.
+
+# `defra.chunk.embed.deferred.deleted`: A chunk deleted before its vector never gets one
+
+- **Parents:** ["defra.chunk.embed.deferred"]
+- **Scenarios:** ["chunk::embed_deferred::a_chunk_deleted_before_its_vector_never_gets_one", "chunk::embed_deferred::an_article_deleted_before_its_vectors_leaves_nothing_owed"]
+
+While the model holds back its answers, an article with three paragraphs is added and its second paragraph is changed. Once the model answers, `Article__body_chunk` holds exactly the three chunks of the new text, each with its vector, the passage search never returns the old second paragraph, and the embedding status shows `pending: 0`. An article deleted while the model holds back its answers leaves `Article__body_chunk` empty once the model answers, the passage search returns `[]`, and the status shows `pending: 0`.
+
+# `defra.chunk.embed.deferred.restart`: Owed chunks are embedded after a restart
+
+- **Parents:** ["defra.chunk.embed.deferred"]
+- **Scenarios:** ["chunk::embed_deferred::owed_chunks_are_embedded_after_a_restart"]
+
+While the model answers every request with 500, an article with three paragraphs is added and the node is stopped. After the node starts again with the model answering, with no other write, every chunk holds its vector and the embedding status shows `pending: 0`. The model is asked for each chunk once after the restart.
+
+# `defra.chunk.embed.deferred.batch`: The model is asked for many chunks per request
+
+- **Parents:** ["defra.chunk.embed.deferred"]
+- **Scenarios:** ["chunk::embed_deferred::many_chunks_share_a_model_request"]
+
+Adding an article with 200 paragraphs, one chunk each, sends the model at most 4 requests, each asking for up to 64 texts, for the OpenAI and the Ollama provider alike. Each request has its own deadline, so a book of any length is embedded as long as each request answers in time. Every chunk then holds the vector the model gave for its own text.
+
+# `defra.chunk.embed.deferred.access`: The vector update follows the parent's access
+
+- **Parents:** ["defra.chunk.embed.deferred"]
+- **Scenarios:** ["chunk::embed_deferred::a_private_articles_chunks_get_their_vectors_and_stay_private"]
+
+Under a local policy, an article Alice adds gets the vectors of its chunks, though no identity writes them. Alice's passage search returns its chunks with similarity 1. For Bob and for a request with no identity, the same search returns `[]` and `_commits` of a chunk, its vector update included, is empty.
+
+# `defra.chunk.embed.deferred.unsigned`: A chunk's vector update is not signed
+
+- **Parents:** ["defra.chunk.embed.deferred"]
+- **Scenarios:** ["chunk::embed_deferred::a_signing_node_writes_unsigned_vector_updates"]
+
+On a node that signs its blocks, the update that writes a chunk's vector is not signed, like the chunk's create: verifying its block fails with `block has no signature`. A peer that receives it merges it, and holds the same chunk `_docID`s and vectors as the writer.
+
+# `defra.chunk.embed.deferred.peer_order`: A peer drops a vector that arrives after the chunk's delete
+
+- **Parents:** ["defra.chunk.embed.deferred"]
+- **Scenarios:** ["db::chunk::embed_deferred::a_vector_that_reaches_a_peer_after_the_chunks_delete_is_dropped"]
+- **Scope:** "a database test: testo cannot order one chunk's vector update after its delete on a peer"
+
+A peer that has deleted a chunk, by the writer's delete or by its own merge of the article, drops a later vector update of that chunk: the chunk stays deleted, holds no vector, and is not found by the passage search. A peer that has the chunk live takes its vector update, also when the chunk already holds a vector, since two nodes that wrote the same commit embed its chunks each; the vectors merge by last-writer-wins, and every node ends with the same one. A peer refuses a later update that changes a chunk's `_sourceID`, `text`, `hash` or `sourceCID` with `a chunk cannot change after it is created. Field: <field>`.
 
 # `defra.chunk.rank`: Ranking articles by their best chunk
 

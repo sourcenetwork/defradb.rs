@@ -161,4 +161,13 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "tools/integration-test/tests/testo/chunk/rank_nested.rs a_nested_ranking_scores_only_the_articles_the_reader_may_read",
     },
+    Property {
+        family: "Text chunking",
+        name: "INV_NeverForgotten / INV_VectorIsItsText / INV_NoVectorOnDeleted / INV_OnlyWriterAsks / INV_NoVectorRefused / LIVE_WriterEmbeds / LIVE_PeerGetsVectors / LIVE_NothingOwed",
+        axis: Tla,
+        anchor: "crates/database/db/src/chunk/sync/write.rs ChunkWrites::create, ChunkWrites::embed; crates/database/db/src/chunk/guard.rs check_chunk_merge; crates/database/db/src/chunk/sync/remove.rs remove; crates/database/db/src/index/deferred/task.rs start_deferred_index_task",
+        model_ref: "MC_EmbedAfterCommit_Green.cfg / MC_EmbedAfterCommit_Green_Live.cfg / MC_EmbedAfterCommit_Red_MemoryRecord.cfg / MC_EmbedAfterCommit_Red_ClearAtPlan.cfg / MC_EmbedAfterCommit_Red_DropOnFailure.cfg / MC_EmbedAfterCommit_Red_NoRecheck.cfg / MC_EmbedAfterCommit_Red_UnvalidatedRecheck.cfg / MC_EmbedAfterCommit_Red_TextFromParent.cfg / MC_EmbedAfterCommit_Red_PeerEmbeds.cfg / MC_EmbedAfterCommit_Red_PeerRefusesVector.cfg / MC_EmbedAfterCommit_Red_PeerKeepsDeleted.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
 ];
