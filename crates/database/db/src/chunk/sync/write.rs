@@ -232,7 +232,7 @@ where
             identity,
             None,
             encryption.as_ref(),
-            // Unsigned, so every node builds the same blocks and DocID for a chunk.
+            // Unsigned, so every node that builds a chunk builds the same blocks.
             None,
             self.db.kms().as_ref(),
             self.prepared_inputs,
@@ -243,7 +243,13 @@ where
         insert_computed_blocks(&blockstore, &headstore, &built, None)
             .await
             .map_err(|error| failed(BuildError::Message(error)))?;
-        let block = built.block_result;
+        let mut block = built.block_result;
+        // A peer can't read an encrypted chunk's fields, so its ID stays its first block's.
+        if !encrypt {
+            block.doc_id = crate::chunk::id::of_document(collection.collection_id(), &doc)
+                .map_err(|e| QueryError::execution(e.to_string()))?
+                .to_string();
+        }
         let doc_id = register_created_doc(
             None,
             self.context,

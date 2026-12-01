@@ -51,6 +51,48 @@ where
             .any(|error| error.pointer("/extensions/code").and_then(Value::as_str) == Some(code))
 }
 
+/// Check the whole `extensions` object of the first GraphQL error whose
+/// message contains `wanted`.
+fn carries_error_extensions<A>(
+    outcome: &Result<Value, Failure>,
+    wanted: &str,
+    expected: &Value,
+) -> Result<(), String>
+where
+    A: Op,
+{
+    let actual = match outcome {
+        Ok(value) if A::GRAPHQL => value
+            .get("errors")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|error| {
+                error
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .is_some_and(|message| message.contains(wanted))
+            })
+            .and_then(|error| error.get("extensions"))
+            .cloned()
+            .unwrap_or_else(|| json!({})),
+        _ => {
+            return Err(format!(
+                "expected a GraphQL error; got {}",
+                describe(outcome)
+            ))
+        }
+    };
+    match actual == *expected {
+        true => Ok(()),
+        false => Err(format!(
+            "expected error extensions {}; got {}",
+            clipped(expected),
+            clipped(&actual)
+        )),
+    }
+}
+
 /// The `extensions.code` of the response's first GraphQL error, when it has one.
 fn first_code(value: &Value) -> Option<&str> {
     value
@@ -194,7 +236,8 @@ where
     let outcome = match (&common.eventually, &expected) {
         (Some(timing), Some(expected)) => poll_until(state, &action, expected, timing, call),
         _ if common.retry => {
-            let keeps_errors = action.expected_error_code().is_some();
+            let keeps_errors = action.expected_error_code().is_some()
+                || !action.expected_error_extensions().is_null();
             with_retry(|| call(&action, state), keeps_errors)
         }
         _ => call_mut(&action, state),
@@ -204,8 +247,12 @@ where
             return Err(format!("unsupported op: {}", failure.message));
         }
     }
-    if common.envelope && action.expected_error_code().is_some() {
-        return Err("an expected error code cannot be checked through an envelope".to_owned());
+    if common.envelope
+        && (action.expected_error_code().is_some() || !action.expected_error_extensions().is_null())
+    {
+        return Err(
+            "an expected error code or extensions cannot be checked through an envelope".to_owned(),
+        );
     }
     if common.envelope {
         let envelope = match outcome {
@@ -227,7 +274,16 @@ where
             ));
         }
     }
-    let expects_error = action.expected_error().is_some() || action.expected_error_code().is_some();
+    let expected_error_extensions = action.expected_error_extensions();
+    if !expected_error_extensions.is_null() {
+        let Some(wanted) = action.expected_error() else {
+            return Err("expected error extensions name no expected error".to_owned());
+        };
+        carries_error_extensions::<A>(&outcome, wanted, expected_error_extensions)?;
+    }
+    let expects_error = action.expected_error().is_some()
+        || action.expected_error_code().is_some()
+        || !expected_error_extensions.is_null();
     if let Some(wanted) = action.expected_error() {
         let matched = match &outcome {
             Err(failure) => failure.message.contains(wanted),
@@ -376,5 +432,22 @@ mod tests {
         assert!(carries_code::<crate::actions::Request>(
             &outcome, "refused", "CODE"
         ));
+    }
+
+    #[test]
+    fn an_error_extension_is_compared_as_a_whole_object() {
+        let outcome = Ok(coded("refused"));
+        assert!(carries_error_extensions::<crate::actions::Request>(
+            &outcome,
+            "refused",
+            &json!({"code": "OTHER"})
+        )
+        .is_err());
+        assert!(carries_error_extensions::<crate::actions::Request>(
+            &outcome,
+            "refused",
+            &json!({"code": "CODE"})
+        )
+        .is_ok());
     }
 }

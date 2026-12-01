@@ -45,6 +45,8 @@ pub struct NodeSpec {
     /// The collection whose reads the node's app read validator refuses; the
     /// node runs on iroh, the only transport that takes access hooks.
     pub refused_reads: Option<String>,
+    /// The model URL the node embeds with when an `@embedding` gives none.
+    pub embedding_url: Option<String>,
     /// The node's connection manager, if not the default.
     pub connection_manager: Option<crate::actions::ConnectionManagerSpec>,
     /// The `resolv.conf` text the node's libp2p DNS layers read in place of
@@ -277,8 +279,8 @@ impl TestNode {
         }
     }
 
-    /// Start recording the node's update, merge, topic and peer
-    /// disconnection events.
+    /// Start recording the node's update, merge, topic, peer disconnection
+    /// and peer exchange events.
     pub fn watch(&self) -> Result<(), String> {
         let node = self
             .embedded
@@ -291,6 +293,7 @@ impl TestNode {
             EventName::PeerConnection,
             EventName::P2PGossipHeadDropped,
             EventName::SEArtifactReceived,
+            EventName::PeersLearned,
         ]);
         self.events
             .store(Some(Arc::new(Events::new(subscription.into_receiver()))));
@@ -463,6 +466,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
     }
     if let Some(retries) = spec.max_txn_retries {
         builder = builder.with_max_txn_retries(retries);
+    }
+    if let Some(url) = &spec.embedding_url {
+        builder = builder.with_embedding_url(url.clone());
     }
     if let Some(gate) = &spec.index_gate {
         builder = builder.with_index_build_gate(gate.clone());
@@ -686,6 +692,9 @@ struct EventLog {
     disconnected: VecDeque<String>,
     /// Gossip heads the node dropped past a deferral budget, not yet awaited.
     gossip_dropped: VecDeque<events::P2PGossipHeadDroppedData>,
+    /// The peers whose lists the node read and settled the dials of, not yet
+    /// awaited, oldest first.
+    peers_learned: VecDeque<String>,
     /// Every document a searchable-encryption artifact arrived for.
     se_synced: RapidHashSet<String>,
     /// The field blocks each local update's head links to, by head: field
@@ -763,6 +772,9 @@ impl Events {
             MessageData::SEArtifactReceived(event) => self.update(|log| {
                 log.se_synced.insert(event.doc_id);
             }),
+            MessageData::PeersLearned(event) => {
+                self.update(|log| log.peers_learned.push_back(event.peer_id))
+            }
             _ => {}
         }
         Ok(())
@@ -883,6 +895,35 @@ impl Events {
             self.receive(left)
                 .await
                 .map_err(|reason| format!("missing disconnections {wanted:?}: {reason}"))?;
+        }
+    }
+
+    /// Wait until the node read a peer list from each of `peers` (peer IDs)
+    /// and every discovery dial the list scheduled settled, consuming one
+    /// such event per peer; events from other peers stay for a later wait.
+    pub async fn peers_learned(
+        &self,
+        mut peers: Vec<String>,
+        deadline: Duration,
+    ) -> Result<(), String> {
+        let end = std::time::Instant::now() + deadline;
+        loop {
+            let mut log = self.log.load_clone();
+            peers.retain(|peer| {
+                let Some(at) = log.peers_learned.iter().position(|from| from == peer) else {
+                    return true;
+                };
+                log.peers_learned.remove(at);
+                false
+            });
+            self.log.store(log);
+            if peers.is_empty() {
+                return Ok(());
+            }
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            self.receive(left)
+                .await
+                .map_err(|reason| format!("no peer list learned from {peers:?}: {reason}"))?;
         }
     }
 

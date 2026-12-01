@@ -4,28 +4,38 @@
 \* text, and creates the chunks of the new text on the peer that made it.
 \* Chunks travel to the other peer as documents of their own, at any time.
 \*
-\* The text merges as a "last writer wins" field: the edit with the higher
-\* height wins, and two edits at the same height are broken by comparing the
-\* two texts, the same way on every peer.
+\* A last-writer-wins text keeps the edit with the higher height; two edits at
+\* the same height are broken by comparing the two texts, the same way on every
+\* peer. A Text CRDT merges two concurrent edits into a text neither writer cut,
+\* so the chunks of that text have to be built by the merge.
 \*
 \* A reader shows the chunks of the current text: it cuts the text itself to
 \* find them. A merge that keeps another peer's text builds the chunks of that
 \* text this peer lacks: those chunks may never travel, for example when a
 \* peer syncs only the article.
 \*
-\* A chunk document's ID comes from its first block. A chunk's blocks are not
-\* signed, so two peers that build the chunk of one text give it the same ID
-\* and hold one document. Signed, each peer's copy has its own ID, and a peer
-\* that receives the other's copy holds two documents for one chunk.
+\* A plain chunk document's ID comes from its article, the commit its text was
+\* cut from and its text, never from a signature or its vector, so two peers
+\* that build the chunk of one text give it the same ID and hold one document.
+\* An ID that named the peer, as a signed first block's CID would, gives each
+\* peer's copy its own ID, and a peer that receives the other's copy holds two
+\* documents for one chunk.
 \*
-\* An edit can encrypt its text. Each node encrypts a chunk with a key of its
-\* own, so a chunk another node builds would get an ID of its own. Chunks that
-\* carry a vector are the same: only the writer's model makes the vector, and
-\* the vector is part of the ID. In the model both are an encrypted edit
-\* (`enc`). A merge that keeps such a text therefore builds none of its chunks. They come
-\* from the edit's writer instead: a chunk's push follows its article's push,
-\* and a document sync of the article sends the chunks of its current text.
-\* Until they arrive, the chunks of that text are owed to the peer.
+\* A last-writer-wins edit can encrypt its text. A Text CRDT chunk field cannot:
+\* each node would encrypt a chunk with a key of its own, and only the writer's
+\* model can make the vector a chunk carries. The write is refused instead
+\* (`RefuseEncryptedText`). For a last-writer-wins text, each node's encrypted
+\* copy would get an ID of its own. In the model both cases are an encrypted
+\* edit (`enc`). A merge that keeps such a text therefore builds none of its
+\* chunks. They come from the edit's writer instead: a chunk's push follows its
+\* article's push, and a document sync of the article sends the chunks of its
+\* current text. Until they arrive, the chunks of that text are owed to the peer.
+\*
+\* Two peers that write the same text apart and encrypt it therefore each hold
+\* a document of their own for one chunk, and once the chunks travel both hold
+\* both. A reader shows one of them: of the documents with one chunk's hash,
+\* the one with the smallest DocID. Every peer picks the same one from the same
+\* documents.
 \*
 \* A peer can also send a chunk document that lies. One lie is a chunk whose
 \* hash is not the hash of its text. Another is a new version of a chunk the
@@ -54,12 +64,16 @@
 \*   - a live article's text has a chunk this peer does not store, other than
 \*     the chunks of an encrypted text still on their way (INV_TextChunksStored);
 \*   - a peer waits for chunks of a text that is not encrypted (INV_OwedIsEncrypted);
-\*   - a reader sees one chunk as two documents (INV_EachChunkOnce).
+\*   - a reader sees one chunk as two documents (INV_EachChunkOnce);
+\*   - without encryption, a peer stores one chunk as two documents
+\*     (INV_PlainChunkStoredOnce).
 \*
 \* Code it models:
 \*   crates/engine/query/src/plan/chunk_parent.rs  parent_hashes (the read rule: cut the text)
-\*   crates/database/db/src/chunk/sync/mod.rs         plan_chunks (an edit's chunks, from its text)
-\*   crates/building-blocks/crdt/src/field/lww.rs            merge (the text's tie break)
+\*   crates/database/db/src/chunk/sync/mod.rs         plan_chunks (an edit's chunks, from its text;
+\*                                                     it refuses to encrypt a Text CRDT field's chunks)
+\*   crates/building-blocks/crdt/src/field/lww.rs            merge (the LWW text's tie break)
+\*   crates/building-blocks/crdt/src/field/text.rs           TEXT.merge (the Text CRDT's merged text)
 \*   crates/database/db/src/chunk/guard.rs            check_chunk_merge
 \*   crates/database/db/src/merge/merge_handler/composite_persist.rs  the guard's call on a chunk merge
 \*   crates/database/db/src/chunk/peer_delete.rs      delete_verdict (a chunk delete waits for its article)
@@ -75,18 +89,20 @@
 \*   crates/database/p2p/src/sync/coordinator/broadcast.rs  SyncCoordinator::push_jobs (a chunk's
 \*                                                     push follows its article's; ChunkFollow.tla)
 \*   crates/database/db/src/chunk/sync/write.rs       ChunkWrites::create (unsigned chunk blocks)
-\*   crates/database/db/src/block/builder/write.rs    compute_document_blocks (the DocID is the first block's CID)
+\*   crates/database/db/src/chunk/id.rs               chunk_doc_id (a plain chunk's DocID: its article,
+\*                                                     commit and text; ChunkFirstBlocks.tla)
+\*   crates/engine/query/src/plan/chunk_once.rs       shown_copy (a reader shows the smallest DocID of a hash)
+\*   crates/engine/query/src/plan/chunk_gate.rs       ChunkGate::allows (the query's read gate asks shown_copy)
 \* The deleted-parent guard, the read-time hash check and races with a reader are
 \* ChunkRead.tla's. An encrypted chunk's hash can't be checked at merge, so a
-\* forged encrypted chunk is not modelled here. An encrypted chunk's ID is its
-\* writer's own, so when two peers write the same chunk apart and one of them
-\* encrypts it, both end up with two copies: INV_EachChunkOnce is checked only
-\* with encryption off.
+\* forged encrypted chunk is not modelled here. A copy a reader can't decrypt
+\* fails the read-time hash check, so the reader picks among the others; that
+\* check is ChunkRead.tla's, and every copy here can be read.
 \* Numbers and finite sets are all this model needs.
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
-  Peers,       \* the two peers, for example {p1, p2}
+  Peers,       \* the two peers, named "p1" and "p2"
   MaxEdits,    \* how many edits each peer makes, at most
   CheckHash,   \* TRUE: the merge refuses a chunk whose hash does not match its text (the fix)
   Immutable,   \* TRUE: the merge refuses any change to a chunk that is already stored (the fix)
@@ -95,10 +111,14 @@ CONSTANTS
   Regenerate,  \* TRUE: a text that uses a deleted chunk again makes a new document for it (the fix)
   GenesisFirst, \* TRUE: a chunk delete merges only after the chunk's first block (the fix)
   Rebuild,     \* TRUE: a merge builds the merged text's chunks this peer lacks (the fix)
-  SameIds,     \* TRUE: chunk blocks are unsigned, so a chunk's ID is the same on every peer (the fix)
+  SameIds,     \* TRUE: a chunk's ID names no peer, so it is the same on every peer (the fix)
   Encrypt,     \* TRUE: an edit may encrypt its text
-  Ship         \* TRUE: an encrypted text's chunks travel with its article's push and sync (the fix)
+  Ship,        \* TRUE: an encrypted text's chunks travel with its article's push and sync (the fix)
+  OneCopy,     \* TRUE: a reader shows one document per chunk, the smallest DocID (the fix)
+  TextMerge,   \* TRUE: two edits merge into a text neither writer cut
+  RefuseEncryptedText \* TRUE: a Text CRDT field's edit cannot be encrypted (the fix)
 
+ASSUME Peers = {"p1", "p2"}
 \* Each peer edits at least once.
 ASSUME MaxEdits \in Nat \ {0}
 \* The switches are yes-or-no.
@@ -119,23 +139,36 @@ ASSUME SameIds \in BOOLEAN
 \* Encryption and the shipping of encrypted chunks are each on or off.
 ASSUME Encrypt \in BOOLEAN
 ASSUME Ship \in BOOLEAN
+\* Showing one copy of a chunk is on or off.
+ASSUME OneCopy \in BOOLEAN
+\* Text CRDT merging is on or off.
+ASSUME TextMerge \in BOOLEAN
+\* Refusing an encrypted Text CRDT field's write is on or off.
+ASSUME RefuseEncryptedText \in BOOLEAN
 
 \* The texts an edit may write.
 Texts == {"t1", "t2", "t3"}
+
+\* The text a Text CRDT produces from two concurrent edits. No edit writes it.
+MergedText == "merged"
+
+\* Every text a field can hold.
+TextValues == Texts \cup {MergedText}
 
 \* The chunks the splitter cuts each text into.
 ChunksOf(t) == CASE t = "t1" -> {"a", "b"}
                  [] t = "t2" -> {"a", "c"}
                  [] t = "t3" -> {"d"}
+                 [] t = MergedText -> {"m"}
 
 \* How two texts compare in a tie: the bytes of the text.
 TextRank(t) == CASE t = "t1" -> 1 [] t = "t2" -> 2 [] t = "t3" -> 3
 
 \* Every chunk any text is cut into.
-AllChunks == UNION {ChunksOf(t) : t \in Texts}
+AllChunks == UNION {ChunksOf(t) : t \in TextValues}
 
-\* The ID of chunk c's document when peer p builds it. Unsigned, it depends
-\* only on the chunk; signed, on the peer whose key signed it too.
+\* The ID of chunk c's document when peer p builds it. With the fix it depends
+\* only on the chunk; the bug makes it name the peer too.
 ChunkId(p, c) == IF SameIds THEN <<c, "any">> ELSE <<c, p>>
 
 \* The ID of chunk c's document when peer p builds it for a text that is
@@ -176,8 +209,16 @@ Winner(es) ==
     \/ f.height < e.height                                         \* f is lower,
     \/ (f.height = e.height /\ TextRank(f.text) <= TextRank(e.text)) \* or as high and not bigger
 
-\* The text peer p holds: the winner by height, then text bytes.
-TextOn(p) == Winner(known[p]).text
+\* The text a set of edits leaves. A Text CRDT holding two concurrent edits
+\* merges them into MergedText; otherwise the LWW winner is the text.
+HasConcurrent(es) == \E a, b \in es : a # b /\ a.height = b.height
+
+TextOf(es) == IF TextMerge /\ HasConcurrent(es)
+              THEN MergedText
+              ELSE Winner(es).text
+
+\* The text peer p holds.
+TextOn(p) == TextOf(known[p])
 
 \* The chunks the read rule allows on peer p: those it cuts from the text p holds.
 Allowed(p) == ChunksOf(TextOn(p))
@@ -185,6 +226,37 @@ Allowed(p) == ChunksOf(TextOn(p))
 \* The chunks a reader on peer p sees: allowed, stored there and not deleted.
 \* A peer that has merged nothing, or the article's delete, has nothing to show.
 Shown(p) == IF known[p] = {} \/ dead[p] THEN {} ELSE (Allowed(p) \cap chunks[p]) \ gone[p]
+
+\* The chunk documents peer p stores for chunk c.
+Docs(p, c) == {d \in ids[p] : d[1] = c}
+
+\* The rank of a chunk in the DocID order used by the model.
+ChunkRank(c) == CASE c = "a" -> 0 [] c = "b" -> 1 [] c = "c" -> 2 [] c = "d" -> 3 [] c = "m" -> 4
+
+\* The rank of a DocID writer. "any" stands for an unsigned chunk ID, which is
+\* the same on every peer.
+WriterRank(w) ==
+  IF w = "any" THEN Cardinality(Peers) ELSE IF w = "p1" THEN 0 ELSE 1
+
+\* A numeric order for DocIDs. The code compares DocID strings; the order only
+\* has to be total and identical on every peer.
+DocRank(d) == ChunkRank(d[1]) * (Cardinality(Peers) + 1) + WriterRank(d[2])
+
+\* The production comparison uses the same DocID order on every peer.
+PickRank(p, d) == DocRank(d)
+
+\* RED: prefer a copy this peer authored, so equal copy sets can disagree.
+LocalFirstRank(p, d) == IF d[2] = p THEN 0 ELSE DocRank(d) + 1
+
+PickedDoc(p, docs) == CHOOSE d \in docs : \A e \in docs : PickRank(p, d) <= PickRank(p, e)
+
+\* The documents a reader on p shows for chunk c. With the fix, one readable
+\* copy: the one with the smallest DocID, which every peer picks from the same
+\* documents. The bug shows every one.
+ShownDocs(p, c) ==
+  IF OneCopy /\ Docs(p, c) # {}
+  THEN {PickedDoc(p, Docs(p, c))}              \* the smallest DocID, the same everywhere
+  ELSE Docs(p, c)                         \* every copy, or none stored
 
 \* Whether a chunk delete of c must not merge on p yet: the article is not gone
 \* here, and it has not arrived or its text uses c.
@@ -239,6 +311,8 @@ Edit(p, t, x) ==
   /\ LET e == [peer |-> p, height |-> NextHeight(p), text |-> t, enc |-> x]
      IN /\ made' = made \cup {e}                            \* the edit exists
         /\ known' = [known EXCEPT ![p] = @ \cup {e}]         \* and p has it
+  \* A Text CRDT field's encrypted write is refused before it changes anything.
+  /\ ~(TextMerge /\ RefuseEncryptedText /\ x)
   /\ chunks' = [chunks EXCEPT ![p] = @ \cup ChunksOf(t)]    \* p stores t's chunks
   \* A chunk p already stores is not built again.
   /\ ids' = [ids EXCEPT ![p] = @ \cup {DocId(p, c, x) : c \in ChunksOf(t) \ chunks[p]}]
@@ -256,7 +330,7 @@ MergeEdit(p) ==
   \E e \in made \ known[p] :                      \* an edit p lacks
     LET k == known[p] \cup {e}                      \* what p knows after the merge
         w == Winner(k)                              \* the edit whose text won
-        t == w.text                                 \* the text that won
+        t == TextOf(k)                              \* the text the field holds after the merge
         build == IF Rebuild /\ ~dead[p] /\ ~w.enc   \* a deleted article or an encrypted text builds nothing
                  THEN ChunksOf(t) \ chunks[p]        \* the chunks of t p lacks
                  ELSE {}
@@ -393,7 +467,15 @@ INV_OwedIsEncrypted ==
 \* A reader sees each chunk it shows as exactly one document.
 INV_EachChunkOnce ==
   \A p \in Peers : \A c \in Shown(p) :                       \* for every chunk shown on p,
-    Cardinality({d \in ids[p] : d[1] = c}) = 1                \* one stored document holds it
+    Cardinality(ShownDocs(p, c)) = 1                         \* one document shows it
+
+\* In a config that permits no encrypted edit, a peer stores each chunk as at
+\* most one document: a chunk's ID gives every peer's copy the same ID. This
+\* is a config guard, not a check that no state happened to contain encryption.
+INV_PlainChunkStoredOnce ==
+  ~Encrypt =>                                                \* in a config without encryption,
+    \A p \in Peers : \A c \in AllChunks :                     \* for every chunk on every peer,
+      Cardinality(Docs(p, c)) <= 1                           \* at most one document holds it
 
 \* Every edit and chunk has reached every peer.
 Settled ==
@@ -408,4 +490,14 @@ INV_SettledPeersAgree ==
     \A p, q \in Peers :                       \* for any two peers,
       /\ Shown(p) = Shown(q)                  \* they show the same chunks,
       /\ Shown(p) = ChunksOf(TextOn(p))       \* exactly those of the text
+
+\* For an encrypted chunk, compare readers that can read the same copies.
+\* The model treats all stored copies as readable. For plain chunks, the
+\* chunk's ID itself gives every peer's copy the same DocID.
+INV_SettledPeersShowSameDocument ==
+  Settled =>
+    \A p, q \in Peers :                       \* for any two settled peers,
+      \A c \in Shown(p) :
+        (Encrypt => Docs(p, c) = Docs(q, c)) =>
+          ShownDocs(p, c) = ShownDocs(q, c)
 ====

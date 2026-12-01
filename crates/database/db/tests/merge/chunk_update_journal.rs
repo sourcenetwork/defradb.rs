@@ -274,7 +274,15 @@ async fn create_chunk_named(
         .set("_sourceID", NormalValue::String(parent.into()))
         .unwrap();
     chunk.set("text", NormalValue::String(piece.text)).unwrap();
-    chunk.set("hash", NormalValue::String(piece.hash)).unwrap();
+    chunk
+        .set("hash", NormalValue::String(piece.hash.clone()))
+        .unwrap();
+    // Named as the node's own writes name it, so the peer's copy is the same document.
+    let named = source.as_deref().map(|source| {
+        db::chunk::id::chunk_doc_id(chunks.collection_id(), parent, source, &piece.hash)
+            .unwrap()
+            .to_string()
+    });
     if let Some(source) = source {
         chunk.set("sourceCID", NormalValue::String(source)).unwrap();
     }
@@ -282,7 +290,7 @@ async fn create_chunk_named(
     let txn = author.db.new_txn(false).await.unwrap();
     let systemstore = txn.systemstore().unwrap();
     let short_id = author.db.next_doc_short_id().await.unwrap();
-    let created = db::block::builder::write_document_blocks(
+    let mut created = db::block::builder::write_document_blocks(
         &txn.blockstore().unwrap(),
         &txn.headstore().unwrap(),
         &chunk,
@@ -295,6 +303,9 @@ async fn create_chunk_named(
     )
     .await
     .unwrap();
+    if let Some(named) = named {
+        created.doc_id = named;
+    }
     db::docid::map::set_doc_id_mapping(
         &systemstore,
         chunks.resolved_root_id(),

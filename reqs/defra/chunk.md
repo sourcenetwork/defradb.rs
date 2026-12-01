@@ -2,7 +2,7 @@
 
 - **Parents:** ["defra"]
 
-A `@chunk` String field is split into a generated read-only chunk collection. The parent gets no generated field: readers cut its text to find the chunks it uses.
+A `@chunk` String field is split into a generated read-only chunk collection. The parent gets no generated field: readers cut its text to find the chunks it uses. A String field may use the default LWW register or the Text CRDT; a Text CRDT field's chunks are rebuilt from the text its merged blocks produce.
 
 # `defra.chunk.declare`: Declaring a chunked field
 
@@ -24,12 +24,19 @@ Adding `type Article { title: String body: String @chunk(maxChars: 64) }` create
 
 Listing the collections named `Article__body_chunk` returns one active, materialized collection whose `ChunkOf` is `{"Collection": "Article", "Field": "body"}`, with the fields `_docID`, `_sourceID`, `hash`, `source`, `sourceCID` and `text` and an index on `_sourceID`, `hash` and `sourceCID`. The CLI cannot list by name, so this is not checked there.
 
-# `defra.chunk.declare.string_only`: `@chunk` is refused off a String field
+# `defra.chunk.declare.string_only`: `@chunk` is refused off a non-text field
 
 - **Parents:** ["defra.chunk.declare"]
 - **Scenarios:** ["chunk::declare_string_only::chunk_is_refused_off_a_string_field"]
 
-Adding `type Counter { n: Int @chunk }` fails with `@chunk is only allowed on a last-writer-wins String field. Field: Counter.n`.
+Adding `type Counter { n: Int @chunk }` fails with `@chunk is only allowed on a String field with the LWW or Text CRDT. Field: Counter.n`.
+
+# `defra.chunk.declare.text_shared`: A Text CRDT chunk field has no writer-owned vector or key
+
+- **Parents:** ["defra.chunk.declare"]
+- **Scenarios:** ["chunk::write_text_crdt::text_chunk_fields_cannot_be_embedded_or_encrypted", "chunk::write_text_crdt::text_chunk_writes_refuse_inherited_document_encryption"]
+
+A Text CRDT field cannot combine `@chunk` with an `@embedding` over that field: adding `body: String @chunk(maxChars: 64) @crdt(type: text)` and an embedding with `fields: ["body"]` fails with `@chunk on a Text CRDT field cannot have an @embedding. Field: Note.body`. Adding or updating a document to that schema with document encryption, inside or outside an explicit transaction, fails with `@chunk on a Text CRDT field cannot be encrypted. Field: Note.body`. The same refusal applies when the update inherits document encryption, and committing a transaction after the refusal leaves the earlier document and chunks unchanged. A writer-owned vector or key cannot build a chunk of a text that no writer produced.
 
 # `defra.chunk.declare.underscore_name`: A field whose name starts with `_` can be chunked
 
@@ -120,7 +127,7 @@ For a chunk document of an existing article, updating it or deleting it fails wi
 
 Every write to an `Article` writes, replaces or removes its chunks in the same transaction, and `Article__body_chunk` shows exactly the chunks of the current text: a chunk the new text no longer uses is deleted, so storage follows the size of the text, not the number of edits.
 
-A chunk's `sourceCID` is the CID of the `body` commit that set the text it was first cut from, and it is part of the chunk's `_docID`. A chunk the next text still uses keeps its document, so it keeps that `sourceCID`. While the `body` history has one head, a new chunk names that head. When edits made apart leave several heads, every chunk moves to the winning one: the head with the highest priority, then the winning text, then the largest CID. So every node that holds the same `body` history holds the same chunk documents, and a text written again is a new commit, so its chunks never take the `_docID` of a deleted one. Chunks of an embedded chunk collection and chunks of an encrypted text don't move, since a merge can't make them.
+A chunk's `sourceCID` is the CID of the `body` commit that set the text it was first cut from. A chunk's `_docID` is made from its article's docID, its `sourceCID` and its text, never from its vector, so every node that holds that commit gives the chunk the same `_docID` whatever its model answers. A chunk of an encrypted text is the exception: another node can't read its fields, so its `_docID` comes from its first block. A chunk the next text still uses keeps its document, so it keeps that `sourceCID`. While the `body` history has one head, a new chunk names that head. When edits made apart leave several heads, every chunk moves to the winning one: the head with the highest priority, then the winning text, then the largest CID. So every node that holds the same `body` history holds the same chunk documents, and a text written again is a new commit, so its chunks never take the `_docID` of a deleted one. Chunks of an embedded chunk collection and chunks of an encrypted text don't move, since a merge can't make them.
 
 # `defra.chunk.write.graphql`: GraphQL create, update and delete keep the chunks exact
 
@@ -177,6 +184,13 @@ A GraphQL subscription on `Article__body_chunk { text }` gets one event for each
 - **Scenarios:** ["chunk::write_cleanup::an_edit_deletes_the_chunks_it_no_longer_uses", "chunk::write_cleanup::a_null_text_deletes_every_chunk"]
 
 An article with a three-paragraph body about `rivers` has three chunk documents with one `sourceCID`. Updating the body to its first paragraph followed by two paragraphs about `mountains` keeps the first paragraph's chunk with its `_docID` and `sourceCID`, deletes the other two, and makes two `mountains` chunks whose `sourceCID` is another one, shared by both. Updating the body to null then leaves no chunk document.
+
+# `defra.chunk.write.repeated_paragraph`: A paragraph written twice is one chunk
+
+- **Parents:** ["defra.chunk.write"]
+- **Scenarios:** ["chunk::write_repeated_paragraph::a_paragraph_written_twice_is_one_chunk"]
+
+A chunk is named by its text, not by where the text holds it. An article whose body holds one paragraph, another paragraph, the first paragraph again and a last paragraph has three chunk documents: the repeated paragraph has one, with one `_docID`. Updating the body to drop the second copy keeps all three chunk documents with their `_docID`s.
 
 # `defra.chunk.write.revert`: Changing a text back makes its deleted chunks again
 
@@ -296,12 +310,26 @@ Two unconnected nodes add the same article, a heading and three paragraphs, and 
 
 A third node that added the same article first gets the chunk documents of the node that merged both edits before either edit, then the winning edit alone, then the other edit. After the winning edit, and again after the other, it shows the winning body and the same four chunk `_docID`s as the merging node, none missing. When a node holds two documents of one chunk that both name a commit it has merged, it keeps the one that names the winning commit, since a later merge may need that document and a deleted chunk ID is never made again.
 
+# `defra.chunk.replicate.text_crdt`: A Text CRDT field keeps chunks for its merged text
+
+- **Parents:** ["defra.chunk.replicate"]
+- **Scenarios:** ["chunk::write_text_crdt::concurrent_text_edits_rebuild_the_merged_chunks"]
+
+Two nodes add the same `Note` with `body: String @chunk @crdt(type: text)`, edit different parts of its text apart, and replicate. Both nodes end with the merged text and one `Note__body_chunk` with the same `_docID` and text. A later edit replicates with its new chunk, and deleting the note removes the note and its chunks on both nodes.
+
 # `defra.chunk.replicate.signed`: Signing peers that write the same text show each chunk once
 
 - **Parents:** ["defra.chunk.replicate"]
 - **Scenarios:** ["chunk::replicate_signed::signing_peers_that_write_the_same_text_show_each_chunk_once"]
 
 Two nodes that sign their blocks share an article. While disconnected, both update its body to the same three paragraphs. After they reconnect and the second syncs the article and the first node's chunk documents, the second shows the body and exactly its three chunks, each once.
+
+# `defra.chunk.replicate.encrypted`: Encrypting peers that write the same text show each chunk once
+
+- **Parents:** ["defra.chunk.replicate"]
+- **Scenarios:** ["chunk::replicate_encrypted::encrypting_peers_that_write_the_same_text_show_each_chunk_once"]
+
+Two nodes with KMS share an article whose `body` is encrypted. While disconnected, both update its body to the same three paragraphs, so each encrypts that text's chunks with a key of its own and holds them as documents of its own. After they reconnect and the second syncs the article and the first node's chunk documents, the second holds two documents for each chunk and shows the body and exactly its three chunks, each once: of the documents with one chunk's hash that the reader can decrypt, the reader is shown only the one with the smallest docID. A direct `docID` lookup of any other stored copy returns no document. Because an unreadable copy is ignored, two readers with different keys can be shown different docIDs for the same chunk, and a reader's shown docID can change when a smaller readable copy arrives.
 
 # `defra.chunk.replicate.doc_sync`: A document sync brings the parent's chunks
 
@@ -431,7 +459,14 @@ Replacing the model of `/Article__body_chunk/VectorEmbeddings/0`, or removing it
 - **Parents:** ["defra.chunk.embed"]
 - **Scenarios:** ["chunk::embed_chunks::each_chunk_is_embedded_on_its_own_text"]
 
-Creating an article with four paragraphs asks the model to embed each chunk's text, followed by a newline, once. Once its vectors are written, every chunk of `Article__body_chunk` holds the vector the model gave for its text. A chunk's `_docID` is derived from its parent, text, hash and `sourceCID`, not from its vector, so the same text embedded by another model keeps its `_docID`.
+Creating an article with four paragraphs asks the model to embed each chunk's text, followed by a newline, once. Once its vectors are written, every chunk of `Article__body_chunk` holds the vector the model gave for its text. The vector is no part of the chunk's `_docID` (`defra.chunk.embed.same_id`).
+
+# `defra.chunk.embed.same_id`: Nodes whose models give different vectors name a chunk the same
+
+- **Parents:** ["defra.chunk.embed"]
+- **Scenarios:** ["chunk::embed_same_id::nodes_whose_models_differ_give_a_chunk_the_same_id"]
+
+Two unconnected nodes hold the same `Article`, whose `@embedding` names a model but no URL, so each node embeds with the URL it was started with, and the second node's model answers every vector one higher in each dimension. Both add the same three-paragraph article. Each chunk then has the same `_docID` on both nodes, each with its own node's vector. After the nodes connect and each syncs the article from the other, both show each chunk once, under that `_docID`, with the same vector: of the two, the one whose encoded bytes are greater, here the second node's.
 
 # `defra.chunk.embed.edit`: An edit embeds only the chunks it changes
 

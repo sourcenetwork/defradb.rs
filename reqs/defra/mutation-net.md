@@ -240,6 +240,34 @@ Listing P2P collections returns nothing until some are added, then exactly the a
 After an explicit disconnect, background retries and incoming connections do not reconnect that peer until an explicit local dial clears the disconnect marker.
 A refused connection that was never announced does not emit a peer-disconnected event.
 
+# `defra.net.peers.sticky_disconnect.pinc_both_sides`: Over pinc, neither side dials back
+
+- **Parents:** ["defra.net.peers.sticky_disconnect"]
+- **Scenarios:** ["net::pinc_sticky_disconnect::a_disconnected_peer_is_not_dialed_back_from_either_side"]
+
+Over pinc, after node A runs `DisconnectPeers` for node B, neither node dials the other again through peer exchange: when a third node hands A a peer list naming B, or B a list naming A, the two stay disconnected. A dial decided before the disconnect that lands after it does not reconnect them either. Each node keeps at most 4096 peers it disconnected and 4096 peers that disconnected it; past that the oldest leaves its set, is dialed and admitted again, and the node's sync status counts it.
+
+# `defra.net.peers.sticky_disconnect.pinc_inbound_refused`: Over pinc, the disconnected peer cannot connect back
+
+- **Parents:** ["defra.net.peers.sticky_disconnect"]
+- **Scenarios:** ["net::pinc_sticky_disconnect::a_disconnected_peer_cannot_connect_back"]
+
+Over pinc, after node A runs `DisconnectPeers` for node B, A refuses every connection from B, B's `ConnectPeers` to A included, which fails with `failed to connect: transport error: dial: connection closed: the peer closed during the handshake`, until A itself lifts the disconnect or, past 4096 later disconnects, B leaves A's set. A's active peers do not list B meanwhile.
+
+# `defra.net.peers.sticky_disconnect.pinc_lift`: Over pinc, an explicit connect or a replicator lifts the disconnect
+
+- **Parents:** ["defra.net.peers.sticky_disconnect"]
+- **Scenarios:** ["net::pinc_sticky_disconnect::an_explicit_connect_lifts_a_disconnect", "net::pinc_sticky_disconnect::a_replicator_lifts_a_disconnect"]
+
+Over pinc, after node A runs `DisconnectPeers` for node B, A's `ConnectPeers` to B, or A's `AddReplicator` naming B, connects the two again and lifts the disconnect on both sides: each lists the other as an active peer, and a document A creates afterwards reaches B through the replicator. The end of the link A hung up on, seen by B only after A connected again, does not keep A away from B. A replicator retry, a management request and peer exchange do not lift it.
+
+# `defra.net.peers.sticky_disconnect.pinc_drop_quiets_nothing`: Over pinc, a dropped link is dialed again
+
+- **Parents:** ["defra.net.peers.sticky_disconnect"]
+- **Scenarios:** ["net::pinc_sticky_disconnect::a_restarted_peer_is_dialed_back"]
+
+Over pinc, only `DisconnectPeers` keeps a peer away. When a link ends any other way (the peer restarts, stops or times out), peer exchange dials the peer again as soon as a list names it. A restart forgets every disconnect the restarted node ran.
+
 # `defra.replicator_filter`: A replicator that pushes only matching documents
 
 - **Parents:** ["defra"]
@@ -393,3 +421,10 @@ A node holding none of a document with 11 updates, told of its next head, fetche
 - **Scenarios:** ["net::simple::replicator::with_offline_push::a_push_to_a_stopped_peer_is_parked_until_it_restarts"]
 
 A replicator pushes a document to a stopped target without treating the offline target as a failed job: before the target starts again, the source's `push_backlog.failed_total` is no more than zero and `push_backlog.parked_total` is at least one. When the target restarts with its data, it receives the document.
+
+# `defra.net.transfer.large_car`: A CAR reply carries a document larger than the old 16 MiB collector bound
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["net::large_block::two_values_larger_than_the_old_reply_budget_replicate", "net::large_block::two_immutable_values_larger_than_the_old_reply_budget_replicate", "net::large_block::one_value_larger_than_the_old_reply_budget_replicates"]
+
+A Rust peer collects up to 60 MiB of block payload for a CAR reply inside the bounded 64 MiB stream budget the host and Iroh transports already use. A document with two String values that together exceed 16 MiB reaches a replica added with `AddReplicator` intact, whether the values are mutable or share one `@immutable` block. A document with one String value larger than 16 MiB also replicates. A document whose total CAR payload exceeds 60 MiB still requires continuation to replicate; #3569 tracks that work.

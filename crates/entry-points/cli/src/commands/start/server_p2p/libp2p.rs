@@ -126,6 +126,21 @@ impl Node {
                 .to_string()
         };
 
+        // Read persisted state before spawning tasks that require shutdown.
+        let restore_peerstore = database.peerstore();
+        let (replicators, documents) = workers::run_on(
+            database.pool(),
+            workers::Target::LeastLoaded,
+            move || async move {
+                (
+                    restore_peerstore.list_replicators().await,
+                    restore_peerstore.load_documents().await,
+                )
+            },
+        )
+        .await
+        .map_err(|e| Error::Server(format!("failed to restore P2P state: {e}")))?;
+
         match db::merge::load_persisted_collections(&coordinator).await {
             Ok(count) => {
                 if count > 0 {
@@ -458,8 +473,7 @@ impl Node {
             edge,
         );
 
-        let restore_peerstore = database.peerstore();
-        match restore_peerstore.list_replicators().await {
+        match replicators {
             Ok(entries) => {
                 for (peer_id_str, data) in entries {
                     if let Some(rep_info) = defra_p2p_adapter::restored_replicator(
@@ -484,7 +498,7 @@ impl Node {
         }
 
         let mut restored_doc_ids = RapidHashSet::new();
-        if let Ok(doc_ids) = restore_peerstore.load_documents().await {
+        if let Ok(doc_ids) = documents {
             let followed = coordinator.followed_documents();
             for doc_id in &doc_ids {
                 followed.insert(doc_id.clone(), ());

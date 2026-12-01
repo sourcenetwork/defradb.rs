@@ -18,6 +18,7 @@ mod composite_none;
 mod crdt;
 mod ddl_under_writes;
 mod delete;
+mod dynamic_fulltext;
 mod failed_backfill;
 mod get;
 mod group_order;

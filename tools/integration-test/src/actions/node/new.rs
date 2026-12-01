@@ -109,6 +109,10 @@ pub struct NewNode {
     /// collection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refuse_reads: Option<String>,
+    /// A Rust node that embeds with the test's model when an `@embedding`
+    /// gives no URL, every vector moved by this much in each dimension.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_shift: Option<u32>,
     /// A Rust node that takes its node identity from the process's signing
     /// registry, where the test registers it first as an FFI host does,
     /// rather than loading it from a key it is given.
@@ -169,6 +173,7 @@ impl Op for NewNode {
         probe.resolv_conf = None;
         probe.iroh = false;
         probe.refuse_reads = None;
+        probe.embedding_shift = None;
         probe.registered_identity = false;
         probe.without_node_identity = false;
         probe.go_config = None;
@@ -217,6 +222,7 @@ impl Op for NewNode {
         }
         self.check_own_process(state.client_type())?;
         self.check_refuse_reads(state.client_type())?;
+        let embedding_url = self.embedding_url(state.client_type())?;
         let max_txn_retries = self.max_txn_retries(state.client_type())?;
         let registered_identity = self.registered_identity(state.client_type())?;
         let dir = match self.database_dir.is_some() || self.go_datastore {
@@ -245,6 +251,7 @@ impl Op for NewNode {
             resolv_conf: self.resolv_conf(state.client_type())?,
             iroh_network: self.iroh,
             refused_reads: self.refuse_reads.clone(),
+            embedding_url,
             node_identity,
             registered_identity,
             go_index: Some(go_index),
@@ -394,6 +401,19 @@ impl NewNode {
                 format!("{} argument refuseReads under {client:?}", Self::name()),
             )),
             _ => Ok(()),
+        }
+    }
+
+    /// The model URL the node embeds with when an `@embedding` gives none.
+    /// Go has no chunk vectors to compare.
+    fn embedding_url(&self, client: ClientType) -> Result<Option<String>, Failure> {
+        match (self.embedding_shift, client) {
+            (None, _) => Ok(None),
+            (Some(_), ClientType::GoHttp) => Err(Failure::unsupported(format!(
+                "{} argument embeddingShift under {client:?}",
+                Self::name()
+            ))),
+            (Some(shift), _) => Ok(Some(crate::actions::shifted_model_url(shift))),
         }
     }
 
