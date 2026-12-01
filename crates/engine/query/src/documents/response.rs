@@ -54,6 +54,37 @@ pub(super) fn deleted(response: QueryResponse, collection: &str) -> Result<bool>
 fn refused(response: &QueryResponse) -> Result<()> {
     match response.errors.first() {
         None => Ok(()),
+        // A commit decided the write's class where it answered: that wins
+        // over the variant's own mapping, so a commit failure is classified
+        // once (`defra.txn.commit_outcome`).
+        Some(error)
+            if error
+                .extensions
+                .as_ref()
+                .and_then(|extensions| extensions.outcome)
+                .is_some() =>
+        {
+            Err(match error.code() {
+                Some(UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE) => {
+                    Error::UniqueViolation(error.message.clone())
+                }
+                Some(DOCUMENT_ALREADY_EXISTS_ERROR_CODE) => {
+                    Error::AlreadyExists(named_doc_id(&error.message))
+                }
+                Some(DOCUMENT_DELETED_ERROR_CODE) => Error::Deleted(named_doc_id(&error.message)),
+                _ => match error
+                    .extensions
+                    .as_ref()
+                    .and_then(|extensions| extensions.outcome)
+                    .and_then(crate::txn::WriteOutcome::to_commit_outcome)
+                {
+                    Some(defra_core::CommitOutcome::Indeterminate) => {
+                        Error::Indeterminate(error.message.clone())
+                    }
+                    _ => Error::Aborted(error.message.clone()),
+                },
+            })
+        }
         Some(error) => Err(match error.code() {
             Some(TXN_CONFLICT_ERROR_CODE) => Error::Conflict,
             Some(UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE) => {

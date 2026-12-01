@@ -19,7 +19,7 @@ use crate::executor::{GqlWarning, QueryRequest, QueryResponse, QueryResponseErro
 use crate::mutator::DocMutator;
 use crate::prepared::{PreparedInputMemo, PreparedInputRequest};
 use crate::query_parse::{validate_operation, ParsedOperation};
-use crate::txn::{txn_job, TransactionRegistry, TxnJob, TxnTurn};
+use crate::txn::{txn_job, TransactionRegistry, TxnJob, TxnTurn, WriteOutcome};
 
 use super::executor::{check_nac, convert_variables, permission_for_operation};
 use super::remote_authority::remote_write_authority;
@@ -586,14 +586,41 @@ pub(super) fn answered(
 ) -> QueryResponse {
     match outcome {
         Ok(response) => response,
-        Err(TransactionError::NotFound(_)) => QueryResponse::error("transaction not found"),
-        Err(TransactionError::Execution(message)) => QueryResponse::error(
-            QueryResponseError::from_query_error(QueryError::execution(message)),
-        ),
-        Err(TransactionError::Storage(cause)) => QueryResponse::error(
-            QueryResponseError::from_query_error(QueryError::Storage(cause)),
-        ),
+        Err(TransactionError::NotFound(missing)) => {
+            let error = QueryResponseError::new("transaction not found");
+            QueryResponse::error(with_commit_outcome(error, missing.outcome))
+        }
+        Err(TransactionError::Execution(message) | TransactionError::CommitRefused(message)) => {
+            QueryResponse::error(QueryResponseError::from_query_error(QueryError::execution(
+                message,
+            )))
+        }
+        Err(TransactionError::CommitUncertain(message)) => {
+            let error = QueryResponseError::from_query_error(QueryError::execution(message));
+            QueryResponse::error(with_commit_outcome(
+                error,
+                Some(defra_core::CommitOutcome::Indeterminate),
+            ))
+        }
+        Err(TransactionError::Storage(cause)) => {
+            let commit_outcome = cause.commit_outcome();
+            let error = QueryResponseError::from_query_error(QueryError::Storage(cause));
+            QueryResponse::error(with_commit_outcome(error, commit_outcome))
+        }
         Err(error) => QueryResponse::error(error.to_string()),
+    }
+}
+
+/// The error with the commit outcome it carries, when the class has a wire
+/// value. This is where the typed decision made at the engine reaches a
+/// GraphQL error (`defra.txn.commit_outcome`).
+fn with_commit_outcome(
+    error: QueryResponseError,
+    outcome: Option<defra_core::CommitOutcome>,
+) -> QueryResponseError {
+    match outcome.and_then(WriteOutcome::of_commit) {
+        Some(outcome) => error.with_outcome(outcome),
+        None => error,
     }
 }
 
