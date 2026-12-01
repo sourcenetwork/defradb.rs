@@ -13,9 +13,9 @@ use serde_json::{json, Value};
 use super::access_support::{ALICE, BOB};
 use super::embed_failure::{model_answers, model_fails};
 use super::embed_support::{
-    add_embedded_collection, chunks_have_no_vectors, chunks_have_vectors, chunks_of,
-    embedded_schema, embedding_input, embedding_status, embedding_status_becomes, model_embedded,
-    model_holds, model_is_asked, paragraph, vectors_written,
+    add_embedded_collection, chunks_have_no_vectors, chunks_have_vectors, chunks_have_vectors_but,
+    chunks_of, embedded_schema, embedding_input, embedding_status, embedding_status_becomes,
+    model_embedded, model_holds, model_is_asked, paragraph, vectors_written,
 };
 use super::rank_support::{add_article_about, body_about, ranked, score};
 use super::support::{
@@ -399,31 +399,6 @@ fn many_chunks_share_a_model_request() {
     .execute();
 }
 
-/// Every chunk but `without` holds the model's vector of its text.
-fn all_but_one_have_vectors(chunks: &[String], without: usize) -> Actions {
-    let rows: Vec<Value> = chunks
-        .iter()
-        .enumerate()
-        .map(|(i, text)| match i == without {
-            true => json!({ "text": text, "body_v": null }),
-            false => json!({
-                "text": text,
-                "body_v": integration_test::actions::embedding_of(&embedding_input(text)),
-            }),
-        })
-        .collect();
-    Request {
-        request: format!("query {{ {CHUNKS} {{ text body_v }} }}").into(),
-        expected_data: json!({ CHUNKS: rows }),
-        common: Common {
-            unordered: vec![format!("/data/{CHUNKS}")],
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .into()
-}
-
 #[test]
 #[mantra_macros::req_test("defra.chunk.embed.deferred.refused_text")]
 fn a_text_the_model_refuses_holds_up_no_other_chunk() {
@@ -445,7 +420,7 @@ fn a_text_the_model_refuses_holds_up_no_other_chunk() {
             }),
             None,
         ),
-        all_but_one_have_vectors(&chunks, 0),
+        chunks_have_vectors_but(&chunks, &["rivers"]),
     ])
     .execute();
 }
@@ -471,7 +446,7 @@ fn a_vector_of_the_wrong_length_holds_up_no_other_chunk() {
             }),
             None,
         ),
-        all_but_one_have_vectors(&chunks, 1),
+        chunks_have_vectors_but(&chunks, &["engines"]),
     ])
     .execute();
 }
