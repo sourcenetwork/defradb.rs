@@ -33,6 +33,7 @@ mod encrypted_select_tests;
 mod executor;
 mod explain;
 mod fetcher;
+mod filter_index;
 pub(crate) mod introspection;
 mod json_conflicts;
 #[cfg(test)]

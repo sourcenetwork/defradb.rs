@@ -140,9 +140,10 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             mapping.add(i, &field.name);
         }
 
-        // Get all documents from the collection. An update reads them for the
-        // parts its filter and writes decide on, so the documents it then
-        // writes are not validated over their other fields.
+        // Read the candidates: through an index that answers the filter, or
+        // else the whole collection. An update reads them for the parts its
+        // filter and writes decide on, so the documents it then writes are
+        // not validated over their other fields.
         let decided_on = if mutation.mutation_type == crate::mapper::MutationType::Update {
             let crdts = self
                 .mutator
@@ -154,13 +155,19 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         } else {
             None
         };
-        let all_docs = match &decided_on {
-            Some(fields) => {
-                fetcher
-                    .get_all_projected(&mutation.collection_name, fields)
-                    .await?
-            }
-            None => fetcher.get_all(&mutation.collection_name).await?,
+        let all_docs = match self
+            .index_filter_candidates(&collection, filter, decided_on.as_ref(), fetcher)
+            .await?
+        {
+            Some(docs) => docs,
+            None => match &decided_on {
+                Some(fields) => {
+                    fetcher
+                        .get_all_projected(&mutation.collection_name, fields)
+                        .await?
+                }
+                None => fetcher.get_all(&mutation.collection_name).await?,
+            },
         };
 
         // Apply filter to find matching documents
