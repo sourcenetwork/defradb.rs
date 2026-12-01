@@ -225,6 +225,19 @@ impl State {
         }
     }
 
+    /// Takes running node `name` out of the test without stopping it; its
+    /// spec stays, so it can be started again.
+    pub fn take_running(&mut self, name: &str) -> Option<Arc<TestNode>> {
+        self.nodes.0.get_mut(name)?.node.take()
+    }
+
+    /// Running node `name` is now `node`, as when a process node restarts.
+    pub fn replace_running(&mut self, name: &str, node: TestNode) {
+        if let Some(slot) = self.nodes.0.get_mut(name) {
+            slot.node = Some(Arc::new(node));
+        }
+    }
+
     /// Start stopped node `name` again with NAC options, as Go's `Start`:
     /// `enable_nac` turns NAC on, owned by `owner` when it was never set up.
     /// A start the node refuses leaves it stopped, with the refusal.
@@ -587,7 +600,13 @@ impl TestCase {
                 _ => None,
             })
             .collect();
+        let process = self.actions().iter().any(starts_process);
         for client_type in clients {
+            // A node in a process of its own is reached over HTTP.
+            let client_type = match (process, client_type) {
+                (true, ClientType::InProcess) => ClientType::RustHttp,
+                (_, other) => other,
+            };
             let actions = client_type.apply(&actions);
             let state = State {
                 action_gate_nodes: action_gate_nodes.clone(),
@@ -595,6 +614,16 @@ impl TestCase {
             };
             drop(testo::action::execute(state, &actions));
         }
+    }
+}
+
+/// Whether `action` starts a node in a process of its own, looking inside
+/// `Parallel` groups too.
+fn starts_process(action: &Actions) -> bool {
+    match action {
+        Actions::NewNode(node) => node.process.is_some(),
+        Actions::Parallel(group) => group.actions.iter().any(starts_process),
+        _ => false,
     }
 }
 

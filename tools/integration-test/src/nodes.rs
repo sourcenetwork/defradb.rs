@@ -121,6 +121,59 @@ pub struct NodeSpec {
     /// The embedder's write validator the node asks before each local
     /// mutation; access hooks need a transport, so the node runs pinc.
     pub write_validator: Option<Arc<dyn query::access_hooks::WriteValidator>>,
+    /// The node is `defradb start` in a process of its own, of this binary,
+    /// whatever the client.
+    pub process: Option<ProcessBinary>,
+    /// A Rust node built without a purge handler.
+    pub no_purge_handler: bool,
+    /// Development mode; unset, an in-process Rust node has it and a
+    /// process node does not.
+    pub development: Option<bool>,
+    /// A process node keeps its keyring on, so its peer key lives there.
+    pub keyring: bool,
+    /// More `start` flags for a process node.
+    pub start_args: Vec<String>,
+}
+
+/// Which `defradb` a process node runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ProcessBinary {
+    /// This workspace's `defradb` (`crate::rust_binary`).
+    Rust,
+    /// Go's (`DEFRA_GO_BINARY`).
+    Go,
+}
+
+/// The Rust nodes' purge handler: the test drives the wipe and the restart
+/// itself once a purge is accepted ([`crate::actions::Purge`]).
+struct TestPurgeHandler;
+
+impl defra_node::PurgeHandler for TestPurgeHandler {
+    fn purge_requested(&self) {}
+}
+
+/// A node served by `defradb start` in a process of its own.
+#[derive(Clone)]
+pub struct Started {
+    /// The process, which a purge restarts in place.
+    node: Arc<GoNode>,
+    /// Which `defradb` it runs.
+    pub binary: ProcessBinary,
+}
+
+impl Started {
+    /// How many times the node has said it serves HTTP.
+    pub fn ready_count(&self) -> Result<usize, String> {
+        self.node.ready_count().map_err(|error| error.to_string())
+    }
+
+    /// Wait for the node to serve again after `seen` ready lines, and answer
+    /// the URL it serves at.
+    pub fn wait_restarted(&self, seen: usize) -> Result<String, String> {
+        self.node
+            .wait_restarted(seen)
+            .map_err(|error| error.to_string())
+    }
 }
 
 impl NodeSpec {
@@ -152,6 +205,8 @@ pub struct TestNode {
     embedded: Option<Arc<Node>>,
     /// The process of a Rust node that runs in one of its own.
     process: Option<Arc<NodeProcess>>,
+    /// The `defradb start` process serving the node, when it runs in one.
+    started: Option<Started>,
     _held: Vec<Arc<dyn Any + Send + Sync>>,
     events: Atom<Option<Arc<Events>>>,
     /// The node's collection action events, once a `ListActions { listen }`
@@ -184,6 +239,9 @@ impl TestNode {
         }
         if spec.own_process && matches!(client_type, ClientType::RustHttp | ClientType::Cli) {
             return Self::start_process(spec);
+        }
+        if let Some(binary) = spec.process {
+            return Self::start_started(binary, spec);
         }
         let listen = match spec.listen.first() {
             Some(address) => address.clone(),
@@ -218,7 +276,7 @@ impl TestNode {
                 let url = format!("http://{}", listener.local_addr().expect("local address"));
                 let mut config = HttpConfig::with_listener(listener)
                     .expect("http config")
-                    .with_dev_mode(true)
+                    .with_dev_mode(spec.development.unwrap_or(true))
                     .with_collection_management(true);
                 if let Some((ttl, tick)) = spec.txn_ttl {
                     config = config
@@ -231,33 +289,7 @@ impl TestNode {
                 let node = Arc::new(build(&spec, &listen, Some(config))?);
                 Ok(Self::new(None, Some(url), spec, Some(node), Vec::new()))
             }
-            ClientType::GoHttp => {
-                let binary = if spec.action_gate.is_some() {
-                    crate::client_type::go_action_gate_binary()
-                        .map_err(|error| error.to_string())?
-                } else {
-                    go_binary().unwrap_or_else(|error| panic!("{error}"))
-                };
-                let options = GoOptions {
-                    p2p: spec.network.then_some(listen),
-                    dir: spec.dir.as_ref().map(|dir| dir.path().to_owned()),
-                    nac: spec.enable_nac,
-                    identity: spec
-                        .nac_owner
-                        .map(crate::scenario::identity::private_key_hex),
-                    node_key: go_node_key(&spec),
-                    signing: spec.signing.is_some(),
-                    se_key: spec.se_key,
-                    action_gate_dir: spec
-                        .action_gate
-                        .as_deref()
-                        .and_then(crate::action_gate::TestActionGate::go_dir)
-                        .map(std::path::Path::to_owned),
-                };
-                let node = GoNode::start(&binary, &options).map_err(|error| error.to_string())?;
-                let url = node.api_url().to_owned();
-                Ok(Self::new(None, Some(url), spec, None, vec![Arc::new(node)]))
-            }
+            ClientType::GoHttp => Self::start_started(ProcessBinary::Go, spec),
         }
     }
 
@@ -273,6 +305,49 @@ impl TestNode {
         Ok(node)
     }
 
+    /// Start `defradb start` of `binary` in a process of its own.
+    fn start_started(binary: ProcessBinary, spec: NodeSpec) -> Result<Self, String> {
+        let listen = match spec.listen.first() {
+            Some(address) => address.clone(),
+            None => "/ip4/127.0.0.1/tcp/0".to_owned(),
+        };
+        let path = match (binary, &spec.action_gate) {
+            (ProcessBinary::Go, Some(_)) => {
+                crate::client_type::go_action_gate_binary().map_err(|error| error.to_string())?
+            }
+            (ProcessBinary::Go, None) => go_binary().unwrap_or_else(|error| panic!("{error}")),
+            (ProcessBinary::Rust, _) => crate::rust_binary(),
+        };
+        let options = GoOptions {
+            p2p: spec.network,
+            // Go listens for libp2p there; the Rust binary's pinc endpoint
+            // binds loopback on a port the OS picks.
+            p2p_addr: (binary == ProcessBinary::Go).then_some(listen),
+            dir: spec.dir.as_ref().map(|dir| dir.path().to_owned()),
+            nac: spec.enable_nac,
+            identity: spec
+                .nac_owner
+                .map(crate::scenario::identity::private_key_hex),
+            // The Rust binary makes its own identity in its keyring.
+            node_key: go_node_key(&spec).filter(|_| binary == ProcessBinary::Go),
+            signing: spec.signing.is_some(),
+            se_key: spec.se_key,
+            development: spec.development.unwrap_or(false),
+            keyring: spec.keyring,
+            extra_args: spec.start_args.clone(),
+            action_gate_dir: spec
+                .action_gate
+                .as_deref()
+                .and_then(crate::action_gate::TestActionGate::go_dir)
+                .map(std::path::Path::to_owned),
+        };
+        let node = Arc::new(GoNode::start(&path, &options).map_err(|error| error.to_string())?);
+        let url = node.api_url().to_owned();
+        let mut started = Self::new(None, Some(url), spec, None, Vec::new());
+        started.started = Some(Started { node, binary });
+        Ok(started)
+    }
+
     fn new(
         node: Option<Arc<Node>>,
         url: Option<String>,
@@ -286,6 +361,7 @@ impl TestNode {
             spec,
             embedded,
             process: None,
+            started: None,
             _held: held,
             events: Atom::new(None),
             actions: Atom::new(None),
@@ -294,12 +370,29 @@ impl TestNode {
 
     /// The node runs Go's defradb in another process.
     pub fn is_go(&self) -> bool {
-        self.embedded.is_none() && self.process.is_none()
+        match &self.started {
+            Some(started) => started.binary == ProcessBinary::Go,
+            None => self.embedded.is_none() && self.process.is_none(),
+        }
     }
 
     /// The process of a Rust node that runs in one of its own.
     pub fn process(&self) -> Option<&Arc<NodeProcess>> {
         self.process.as_ref()
+    }
+
+    /// The `defradb start` process serving the node, and which binary it is.
+    pub fn started(&self) -> Option<&Started> {
+        self.started.as_ref()
+    }
+
+    /// This node, now serving at `url`: a purge restarts its process in
+    /// place, so the spec and the process stay.
+    pub fn served_at(&self, url: String) -> Self {
+        let mut node = Self::new(None, Some(url), self.spec.clone(), None, self._held.clone());
+        node.process = self.process.clone();
+        node.started = self.started.clone();
+        node
     }
 
     /// The Rust node behind any client; `None` for a Go node.
@@ -532,6 +625,10 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
             .map_err(|error| error.to_string())?;
         builder = builder.with_default_identity(did);
     }
+    if !spec.no_purge_handler {
+        builder = builder.with_purge_handler(Arc::new(TestPurgeHandler));
+    }
+    builder = builder.with_development(spec.development.unwrap_or(true));
     let node = workers::block_on(builder.build())
         .expect("run builder")
         .map_err(|error| error.to_string())?;
