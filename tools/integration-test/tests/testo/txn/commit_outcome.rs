@@ -271,6 +271,29 @@ fn an_autocommit_write_that_fails_at_commit_carries_indeterminate() {
     .execute();
 }
 
+/// `defradb client query` reads the failed mutation's
+/// `extensions.outcome`, so it exits with the status that outcome names.
+#[test]
+#[mantra_macros::req_test("defra.txn.commit_outcome.cli_exit")]
+fn an_autocommit_graphql_write_that_fails_at_commit_exits_indeterminate() {
+    TestCase {
+        client_types: Some(&[ClientType::Cli]),
+        ..TestCase::from_actions(vec![
+            faulty_node(),
+            add_collection(),
+            arm_io(),
+            Request {
+                request: r#"mutation { add_Users(input: {name: "Shahzad"}) { name } }"#.into(),
+                expected_error: Some("Input/output error".into()),
+                expected_exit_code: Some(4),
+                ..Default::default()
+            }
+            .into(),
+        ])
+    }
+    .execute();
+}
+
 #[test]
 #[mantra_macros::req_test("defra.txn.commit_outcome.no_open_txn")]
 #[mantra_macros::req_test("defra.txn.commit_outcome.cli_exit")]

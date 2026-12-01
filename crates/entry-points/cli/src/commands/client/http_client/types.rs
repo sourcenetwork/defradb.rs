@@ -24,6 +24,11 @@ pub struct GraphQLResponse {
     /// Extra information about a request that worked, such as warnings.
     #[serde(default)]
     pub extensions: Option<JsonValue>,
+    /// Whether the request may commit: a mutation sent outside a
+    /// transaction. Set by the client that sent it; only then do its
+    /// errors carry a commit outcome.
+    #[serde(skip)]
+    pub commits: bool,
 }
 
 /// GraphQL error: its message, and the server's extensions when it sent
@@ -98,5 +103,29 @@ impl GraphQLResponse {
             .map(|e| e.message.as_str())
             .collect::<Vec<_>>()
             .join("; ")
+    }
+
+    /// The client error for this response's errors, `None` when it has
+    /// none: their messages joined, with the commit outcome their
+    /// `extensions.outcome` carries when the request may commit. One error
+    /// that may have landed makes the commit unknown, so `indeterminate`
+    /// wins over `aborted` (`defra.txn.commit_outcome.cli_exit`).
+    pub fn error(&self) -> Option<crate::error::Error> {
+        if self.errors.is_empty() {
+            return None;
+        }
+        let outcome = match self.commits {
+            false => None,
+            true => self
+                .errors
+                .iter()
+                .filter_map(|error| error.extensions.as_ref()?.outcome)
+                .filter(|outcome| outcome.to_commit_outcome().is_some())
+                .reduce(|kept, next| match next {
+                    query::txn::WriteOutcome::Indeterminate => next,
+                    _ => kept,
+                }),
+        };
+        Some(reply_error(self.error_message(), None, outcome))
     }
 }
