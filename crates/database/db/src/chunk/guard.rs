@@ -1,7 +1,10 @@
 //! Checks on chunk writes that arrive from peers.
 
 use document::{Document, NormalValue};
-use schema::{CHUNK_HASH_FIELD, CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD};
+use schema::{
+    CollectionVersion, CHUNK_HASH_FIELD, CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_ID_FIELD,
+    CHUNK_TEXT_FIELD,
+};
 
 use super::hash::text_hash;
 
@@ -14,6 +17,63 @@ pub enum ChunkMergeError {
     HashMismatch,
     #[error("a chunk's text and hash must both be strings")]
     NotText,
+    #[error("a chunk's vector must be {numbers}. Field: {field}", numbers = numbers(*.dimensions))]
+    NotVector { field: String, dimensions: usize },
+}
+
+fn numbers(dimensions: usize) -> String {
+    match dimensions {
+        0 => "a list of numbers".to_string(),
+        n => format!("{n} numbers"),
+    }
+}
+
+/// Refuses a delta of a chunk's vector that is no vector of the length its
+/// index declares. The delta alone decides, so every node decides the same
+/// whatever its chunk holds.
+pub fn check_vector_delta(
+    chunks: &CollectionVersion,
+    field: &str,
+    value: &NormalValue,
+) -> Result<(), ChunkMergeError> {
+    if chunks.chunk_of.is_none()
+        || !chunks
+            .vector_embeddings
+            .iter()
+            .any(|embedding| embedding.field_name == field)
+    {
+        return Ok(());
+    }
+    let dimensions = chunks
+        .indexes
+        .iter()
+        .filter(|index| {
+            index
+                .fields
+                .first()
+                .is_some_and(|first| first.name == field)
+        })
+        .find_map(|index| index.vector().map(|vector| vector.dimensions as usize))
+        .unwrap_or(0);
+    let length = match value {
+        NormalValue::Float32Array(vector) | NormalValue::NillableFloat32Array(Some(vector)) => {
+            vector.iter().all(|v| v.is_finite()).then_some(vector.len())
+        }
+        NormalValue::Float64Array(vector) | NormalValue::NillableFloat64Array(Some(vector)) => {
+            vector.iter().all(|v| v.is_finite()).then_some(vector.len())
+        }
+        NormalValue::IntArray(vector) | NormalValue::NillableIntArray(Some(vector)) => {
+            Some(vector.len())
+        }
+        _ => None,
+    };
+    match length {
+        Some(length) if length > 0 && (dimensions == 0 || length == dimensions) => Ok(()),
+        _ => Err(ChunkMergeError::NotVector {
+            field: field.to_string(),
+            dimensions,
+        }),
+    }
 }
 
 /// Refuses a change to any field of a chunk but its vectors, and a chunk whose
