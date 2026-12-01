@@ -233,6 +233,11 @@ fn a_request_on_a_stopped_edge_is_answered_indeterminate() {
             serde_json::json!("indeterminate"),
         ),
         (
+            "a GraphQL GET selecting a mutation by operationName",
+            get("/api/v0/graphql?query=query%20Read%20%7B%20User%20%7B%20name%20%7D%20%7D%20mutation%20Write%20%7B%20add_User(input%3A%20%7B%7D)%20%7B%20_docID%20%7D%20%7D&operationName=Write"),
+            serde_json::json!("indeterminate"),
+        ),
+        (
             "a GraphQL GET query",
             get("/api/v0/graphql?query=%7B%20User%20%7B%20name%20%7D%20%7D"),
             serde_json::Value::Null,
