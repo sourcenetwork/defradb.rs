@@ -748,6 +748,42 @@ fn a_parent_tied_with_the_kth_is_read_again() {
 }
 
 #[test]
+fn a_scoped_search_reaches_a_parent_tied_with_the_kth() {
+    let mut index = Index::new(vec![
+        chunk("A", 0.9),
+        chunk("A", 0.8),
+        chunk("B", 0.7),
+        chunk("C", 0.7),
+        missed("C", 0.95),
+    ]);
+    index.lookup = Lookup::Entries;
+    index.scope = true;
+    assert_eq!(
+        search(&index, 2, &AnyParent).unwrap(),
+        vec![("A", 0.9), ("B", 0.7), ("C", 0.95)]
+    );
+}
+
+#[test]
+fn a_scoped_search_reaches_every_parent_tied_with_the_kth() {
+    let mut index = Index::new(vec![
+        chunk("A", 0.9),
+        chunk("A", 0.8),
+        chunk("B", 0.7),
+        chunk("C", 0.7),
+        chunk("D", 0.7),
+        missed("D", 0.95),
+        chunk("E", 0.6),
+    ]);
+    index.lookup = Lookup::Entries;
+    index.scope = true;
+    assert_eq!(
+        search(&index, 2, &AnyParent).unwrap(),
+        vec![("A", 0.9), ("B", 0.7), ("C", 0.7), ("D", 0.95)]
+    );
+}
+
+#[test]
 fn a_search_that_runs_out_keeps_what_it_scored_for_the_fallback() {
     let mut index = Index::new(vec![chunk("A", 0.9), chunk("B", 0.8)]);
     index.lookup = Lookup::Entries;

@@ -4,7 +4,7 @@ use document::{Document, NormalValue};
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use tracing::debug;
 
-use super::best::{best_per_parent, top_with_ties};
+use super::best::{best_per_parent, passed_kth, top_with_ties};
 use super::listed::{best_scores, drain, page_full, Held, Wanted};
 use super::target::{ChunkTarget, Reads};
 use crate::error::Result;
@@ -138,8 +138,20 @@ impl ChunkSearch<'_> {
             let ran_out = ids.len() < width;
             let fresh: Vec<u64> = ids.into_iter().filter(|id| seen.insert(*id)).collect();
             if fresh.is_empty() {
+                let best = best_per_parent(hits.iter().cloned());
+                // A scoped search that finds nothing new has seen every chunk
+                // that could tie with the page's last parent.
+                if was_scoped && best.len() >= self.k {
+                    let ranked = self.rank(best, &decided, &mut parents, &held, &mut reads);
+                    return Ok(Search {
+                        searched: Searched::Ranked(ranked.await?),
+                        searches,
+                        reads,
+                    });
+                }
                 break GaveUp::NothingNew;
             }
+            let batch_start = hits.len();
             let chunks = self.read_chunks(&fresh, &mut reads).await?;
             self.decide_parents(&chunks, check, &mut decided, &mut parents, &mut reads)
                 .await?;
@@ -186,13 +198,15 @@ impl ChunkSearch<'_> {
                 parents = best.len(),
                 "chunk vector index candidates"
             );
-            if best.len() >= self.k {
-                let top = top_with_ties(best, self.k);
-                let ranked = self
-                    .rescore(top, &decided, &mut parents, &held, &mut reads)
-                    .await?;
+            // A scoped search asks only for the parents it still needs, so it
+            // stops once its own batch shows a chunk below the page's last
+            // parent: until then an unread chunk may tie with that parent.
+            if best.len() >= self.k
+                && (!was_scoped || ran_out || passed_kth(&best, &hits[batch_start..], self.k))
+            {
+                let ranked = self.rank(best, &decided, &mut parents, &held, &mut reads);
                 return Ok(Search {
-                    searched: Searched::Ranked(ranked),
+                    searched: Searched::Ranked(ranked.await?),
                     searches,
                     reads,
                 });
@@ -222,7 +236,7 @@ impl ChunkSearch<'_> {
                 width = if found.is_empty() {
                     width.saturating_mul(2)
                 } else {
-                    self.k - best.len()
+                    self.k.saturating_sub(best.len()) + 1
                 }
                 .min(budget.saturating_sub(seen.len()));
             } else {
@@ -297,6 +311,19 @@ impl ChunkSearch<'_> {
                 .map(|entry| entry.doc_short_id),
         );
         Ok(true)
+    }
+
+    /// The parents that can make the page, with their exact scores.
+    async fn rank(
+        &self,
+        best: Vec<(String, f64)>,
+        decided: &RapidHashMap<String, Listed>,
+        parents: &mut RapidHashMap<String, Document>,
+        held: &RapidHashMap<String, RapidHashMap<String, Held>>,
+        reads: &mut Reads,
+    ) -> Result<Vec<(Document, f64)>> {
+        let top = top_with_ties(best, self.k);
+        self.rescore(top, decided, parents, held, reads).await
     }
 
     /// The exact scores of the parents that can make the page, read a page of parents at a time.
