@@ -175,6 +175,7 @@ client_actions! {
         VerifyBlockSignature,
     ],
     shared: [
+        LensFile,
         StartCliHub,
         StopCliHub,
         Connect,
