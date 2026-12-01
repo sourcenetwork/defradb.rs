@@ -25,8 +25,8 @@ What must never happen:
 * a transaction loses to edits forever: after ten lost runs it writes one chunk
   (`ten_failures` again, as a lost run halves like a failed request).
 
-Rust anchors: `Pace::answered`, `Pace::refused`, `Pace::down`, `Pace::order` and
-`Pace::lost` in `crates/database/db/src/chunk/embed/pace.rs`, and `halves` in
+Rust anchors: `Pace::answered`, `Pace::refused`, `Pace::down`, `Pace::order`,
+`Pace::lost` and `Pace::committed` in `crates/database/db/src/chunk/embed/pace.rs`, and `halves` in
 `crates/database/db/src/chunk/embed/ask.rs`.
 -/
 

@@ -8,7 +8,7 @@ use datastore::BasicTxn;
 use defra_core::thread_bounds::MaybeBoxFuture;
 use rapidhash::fast::RandomState;
 use regolith::sync::HopscotchMap;
-use storage::corekv::Store;
+use storage::corekv::{OnCommit, Store};
 
 use super::error::{Error, Result};
 use super::gone;
@@ -48,19 +48,19 @@ where
 /// Gives every chunk this node wrote its vector.
 pub(crate) struct ChunkEmbedding {
     /// How fast each collection's model takes texts, by its short ID.
-    paces: HopscotchMap<u32, Pace, RandomState>,
+    paces: Arc<HopscotchMap<u32, Pace, RandomState>>,
 }
 
 impl Default for ChunkEmbedding {
     fn default() -> Self {
         Self {
-            paces: HopscotchMap::with_hasher(RandomState::default()),
+            paces: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
         }
     }
 }
 
 impl ChunkEmbedding {
-    fn pace(&self, short_id: u32) -> Pace {
+    pub(super) fn pace(&self, short_id: u32) -> Pace {
         self.paces.get(&short_id).unwrap_or_default()
     }
 }
@@ -153,9 +153,18 @@ where
             Work::Forget(plan) => Box::pin(gone::apply(txn, plan)),
             Work::Embed(plan) => {
                 let run = plan.runs.load(Ordering::Relaxed);
-                let pace = self.pace(plan.short_id).lost(plan.writes, run);
-                self.paces.insert(plan.short_id, pace);
-                Box::pin(super::apply::apply(txn, plan))
+                let pace = self.pace(plan.short_id);
+                self.paces
+                    .insert(plan.short_id, pace.lost(plan.writes, run));
+                let (paces, short_id) = (Arc::clone(&self.paces), plan.short_id);
+                let committed = pace.committed(plan.writes, run);
+                let grow = OnCommit::Sync(Box::new(move || {
+                    paces.insert(short_id, committed);
+                }));
+                Box::pin(async move {
+                    txn.on_commit(grow)?;
+                    super::apply::apply(txn, plan).await
+                })
             }
         }
     }

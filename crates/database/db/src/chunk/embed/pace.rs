@@ -77,10 +77,17 @@ impl Pace {
         }
     }
 
-    /// The pace once a page runs its transaction for the `run`th time, from
-    /// zero: a run that follows a lost one writes half as many chunks, and so
-    /// does the page after it.
+    /// The pace should a page lose its `run`th run, from zero. Nothing tells
+    /// whether another follows, so the next page writes half as many chunks.
     pub(crate) fn lost(self, planned: usize, run: u32) -> Self {
+        Self {
+            writes: halved(planned, run.saturating_add(1)),
+            ..self
+        }
+    }
+
+    /// The pace once that run committed. Only a page that lost none grows.
+    pub(crate) fn committed(self, planned: usize, run: u32) -> Self {
         Self {
             writes: match run {
                 0 => (planned * 2).min(LARGEST),
@@ -139,7 +146,19 @@ mod tests {
                 pace = pace.lost(planned, run);
             }
         }
-        assert_eq!(sizes, [1024, 512, 256, 128, 64, 32, 32, 16, 8, 4, 2, 1]);
-        assert_eq!(pace.lost(pace.writes(), 0).writes(), 2, "it grows again");
+        assert_eq!(sizes, [1024, 512, 256, 128, 64, 32, 16, 8, 4, 2, 1, 1]);
+        assert_eq!(pace.committed(1, 0).writes(), 2, "it grows again");
+        assert_eq!(pace.committed(1024, 2).writes(), 256, "it stays as it is");
+    }
+
+    #[test]
+    fn a_page_with_a_single_run_gets_shorter_too() {
+        let mut pace = Pace::default();
+        let mut sizes = Vec::new();
+        for _ in 0..12 {
+            sizes.push(pace.writes());
+            pace = pace.lost(pace.writes(), 0);
+        }
+        assert_eq!(sizes, [1024, 512, 256, 128, 64, 32, 16, 8, 4, 2, 1, 1]);
     }
 }

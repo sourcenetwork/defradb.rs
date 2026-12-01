@@ -7,9 +7,10 @@ use query::DocMutator;
 use storage::RegolithStore;
 
 use super::apply::apply;
+use super::kind::{ChunkEmbedding, Work};
 use super::plan::{plan, Plan};
 use crate::database::DB;
-use crate::owed::{Page, PageSize, Planned};
+use crate::owed::{Kind, Page, PageSize, Planned};
 use crate::AutoCommitMutator;
 
 const SDL: &str = r#"type Article {
@@ -217,6 +218,38 @@ fn a_chunk_written_after_the_plan_stays_owed() {
         txn.commit().await.unwrap();
 
         assert_eq!(db.embedding_status(CHUNKS).await.unwrap().pending, 1);
+    })
+    .unwrap();
+}
+
+/// How many chunks the page after one `apply` writes, whether it commits or loses.
+async fn writes_after(db: &DB<RegolithStore>, commits: bool) -> usize {
+    let kind = ChunkEmbedding::default();
+    let mut plan = answered(db).await;
+    plan.writes = 64;
+    let short_id = plan.short_id;
+    let work = Work::Embed(Box::new(plan));
+    let mut txn = datastore::BasicTxn::new(db.store().as_ref(), 0, false)
+        .await
+        .unwrap();
+    Kind::<RegolithStore>::apply(&kind, &mut txn, &work)
+        .await
+        .unwrap();
+    match commits {
+        true => txn.commit().await.unwrap(),
+        false => drop(txn),
+    }
+    kind.pace(short_id).writes()
+}
+
+/// A node that never runs a transaction again has only the next page to shrink.
+#[test]
+fn a_page_that_lost_its_only_run_is_followed_by_a_shorter_one() {
+    workers::block_on(async {
+        let db = db().await;
+        article(&db).await;
+        assert_eq!(writes_after(&db, false).await, 32);
+        assert_eq!(writes_after(&db, true).await, 128);
     })
     .unwrap();
 }

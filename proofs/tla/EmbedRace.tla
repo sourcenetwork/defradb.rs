@@ -2,9 +2,9 @@
 \* The story: a page writes the vectors of many chunks in one transaction. An
 \* edit of an article that deletes one of these chunks while the transaction
 \* runs makes it lose and run again. Under a steady stream of edits a long page
-\* would lose every time. So each run that lost writes half as many chunks, and
-\* the page after one that ran out of runs starts with as many as its last run
-\* wrote. A run that writes one chunk can't lose: the only chunk it read is
+\* would lose every time. So a run that follows a lost one writes half as many
+\* chunks, and so does the first run of the page after one that ran out of runs,
+\* however few runs a page has. A run that writes one chunk can't lose: the only chunk it read is
 \* deleted, so the next run has nothing to write for it, and commits.
 \*
 \* Who acts: the drain, which runs the transaction of a page; editors, who may
@@ -14,7 +14,8 @@
 \*
 \* Code it models:
 \*   crates/database/db/src/chunk/embed/apply.rs   apply (Run: how many chunks a run writes)
-\*   crates/database/db/src/chunk/embed/pace.rs    Pace::lost (what the next page starts with)
+\*   crates/database/db/src/chunk/embed/pace.rs    Pace::lost (what the next page starts with),
+\*                                                 Pace::committed (a page that went well; the story ends there)
 \*   crates/database/db/src/owed/page.rs           run_page (a bounded number of runs per page)
 EXTENDS Naturals
 
@@ -22,7 +23,7 @@ CONSTANTS
   Largest,   \* the most chunks a page writes
   MaxRuns,   \* how many times a page's transaction may run
   Shrink,    \* "On": a run that lost is followed by one half as long | "Off": as long as the first (the bug)
-  Remember   \* "On": the next page starts where this one ended | "Off": at the most again (the bug)
+  Remember   \* "On": the next page goes on halving | "Off": at the most again (the bug)
 
 \* A page has chunks and may run.
 ASSUME Largest \in Nat /\ Largest >= 1 /\ MaxRuns \in Nat /\ MaxRuns >= 1
@@ -60,7 +61,7 @@ Lose ==
           /\ size' = IF Shrink = "On" THEN Half(size) ELSE size   \* half as long, or (the bug) as long
      ELSE /\ runs' = 0                   \* the page is given up, and the next one
           /\ size' = IF Remember = "On"
-                     THEN (IF Shrink = "On" THEN Half(size) ELSE size)   \* starts where it ended,
+                     THEN (IF Shrink = "On" THEN Half(size) ELSE size)   \* goes on halving,
                      ELSE Largest        \* or (the bug) at the most
   /\ UNCHANGED committed
 
