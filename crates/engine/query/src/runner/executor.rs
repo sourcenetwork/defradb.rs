@@ -597,20 +597,6 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         };
 
         if matches!(&parsed, ParsedOperation::Query { .. }) {
-            let graphql_text = request.parsed.is_none();
-            if let Err(error) = validate_operation(
-                &parsed,
-                self.effective_provider().as_ref(),
-                graphql_text,
-                request.checks_filter_shapes(),
-            )
-            .await
-            {
-                return QueryResponse::error(
-                    QueryResponseError::new(error.to_string())
-                        .with_invalid_request(error.is_invalid_request()),
-                );
-            }
             // A standalone query reads a snapshot of its own on a worker,
             // which nothing registers. Its first run takes a copy of this
             // parse; a registry that runs none leaves the query to the path
@@ -638,20 +624,17 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
 
         // Validate that all referenced collections exist before execution
         let graphql_text = request.parsed.is_none();
-        if !matches!(&parsed, ParsedOperation::Query { .. }) {
-            if let Err(e) = validate_operation(
-                &parsed,
-                self.effective_provider().as_ref(),
-                graphql_text,
-                request.checks_filter_shapes(),
-            )
-            .await
-            {
-                return QueryResponse::error(
-                    QueryResponseError::new(e.to_string())
-                        .with_invalid_request(e.is_invalid_request()),
-                );
-            }
+        if let Err(e) = validate_operation(
+            &parsed,
+            self.effective_provider().as_ref(),
+            graphql_text,
+            request.checks_filter_shapes(),
+        )
+        .await
+        {
+            return QueryResponse::error(
+                QueryResponseError::new(e.to_string()).with_invalid_request(e.is_invalid_request()),
+            );
         }
 
         // NAC check uses the raw request identity (not default fallback).

@@ -181,6 +181,17 @@ async fn load_collection_from_systemstore_impl(
         );
         query::error::QueryError::execution(format!("storage error: {}", e))
     })? {
+        Some(data) if data.starts_with(b"{") => {
+            let mut schema = serde_json::from_slice(&data)
+                .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+            populate_collection_root_id(systemstore, &mut schema)
+                .await
+                .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+            return Collection::load_index_actions(schema, systemstore)
+                .await
+                .map(Some)
+                .map_err(|error| query::error::QueryError::execution(error.to_string()));
+        }
         Some(data) => String::from_utf8(data.into()).map_err(|e| {
             error!(
                 error = ?e,
@@ -324,20 +335,34 @@ pub async fn get_collection_with_lazy_load<S: Store + 'static>(
             collection_name, e
         ))
     })?;
-    if let Some(collection) = txn.cached_collection(collection_name) {
-        return Ok((collection, datastore, systemstore));
-    }
+    let collection = query_collection(txn, &systemstore, collection_name)
+        .await?
+        .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
+    Ok((collection, datastore, systemstore))
+}
 
+pub(crate) async fn query_collection<S>(
+    txn: &DbTxn<S>,
+    systemstore: &NamespaceView,
+    collection_name: &str,
+) -> query::error::Result<Option<Collection>>
+where
+    S: Store + 'static,
+{
+    if let Some(collection) = txn.cached_collection(collection_name) {
+        return Ok(Some(collection));
+    }
     // Cache miss: load from SystemStore. A definition byte-equal to the
     // database's committed handle reuses that handle's decoded schema and
     // part-ID map instead of parsing them again.
     let shared = txn.shared_collection(collection_name);
     let collection =
-        load_collection_from_systemstore_impl(&systemstore, collection_name, shared.as_ref())
-            .await?
-            .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
-    txn.cache_collection(collection.clone());
-    Ok((collection, datastore, systemstore))
+        load_collection_from_systemstore_impl(systemstore, collection_name, shared.as_ref())
+            .await?;
+    if let Some(collection) = &collection {
+        txn.cache_collection(collection.clone());
+    }
+    Ok(collection)
 }
 
 /// Get a collection by name with lazy loading and create an IndexManager.

@@ -1,3 +1,12 @@
+# `defra.txn.query-snapshot`: One snapshot from validation through the last fetch
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["txn::query_snapshot::a_commit_after_planning_is_invisible_to_every_scan", "txn::query_snapshot::read_only_transactions_hide_later_collection_definitions", "txn::query_snapshot::read_only_catalog_enumeration_and_version_lookup_use_the_snapshot", "txn::query_snapshot::autocommit_validates_against_its_read_turn", "txn::query_snapshot::autocommit_reads_inline_collection_definitions"]
+
+An autocommit query validates and plans against the same read snapshot used by all of its fetches, including later root selections and executed explain. If an indexed query plans with one matching row and a writer commits a second matching row before the first scan opens, both scans in that request still see one row. Dropping the index before that first scan also leaves it available to both selections in the running request. A new request sees both rows without the dropped index.
+
+A read-only transaction opened before `Users` is added rejects `query { Users { name } }` with `Cannot query field "Users" on type "Query".`; Go instead reports `collection not found`. The later collection is absent from both name enumeration and version lookup in that transaction, while collections present at its start remain visible. A fresh request can query `Users`. Existing stores with a collection definition stored directly under its name remain queryable.
+
 # `defra.txn.isolation`: What a unique index guarantees under concurrent writers
 
 - **Parents:** ["defra.txn"]
