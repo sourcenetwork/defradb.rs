@@ -124,16 +124,17 @@ pub async fn get_status(
     Ok(Json(status))
 }
 
-/// Request body for document ACP relationship operations (Go-compatible).
+/// Request body for document ACP relationship operations. Go's client sends
+/// `{"CollectionName", "DocID", "Relation", "TargetActor"}`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct DocRelationshipRequest {
-    #[serde(alias = "collection")]
+    #[serde(alias = "CollectionName")]
     pub collection: String,
-    #[serde(alias = "docID")]
+    #[serde(alias = "DocID", alias = "docID")]
     pub doc_id: String,
-    #[serde(alias = "relation")]
+    #[serde(alias = "Relation")]
     pub relation: String,
-    #[serde(alias = "actor")]
+    #[serde(alias = "TargetActor", alias = "actor")]
     pub target_actor: String,
 }
 
@@ -575,6 +576,21 @@ mod tests {
             relation: relation.into(),
             target_actor: target_actor.into(),
         }
+    }
+
+    #[test]
+    fn doc_relationship_request_takes_gos_field_names() {
+        let body: DocRelationshipRequest = serde_json::from_value(serde_json::json!({
+            "CollectionName": "Users",
+            "DocID": "bae-123",
+            "Relation": "reader",
+            "TargetActor": "did:key:z6Mk",
+        }))
+        .unwrap();
+        assert_eq!(body.collection, "Users");
+        assert_eq!(body.doc_id, "bae-123");
+        assert_eq!(body.relation, "reader");
+        assert_eq!(body.target_actor, "did:key:z6Mk");
     }
 
     #[test]

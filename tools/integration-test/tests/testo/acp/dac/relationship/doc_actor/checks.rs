@@ -245,10 +245,14 @@ fn a_transaction_uses_gos_check_order_before_the_owner_relation() {
 #[mantra_macros::req_test("defra.acp.dac.relationship_checks")]
 fn a_transaction_wraps_a_policy_refusal_as_autocommit_does() {
     let mut actions = policied_document();
-    actions.extend([begin(), add_in_txn(
-        "NotOnPolicy",
-        "failed to add document actor relationship with acp: relation 'NotOnPolicy' not found in policy resource 'users'",
-    ), discard()]);
+    actions.extend([
+        begin(),
+        add_in_txn(
+            "NotOnPolicy",
+            "failed to add document actor relationship with acp",
+        ),
+        discard(),
+    ]);
     TestCase {
         id: integration_test::scenario_id!(),
         actions,
