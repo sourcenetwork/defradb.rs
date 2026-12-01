@@ -6,7 +6,7 @@ use inputs::Jitter;
 
 use super::backoff::{delay, full, FIRST};
 use super::status::View;
-use super::{Owed, Target};
+use super::{Failing, Owed, Target};
 
 fn target(kind: &'static str, id: u32) -> Target {
     Target {
@@ -55,6 +55,7 @@ fn status_counts_asked_draining_and_failing_targets_per_kind() {
         draining: vec![target("a", 2)],
         failing: vec![(target("b", 1), Some("broken".into()))],
         seen: vec![(target("b", 1), 3), (target("a", 2), 300)],
+        stuck: Vec::new(),
     });
 
     let status = owed.status();
@@ -76,7 +77,32 @@ fn a_target_named_twice_waits_once() {
         draining: vec![target("a", 1)],
         failing: vec![(target("a", 1), None)],
         seen: Vec::new(),
+        stuck: Vec::new(),
     });
 
     assert_eq!(owed.status().kind("a").waiting, 1);
+}
+
+/// A target whose items fail names them; one whose whole turn failed does not.
+#[test]
+fn a_target_says_what_its_last_try_left_failing() {
+    let owed = Owed::default();
+    owed.board.publish(View {
+        failing: vec![
+            (target("a", 1), Some("refused".into())),
+            (target("a", 2), Some("broken".into())),
+        ],
+        stuck: vec![(target("a", 1), vec![7])],
+        ..View::default()
+    });
+
+    assert_eq!(
+        owed.failing(target("a", 1)),
+        Failing::Items(vec![7], Some("refused".into()))
+    );
+    assert_eq!(
+        owed.failing(target("a", 2)),
+        Failing::Target(Some("broken".into()))
+    );
+    assert_eq!(owed.failing(target("a", 3)), Failing::Nothing);
 }

@@ -22,6 +22,7 @@ mod chunk_query_shapes;
 mod chunk_rebuild_events;
 mod chunk_surfaces;
 mod chunk_update_journal;
+mod chunk_vector_update;
 mod collection_block_links;
 mod collection_guard_race;
 mod collection_heads;

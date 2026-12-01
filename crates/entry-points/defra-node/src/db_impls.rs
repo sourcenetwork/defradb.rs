@@ -114,6 +114,15 @@ impl DbSchemaOps {
         Ok(self.database.add_collection(context, sdl).await?)
     }
 
+    #[cfg(feature = "http")]
+    pub(crate) async fn embedding_status(
+        &self,
+        context: &RequestContext,
+        name: &str,
+    ) -> Result<db::chunk::embed::EmbeddingStatus> {
+        Ok(self.database.embedding_status_as(context, name).await?)
+    }
+
     pub(crate) async fn ensure_ordinary_index(
         &self,
         context: &RequestContext,

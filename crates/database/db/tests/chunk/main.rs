@@ -5,6 +5,7 @@ mod common;
 mod admin_ops;
 mod config;
 mod delete;
+mod embed_deferred;
 mod embedding;
 mod follow;
 mod guard;

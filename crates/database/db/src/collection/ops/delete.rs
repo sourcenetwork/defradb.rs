@@ -85,6 +85,10 @@ impl<S: Store> crate::database::DB<S> {
             .await
             .map_err(Error::Storage)?;
 
+        if collection.schema().is_generated() {
+            crate::chunk::embed::forget(&txn.datastore()?, collection.resolved_root_id()).await?;
+        }
+
         // Remove from transaction's cache
         txn.uncache_collection(name);
 

@@ -5,7 +5,6 @@ use document::{DocID, Document, NormalValue};
 use query::error::{QueryError, Result};
 use query::mutator::DerivedWrite;
 use query::prepared::{PreparedInputKind, PreparedInputRequest};
-use rapidhash::RapidHashSet;
 use schema::{CHUNK_HASH_FIELD, CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD};
 use storage::corekv::Store;
 
@@ -14,6 +13,7 @@ use storage::keys::doc_id_index::DocRef;
 use crate::block::builder::{build_document_blocks, insert_computed_blocks, BuildError};
 use crate::collection::Collection;
 use crate::event::emission::register_update_event_callback;
+use crate::owed::Asks;
 use crate::write::autocommit::helpers::{register_created_doc, write_local_create};
 
 use super::remove::{remove, Removed};
@@ -125,55 +125,32 @@ where
         chunk_document(&target.collection, parent, text, &hash)
     }
 
-    /// Sets the chunk's vectors from the memo, or returns the first request
-    /// it lacks. Every miss is noted in the memo, so one wave answers them all.
-    pub(super) fn embed(
+    /// Gives the chunk the vectors a backup being imported holds for its
+    /// text, and returns whether it is still owed one.
+    pub(super) fn set_imported_vectors(
         &self,
         target: &ChunkCollection,
         doc: &mut Document,
-    ) -> Result<Option<PreparedInputRequest>> {
-        let embeddings = &target.collection.schema().vector_embeddings;
-        if embeddings.is_empty() {
-            return Ok(None);
+        hash: &str,
+    ) -> Result<bool> {
+        let mut owed = false;
+        for embedding in &target.collection.schema().vector_embeddings {
+            let field = &embedding.field_name;
+            let request = crate::chunk::source::imported_vector_request(
+                target.collection.resolved_root_id(),
+                field,
+                hash,
+            );
+            let Some(vector) = self.prepared_inputs.and_then(|inputs| inputs.get(&request)) else {
+                owed = true;
+                continue;
+            };
+            let vector: Vec<f64> = serde_json::from_slice(&vector)
+                .map_err(|e| QueryError::execution(format!("invalid imported vector: {e}")))?;
+            doc.set(field, NormalValue::Float64Array(vector))
+                .map_err(|e| QueryError::execution(e.to_string()))?;
         }
-        // The model is never called inside the transaction, so with no memo
-        // there is nowhere to take the vector from.
-        let inputs = self.prepared_inputs.ok_or_else(|| {
-            QueryError::execution(format!(
-                "{} needs its embeddings prepared before the transaction",
-                target.collection.name()
-            ))
-        })?;
-        let config = self.db.options().embedding_config();
-        // Schema checks make this unreachable today. A chunk is never written
-        // again, so one stored without its vector would stay without one.
-        for embedding in embeddings {
-            if let Err(missing) =
-                crate::search::embedding::resolve_embedding_config(embedding, &config)
-            {
-                let missing = match missing {
-                    crate::search::embedding::MissingEmbeddingConfig::Url => "URL",
-                    crate::search::embedding::MissingEmbeddingConfig::Model => "model",
-                };
-                return Err(QueryError::execution(format!(
-                    "a chunk embedding needs a {missing}: set it on the @embedding or in the node's embedding config. Field: {}.{}",
-                    target.collection.name(),
-                    embedding.field_name
-                )));
-            }
-        }
-        match crate::search::embedding::set_embedding_from_inputs(
-            embeddings,
-            doc,
-            true,
-            &RapidHashSet::default(),
-            &config,
-            inputs,
-        ) {
-            Ok(_) => Ok(None),
-            Err(QueryError::NeedsInput(request)) => Ok(Some(request)),
-            Err(error) => Err(error),
-        }
+        Ok(owed)
     }
 
     pub(super) async fn create(
@@ -183,6 +160,7 @@ where
         mut doc: Document,
         hash: String,
         encrypt: bool,
+        owes: Option<&Asks>,
     ) -> Result<DerivedWrite> {
         let collection = &target.collection;
         let encryption = encrypt.then(|| EncryptionConfig {
@@ -271,6 +249,9 @@ where
             &target.index_manager,
         )
         .await?;
+        if let Some(asks) = owes {
+            crate::chunk::embed::owe(target, identity.doc_short_id, asks).await?;
+        }
         self.publish(
             collection,
             &doc_id,

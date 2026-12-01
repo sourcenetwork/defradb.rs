@@ -1,15 +1,30 @@
-//! A create in an explicit transaction embeds its chunks before the
-//! statement runs again (`defra.chunk.embed.transaction`).
+//! An explicit transaction's chunks are embedded once it commits
+//! (`defra.chunk.embed.transaction`, `defra.chunk.embed.transaction_discard`).
 
-use integration_test::actions::{Request, TxnBegin, TxnCommit};
+use integration_test::actions::{Actions, Request, TxnBegin, TxnCommit, TxnDiscard};
 use integration_test::test_case::TestCase;
+use serde_json::json;
 
 use super::embed_support::{
-    add_embedded_collection, chunks_have_vectors, chunks_of, embedding_input, model_embedded,
+    add_embedded_collection, chunks_have_vectors, chunks_of, embedding_input, embedding_status,
+    model_embedded, vectors_written,
 };
-use super::support::{body, gql};
+use super::support::{add_article, body, gql, no_chunks};
 
 const PARAGRAPHS: usize = 3;
+
+fn add_article_in_txn() -> Actions {
+    Request {
+        request: format!(
+            r#"mutation {{ add_Article(input: {{title: "t", body: "{}"}}) {{ _docID }} }}"#,
+            gql(&body(PARAGRAPHS, "engines"))
+        )
+        .into(),
+        txn: Some(0),
+        ..Default::default()
+    }
+    .into()
+}
 
 #[test]
 #[mantra_macros::req_test("defra.chunk.embed.transaction")]
@@ -20,23 +35,41 @@ fn an_explicit_transaction_embeds_its_chunks() {
         model_embedded(&[]),
         add_embedded_collection(None),
         TxnBegin::default().into(),
-        Request {
-            request: format!(
-                r#"mutation {{ add_Article(input: {{title: "t", body: "{}"}}) {{ _docID }} }}"#,
-                gql(&body(PARAGRAPHS, "engines"))
-            )
-            .into(),
-            txn: Some(0),
-            ..Default::default()
-        }
-        .into(),
+        add_article_in_txn(),
+        model_embedded(&[]),
         TxnCommit {
             txn: 0,
             ..Default::default()
         }
         .into(),
+        vectors_written(None),
         model_embedded(&inputs),
         chunks_have_vectors(&chunks, None),
+    ])
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.embed.transaction_discard")]
+fn a_discarded_transaction_leaves_nothing_owed() {
+    let later = chunks_of(1, "music");
+    TestCase::from_actions(vec![
+        model_embedded(&[]),
+        add_embedded_collection(None),
+        TxnBegin::default().into(),
+        add_article_in_txn(),
+        TxnDiscard {
+            txn: 0,
+            ..Default::default()
+        }
+        .into(),
+        embedding_status(json!({ "pending": 0, "failing": 0 }), None),
+        no_chunks(None),
+        // Once a later write's chunk is embedded, the drain has been round.
+        add_article(&body(1, "music"), "later"),
+        vectors_written(None),
+        model_embedded(&[embedding_input(&later[0])]),
+        chunks_have_vectors(&later, None),
     ])
     .execute();
 }

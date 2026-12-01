@@ -10,7 +10,9 @@ use integration_test::USER_ACP_POLICY;
 use serde_json::{json, Value};
 
 use super::access_support::{ALICE, BOB};
-use super::embed_support::{add_embedded_collection, embedded_schema, model_embedded, paragraph};
+use super::embed_support::{
+    add_embedded_collection, embedded_schema, model_embedded, paragraph, vectors_written,
+};
 use super::support::{body, CHUNKS};
 
 const PARAGRAPHS: usize = 2;
@@ -68,6 +70,7 @@ fn passage_search_ranks_chunks_across_articles() {
             .into(),
         );
     }
+    actions.push(vectors_written(None));
     actions.push(nearest_to_rivers(json!({ CHUNKS: river_chunks("rivers") }), None).into());
     TestCase::from_actions(actions).execute();
 }
@@ -110,6 +113,7 @@ fn passage_search_shows_only_chunks_of_readable_articles() {
             ..Default::default()
         }
         .into(),
+        vectors_written(None),
         nearest_to_rivers(json!({ CHUNKS: river_chunks("secret") }), Some(ALICE)).into(),
         nearest_to_rivers(
             json!({ CHUNKS: ranked_chunks("engines", 0.0, "public") }),

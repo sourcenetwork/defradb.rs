@@ -232,6 +232,22 @@ pub(crate) fn set_embedding_from_inputs(
     }
 }
 
+/// The text of `doc` this embedding embeds, with where to send it.
+pub(crate) fn embedding_input(
+    embedding: &VectorEmbeddingDescription,
+    doc: &Document,
+    config: &EmbeddingClientConfig,
+) -> Result<EmbeddingInput, MissingEmbeddingConfig> {
+    let resolved = resolve_embedding_config(embedding, config)?;
+    Ok(EmbeddingInput {
+        provider: embedding.provider.clone(),
+        url: resolved.url.to_string(),
+        model: resolved.model.to_string(),
+        api_key: config.api_key.clone(),
+        text: source_text(embedding, doc),
+    })
+}
+
 /// Exact provider request needed to resolve an embedding after an attempt
 /// discovered newer source fields. The API key stays in this internal byte
 /// request and is redacted by `PreparedInputRequest::Debug`.

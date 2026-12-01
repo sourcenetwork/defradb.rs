@@ -389,6 +389,11 @@ const REVIEWED: &[(&str, &str, &str)] = &[
         "DELETE",
         "DocumentDelete",
     ),
+    (
+        "/api/v0/collections/{name}/embeddings",
+        "GET",
+        "CollectionGet",
+    ),
     ("/api/v0/collections/{name}/indexes", "GET", "IndexList"),
     ("/api/v0/collections/{name}/indexes", "POST", "IndexCreate"),
     (

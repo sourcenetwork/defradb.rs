@@ -59,6 +59,7 @@ fn a_chunk_its_own_app_check_refuses_never_scores_its_article() {
             r#"mutation { add_Article(input: {body: "Rivers run."}) { _docID } }"#,
         )
         .await;
+        db.drain_chunk_embeddings().await.unwrap();
         let (articles, reasons) = ranked(&open).await;
         assert!(articles[0]["sim"].is_number(), "{articles}");
         assert!(reasons.is_empty(), "{reasons:?}");

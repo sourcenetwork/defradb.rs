@@ -1,6 +1,7 @@
 mod add;
 mod await_patch;
 mod delete;
+mod embedding_status;
 mod get;
 mod patch;
 mod set_active_version;
@@ -11,6 +12,7 @@ mod truncate;
 pub use add::AddCollection;
 pub use await_patch::Await;
 pub use delete::DeleteCollection;
+pub use embedding_status::EmbeddingStatus;
 pub use get::GetCollections;
 pub use patch::PatchCollection;
 pub use set_active_version::SetActiveCollectionVersion;

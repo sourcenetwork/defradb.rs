@@ -30,6 +30,12 @@ pub(super) struct HttpServerArgs<'a> {
     pub(super) edge: edge::Edge,
 }
 
+/// The identity the node signs with when a request names none.
+pub(super) fn signing_did(user_did: Option<&Did>, node_did: Option<&Did>) -> Option<String> {
+    defra_core::signing::find_remote_signer_did()
+        .or_else(|| user_did.or(node_did).map(ToString::to_string))
+}
+
 impl Node {
     pub(super) fn build_http_server(args: HttpServerArgs<'_>) -> Result<defra_http::Server> {
         let HttpServerArgs {

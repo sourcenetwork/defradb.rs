@@ -258,6 +258,15 @@ pub trait CollectionOperations: defra_core::thread_bounds::MaybeSendSync {
         &self,
         sdl: &str,
     ) -> Result<Vec<schema::CollectionVersion>, super::CollectionRefusal>;
+
+    /// How the collection's embeddings stand.
+    async fn embedding_status(
+        &self,
+        name: &str,
+    ) -> Result<db::chunk::embed::EmbeddingStatus, String> {
+        let _ = name;
+        Err("the embedding status is not available on this server".to_string())
+    }
 }
 
 /// Collection lookups the event stream needs, which a host gives it without the management routes.

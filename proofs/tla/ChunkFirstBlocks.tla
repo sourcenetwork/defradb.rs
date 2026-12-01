@@ -2,9 +2,12 @@
 \* The story: two nodes hold the same article and both write the same commit
 \* of its text on their own, so both cut the same chunk from it. Each node
 \* asks its own model for the chunk's vector, and the two models may answer
-\* different numbers. Each node writes the chunk's first block with its own
-\* vector in it. Later the nodes swap their first blocks, in any order, and
-\* a block can arrive more than once.
+\* different numbers. Each node writes the chunk, and its vector in a block of
+\* its own: the update its drain writes after the commit, or the chunk's first
+\* block when a backup brought the vector along. Either way it is the first
+\* block of the chunk that carries that node's vector, which is what "first
+\* block" means below. Later the nodes swap their first blocks, in any order,
+\* and a block can arrive more than once.
 \*
 \* A chunk's DocID is made from what both nodes agree on: the article, the
 \* commit and the text. The vector is no part of it. So both first blocks
@@ -21,8 +24,8 @@
 \* The guards, and the RED configuration that breaks each one:
 \*   - IdWithoutVector: the DocID leaves the vector out. Without it each
 \*     vector names a document of its own (MC_ChunkFirstBlocks_Red_IdWithVector).
-\*   - TakeSecondFirst: the merge guard lets a second first block of a stored
-\*     chunk carry another vector. Without it each node refuses the other's
+\*   - TakeSecondFirst: the merge guard lets another node's first block of a
+\*     stored chunk carry another vector. Without it each node refuses the other's
 \*     block and keeps its own vector (MC_ChunkFirstBlocks_Red_RefuseSecondFirst).
 \*   - Register: the vector's register keeps the greater value. Without it the
 \*     block that arrived last wins, so each node ends on the other's vector
@@ -33,7 +36,7 @@
 \*   crates/database/db/src/chunk/sync/write.rs ChunkWrites::create (the writer names its chunk)
 \*   crates/database/db/src/merge/merge_handler/chunk_identity.rs  DbMergeHandler::genesis_doc_id
 \*                                              (the receiver names it the same way)
-\*   crates/database/db/src/chunk/guard.rs     check_chunk_merge (a first block may carry another vector)
+\*   crates/database/db/src/chunk/guard.rs     check_chunk_merge (a block may carry another vector)
 \*   crates/building-blocks/crdt/src/field/lww.rs  LwwField::merge (the greater bytes win a tie)
 \* Numbers, finite sets and TLC's function operators are all this model needs.
 EXTENDS Integers, FiniteSets, TLC

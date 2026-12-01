@@ -6,6 +6,8 @@
 //! that asks for it, on a sweep, and when a failing target's backoff is due
 //! (`proofs/tla/OwedWork.tla`). Each page is planned on a snapshot, prepared
 //! outside any transaction, then applied in one (`proofs/tla/OwedPage.tla`).
+//! Kinds whose pages wait on the network run in a lane of their own, with its
+//! own requests and status, so a slow remote never holds up local work.
 //! A kind of work plugs in by implementing [`Kind`].
 
 mod backoff;
@@ -38,7 +40,7 @@ pub(crate) use log::{first_page, position, waiting};
 pub(crate) use note::{owe, Asks};
 pub(crate) use page::run_page;
 pub(crate) use size::PageSize;
-pub(crate) use status::Board;
+pub(crate) use status::{Board, Failing};
 pub(crate) use turn::drain_all;
 
 #[cfg(target_arch = "wasm32")]
@@ -58,6 +60,11 @@ impl Owed {
     /// How each kind of owed work stands now.
     pub fn status(&self) -> Status {
         status::status(&self.requests, &self.board)
+    }
+
+    /// What the last tries of `target` left failing.
+    pub(crate) fn failing(&self, target: Target) -> Failing {
+        status::failing(&self.board, target)
     }
 }
 

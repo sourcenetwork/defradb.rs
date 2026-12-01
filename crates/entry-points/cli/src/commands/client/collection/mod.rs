@@ -2,6 +2,7 @@
 
 mod describe;
 mod document;
+mod embeddings;
 pub(crate) mod introspection;
 
 use std::path::PathBuf;
@@ -44,6 +45,8 @@ pub enum CollectionCommand {
     Delete(CollectionDeleteArgs),
     /// Describe a collection
     Describe(CollectionDescribeArgs),
+    /// Show how many chunks of a collection still wait for their vectors
+    Embeddings(CollectionEmbeddingsArgs),
     /// List all collections
     List(CollectionListArgs),
     /// Patch a collection
@@ -84,6 +87,10 @@ pub struct CollectionListArgs {}
 /// Arguments for collection describe command
 #[derive(Args, Debug)]
 pub struct CollectionDescribeArgs {}
+
+/// Arguments for collection embeddings command
+#[derive(Args, Debug)]
+pub struct CollectionEmbeddingsArgs {}
 
 /// Arguments for collection patch command
 #[derive(Args, Debug)]
@@ -189,6 +196,7 @@ impl CollectionArgs {
             CollectionCommand::Add(args) => args.execute(ctx).await,
             CollectionCommand::Delete(args) => args.execute(ctx).await,
             CollectionCommand::Describe(args) => args.execute(ctx, &self.selector()).await,
+            CollectionCommand::Embeddings(args) => args.execute(ctx, self.name.as_deref()).await,
             CollectionCommand::List(args) => args.execute(ctx).await,
             CollectionCommand::Patch(args) => args.execute(ctx).await,
             CollectionCommand::SetActive(args) => args.execute(ctx).await,

@@ -25,7 +25,25 @@ pub struct KindStatus {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Status(Vec<(&'static str, KindStatus)>);
 
+/// What the last tries of one target left failing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Failing {
+    #[default]
+    Nothing,
+    /// The whole turn.
+    Target(Option<String>),
+    /// These items.
+    Items(Vec<u64>, Option<String>),
+}
+
 impl Status {
+    /// Both lanes as one.
+    pub(crate) fn join(mut self, other: Self) -> Self {
+        self.0.extend(other.0);
+        self.0.sort_by_key(|(kind, _)| *kind);
+        self
+    }
+
     /// The kind's status. A kind with nothing waiting has the default one.
     pub fn kind(&self, name: &str) -> KindStatus {
         self.0
@@ -70,6 +88,19 @@ pub(crate) struct View {
     pub(crate) failing: Vec<(Target, Option<String>)>,
     /// Log entries each target still owed when the drain last looked.
     pub(crate) seen: Vec<(Target, u64)>,
+    /// The items failing on each target whose turn itself ran.
+    pub(crate) stuck: Vec<(Target, Vec<u64>)>,
+}
+
+pub(crate) fn failing(board: &Board, target: Target) -> Failing {
+    let view = board.load();
+    let Some((_, error)) = view.failing.iter().find(|(failed, _)| *failed == target) else {
+        return Failing::Nothing;
+    };
+    match view.stuck.iter().find(|(stuck, _)| *stuck == target) {
+        Some((_, items)) => Failing::Items(items.clone(), error.clone()),
+        None => Failing::Target(error.clone()),
+    }
 }
 
 /// The requests a commit made since, with what the task published.

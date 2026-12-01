@@ -17,6 +17,7 @@ mod declare_unknown_argument;
 mod embed_backup;
 mod embed_chunks;
 mod embed_declare;
+mod embed_deferred;
 mod embed_failure;
 mod embed_patch;
 mod embed_replicate;

@@ -3,6 +3,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use regolith::sync::{Atom, OnceCell};
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,10 @@ pub const MODEL_CAPTURE: &str = "embeddingModel";
 const SHIFT_PATH: &str = "/shift/";
 const SEEN_CAPTURE: &str = "embeddingSeen";
 
+/// The longest a held request waits for its release, and a step for a request.
+const HOLD_TIMEOUT: Duration = Duration::from_secs(60);
+const HOLD_POLL: Duration = Duration::from_millis(2);
+
 /// What the model answers for `text`: how often each of [`EMBEDDING_WORDS`]
 /// occurs in it.
 pub fn embedding_of(text: &str) -> Vec<f64> {
@@ -41,6 +46,16 @@ struct Model {
     embedded: Atom<Vec<(String, String)>>,
     /// The model names that answer every request with a server error.
     failing: Atom<Vec<String>>,
+    /// The model names that hold back every answer.
+    holding: Atom<Vec<String>>,
+    /// The requests held back now, by the model name each asks.
+    held: Atom<Vec<String>>,
+    /// Texts a model refuses with 400, and texts it answers with a vector of
+    /// two dimensions: model names with a part of the text.
+    refused: Atom<Vec<(String, String)>>,
+    short: Atom<Vec<(String, String)>>,
+    /// How many texts each answered request asked for.
+    requests: Atom<Vec<(String, usize)>>,
     runs: AtomicU64,
 }
 
@@ -65,9 +80,47 @@ fn model() -> &'static Model {
             url,
             embedded: Atom::new(Vec::new()),
             failing: Atom::new(Vec::new()),
+            holding: Atom::new(Vec::new()),
+            held: Atom::new(Vec::new()),
+            refused: Atom::new(Vec::new()),
+            short: Atom::new(Vec::new()),
+            requests: Atom::new(Vec::new()),
             runs: AtomicU64::new(0),
         }
     })
+}
+
+/// Waits while the model `name` holds back its answers.
+fn hold(name: &str) {
+    let model = model();
+    let holding = || model.holding.load_clone().iter().any(|n| n == name);
+    if !holding() {
+        return;
+    }
+    let start = Instant::now();
+    model.held.rcu(|held| {
+        let mut held = held.clone();
+        held.push(name.to_owned());
+        held
+    });
+    while holding() && start.elapsed() < HOLD_TIMEOUT {
+        std::thread::sleep(HOLD_POLL);
+    }
+    model.held.rcu(|held| {
+        let mut held = held.clone();
+        if let Some(at) = held.iter().position(|n| n == name) {
+            held.swap_remove(at);
+        }
+        held
+    });
+}
+
+/// Whether `texts` holds a text with a part `marked` names for the model.
+fn is_marked(marked: &Atom<Vec<(String, String)>>, name: &str, texts: &[String]) -> bool {
+    marked
+        .load_clone()
+        .iter()
+        .any(|(model, part)| model == name && texts.iter().any(|text| text.contains(part)))
 }
 
 fn answer(mut stream: TcpStream) {
@@ -112,6 +165,19 @@ fn answer(mut stream: TcpStream) {
         );
         return;
     }
+    hold(&name);
+    if is_marked(&model().refused, &name, &texts) {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        return;
+    }
+    model().requests.rcu(|requests| {
+        let mut requests = requests.clone();
+        requests.push((name.clone(), texts.len()));
+        requests
+    });
     model().embedded.rcu(|embedded| {
         let mut embedded = embedded.clone();
         embedded.extend(texts.iter().map(|text| (name.clone(), text.clone())));
@@ -121,7 +187,10 @@ fn answer(mut stream: TcpStream) {
         .iter()
         .enumerate()
         .map(|(index, text)| {
-            let embedding: Vec<f64> = embedding_of(text).iter().map(|v| v + shift).collect();
+            let mut embedding: Vec<f64> = embedding_of(text).iter().map(|v| v + shift).collect();
+            if is_marked(&model().short, &name, std::slice::from_ref(text)) {
+                embedding.truncate(2);
+            }
             json!({ "index": index, "embedding": embedding })
         })
         .collect();
@@ -134,12 +203,27 @@ fn answer(mut stream: TcpStream) {
 }
 
 /// The test's embedding model. Returns `{"embedded": [...]}`, the texts it
-/// embedded for this run since the last call. `failing` makes it answer 500.
+/// embedded for this run since the last call. `failing` makes it answer 500,
+/// `holding` makes it hold back its answers, `refuses` makes it answer 400 to
+/// a request with that part of a text, and `shortens` answers a text with that
+/// part with two dimensions; an empty part ends that. `awaits_request` waits until a request is held
+/// back, and `counts_requests` adds how many texts each answered request of
+/// the run asked for.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EmbeddingModel {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failing: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holding: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refuses: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortens: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaits_request: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub counts_requests: bool,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -181,15 +265,44 @@ impl Op for EmbeddingModel {
             .as_str()
             .unwrap_or_default()
             .to_owned();
-        if let Some(failing) = self.failing {
-            model.failing.rcu(|names| {
+        for (names, set) in [
+            (&model.failing, self.failing),
+            (&model.holding, self.holding),
+        ] {
+            let Some(set) = set else { continue };
+            names.rcu(|names| {
                 let mut names: Vec<String> =
                     names.iter().filter(|n| **n != name).cloned().collect();
-                if failing {
+                if set {
                     names.push(name.clone());
                 }
                 names
             });
+        }
+        for (marked, part) in [
+            (&model.refused, &self.refuses),
+            (&model.short, &self.shortens),
+        ] {
+            let Some(part) = part else { continue };
+            marked.rcu(|marked| {
+                let mut marked = marked.clone();
+                match part.is_empty() {
+                    true => marked.retain(|(model, _)| *model != name),
+                    false => marked.push((name.clone(), part.clone())),
+                }
+                marked
+            });
+        }
+        if self.awaits_request {
+            let start = Instant::now();
+            while !model.held.load_clone().contains(&name) {
+                if start.elapsed() >= HOLD_TIMEOUT {
+                    return Err(Failure::operation(format!(
+                        "no request reached the model within {HOLD_TIMEOUT:?}"
+                    )));
+                }
+                std::thread::sleep(HOLD_POLL);
+            }
         }
         let seen = state.captures[SEEN_CAPTURE].as_u64().unwrap_or(0) as usize;
         let texts: Vec<String> = model
@@ -202,7 +315,19 @@ impl Op for EmbeddingModel {
         state
             .captures
             .insert(SEEN_CAPTURE.to_owned(), json!(texts.len()));
-        Ok(json!({ "embedded": texts[seen.min(texts.len())..] }))
+        let mut result = json!({ "embedded": texts[seen.min(texts.len())..] });
+        if self.counts_requests {
+            let mut requests: Vec<usize> = model
+                .requests
+                .load_clone()
+                .into_iter()
+                .filter(|(model, _)| *model == name)
+                .map(|(_, texts)| texts)
+                .collect();
+            requests.sort_unstable_by(|a, b| b.cmp(a));
+            result["requests"] = json!(requests);
+        }
+        Ok(result)
     }
 }
 

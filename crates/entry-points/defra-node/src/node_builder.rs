@@ -69,6 +69,7 @@ pub struct NodeBuilder {
     crdts: Vec<crdt::Registration>,
     txn_ownership: db::TxnOwnership,
     document_projector: Option<Arc<dyn db::DocumentMutationProjector>>,
+    background_unsigned: bool,
     replica_registration: Option<db::merge::ReplicaRegistration>,
     #[cfg(all(test, feature = "p2p"))]
     kms_transport_wrapper: Option<crate::assemble::TestKmsTransportWrapper>,
@@ -436,6 +437,13 @@ impl NodeBuilder {
         self
     }
 
+    /// Write what the node does in the background unsigned, for a host that
+    /// signs no request though the node has an identity.
+    pub fn without_background_signing(mut self) -> Self {
+        self.background_unsigned = true;
+        self
+    }
+
     /// The settings the setters have filled in so far.
     pub fn config(&self) -> &NodeConfig {
         &self.config
@@ -624,6 +632,7 @@ impl NodeBuilder {
             embedding_api_key: self.embedding_api_key.take(),
             txn_ownership: self.txn_ownership,
             document_projector: self.document_projector.take(),
+            background_unsigned: self.background_unsigned,
             replica_registration: self.replica_registration.take(),
             #[cfg(all(test, feature = "p2p"))]
             kms_transport_wrapper: self.kms_transport_wrapper.take(),

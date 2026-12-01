@@ -15,7 +15,7 @@ use storage::corekv::Store;
 use super::backoff::delay;
 use super::health::{Arm, Health};
 use super::pass::{pass, Passed, Scope};
-use super::{Drive, Requests, Target, Timer};
+use super::{Drive, Owed, Target, Timer};
 use crate::database::DB;
 
 /// Why the drain task woke.
@@ -32,6 +32,8 @@ type Retries = FuturesUnordered<LocalBoxFuture<'static, (Target, u32)>>;
 pub(crate) struct Drain<T> {
     timer: T,
     every: Duration,
+    /// The lane it drains.
+    owed: Owed,
     health: Health,
     retries: Retries,
     jitter: Jitter,
@@ -41,10 +43,11 @@ impl<T> Drain<T>
 where
     T: Timer,
 {
-    pub(crate) fn new(timer: T, every: Duration) -> Self {
+    pub(crate) fn new(timer: T, every: Duration, owed: Owed) -> Self {
         Self {
             timer,
             every,
+            owed,
             health: Health::default(),
             retries: Retries::new(),
             jitter: Jitter::random(),
@@ -72,7 +75,7 @@ where
     where
         S: Store + 'static,
     {
-        let Passed { worked, arms } = pass(db, kinds, &mut self.health, scope).await;
+        let Passed { worked, arms } = pass(db, &self.owed, kinds, &mut self.health, scope).await;
         for arm in arms {
             self.start(arm);
         }
@@ -127,11 +130,11 @@ where
 
     /// Waits for the next pass. A due sweep goes first, then a due retry, so
     /// steady requests cannot hold either off.
-    pub(crate) async fn next_wake<F>(&mut self, requests: &Requests, mut sweep: Pin<&mut F>) -> Wake
+    pub(crate) async fn next_wake<F>(&mut self, mut sweep: Pin<&mut F>) -> Wake
     where
         F: Future<Output = ()>,
     {
-        let mut requested = std::pin::pin!(requests.requested());
+        let mut requested = std::pin::pin!(self.owed.requests.requested());
         let retries = &mut self.retries;
         poll_fn(|cx| {
             if sweep.as_mut().poll(cx).is_ready() {
@@ -155,13 +158,18 @@ impl<S> DB<S>
 where
     S: Store + 'static,
 {
-    /// Every kind of owed work this database does.
+    /// Every kind of owed work this database does without the network.
     pub(crate) fn owed_kinds(&self) -> Vec<Box<dyn Drive<S>>> {
         vec![crate::index::deferred::kind()]
     }
 
+    /// Every kind of owed work whose pages wait on the network.
+    pub(crate) fn remote_owed_kinds(&self) -> Vec<Box<dyn Drive<S>>> {
+        vec![crate::chunk::embed::kind()]
+    }
+
     /// How each kind of owed work stands now.
     pub fn owed_work_status(&self) -> super::Status {
-        self.owed.status()
+        self.owed.status().join(self.remote_owed.status())
     }
 }

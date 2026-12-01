@@ -98,6 +98,9 @@ pub(crate) async fn build_node_state(
     if let Some(path) = &db_path {
         builder = builder.data_path(path);
     }
+    if !signing_enabled {
+        builder = builder.without_background_signing();
+    }
     if let Some(bytes) = store_file_size {
         let mut options = storage::RegolithStoreOptions::default();
         options.engine = options.engine.target_file_size(bytes);
