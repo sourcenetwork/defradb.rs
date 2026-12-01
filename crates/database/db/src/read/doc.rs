@@ -603,6 +603,7 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
         collection_name: &str,
         index_name: &str,
         prefixes: &[Vec<document::NormalValue>],
+        limit: Option<u64>,
     ) -> query::error::Result<Option<Vec<Vec<query::fetcher::IndexEntryValues>>>> {
         let (collection, datastore, systemstore, index_manager) =
             get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
@@ -614,6 +615,7 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
             &collection,
             index_name,
             prefixes,
+            limit,
         )
         .await
     }

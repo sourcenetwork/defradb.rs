@@ -291,9 +291,10 @@ impl DocFetcher for FetcherWrapper {
         collection_name: &str,
         index_name: &str,
         prefixes: &[Vec<document::NormalValue>],
+        limit: Option<u64>,
     ) -> Result<Option<Vec<Vec<crate::fetcher::IndexEntryValues>>>> {
         self.get_fetcher()
-            .index_prefix_entries(collection_name, index_name, prefixes)
+            .index_prefix_entries(collection_name, index_name, prefixes, limit)
             .await
     }
 

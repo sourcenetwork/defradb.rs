@@ -70,6 +70,7 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
         collection_name: &str,
         index_name: &str,
         prefixes: &[Vec<document::NormalValue>],
+        limit: Option<u64>,
     ) -> query::error::Result<Option<Vec<Vec<query::fetcher::IndexEntryValues>>>> {
         let collection = self
             .db
@@ -100,6 +101,7 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
             &collection,
             index_name,
             prefixes,
+            limit,
         )
         .await;
         let _ = txn.discard();

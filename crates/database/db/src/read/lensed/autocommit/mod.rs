@@ -204,8 +204,9 @@ impl<S: Store + 'static> DocFetcher for LensedAutoCommitFetcher<S> {
         collection_name: &str,
         index_name: &str,
         prefixes: &[Vec<document::NormalValue>],
+        limit: Option<u64>,
     ) -> query::error::Result<Option<Vec<Vec<query::fetcher::IndexEntryValues>>>> {
-        self.index_prefix_entries_impl(collection_name, index_name, prefixes)
+        self.index_prefix_entries_impl(collection_name, index_name, prefixes, limit)
             .await
     }
 

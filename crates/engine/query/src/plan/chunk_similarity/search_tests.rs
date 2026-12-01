@@ -17,13 +17,11 @@ use crate::access_hooks::{AppReadCheck, ReadRequest, ReadValidator};
 use crate::doc_stream::{DocStream, VecStream};
 use crate::error::{QueryError, Result};
 use crate::fetcher::{
-    DocFetcher, FetchByIdsResult, IndexEntryValues, IndexScanResult, VectorCandidates,
-    VectorSearchOptions,
+    DocFetcher, FetchByIdsResult, IndexEntryValues, VectorCandidates, VectorSearchOptions,
 };
 use crate::plan::chunk_similarity::listed::{best_scores, Wanted};
 use crate::plan::chunk_similarity::target::{ChunkTarget, Reads};
 use crate::plan::scan::MAX_VECTOR_CANDIDATES;
-use crate::planner::{IndexScanParams, IndexScanType};
 
 const PARENTS: &str = "Article";
 const CHUNKS: &str = "Article__body_chunk";
@@ -292,34 +290,6 @@ impl DocFetcher for Index {
         Ok(FetchByIdsResult::all_found(docs))
     }
 
-    async fn get_by_index_scan(
-        &self,
-        collection: &str,
-        params: &IndexScanParams,
-    ) -> Result<IndexScanResult> {
-        assert_eq!(collection, CHUNKS);
-        let IndexScanType::InScan { values, .. } = &params.scan_type else {
-            return Err(QueryError::execution("unexpected index scan"));
-        };
-        let ids: Vec<u64> = values
-            .iter()
-            .flat_map(|parent| self.entries_of(parent.as_str().unwrap()))
-            .map(|(doc_short_id, _)| doc_short_id)
-            .take(usize::try_from(params.limit.unwrap_or(u64::MAX)).unwrap_or(usize::MAX))
-            .collect();
-        self.entry_limit.store(ids.len(), Ordering::Relaxed);
-        let doc_ids = ids
-            .iter()
-            .map(|id| self.chunk_doc(*id).id().unwrap().to_string())
-            .collect();
-        let result = IndexScanResult::with_raw_count(doc_ids, ids.len() as u64);
-        match self.lookup {
-            Lookup::Entries => result.with_doc_short_ids(ids),
-            Lookup::NoEntries => Ok(result),
-            Lookup::FieldValue => Err(QueryError::execution("unexpected index scan")),
-        }
-    }
-
     fn supports_index_queries(&self) -> bool {
         self.lookup != Lookup::FieldValue
     }
@@ -329,23 +299,30 @@ impl DocFetcher for Index {
         collection: &str,
         _index: &str,
         prefixes: &[Vec<NormalValue>],
+        limit: Option<u64>,
     ) -> Result<Option<Vec<Vec<IndexEntryValues>>>> {
         assert_eq!(collection, CHUNKS);
         if self.lookup != Lookup::Entries {
             return Ok(None);
         }
+        let mut remaining = limit.unwrap_or(u64::MAX);
         let entries = prefixes
             .iter()
             .map(|prefix| {
                 let [parent] = prefix.as_slice() else {
                     unreachable!("a page asks for each parent's entries")
                 };
-                self.entries_of(parent.as_str().unwrap())
+                let entries: Vec<_> = self
+                    .entries_of(parent.as_str().unwrap())
+                    .take(usize::try_from(remaining).unwrap_or(usize::MAX))
                     .map(|(doc_short_id, entry)| IndexEntryValues {
                         doc_short_id,
                         values: vec![parent.clone(), NormalValue::String(entry)],
                     })
-                    .collect()
+                    .collect();
+                remaining = remaining.saturating_sub(entries.len() as u64);
+                self.entry_limit.fetch_add(entries.len(), Ordering::Relaxed);
+                entries
             })
             .collect();
         Ok(Some(entries))

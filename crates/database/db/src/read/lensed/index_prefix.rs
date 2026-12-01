@@ -35,6 +35,7 @@ pub(super) async fn read_index_prefix(
         collection,
         index_name,
         &[prefix_values.to_vec()],
+        None,
     )
     .await?
     .ok_or_else(|| QueryError::IndexOwed(collection.schema().name.clone()))?;

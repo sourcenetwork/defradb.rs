@@ -531,16 +531,17 @@ pub trait DocFetcher: MaybeSendSync {
         ))
     }
 
-    /// For each prefix, the entries of `index_name` whose leading values equal
-    /// it, read from the index alone in one call; `None` when this fetcher
-    /// can't read entries.
+    /// For each prefix, up to `limit` entries of `index_name` whose leading
+    /// values equal it, read from the index alone in one call; `None` when
+    /// this fetcher can't read entries. The limit spans all prefixes.
     async fn index_prefix_entries(
         &self,
         collection_name: &str,
         index_name: &str,
         prefixes: &[Vec<document::NormalValue>],
+        limit: Option<u64>,
     ) -> Result<Option<Vec<Vec<IndexEntryValues>>>> {
-        let _ = (collection_name, index_name, prefixes);
+        let _ = (collection_name, index_name, prefixes, limit);
         Ok(None)
     }
 

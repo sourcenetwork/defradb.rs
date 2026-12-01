@@ -11,7 +11,6 @@ use crate::error::Result;
 use crate::fetcher::{DocFetcher, VectorSearchOptions};
 use crate::plan::chunk_parent::{chunk_parent_id, verified_hash};
 use crate::plan::scan::MAX_VECTOR_CANDIDATES;
-use crate::planner::{IndexScanParams, IndexScanType};
 
 /// The chunks the search may read for each parent the page needs. Edits and
 /// long texts put many near chunks on one parent.
@@ -274,29 +273,29 @@ impl ChunkSearch<'_> {
         if remaining == 0 {
             return Ok(false);
         }
-        let params = IndexScanParams {
-            index_name: index.clone(),
-            scan_type: IndexScanType::InScan {
-                values: found
-                    .iter()
-                    .map(|parent| NormalValue::String((*parent).to_owned()))
-                    .collect(),
-                suffix_values: Vec::new(),
-            },
-            limit: Some(remaining as u64),
-            offset: 0,
-            value_filter: None,
-            cursor_seek: None,
-        };
-        let candidates = self
+        let prefixes: Vec<_> = found
+            .iter()
+            .map(|parent| vec![NormalValue::String((*parent).to_owned())])
+            .collect();
+        let Some(entries) = self
             .fetcher
-            .get_by_index_scan(&self.target.chunks, &params)
-            .await?;
-        reads.index_lookups += 1;
-        let Some(ids) = candidates.doc_short_ids() else {
+            .index_prefix_entries(
+                &self.target.chunks,
+                index,
+                &prefixes,
+                Some(remaining as u64),
+            )
+            .await?
+        else {
             return Ok(false);
         };
-        excluded.extend(ids.iter().copied());
+        reads.index_lookups += 1;
+        excluded.extend(
+            entries
+                .into_iter()
+                .flatten()
+                .map(|entry| entry.doc_short_id),
+        );
         Ok(true)
     }
 

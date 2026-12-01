@@ -134,3 +134,37 @@ fn partial_in_over_a_composite_index_keeps_secondary_field_order() {
     })
     .unwrap()
 }
+
+#[test]
+fn prefix_entries_stop_at_the_requested_limit() {
+    workers::block_on(async {
+        let (db, _) = populated().await;
+        let txn = db.new_txn(true).await.unwrap();
+        let fetcher = DbDocFetcher::new(txn);
+        let prefixes = [vec![NormalValue::String(CATEGORY.to_string())]];
+
+        let all = fetcher
+            .index_prefix_entries(COLLECTION, INDEX, &prefixes, None)
+            .await
+            .expect("the prefix entries must be readable")
+            .expect("the index must be available");
+        let limited = fetcher
+            .index_prefix_entries(COLLECTION, INDEX, &prefixes, Some(2))
+            .await
+            .expect("the limited prefix entries must be readable")
+            .expect("the index must be available");
+
+        let all_ids: Vec<u64> = all
+            .into_iter()
+            .flatten()
+            .map(|entry| entry.doc_short_id)
+            .collect();
+        let limited_ids: Vec<u64> = limited
+            .into_iter()
+            .flatten()
+            .map(|entry| entry.doc_short_id)
+            .collect();
+        assert_eq!(limited_ids, all_ids[..2]);
+    })
+    .unwrap()
+}

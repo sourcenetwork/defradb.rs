@@ -23,6 +23,7 @@ pub(crate) async fn prefix_entries(
     collection: &Collection,
     index_name: &str,
     prefixes: &[Vec<NormalValue>],
+    limit: Option<u64>,
 ) -> query::error::Result<Option<Vec<Vec<IndexEntryValues>>>> {
     let collection_name = &collection.schema().name;
     let owed =
@@ -42,23 +43,32 @@ pub(crate) async fn prefix_entries(
             ))
         })?;
     let mut found = Vec::with_capacity(prefixes.len());
+    let mut remaining = limit.unwrap_or(u64::MAX);
     for prefix in prefixes {
-        let entries = index
+        if remaining == 0 {
+            found.push(Vec::new());
+            continue;
+        }
+        let mut iter = index
             .scan_prefix(datastore, prefix, false)
             .await
-            .map_err(|e| QueryError::execution(format!("index error: {e}")))?
-            .collect_all()
-            .await
-            .map_err(|e| QueryError::execution(format!("index iteration error: {e}")))?;
-        found.push(
-            entries
-                .into_iter()
-                .map(|entry| IndexEntryValues {
-                    doc_short_id: entry.doc_short_id,
-                    values: entry.values,
-                })
-                .collect(),
-        );
+            .map_err(|e| QueryError::execution(format!("index error: {e}")))?;
+        let mut entries = Vec::new();
+        while remaining > 0 {
+            let Some(entry) = iter
+                .next()
+                .await
+                .map_err(|e| QueryError::execution(format!("index iteration error: {e}")))?
+            else {
+                break;
+            };
+            entries.push(IndexEntryValues {
+                doc_short_id: entry.doc_short_id,
+                values: entry.values,
+            });
+            remaining -= 1;
+        }
+        found.push(entries);
     }
     Ok(Some(found))
 }
