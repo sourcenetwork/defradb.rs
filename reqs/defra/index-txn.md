@@ -309,7 +309,7 @@ With `type User { name: String @index(unique: true) age: Int }`, an explicit tra
 # `go.txn.definitions.commit-visible`: Committed definition changes take effect
 
 - **Parents:** ["go.txn.definitions"]
-- **Scenarios:** ["txn::add_collection::txn_add_collection_with_commit_succeeds", "txn::add_lens::txn_add_lens_with_commit_succeeds", "txn::add_view::txn_add_view_with_commit_succeeds", "txn::patch_collection::txn_patch_collection_with_commit_succeeds", "txn::refresh_view::txn_refresh_view_with_commit_succeeds", "txn::set_active_collection_version::txn_set_active_collection_version_with_commit_succeeds"]
+- **Scenarios:** ["txn::add_collection::txn_add_collection_with_commit_succeeds", "txn::add_lens::txn_add_lens_with_commit_succeeds", "txn::add_view::txn_add_view_with_commit_succeeds", "txn::patch_collection::txn_patch_collection_with_commit_succeeds", "txn::patch_collection::txn_patch_collection_added_in_the_same_transaction_is_visible", "txn::refresh_view::txn_refresh_view_with_commit_succeeds", "txn::set_active_collection_version::txn_set_active_collection_version_with_commit_succeeds"]
 - **Scope:** "TestTxn_RefreshView_WithCommit_Succeeds: materialized views only"
 
 After commit, a collection added, a collection patch (including a patch to a collection added in that transaction), `SetActiveCollectionVersion`, a view added or refreshed, and a lens added inside the transaction are in effect for later requests.

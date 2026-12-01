@@ -286,7 +286,7 @@ fn txn_failed_patch_rolls_back_only_its_own_changes() {
                         ..Default::default()
                     }]),
                 }),
-                expected_error: Some("failed to read WASM".into()),
+                expected_error: Some("defra-missing-txn-patch-test-module.wasm".into()),
                 ..Default::default()
             }
             .into(),

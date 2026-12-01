@@ -6,9 +6,9 @@
 # - an entry a pull request adds is printed as a warning naming that pull request.
 # A test belongs here or in known-failures/go-http.txt, never both.
 
-# Go reports the missing migration module as `open ...: no such file or directory`;
-# Rust reports `failed to read WASM`. Both fail the statement, and the scenario then
-# checks that no part of it persists.
+# A patch that fails on its missing migration module: Go keeps the patch's deletion of
+# the `Empty` version in the transaction, so the query after the commit fails with
+# "collection not found"; Rust rolls the whole failed statement back.
 testo txn::patch_collection::txn_failed_patch_rolls_back_only_its_own_changes
 # Go accepts removing this indexed field; Rust refuses it. Go's indexed-field
 # patch behavior is tracked at https://github.com/sourcenetwork/defradb/issues/4722.

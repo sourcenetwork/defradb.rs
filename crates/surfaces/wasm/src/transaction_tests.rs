@@ -113,4 +113,52 @@ mod tests {
         client.txn_discard(&txn).await.unwrap();
         client.close().await.unwrap();
     }
+
+    #[wasm_bindgen_test]
+    async fn browser_sets_an_active_version_only_in_its_transaction() {
+        use crate::client::DefraClient;
+        use wasm_bindgen::JsValue;
+
+        let config = js_sys::JSON::parse(
+            &json!({"dbName": format!("txn-set-active-{}", js_sys::Date::now())}).to_string(),
+        )
+        .unwrap();
+        let mut client = DefraClient::create(config).await.unwrap();
+        client
+            .add_collection("type Account { name: String }")
+            .await
+            .unwrap();
+        let versions: serde_json::Value =
+            crate::bindings::from_js(client.get_collections().unwrap()).unwrap();
+        let first = versions[0]["VersionID"].as_str().unwrap().to_owned();
+        let patch =
+            r#"[{"op":"add","path":"/Account/Fields/-","value":{"Name":"email","Kind":11}}]"#;
+        client
+            .patch_collection(patch, JsValue::UNDEFINED, None)
+            .await
+            .unwrap();
+
+        let txn = client.txn_begin(false).await.unwrap();
+        client
+            .set_active_collection_version(&first, Some(txn.clone()))
+            .await
+            .unwrap();
+        let options = js_sys::JSON::parse(&json!({"txnId": txn}).to_string()).unwrap();
+        let inside = client
+            .exec_request("{ Account { email } }", options)
+            .await
+            .unwrap();
+        let inside: serde_json::Value = crate::bindings::from_js(inside).unwrap();
+        assert!(inside["gql"]["errors"].is_array(), "{inside}");
+
+        let outside = client
+            .exec_request("{ Account { email } }", JsValue::UNDEFINED)
+            .await
+            .unwrap();
+        let outside: serde_json::Value = crate::bindings::from_js(outside).unwrap();
+        assert_eq!(outside["gql"]["data"], json!({"Account": []}));
+
+        client.txn_discard(&txn).await.unwrap();
+        client.close().await.unwrap();
+    }
 }
