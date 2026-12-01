@@ -7,10 +7,11 @@ use tracing::debug;
 use super::best::{best_per_parent, top_with_ties};
 use super::listed::{best_scores, drain, page_full, Held, Wanted};
 use super::target::{ChunkTarget, Reads};
-use crate::error::{QueryError, Result};
+use crate::error::Result;
 use crate::fetcher::{DocFetcher, VectorSearchOptions};
 use crate::plan::chunk_parent::{chunk_parent_id, verified_hash};
 use crate::plan::scan::MAX_VECTOR_CANDIDATES;
+use crate::planner::{IndexScanParams, IndexScanType};
 
 /// The chunks the search may read for each parent the page needs. Edits and
 /// long texts put many near chunks on one parent.
@@ -100,8 +101,9 @@ impl ChunkSearch<'_> {
         let mut hits: Vec<(String, f64)> = Vec::new();
         let mut held: RapidHashMap<String, RapidHashMap<String, Held>> = RapidHashMap::new();
         let mut excluded = RapidHashSet::new();
-        let mut can_scope =
-            self.target.source_index.is_some() && self.fetcher.supports_vector_search_excluding();
+        let mut can_scope = self.target.source_index.is_some()
+            && self.fetcher.supports_index_queries()
+            && self.fetcher.supports_vector_search_excluding();
         let gave_up = loop {
             if width == 0 || width > budget {
                 break GaveUp::Budget;
@@ -201,7 +203,12 @@ impl ChunkSearch<'_> {
             }
             if can_scope && !found.is_empty() {
                 can_scope = self
-                    .exclude_found(&found, &mut excluded, &mut reads)
+                    .exclude_found(
+                        &found,
+                        &mut excluded,
+                        &mut reads,
+                        budget.saturating_sub(seen.len()),
+                    )
                     .await?;
                 if !can_scope {
                     excluded.clear();
@@ -259,36 +266,37 @@ impl ChunkSearch<'_> {
         found: &[&str],
         excluded: &mut RapidHashSet<u64>,
         reads: &mut Reads,
+        remaining: usize,
     ) -> Result<bool> {
         let Some(index) = &self.target.source_index else {
             return Ok(false);
         };
-        let prefixes: Vec<_> = found
-            .iter()
-            .map(|parent| vec![NormalValue::String((*parent).to_owned())])
-            .collect();
-        let Some(entries) = self
+        if remaining == 0 {
+            return Ok(false);
+        }
+        let params = IndexScanParams {
+            index_name: index.clone(),
+            scan_type: IndexScanType::InScan {
+                values: found
+                    .iter()
+                    .map(|parent| NormalValue::String((*parent).to_owned()))
+                    .collect(),
+                suffix_values: Vec::new(),
+            },
+            limit: Some(remaining as u64),
+            offset: 0,
+            value_filter: None,
+            cursor_seek: None,
+        };
+        let candidates = self
             .fetcher
-            .index_prefix_entries(&self.target.chunks, index, &prefixes)
-            .await?
-        else {
+            .get_by_index_scan(&self.target.chunks, &params)
+            .await?;
+        reads.index_lookups += 1;
+        let Some(ids) = candidates.doc_short_ids() else {
             return Ok(false);
         };
-        if entries.len() != prefixes.len() {
-            return Err(QueryError::internal(format!(
-                "{} answered {} of {} index prefixes",
-                self.target.chunks,
-                entries.len(),
-                prefixes.len()
-            )));
-        }
-        reads.index_lookups += 1;
-        excluded.extend(
-            entries
-                .into_iter()
-                .flatten()
-                .map(|entry| entry.doc_short_id),
-        );
+        excluded.extend(ids.iter().copied());
         Ok(true)
     }
 

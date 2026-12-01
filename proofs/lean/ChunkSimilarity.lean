@@ -39,6 +39,7 @@ own entry in the list, so an article's best is the highest over every copy.
 Code it models:
   crates/engine/query/src/plan/chunk_similarity/best.rs   best_per_parent
   crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::run (stops at k accepted articles)
+  crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::exclude_found (accepted parent chunks)
   crates/engine/query/src/plan/chunk_similarity/best.rs   top_with_ties (the articles read again)
   crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::rescore (reads only those again)
 -/
@@ -300,8 +301,8 @@ end ChunkSimilarity
 
 namespace ChunkSimilarity
 
--- Chunks of an article already found cannot help find a different article.
--- The source index identifies those chunks for ChunkSearch::exclude_found.
+-- When ChunkSearch::exclude_found adds only chunks whose parent is already
+-- accepted, excluding those chunks cannot remove a chunk of the new article.
 theorem excluding_found_keeps_other_articles (p : Nat) (cs : List Chunk)
     -- The list of article IDs already accepted in ChunkSearch::run.
     (accepted : List Nat) (newArticle : p ∉ accepted) :

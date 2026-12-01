@@ -1,8 +1,11 @@
 ------------------------- MODULE ChunkCandidateScope -------------------------
-\* A search receives chunks in index order. It skips the rest of a book only
-\* after a valid chunk has put that book on the page. Invalid chunks cannot
-\* hide a book, and a book already on the page does not fill another slot.
-\* Models ChunkSearch::run and ChunkSearch::exclude_found in
+\* A search receives chunks in index order. It skips chunks of a book already
+\* on the page and stops once two valid books have qualified. Invalid chunks
+\* cannot qualify a book, and a book already on the page does not fill a slot.
+\* This fixed trace abstracts candidate widths, seen IDs, the source-index
+\* lookup, the excluded set, fallback and errors. SkipFound abstracts skipping
+\* a found parent's chunks, and RequireValid abstracts the chunk checks.
+\* Models the candidate consumption in ChunkSearch::run in
 \* crates/engine/query/src/plan/chunk_similarity/search.rs.
 EXTENDS Naturals, Sequences, FiniteSets
 \* Break either guard to exercise the two failure modes.
@@ -32,6 +35,7 @@ Spec == Init /\ [][Step]_<<next, found, read>>
 \* Every found book has an earlier valid hit.
 INV_Checked == \A book \in found :
     \E i \in 1..(next - 1) : Hits[i].book = book /\ Hits[i].valid
-\* Both books qualify with one read each, plus the initial invalid hit.
+\* On this fixed trace, both books qualify with one read each plus the
+\* initial invalid hit. This is not a general width bound for ChunkSearch::run.
 INV_Bounded == Cardinality(found) = 2 => read <= 3
 =============================================================================

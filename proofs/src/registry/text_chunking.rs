@@ -154,12 +154,12 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Text chunking",
-        name: "INV_Checked / INV_Bounded",
+        name: "INV_Checked / INV_Bounded (fixed trace)",
         axis: Tla,
-        anchor: "crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::run, ChunkSearch::exclude_found",
+        anchor: "crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::run",
         model_ref: "MC_ChunkCandidateScope_Green.cfg / MC_ChunkCandidateScope_Red_ReadFound.cfg / MC_ChunkCandidateScope_Red_AcceptInvalid.cfg",
         tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/chunk/rank_best_chunk.rs many_near_chunks_do_not_hide_the_next_article",
+        bound_by: "crates/engine/query/src/plan/chunk_similarity/search_tests.rs a_scoped_search_excludes_an_accepted_parent_from_later_candidates, a_scoped_exclusion_reads_no_more_than_the_remaining_budget, a_scope_without_short_ids_falls_back_to_unscoped_widening, a_scoped_batch_without_a_new_parent_keeps_widening",
     },
     Property {
         family: "Text chunking",

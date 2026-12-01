@@ -80,7 +80,7 @@
 \*   crates/database/db/src/block/verify.rs          load_authorized_block_signature (the chunk branch)
 \*   crates/surfaces/http/src/handlers/events.rs     can_observe_document_event (an unknown collection's event)
 \*   crates/engine/query/src/planner/builder/mod.rs Planner::plan_with_index_info (rows_rejected_above_the_scan: no route under read rules)
-\*   crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::run (nearest first, excluding already accepted parents when widening, the checks per chunk)
+\*   crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::run (nearest first and the checks per chunk; candidate exclusion is ChunkCandidateScope)
 \*   crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::rescore (the picked article read again)
 \*   crates/engine/query/src/plan/chunk_similarity/routed.rs ChunkSimilarityScanNode::score_fallback_page (the
 \*                                          exhaustive fallback, keeping the copies the route held)

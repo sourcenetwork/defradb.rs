@@ -16,10 +16,14 @@ use super::{ChunkSearch, GaveUp, ParentCheck, Searched};
 use crate::access_hooks::{AppReadCheck, ReadRequest, ReadValidator};
 use crate::doc_stream::{DocStream, VecStream};
 use crate::error::{QueryError, Result};
-use crate::fetcher::{DocFetcher, FetchByIdsResult, IndexEntryValues, VectorCandidates};
+use crate::fetcher::{
+    DocFetcher, FetchByIdsResult, IndexEntryValues, IndexScanResult, VectorCandidates,
+    VectorSearchOptions,
+};
 use crate::plan::chunk_similarity::listed::{best_scores, Wanted};
 use crate::plan::chunk_similarity::target::{ChunkTarget, Reads};
 use crate::plan::scan::MAX_VECTOR_CANDIDATES;
+use crate::planner::{IndexScanParams, IndexScanType};
 
 const PARENTS: &str = "Article";
 const CHUNKS: &str = "Article__body_chunk";
@@ -97,6 +101,8 @@ struct Index {
     deleted: Vec<&'static str>,
     searches: AtomicUsize,
     widest: AtomicUsize,
+    entry_limit: AtomicUsize,
+    scope: bool,
     /// How many times a whole chunk collection was read.
     full_reads: AtomicUsize,
     /// Whether a chunk read fails after its first chunk.
@@ -112,6 +118,8 @@ impl Index {
             deleted: Vec::new(),
             searches: AtomicUsize::new(0),
             widest: AtomicUsize::new(0),
+            entry_limit: AtomicUsize::new(0),
+            scope: false,
             full_reads: AtomicUsize::new(0),
             fails: false,
             closed: Arc::new(AtomicBool::new(false)),
@@ -155,6 +163,20 @@ impl Index {
             .unwrap();
         doc.set_deleted(self.deleted.contains(&name));
         Some(doc)
+    }
+
+    fn vector_candidates(
+        &self,
+        k: usize,
+        excluded: Option<&rapidhash::RapidHashSet<u64>>,
+    ) -> Vec<u64> {
+        self.searches.fetch_add(1, Ordering::Relaxed);
+        self.widest.fetch_max(k, Ordering::Relaxed);
+        (0..self.chunks.len() as u64)
+            .filter(|id| self.chunks[*id as usize].indexed)
+            .filter(|id| excluded.is_none_or(|excluded| !excluded.contains(id)))
+            .take(k)
+            .collect()
     }
 }
 
@@ -270,6 +292,34 @@ impl DocFetcher for Index {
         Ok(FetchByIdsResult::all_found(docs))
     }
 
+    async fn get_by_index_scan(
+        &self,
+        collection: &str,
+        params: &IndexScanParams,
+    ) -> Result<IndexScanResult> {
+        assert_eq!(collection, CHUNKS);
+        let IndexScanType::InScan { values, .. } = &params.scan_type else {
+            return Err(QueryError::execution("unexpected index scan"));
+        };
+        let ids: Vec<u64> = values
+            .iter()
+            .flat_map(|parent| self.entries_of(parent.as_str().unwrap()))
+            .map(|(doc_short_id, _)| doc_short_id)
+            .take(usize::try_from(params.limit.unwrap_or(u64::MAX)).unwrap_or(usize::MAX))
+            .collect();
+        self.entry_limit.store(ids.len(), Ordering::Relaxed);
+        let doc_ids = ids
+            .iter()
+            .map(|id| self.chunk_doc(*id).id().unwrap().to_string())
+            .collect();
+        let result = IndexScanResult::with_raw_count(doc_ids, ids.len() as u64);
+        match self.lookup {
+            Lookup::Entries => result.with_doc_short_ids(ids),
+            Lookup::NoEntries => Ok(result),
+            Lookup::FieldValue => Err(QueryError::execution("unexpected index scan")),
+        }
+    }
+
     fn supports_index_queries(&self) -> bool {
         self.lookup != Lookup::FieldValue
     }
@@ -314,6 +364,10 @@ impl DocFetcher for Index {
         true
     }
 
+    fn supports_vector_search_excluding(&self) -> bool {
+        self.scope
+    }
+
     async fn vector_search(
         &self,
         collection: &str,
@@ -323,12 +377,23 @@ impl DocFetcher for Index {
         _effort: Option<usize>,
     ) -> Result<VectorCandidates> {
         assert_eq!(collection, CHUNKS);
-        self.searches.fetch_add(1, Ordering::Relaxed);
-        self.widest.fetch_max(k, Ordering::Relaxed);
-        let short_ids: Vec<u64> = (0..self.chunks.len() as u64)
-            .filter(|id| self.chunks[*id as usize].indexed)
-            .take(k)
-            .collect();
+        let short_ids = self.vector_candidates(k, None);
+        Ok(VectorCandidates {
+            index_reads: short_ids.len() as u64,
+            short_ids,
+        })
+    }
+
+    async fn vector_search_with_options(
+        &self,
+        collection: &str,
+        _index_id: u32,
+        _query: &[f64],
+        k: usize,
+        options: VectorSearchOptions<'_>,
+    ) -> Result<VectorCandidates> {
+        assert_eq!(collection, CHUNKS);
+        let short_ids = self.vector_candidates(k, options.excluded);
         Ok(VectorCandidates {
             index_reads: short_ids.len() as u64,
             short_ids,
@@ -447,7 +512,7 @@ where
         return (None, found.reads);
     };
     let name = |id: String| {
-        ["A", "B", "C"]
+        ["A", "B", "C", "D", "E"]
             .into_iter()
             .find(|name| parent_id(name) == id)
             .unwrap()
@@ -575,6 +640,78 @@ fn the_budget_grows_with_the_parents_the_page_needs() {
         index.widest.load(Ordering::Relaxed),
         2 * MAX_VECTOR_CANDIDATES
     );
+}
+
+#[test]
+fn a_scoped_search_excludes_an_accepted_parent_from_later_candidates() {
+    let mut index = Index::new(vec![
+        chunk("A", 0.9),
+        chunk("A", 0.8),
+        chunk("B", 0.7),
+        chunk("C", 0.6),
+    ]);
+    index.lookup = Lookup::Entries;
+    index.scope = true;
+
+    assert_eq!(
+        search(&index, 2, &AnyParent).unwrap(),
+        vec![("A", 0.9), ("B", 0.7)]
+    );
+    assert_eq!(index.searches.load(Ordering::Relaxed), 2);
+    assert_eq!(index.widest.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn a_scoped_exclusion_reads_no_more_than_the_remaining_budget() {
+    let mut chunks = vec![chunk("A", 0.9)];
+    chunks.extend(
+        (0..2 * MAX_VECTOR_CANDIDATES + 10).map(|i| superseded("A", 0.8 - i as f64 * 0.001)),
+    );
+    let mut index = Index::new(chunks);
+    index.lookup = Lookup::Entries;
+    index.scope = true;
+
+    assert!(gave_up(&index, 2).is_some());
+    assert_eq!(
+        index.entry_limit.load(Ordering::Relaxed),
+        2 * MAX_VECTOR_CANDIDATES - 2
+    );
+}
+
+#[test]
+fn a_scope_without_short_ids_falls_back_to_unscoped_widening() {
+    let mut index = Index::new(vec![
+        chunk("A", 0.9),
+        chunk("A", 0.8),
+        chunk("B", 0.7),
+        chunk("C", 0.6),
+    ]);
+    index.lookup = Lookup::NoEntries;
+    index.scope = true;
+
+    assert_eq!(
+        search(&index, 2, &AnyParent).unwrap(),
+        vec![("A", 0.9), ("B", 0.7)]
+    );
+    assert_eq!(index.searches.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn a_scoped_batch_without_a_new_parent_keeps_widening() {
+    let mut index = Index::new(vec![
+        chunk("A", 0.9),
+        superseded("B", 0.8),
+        superseded("C", 0.7),
+        chunk("D", 0.6),
+    ]);
+    index.lookup = Lookup::Entries;
+    index.scope = true;
+
+    assert_eq!(
+        search(&index, 2, &AnyParent).unwrap(),
+        vec![("A", 0.9), ("D", 0.6)]
+    );
+    assert_eq!(index.searches.load(Ordering::Relaxed), 3);
 }
 
 /// B's and the weaker of A's chunks are found; A's best, missed by the index, is not.
