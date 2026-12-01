@@ -141,7 +141,7 @@ pub struct PermissionFilterNode {
     app: Option<AppReadCheck>,
 
     /// Set for a `@chunk` collection, whose chunks are as readable as their parent.
-    chunk: Option<super::chunk_gate::ChunkGate>,
+    chunk: Option<super::chunk_read::ChunkReadCheck>,
 
     /// Where a row holds a chunk's parent, text and hash, when the scan carries them.
     chunk_row: Option<[usize; 3]>,
@@ -264,7 +264,10 @@ impl PermissionFilterNode {
     }
 
     /// A filter for a `@chunk` collection, which checks each chunk against its parent.
-    pub(crate) fn inherited(source: Box<dyn PlanNode>, gate: super::chunk_gate::ChunkGate) -> Self {
+    pub(crate) fn inherited(
+        source: Box<dyn PlanNode>,
+        check: super::chunk_read::ChunkReadCheck,
+    ) -> Self {
         let document_mapping = source.document_map().clone();
         let index = |name| document_mapping.first_index_of_name(name);
         let chunk_row = index(CHUNK_SOURCE_ID_FIELD)
@@ -275,7 +278,7 @@ impl PermissionFilterNode {
             source,
             acp: None,
             app: None,
-            chunk: Some(gate),
+            chunk: Some(check),
             chunk_row,
             current_doc: Doc::default(),
             document_mapping,
@@ -376,8 +379,7 @@ impl PermissionFilterNode {
 
         Box::pin(async move {
             if let Some(chunk) = chunk {
-                let allowed =
-                    chunk.allows(&doc_id, row).await? && app_allows(app.as_ref(), &doc_id).await?;
+                let allowed = chunk.allows(&doc_id, row).await?;
                 return Ok((doc, allowed));
             }
             let allowed = match &acp {

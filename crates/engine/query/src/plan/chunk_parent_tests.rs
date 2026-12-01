@@ -464,6 +464,50 @@ fn a_chunk_listing_scans_its_parent_once_for_all_copies() {
 }
 
 #[test]
+fn a_search_seeks_a_few_hashes_before_it_reads_all_of_a_parents_entries() {
+    workers::block_on(async {
+        const HASHES: usize = 3;
+        let paragraphs: Vec<String> = (0..=HASHES)
+            .map(|i| format!("Paragraph {i} is long enough to fill a chunk by itself."))
+            .collect();
+        let body = paragraphs.join("\n\n");
+        let config = ChunkConfig::new(defra_core::DEFAULT_SPLITTER_VERSION, 64, 0).unwrap();
+        let store = Store::new(Some(&body));
+        let chunks: Vec<(String, String)> = split(&body, &config)
+            .into_iter()
+            .map(|piece| (store.chunk(&piece.text, &piece.hash), piece.hash))
+            .collect();
+        let entries = chunks
+            .iter()
+            .map(|(doc_id, hash)| IndexScanEntry {
+                doc_id: doc_id.clone(),
+                values: vec![
+                    NormalValue::String(store.parent_id.clone()),
+                    NormalValue::String(hash.clone()),
+                ],
+            })
+            .collect();
+        let fetcher = Arc::new(IndexedStore::new(store.fetcher.clone(), entries, true));
+        let fetcher_trait: Arc<dyn DocFetcher> = fetcher.clone();
+        let gate = ChunkGate::new(
+            Some(fetcher_trait),
+            &indexed_chunks(),
+            Some(&parents(defra_core::DEFAULT_SPLITTER_VERSION)),
+            None,
+            None,
+        )
+        .with_hash_seeks(HASHES);
+        let mut reads = Vec::new();
+        for (doc_id, _) in &chunks {
+            assert!(gate.allows(doc_id, None).await.unwrap());
+            reads.push((fetcher.point_scans(), fetcher.prefix_scans()));
+        }
+        assert_eq!(reads, vec![(1, 0), (2, 0), (3, 0), (3, 1)]);
+    })
+    .unwrap();
+}
+
+#[test]
 fn a_copy_whose_text_does_not_match_never_hides_the_real_chunk() {
     workers::block_on(async {
         let text = piece("Shared text.");
