@@ -310,6 +310,13 @@ Two unconnected nodes add the same article, a heading and three paragraphs, and 
 
 A third node that added the same article first gets the chunk documents of the node that merged both edits before either edit, then the winning edit alone, then the other edit. After the winning edit, and again after the other, it shows the winning body and the same four chunk `_docID`s as the merging node, none missing. When a node holds two documents of one chunk that both name a commit it has merged, it keeps the one that names the winning commit, since a later merge may need that document and a deleted chunk ID is never made again.
 
+# `defra.chunk.replicate.turns`: A chunk whose blocks merge in turns keeps its writer's docID
+
+- **Parents:** ["defra.chunk.replicate"]
+- **Scenarios:** ["chunk::replicate_turns::a_chunk_whose_delete_merges_in_turns_keeps_the_writers_id"]
+
+A node takes at most `--max-merge-depth` blocks of one document's history at once and merges a longer history in turns. A chunk's `_docID` is the same either way. A second node started with `--max-merge-depth 1` gets, through a replicator of the chunk collection, the chunks of a two-paragraph article and of an edit of it that replaces both paragraphs, so each replaced chunk arrives as its delete with its first block behind it. When that node adds the same article itself, it shows the two chunks under the `_docID`s the first node gave them. When it then syncs the article, it shows the edit's two chunks under the first node's `_docID`s.
+
 # `defra.chunk.replicate.text_crdt`: A Text CRDT field keeps chunks for its merged text
 
 - **Parents:** ["defra.chunk.replicate"]

@@ -49,12 +49,16 @@ pub(super) async fn node() -> Node {
 }
 
 pub(super) async fn node_with_policy(policy: bool) -> Node {
-    let store = Arc::new(RegolithStore::in_memory().unwrap());
-    let db = Arc::new(DB::from_arc(store.clone()).unwrap());
-    let sdl = match policy {
+    node_with_sdl(match policy {
         true => POLICY_SDL,
         false => SDL,
-    };
+    })
+    .await
+}
+
+pub(super) async fn node_with_sdl(sdl: &str) -> Node {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let db = Arc::new(DB::from_arc(store.clone()).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), sdl)
         .await
         .unwrap();
