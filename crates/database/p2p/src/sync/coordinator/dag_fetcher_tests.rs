@@ -1958,9 +1958,6 @@ async fn a_local_walk_releases_the_peer_reservation_while_it_reads() {
     });
     let transport = TestTransport::new(
         blockstore,
-        root_cid,
-        root_data,
-        RapidHashMap::new(),
         RapidHashMap::from_iter([(missing_cid, missing_data)]),
     );
     let (event_tx, mut event_rx) = mpsc::channel(1);
@@ -2031,9 +2028,6 @@ async fn clock_owned_fetch_with_busy_permit(peer_busy: bool) {
 
     let transport = TestTransport::new(
         blockstore.clone(),
-        root_cid,
-        root_data,
-        RapidHashMap::new(),
         RapidHashMap::from_iter([(child_cid, child_data)]),
     );
     let (event_tx, mut event_rx) = mpsc::channel(1);

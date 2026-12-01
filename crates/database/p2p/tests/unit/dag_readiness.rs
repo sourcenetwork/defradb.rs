@@ -381,7 +381,12 @@ fn a_read_fault_after_a_rooted_reply_is_not_complete() {
         let health = crate::sync::coordinator::provider_health::ProviderHealth::default();
         let mut state = ProviderFetchState::new(&mut providers, &health, &diagnostics);
 
-        let outcome = fetch_dag_attempt(&transport, &blockstore, root, &context, &mut state).await;
+        let missing = local_missing_links(blockstore.as_ref(), &root, &diagnostics)
+            .await
+            .and_then(|(_, missing)| missing)
+            .filter(|missing| !missing.is_empty());
+        let outcome =
+            fetch_dag_attempt(&transport, &blockstore, root, &context, &mut state, missing).await;
 
         assert_eq!(
             transport.sync_batches().first(),
