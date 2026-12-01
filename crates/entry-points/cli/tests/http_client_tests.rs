@@ -54,6 +54,7 @@ fn test_graphql_response_has_errors() {
             extensions: None,
         }],
         extensions: None,
+        commits: false,
     };
     assert!(response.has_errors());
     assert_eq!(response.error_message(), "error");
@@ -65,6 +66,7 @@ fn test_graphql_response_no_errors() {
         data: Some(serde_json::json!({})),
         errors: vec![],
         extensions: None,
+        commits: false,
     };
     assert!(!response.has_errors());
 }
@@ -486,4 +488,47 @@ fn a_commit_that_never_left_the_client_has_no_outcome() {
         .expect_err("the commit failed");
     assert_eq!(hits.load(Ordering::SeqCst), 0, "{error}");
     assert_eq!(error.commit_outcome(), None, "{error}");
+}
+
+/// A GraphQL mutation's errors carry the commit outcome the server put in
+/// `extensions.outcome`, `indeterminate` winning over `aborted`. A query and
+/// a statement in an open transaction commit nothing, so their errors carry
+/// none (`defra.txn.commit_outcome.cli_exit`).
+#[test]
+fn a_graphql_error_keeps_its_commit_outcome() {
+    let mutation = "mutation { add_User(input: {}) { _docID } }";
+    let failed =
+        |outcome: &str| serde_json::json!({"message": outcome, "extensions": {"outcome": outcome}});
+    for (errors, outcome) in [
+        (
+            serde_json::json!([failed("indeterminate")]),
+            Some(defra_core::CommitOutcome::Indeterminate),
+        ),
+        (
+            serde_json::json!([failed("aborted")]),
+            Some(defra_core::CommitOutcome::NotCommitted),
+        ),
+        (
+            serde_json::json!([failed("aborted"), failed("indeterminate")]),
+            Some(defra_core::CommitOutcome::Indeterminate),
+        ),
+        (serde_json::json!([{"message": "plain"}]), None),
+    ] {
+        let body = serde_json::json!({"data": null, "errors": errors}).to_string();
+        let (url, _) = canned_server(reply("200 OK", &body));
+        let edge = edge::testing::edge();
+        let client = HttpClient::new(&url, &edge).unwrap();
+        for (label, request, txn, expected) in [
+            ("a mutation", mutation, None, outcome),
+            ("a query", "query { User { name } }", None, None),
+            ("a statement", mutation, Some("123".to_owned()), None),
+        ] {
+            let response = edge
+                .block_on(client.graphql(request, None, txn))
+                .unwrap()
+                .expect("the request was answered");
+            let error = response.error().expect("the response has errors");
+            assert_eq!(error.commit_outcome(), expected, "{label}: {body}");
+        }
+    }
 }

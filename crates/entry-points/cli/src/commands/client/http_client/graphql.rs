@@ -27,11 +27,11 @@ impl HttpClient {
         let body = serde_json::to_string(&request)?;
         // A statement in a transaction commits nothing; outside one, only a
         // mutation can. Go reads the transaction from this header alone.
+        let commits = txn_id.is_none() && is_write(query);
         let response = match txn_id {
             Some(id) => self.post_json_text(&url, &body, &id).await?,
             None => {
-                let write = is_write(query);
-                self.send_with_retries("POST", &url, Some(&body), MAX_RETRIES, write, write)
+                self.send_with_retries("POST", &url, Some(&body), MAX_RETRIES, commits, commits)
                     .await?
             }
         };
@@ -40,7 +40,9 @@ impl HttpClient {
             return Err(Self::extract_error(response).await);
         }
 
-        response.json().await
+        let mut response: super::GraphQLResponse = response.json().await?;
+        response.commits = commits;
+        Ok(response)
     }
 
     pub async fn schema(&self) -> Result<String> {
