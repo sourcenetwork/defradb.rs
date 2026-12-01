@@ -409,9 +409,16 @@ impl NodeBuilder {
     /// The type belongs to this node alone: another node in the process has
     /// only the types its own builder registers. A node without the type
     /// keeps and replicates definitions naming it, leaves the field out of
-    /// its queries, and parks the field's replicated blocks; a later build
-    /// with the type merges them. Registering two types under one name fails
-    /// [`build`](Self::build).
+    /// its queries, and parks the field's blocks it receives; a later build
+    /// with the type merges them. Parking covers received blocks only: once
+    /// a write on this store has stored a value of the type, the store
+    /// records it, and [`build`](Self::build) without the type fails with
+    /// [`Error::DatabaseOpen`](crate::Error::DatabaseOpen) holding
+    /// [`db::Error::UnregisteredStoredCrdt`] (checked by
+    /// `DB::check_stored_crdts`), because the node could neither merge two
+    /// such values nor rewrite the document without dropping the field's
+    /// part. Building again with the type opens the store unchanged.
+    /// Registering two types under one name fails [`build`](Self::build).
     pub fn with_crdt<T>(mut self, crdt: T) -> Self
     where
         T: crdt::FieldCrdt + 'static,
