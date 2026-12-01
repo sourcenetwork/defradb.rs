@@ -3,8 +3,8 @@
 //! heads, and loses the older composites and every field block no kept
 //! composite links and no field still has as its head. Nothing is replicated.
 //!
-//! A snapshot scan lists the documents; each one is then pruned in its own
-//! engine-retried attempt that reads its heads, its commits and the owners of
+//! Snapshot scans list the documents a page at a time, in short ID order;
+//! each one of a page is then pruned in its own engine-retried attempt that reads its heads, its commits and the owners of
 //! every block it deletes. A block another document comes to own while the
 //! attempt runs makes it run again. The priority index entries of pruned
 //! commits stay: they record that the commits were published, so a pruned
@@ -17,10 +17,13 @@ use std::sync::Arc;
 use cid::Cid;
 use defra_core::CrdtDelta;
 use rapidhash::{HashSetExt, RapidHashSet};
-use storage::keys::doc_id_index::decode_doc_short_id;
+use storage::keys::doc_id_index::{decode_doc_short_id, push_doc_short_id};
 use storage::keys::{DELETED_KEY_PREFIX, DOC_KEY_PREFIX};
 
 use super::*;
+
+/// How many documents one listing snapshot names before they are pruned.
+const HISTORY_PAGE: usize = 64;
 
 impl<S> crate::database::DB<S>
 where
@@ -56,20 +59,37 @@ where
             return Ok(0);
         }
         let mut pruned = 0;
-        for doc_short_id in self.history_doc_short_ids(&collection).await? {
-            pruned += self
-                .prune_doc_history(context, &collection, doc_short_id)
+        let mut after = None;
+        loop {
+            let page = self
+                .history_doc_short_ids(&collection, after, HISTORY_PAGE)
                 .await?;
+            for &doc_short_id in &page {
+                pruned += self
+                    .prune_doc_history(context, &collection, doc_short_id)
+                    .await?;
+            }
+            match page.last() {
+                Some(&last) if page.len() == HISTORY_PAGE => after = Some(last),
+                _ => break,
+            }
         }
         tracing::info!(collection = %name, pruned, "Pruned collection history");
         Ok(pruned)
     }
 
-    /// The short IDs of the collection's documents, deleted ones included,
-    /// from a snapshot: the scan lists, it decides nothing.
-    async fn history_doc_short_ids(&self, collection: &Collection) -> Result<Vec<u64>> {
+    /// Up to `limit` short IDs of the collection's documents, deleted ones
+    /// included, in ascending order and above `after`, from a snapshot: the
+    /// scan lists, it decides nothing. Each prefix gives at most `limit`, so
+    /// the smallest `limit` of both are the page.
+    async fn history_doc_short_ids(
+        &self,
+        collection: &Collection,
+        after: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<u64>> {
         let txn = self.new_txn(true).await?;
-        let mut ids = Vec::new();
+        let mut ids = Vec::with_capacity(limit);
         {
             let datastore = txn.datastore()?;
             for prefix in [DOC_KEY_PREFIX, DELETED_KEY_PREFIX] {
@@ -77,13 +97,28 @@ where
                 prefix.extend_from_slice(collection.schema().collection_id.as_bytes());
                 prefix.push(b'/');
                 let prefix_len = prefix.len();
+                let mut options = IterOptions::new().with_keys_only(true);
+                match after.map(|after| after.checked_add(1)) {
+                    Some(None) => continue,
+                    Some(Some(first)) => {
+                        let mut start = prefix.clone();
+                        push_doc_short_id(&mut start, first);
+                        options = options.with_start(start);
+                    }
+                    None => {}
+                }
                 let mut iter = datastore
-                    .iterator(IterOptions::new().with_prefix(prefix))
+                    .iterator(options.with_prefix(prefix))
                     .await
                     .map_err(Error::Storage)?;
-                while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
+                let mut taken = 0;
+                while taken < limit {
+                    let Some(pair) = iter.next().await.map_err(Error::Storage)? else {
+                        break;
+                    };
                     if let Ok(doc_short_id) = decode_doc_short_id(&pair.key[prefix_len..]) {
                         ids.push(doc_short_id);
+                        taken += 1;
                     }
                 }
                 iter.close().await.map_err(Error::Storage)?;
@@ -92,6 +127,7 @@ where
         let _ = txn.discard();
         ids.sort_unstable();
         ids.dedup();
+        ids.truncate(limit);
         Ok(ids)
     }
 
