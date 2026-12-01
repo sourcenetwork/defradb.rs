@@ -49,7 +49,9 @@
 \*     (a new chunk is checked before it is stored)
 \*   crates/database/db/src/chunk/sync/mod.rs  plan_chunks (a protected parent's chunks are signed)
 \*   crates/database/db/src/chunk/sync/write.rs  ChunkWrites::create (signs them)
-\*   crates/database/db/src/chunk/rebuild.rs  build_missing (builds no chunk of a protected parent)
+\*   crates/database/db/src/chunk/rebuild.rs  reconcile (builds no chunk of a protected parent)
+\*   crates/database/db/src/chunk/follow.rs  current_chunk_ids (a protected parent's chunks
+\*     come with a document sync of the parent, which INV_WriterChunkKept relies on)
 \* One writer is modelled. Two people who may both update the article and
 \* write the same text apart each sign their own copy of its chunk, so a peer
 \* that gets both holds it twice, as with encrypted chunks in ChunkMerge.tla.
