@@ -175,9 +175,8 @@ fn the_callbacks_are_set_together() {
     }
 }
 
-/// Nodes that run libp2p, which a build without the libp2p feature does not
-/// have.
-#[cfg(feature = "libp2p")]
+/// Nodes that run P2P, which a build without the p2p feature does not have.
+#[cfg(feature = "p2p")]
 mod node {
     use std::time::Duration;
 
@@ -187,7 +186,7 @@ mod node {
     use crate::test_support::{close, cstr, local_options, node_with, ok_json, text, wait_for};
     use crate::types::defra_new_node_result_free;
 
-    /// A libp2p node on `path`, listening on a free local port.
+    /// A pinc node on `path`, listening on a free local port.
     fn options(path: &CStr, listen: &CStr) -> NodeInitOptions {
         NodeInitOptions {
             db_path: path.as_ptr(),
@@ -214,14 +213,14 @@ mod node {
         error
     }
 
-    /// The peer ID `node`'s first address names.
+    /// The node ID `node`'s first address (`<id>@<socket>`) names.
     fn peer_id(node: usize) -> String {
         wait_for(Duration::from_secs(10), || {
             let info = ok_json(defra_p2p_info(node, 0));
             info.as_array()
                 .and_then(|addresses| addresses.first())
                 .and_then(serde_json::Value::as_str)
-                .and_then(|address| address.rsplit("/p2p/").next())
+                .and_then(|address| address.split('@').next())
                 .map(str::to_owned)
                 .ok_or_else(|| format!("the node never listened: {info}"))
         })
@@ -232,7 +231,7 @@ mod node {
     fn a_node_keeps_its_peer_key_in_the_host_keyring() {
         let directory = tempfile::tempdir().unwrap();
         let path = cstr(&directory.path().join("node").to_string_lossy());
-        let listen = cstr("/ip4/127.0.0.1/tcp/0");
+        let listen = cstr("127.0.0.1:0");
         let store = Store::new();
 
         let first = node_with(with_keyring(options(&path, &listen), &store));
@@ -274,7 +273,7 @@ mod node {
     fn a_keyring_failure_stops_the_node() {
         let directory = tempfile::tempdir().unwrap();
         let path = cstr(&directory.path().to_string_lossy());
-        let listen = cstr("/ip4/127.0.0.1/tcp/0");
+        let listen = cstr("127.0.0.1:0");
         let store = Store::new();
         store.locked.store(true, Ordering::SeqCst);
 
@@ -299,7 +298,7 @@ mod node {
     fn a_plaintext_peer_key_is_refused() {
         let directory = tempfile::tempdir().unwrap();
         let path = cstr(&directory.path().to_string_lossy());
-        let listen = cstr("/ip4/127.0.0.1/tcp/0");
+        let listen = cstr("127.0.0.1:0");
         let plaintext = node_with(options(&path, &listen));
         close(plaintext);
         let store = Store::new();

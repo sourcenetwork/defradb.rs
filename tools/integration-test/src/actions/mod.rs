@@ -6,6 +6,7 @@ mod document;
 mod embedding;
 mod encrypted_index;
 mod expect;
+mod hub;
 mod index;
 mod lens;
 mod list_actions;
@@ -30,6 +31,7 @@ pub use dac::*;
 pub use document::*;
 pub use embedding::*;
 pub use encrypted_index::*;
+pub use hub::{CliHub, HubSignal, StartCliHub, StopCliHub};
 pub use index::*;
 pub use lens::*;
 pub use list_actions::ListActions;
@@ -41,7 +43,7 @@ pub use peer::*;
 pub use query::*;
 pub use replicator::*;
 pub use storage_stats::StorageStats;
-pub use stream::{AllowStreamPeer, DenyStreamPeer, NewIrohNode, OpenStream, ReadKeptStream};
+pub use stream::{AllowStreamPeer, DenyStreamPeer, NewStreamNode, OpenStream, ReadKeptStream};
 pub use txn::*;
 pub use view::*;
 pub use wait::Wait;
@@ -175,14 +177,15 @@ client_actions! {
         VerifyBlockSignature,
     ],
     shared: [
+        StartCliHub,
+        StopCliHub,
         StorageStats,
         Connect,
         Parallel,
         AllowStreamPeer,
         DenyStreamPeer,
-        NewIrohNode,
+        NewStreamNode,
         OpenStream,
-        PushCommit,
         ReadKeptStream,
         Await,
         Benchmark,
