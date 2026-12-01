@@ -107,17 +107,17 @@
 \* refuses it at the door, which invariant 1 keeps honest.
 \*
 \* Code it models:
-\*   crates/database/p2p/src/pinc/disconnect_gate.rs  PeerFifo::insert/remove/
+\*   crates/database/pinc/src/disconnect_gate.rs  PeerFifo::insert/remove/
 \*       contains, DisconnectGate::block, quiet, lift, clear_quiet, admits,
 \*       may_dial, PincAdmission::admit, MAX_GATED_PEERS
-\*   crates/database/p2p/src/pinc/endpoint.rs  Node::hang_up (DisconnectPeers),
+\*   crates/database/pinc/src/endpoint.rs  Node::hang_up (DisconnectPeers),
 \*       Command::Dial and its `explicit` flag, Node::accept_loop,
 \*       Node::hung_up_on, Node::has_newer_link, CLOSE_DISCONNECTED = 8
-\*   crates/database/p2p/src/pinc/serve.rs  Node::serve_connection (quiet on a
+\*   crates/database/pinc/src/serve.rs  Node::serve_connection (quiet on a
 \*       code-8 close, only when no newer link to the peer exists)
-\*   crates/database/p2p/src/pinc/exchange.rs  Node::known_or_barred,
+\*   crates/database/pinc/src/exchange.rs  Node::known_or_barred,
 \*       Node::learn_peers
-\*   crates/database/p2p/src/pinc/transport.rs  PincTransport::dial_explicit
+\*   crates/database/pinc/src/transport.rs  PincTransport::dial_explicit
 \*   crates/surfaces/p2p-adapter/src/pinc.rs  connect_peer, add_replicator
 \*
 \* A run may name the nodes that take steps (`Active`); a node outside it is a
@@ -325,9 +325,9 @@ BarredAt(n, p) == p \in blocked[n] \/ IsQuiet(n, p)
 \* The model's bound on the state, used by the three-node configuration only.
 \* Each node gates at most one peer, two links may stand at once (one between
 \* the two acting nodes, one to the relay), one address has been handed over,
-\* and one close is on its way -- enough for every race this model has, and the
-\* same way ExplicitDisconnect bounds its state, which keeps TLC inside its
-\* minute. A node in Passive only relays addresses in that configuration: it
+\* and one close is on its way -- enough for every race this model has, and
+\* small enough to keep TLC inside its minute. A node in Passive only relays
+\* addresses in that configuration: it
 \* gates nobody, dials nothing on its own, and remembers no answer, so it
 \* cannot hide a bug from the two nodes that do act. It does keep the links its
 \* peers dial into it over, so the relay path of the peer exchange (one node
@@ -340,8 +340,8 @@ StateBound ==
   \* One node gates one peer, one link stands at a time (with the two addresses
   \* that link teaches), and one hang-up is in play with one close on its way,
   \* one read and one resume. A second round of the same race is the same race
-  \* again, so one round is the bound (ExplicitDisconnect bounds its state the
-  \* same way). A node restarts at most once. The relay is walked one link at a
+  \* again, so one round is the bound. A node restarts at most once. The relay
+  \* is walked one link at a
   \* time: a link to the relay, the address that gave, then the dial to it.
   /\ \A n \in Nodes : Cardinality(blocked[n]) <= 1
   /\ \A n \in Nodes : Cardinality(QSet(n)) <= 1
