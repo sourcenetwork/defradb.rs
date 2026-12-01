@@ -18,6 +18,7 @@ mod error;
 mod field;
 mod field_kind;
 mod index;
+mod kept;
 mod policy;
 mod policy_binding;
 mod relation;
@@ -61,6 +62,7 @@ pub use index::{
     IvfFlatParams, IvfPqParams, OrderedIndexDescription, SsgParams, VectorAlgorithm,
     VectorIndexDescription,
 };
+pub use kept::{Counterpart, KeptCollections};
 pub use policy::PolicyDescription;
 pub use policy_binding::{
     check_policy_bindings, check_synced_policy_bindings, related_collection, BoundRelation,

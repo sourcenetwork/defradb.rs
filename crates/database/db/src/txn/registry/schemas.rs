@@ -135,22 +135,10 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                 let txn = owned.alone()?;
 
                 let existing = db.get_all_collection_versions_with_txn(txn).await?;
-                // A name is the collection its active version in this
-                // transaction names, then the cached one, then any other.
-                let named = |active: bool| {
-                    existing
-                        .iter()
-                        .filter(move |version| version.is_active == active)
-                        .map(|version| (version.name.clone(), version.collection_id.clone()))
-                };
-                let mut known_collections: rapidhash::RapidHashMap<String, String> =
-                    named(false).collect();
-                known_collections.extend(db.known_collections());
-                known_collections.extend(named(true));
-
+                let known_collections = db.known_beside(&existing);
                 let kept = match if_exists {
-                    schema::IfExists::Refuse => rapidhash::RapidHashMap::default(),
-                    schema::IfExists::KeepSame => named(true).collect(),
+                    schema::IfExists::Refuse => schema::KeptCollections::default(),
+                    schema::IfExists::KeepSame => schema::KeptCollections::of(&existing),
                 };
                 let collections = db
                     .prepare_new_collections(&sdl, known_collections, kept)

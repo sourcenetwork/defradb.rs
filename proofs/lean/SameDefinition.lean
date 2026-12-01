@@ -15,15 +15,27 @@ What must never happen:
 * a different definition is kept as the same one (`same_means_same_items`,
   `changed_is_different`);
 * a relation is compared by an ID that only its own side knows
-  (`relation_compared_by_name`).
+  (`relation_compared_by_name`);
+* a collection is refused only because its SDL leaves out the other side of a
+  relation (`alone_is_stored`), or kept although it states another primary side
+  (`stated_otherwise_differs`).
+
+Which side of a relation between two single fields is the primary one is
+decided by both: a side that states `@primary` is primary, and so is one whose
+counterpart does not state it. An SDL that declares only one side leaves the
+counterpart to the store. The store keeps which side is primary, and that says
+who stated it: the counterpart did when it is primary and this side is not.
 
 Fields and indexes are items here: each has a name, an ID its store assigns, and
 the rest of what it says (`says`). Names within one definition are all different,
 which parsing enforces. What is not a list (the flags and the policy) is one
 number, `flags`, compared as it is.
 
-Rust anchors: `same_definition`, `shape` and `named_kind` in
-`crates/foundation/schema/src/same_definition.rs`.
+Rust anchors: `same_definition`, `shape` and `target_name` in
+`crates/foundation/schema/src/same_definition.rs`, `KeptCollections::of` and
+`counterpart` in `crates/foundation/schema/src/kept.rs`,
+`SdlParser::collect_primary_directives` in
+`crates/engine/query/src/sdl_parse/builder.rs`.
 -/
 
 namespace SameDefinition
@@ -45,7 +57,7 @@ structure Item where
   -- What it says.
   says : Says
 
--- What an item says once relations are named: `named_kind`.
+-- What an item says once relations are named: `target_name`.
 inductive Named where
   -- The same as before.
   | plain (code : Nat)
@@ -68,7 +80,7 @@ structure Def where
   -- The flags and the policy.
   flags : Nat
 
--- Name the relation of one item, given its side's names: `named_kind`.
+-- Name the relation of one item, given its side's names: `target_name`.
 def named (nameOf : Nat → Nat) : Says → Named
   -- Anything else stays as it is.
   | .plain code => .plain code
@@ -170,5 +182,47 @@ theorem relation_compared_by_name (n₁ n₂ : Nat → Nat) (name id₁ id₂ t�
     clear n₁ ⟨name, id₁, .relation t₁⟩ = clear n₂ ⟨name, id₂, .relation t₂⟩ ↔ n₁ t₁ = n₂ t₂ := by
   -- Clearing leaves the name and the target's name.
   simp [clear, named]
+
+-- Whether a single field is the primary side: it states it, or its counterpart
+-- does not.
+def primary (states other : Bool) : Bool :=
+  -- Stating it wins over the counterpart.
+  states || !other
+
+-- Whether the counterpart stated it, read from which sides the store holds as
+-- primary: it is primary and this side is not.
+def otherStated (stored other : Bool) : Bool :=
+  -- Only a counterpart that stated it makes this side the other one.
+  other && !stored
+
+-- The side an SDL that leaves out the counterpart gives a field.
+def alone (states stored other : Bool) : Bool :=
+  -- The same rule, with what the store says of the counterpart.
+  primary states (otherStated stored other)
+
+-- Promise (alone_is_stored): however the two sides were declared, as long as not
+-- both state it, declaring one of them again on its own gives the side it has.
+theorem alone_is_stored (states other : Bool) (h : ¬(states = true ∧ other = true)) :
+    alone states (primary states other) (primary other states) = primary states other := by
+  -- Four ways to declare the pair, and the two that both state it are ruled out.
+  cases states <;> cases other <;> simp_all [alone, primary, otherStated]
+
+-- Promise (stated_otherwise_differs): a field stored as the other side, declared
+-- with `@primary`, is not what is stored, whatever its counterpart is.
+theorem stated_otherwise_differs (other : Bool) : alone true false other ≠ false := by
+  -- Stating it always makes it primary.
+  simp [alone, primary]
+
+-- Promise (array_counterpart_changes_nothing): a counterpart that is not primary,
+-- such as a list, leaves an unstated field primary.
+theorem array_counterpart_changes_nothing (stored : Bool) : alone false stored false = true := by
+  -- Nobody else stated it.
+  simp [alone, primary, otherStated]
+
+-- Promise (blind_is_wrong): parsing one side as if it had no counterpart gives
+-- the field the counterpart made secondary the wrong side.
+theorem blind_is_wrong : primary false false ≠ primary false true := by
+  -- Primary on one side, not on the other.
+  decide
 
 end SameDefinition

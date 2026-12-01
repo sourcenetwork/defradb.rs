@@ -54,7 +54,34 @@ impl<'a> SdlParser<'a> {
             }
         }
 
+        for (type_name, type_def) in &self.type_defs {
+            for field in &type_def.fields {
+                let target = &field.field_type.base_type;
+                let relation_name = self.relation_name_for_field(type_name, field);
+                let counterpart = self.stored_counterpart(type_name, target, &relation_name);
+                if counterpart.is_some_and(|counterpart| counterpart.states_primary) {
+                    let key = (target.clone(), type_name.clone(), relation_name);
+                    result.insert(key, true);
+                }
+            }
+        }
+
         result
+    }
+
+    /// The stored other side of a kept type's relation, when the SDL leaves
+    /// it out.
+    fn stored_counterpart(
+        &self,
+        type_name: &str,
+        target: &str,
+        relation_name: &str,
+    ) -> Option<schema::Counterpart> {
+        if self.type_defs.contains_key(target) {
+            return None;
+        }
+        self.kept_collections
+            .counterpart(type_name, target, relation_name)
     }
 
     pub(super) fn relation_name_for_field(
@@ -134,6 +161,10 @@ impl<'a> SdlParser<'a> {
         // Process types in alphabetical order (Go behavior)
         let mut sorted_type_names: Vec<_> = self.type_defs.keys().cloned().collect();
         sorted_type_names.sort();
+        // Hashed last, so a new collection is hashed as it is without them.
+        let (kept_type_names, sorted_type_names): (Vec<_>, Vec<_>) = sorted_type_names
+            .into_iter()
+            .partition(|name| self.kept_collections.id(name).is_some());
 
         // TOPOLOGICAL ORDER APPROACH (matches Go behavior):
         // Process types in topological order based on CID dependencies.
@@ -162,7 +193,9 @@ impl<'a> SdlParser<'a> {
                 if !type_names.contains(target) || target == type_name {
                     continue; // Not a relation to another type in schema, or self-ref
                 }
-                if !self.type_defs.contains_key(target) {
+                if !self.type_defs.contains_key(target)
+                    || self.kept_collections.id(target).is_some()
+                {
                     continue; // A stored collection: its ID is known already
                 }
 
@@ -258,7 +291,11 @@ impl<'a> SdlParser<'a> {
         let mut all_version_ids: RapidHashMap<String, String> = RapidHashMap::new();
         let mut headstore: RapidHashMap<String, (Cid, u64)> = RapidHashMap::new();
         // The IDs relations commit to: a kept collection's own, else the one above.
-        let mut relation_ids: RapidHashMap<String, String> = RapidHashMap::new();
+        let mut relation_ids: RapidHashMap<String, String> = kept_type_names
+            .iter()
+            .filter_map(|name| Some((name.clone(), self.kept_collections.id(name)?.clone())))
+            .collect();
+        processing_order.extend(kept_type_names.iter().cloned());
 
         for type_name in &processing_order {
             let type_def = self.type_defs.get(type_name).ok_or_else(|| {
@@ -274,10 +311,12 @@ impl<'a> SdlParser<'a> {
             )?;
             // Store this type's CollectionID for later types to reference
             all_collection_ids.insert(type_name.clone(), collection.collection_id.clone());
-            let kept = self.kept_collections.get(type_name);
-            let relation_id = kept.unwrap_or(&collection.collection_id).clone();
-            relation_ids.insert(type_name.clone(), relation_id);
             all_version_ids.insert(type_name.clone(), collection.version_id.clone());
+            // A kept collection is not created, so it adds no head and keeps its ID.
+            if kept_type_names.contains(type_name) {
+                continue;
+            }
+            relation_ids.insert(type_name.clone(), collection.collection_id.clone());
 
             // Update simulated headstore: store this collection's CID with height=1
             // (Go stores collection definition CIDs at prefix /g/<CollectionName>)
@@ -352,6 +391,11 @@ impl<'a> SdlParser<'a> {
             if let Some(pass1_id) = all_collection_ids.get(type_name) {
                 collection.collection_id = pass1_id.clone();
                 collection.version_id = all_version_ids.get(type_name).unwrap_or(pass1_id).clone();
+            }
+
+            // Relations to a kept collection name this ID, so checks find it by it.
+            if let Some(kept_id) = self.kept_collections.id(type_name) {
+                collection.collection_id = kept_id.clone();
             }
 
             // Assign CollectionSetDescription for multi-type circular groups
@@ -581,9 +625,16 @@ impl<'a> SdlParser<'a> {
                                             && candidate.name == parsed_field.name)
                                 })
                             });
-                        let is_one_to_one = counterpart_field
-                            .map(|f| !f.field_type.is_list)
-                            .unwrap_or(false);
+                        let is_one_to_one = match counterpart_field {
+                            Some(counterpart) => !counterpart.field_type.is_list,
+                            None => self
+                                .stored_counterpart(
+                                    &type_def.name,
+                                    &parsed_field.field_type.base_type,
+                                    &relation_name,
+                                )
+                                .is_some_and(|counterpart| !counterpart.is_array),
+                        };
 
                         // Track primary one-to-one FK fields for potential auto-index creation.
                         // Go does not auto-create one-to-many FK indexes; those require

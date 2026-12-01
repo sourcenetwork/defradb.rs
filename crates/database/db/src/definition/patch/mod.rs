@@ -74,7 +74,7 @@ where
         // Every read and write of the patch runs in this one transaction, so
         // the patch commits whole or not at all.
         let mut txn = self.new_txn(false).await?;
-        let old_versions = self.get_all_collection_versions_with_txn(&mut txn).await?;
+        let old_versions = self.get_all_collection_versions_with_txn(&txn).await?;
         let versions: RapidHashMap<String, CollectionVersion> = old_versions
             .iter()
             .map(|version| (version.version_id.clone(), version.clone()))

@@ -10,14 +10,17 @@ use query::txn::TransactionRegistry;
 use schema::IfExists;
 use storage::RegolithStore;
 
-fn new_db() -> DB<RegolithStore> {
-    DB::new(RegolithStore::in_memory().unwrap()).unwrap()
+mod race;
+mod relation;
+
+fn new_db() -> Arc<DB<RegolithStore>> {
+    Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap())
 }
 
 /// Add `sdl`, then add it again only if missing, and return both answers'
 /// version IDs.
 async fn added_twice(
-    db: &DB<RegolithStore>,
+    db: &Arc<DB<RegolithStore>>,
     first: &str,
     again: &str,
 ) -> Result<(Vec<String>, Vec<String>), Error> {
@@ -45,6 +48,7 @@ const SAME: &[&str] = &[
     "type Author { name: String books: [Book] } type Book { title: String author: Author }",
     "type Author { name: String book: Book @primary } type Book { title: String author: Author }",
     "type User { boss: User @primary minion: User }",
+    "type A { b: B } type B { c: C } type C { a: A }",
     "type Article { body: String @chunk(maxChars: 64) }",
     r#"type Users { name: String name_v: [Float32!] @embedding(fields: ["name"], provider: "ollama", model: "nomic-embed-text", url: "http://localhost:11434/api") }"#,
 ];
@@ -179,7 +183,7 @@ const PATCHED_USERS: &str = "type Users { name: String age: Int }";
 
 /// A database whose `Users` was patched, so it keeps an ID its current SDL
 /// does not parse to.
-async fn with_patched_users() -> DB<RegolithStore> {
+async fn with_patched_users() -> Arc<DB<RegolithStore>> {
     let db = new_db();
     let ctx = RequestContext::default();
     db.add_collection(&ctx, USERS).await.unwrap();
@@ -195,7 +199,10 @@ async fn with_patched_users() -> DB<RegolithStore> {
 
 /// The stored collection of this name, whose IDs are the hashes of what is
 /// stored and whose blocks a peer can ask for by them.
-async fn stored_under_its_own_ids(db: &DB<RegolithStore>, name: &str) -> schema::CollectionVersion {
+async fn stored_under_its_own_ids<S>(db: &DB<S>, name: &str) -> schema::CollectionVersion
+where
+    S: storage::corekv::Store + 'static,
+{
     let stored = db.get_collection(name).unwrap().unwrap().schema().clone();
     let txn = db.new_txn(true).await.unwrap();
     let blockstore = txn.blockstore().unwrap();
@@ -294,7 +301,7 @@ fn a_relation_to_a_collection_kept_in_a_transaction_is_hashed_with_its_id() {
         alone.add_collection(&ctx, book).await.unwrap();
         let own = stored_under_its_own_ids(&alone, "Book").await;
 
-        let db = Arc::new(with_patched_users().await);
+        let db = with_patched_users().await;
         let registry = DbTransactionRegistry::new(Arc::clone(&db));
         let handle = registry.begin_as(&ctx, false).await.unwrap();
         registry

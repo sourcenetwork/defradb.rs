@@ -1,5 +1,7 @@
 //! Whether a collection an SDL defines is one that already exists.
 
+use std::borrow::Borrow;
+
 use crate::{CollectionVersion, FieldKind, IndexDescription};
 
 /// What adding a collection does when an active collection of the same name
@@ -79,29 +81,39 @@ fn named_kind(
     owner: &CollectionVersion,
     pool: &[CollectionVersion],
 ) -> FieldKind {
-    let target = match kind {
+    match target_name(kind, owner, pool) {
+        Some(name) => FieldKind::named(name, kind.is_array()),
+        None => kind.clone(),
+    }
+}
+
+/// The name of the collection a relation of `owner` points to.
+pub(crate) fn target_name<V>(
+    kind: &FieldKind,
+    owner: &CollectionVersion,
+    pool: &[V],
+) -> Option<String>
+where
+    V: Borrow<CollectionVersion>,
+{
+    let mut pool = pool.iter().map(Borrow::borrow);
+    match kind {
         FieldKind::Relation { collection_id, .. } => pool
-            .iter()
-            .find(|candidate| &candidate.collection_id == collection_id)
+            .find(|candidate: &&CollectionVersion| &candidate.collection_id == collection_id)
             .map(|target| target.name.clone()),
         FieldKind::SelfRef { relative_id, .. } if relative_id.is_empty() => {
             Some(owner.name.clone())
         }
         FieldKind::SelfRef { relative_id, .. } => owner.collection_set.as_ref().and_then(|set| {
-            pool.iter()
-                .find(|candidate| {
-                    candidate.collection_set.as_ref().is_some_and(|other| {
-                        other.collection_set_id == set.collection_set_id
-                            && other.relative_id.to_string() == *relative_id
-                    })
+            pool.find(|candidate: &&CollectionVersion| {
+                candidate.collection_set.as_ref().is_some_and(|other| {
+                    other.collection_set_id == set.collection_set_id
+                        && other.relative_id.to_string() == *relative_id
                 })
-                .map(|target| target.name.clone())
+            })
+            .map(|target| target.name.clone())
         }),
         FieldKind::Named { name, .. } => Some(name.clone()),
         _ => None,
-    };
-    match target {
-        Some(name) => FieldKind::named(name, kind.is_array()),
-        None => kind.clone(),
     }
 }

@@ -24,6 +24,10 @@ pub enum AddCollectionError {
     /// caller asked to keep only a same one.
     #[error("collection already exists with a different definition. Name: {0}")]
     DefinitionDiffers(String),
+    /// The stored collections of the SDL changed each time it was prepared
+    /// against them.
+    #[error("the stored collections kept changing while these were added: transaction conflict. Please retry")]
+    KeptChanging,
     /// The collections could not be created.
     #[error("{0}")]
     Create(String),

@@ -6,7 +6,7 @@
 use crate::error::{QueryError, Result};
 use graphql_parser::schema::{Definition, Document, InterfaceType, ObjectType, TypeDefinition};
 use rapidhash::{HashMapExt, RapidHashMap};
-use schema::CollectionVersion;
+use schema::{CollectionVersion, KeptCollections};
 
 use super::directives::ParsedDirectives;
 use super::helpers::{detect_missing_field_types, preprocess_empty_types};
@@ -30,9 +30,9 @@ pub struct SdlParser<'a> {
     /// parsed, by name, each with its collection ID. A field may relate to
     /// one, and the relation commits to that ID.
     pub(super) known_collections: RapidHashMap<String, String>,
-    /// The collections of the SDL being parsed that exist already and keep
-    /// their collection ID, by name. Relations to one commit to that ID.
-    pub(super) kept_collections: RapidHashMap<String, String>,
+    /// The stored collections the SDL keeps when it defines them. Relations
+    /// to one commit to the ID it has.
+    pub(super) kept_collections: KeptCollections,
     /// Accumulated errors from parsing (for multi-error reporting)
     pub(super) errors: Vec<String>,
 }
@@ -120,7 +120,7 @@ impl<'a> SdlParser<'a> {
             warnings: Vec::new(),
             current_type: None,
             known_collections: RapidHashMap::new(),
-            kept_collections: RapidHashMap::new(),
+            kept_collections: KeptCollections::default(),
             errors: Vec::new(),
         }
     }
@@ -132,9 +132,9 @@ impl<'a> SdlParser<'a> {
         self
     }
 
-    /// Set the collections of the SDL that keep the collection ID they have,
-    /// by name, so what relates to them is hashed with it.
-    pub fn with_kept_collections(mut self, collections: RapidHashMap<String, String>) -> Self {
+    /// Set the stored collections the SDL keeps when it defines them, so what
+    /// relates to them is hashed with the IDs they have.
+    pub fn with_kept_collections(mut self, collections: KeptCollections) -> Self {
         self.kept_collections = collections;
         self
     }
@@ -328,3 +328,7 @@ mod identity_tests;
 #[cfg(test)]
 #[path = "known_collection_tests.rs"]
 mod known_collection_tests;
+
+#[cfg(test)]
+#[path = "kept_collection_tests.rs"]
+mod kept_collection_tests;

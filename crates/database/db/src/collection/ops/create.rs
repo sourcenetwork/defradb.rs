@@ -25,7 +25,7 @@ impl<S: Store> crate::database::DB<S> {
     #[instrument(skip(self, txn, schema), fields(collection = %schema.name), name = "db.create_collection")]
     pub(crate) async fn create_collection_with_txn(
         &self,
-        txn: &mut DbTxn<S>,
+        txn: &DbTxn<S>,
         mut schema: CollectionVersion,
     ) -> Result<CollectionVersion> {
         // Validate collection name
@@ -297,14 +297,8 @@ impl<S: Store> crate::database::DB<S> {
         document_acp: Option<std::sync::Arc<dyn acp::DocumentACP>>,
         creator: Option<identity::Did>,
     ) -> Result<Vec<CollectionVersion>> {
-        self.create_collections_atomic(
-            context,
-            schemas,
-            document_acp,
-            creator,
-            schema::IfExists::Refuse,
-        )
-        .await
+        self.create_collections_atomic(context, schemas, document_acp, creator)
+            .await
     }
 
     /// Every view transform in `schemas` names a lens whose config `txn`
@@ -344,11 +338,10 @@ impl<S: Store> crate::database::DB<S> {
         schemas: Vec<CollectionVersion>,
         document_acp: Option<std::sync::Arc<dyn acp::DocumentACP>>,
         creator: Option<identity::Did>,
-        if_exists: schema::IfExists,
     ) -> Result<Vec<CollectionVersion>> {
-        let mut txn = self.new_txn(false).await?;
+        let txn = self.new_txn(false).await?;
         let finalized_schemas = self
-            .stage_new_collections(&mut txn, context, schemas, document_acp, creator, if_exists)
+            .stage_new_collections(&txn, context, schemas, document_acp, creator)
             .await?;
         txn.commit().await?;
         for schema in &finalized_schemas {
@@ -364,18 +357,29 @@ impl<S: Store> crate::database::DB<S> {
     /// commits, and then lifts any forbidden collection IDs.
     pub(crate) async fn stage_new_collections(
         &self,
-        txn: &mut DbTxn<S>,
+        txn: &DbTxn<S>,
         context: &defra_core::RequestContext,
         schemas: Vec<CollectionVersion>,
         document_acp: Option<std::sync::Arc<dyn acp::DocumentACP>>,
         creator: Option<identity::Did>,
-        if_exists: schema::IfExists,
     ) -> Result<Vec<CollectionVersion>> {
         let existing = self.get_all_collection_versions_with_txn(txn).await?;
-        let mut sorted = super::add::existing::Sorted::new(schemas, &existing, if_exists)
-            .map_err(Error::AddCollection)?;
-        let schemas = std::mem::take(&mut sorted.create);
-        schema::definition_validation::validate_new_collections_with_existing(&schemas, &existing)
+        self.stage_beside(txn, context, schemas, &existing, document_acp, creator)
+            .await
+    }
+
+    /// [`Self::stage_new_collections`], given the `existing` collections `txn`
+    /// sees.
+    pub(crate) async fn stage_beside(
+        &self,
+        txn: &DbTxn<S>,
+        context: &defra_core::RequestContext,
+        schemas: Vec<CollectionVersion>,
+        existing: &[CollectionVersion],
+        document_acp: Option<std::sync::Arc<dyn acp::DocumentACP>>,
+        creator: Option<identity::Did>,
+    ) -> Result<Vec<CollectionVersion>> {
+        schema::definition_validation::validate_new_collections_with_existing(&schemas, existing)
             .map_err(Error::Other)?;
         self.require_view_transforms(txn, &schemas).await?;
 
@@ -477,7 +481,7 @@ impl<S: Store> crate::database::DB<S> {
         txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
             cache.publish_many(collections);
         })))?;
-        Ok(sorted.answer(finalized_schemas))
+        Ok(finalized_schemas)
     }
 }
 
@@ -492,8 +496,8 @@ mod tests {
                 .unwrap()
                 .remove(0);
 
-            let mut txn = db.new_txn(false).await.unwrap();
-            db.create_collection_with_txn(&mut txn, schema.clone())
+            let txn = db.new_txn(false).await.unwrap();
+            db.create_collection_with_txn(&txn, schema.clone())
                 .await
                 .unwrap();
             assert!(db.schema_heads.get("HeadPublicationProbe").is_none());
