@@ -15,8 +15,8 @@ pub(super) const PROPERTIES: &[Property] = &[
         axis: Tla,
         anchor: "crates/database/db/src/merge/push_docs.rs; crates/database/p2p/src/sync/coordinator/selective_car_access.rs; crates/building-blocks/crdt/src/field/lww.rs",
         model_ref: "MC_EncryptedLwwReplay_Green.cfg",
-        tiers: &[Behavioral],
-        bound_by: "proofs/tests/behavioral/partition.rs convergence_encrypted_lww_restart_merge",
+        tiers: &[Pending(3411)],
+        bound_by: "",
     },
     Property {
         // The model and focused KMS/merge unit tests cover the retry mechanics,

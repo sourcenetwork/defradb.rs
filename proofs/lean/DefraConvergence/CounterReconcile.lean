@@ -19,7 +19,7 @@ store into a materialized layer + a CRDT layer, and local writes touch only the
 materialized layer.
 
 The bug was found by the conformance harness
-(`proofs/tests/behavioral/bughunt.rs`) — concurrent `+45 / +45` over a live
+(its bughunt suite, deleted with libp2p in #3415) — concurrent `+45 / +45` over a live
 connection converged to `node0=90, node1=45` instead of `90/90`.
 
 The LANDED fix (#1021) removes the two-store split entirely: there is ONE
