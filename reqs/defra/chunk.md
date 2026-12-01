@@ -297,11 +297,13 @@ With only `Article__body_chunk` replicated from one node to another, the second 
 # `defra.chunk.replicate.late_node`: A node that merges edits made apart after the others holds the same chunks
 
 - **Parents:** ["defra.chunk.replicate"]
-- **Scenarios:** ["chunk::replicate_late_node::a_node_that_joins_after_a_merge_holds_the_same_chunks", "chunk::replicate_late_node::a_node_that_gets_the_winners_chunks_before_each_edit_holds_the_same_chunks"]
+- **Scenarios:** ["chunk::replicate_late_node::a_node_that_joins_after_a_merge_holds_the_same_chunks", "chunk::replicate_late_node::a_node_that_gets_the_winners_chunks_before_each_edit_holds_the_same_chunks", "chunk::replicate_late_node::a_node_that_gets_the_winners_chunks_around_the_winning_edit_ends_with_the_same_chunks"]
 
 Two unconnected nodes add the same article, a heading and three paragraphs, and each updates one paragraph of its own. After they connect and each syncs the article from the other, both show the winning body and list the same chunk `_docID`s. A third node that both then replicate to shows the same body and the same four chunk `_docID`s.
 
 A third node that added the same article first gets the chunk documents of the node that merged both edits before either edit, then the winning edit alone, then the other edit. After the winning edit, and again after the other, it shows the winning body and the same four chunk `_docID`s as the merging node, none missing. When a node holds two documents of one chunk that both name a commit it has merged, it keeps the one that names the winning commit, since a later merge may need that document and a deleted chunk ID is never made again.
+
+A third node that added the same article first gets two of the merging node's four chunk documents, then the winning edit alone, then the other two chunk documents, then the other edit. After the winning edit it shows the two it already had. It shows the other two as the node that wrote the winning edit shows them, and still does when the last two chunk documents arrive. After the other edit it shows the same four chunk `_docID`s as the merging node.
 
 # `defra.chunk.replicate.text_crdt`: A Text CRDT field keeps chunks for its merged text
 
