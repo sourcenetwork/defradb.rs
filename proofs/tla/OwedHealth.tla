@@ -20,7 +20,9 @@
 \* because a later page broke and its result was lost; an item someone else
 \* did still counts as failing after a turn saw the log empty; a dropped target
 \* still counts as failing after a pass found it gone; an item that failed and
-\* is still owed is forgotten.
+\* is still owed is forgotten. Every lane has a memory of its own and forgets
+\* only targets its own kinds no longer list, so no lane forgets another's
+\* (OwedLanes.tla); this model is about one of them.
 \*
 \* Code it models:
 \*   crates/database/db/src/owed/turn.rs    turn, TurnReport (moved, failed, emptied, broke)

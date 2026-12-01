@@ -11,10 +11,21 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Owed work",
         name: "INV_OwedKept / PROP_QuietSettles: work a target owes is always asked for or being done, and settles under steady traffic",
         axis: Tla,
-        anchor: "crates/database/db/src/owed/pass.rs pass; crates/database/db/src/owed/task.rs Drain::next_wake, Drain::serve, Drain::settle; crates/database/db/src/owed/start.rs DB::start_owed_work",
+        anchor: "crates/database/db/src/owed/pass.rs pass; crates/database/db/src/owed/task.rs Drain::next_wake, Drain::serve, Drain::settle; crates/database/db/src/owed/start.rs DB::start_owed_work, Lane::run",
         model_ref: "MC_OwedWork_{Green,Green_Live,Green_RetryOnly,Red_NoBackoff,Red_StopAtFailure,Red_DropFailed,Red_NoRequeue,Red_SilentPurge,Red_RearmSweep,Red_NoSweep,Red_RequestFirst,Red_RequestBeforeRetry,Red_SharedNote}.cfg",
         tiers: &[Contract],
         bound_by: "crates/database/db/tests/index/deferred_task.rs a_commit_is_drained_with_no_call_to_drain, a_failing_first_index_does_not_hold_up_the_second, a_purge_is_drained_with_no_call_to_drain, the_sweep_runs_while_requests_keep_coming",
+    },
+    Property {
+        // Each target that waits on the network has a lane of its own. The
+        // router hands it what it is asked, and turns share a few slots.
+        family: "Owed work",
+        name: "INV_OwedKept / INV_Bounded / INV_OwnRequests / PROP_Drained: a target whose remote hangs holds up no other, no request is lost and the slots are never overrun",
+        axis: Tla,
+        anchor: "crates/database/db/src/owed/crowd.rs Crowd, Router::run, Router::route, Router::ended, Only::turn; crates/database/db/src/owed/start.rs Lane::run",
+        model_ref: "MC_OwedLanes_{Green,Red_OneLane,Red_SlowTakeAll,Red_NoReroute,Red_TakesAny}.cfg",
+        tiers: &[Contract],
+        bound_by: "crates/database/db/src/owed/tests/lanes.rs a_lane_takes_and_forgets_nothing_of_another_lane, a_target_that_hangs_holds_up_no_other, hanging_targets_leave_slots_for_the_others, a_request_for_a_target_that_comes_back_is_not_lost",
     },
     Property {
         // A batch asks for each target's drain once per attempt, not once

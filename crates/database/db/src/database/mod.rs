@@ -250,7 +250,7 @@ pub struct DB<S: Store> {
     /// Work commits owe, and how it stands (`crate::owed`).
     pub(crate) owed: crate::owed::Owed,
     /// The same for work that waits on the network.
-    pub(crate) remote_owed: crate::owed::Owed,
+    pub(crate) remote_owed: crate::owed::Crowd,
     document_projector: regolith::sync::OnceCell<Arc<dyn datastore::DocumentMutationProjector>>,
     /// The actor and document ACP the installed projector was bound to.
     projection_binding: regolith::sync::OnceCell<ProjectionBinding>,

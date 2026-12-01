@@ -14,8 +14,8 @@ use super::support::{add_article, body};
 
 const PARAGRAPHS: usize = 3;
 
-/// The model's answer is empty, so nothing follows the colon.
-pub const MODEL_FAILED: &str = "embedding provider returned 500 Internal Server Error: ";
+/// The model answers with a body, which the status leaves out.
+pub const MODEL_FAILED: &str = "embedding provider returned 500 Internal Server Error";
 
 pub fn model_fails() -> EmbeddingModel {
     EmbeddingModel {

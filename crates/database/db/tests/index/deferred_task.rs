@@ -460,3 +460,97 @@ fn a_failing_document_is_retried_on_its_backoff_without_a_sweep() {
         assert_eq!(node.stored_at(node.by_count, 5).await, 1);
     });
 }
+
+/// `Article`, whose chunks a model at `url` embeds.
+async fn embedded_articles(node: &Node, url: &str) {
+    node.db
+        .add_collection(
+            &defra_core::RequestContext::ambient(),
+            &format!(
+                r#"type Article {{
+                    body: String @chunk(maxChars: 64)
+                    body_v: [Float32!] @embedding(fields: ["body"], provider: "openai", model: "m", url: "{url}")
+                }}"#
+            ),
+        )
+        .await
+        .unwrap();
+}
+
+async fn add_article(node: &Node) {
+    let mut doc = Document::new(node.db.require_collection("Article").unwrap().schema_arc());
+    doc.set("body", NormalValue::String("One paragraph.".into()))
+        .unwrap();
+    AutoCommitMutator::new(Arc::clone(&node.db))
+        .create("Article", doc)
+        .await
+        .unwrap();
+}
+
+/// A model that takes every request and answers none holds up no local work,
+/// and its wait is no failure of the index.
+#[test]
+#[mantra_macros::req_test("defra.chunk.embed.deferred.local_work")]
+fn a_model_that_hangs_holds_up_no_deferred_index() {
+    on_pool(|| async {
+        let hanging = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", hanging.local_addr().unwrap());
+        let node = Node::open(NO_SWEEP).await;
+        embedded_articles(&node, &url).await;
+        add_article(&node).await;
+        let asked = std::thread::spawn(move || hanging.accept().map(|(stream, _)| stream));
+        let start = Instant::now();
+        while !asked.is_finished() && start.elapsed() < WAIT {
+            pause().await;
+        }
+        assert!(asked.is_finished(), "the model was asked");
+        let id = node.create(1).await;
+
+        node.increment(&id, &["count"], 4).await;
+
+        assert!(node.settles(node.by_count, 1, 5).await);
+        assert_eq!(node.status(), KindStatus::default());
+        let status = node.db.embedding_status("Article__body_chunk").await;
+        assert_eq!(status.unwrap().pending, 1, "the model still holds it up");
+    });
+}
+
+/// A deferred index that fails holds up no chunk, and its failure is none of
+/// the chunks'.
+#[test]
+#[mantra_macros::req_test("defra.chunk.embed.deferred.local_work")]
+fn a_failing_index_holds_up_no_chunk_vector() {
+    on_pool(|| async {
+        let model = crate::common::http::HttpServer::start(
+            &["/embeddings"],
+            |_| serde_json::json!({ "data": [{ "index": 0, "embedding": [1.0, 0.0] }] }),
+        );
+        let node = Node::open(NO_SWEEP).await;
+        let id = node.create(1).await;
+        node.owe_silently(node.by_count, POISON).await;
+        node.increment(&id, &["count"], 4).await;
+        assert!(node.status_until(|status| status.failing).await.failing);
+        embedded_articles(&node, &model.url()).await;
+
+        add_article(&node).await;
+
+        let start = Instant::now();
+        let mut status = node
+            .db
+            .embedding_status("Article__body_chunk")
+            .await
+            .unwrap();
+        while status.pending > 0 && start.elapsed() < WAIT {
+            pause().await;
+            status = node
+                .db
+                .embedding_status("Article__body_chunk")
+                .await
+                .unwrap();
+        }
+        assert_eq!(status, db::chunk::embed::EmbeddingStatus::default());
+        assert!(node.status().failing, "the index still fails");
+        let chunks = node.db.owed_work_status().kind(db::chunk::embed::KIND);
+        assert!(!chunks.failing, "{chunks:?}");
+    });
+}

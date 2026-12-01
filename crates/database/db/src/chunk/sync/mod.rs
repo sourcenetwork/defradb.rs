@@ -222,14 +222,15 @@ where
                 let owed = self.set_imported_vectors(&target, &mut doc, &hash)?;
                 docs.push((doc, hash, owed));
             }
-            missing.push((target, settled.delete, plan.encrypt, docs));
+            missing.push((target, settled, plan.encrypt, docs));
         }
         let mut written = Vec::new();
-        for (target, unneeded, encrypt, docs) in missing {
-            for doc_short_id in unneeded {
+        for (target, settled, encrypt, docs) in missing {
+            for doc_short_id in settled.delete {
                 written.extend(self.delete(&target, doc_short_id).await?);
             }
             let asks = crate::chunk::embed::asks(&self.db.remote_owed.requests, &target);
+            crate::chunk::embed::owe_kept(&target, &settled.kept, &asks).await?;
             for (doc, hash, owed) in docs {
                 written.push(
                     self.create(

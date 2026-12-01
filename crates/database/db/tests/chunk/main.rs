@@ -6,6 +6,8 @@ mod admin_ops;
 mod config;
 mod delete;
 mod embed_deferred;
+mod embed_error;
+mod embed_page;
 mod embedding;
 mod follow;
 mod guard;

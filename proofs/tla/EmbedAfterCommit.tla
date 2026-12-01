@@ -12,7 +12,9 @@
 \* OwedWork.tla, so here each chunk is on its own.) A peer gets the chunks
 \* first and their vectors later, as an ordinary update of each chunk, and
 \* never asks the model for them. Another node that wrote the very same
-\* article has the very same chunks, and may send its vector of one first.
+\* article has the very same chunks, and may send its vector of one first, or
+\* its chunk with no vector at all. Anyone can send a "vector" that is none: a
+\* null, or numbers of the wrong length.
 \*
 \* Who acts:
 \*   - the writer node: a request creates an article (one chunk, c1), a
@@ -26,7 +28,10 @@
 \*   - the model, which fails at most MaxFails times, a vector that can't be
 \*     stored included. A node with no model set up is a model that fails;
 \*   - another node that wrote the same article, whose vector of a chunk may
-\*     reach the writer at any time, once per chunk;
+\*     reach the writer at any time, once per chunk, and whose chunk c2, with no
+\*     vector, may reach the writer before the writer's own edit needs it;
+\*   - a forger, who sends both nodes a delta for c1 that is no vector. It
+\*     outranks a real one, so a node that takes it loses its vector;
 \*   - a crash of the writer, at most MaxCrash times, which wipes its memory;
 \*   - the peer, which receives the writer's chunk creates, deletes and vector
 \*     updates in any order.
@@ -34,7 +39,13 @@
 \* What must never happen:
 \*   - a live chunk without a vector that nothing will ever embed, because its
 \*     record was lost: kept only in memory, removed before the vector landed,
-\*     or dropped when the model failed (INV_NeverForgotten);
+\*     or dropped when the model failed; or was never written, because the edit
+\*     kept a chunk another node had sent without one. This counts the chunks a
+\*     write of this node made or kept: filling in the others is the sender's
+\*     job (INV_NeverForgotten);
+\*   - a node takes a delta that is no vector, whatever it already holds, so
+\*     two nodes that get the same deltas in another order disagree, and nothing
+\*     embeds the chunk again (INV_BadRefused);
 \*   - a chunk holds the vector of some other text, for example the text now
 \*     at its old place in the article after a newer edit moved it
 \*     (INV_VectorIsItsText);
@@ -55,6 +66,10 @@
 \*   crates/database/db/src/chunk/sync/write.rs   ChunkWrites::create (the chunk is
 \*                                                written without its vector and its
 \*                                                record goes in the same transaction)
+\*   crates/database/db/src/chunk/sync/mod.rs     ChunkWrites::sync_chunks, and
+\*   crates/database/db/src/chunk/embed/kept.rs   owe_kept (InsertFront owes the kept chunks;
+\*                                                a vector it finds is read validated, so the
+\*                                                decision holds at commit)
 \*   crates/database/db/src/chunk/embed/plan.rs   plan (Plan)
 \*   crates/database/db/src/chunk/embed/ask.rs    ask (AskOk, AskFail)
 \*   crates/database/db/src/chunk/embed/apply.rs  apply, write (TxnRead, TxnCommit, WriteFail)
@@ -63,6 +78,9 @@
 \*   crates/database/db/src/chunk/guard.rs        check_chunk_merge (a peer takes a chunk
 \*                                                without a vector, and a later vector
 \*                                                update of it)
+\*   crates/database/db/src/merge/merge_handler/field_state.rs
+\*                                                merge_field_state, and
+\*   crates/database/db/src/chunk/guard.rs        check_vector_delta (Forged)
 \*   crates/database/db/src/merge/merge_handler/composite_persist.rs
 \*                                                persist_merged_document (a vector for a
 \*                                                deleted chunk is dropped)
@@ -83,7 +101,10 @@ CONSTANTS
   WriterOnly,         \* TRUE: only the writer owes a chunk its vector; FALSE: a peer that receives it owes it too
   PeerAcceptsVector,  \* TRUE: a peer takes a vector update of a chunk; FALSE: it refuses any change to a chunk
   PeerDropsOnDeleted, \* TRUE: a peer drops a vector for a chunk it deleted; FALSE: it stores it
+  OweKept,            \* TRUE: a write owes the chunks it keeps that have no vector; FALSE: only those it makes
+  RefuseBad,          \* "Delta": a delta that is no vector is refused | "Merged": only if the chunk holds a vector | "Never"
   OtherNode,          \* TRUE: another node wrote the same article and sends its vectors; FALSE: none did
+  Forger,             \* TRUE: someone sends deltas that are no vectors; FALSE: nobody does
   MaxFails,           \* how many times the model may fail
   MaxCrash            \* how many times the writer may crash
 
@@ -93,7 +114,9 @@ ASSUME KeepOnFailure \in BOOLEAN /\ RecheckInTxn \in BOOLEAN
 ASSUME ValidatedRecheck \in BOOLEAN /\ EmbedOwnText \in BOOLEAN
 ASSUME WriterOnly \in BOOLEAN /\ PeerAcceptsVector \in BOOLEAN
 ASSUME PeerDropsOnDeleted \in BOOLEAN /\ SkipIfVector \in BOOLEAN
-ASSUME OtherNode \in BOOLEAN
+ASSUME OtherNode \in BOOLEAN /\ OweKept \in BOOLEAN /\ Forger \in BOOLEAN
+\* A bad delta is judged in one of three ways.
+ASSUME RefuseBad \in {"Delta", "Merged", "Never"}
 \* The bounds are small counts.
 ASSUME MaxFails \in Nat /\ MaxCrash \in Nat
 
@@ -105,6 +128,10 @@ Txt == [c \in C |-> IF c = "c1" THEN "ta" ELSE "tb"]
 Texts == {"ta", "tb"}
 \* No vector, no text.
 None == "none"
+\* What a node holds that took a delta that is no vector. It outranks any vector.
+Bad == "bad"
+\* Whether a value is a vector.
+Real(v) == v \notin {None, Bad}
 \* The two nodes that may ask the model.
 Nodes == {"writer", "peer"}
 \* What the writer sends the peer: a chunk create, a chunk delete, or a vector update.
@@ -127,6 +154,8 @@ VARIABLES
   dhas,      \* dhas[c]: whether the chunk held a vector when the write-back read it
   theirs,    \* the chunks the other node has sent its vector of
   overwrote, \* the drain wrote over a vector a chunk already held
+  mine,      \* the chunks a write of the writer made or kept
+  forged,    \* the nodes the forger's delta reached
   asked,     \* every model call made, as <<node, chunk>>
   fails,     \* how many times the model has failed
   crashes,   \* how many times the writer has crashed
@@ -137,10 +166,10 @@ VARIABLES
   refused    \* the peer refused a vector update
 
 vars == <<art, ptext, recPos, wState, wVec, pendD, pendM, dst, dtext, dread,
-          dhas, theirs, overwrote, asked, fails, crashes, msgs, pState, pVec, pPend, refused>>
+          dhas, theirs, overwrote, mine, forged, asked, fails, crashes, msgs, pState, pVec, pPend, refused>>
 
-\* What only the other node and the write-back touch.
-others == <<dhas, theirs, overwrote>>
+\* What only the other node, the forger, the edits and the write-back touch.
+others == <<dhas, theirs, overwrote, mine, forged>>
 
 \* The states a chunk document can be in.
 DocStates == {"none", "live", "deleted"}
@@ -156,7 +185,7 @@ TypeOK ==
   \* each chunk is in one state on each node;
   /\ wState \in [C -> DocStates] /\ pState \in [C -> DocStates]
   \* each chunk holds a vector or none on each node;
-  /\ wVec \in [C -> Texts \cup {None}] /\ pVec \in [C -> Texts \cup {None}]
+  /\ wVec \in [C -> Texts \cup {None, Bad}] /\ pVec \in [C -> Texts \cup {None, Bad}]
   \* records are sets of chunks;
   /\ pendD \subseteq C /\ pendM \subseteq C /\ pPend \subseteq C
   \* the drain is at one stage per chunk, with the text it planned and the state it read;
@@ -165,6 +194,8 @@ TypeOK ==
   /\ dread \in [C -> DocStates]
   \* what the write-back saw of the vector, whose vectors came, and the flag;
   /\ dhas \in [C -> BOOLEAN] /\ theirs \subseteq C /\ overwrote \in BOOLEAN
+  \* the chunks this node's writes used, and whom the forger reached;
+  /\ mine \subseteq C /\ forged \subseteq Nodes
   \* model calls name a node and a chunk;
   /\ asked \subseteq Nodes \X C
   \* the counts stay in their bounds;
@@ -191,20 +222,29 @@ Init ==
   /\ dread = [c \in C |-> "none"]
   \* the other node has sent nothing, and nothing was written over,
   /\ dhas = [c \in C |-> FALSE] /\ theirs = {} /\ overwrote = FALSE
+  \* no write used a chunk, and the forger sent nothing,
+  /\ mine = {} /\ forged = {}
   \* nobody has asked the model, nothing failed or crashed,
   /\ asked = {} /\ fails = 0 /\ crashes = 0
   \* nothing in flight, nothing refused.
   /\ msgs = {} /\ refused = FALSE
 
-\* The writer commits new chunks `new`: live, no vector, owed, and sent to the
-\* peer. The record goes in the same transaction, or (the bug) in memory.
-MakeChunks(new) ==
+\* The writer commits a text that uses the chunks `used`. Those it lacks are
+\* made: live, no vector, owed, and sent to the peer. Those it has, its own or
+\* another node's, are kept, and owed if they hold no vector, or (the bug) not.
+\* The record goes in the same transaction, or (the bug) in memory.
+UseChunks(used) ==
+  LET new == {c \in used : wState[c] = "none"}             \* the chunks it makes
+      bare == {c \in used \ new : wState[c] = "live" /\ ~Real(wVec[c])}   \* kept ones with no vector
+      owes == IF OweKept THEN new \cup bare ELSE new IN     \* those the write owes
   \* the new chunks are live on the writer,
   /\ wState' = [c \in C |-> IF c \in new THEN "live" ELSE wState[c]]
+  \* every used chunk is the writer's business now,
+  /\ mine' = mine \cup used
   \* the durable record commits with them,
-  /\ pendD' = IF PendInCreateTxn THEN pendD \cup new ELSE pendD
+  /\ pendD' = IF PendInCreateTxn THEN pendD \cup owes ELSE pendD
   \* or only memory holds it,
-  /\ pendM' = IF PendInCreateTxn THEN pendM ELSE pendM \cup new
+  /\ pendM' = IF PendInCreateTxn THEN pendM ELSE pendM \cup owes
   \* and the creates go to the peer.
   /\ msgs' = msgs \cup {<<"create", c, None>> : c \in new}
 
@@ -218,11 +258,12 @@ CreateArticle ==
   \* and its first place is noted.
   /\ recPos' = [recPos EXCEPT !["c1"] = 1]
   \* The chunk commits without waiting for the model.
-  /\ MakeChunks({"c1"})
-  /\ UNCHANGED others /\ UNCHANGED <<wVec, dst, dtext, dread, asked, fails, crashes, pState, pVec, pPend, refused>>
+  /\ UseChunks({"c1"})
+  /\ UNCHANGED <<dhas, theirs, overwrote, forged>> /\ UNCHANGED <<wVec, dst, dtext, dread, asked, fails, crashes, pState, pVec, pPend, refused>>
 
-\* A request inserts a paragraph at the front: a new chunk c2 at place 1. c1
-\* is kept, with its vector if it has one, one place down.
+\* A request inserts a paragraph at the front: chunk c2 at place 1, made now
+\* or kept if another node sent it before. c1 is kept, with its vector if it
+\* has one, one place down.
 InsertFront ==
   \* only after the create, and only once;
   /\ art = "v1"
@@ -231,9 +272,9 @@ InsertFront ==
   /\ ptext' = <<"c2", "c1">>
   \* and c2's first place is 1.
   /\ recPos' = [recPos EXCEPT !["c2"] = 1]
-  \* Only the new chunk is written and owed.
-  /\ MakeChunks({"c2"})
-  /\ UNCHANGED others /\ UNCHANGED <<wVec, dst, dtext, dread, asked, fails, crashes, pState, pVec, pPend, refused>>
+  \* Only a new chunk is written, and only one with no vector is owed.
+  /\ UseChunks({"c1", "c2"})
+  /\ UNCHANGED <<dhas, theirs, overwrote, forged>> /\ UNCHANGED <<wVec, dst, dtext, dread, asked, fails, crashes, pState, pVec, pPend, refused>>
 
 \* A request deletes the article. Every live chunk is deleted in the same
 \* transaction, and its vector and index entry go with it. Records stay: the
@@ -264,7 +305,7 @@ PlanText(c) ==
 Plan(c) ==
   \* an owed chunk the drain is not already on;
   /\ Owed(c) /\ dst[c] = "idle"
-  /\ IF wState[c] # "live" \/ (SkipIfVector /\ wVec[c] # None)
+  /\ IF wState[c] # "live" \/ (SkipIfVector /\ Real(wVec[c]))
        \* gone, or embedded already: drop its record, nothing to embed;
        THEN /\ pendD' = pendD \ {c} /\ pendM' = pendM \ {c}
             /\ UNCHANGED others /\ UNCHANGED <<dst, dtext>>
@@ -308,9 +349,9 @@ TxnRead(c) ==
   /\ dst[c] = "answered"
   \* it reads the chunk now, or (the bug) keeps what the plan saw: live, no vector.
   /\ dread' = [dread EXCEPT ![c] = IF RecheckInTxn THEN wState[c] ELSE "live"]
-  /\ dhas' = [dhas EXCEPT ![c] = RecheckInTxn /\ wVec[c] # None]
+  /\ dhas' = [dhas EXCEPT ![c] = RecheckInTxn /\ Real(wVec[c])]
   /\ dst' = [dst EXCEPT ![c] = "txn"]
-  /\ UNCHANGED <<theirs, overwrote>>
+  /\ UNCHANGED <<theirs, overwrote, mine, forged>>
   /\ UNCHANGED <<art, ptext, recPos, wState, wVec, pendD, pendM, dtext, asked, fails, crashes, msgs, pState, pVec, pPend, refused>>
 
 \* The write-back commits. If its read was validated and a delete or the other
@@ -321,7 +362,7 @@ TxnRead(c) ==
 TxnCommit(c) ==
   \* an open write-back;
   /\ dst[c] = "txn"
-  /\ IF RecheckInTxn /\ ValidatedRecheck /\ (wState[c] # dread[c] \/ (wVec[c] # None) # dhas[c])
+  /\ IF RecheckInTxn /\ ValidatedRecheck /\ (wState[c] # dread[c] \/ Real(wVec[c]) # dhas[c])
        \* a commit in between changed the chunk: abort and run again;
        THEN /\ dst' = [dst EXCEPT ![c] = "answered"]
             /\ UNCHANGED <<wVec, pendD, pendM, msgs, overwrote>>
@@ -333,15 +374,15 @@ TxnCommit(c) ==
                  THEN /\ wVec' = [wVec EXCEPT ![c] = dtext[c]]
                       /\ msgs' = msgs \cup {<<"vec", c, dtext[c]>>}
                       \* writing over a live chunk's vector is noted;
-                      /\ overwrote' = (overwrote \/ (wState[c] = "live" /\ wVec[c] # None))
+                      /\ overwrote' = (overwrote \/ (wState[c] = "live" /\ Real(wVec[c])))
                  \* gone or embedded already: nothing to write.
                  ELSE UNCHANGED <<wVec, msgs, overwrote>>
-  /\ UNCHANGED <<dhas, theirs>>
+  /\ UNCHANGED <<dhas, theirs, mine, forged>>
   /\ UNCHANGED <<art, ptext, recPos, wState, dtext, dread, asked, fails, crashes, pState, pVec, pPend, refused>>
 
-\* The write-back finds it can't store the vector. Nothing of the page is
-\* written, and the next page leaves the chunk out and writes the others. The
-\* chunk waits for a later turn, still owed, or (the bug) its record is dropped.
+\* The write-back finds it can't store the vector. Nothing of this chunk is
+\* written, and the page's others are (EmbedPage.tla). The chunk waits for a
+\* later turn, still owed, or (the bug) its record is dropped.
 WriteFail(c) ==
   \* an open write-back, while something may still fail;
   /\ dst[c] = "txn" /\ fails < MaxFails
@@ -354,6 +395,41 @@ WriteFail(c) ==
   /\ UNCHANGED others
   /\ UNCHANGED <<art, ptext, recPos, wState, wVec, dtext, dread, asked, crashes, msgs, pState, pVec, pPend, refused>>
 
+\* The other node's chunk c2 reaches the writer as a merge, with no vector,
+\* before the writer's own edit makes it. A merge owes nothing.
+TheirChunk ==
+  \* there is another node, the article has no such paragraph yet;
+  /\ OtherNode /\ art = "v1" /\ wState["c2"] = "none"
+  \* the chunk is live here, and nothing is owed for it,
+  /\ wState' = [wState EXCEPT !["c2"] = "live"]
+  \* and the peer is sent it too.
+  /\ msgs' = msgs \cup {<<"create", "c2", None>>}
+  /\ UNCHANGED others
+  /\ UNCHANGED <<art, ptext, recPos, wVec, pendD, pendM, dst, dtext, dread, asked, fails, crashes, pState, pVec, pPend, refused>>
+
+\* Whether a node that holds `v` takes a delta that is no vector. Judged on the
+\* delta alone it never does. The bug judges the chunk the delta leaves behind,
+\* so a node that holds no vector yet takes it, or judges nothing.
+Takes(v) == CASE RefuseBad = "Delta" -> FALSE
+              [] RefuseBad = "Merged" -> ~Real(v)
+              [] RefuseBad = "Never" -> TRUE
+
+\* The forger's delta for c1 reaches node n, once. A node that takes it holds
+\* no vector, and no real one replaces it, since it outranks them.
+Forged(n) ==
+  \* there is a forger, and n has not seen its delta;
+  /\ Forger /\ n \notin forged
+  /\ forged' = forged \cup {n}
+  /\ IF n = "writer"
+       \* the writer, which holds c1 live, takes it or refuses it;
+       THEN /\ wVec' = [wVec EXCEPT !["c1"] = IF wState["c1"] = "live" /\ Takes(@) THEN Bad ELSE @]
+            /\ UNCHANGED pVec
+       \* the peer does the same.
+       ELSE /\ pVec' = [pVec EXCEPT !["c1"] = IF pState["c1"] = "live" /\ Takes(@) THEN Bad ELSE @]
+            /\ UNCHANGED wVec
+  /\ UNCHANGED <<dhas, theirs, overwrote, mine>>
+  /\ UNCHANGED <<art, ptext, recPos, wState, pendD, pendM, dst, dtext, dread, asked, fails, crashes, msgs, pState, pPend, refused>>
+
 \* The other node's vector of a chunk reaches the writer as a merge. A live
 \* chunk takes it; a deleted one drops it. The peer gets it too.
 TheirVec(c) ==
@@ -362,10 +438,10 @@ TheirVec(c) ==
   /\ wState[c] # "none" /\ c \notin theirs
   /\ theirs' = theirs \cup {c}
   \* a live chunk now holds that vector,
-  /\ wVec' = [wVec EXCEPT ![c] = IF wState[c] = "live" THEN Txt[c] ELSE @]
+  /\ wVec' = [wVec EXCEPT ![c] = IF wState[c] = "live" /\ @ # Bad THEN Txt[c] ELSE @]
   \* and the peer is sent it.
   /\ msgs' = msgs \cup {<<"vec", c, Txt[c]>>}
-  /\ UNCHANGED <<dhas, overwrote>>
+  /\ UNCHANGED <<dhas, overwrote, mine, forged>>
   /\ UNCHANGED <<art, ptext, recPos, wState, pendD, pendM, dst, dtext, dread, asked, fails, crashes, pState, pVec, pPend, refused>>
 
 \* The writer crashes and restarts. Its memory is gone: memory records and
@@ -419,7 +495,7 @@ RecvVec(c, v) ==
        ELSE IF PeerAcceptsVector
          \* live or not yet seen: the chunk is live with its vector;
          THEN /\ pState' = [pState EXCEPT ![c] = "live"]
-              /\ pVec' = [pVec EXCEPT ![c] = v]
+              /\ pVec' = [pVec EXCEPT ![c] = IF @ = Bad THEN Bad ELSE v]
               /\ UNCHANGED refused
          \* the old check refuses a chunk that changes.
          ELSE /\ refused' = TRUE
@@ -446,7 +522,8 @@ PeerNext ==
   \/ \E c \in C, v \in Texts : RecvVec(c, v)
 
 \* Any step of any node.
-Next == WriterNext \/ PeerNext \/ \E c \in C : TheirVec(c)
+Next == WriterNext \/ PeerNext \/ TheirChunk
+        \/ (\E c \in C : TheirVec(c)) \/ (\E n \in Nodes : Forged(n))
 
 \* Safety only.
 Spec == Init /\ [][Next]_vars
@@ -463,18 +540,21 @@ Fairness ==
 \* Safety and the promise that the drain and the peer keep going.
 SpecLive == Init /\ [][Next]_vars /\ Fairness
 
-\* A live chunk on the writer that has no vector yet is still owed: by a
-\* record on disk or in memory, or by the drain holding it right now.
+\* A live chunk the writer's writes use that has no vector yet is still owed:
+\* by a record on disk or in memory, or by the drain holding it right now.
 INV_NeverForgotten ==
-  \A c \in C : (wState[c] = "live" /\ wVec[c] = None) => (Owed(c) \/ dst[c] # "idle")
+  \A c \in mine : (wState[c] = "live" /\ ~Real(wVec[c])) => (Owed(c) \/ dst[c] # "idle")
+
+\* No node ever holds a delta that is no vector.
+INV_BadRefused == \A c \in C : wVec[c] # Bad /\ pVec[c] # Bad
 
 \* A chunk's vector, on either node, is the vector of its own text.
 INV_VectorIsItsText ==
-  \A c \in C : wVec[c] \in {None, Txt[c]} /\ pVec[c] \in {None, Txt[c]}
+  \A c \in C : wVec[c] \in {None, Bad, Txt[c]} /\ pVec[c] \in {None, Bad, Txt[c]}
 
 \* Only a live chunk holds a vector, on either node.
 INV_NoVectorOnDeleted ==
-  \A c \in C : (wVec[c] # None => wState[c] = "live") /\ (pVec[c] # None => pState[c] = "live")
+  \A c \in C : (Real(wVec[c]) => wState[c] = "live") /\ (Real(pVec[c]) => pState[c] = "live")
 
 \* Only the writer asks the model.
 INV_OnlyWriterAsks ==

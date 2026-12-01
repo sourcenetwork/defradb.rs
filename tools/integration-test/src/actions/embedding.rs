@@ -24,6 +24,10 @@ pub const MODEL_CAPTURE: &str = "embeddingModel";
 /// The path under which the model answers every vector moved by the number
 /// after it in each dimension, as another model would answer the same text.
 const SHIFT_PATH: &str = "/shift/";
+/// The capture an `@embedding` directive takes the arguments of a model from
+/// that takes every request and answers none.
+pub const HANGING_CAPTURE: &str = "embeddingHanging";
+const HANG_PATH: &str = "/hang";
 const SEEN_CAPTURE: &str = "embeddingSeen";
 
 /// The longest a held request waits for its release, and a step for a request.
@@ -115,6 +119,17 @@ fn hold(name: &str) {
     });
 }
 
+/// Answers `status` with a body that repeats what it was sent, as some
+/// providers do.
+fn refuse(stream: &mut TcpStream, status: &str, texts: &[String], key: &str) {
+    let body = json!({ "error": format!("cannot embed {texts:?} for {key}") }).to_string();
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+}
+
 /// Whether `texts` holds a text with a part `marked` names for the model.
 fn is_marked(marked: &Atom<Vec<(String, String)>>, name: &str, texts: &[String]) -> bool {
     marked
@@ -137,11 +152,19 @@ fn answer(mut stream: TcpStream) {
         .and_then(|rest| rest.split('/').next())
         .and_then(|shift| shift.parse::<f64>().ok())
         .unwrap_or(0.0);
+    let hangs = line
+        .split_whitespace()
+        .nth(1)
+        .is_some_and(|path| path.starts_with(HANG_PATH));
     line.clear();
+    let mut key = String::new();
     while reader.read_line(&mut line).is_ok_and(|read| read > 0) {
         let header = line.trim().to_ascii_lowercase();
         if header.is_empty() {
             break;
+        }
+        if let Some(value) = header.strip_prefix("authorization:") {
+            key = value.trim().to_owned();
         }
         if let Some(value) = header.strip_prefix("content-length:") {
             length = value.trim().parse().unwrap_or(0);
@@ -158,19 +181,17 @@ fn answer(mut stream: TcpStream) {
         Value::String(text) => vec![text.clone()],
         other => serde_json::from_value(other.clone()).unwrap_or_default(),
     };
+    if hangs {
+        std::thread::sleep(HOLD_TIMEOUT);
+        return;
+    }
     if model().failing.load_clone().contains(&name) {
-        let _ = write!(
-            stream,
-            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-        );
+        refuse(&mut stream, "500 Internal Server Error", &texts, &key);
         return;
     }
     hold(&name);
     if is_marked(&model().refused, &name, &texts) {
-        let _ = write!(
-            stream,
-            "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-        );
+        refuse(&mut stream, "400 Bad Request", &texts, &key);
         return;
     }
     model().requests.rcu(|requests| {
@@ -255,6 +276,13 @@ impl Op for EmbeddingModel {
                 EMBEDDING_CAPTURE.to_owned(),
                 json!(format!(
                     r#"provider: "openai", model: "{name}", url: "{}""#,
+                    model.url
+                )),
+            );
+            state.captures.insert(
+                HANGING_CAPTURE.to_owned(),
+                json!(format!(
+                    r#"provider: "openai", model: "{name}", url: "{}{HANG_PATH}""#,
                     model.url
                 )),
             );

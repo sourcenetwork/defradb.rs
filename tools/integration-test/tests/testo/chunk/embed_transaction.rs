@@ -1,13 +1,13 @@
 //! An explicit transaction's chunks are embedded once it commits
-//! (`defra.chunk.embed.transaction`, `defra.chunk.embed.transaction_discard`).
+//! (`defra.chunk.embed.transaction` and its siblings).
 
-use integration_test::actions::{Actions, Request, TxnBegin, TxnCommit, TxnDiscard};
+use integration_test::actions::{Actions, AddCollection, Request, TxnBegin, TxnCommit, TxnDiscard};
 use integration_test::test_case::TestCase;
 use serde_json::json;
 
 use super::embed_support::{
-    add_embedded_collection, chunks_have_vectors, chunks_of, embedding_input, embedding_status,
-    model_embedded, vectors_written,
+    add_embedded_collection, article_schema, chunks_have_vectors, chunks_of, embedding_input,
+    embedding_status, model_embedded, vectors_written,
 };
 use super::support::{add_article, body, gql, no_chunks};
 
@@ -70,6 +70,60 @@ fn a_discarded_transaction_leaves_nothing_owed() {
         vectors_written(None),
         model_embedded(&[embedding_input(&later[0])]),
         chunks_have_vectors(&later, None),
+    ])
+    .execute();
+}
+
+/// Adds an article for each ISBN, with one paragraph about `topic`, in the transaction.
+fn add_with_isbns(isbns: &[&str], topic: &str, expected_error: Option<&str>) -> Actions {
+    let inputs: Vec<String> = isbns
+        .iter()
+        .enumerate()
+        .map(|(i, isbn)| {
+            let body = gql(&body(1, topic));
+            format!(r#"{{title: "{i}", isbn: "{isbn}", body: "{body}"}}"#)
+        })
+        .collect();
+    Request {
+        request: format!(
+            "mutation {{ add_Article(input: [{}]) {{ _docID }} }}",
+            inputs.join(", ")
+        )
+        .into(),
+        txn: Some(0),
+        expected_error: expected_error.map(str::to_owned),
+        ..Default::default()
+    }
+    .into()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.embed.transaction_statement")]
+fn a_failed_statement_leaves_nothing_owed() {
+    let chunks = chunks_of(1, "engines");
+    TestCase::from_actions(vec![
+        model_embedded(&[]),
+        AddCollection {
+            sdl: article_schema(
+                None,
+                "dimensions: 3",
+                "isbn: String @index(unique: true)",
+                "",
+            ),
+            ..Default::default()
+        }
+        .into(),
+        TxnBegin::default().into(),
+        add_with_isbns(&["first"], "engines", None),
+        add_with_isbns(&["same", "same"], "rivers", Some("violates unique index")),
+        TxnCommit {
+            txn: 0,
+            ..Default::default()
+        }
+        .into(),
+        vectors_written(None),
+        model_embedded(&[embedding_input(&chunks[0])]),
+        chunks_have_vectors(&chunks, None),
     ])
     .execute();
 }

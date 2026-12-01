@@ -5,7 +5,7 @@ use std::sync::Arc;
 use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
 use regolith::sync::Atom;
 
-use super::{Requests, Target};
+use super::{Owed, Target};
 
 /// How one kind of owed work stands.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -103,22 +103,28 @@ pub(crate) fn failing(board: &Board, target: Target) -> Failing {
     }
 }
 
-/// The requests a commit made since, with what the task published.
-pub(crate) fn status(requests: &Requests, board: &Board) -> Status {
-    let view = board.load();
+/// The requests commits made since, with what each lane published.
+pub(crate) fn status<'a, I>(lanes: I) -> Status
+where
+    I: IntoIterator<Item = &'a Owed>,
+{
     let mut waiting: RapidHashSet<Target> = RapidHashSet::new();
-    waiting.extend(requests.asked());
-    waiting.extend(view.draining.iter().copied());
-    waiting.extend(view.failing.iter().map(|(target, _)| *target));
-    waiting.extend(view.seen.iter().map(|(target, _)| *target));
     let mut kinds: RapidHashMap<&'static str, KindStatus> = RapidHashMap::default();
+    let mut failing = Vec::new();
+    for lane in lanes {
+        let view = lane.board.load();
+        waiting.extend(lane.requests.asked());
+        waiting.extend(view.draining.iter().copied());
+        waiting.extend(view.failing.iter().map(|(target, _)| *target));
+        waiting.extend(view.seen.iter().map(|(target, _)| *target));
+        for (target, seen) in &view.seen {
+            kinds.entry(target.kind).or_default().items += seen;
+        }
+        failing.extend(view.failing.iter().cloned());
+    }
     for target in &waiting {
         kinds.entry(target.kind).or_default().waiting += 1;
     }
-    for (target, seen) in &view.seen {
-        kinds.entry(target.kind).or_default().items += seen;
-    }
-    let mut failing = view.failing.clone();
     failing.sort_by_key(|(target, _)| *target);
     for (target, error) in failing {
         let status = kinds.entry(target.kind).or_default();

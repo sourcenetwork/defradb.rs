@@ -7,6 +7,8 @@
 mod apply;
 mod ask;
 mod error;
+pub(crate) mod gone;
+mod kept;
 mod kind;
 mod pace;
 mod plan;
@@ -21,8 +23,8 @@ pub use error::Error;
 pub use kind::KIND;
 pub use status::EmbeddingStatus;
 
+pub(crate) use kept::owe_kept;
 pub(crate) use kind::{kind, target};
-pub(crate) use status::forget;
 
 use query::error::{QueryError, Result};
 

@@ -1,12 +1,11 @@
 //! What one page of a chunk collection's log owes, read on a snapshot.
 
+use std::sync::atomic::AtomicU32;
 use std::sync::Arc;
 
 use document::{Document, NormalValue};
 use query::prepared::PreparedInputMemo;
-use rapidhash::fast::RandomState;
 use rapidhash::{RapidHashMap, RapidHashSet};
-use regolith::sync::HopscotchMap;
 use schema::{VectorEmbeddingDescription, CHUNK_SOURCE_ID_FIELD};
 use storage::corekv::Store;
 use storage::keys::chunk_embed_log;
@@ -17,7 +16,7 @@ use crate::database::DB;
 use crate::event::emission::{FollowedParent, TxnBroadcaster};
 use crate::index::vector::engine::diskann::CodeCaches;
 use crate::merge::governance::LocalCommitRelease;
-use crate::owed::{first_page, Page, Planned, Requests, Worked};
+use crate::owed::{first_page, Page, PageSize, Planned, Requests, Worked};
 use crate::remote_inputs::Embedding;
 use crate::search::embedding::{embedding_input, MissingEmbeddingConfig};
 use crate::txn::DbTxn;
@@ -42,16 +41,20 @@ pub(crate) struct Plan {
     /// Chunks whose last try failed, carried untried until the retry.
     pub(crate) skipped: Vec<u64>,
     pub(crate) waiting: RapidHashMap<u64, Waiting>,
+    /// The chunks of `waiting`, oldest note first.
+    pub(crate) order: Vec<u64>,
+    /// Those the page did not get to ask for. They stay ahead of the failed.
+    pub(crate) untried: Vec<u64>,
+    /// How many chunks the first run of the transaction writes.
+    pub(crate) writes: usize,
+    /// How many times the transaction ran.
+    pub(crate) runs: AtomicU32,
     /// Why the chunks that got no vector got none.
     pub(crate) failed: RapidHashMap<u64, String>,
     /// The parents, by docID, as a filtered replicator decides their chunks.
     pub(crate) parents: RapidHashMap<String, FollowedParent>,
     pub(crate) host: Host,
-    pub(crate) refused: Refused,
 }
-
-/// Why the store refused a chunk's vector, by its collection and itself.
-pub(crate) type Refused = Arc<HopscotchMap<(u32, u64), String, RandomState>>;
 
 /// A chunk that waits for its vectors.
 pub(crate) struct Waiting {
@@ -100,7 +103,7 @@ impl Host {
 }
 
 impl Plan {
-    fn new(name: &str, short_id: u32, host: Host, refused: Refused) -> Self {
+    fn new(name: &str, short_id: u32, host: Host) -> Self {
         Self {
             name: name.to_string(),
             short_id,
@@ -110,23 +113,24 @@ impl Plan {
             done: Vec::new(),
             skipped: Vec::new(),
             waiting: RapidHashMap::default(),
+            order: Vec::new(),
+            untried: Vec::new(),
+            writes: MOST,
+            runs: AtomicU32::new(0),
             failed: RapidHashMap::default(),
             parents: RapidHashMap::default(),
             host,
-            refused,
         }
     }
 
-    /// Leaves out the chunks whose vectors the page before this one could not
-    /// store: it wrote nothing, and this one writes the others.
-    pub(crate) fn leave_out_refused(&mut self) {
-        let items: Vec<u64> = self.waiting.keys().copied().collect();
-        for item in items {
-            if let Some(why) = self.refused.remove(&(self.short_id, item)) {
-                self.waiting.remove(&item);
-                self.failed.insert(item, why);
+    /// Leaves `item` owed without its vectors, for the reason `why`.
+    pub(crate) fn give_up(&mut self, item: u64, why: String) {
+        if let Some(waiting) = self.waiting.get_mut(&item) {
+            for wanted in &mut waiting.vectors {
+                wanted.vector = None;
             }
         }
+        self.failed.insert(item, why);
     }
 
     /// Positions are dense from the head, so this is how many entries it takes.
@@ -141,12 +145,7 @@ impl Plan {
     }
 }
 
-pub(super) async fn plan<S>(
-    db: &DB<S>,
-    name: &str,
-    page: &Page,
-    refused: &Refused,
-) -> Result<Planned<Plan, Error>>
+pub(super) async fn plan<S>(db: &DB<S>, name: &str, page: &Page) -> Result<Planned<Plan, Error>>
 where
     S: Store + 'static,
 {
@@ -154,7 +153,7 @@ where
         return Ok(Planned::Nothing);
     };
     let snapshot = db.new_txn(true).await?;
-    let read = read(db, &snapshot, name, &collection, page, refused).await;
+    let read = read(db, &snapshot, name, &collection, page).await;
     let _ = snapshot.discard();
     let Some(plan) = read? else {
         return Ok(Planned::Nothing);
@@ -175,19 +174,19 @@ async fn read<S>(
     name: &str,
     collection: &Collection,
     page: &Page,
-    refused: &Refused,
 ) -> Result<Option<Plan>>
 where
     S: Store + 'static,
 {
     let short_id = collection.resolved_root_id();
     let datastore = snapshot.datastore()?;
-    let size = page.size.entries();
+    // The notes the page only carries do not use it up, so those behind them are reached.
+    let size = (page.size.entries() + page.skip.len()).min(PageSize::LARGEST);
     let entries = first_page(&datastore, &chunk_embed_log(short_id), size).await?;
     let Some((first, _)) = entries.first() else {
         return Ok(None);
     };
-    let mut plan = Plan::new(name, short_id, Host::of(db)?, Arc::clone(refused));
+    let mut plan = Plan::new(name, short_id, Host::of(db)?);
     plan.first = *first;
     plan.full = entries.len() >= size;
     let mut seen = RapidHashSet::default();
@@ -285,6 +284,7 @@ where
         }
     }
     plan.waiting.insert(item, Waiting { parent, vectors });
+    plan.order.push(item);
     Ok(())
 }
 

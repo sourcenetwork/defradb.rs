@@ -6,11 +6,13 @@
 //! that asks for it, on a sweep, and when a failing target's backoff is due
 //! (`proofs/tla/OwedWork.tla`). Each page is planned on a snapshot, prepared
 //! outside any transaction, then applied in one (`proofs/tla/OwedPage.tla`).
-//! Kinds whose pages wait on the network run in a lane of their own, with its
-//! own requests and status, so a slow remote never holds up local work.
+//! Kinds whose pages wait on the network run in lanes of their own, one per
+//! target, each with its own requests and status, so a slow remote holds up
+//! neither local work nor another target (`proofs/tla/OwedLanes.tla`).
 //! A kind of work plugs in by implementing [`Kind`].
 
 mod backoff;
+mod crowd;
 mod drive;
 mod error;
 mod health;
@@ -34,6 +36,7 @@ pub use status::{KindStatus, Status};
 pub use target::Target;
 pub use timer::Timer;
 
+pub(crate) use crowd::Crowd;
 pub(crate) use drive::{Drive, Driven};
 pub(crate) use kind::{Kind, Page, Planned, Worked};
 pub(crate) use log::{first_page, position, waiting};
@@ -59,7 +62,7 @@ pub struct Owed {
 impl Owed {
     /// How each kind of owed work stands now.
     pub fn status(&self) -> Status {
-        status::status(&self.requests, &self.board)
+        status::status([self])
     }
 
     /// What the last tries of `target` left failing.

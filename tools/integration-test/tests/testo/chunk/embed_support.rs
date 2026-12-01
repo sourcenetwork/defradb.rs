@@ -79,9 +79,14 @@ pub fn embedding_status(expected: Value, node: Option<&str>) -> Actions {
 
 /// Waits until the embedding status of the chunks on `node` is `expected`.
 pub fn embedding_status_becomes(expected: Value, node: Option<&str>) -> Actions {
+    embedding_status_within(expected, EMBED_TIMEOUT_MILLIS, node)
+}
+
+/// [`embedding_status_becomes`], given up on after `millis`.
+pub fn embedding_status_within(expected: Value, millis: u64, node: Option<&str>) -> Actions {
     let mut common = on(node);
     common.eventually = Some(Eventually {
-        timeout_millis: Some(EMBED_TIMEOUT_MILLIS),
+        timeout_millis: Some(millis),
         ..Default::default()
     });
     status(expected, common)
@@ -151,6 +156,30 @@ pub fn chunks_have_no_vectors(chunks: &[String], node: Option<&str>) -> Actions 
         request: format!("query {{ {CHUNKS} {{ text body_v }} }}").into(),
         expected_data: json!({ CHUNKS: expected }),
         common,
+        ..Default::default()
+    }
+    .into()
+}
+
+/// Every chunk holds exactly `chunks`, each with the model's vector of its
+/// text but those whose text holds one of `without`, which have none.
+pub fn chunks_have_vectors_but(chunks: &[String], without: &[&str]) -> Actions {
+    let rows: Vec<Value> = chunks
+        .iter()
+        .map(
+            |text| match without.iter().any(|part| text.contains(part)) {
+                true => json!({ "text": text, "body_v": null }),
+                false => json!({ "text": text, "body_v": embedding_of(&embedding_input(text)) }),
+            },
+        )
+        .collect();
+    Request {
+        request: format!("query {{ {CHUNKS} {{ text body_v }} }}").into(),
+        expected_data: json!({ CHUNKS: rows }),
+        common: Common {
+            unordered: vec![format!("/data/{CHUNKS}")],
+            ..Default::default()
+        },
         ..Default::default()
     }
     .into()

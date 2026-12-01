@@ -8,6 +8,8 @@ use super::backoff::{delay, full, FIRST};
 use super::status::View;
 use super::{Failing, Owed, Target};
 
+#[path = "tests/lanes.rs"]
+mod lanes;
 #[path = "tests/passes.rs"]
 mod passes;
 

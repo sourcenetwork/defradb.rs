@@ -1,6 +1,5 @@
 //! How many chunks of a collection still wait for their vectors.
 
-use datastore::NamespaceView;
 use defra_core::RequestContext;
 use rapidhash::RapidHashSet;
 use serde::{Deserialize, Serialize};
@@ -10,7 +9,7 @@ use storage::keys::chunk_embed_log;
 use super::plan::without_vector;
 use crate::database::DB;
 use crate::error::{Error, Result};
-use crate::owed::{first_page, waiting, Failing};
+use crate::owed::{waiting, Failing};
 
 /// How many chunks the count reads before it lets the core's other tasks run.
 const YIELD_EVERY: u32 = 256;
@@ -87,20 +86,4 @@ where
             error: error.filter(|_| failing > 0),
         })
     }
-}
-
-/// Drops the records of the chunk collection `short_id`, deleted in this
-/// transaction: nothing lists a deleted collection, so no pass would.
-pub(crate) async fn forget(datastore: &NamespaceView, short_id: u32) -> Result<()> {
-    let log = chunk_embed_log(short_id);
-    let owed = first_page(datastore, &log, usize::MAX)
-        .await
-        .map_err(|e| Error::Other(e.to_string()))?;
-    let (Some((first, _)), Some((last, _))) = (owed.first(), owed.last()) else {
-        return Ok(());
-    };
-    datastore
-        .truncate_log(&log, *first..=*last)
-        .await
-        .map_err(Error::Storage)
 }

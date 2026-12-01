@@ -45,15 +45,42 @@ pub(super) enum Unbuilt {
 impl From<crate::error::Error> for Unbuilt {
     fn from(error: crate::error::Error) -> Self {
         match Error::from(error) {
-            error @ Error::Storage(_) => Self::Page(error),
+            Error::Storage(error) if fails_page(&error) => Self::Page(Error::Storage(error)),
             error => Self::Chunk(error.to_string()),
         }
     }
 }
 
+/// Whether the engine failed, which is no fault of the chunk's: its
+/// transaction may run again, or the store is in trouble.
+fn fails_page(error: &storage::Error) -> bool {
+    use storage::Error as E;
+    matches!(
+        error,
+        E::DiscardedTxn
+            | E::DBClosed
+            | E::TxnConflict
+            | E::TxnConflictDetails(_)
+            | E::TxnRetryExhausted(_)
+            | E::ReadOnlyTxn
+            | E::Io(_)
+            | E::Iterator(_)
+            | E::Backend(_)
+            | E::ProjectionPermissionDenied
+            | E::ProjectionAcpInput(_)
+    )
+}
+
 impl From<query::error::QueryError> for Unbuilt {
     fn from(error: query::error::QueryError) -> Self {
-        Self::Page(error.into())
+        use query::error::QueryError as E;
+        match error {
+            E::Storage(error) if fails_page(&error) => Self::Page(Error::Storage(error)),
+            error @ (E::TransactionConflict(_) | E::TransactionRetryExhausted(_)) => {
+                Self::Page(error.into())
+            }
+            error => Self::Chunk(error.to_string()),
+        }
     }
 }
 
@@ -157,7 +184,7 @@ impl Update {
             .await?;
         insert_computed_blocks(&txn.blockstore(), &txn.headstore(), &self.blocks, None)
             .await
-            .map_err(|e| Unbuilt::Page(query::error::QueryError::execution(e).into()))?;
+            .map_err(Unbuilt::Chunk)?;
         let block = self.blocks.block_result;
         register_block_doc_id_mappings(&systemstore, &block, &block.doc_id).await?;
         crate::event::updates::record(

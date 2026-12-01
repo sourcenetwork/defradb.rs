@@ -1,26 +1,33 @@
 /-!
-# ChunkEmbedPace: how many texts the model is asked for at once
+# ChunkEmbedPace: how many texts the model is asked for, and chunks written, at once
 
 The story, in plain words. A node asks an embedding model for the vectors of
-many chunks, some texts at once. Texts can come back without vectors: the model
-is down, it refuses one of them, or it can't answer that many in time. The
-node can't tell which, so it asks for half as many next, and the pass after it
-starts with the chunks past the ones that failed. When all are answered it
-asks for twice as many again, up to 1024 texts.
+many chunks, some texts at once. Texts can come back without vectors. Either
+the model is down, or it can't answer that many in time: the page stops, the
+next page asks for half as many, and starts behind the ones that failed. Or the
+model refuses one of the texts: the request is cut in two halves and each is
+asked for, down to the one text that is refused. When all are answered the node
+asks for twice as many again, up to 1024 texts. The vectors are written in one
+transaction. Each time an edit makes it lose, the next run writes half as many
+chunks.
 
 What must never happen:
 * a request asks for no text, or for more than 1024 (`answered_bounds`,
   `failed_bounds`), since an empty one would ask forever and a huge one would
   make one page, and its transaction, too large;
-* a text the model always refuses keeps its neighbours in the same failing
-  request forever: after ten failures in a row a request holds one text
+* a refused text is never found, or a text is lost on the way there: the two
+  halves are the request, and each is shorter than it (`halves_append`,
+  `halves_shorter`), so after ten of them a request holds one text
   (`ten_failures`);
-* that text then holds up the chunks behind it: the next pass starts past it,
-  still asks for every chunk, and asks for the failed one last
-  (`order_perm`, `failed_is_last`).
+* a text the model can't answer in time holds up the chunks behind it: the next
+  pass starts past it, still asks for every chunk, and asks for the failed one
+  last (`order_perm`, `failed_is_last`);
+* a transaction loses to edits forever: after ten lost runs it writes one chunk
+  (`ten_failures` again, as a lost run halves like a failed request).
 
-Rust anchors: `Pace::answered`, `Pace::failed` and `Pace::order` in
-`crates/database/db/src/chunk/embed/pace.rs`.
+Rust anchors: `Pace::answered`, `Pace::refused`, `Pace::down`, `Pace::order` and
+`Pace::lost` in `crates/database/db/src/chunk/embed/pace.rs`, and `halves` in
+`crates/database/db/src/chunk/embed/ask.rs`.
 -/
 
 namespace ChunkEmbedPace
@@ -75,29 +82,101 @@ theorem ten_failures (texts : Nat)
   simp only [failures, failed]
   omega
 
--- The order a pass asks in: the chunks past the failed one, then the rest.
+-- The two parts a refused request is asked for again in.
+def halves (texts : List Nat) : List Nat × List Nat :=
+  -- The first half of it, and the rest.
+  (texts.take (texts.length / 2), texts.drop (texts.length / 2))
+
+-- Promise: the two halves are the request, with no text lost or asked twice.
+theorem halves_append (texts : List Nat) :
+    -- One behind the other they are what they were cut from.
+    (halves texts).1 ++ (halves texts).2 = texts :=
+  -- Taking some and dropping as many splits a list.
+  List.take_append_drop _ _
+
+-- Promise: each half of a request of several texts has a text, and fewer.
+theorem halves_shorter (texts : List Nat)
+    -- Given a request of at least two texts,
+    (h : 2 ≤ texts.length) :
+    -- the first half is not empty and shorter than the request,
+    (1 ≤ (halves texts).1.length ∧ (halves texts).1.length < texts.length) ∧
+    -- and so is the second.
+    (1 ≤ (halves texts).2.length ∧ (halves texts).2.length < texts.length) := by
+  -- Their lengths are a half and what is left of it.
+  simp only [halves, List.length_take, List.length_drop]
+  -- The rest is about plain numbers.
+  omega
+
+-- The order a page asks in: the chunks past the last failed one, then those
+-- before it, then the failed one itself. A page without it asks from its head.
 def order (after : Nat) (items : List Nat) : List Nat :=
-  -- Chunks with a larger number first, the others behind them.
-  items.filter (fun item => after < item) ++ items.filter (fun item => !(after < item))
+  -- What the page holds from the failed chunk on.
+  match items.dropWhile (fun item => item ≠ after) with
+  -- It does not hold it: from the head.
+  | [] => items
+  -- It does: past it, and round.
+  | failed :: past => past ++ (items.takeWhile (fun item => item ≠ after) ++ [failed])
 
 -- Promise: the order leaves no chunk out and asks for none twice.
 theorem order_perm (after : Nat) (items : List Nat) :
     -- It is a rearrangement of the same chunks.
-    (order after items).Perm items :=
-  -- Splitting a list by a question and joining the halves only moves things.
-  List.filter_append_perm _ _
+    (order after items).Perm items := by
+  -- A page is what comes before the failed chunk, and the rest.
+  have cut := List.takeWhile_append_dropWhile (p := fun item => item ≠ after) (l := items)
+  -- Look at whether the page holds the failed chunk.
+  unfold order
+  split
+  -- It does not: the page as it is.
+  · exact List.Perm.refl _
+  -- It does: the two parts changed places,
+  · rename_i failed past found
+    -- put back together as the page,
+    rw [found] at cut
+    -- with the failed chunk moved from the front of one part to the end of the other.
+    calc past ++ (items.takeWhile (fun item => item ≠ after) ++ [failed])
+        = (past ++ items.takeWhile (fun item => item ≠ after)) ++ [failed] := by
+          rw [List.append_assoc]
+      _ |>.Perm ([failed] ++ (past ++ items.takeWhile (fun item => item ≠ after))) :=
+          List.perm_append_comm
+      _ = (failed :: past) ++ items.takeWhile (fun item => item ≠ after) := by simp
+      _ |>.Perm (items.takeWhile (fun item => item ≠ after) ++ (failed :: past)) :=
+          List.perm_append_comm
+      _ = items := cut
 
--- Promise: a chunk that failed is asked for after every chunk behind it.
-theorem failed_is_last (after item : Nat) (items : List Nat)
-    -- Given a chunk past the one that failed,
-    (h : item ∈ items) (past : after < item) :
-    -- it is in the first half, while the failed one never is.
-    item ∈ items.filter (fun x => after < x) ∧ after ∉ items.filter (fun x => after < x) := by
-  -- Membership in a filter is membership plus the question's answer.
-  constructor
-  -- The later chunk answers yes.
-  · simp [List.mem_filter, h, past]
-  -- The failed chunk is not past itself.
-  · simp [List.mem_filter]
+-- Promise: what a page holds from the failed chunk on starts with that chunk.
+theorem from_failed (after : Nat) (items : List Nat)
+    -- Given a page that holds it,
+    (h : after ∈ items) :
+    -- the rest of the page starts with it.
+    ∃ past, items.dropWhile (fun item => item ≠ after) = after :: past := by
+  -- Walk the page from its head.
+  induction items with
+  -- An empty page holds nothing.
+  | nil => cases h
+  -- Otherwise look at its first chunk.
+  | cons first rest walk =>
+    by_cases same : first = after
+    -- It is the failed one: the rest of the page is the past.
+    · exact ⟨rest, by simp [same]⟩
+    -- It is another one: the failed one is further on.
+    · have further : after ∈ rest := by
+        cases h with
+        | head => exact absurd rfl same
+        | tail _ found => exact found
+      obtain ⟨past, found⟩ := walk further
+      exact ⟨past, by rw [List.dropWhile_cons_of_pos (by simpa using same), found]⟩
+
+-- Promise: the chunk that failed is asked for last.
+theorem failed_is_last (after : Nat) (items : List Nat)
+    -- Given a page that holds it,
+    (h : after ∈ items) :
+    -- it is at the end of the order.
+    (order after items).getLast? = some after := by
+  -- What the page holds from the failed chunk on starts with that chunk,
+  obtain ⟨past, found⟩ := from_failed after items h
+  -- so the order ends with it.
+  unfold order
+  rw [found]
+  simp
 
 end ChunkEmbedPace

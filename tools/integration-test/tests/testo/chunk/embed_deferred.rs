@@ -441,7 +441,7 @@ fn a_text_the_model_refuses_holds_up_no_other_chunk() {
             json!({
                 "pending": 1,
                 "failing": 1,
-                "error": "embedding provider returned 400 Bad Request: ",
+                "error": "embedding provider returned 400 Bad Request",
             }),
             None,
         ),
