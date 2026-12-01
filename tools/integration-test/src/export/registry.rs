@@ -90,6 +90,7 @@ registry! {
     NewStreamNode => [v("stream.openNode")],
     OpenStream => [v("stream.open")],
     ReadKeptStream => [v("stream.readKept")],
+    UnblockStreamHandlers => [v("stream.unblockHandlers")],
     StartCliHub => [v("hub.startCli")],
     StopCliHub => [v("hub.stopCli")],
     AddCollection => [v("schema.addWithMetadata").all(&["expectedResults"]).renames(&[("expectedResults", "expectedData")]), v("schema.add")],

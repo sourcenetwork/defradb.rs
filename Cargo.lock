@@ -3384,6 +3384,7 @@ dependencies = [
  "regolith",
  "serde",
  "sha2 0.10.9",
+ "telemetry",
  "tracing",
  "uuid",
  "workers",
