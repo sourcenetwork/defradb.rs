@@ -5,8 +5,10 @@
 
 The native transaction API returns `Visible` when the requested access check succeeds.
 An actor holding the active node DAC bypass permission can distinguish a live document
-with a rejected access check (including a document without an ACP registration) as
-`Denied`. Other actors receive `Unknown` for both rejected access and missing rows.
+with a rejected access check as `Denied`. Other actors receive `Unknown` for both
+rejected access and missing rows. An unregistered live row follows the backend's
+access rules: a public row is `Visible` when the node permission also passes,
+while a rejected check follows the same disclosure rule as any other denial.
 Delegated read continues to use the ordinary query visibility gates.
 
 When the trusted host selects the local write-authority scope for a document access

@@ -151,14 +151,6 @@ where
                         });
                         continue;
                     }
-                    if !acp
-                        .is_doc_registered(&policy.id, &policy.resource_name, doc_id)
-                        .await
-                        .map_err(|error| QueryError::execution(error.to_string()))?
-                    {
-                        result.push(DocumentAccessDecision::Denied);
-                        continue;
-                    }
                     let decision = match (&named, document) {
                         (Some(permission), _) => {
                             named_access_decision(

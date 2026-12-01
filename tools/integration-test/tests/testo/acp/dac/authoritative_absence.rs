@@ -143,12 +143,12 @@ fn local_write_authority_discloses_absence_only_to_entitled_actors() {
             ObserveDocumentAccess {
                 local_authority: true,
                 doc_ids: ids.clone(),
-                ..observe("db", writer, json!(["Denied", "Denied", "NotFound"]))
+                ..observe("db", writer, json!(["Denied", "Visible", "NotFound"]))
             }
             .into(),
             ObserveDocumentAccess {
                 doc_ids: ids,
-                ..observe("db", writer, json!(["Denied", "Denied", "Unknown"]))
+                ..observe("db", writer, json!(["Denied", "Visible", "Unknown"]))
             }
             .into(),
         ],
@@ -160,25 +160,33 @@ fn local_write_authority_discloses_absence_only_to_entitled_actors() {
 #[test]
 #[mantra_macros::req_test("defra.acp.authoritative_absence")]
 fn peer_document_is_unknown_until_replication_makes_it_visible() {
+    let writer = NODE_IDENTITY_BASE + 2;
     let mut actions: Vec<ActionInstance<Actions>> = Vec::new();
-    for node in ["source", "replica"] {
+    for (node, capture) in [("source", "source_policy"), ("replica", "replica_policy")] {
         actions.push(
             NewNode {
                 network: true,
-                enable_signing: node == "replica",
+                database_dir: (node == "replica").then(String::new),
                 common: on(node),
                 ..Default::default()
             }
             .into(),
         );
-        actions.push(
-            AddCollection {
-                sdl: "type Users { name: String }".into(),
-                common: on(node),
-                ..Default::default()
-            }
-            .into(),
-        );
+        actions.push(policy(node, capture));
+        actions.push(collection(node, capture));
+    }
+    actions.extend([
+        add("replica", "replica private", 2, "private"),
+        Start {
+            enable_nac: true,
+            node_identity_seed: Some(2),
+            enable_signing: Some(true),
+            common: as_actor("replica", writer),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    for node in ["source", "replica"] {
         actions.push(
             WaitForPeersEvents {
                 start: true,
@@ -188,8 +196,9 @@ fn peer_document_is_unknown_until_replication_makes_it_visible() {
             .into(),
         );
     }
+    let ids = vec![Text::reference("doc"), Text::reference("private")];
     actions.extend([
-        add("source", "peer write", 2, "doc"),
+        add("source", "peer write", writer, "doc"),
         WaitForSync {
             doc_id: Some(Text::reference("doc")),
             common: Common {
@@ -200,14 +209,19 @@ fn peer_document_is_unknown_until_replication_makes_it_visible() {
         }
         .into(),
         ObserveDocumentAccess {
-            delegated_read: true,
-            ..observe("replica", 2, json!(["Unknown"]))
+            doc_ids: ids.clone(),
+            ..observe("replica", writer, json!(["Unknown", "Denied"]))
+        }
+        .into(),
+        ObserveDocumentAccess {
+            doc_ids: ids.clone(),
+            ..observe("replica", 3, json!(["Unknown", "Unknown"]))
         }
         .into(),
         AddReplicator {
             target: "replica".into(),
             collections: vec!["Users".into()],
-            common: on("source"),
+            common: as_actor("source", 2),
             ..Default::default()
         }
         .into(),
@@ -219,8 +233,8 @@ fn peer_document_is_unknown_until_replication_makes_it_visible() {
         }
         .into(),
         ObserveDocumentAccess {
-            delegated_read: true,
-            ..observe("replica", 2, json!(["Visible"]))
+            doc_ids: ids,
+            ..observe("replica", writer, json!(["Visible", "Denied"]))
         }
         .into(),
     ]);

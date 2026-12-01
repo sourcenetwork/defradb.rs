@@ -35,10 +35,15 @@ theorem replica_missing (disclose : Bool) :
     answer false disclose false none = .unknown := by
   rfl
 
--- An entitled actor can distinguish an unregistered live row from a missing one.
+-- An entitled actor can distinguish a rejected live row from a missing one.
 theorem authority_distinguishes :
     answer true true true (some false) = .denied ∧
     answer true true false none = .notFound := by
   exact ⟨rfl, rfl⟩
+
+-- A live row that passes the backend check is visible, even without registration.
+theorem public_live_row_visible (authority disclose : Bool) :
+    answer authority disclose true (some true) = .visible := by
+  rfl
 
 end AuthoritativeAbsence

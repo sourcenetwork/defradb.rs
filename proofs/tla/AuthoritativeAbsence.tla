@@ -9,12 +9,13 @@ CONSTANT Fault
 VARIABLES authority, disclose, peer, live, readable, answer
 \* This tuple represents the complete state.
 vars == <<authority, disclose, peer, live, readable, answer>>
-\* The request can target the writer or a replica. The row starts missing.
+\* A local row may already exist; a peer row is initially still in flight.
 Init == /\ authority \in BOOLEAN
         /\ disclose \in BOOLEAN
         /\ peer \in BOOLEAN
         /\ ~(authority /\ peer)
-        /\ live = FALSE
+        /\ live \in BOOLEAN
+        /\ (peer => ~live)
         /\ readable \in BOOLEAN
         /\ answer = "pending"
 \* A row written by a peer can become live after replication.

@@ -386,22 +386,59 @@ fn lean_project() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../proofs/lean")
 }
 
-fn modeled_access(mode: &str, facts: [bool; 13]) -> super::DocumentAccessDecision {
+fn fact_arg(value: bool) -> &'static str {
+    if value {
+        "1"
+    } else {
+        "0"
+    }
+}
+
+fn modeled_access(mode: &str, facts: [bool; 14]) -> super::DocumentAccessDecision {
+    run_access_oracle(
+        "AccessOracle.lean",
+        [mode].into_iter().chain(facts.map(fact_arg)),
+    )
+}
+
+fn modeled_authoritative_absence(
+    authority: bool,
+    disclosure: bool,
+    presence: bool,
+    access: Option<bool>,
+) -> super::DocumentAccessDecision {
+    run_access_oracle(
+        "AuthoritativeAbsenceOracle.lean",
+        [
+            fact_arg(authority),
+            fact_arg(disclosure),
+            fact_arg(presence),
+            access.map_or("none", fact_arg),
+        ],
+    )
+}
+
+fn run_access_oracle<'argument, A>(oracle: &str, args: A) -> super::DocumentAccessDecision
+where
+    A: IntoIterator<Item = &'argument str>,
+{
     let output = std::process::Command::new("lake")
         .current_dir(lean_project())
-        .args(["env", "lean", "--run", "AccessOracle.lean", mode])
-        .args(facts.map(|value| if value { "1" } else { "0" }))
+        .args(["env", "lean", "--run", oracle])
+        .args(args)
         .output()
         .expect("run Lean access owner");
     assert!(
         output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+        "{oracle}: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
     );
     match String::from_utf8(output.stdout).unwrap().trim() {
-        "allowed" => super::DocumentAccessDecision::Visible,
-        "denied" => super::DocumentAccessDecision::Unknown,
-        "unavailable" => super::DocumentAccessDecision::Unknown,
+        "allowed" | "visible" => super::DocumentAccessDecision::Visible,
+        "denied" => super::DocumentAccessDecision::Denied,
+        "notFound" => super::DocumentAccessDecision::NotFound,
+        "unknown" => super::DocumentAccessDecision::Unknown,
         other => panic!("unexpected Lean access result: {other}"),
     }
 }
@@ -417,51 +454,60 @@ fn unified_access_matches_lean_and_validates_authority_at_commit() {
     let hidden = modeled_access(
         "read",
         [
-            true, true, true, true, true, true, false, true, true, true, true, false, false,
+            true, true, true, true, true, true, false, true, true, true, true, false, false, false,
         ],
     );
     let visible = modeled_access(
         "read",
         [
-            true, true, true, true, true, true, true, true, true, true, true, false, false,
+            true, true, true, true, true, true, true, true, true, true, true, false, false, false,
         ],
     );
     let denied_node = modeled_access(
         "named",
         [
-            true, true, true, true, false, false, false, true, true, true, true, false, true,
+            true, true, true, true, false, false, false, true, true, true, true, false, true, false,
         ],
     );
     let denied_dac = modeled_access(
         "named",
         [
-            true, true, true, true, false, false, false, true, true, true, true, true, false,
+            true, true, true, true, false, false, false, true, true, true, true, true, false, false,
         ],
     );
     let allowed = modeled_access(
         "named",
         [
-            true, true, true, true, false, false, false, true, true, true, true, true, true,
+            true, true, true, true, false, false, false, true, true, true, true, true, true, false,
         ],
     );
     let missing = modeled_access(
         "named",
         [
-            true, true, true, true, false, false, false, false, true, true, true, true, true,
+            true, true, true, true, false, false, false, false, true, true, true, true, true, false,
         ],
     );
     let unregistered = modeled_access(
         "named",
         [
-            true, true, true, true, false, false, false, true, false, true, true, true, true,
+            true, true, true, true, false, false, false, true, false, true, true, true, false, true,
         ],
     );
     let inactive = modeled_access(
         "named",
         [
-            true, true, true, true, false, false, false, true, true, true, false, true, true,
+            true, true, true, true, false, false, false, true, true, true, false, true, true, false,
         ],
     );
+    let denied_document = modeled_authoritative_absence(false, true, true, Some(false));
+    let ordinary_missing = modeled_authoritative_absence(false, true, false, None);
+    let public_document = modeled_authoritative_absence(true, true, true, Some(true));
+    let authoritative_missing = modeled_authoritative_absence(true, true, false, None);
+    let masked_denial = modeled_authoritative_absence(true, false, true, Some(false));
+    let masked_missing = modeled_authoritative_absence(true, false, false, None);
+    assert_eq!(denied_document, super::DocumentAccessDecision::Denied);
+    assert_eq!(public_document, super::DocumentAccessDecision::Visible);
+    assert_eq!(unregistered, super::DocumentAccessDecision::Denied);
     workers::block_on(async {
         let _serial = super::tests::SIGNING_STORE_GUARD.lock().await;
         let key = crypto::generate_ed25519().unwrap();
@@ -562,6 +608,27 @@ fn unified_access_matches_lean_and_validates_authority_at_commit() {
         let nac = node.nac_manager().clone();
         let caller = db::NacCaller { identity: Some(Did::new(&owner).unwrap()), node: Some(Did::new(&owner).unwrap()) };
         node.on_acp(move || async move { nac.re_enable_as(&caller).await.map_err(crate::Error::NacInit)?; Ok(()) }).await.unwrap();
+        let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
+        let scoped_update = DocumentAccessMode::AuthoritativeDocument {
+            permission: acp::DocumentPermission::Update,
+            node_permission: NodePermission::DocumentRead,
+        };
+        assert_eq!(node.with_transaction(txn).observe_document_access("Users", &ids, subject.clone(), scoped_update).await.unwrap(), [masked_denial, masked_missing]);
+        node.with_transaction(txn).discard().await.unwrap();
+        let nac = node.nac_manager().clone();
+        let owner_did = Did::new(&owner).unwrap();
+        let actor_did = subject.clone();
+        node.on_acp(move || async move {
+            nac.add_permission_grant(&owner_did, &actor_did, NodePermission::DacBypass).await.map_err(crate::Error::NacInit)?;
+            Ok(())
+        }).await.unwrap();
+        let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
+        let document = DocumentAccessMode::Document {
+            permission: acp::DocumentPermission::Update,
+            node_permission: NodePermission::DocumentRead,
+        };
+        assert_eq!(node.with_transaction(txn).observe_document_access("Users", &ids, subject.clone(), document).await.unwrap(), [denied_document, ordinary_missing]);
+        node.with_transaction(txn).discard().await.unwrap();
         let acp = node.document_acp();
         let policy_to_clear = policy.clone();
         let id_to_clear = doc.clone();
@@ -574,9 +641,9 @@ fn unified_access_matches_lean_and_validates_authority_at_commit() {
         };
         assert_eq!(
             node.with_transaction(txn)
-                .observe_document_access("Users", &ids, Did::new(&owner).unwrap(), authoritative)
+                .observe_document_access("Users", &ids, subject.clone(), authoritative)
                 .await.unwrap(),
-            [super::DocumentAccessDecision::Denied, super::DocumentAccessDecision::NotFound]
+            [public_document, authoritative_missing]
         );
         node.with_transaction(txn).discard().await.unwrap();
         let acp = node.document_acp();
@@ -607,7 +674,7 @@ fn unified_named_access_follows_parent_and_conflicts_on_parent_revoke() {
     let allowed = modeled_access(
         "named",
         [
-            true, true, true, true, false, false, false, true, true, true, true, true, true,
+            true, true, true, true, false, false, false, true, true, true, true, true, true, false,
         ],
     );
     workers::block_on(async {

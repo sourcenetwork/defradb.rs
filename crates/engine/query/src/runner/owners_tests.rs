@@ -69,6 +69,7 @@ fn unified_access_rejects_or_reports_unavailable_without_bound_acp() {
                 "1",
                 "1",
                 "1",
+                "1",
             ])
             .output()
             .expect("run Lean access owner");
@@ -80,7 +81,7 @@ fn unified_access_rejects_or_reports_unavailable_without_bound_acp() {
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
     };
     let expected_named = match oracle("named").as_str() {
-        "unavailable" => DocumentAccessDecision::Unknown,
+        "unknown" => DocumentAccessDecision::Unknown,
         other => panic!("unexpected Lean named result: {other}"),
     };
     let expected_read = oracle("read");
@@ -281,6 +282,7 @@ fn unsupported_named_provider_precedes_node_denial() {
             "1",
             "0",
             "1",
+            "1",
         ])
         .output()
         .expect("run Lean access owner");
@@ -290,7 +292,7 @@ fn unsupported_named_provider_precedes_node_denial() {
         String::from_utf8_lossy(&output.stderr)
     );
     let expected = match String::from_utf8(output.stdout).unwrap().trim() {
-        "unavailable" => DocumentAccessDecision::Unknown,
+        "unknown" => DocumentAccessDecision::Unknown,
         other => panic!("unexpected Lean result: {other}"),
     };
     workers::block_on(async {
