@@ -130,4 +130,59 @@ mod tests {
         assert!(scans.try_start().is_some());
         assert_eq!(scans.refused.load(Ordering::Relaxed), 2);
     }
+
+    /// Its first scan never ends; every later one answers at once.
+    #[derive(Default)]
+    struct FirstScanHangs {
+        started: AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl StorageStatsSource for FirstScanHangs {
+        async fn storage_stats(&self, _versions: bool) -> db::Result<StorageStats> {
+            if !self.started.swap(true, Ordering::SeqCst) {
+                futures::future::pending::<()>().await;
+            }
+            Ok(StorageStats::default())
+        }
+    }
+
+    fn stats_request() -> axum::http::Request<axum::body::Body> {
+        axum::http::Request::builder()
+            .uri("/api/v0/storage/stats")
+            .body(axum::body::Body::empty())
+            .expect("request builds")
+    }
+
+    #[nuclei::test]
+    async fn the_route_refuses_a_second_scan_and_serves_the_next_after_the_first_is_dropped() {
+        use tower::ServiceExt;
+
+        let source = Arc::new(FirstScanHangs::default());
+        let executor = Arc::new(crate::mock::MockQueryExecutor::new())
+            as Arc<dyn query::executor::QueryExecutor>;
+        let state = crate::router::AppStateBuilder::new(executor, edge::testing::edge())
+            .with_storage_stats(Arc::new(StorageStatsScans::new(source.clone())))
+            .build();
+        let router = crate::router::create_router_with_state(state);
+
+        let mut first = Box::pin(router.clone().oneshot(stats_request()));
+        assert!(futures::poll!(&mut first).is_pending());
+        assert!(source.started.load(Ordering::SeqCst), "the first scan runs");
+
+        let second = router.clone().oneshot(stats_request()).await.unwrap();
+        assert_eq!(second.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(second.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = String::from_utf8_lossy(&body);
+        assert!(
+            body.contains("a storage statistics scan is already running"),
+            "{body}"
+        );
+
+        drop(first);
+        let next = router.oneshot(stats_request()).await.unwrap();
+        assert_eq!(next.status(), axum::http::StatusCode::OK);
+    }
 }
