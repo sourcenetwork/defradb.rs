@@ -230,6 +230,7 @@ fn missing_collections_are_added_beside_a_kept_one() {
 
 #[test]
 #[mantra_macros::req_test("defra.collection_version.define.if_missing.same")]
+#[mantra_macros::req_test("defra.collection_version.define.if_missing.different")]
 fn a_same_collection_is_kept_in_a_transaction() {
     TestCase {
         id: integration_test::scenario_id!(),

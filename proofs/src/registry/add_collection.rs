@@ -15,9 +15,9 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Add collection",
-        name: "INV_WrittenOnce / INV_KeptIsSame / INV_CreatedIsOwn / INV_DiffersIsDifferent / INV_RefuseUnchanged / INV_KeepSameNeverConflicts / INV_HashedWithStored / INV_ToldBeforeCommit / INV_PreparesBounded",
+        name: "INV_WrittenOnce / INV_KeptIsSame / INV_CreatedIsOwn / INV_DiffersIsDifferent / INV_RefuseUnchanged / INV_KeepSameNeverConflicts / INV_HashedWithStored / INV_ToldBeforeCommit / INV_PreparesBounded / INV_RefusedForOwed / INV_LiftsOnlyCreated",
         axis: Tla,
-        anchor: "crates/database/db/src/collection/ops/add/existing.rs Sorted::new, Sorted::answer; crates/foundation/schema/src/same_definition.rs same_definition; crates/foundation/schema/src/kept.rs KeptCollections::of, KeptCollections::named; crates/database/db/src/collection/ops/add/if_missing.rs DB::add_missing_collections, attempt_missing; crates/database/db/src/txn/attempt.rs DB::transact_db_or_end; crates/database/db/src/txn/mod.rs DbTxn::join_collection_acp_registrations; crates/database/db/src/collection/ops/create.rs DB::create_collections_atomic, DB::stage_beside; crates/database/db/src/collection/ops/version.rs DB::get_all_collection_versions_with_txn; crates/database/db/src/txn/registry/schemas.rs DbTransactionRegistry::add_collection",
+        anchor: "crates/database/db/src/collection/ops/add/existing.rs Sorted::new, Sorted::answer; crates/foundation/schema/src/same_definition.rs same_definition; crates/foundation/schema/src/kept.rs KeptCollections::of, KeptCollections::named; crates/database/db/src/collection/ops/add/if_missing.rs DB::add_missing_collections, attempt_missing, targets; crates/database/db/src/txn/attempt.rs DB::transact_db_or_end; crates/database/db/src/txn/mod.rs DbTxn::join_collection_acp_registrations; crates/database/db/src/collection/ops/create.rs DB::create_collections_atomic, DB::stage_beside; crates/database/db/src/collection/ops/version.rs DB::get_all_collection_versions_with_txn; crates/database/db/src/txn/registry/schemas.rs DbTransactionRegistry::add_collection",
         model_ref: "MC_AddCollectionIfMissing_{Green,Green_Changing,Red_*}.cfg",
         tiers: &[Boundary],
         bound_by: "",

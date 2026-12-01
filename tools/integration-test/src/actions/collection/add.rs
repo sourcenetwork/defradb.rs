@@ -137,7 +137,7 @@ impl AddCollection {
         let body: Value = serde_json::from_str(&body)
             .map_err(|error| Failure::operation(format!("bad refusal {body:?}: {error}")))?;
         let message = body["error"].as_str().unwrap_or_default().to_owned();
-        Err(Failure::operation(message))
+        Err(Failure::operation(message).with_code(body["code"].as_str()))
     }
 
     /// Fails on the Rust-only directives and options a Go node does not know.

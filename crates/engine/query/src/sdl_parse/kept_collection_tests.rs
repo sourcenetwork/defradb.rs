@@ -8,11 +8,11 @@ use super::{parse_sdl, parse_sdl_with_known_collections, SdlParser};
 /// The collections of `sdl`, stored under IDs no SDL parses to.
 fn stored(sdl: &str) -> Vec<CollectionVersion> {
     let mut collections = parse_sdl(sdl).unwrap();
-    let patched = parse_sdl("type Patched { field: String }")
-        .unwrap()
-        .remove(0);
-    for collection in &mut collections {
-        collection.collection_id = patched.collection_id.clone();
+    for (i, collection) in collections.iter_mut().enumerate() {
+        let patched = parse_sdl(&format!("type Patched{i} {{ field: String }}"))
+            .unwrap()
+            .remove(0);
+        collection.collection_id = patched.collection_id;
     }
     collections
 }

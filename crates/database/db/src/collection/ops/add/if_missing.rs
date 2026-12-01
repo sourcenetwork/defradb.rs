@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use rapidhash::{HashSetExt, RapidHashSet};
-use schema::{IfExists, KeptCollections};
+use schema::{FieldKind, IfExists, KeptCollections};
 
 use super::existing::Sorted;
 use super::*;
@@ -17,6 +17,15 @@ struct Prepared {
     collections: Vec<CollectionVersion>,
     names: Vec<String>,
     kept: KeptCollections,
+    /// The collections it relates to and does not define, each with the ID
+    /// its relations name.
+    targets: RapidHashMap<String, String>,
+}
+
+/// What an attempt committed.
+struct Committed {
+    answer: Vec<CollectionVersion>,
+    created: Vec<String>,
 }
 
 /// Why an attempt ended without adding anything.
@@ -32,6 +41,25 @@ impl From<Error> for Ended {
     fn from(error: Error) -> Self {
         Self::Failed(error)
     }
+}
+
+/// The collections among `known` that `collections` relate to and do not define.
+fn targets(
+    known: RapidHashMap<String, String>,
+    collections: &[CollectionVersion],
+    names: &[String],
+) -> RapidHashMap<String, String> {
+    let related: RapidHashSet<&String> = collections
+        .iter()
+        .flat_map(|collection| &collection.fields)
+        .filter_map(|field| match &field.kind {
+            FieldKind::Relation { collection_id, .. } => Some(collection_id),
+            _ => None,
+        })
+        .collect();
+    let mut targets = known;
+    targets.retain(|name, id| !names.contains(name) && related.contains(id));
+    targets
 }
 
 fn refused(error: Error) -> AddCollectionError {
@@ -63,11 +91,12 @@ where
         kept: KeptCollections,
     ) -> std::result::Result<Arc<Prepared>, AddCollectionError> {
         let collections = self
-            .prepare_new_collections(sdl, known, kept.clone())
+            .prepare_new_collections(sdl, known.clone(), kept.clone())
             .await?;
         let names: Vec<_> = collections.iter().map(|c| c.name.clone()).collect();
         Ok(Arc::new(Prepared {
             kept: kept.named(&names),
+            targets: targets(known, &collections, &names),
             collections,
             names,
         }))
@@ -87,18 +116,18 @@ where
             .await?;
         let mut preparations_left = self.options().retry_options().max_attempts;
         let mut registered = RapidHashSet::new();
-        let mut registration_failed = None;
+        let mut registrations_failed: Vec<(Vec<String>, Error)> = Vec::new();
         loop {
             let attempt = self
                 .attempt_missing(context, &prepared, &registered, creator.clone())
                 .await;
             match attempt {
-                Ok(answer) => {
-                    for collection in &answer {
-                        self.unforbid_collection_id(&collection.collection_id)
-                            .map_err(refused)?;
+                Ok(committed) => {
+                    // Not for a kept one: a deletion may have forbidden it since.
+                    for id in &committed.created {
+                        self.unforbid_collection_id(id).map_err(refused)?;
                     }
-                    return Ok(answer);
+                    return Ok(committed.answer);
                 }
                 Err(Ended::Failed(error)) => return Err(refused(error)),
                 Err(Ended::Stale(stored)) => {
@@ -114,15 +143,18 @@ where
                         .await?;
                 }
                 Err(Ended::Unregistered(owed)) => {
-                    // The attempt after a failure finds whether another add beat this one.
-                    if let Some(error) = registration_failed.take() {
-                        return Err(refused(error));
-                    }
                     for registration in owed {
                         let ids = registration.object_ids();
+                        // The attempt after a failure finds whether another add beat this one.
+                        let failed = registrations_failed
+                            .iter()
+                            .position(|(failed, _)| failed.iter().any(|id| ids.contains(id)));
+                        if let Some(failed) = failed {
+                            return Err(refused(registrations_failed.swap_remove(failed).1));
+                        }
                         match registration.run().await {
                             Ok(()) => registered.extend(ids),
-                            Err(error) => registration_failed = Some(error),
+                            Err(error) => registrations_failed.push((ids, error)),
                         }
                     }
                 }
@@ -138,7 +170,7 @@ where
         prepared: &Arc<Prepared>,
         registered: &RapidHashSet<String>,
         creator: Option<Did>,
-    ) -> std::result::Result<Vec<CollectionVersion>, Ended> {
+    ) -> std::result::Result<Committed, Ended> {
         let (db, context, prepared, registered) = (
             Arc::clone(self),
             context.clone(),
@@ -155,7 +187,11 @@ where
             );
             Box::pin(async move {
                 let stored = db.get_all_collection_versions_with_txn(txn).await?;
-                if KeptCollections::of(&stored).named(&prepared.names) != prepared.kept {
+                let known = db.known_beside(&stored);
+                let moved = |(name, id): (&String, &String)| known.get(name) != Some(id);
+                if KeptCollections::of(&stored).named(&prepared.names) != prepared.kept
+                    || prepared.targets.iter().any(moved)
+                {
                     return Err(Ended::Stale(stored));
                 }
                 let mut sorted =
@@ -176,7 +212,10 @@ where
                 if !owed.is_empty() {
                     return Err(Ended::Unregistered(owed));
                 }
-                Ok(sorted.answer(created))
+                Ok(Committed {
+                    created: created.iter().map(|c| c.collection_id.clone()).collect(),
+                    answer: sorted.answer(created),
+                })
             })
         })
         .await

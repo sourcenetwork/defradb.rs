@@ -22,6 +22,8 @@ enum Other {
     AddAs(&'static str, &'static str),
     Patch(&'static str),
     Delete(&'static str),
+    /// Only deleting a collection's last version hides it from open transactions.
+    DeleteVersions(&'static str),
 }
 
 #[derive(Default)]
@@ -31,6 +33,8 @@ struct Script {
     while_staging: SegQueue<Vec<Other>>,
     /// Committed together just before an add's engine transaction begins.
     before_attempts: SegQueue<Vec<Other>>,
+    /// Committed together once an add's engine transaction ended.
+    after_attempts: SegQueue<Vec<Other>>,
     running: AtomicBool,
     in_attempt: AtomicBool,
     transactions: AtomicUsize,
@@ -58,6 +62,12 @@ impl Script {
                     db.patch_collection(&ctx, patch, None).await.unwrap();
                 }
                 Other::Delete(name) => db.delete_collection(name).await.unwrap(),
+                Other::DeleteVersions(name) => {
+                    let version = db.get_collection(name).unwrap().unwrap().schema_arc();
+                    db.delete_collection_versions_batch(vec![version.version_id.clone()])
+                        .await
+                        .unwrap();
+                }
             }
         }
         self.running.store(false, Ordering::SeqCst);
@@ -100,6 +110,7 @@ impl Store for RacingStore {
         let outer = self.script.in_attempt.swap(true, Ordering::SeqCst);
         let outcome = self.inner.transact_retry(options, attempt).await;
         self.script.in_attempt.store(outer, Ordering::SeqCst);
+        self.script.run(&self.script.after_attempts).await;
         outcome
     }
 
@@ -342,6 +353,65 @@ fn in_a_transaction_the_conflict_goes_to_its_caller() {
     .unwrap()
 }
 
+#[test]
+#[mantra_macros::req_test("defra.collection_version.define.if_missing.concurrent")]
+fn a_new_relation_names_the_target_that_replaced_the_one_it_was_prepared_with() {
+    workers::block_on(async {
+        let (db, script) = racing();
+        let ctx = RequestContext::default();
+        db.add_collection(&ctx, USERS).await.unwrap();
+        // The SDL does not define Users, and Users becomes another collection.
+        script
+            .before_attempts
+            .push(vec![Other::Delete("Users"), Other::Add(PATCHED_USERS)]);
+
+        let added = db
+            .add_collection_with(
+                &ctx,
+                "type Book { title: String owner: Users }",
+                IfExists::KeepSame,
+            )
+            .await
+            .unwrap();
+
+        assert!(script.before_attempts.is_empty(), "the target was replaced");
+        let users = db.get_collection("Users").unwrap().unwrap().schema_arc();
+        let owner = added[0].fields.iter().find(|f| f.name == "owner").unwrap();
+        let schema::FieldKind::Relation { collection_id, .. } = &owner.kind else {
+            panic!("{owner:?}");
+        };
+        assert_eq!(collection_id, &users.collection_id);
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.collection_version.define.if_missing.concurrent")]
+fn a_collection_deleted_after_it_was_kept_stays_deleted() {
+    workers::block_on(async {
+        let (db, script) = racing();
+        let ctx = RequestContext::default();
+        db.add_collection(&ctx, USERS).await.unwrap();
+        script
+            .after_attempts
+            .push(vec![Other::DeleteVersions("Users")]);
+        let registry = DbTransactionRegistry::new(Arc::clone(&db));
+        let reader = registry.begin_as(&ctx, true).await.unwrap();
+
+        db.add_collection_with(&ctx, USERS, IfExists::KeepSame)
+            .await
+            .unwrap();
+
+        assert!(script.after_attempts.is_empty(), "the deletion committed");
+        let seen = registry
+            .get_collections_in_txn_as(&ctx, reader.as_str())
+            .await
+            .unwrap();
+        assert!(seen.is_empty(), "the deletion's guard was lifted");
+    })
+    .unwrap()
+}
+
 const ALICE: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
 const BOB: &str = "did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR";
 const LEDGER: &str =
@@ -525,6 +595,46 @@ fn a_registration_that_fails_adds_nothing() {
 
         assert!(error.to_string().contains("already registered"), "{error}");
         assert!(db.list_collections().unwrap().is_empty());
+    })
+    .unwrap()
+}
+
+const JOURNAL: &str =
+    r#"type Journal @branchable @policy(id: "p1", resource: "ledger") { entry: String }"#;
+
+#[test]
+#[mantra_macros::req_test("defra.collection_version.define.if_missing.concurrent")]
+fn a_registration_that_failed_is_forgotten_once_it_is_not_owed() {
+    workers::block_on(async {
+        let (db, script) = racing();
+        let acp = outside_acp(&db, &script);
+        db.add_collection(&acting_as(ALICE), JOURNAL).await.unwrap();
+        let id = query::parse_sdl(LEDGER).unwrap().remove(0).collection_id;
+        acp.inner
+            .register_doc_object(&Did::new(BOB).unwrap(), "p1", "ledger", &id, &[])
+            .await
+            .unwrap();
+        // Alice's registration of Ledger fails. Bob then adds it, so it is not
+        // hers to register, and the Journal she meant to keep is gone.
+        script.before_attempts.push(vec![]);
+        script
+            .before_attempts
+            .push(vec![Other::AddAs(BOB, LEDGER), Other::Delete("Journal")]);
+
+        let added = db
+            .add_collection_with(
+                &acting_as(ALICE),
+                &format!("{JOURNAL} {LEDGER}"),
+                IfExists::KeepSame,
+            )
+            .await
+            .unwrap();
+
+        assert!(script.before_attempts.is_empty());
+        assert_eq!(added.len(), 2);
+        let mut names = db.list_collections().unwrap();
+        names.sort();
+        assert_eq!(names, ["Journal", "Ledger"]);
     })
     .unwrap()
 }
