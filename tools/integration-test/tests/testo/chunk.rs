@@ -67,4 +67,5 @@ mod write_graphql;
 mod write_graphql_batch;
 mod write_revert;
 mod write_signed;
+mod write_text_crdt;
 mod write_transaction;

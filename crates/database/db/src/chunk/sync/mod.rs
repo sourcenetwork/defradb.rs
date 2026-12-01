@@ -19,7 +19,7 @@ use query::error::{QueryError, Result};
 use query::mutator::DerivedWrite;
 use query::prepared::PreparedInputMemo;
 use rapidhash::RapidHashSet;
-use schema::CollectionVersion;
+use schema::{CType, CollectionVersion};
 use storage::corekv::Store;
 
 use crate::chunk::hash::distinct;
@@ -42,10 +42,21 @@ pub(crate) struct FieldChunks {
     field: String,
     chunk_collection: String,
     chunks: Vec<(String, String)>,
+    text: bool,
     encrypt: bool,
     /// The parent is protected, so its writer signs the chunks: a peer
     /// merges a chunk only from a signer who may update the parent.
     sign: bool,
+}
+
+fn ensure_text_chunk_plaintext(collection: &str, plan: &FieldChunks) -> Result<()> {
+    if plan.text && plan.encrypt {
+        return Err(QueryError::execution(format!(
+            "@chunk on a Text CRDT field cannot be encrypted. Field: {collection}.{}",
+            plan.field
+        )));
+    }
+    Ok(())
 }
 
 /// Splits every chunked field this write sets to a text.
@@ -77,13 +88,19 @@ pub(crate) fn plan_chunks(
             }
             None => Vec::new(),
         };
-        plans.push(FieldChunks {
+        let is_text = schema
+            .field_by_name(field)
+            .is_some_and(|field| field.crdt_type == CType::Text);
+        let plan = FieldChunks {
             field: field.to_string(),
             chunk_collection: chunked.collection(&schema.name),
             chunks,
+            text: is_text,
             encrypt: encryption.is_some_and(|config| config.should_encrypt_field(field)),
             sign: schema.policy.is_some(),
-        });
+        };
+        ensure_text_chunk_plaintext(&schema.name, &plan)?;
+        plans.push(plan);
     }
     Ok(plans)
 }
@@ -101,6 +118,7 @@ pub(crate) fn keep_written(plans: &mut Vec<FieldChunks>, written: &RapidHashSet<
 /// keep only the explicit config.
 pub(crate) async fn inherit_encryption(
     plans: &mut [FieldChunks],
+    collection: &str,
     blockstore: &datastore::NamespaceView,
     heads: &crate::block::builder::DocHeadsSnapshot,
 ) -> Result<()> {
@@ -114,6 +132,7 @@ pub(crate) async fn inherit_encryption(
         )
         .await
         .map_err(QueryError::execution)?;
+        ensure_text_chunk_plaintext(collection, plan)?;
     }
     Ok(())
 }
@@ -250,5 +269,33 @@ where
             }
         }
         Ok(written)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunk_planning_refuses_encryption_for_text_crdt_fields() {
+        let schema = query::parse_sdl("type Note { body: String @chunk @crdt(type: text) }")
+            .unwrap()
+            .into_iter()
+            .find(|collection| collection.name == "Note")
+            .unwrap();
+        let mut doc = Document::new(schema.clone());
+        doc.set("body", NormalValue::String("plain text".into()))
+            .unwrap();
+
+        assert_eq!(plan_chunks(&schema, &doc, None, None).unwrap().len(), 1);
+        let encryption = EncryptionConfig {
+            encrypt_fields: vec!["body".into()],
+            ..Default::default()
+        };
+        assert!(matches!(
+            plan_chunks(&schema, &doc, None, Some(&encryption)),
+            Err(QueryError::Execution(message))
+                if message == "@chunk on a Text CRDT field cannot be encrypted. Field: Note.body"
+        ));
     }
 }

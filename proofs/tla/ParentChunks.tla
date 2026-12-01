@@ -43,10 +43,10 @@
 \*     because it sent its text back unchanged (INV_ValidWritesSucceed).
 \*
 \* Code it models (crates/database/db/src/chunk/sync):
-\*   mod.rs      plan_chunks (the chunks a write's text needs), keep_written (an unchanged
+\*   crates/database/db/src/chunk/sync/mod.rs plan_chunks (the chunks a write's text needs), keep_written (an unchanged
 \*               text has no plan), ChunkWrites::sync_chunks,
 \*               ChunkWrites::delete_all (missing and unused chunks, and the cascade on delete)
-\*   lookup.rs   ChunkCollection::stored_of, ChunkCollection::settle (the parent's chunks: one
+\*   crates/database/db/src/chunk/sync/lookup.rs ChunkCollection::stored_of, ChunkCollection::settle (the parent's chunks: one
 \*               scan of its chunk index, including writes staged in the transaction; only
 \*               chunks of merged commits, a waiting one is ChunkCleanup.tla's)
 \*   crates/database/db/src/write/autocommit/one_op.rs AutoCommitMutator::in_batch (a single write runs as one batch)

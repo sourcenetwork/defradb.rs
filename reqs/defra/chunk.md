@@ -2,7 +2,7 @@
 
 - **Parents:** ["defra"]
 
-A `@chunk` String field is split into a generated read-only chunk collection. The parent gets no generated field: readers cut its text to find the chunks it uses.
+A `@chunk` String field is split into a generated read-only chunk collection. The parent gets no generated field: readers cut its text to find the chunks it uses. A String field may use the default LWW register or the Text CRDT; a Text CRDT field's chunks are rebuilt from the text its merged blocks produce.
 
 # `defra.chunk.declare`: Declaring a chunked field
 
@@ -24,12 +24,19 @@ Adding `type Article { title: String body: String @chunk(maxChars: 64) }` create
 
 Listing the collections named `Article__body_chunk` returns one active, materialized collection whose `ChunkOf` is `{"Collection": "Article", "Field": "body"}`, with the fields `_docID`, `_sourceID`, `hash`, `source`, `sourceCID` and `text` and an index on `_sourceID`, `hash` and `sourceCID`. The CLI cannot list by name, so this is not checked there.
 
-# `defra.chunk.declare.string_only`: `@chunk` is refused off a String field
+# `defra.chunk.declare.string_only`: `@chunk` is refused off a non-text field
 
 - **Parents:** ["defra.chunk.declare"]
 - **Scenarios:** ["chunk::declare_string_only::chunk_is_refused_off_a_string_field"]
 
-Adding `type Counter { n: Int @chunk }` fails with `@chunk is only allowed on a last-writer-wins String field. Field: Counter.n`.
+Adding `type Counter { n: Int @chunk }` fails with `@chunk is only allowed on a String field with the LWW or Text CRDT. Field: Counter.n`.
+
+# `defra.chunk.declare.text_shared`: A Text CRDT chunk field has no writer-owned vector or key
+
+- **Parents:** ["defra.chunk.declare"]
+- **Scenarios:** ["chunk::write_text_crdt::text_chunk_fields_cannot_be_embedded_or_encrypted", "chunk::write_text_crdt::text_chunk_writes_refuse_inherited_document_encryption"]
+
+A Text CRDT field cannot combine `@chunk` with an `@embedding` over that field: adding `body: String @chunk(maxChars: 64) @crdt(type: text)` and an embedding with `fields: ["body"]` fails with `@chunk on a Text CRDT field cannot have an @embedding. Field: Note.body`. Adding or updating a document to that schema with document encryption, inside or outside an explicit transaction, fails with `@chunk on a Text CRDT field cannot be encrypted. Field: Note.body`. The same refusal applies when the update inherits document encryption, and committing a transaction after the refusal leaves the earlier document and chunks unchanged. A writer-owned vector or key cannot build a chunk of a text that no writer produced.
 
 # `defra.chunk.declare.underscore_name`: A field whose name starts with `_` can be chunked
 
@@ -295,6 +302,13 @@ With only `Article__body_chunk` replicated from one node to another, the second 
 Two unconnected nodes add the same article, a heading and three paragraphs, and each updates one paragraph of its own. After they connect and each syncs the article from the other, both show the winning body and list the same chunk `_docID`s. A third node that both then replicate to shows the same body and the same four chunk `_docID`s.
 
 A third node that added the same article first gets the chunk documents of the node that merged both edits before either edit, then the winning edit alone, then the other edit. After the winning edit, and again after the other, it shows the winning body and the same four chunk `_docID`s as the merging node, none missing. When a node holds two documents of one chunk that both name a commit it has merged, it keeps the one that names the winning commit, since a later merge may need that document and a deleted chunk ID is never made again.
+
+# `defra.chunk.replicate.text_crdt`: A Text CRDT field keeps chunks for its merged text
+
+- **Parents:** ["defra.chunk.replicate"]
+- **Scenarios:** ["chunk::write_text_crdt::concurrent_text_edits_rebuild_the_merged_chunks"]
+
+Two nodes add the same `Note` with `body: String @chunk @crdt(type: text)`, edit different parts of its text apart, and replicate. Both nodes end with the merged text and one `Note__body_chunk` with the same `_docID` and text. A later edit replicates with its new chunk, and deleting the note removes the note and its chunks on both nodes.
 
 # `defra.chunk.replicate.signed`: Signing peers that write the same unprotected text show each chunk once
 

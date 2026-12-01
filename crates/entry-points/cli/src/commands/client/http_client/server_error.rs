@@ -13,11 +13,14 @@ pub(super) fn server_error(status: StatusCode, body: &str) -> Error {
         Ok(ErrorResponse {
             error,
             code: Some(code),
+            ..
         }) => Error::ServerRefused {
             message: error,
             code,
         },
-        Ok(ErrorResponse { error, code: None }) => Error::Server(error),
+        Ok(ErrorResponse {
+            error, code: None, ..
+        }) => Error::Server(error),
         Err(_) => Error::Server(format!("HTTP {}: {}", status, body.trim())),
     }
 }
@@ -45,6 +48,16 @@ mod tests {
         let error = server_error(StatusCode::CONFLICT, &body.to_string());
         assert!(matches!(&error, Error::Server(message) if message == EXISTS));
         assert_eq!(error.code(), None);
+    }
+
+    #[test]
+    fn an_outcome_does_not_change_the_printed_refusal() {
+        let body = serde_json::json!({"error": EXISTS, "outcome": "aborted"});
+        let error = server_error(StatusCode::SERVICE_UNAVAILABLE, &body.to_string());
+        assert_eq!(
+            error.to_string(),
+            format!("server returned error: {EXISTS}")
+        );
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Encryption-derivation behaviour for `write_document_blocks`.
 //!
-//! Split out of `write.rs` to keep that file within the repo's size guidance.
+//! Split out of `crates/database/db/src/block/builder/write.rs` to keep that
+//! file within the repo's size guidance.
 
 use cid::Cid;
 use datastore::NamespaceView;
