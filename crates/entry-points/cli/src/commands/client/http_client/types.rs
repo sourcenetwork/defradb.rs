@@ -58,6 +58,33 @@ pub struct ErrorResponse {
     pub outcome: Option<query::txn::WriteOutcome>,
 }
 
+impl ErrorResponse {
+    /// The client error for this body: [`crate::error::Error::Server`] when it
+    /// carries only text, [`crate::error::Error::Reply`] when it carries a code
+    /// or an outcome.
+    pub fn into_error(self) -> crate::error::Error {
+        reply_error(self.error, self.code, self.outcome)
+    }
+}
+
+/// [`crate::error::Error::Server`] for bare text, `Reply` with the code and the
+/// commit outcome otherwise.
+pub fn reply_error(
+    message: String,
+    code: Option<String>,
+    outcome: Option<query::txn::WriteOutcome>,
+) -> crate::error::Error {
+    let outcome = outcome.and_then(query::txn::WriteOutcome::to_commit_outcome);
+    match (code, outcome) {
+        (None, None) => crate::error::Error::Server(message),
+        (code, outcome) => crate::error::Error::Reply {
+            message,
+            code,
+            outcome,
+        },
+    }
+}
+
 impl GraphQLResponse {
     /// Check if the response has errors
     pub fn has_errors(&self) -> bool {

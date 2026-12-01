@@ -37,6 +37,14 @@ pub enum Error {
     /// A backend refusal whose commit state the server cannot classify.
     #[error("{0}")]
     Backend(String),
+    /// A write refused before anything of it was durable: the commit carried
+    /// `aborted` (`defra.txn.commit_outcome.not_committed`).
+    #[error("{0}")]
+    Aborted(String),
+    /// A write whose commit may have landed: it carried `indeterminate`
+    /// (`defra.txn.commit_outcome.indeterminate`).
+    #[error("{0}")]
+    Indeterminate(String),
 }
 
 impl Error {
@@ -54,13 +62,18 @@ impl Error {
             | Self::Conflict
             | Self::CollectionNotFound
             | Self::SecondaryRelation(_)
-            | Self::Backend(_) => None,
+            | Self::Backend(_)
+            | Self::Aborted(_)
+            | Self::Indeterminate(_) => None,
         }
     }
 
     /// Whether this failure is known to have happened before any commit.
     pub fn is_known_aborted(&self) -> bool {
-        !matches!(self, Self::StorageFull(_) | Self::Backend(_))
+        !matches!(
+            self,
+            Self::StorageFull(_) | Self::Backend(_) | Self::Indeterminate(_)
+        )
     }
 }
 

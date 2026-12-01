@@ -54,7 +54,8 @@ defra-core = { path = "../../crates/foundation/defra-core" }
 defra-version = { path = "../../crates/foundation/defra-version" }
 # The client-signed create action builds its graph and runs its conversation.
 crdt = { path = "../../crates/building-blocks/crdt" }
-db = { path = "../../crates/database/db", default-features = false }
+# The explicit-transaction commit refusal hook ArmCommitFault registers.
+db = { path = "../../crates/database/db", default-features = false, features = ["testing"] }
 serde.workspace = true
 tempfile = "3.17"
 thiserror.workspace = true
@@ -76,8 +77,9 @@ vera-embedded = { path = "../../crates/engine/vera-embedded", features = ["node"
 vera = { path = "../../crates/engine/vera" }
 keyring = { path = "../../crates/foundation/keyring" }
 acp = { path = "../../crates/engine/acp" }
-# A node in its own process writes its store through a crash-injecting env.
-storage = { path = "../../crates/engine/storage" }
+# A node in its own process writes its store through a crash-injecting env, and
+# `storage::testing::FaultEnv` is the env NewNode's `commitFault` installs.
+storage = { path = "../../crates/engine/storage", features = ["testing"] }
 
 [target.'cfg(unix)'.dependencies]
 # A node in its own process kills itself with SIGKILL at a crash point.

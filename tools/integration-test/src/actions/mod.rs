@@ -177,6 +177,7 @@ client_actions! {
     shared: [
         StartCliHub,
         StopCliHub,
+        ArmCommitFault,
         Connect,
         Parallel,
         AllowStreamPeer,

@@ -547,12 +547,24 @@ impl Server {
         let edge = self.edge.clone();
         let admitted = axum::middleware::from_fn(
             move |request: axum::extract::Request, next: axum::middleware::Next| {
+                // A GET or another safe method commits nothing, so a node
+                // that stops while it runs has no commit to describe.
+                let commits = !request.method().is_safe();
                 let handled = edge.spawn(next.run(request)).within(Duration::MAX);
                 async move {
                     match handled.await {
                         Ok(response) => response,
+                        // The node stopped while the request was admitted: its
+                        // handler may have committed before it was cut off, so
+                        // the answer to a request that can commit is
+                        // indeterminate and never resent
+                        // (`defra.txn.commit_outcome.no_resend`).
                         Err(edge::EdgeError::Closed) => {
-                            StatusCode::SERVICE_UNAVAILABLE.into_response()
+                            let mut body = serde_json::json!({"error": "node is shutting down"});
+                            if commits {
+                                body["outcome"] = serde_json::json!(WriteOutcome::Indeterminate);
+                            }
+                            (StatusCode::SERVICE_UNAVAILABLE, axum::Json(body)).into_response()
                         }
                         Err(error) => {
                             tracing::error!(%error, "HTTP request task failed");
@@ -587,7 +599,9 @@ impl Server {
                                         "commit outcome unknown after {} milliseconds",
                                         limit.as_millis()
                                     ),
-                                    "outcome": WriteOutcome::Unknown,
+                                    // The commit runs on and may land
+                                    // (`defra.txn.commit_outcome.indeterminate`).
+                                    "outcome": WriteOutcome::Indeterminate,
                                 })),
                             )
                                 .into_response()

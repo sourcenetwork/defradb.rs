@@ -86,11 +86,10 @@ impl HttpClient {
         };
         let body = serde_json::to_string(&body)?;
         let path = super::GO_VIEW_ADD.trim_start_matches('/');
-        Ok(self
-            .send(Method::POST, path, &[], Some(body), Some(txn))
+        self.send(Method::POST, path, &[], Some(body), Some(txn))
             .await?
             .json()
-            .await?)
+            .await
     }
 
     /// Refresh views.
