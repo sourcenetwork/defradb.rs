@@ -78,20 +78,18 @@ impl Codes {
 
     /// At least what [`resident_bytes`](Self::resident_bytes) is once a
     /// `code_len`-byte code is added and the codes are shrunk to fit: the
-    /// index rounds its slots up to a power of two, so each code counts
-    /// two slots.
+    /// index keeps its slots at most seven eighths full and rounds them up
+    /// to a power of two, at least eight, so a code can count more than two
+    /// slots.
     pub fn bound_with_one_more(&self, code_len: usize) -> u64 {
-        let codes = self.index.len() as u64 + 1;
-        codes * (code_len + 2 * CODE_SLOT_BYTES) as u64 + MIN_TABLE_BYTES
+        let codes = self.index.len() + 1;
+        let slots = (codes * 8).div_ceil(7).next_power_of_two().max(8);
+        (codes * code_len + slots * CODE_SLOT_BYTES) as u64
     }
 }
 
 /// A slot of the code index: its key, its slot number and a control byte.
 const CODE_SLOT_BYTES: usize = size_of::<(NodeId, u32)>() + 1;
-
-/// The smallest index table the map allocates, so a handful of codes is
-/// never charged less than it holds.
-const MIN_TABLE_BYTES: u64 = (8 * CODE_SLOT_BYTES) as u64;
 
 /// What a miss costs besides its code: the key, the code's vector and a
 /// slot in the concurrent map.

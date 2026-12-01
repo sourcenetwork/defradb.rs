@@ -300,6 +300,10 @@ Finish(s) ==
                       /\ OwnedFinish => owned
        IN IF install
           \* The cache now holds its codes; what the cache held goes back.
+          \* Publishing takes no room beyond what the reload took: in Rust
+          \* each step reserves Codes::bound_with_one_more, which covers the
+          \* index table once shrunk to fit, so replace_charged's settle only
+          \* gives room back (a_reload_stopped_by_the_budget_keeps_the_codes_it_took).
           THEN /\ used' = used - cache.codes - cache.misses
                /\ cache' = [generation |-> load[s].g, loading |-> 0,
                             by |-> NoOne, codes |-> load[s].have, misses |-> 0]

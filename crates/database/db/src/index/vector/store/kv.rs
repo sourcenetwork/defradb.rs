@@ -291,6 +291,16 @@ impl<T: Reader + Writer + MaybeSend> VectorNodeStore for KvNodeStore<'_, T> {
     where
         F: FnMut(&[u8], &[u8]) -> Result<()> + MaybeSend,
     {
+        self.iterate_aux_while(kind, key_prefix, |key, value| {
+            visit(key, value).map(|()| ControlFlow::Continue(()))
+        })
+        .await
+    }
+
+    async fn iterate_aux_while<F>(&self, kind: u8, key_prefix: &[u8], mut visit: F) -> Result<()>
+    where
+        F: FnMut(&[u8], &[u8]) -> Result<ControlFlow<()>> + MaybeSend,
+    {
         let prefix = self.aux_key(kind, key_prefix);
         // Every stored entry has a separator after the discriminator, whether
         // or not the scan narrowed by a prefix.
@@ -301,23 +311,6 @@ impl<T: Reader + Writer + MaybeSend> VectorNodeStore for KvNodeStore<'_, T> {
             .await?;
         while let Some(pair) = iter.next().await? {
             self.read();
-            let key = pair.key.get(strip..).unwrap_or_default();
-            visit(key, &pair.value)?;
-        }
-        Ok(())
-    }
-
-    async fn iterate_aux_while<F>(&self, kind: u8, key_prefix: &[u8], mut visit: F) -> Result<()>
-    where
-        F: FnMut(&[u8], &[u8]) -> Result<ControlFlow<()>> + MaybeSend,
-    {
-        let prefix = self.aux_key(kind, key_prefix);
-        let strip = self.aux_key(kind, &[]).len() + 1;
-        let mut iter = self
-            .txn
-            .iterator(IterOptions::default().with_prefix(prefix))
-            .await?;
-        while let Some(pair) = iter.next().await? {
             let key = pair.key.get(strip..).unwrap_or_default();
             if visit(key, &pair.value)?.is_break() {
                 break;

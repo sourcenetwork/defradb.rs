@@ -309,14 +309,6 @@ impl PendingCache {
         self.current.load().clone()
     }
 
-    /// Drops the current copy and gives its room back.
-    pub fn clear(&self) {
-        let Some(_update) = self.begin_update() else {
-            return;
-        };
-        self.clear_current();
-    }
-
     /// Drops the current copy while `_update` excludes a concurrent publish.
     pub(super) fn clear_current(&self) {
         let old = self.current.swap(Arc::new(Copy::default()));

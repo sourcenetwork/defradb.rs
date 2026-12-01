@@ -258,6 +258,34 @@ fn codes(count: u64) -> Codes {
     codes
 }
 
+/// A reload stopped by a full budget keeps every code it took: the room it
+/// reserved per code covers the index table once shrunk to fit, at every
+/// count, including those where the table rounds up past two slots a code.
+#[test]
+fn a_reload_stopped_by_the_budget_keeps_the_codes_it_took() {
+    for count in 1..=600 {
+        let budget = MemoryBudget::new(codes(count - 1).bound_with_one_more(8));
+        let cache = CodeCache::with_budget(budget.clone());
+        let mut reload = cache.begin_reload(1).expect("the cache starts empty");
+        for id in 1..=count + 1 {
+            if reload
+                .insert(NodeId(id), &id.to_le_bytes())
+                .unwrap()
+                .is_break()
+            {
+                break;
+            }
+        }
+        reload.finish();
+
+        let kept = (1..=count)
+            .filter(|id| cache.get(NodeId(*id)).is_some())
+            .count() as u64;
+        assert_eq!(kept, count, "kept {kept} of the {count} codes that fit");
+        assert!(budget.used() <= budget.limit());
+    }
+}
+
 /// Searches that find a reload running read codes from storage rather than
 /// start one of their own; a reload that stops hands its generation back.
 #[test]
