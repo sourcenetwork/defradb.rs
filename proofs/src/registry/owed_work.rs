@@ -23,7 +23,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_OwedKept / INV_Bounded / INV_OwnRequests / PROP_Drained: a target whose remote hangs holds up no other, no request is lost and the slots are never overrun",
         axis: Tla,
         anchor: "crates/database/db/src/owed/crowd.rs Router::run, Router::route, Router::ended, Only::turn; crates/database/db/src/owed/lanes.rs Crowd::hand_over, Crowd::end; crates/database/db/src/owed/start.rs Lane::run",
-        model_ref: "MC_OwedLanes_{Green,Red_OneLane,Red_SlowTakeAll,Red_NoReroute,Red_TakesAny}.cfg",
+        model_ref: "MC_OwedLanes_{Green,Green_Breaks,Red_OneLane,Red_SlowTakeAll,Red_MarksAtStart,Red_NoReroute,Red_TakesAny}.cfg",
         tiers: &[Contract],
         bound_by: "crates/database/db/src/owed/tests/lanes.rs a_lane_takes_and_forgets_nothing_of_another_lane, a_target_that_hangs_holds_up_no_other, hanging_targets_leave_slots_for_the_others, a_request_for_a_target_that_comes_back_is_not_lost",
     },
