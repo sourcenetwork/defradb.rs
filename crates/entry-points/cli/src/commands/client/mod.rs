@@ -15,6 +15,7 @@ mod node_identity;
 mod p2p;
 mod purge;
 mod query;
+mod storage;
 mod tx;
 mod validation;
 mod vera_delegation;
@@ -38,6 +39,7 @@ pub use node_identity::NodeIdentityArgs;
 pub use p2p::P2pArgs;
 pub use purge::PurgeArgs;
 pub use query::QueryArgs;
+pub use storage::StorageArgs;
 pub use tx::TxArgs;
 pub use view::ViewArgs;
 
@@ -141,6 +143,8 @@ pub enum ClientCommand {
     Purge(PurgeArgs),
     /// Execute a GraphQL query
     Query(QueryArgs),
+    /// Inspect storage on the running node
+    Storage(StorageArgs),
     /// Manage transactions
     Tx(TxArgs),
     /// Manage views
@@ -208,6 +212,7 @@ impl ClientArgs {
             ClientCommand::P2p(args) => args.execute(&ctx).await,
             ClientCommand::Purge(args) => args.execute(&ctx).await,
             ClientCommand::Query(args) => args.execute(&ctx).await,
+            ClientCommand::Storage(args) => args.execute(&ctx).await,
             ClientCommand::Tx(args) => args.execute(&ctx).await,
             ClientCommand::View(args) => args.execute(&ctx).await,
         }

@@ -270,6 +270,11 @@ impl SharedTxn {
         Ok(Box::new(NamespacedIterator { iter, namespace }))
     }
 
+    /// Borrow the underlying read interface without a namespace prefix.
+    pub fn root_reader(&self) -> Result<&dyn Reader> {
+        Ok(self.txn()?)
+    }
+
     /// Get from rootstore (no namespace prefix).
     pub async fn root_get(&self, key: &[u8]) -> Result<Option<Bytes>> {
         self.txn()?.get(key).await

@@ -278,6 +278,7 @@ pub(crate) fn create_router_with_state_and_body_limits(
         )
         .route("/schema", get(handlers::schema))
         .route("/version", get(handlers::version))
+        .route("/storage/stats", get(handlers::storage_stats::get))
         .route("/actions", get(handlers::actions::list_actions))
         // Transaction endpoints
         .nest("/tx", tx_routes)

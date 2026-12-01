@@ -109,7 +109,15 @@ fn operation(row: &Route, path: &str, method: &str) -> Value {
 
     responses_for(path, &mut operation);
 
-    let parameters = path_parameters(path);
+    let mut parameters = path_parameters(path);
+    if path == "/storage/stats" {
+        parameters.push(json!({
+            "name": "versions",
+            "in": "query",
+            "description": "Count document versions per field.",
+            "schema": { "type": "boolean", "default": false },
+        }));
+    }
     if !parameters.is_empty() {
         operation["parameters"] = Value::Array(parameters);
     }
@@ -141,7 +149,9 @@ fn responses_for(path: &str, operation: &mut Value) {
 }
 
 fn description(path: &str) -> &'static str {
-    if path.strip_prefix("/api/v0").unwrap_or(path) == "/graphql/ws" {
+    if path == "/storage/stats" {
+        "Logical key and byte counts by store, collection, field and block kind from a committed snapshot."
+    } else if path.strip_prefix("/api/v0").unwrap_or(path) == "/graphql/ws" {
         "GraphQL subscriptions over a WebSocket upgrade, which this server does not serve yet: the route answers 501 Not Implemented. Any method is accepted."
     } else {
         "Served by this node. No description or request body is derived yet (#3263)."

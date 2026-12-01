@@ -115,6 +115,7 @@ pub const ROUTES: &[Route] = &[
     row("/api/v0/ccip", POST, Dynamic, false),
     row("/api/v0/ccip/{sender}/{data}", GET, Dynamic, false),
     row("/api/v0/events", GET, Dynamic, false),
+    row("/api/v0/storage/stats", GET, required(NodePermission::DacBypass), false),
     row("/api/v0/actions", GET, required(NodePermission::ActionList), false),
     row("/api/v0/schema", GET, required(NodePermission::CollectionGet), false),
     // Transactions (permissions enforced per-operation within tx)

@@ -597,3 +597,20 @@ A field path can follow a relation in either direction: `fields: ["file.content"
 - **Scenarios:** ["query::bm25::relation_paths::a_nested_one_to_many_selection_scores_each_child", "query::bm25::relation_paths::a_nested_one_to_one_selection_scores_the_parent", "query::bm25::relation_paths::a_nested_selection_filters_and_orders_by_its_score"]
 
 `BM25` can be selected on a nested one-to-many (`File { functions { score: BM25(…) } }`) or one-to-one (`Function { file { score: BM25(…) } }`) selection, and that selection can filter (`filter: {_alias: {score: {_gt: 0}}}`) and order (`order: {_alias: {score: DESC}}`) by its score.
+
+# `defra.storage`: Storage inspection
+
+- **Parents:** ["defra"]
+
+Logical storage accounting for node operators.
+
+# `defra.storage.live_stats`: Inspect the running node's storage
+
+- **Parents:** ["defra.storage"]
+- **Scenarios:** ["node::storage_stats::a_running_node_reports_committed_storage", "node::storage_stats::storage_stats_requires_bypass_dac_under_nac", "node::storage_stats::invalid_versions_is_a_bad_request", "node::storage_stats::storage_stats_reads_a_running_disk_store"]
+
+`GET /api/v0/storage/stats` returns 200 and the same JSON report as `defradb storage stats`, from its own single committed snapshot of the running node. The CLI ignores the global `--tx` option and the HTTP endpoint ignores the `x-defradb-tx` header. Writes pending in an explicit transaction are excluded. It works with disk and memory stores. The stable report includes `total`, `stores`, `collections` keyed by collection ID, `block_kinds`, `unattributed_datastore`, and `unattributed_blocks`. Counts are logical keys, key bytes and value bytes. No stored document values are returned.
+
+Omitting `versions` or specifying `versions=false` leaves the per-field `documents`, `versions`, and `max_versions_per_document` counts null. `versions=true` fills them in. A malformed option returns 400 with `versions must be true or false`.
+
+`defradb client storage stats` and its `--versions` flag request the running node and print the corresponding report as JSON. The existing offline command keeps its behavior. When NAC denies `bypass-dac`, the endpoint answers 401 with `not authorized to perform operation. Permission: bypass-dac` and the CLI exits unsuccessfully with that message.

@@ -23,6 +23,7 @@ use query::QueryLimits;
 use serde_json::Map;
 
 use crate::error::Result;
+use crate::handlers::storage_stats::StorageStatsOperations;
 use crate::router::{
     create_router_with_state_and_body_limits, AppState, AppStateBuilder, BackupOperations,
     BlockOperations, BodyLimits, CollectionLookup, CollectionManagementOperations,
@@ -162,6 +163,7 @@ pub struct Server {
     doc_acp: Option<Arc<dyn DocumentAcpOperations>>,
     view: Option<Arc<dyn ViewOperations>>,
     dump: Option<Arc<dyn DumpOperations>>,
+    storage_stats: Option<Arc<dyn StorageStatsOperations>>,
     event_bus: Option<Arc<dyn events::Bus>>,
     node_options: Option<Arc<Map<String, serde_json::Value>>>,
     node_identity_did: Option<String>,
@@ -230,6 +232,7 @@ impl Server {
             doc_acp: None,
             view: None,
             dump: None,
+            storage_stats: None,
             event_bus: None,
             node_options: None,
             node_identity_did: None,
@@ -393,6 +396,12 @@ impl Server {
         self
     }
 
+    /// Serve storage stats from the running database.
+    pub fn with_storage_stats(mut self, storage_stats: Arc<dyn StorageStatsOperations>) -> Self {
+        self.storage_stats = Some(storage_stats);
+        self
+    }
+
     /// Set dump operations from an Arc.
     pub fn with_dump_arc(mut self, dump: Arc<dyn DumpOperations>) -> Self {
         self.dump = Some(dump);
@@ -495,6 +504,9 @@ impl Server {
         }
         if let Some(ref view) = self.view {
             builder = builder.with_view(Arc::clone(view));
+        }
+        if let Some(ref storage_stats) = self.storage_stats {
+            builder = builder.with_storage_stats(storage_stats.clone());
         }
         if let Some(ref dump) = self.dump {
             builder = builder.with_dump(Arc::clone(dump));

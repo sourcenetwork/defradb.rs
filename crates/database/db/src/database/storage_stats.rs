@@ -2,14 +2,15 @@
 
 use std::collections::BTreeMap;
 
-use defra_core::{Block, CrdtDelta, Signature};
-use serde::Serialize;
+use acp::nac::NodePermission;
+use defra_core::{Block, CrdtDelta, RequestContext, Signature};
+use serde::{Deserialize, Serialize};
 use storage::corekv::{IterOptions, Key, Reader, Store};
 use storage::keys::{doc_id_index::BlockCIDToDocIDKey, utils::decode_uvarint_ascending};
 
 use crate::{error::Result, DB};
 
-#[derive(Debug, Default, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ByteCounts {
     pub keys: u64,
     pub key_bytes: u64,
@@ -24,7 +25,7 @@ impl ByteCounts {
     }
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct FieldStats {
     pub blocks: ByteCounts,
     /// Populated only when document-owner counting was requested.
@@ -33,7 +34,7 @@ pub struct FieldStats {
     pub max_versions_per_document: Option<u64>,
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CollectionStats {
     pub names: Vec<String>,
     pub datastore: ByteCounts,
@@ -42,7 +43,7 @@ pub struct CollectionStats {
     pub fields: BTreeMap<String, FieldStats>,
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct StorageStats {
     pub total: ByteCounts,
     pub stores: BTreeMap<String, ByteCounts>,
@@ -61,12 +62,27 @@ impl<S: Store> DB<S> {
         txn.discard();
         result
     }
+
+    /// Authorize a node-level caller and inspect storage in the same read snapshot.
+    pub async fn storage_stats_as(
+        &self,
+        context: &RequestContext,
+        count_versions: bool,
+    ) -> Result<StorageStats> {
+        let store = self.store();
+        let txn = datastore::SharedTxn::new(store.new_txn(true).await?, store.crdts().clone());
+        let acp = datastore::NamespaceView::new(txn.clone(), datastore::Namespace::Acpstore);
+        self.check_node_access_in_txn(context, acp, NodePermission::DacBypass)
+            .await?;
+        collect(txn.root_reader()?, count_versions).await
+    }
 }
 
 /// Inspect a root-store reader. Use a snapshot so both passes see the same data.
 /// Document-version counting retains one counter per (collection, field, document).
 pub async fn collect(reader: &dyn Reader, count_versions: bool) -> Result<StorageStats> {
     let mut report = StorageStats::default();
+    let mut budget = workers::Budget::new(1024);
     let mut versions = BTreeMap::new();
     let mut short_ids = BTreeMap::new();
     let mut layouts: BTreeMap<u32, Vec<schema::IndexDescription>> = BTreeMap::new();
@@ -74,6 +90,7 @@ pub async fn collect(reader: &dyn Reader, count_versions: bool) -> Result<Storag
         .iterator(IterOptions::new().with_prefix(b"s/collection/id/".to_vec()))
         .await?;
     while let Some(pair) = schemas.next().await? {
+        budget.spend(1).await;
         let schema: schema::CollectionVersion =
             serde_json::from_slice(&pair.value).map_err(|_| {
                 crate::Error::Other("invalid stored collection schema during storage scan".into())
@@ -110,18 +127,7 @@ pub async fn collect(reader: &dyn Reader, count_versions: bool) -> Result<Storag
     let mut document_versions: BTreeMap<(String, String), BTreeMap<String, u64>> = BTreeMap::new();
     let mut iter = reader.iterator(IterOptions::new()).await?;
     while let Some(pair) = iter.next().await? {
-        if report.total.keys > 0 && report.total.keys % 1024 == 0 {
-            let mut yielded = false;
-            futures::future::poll_fn(|cx| {
-                if std::mem::replace(&mut yielded, true) {
-                    std::task::Poll::Ready(())
-                } else {
-                    cx.waker().wake_by_ref();
-                    std::task::Poll::Pending
-                }
-            })
-            .await;
-        }
+        budget.spend(1).await;
         report.total.record(&pair.key, &pair.value);
         let namespace = match pair.key.first() {
             Some(b'd') => "datastore",
@@ -221,6 +227,7 @@ pub async fn collect(reader: &dyn Reader, count_versions: bool) -> Result<Storag
                             .entry((id.clone(), field.to_string()))
                             .or_default();
                         while let Some(owner) = owners.next().await? {
+                            budget.spend(1).await;
                             if let Ok(doc) = std::str::from_utf8(&owner.key[prefix.len()..]) {
                                 *counts.entry(doc.to_owned()).or_default() += 1;
                             }
@@ -243,8 +250,15 @@ pub async fn collect(reader: &dyn Reader, count_versions: bool) -> Result<Storag
             .get_mut(&field)
             .expect("counted field");
         stats.documents = Some(counts.len() as u64);
-        stats.versions = Some(counts.values().sum());
-        stats.max_versions_per_document = Some(counts.values().copied().max().unwrap_or(0));
+        let mut versions = 0;
+        let mut max_versions = 0;
+        for count in counts.into_values() {
+            budget.spend(1).await;
+            versions += count;
+            max_versions = max_versions.max(count);
+        }
+        stats.versions = Some(versions);
+        stats.max_versions_per_document = Some(max_versions);
     }
     Ok(report)
 }

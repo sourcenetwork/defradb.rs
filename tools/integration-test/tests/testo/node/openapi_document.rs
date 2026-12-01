@@ -39,6 +39,17 @@ fn served_document() -> Value {
                     "/version": m::object(json!({
                         "get": m::object(json!({ "security": [] })),
                     })),
+                    "/storage/stats": m::object(json!({
+                        "get": m::object(json!({
+                            "x-defra-permission": "DacBypass",
+                            "parameters": [{
+                                "name": "versions",
+                                "in": "query",
+                                "description": "Count document versions per field.",
+                                "schema": {"type": "boolean", "default": false},
+                            }],
+                        })),
+                    })),
                     "/events": m::object(json!({
                         "get": m::object(json!({
                             "security": [{}, { "bearerToken": [] }],

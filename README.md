@@ -308,21 +308,38 @@ The filter field must be a scalar, `@immutable` LWW field on the collection.
 
 ## Storage Diagnostics
 
-Stop the node before inspecting its on-disk store:
+Inspect a running node over HTTP:
+
+```bash
+defradb --url 127.0.0.1:9181 client storage stats
+defradb --url 127.0.0.1:9181 client storage stats --versions
+```
+
+The CLI reads `GET /api/v0/storage/stats`. HTTP clients can pass
+`?versions=true` to include field history. When node access control is active,
+supply an identity with `bypass-dac`. Live reports always read their own
+committed snapshot. The CLI ignores `client --tx` and the endpoint ignores
+`x-defradb-tx`.
+
+To inspect an on-disk store with the node stopped:
 
 ```bash
 defradb --rootdir /path/to/node storage stats
 defradb --rootdir /path/to/node storage stats --versions
 ```
 
-The command opens the store read-only and prints JSON aggregates by namespace,
-collection ID, field, and block kind. Counts describe logical key/value bytes,
-not compressed disk usage; document values are never printed. Unknown or
-ambiguous keys are reported separately. `--versions` counts document ownership of field blocks,
-using memory proportional to the number of document/field pairs.
+Both commands print the same JSON aggregates by namespace,
+collection ID, field, and block kind. The report includes logical key and
+value byte totals and counts for unattributed keys. `--versions` counts document
+ownership of field blocks, using memory proportional to the number of
+document/field pairs. Each HTTP request holds a read transaction for a full
+store scan, and the node has no storage-stats-specific concurrency limit.
+Operators are responsible for restricting access and limiting concurrent
+requests to this endpoint, for example at a reverse proxy. This matters
+especially without node access control, when any caller that can reach the
+endpoint can start a scan. Open scans can delay database shutdown.
 
-Embedded callers can use `DB::storage_stats` on a live read snapshot. Use this
-API rather than the offline command for an at-rest-encrypted store.
+Embedded callers can use `DB::storage_stats` on a live read snapshot.
 
 ## Documentation
 

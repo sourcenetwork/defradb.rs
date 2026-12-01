@@ -34,7 +34,7 @@ use crate::error::pool_failure;
 
 /// The route prefixes, under each API prefix (`go_paths::API_PREFIXES`),
 /// whose requests run on the pool.
-pub const ON_POOL: [&str; 10] = [
+pub const ON_POOL: [&str; 11] = [
     "/collections",
     "/backup",
     "/views",
@@ -43,6 +43,7 @@ pub const ON_POOL: [&str; 10] = [
     "/lens",
     "/acp/node",
     "/actions",
+    "/storage",
     "/debug",
     "/purge",
 ];

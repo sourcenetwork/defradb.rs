@@ -29,6 +29,7 @@ mod index;
 mod p2p;
 mod peer;
 mod server_error;
+mod storage;
 mod transaction;
 mod types;
 mod view;

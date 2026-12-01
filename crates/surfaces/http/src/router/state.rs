@@ -8,6 +8,8 @@ use query::rest::RestOperations;
 use query::QueryLimits;
 use serde_json::Map;
 
+use crate::handlers::storage_stats::StorageStatsOperations;
+
 use super::{
     BackupOperations, BlockOperations, CollectionLookup, CollectionManagementOperations,
     CollectionOperations, DocumentAcpOperations, DumpOperations, EncryptedIndexOperations,
@@ -42,6 +44,7 @@ pub struct AppStateFields {
     pub doc_acp: Option<Arc<dyn DocumentAcpOperations>>,
     pub view: Option<Arc<dyn ViewOperations>>,
     pub dump: Option<Arc<dyn DumpOperations>>,
+    pub storage_stats: Option<Arc<dyn StorageStatsOperations>>,
     pub event_bus: Option<Arc<dyn events::Bus>>,
     pub node_options: Option<Arc<Map<String, serde_json::Value>>>,
     pub node_identity_did: Option<String>,
@@ -243,6 +246,7 @@ pub struct AppStateBuilder {
     doc_acp: Option<Arc<dyn DocumentAcpOperations>>,
     view: Option<Arc<dyn ViewOperations>>,
     dump: Option<Arc<dyn DumpOperations>>,
+    storage_stats: Option<Arc<dyn StorageStatsOperations>>,
     event_bus: Option<Arc<dyn events::Bus>>,
     node_options: Option<Arc<Map<String, serde_json::Value>>>,
     node_identity_did: Option<String>,
@@ -273,6 +277,7 @@ impl AppStateBuilder {
             doc_acp: None,
             view: None,
             dump: None,
+            storage_stats: None,
             event_bus: None,
             node_options: None,
             node_identity_did: None,
@@ -372,6 +377,12 @@ impl AppStateBuilder {
         self
     }
 
+    /// Set the live storage inspection operations.
+    pub fn with_storage_stats(mut self, storage_stats: Arc<dyn StorageStatsOperations>) -> Self {
+        self.storage_stats = Some(storage_stats);
+        self
+    }
+
     /// Set dump operations.
     pub fn with_dump(mut self, dump: Arc<dyn DumpOperations>) -> Self {
         self.dump = Some(dump);
@@ -439,6 +450,7 @@ impl AppStateBuilder {
             doc_acp: self.doc_acp,
             view: self.view,
             dump: self.dump,
+            storage_stats: self.storage_stats,
             event_bus: self.event_bus,
             node_options: self.node_options,
             node_identity_did: self.node_identity_did,

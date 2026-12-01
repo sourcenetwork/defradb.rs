@@ -82,6 +82,7 @@ impl Node {
             edge,
         )
         .with_rest_arc(query_setup.rest_ops.clone())
+        .with_storage_stats(database.clone())
         .with_dev_mode(config.development);
 
         let remote_signer_did = defra_core::signing::find_remote_signer_did();
