@@ -11,6 +11,14 @@ Access-control behaviour beyond what Go's integration suite checks.
 
 A store NAC was enabled on comes back with NAC enforced when the node restarts without `--node-acp-enable`: the owner still sees status `enabled`, an anonymous caller adding a document fails with `not authorized to perform operation. Permission: get-collection`, and the owner's add succeeds. A store NAC was never configured on serves no NAC checks: its status is `not configured` and anonymous callers are not refused (`go.acp.nac.lifecycle.start`).
 
+# `defra.acp.nac_explain_sources`: NAC explain lists every source that grants a permission
+
+- **Parents:** ["defra.acp"]
+- **Scenarios:** ["acp::nac::explain_sources::explain_lists_each_source_that_grants_the_actor_with_its_shortest_chain", "delegated_nac_tests::explain_reports_every_granting_source_path"]
+- **Scope:** "in-process and rust-http only: `defra client` has no explain command (nor a source-permission one), and Go's parity pin has no permission sources or explain route, so neither the CLI nor go-http can run it"
+
+`GET /api/v0/acp/node/explain?subject=<did>` (in process, `explain_nac_subject`) answers, for each node permission the subject holds, one entry `{"permission": <name>, "via": {"kind": "source", "path": [...]}}` for each source whose members name the subject for that permission, however many there are. `path` is the chain of source names from the node to that source, outermost first, and is its shortest chain; when several chains to the source are equally short, it is the lexicographically smallest of them, comparing source names in order. A source reached by more than one chain still gives one entry. A permission's source entries come in lexicographic order of their paths, after its `owner`, `admin` and `direct` entries. With `delete-document` granted to actor 2 through sibling sources `alpha` and `beta`, and through `shared` under both, the subject's entries are `["alpha"]`, `["alpha", "shared"]` and `["beta"]`. A cycle among sources ends the walk without repeating an entry, and revoking a source's member removes that source's entry only.
+
 # `defra.acp.nac_admin_dac_bypass_paths`: A NAC admin bypasses DAC on every path
 
 - **Parents:** ["defra.acp"]
