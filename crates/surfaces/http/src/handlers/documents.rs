@@ -19,6 +19,8 @@ use query::executor::QueryRequest;
 use serde::Deserialize;
 use serde_json::Value as JsonValue;
 
+use defra_core::CommitOutcome;
+
 use crate::error::{http_error_from_backend_message, HttpError};
 use crate::handlers::txn_header::rest_for_request;
 use crate::identity_extractor::ExtractIdentity;
@@ -79,9 +81,16 @@ fn refused(error: documents::Error) -> HttpError {
         documents::Error::Backend(_) => http_error_from_backend_message(message),
         documents::Error::AlreadyExists(_) => HttpError::DocumentAlreadyExists(message),
         documents::Error::Deleted(_) => HttpError::DocumentDeleted(message),
+        documents::Error::Aborted(_) => http_error_from_backend_message(message)
+            .with_commit_outcome(CommitOutcome::NotCommitted),
+        documents::Error::Indeterminate(_) => http_error_from_backend_message(message)
+            .with_commit_outcome(CommitOutcome::Indeterminate),
     }
 }
 
+/// A write refusal: the status its kind names, with the class its commit
+/// carried when the error came from one
+/// (`defra.txn.commit_outcome`).
 fn write_refused(error: documents::Error) -> HttpError {
     let known_aborted = error.is_known_aborted();
     let error = refused(error);
@@ -290,7 +299,7 @@ pub async fn update_documents_with_filter(
 
 #[cfg(test)]
 mod tests {
-    use super::{refused, signing_choice, write_refused, HttpError};
+    use super::{refused, signing_choice, write_refused, CommitOutcome, HttpError};
     use query::documents;
 
     #[test]
@@ -330,7 +339,21 @@ mod tests {
     #[test]
     fn an_unclassified_backend_failure_has_no_outcome() {
         let error = write_refused(documents::Error::Backend("commit failed".into()));
-        assert!(!matches!(error, HttpError::WriteAborted(_)), "{error:?}");
+        assert!(!matches!(error, HttpError::Commit(_, _)), "{error:?}");
+    }
+
+    #[test]
+    fn a_carried_outcome_decides_the_marked_class() {
+        let aborted = write_refused(documents::Error::Aborted("conflict".into()));
+        assert!(
+            matches!(aborted, HttpError::Commit(_, CommitOutcome::NotCommitted)),
+            "{aborted:?}"
+        );
+        let unknown = write_refused(documents::Error::Indeterminate("disk full".into()));
+        assert!(
+            matches!(unknown, HttpError::Commit(_, CommitOutcome::Indeterminate)),
+            "{unknown:?}"
+        );
     }
 
     #[test]

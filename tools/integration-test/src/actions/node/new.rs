@@ -126,6 +126,11 @@ pub struct NewNode {
     /// with those flags would be.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub start_args: Vec<Text>,
+    /// A Rust node on a directory of its own whose store opens its files
+    /// through a fault env, so `ArmCommitFault` can make its next commits
+    /// fail. A restart starts it again with the fault disarmed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commit_fault: bool,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -167,6 +172,7 @@ impl Op for NewNode {
         probe.relay_hub = false;
         probe.default_pinc_bind = false;
         probe.start_args = Vec::new();
+        probe.commit_fault = false;
         probe.node_identity_seed = None;
         probe.enable_signing = false;
         probe.key_type = None;
@@ -213,11 +219,12 @@ impl Op for NewNode {
         self.check_refuse_reads(state.client_type())?;
         let max_txn_retries = self.max_txn_retries(state.client_type())?;
         let registered_identity = self.registered_identity(state.client_type())?;
-        let dir = match self.database_dir.is_some() || self.go_datastore {
-            true => Some(Arc::new(tempfile::tempdir().map_err(|e| {
+        let fault = self.commit_fault(state.client_type())?;
+        let dir = match (self.database_dir.is_some() || self.go_datastore, &fault) {
+            (false, None) => None,
+            _ => Some(Arc::new(tempfile::tempdir().map_err(|e| {
                 Failure::operation(format!("could not make the node's directory: {e}"))
             })?)),
-            false => None,
         };
         if let (true, Some(dir)) = (self.go_datastore, &dir) {
             std::fs::write(dir.path().join("MANIFEST"), GO_BADGER_MANIFEST).map_err(|e| {
@@ -277,6 +284,7 @@ impl Op for NewNode {
             max_txn_retries,
             vera: Self::shared_vera(state)?,
             own_process: self.own_process,
+            fault,
             ..Default::default()
         };
         state.check_p2p_peers(self.common.node(), &spec)?;
@@ -390,6 +398,24 @@ impl NewNode {
             Failure::operation(format!("could not make the Vera worker's directory: {e}"))
         })?;
         Ok(Some((vera.clone(), Arc::new(home))))
+    }
+
+    /// The fault env `commitFault` asks for. It is an env in the node's
+    /// process, so a Go node cannot take one.
+    fn commit_fault(
+        &self,
+        client: ClientType,
+    ) -> Result<Option<Arc<storage::testing::FaultEnv>>, Failure> {
+        if !self.commit_fault {
+            return Ok(None);
+        }
+        if client == ClientType::GoHttp {
+            return Err(Failure::unsupported(format!(
+                "{} argument commitFault under {client:?}: the fault is an env in the node's process",
+                Self::name()
+            )));
+        }
+        Ok(Some(Arc::default()))
     }
 
     /// A key of the node's own when the scenario turns searchable encryption

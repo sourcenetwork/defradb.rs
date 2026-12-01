@@ -44,9 +44,10 @@ pub enum Error {
     #[error(transparent)]
     Query(#[from] query::QueryError),
     /// The transaction does not exist, is finished, or belongs to another
-    /// caller. Go's text for all three.
+    /// caller. Go's text for all three. A commit carries what is known of
+    /// the transaction (`defra.txn.commit_outcome.no_open_txn`).
     #[error("transaction not found")]
-    TransactionNotFound,
+    TransactionNotFound(Option<defra_core::CommitOutcome>),
     /// The commit lost a write conflict, which `.0` details. Go's text.
     #[error("transaction conflict. Please retry")]
     TransactionConflict(#[source] query::TransactionError),
@@ -465,6 +466,19 @@ impl Error {
     pub(crate) fn worker_pool_call(source: workers::Error) -> Self {
         source.report("node call");
         Self::WorkerPoolCall(source)
+    }
+
+    /// What a failed commit or write lets its caller conclude
+    /// (`defra.txn.commit_outcome`); `None` when the error says nothing about
+    /// a commit.
+    pub fn commit_outcome(&self) -> Option<defra_core::CommitOutcome> {
+        match self {
+            Self::Transaction(error) => error.commit_outcome(),
+            Self::Query(error) => error.commit_outcome(),
+            Self::TransactionNotFound(outcome) => *outcome,
+            Self::TransactionConflict(error) => error.commit_outcome(),
+            _ => None,
+        }
     }
 
     /// A response lacks `field` in the record rendered by `within`.

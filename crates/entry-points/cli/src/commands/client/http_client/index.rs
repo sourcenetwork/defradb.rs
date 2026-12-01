@@ -218,11 +218,10 @@ impl HttpClient {
         collection: &str,
     ) -> Result<serde_json::Value> {
         let path = format!("collections/{}/indexes", encode(collection));
-        Ok(self
-            .send(Method::GET, &path, &[], None, txn)
+        self.send(Method::GET, &path, &[], None, txn)
             .await?
             .json()
-            .await?)
+            .await
     }
 
     /// Delete index `name` of `collection`, in transaction `txn` when given.
