@@ -72,6 +72,12 @@ impl ChunkPassageScanNode {
         }
     }
 
+    fn score(&self, chunk: &Document) -> Result<Option<f64>> {
+        stored_vector(chunk, &self.field)?
+            .map(|vector| score_vectors(self.metric, &vector, &self.route.query_vector))
+            .transpose()
+    }
+
     /// Counts the search for explain. Under read rules the counts come from
     /// the rows alone, so they tell nothing of the chunks the reader may not see.
     fn report(&mut self, reads: Reads, searched: Widened) {
@@ -105,21 +111,20 @@ struct Passages<'a> {
     /// What the check decided on each chunk the search read, at most its
     /// budget, so the fallback asks about none of them again.
     decided: RapidHashMap<String, bool>,
-    rows: Vec<Document>,
+    /// An approximate index can find a nearer chunk in a wider search, so all
+    /// the chunks found compete for the page.
+    best: Nearest<Document>,
     reads: Reads,
 }
 
 impl Passages<'_> {
-    /// Adds the stream's chunks that may show until the page is full.
+    /// Adds the stream's chunks that may show.
     async fn fill(&mut self, stream: &mut dyn DocStream) -> Result<()> {
-        while self.rows.len() < self.node.route.k {
-            let Some(page) = self.next_page(stream).await? else {
-                return Ok(());
-            };
+        while let Some(page) = self.next_page(stream).await? {
             for Checked { id, chunk, allowed } in page {
                 self.decided.insert(id, allowed);
-                if allowed && self.rows.len() < self.node.route.k {
-                    self.rows.push(chunk);
+                if allowed {
+                    self.best.add(self.node.score(&chunk)?, chunk);
                 }
             }
         }
@@ -144,12 +149,7 @@ impl Passages<'_> {
         let mut nearest = Nearest::new(self.node.route.k);
         while let Some(page) = self.next_page(stream).await? {
             for Checked { chunk, .. } in page.into_iter().filter(|checked| checked.allowed) {
-                let score = stored_vector(&chunk, &self.node.field)?
-                    .map(|vector| {
-                        score_vectors(self.node.metric, &vector, &self.node.route.query_vector)
-                    })
-                    .transpose()?;
-                nearest.add(score, chunk);
+                nearest.add(self.node.score(&chunk)?, chunk);
             }
         }
         Ok(nearest.into_rows())
@@ -204,7 +204,7 @@ impl Candidates for Passages<'_> {
         let closed = stream.close().await;
         filled?;
         closed?;
-        Ok(self.rows.len())
+        Ok(self.best.len())
     }
 }
 
@@ -216,7 +216,7 @@ impl PlanNode for ChunkPassageScanNode {
         let mut passages = Passages {
             node: self,
             decided: RapidHashMap::new(),
-            rows: Vec::new(),
+            best: Nearest::new(self.route.k),
             reads: Reads::default(),
         };
         let searched = Widening {
@@ -228,10 +228,11 @@ impl PlanNode for ChunkPassageScanNode {
         }
         .run(&mut passages)
         .await?;
-        if searched.gave_up.is_some() {
-            passages.rows = passages.every_chunk().await?;
-        }
-        let (rows, reads) = (passages.rows, passages.reads);
+        let rows = match searched.gave_up {
+            Some(_) => passages.every_chunk().await?,
+            None => passages.best.into_rows(),
+        };
+        let reads = passages.reads;
         self.rows = rows.into();
         self.report(reads, searched);
         Ok(())

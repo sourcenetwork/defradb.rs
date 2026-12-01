@@ -46,6 +46,8 @@ pub(super) struct Library {
     pub deleted_parents: RapidHashSet<usize>,
     /// Chunks an approximate index never returns.
     pub missed: RapidHashSet<u64>,
+    /// Chunks an approximate index returns only when asked for at least this many.
+    pub late: (RapidHashSet<u64>, usize),
     /// Whether the node can search vectors. Without it every query is exhaustive.
     pub searchable: bool,
     /// Whether a read of the index's chunks fails after its first chunk.
@@ -279,6 +281,7 @@ impl DocFetcher for Library {
         let mut hits: Vec<(f64, u64)> = (0..)
             .zip(&self.chunks)
             .filter(|(id, _)| !self.missed.contains(id))
+            .filter(|(id, _)| k >= self.late.1 || !self.late.0.contains(id))
             .filter_map(|(id, chunk)| {
                 let vector = chunk.vector?;
                 Some((vector[0] * query[0] + vector[1] * query[1], id))

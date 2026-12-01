@@ -5,21 +5,23 @@ The story, in plain words. A reader asks for the `k` passages nearest to a query
 vector. The slow answer checks every chunk, sorts the ones the reader may see,
 nearest first and by short ID when two are as near, and shows the first `k`.
 
-The fast way gets the chunks from the vector index, already in that order, and
-checks them one after another until `k` have passed. It never looks at the rest.
-`page_from_prefix` says that this is the very same page, row by row and in the
+The fast way gets the nearest chunks from the vector index, already in that
+order, checks them one after another and keeps the best `k`. When at least `k`
+pass it never looks at the rest. `page_from_prefix` says that this is the very same page, row by row and in the
 same order, as long as the chunks it looked at really come before the rest. Only
 an exact index promises that.
 
-When fewer than `k` pass, the slow way runs. It doesn't sort everything: it
-keeps the best `k` rows seen so far and drops any row that falls behind them.
-`keep_is_take_sorted` says that what it keeps is the first `k` of the full sort.
+When fewer than `k` pass, the fast way asks for more, and what comes competes
+with what was found before. When asking for more is no use, the slow way runs.
+Neither sorts everything: both keep the best `k` rows seen so far and drop any
+row that falls behind them. `keep_is_take_sorted` says that what they keep is
+the first `k` of the full sort.
 
 What must never happen: a page that differs from the slow answer. The two
 promises rule that out.
 
 Code it models:
-  crates/engine/query/src/plan/chunk_similarity/passages.rs Passages::take (the first `k` that pass, in the index's order)
+  crates/engine/query/src/plan/chunk_similarity/passages.rs Passages::take (the best `k` that pass, taken in the index's order)
   crates/engine/query/src/plan/chunk_similarity/nearest.rs  Nearest::add, Nearest::into_rows (the best `k` kept)
 -/
 
@@ -62,7 +64,7 @@ def sorted (rows : List Row) : List Row :=
   -- Start empty and insert each row.
   rows.foldl (fun acc x => ins x acc) []
 
--- What the slow way keeps: after each row only the best `k` stay.
+-- What either way keeps: after each row only the best `k` stay.
 def keep (k : Nat) (rows : List Row) : List Row :=
   -- Start empty, insert each row, and cut the list back to `k`.
   rows.foldl (fun acc x => (ins x acc).take k) []
@@ -136,7 +138,7 @@ theorem keep_from (k : Nat) (rows : List Row) : ∀ kept full : List Row,
     -- They still agree after it, by `take_ins`.
     exact ih _ _ (by rw [h, take_ins])
 
--- Promise (keep_is_take_sorted): the rows the slow way keeps are the first `k`
+-- Promise (keep_is_take_sorted): the rows either way keeps are the first `k`
 -- of the full sort, in the same order.
 theorem keep_is_take_sorted (k : Nat) (rows : List Row) :
     -- Keeping `k` along the way is sorting everything and taking `k`.

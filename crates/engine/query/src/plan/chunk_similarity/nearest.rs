@@ -1,4 +1,4 @@
-//! The best `k` of the rows a full read scores, so it never holds them all.
+//! The best `k` of the rows a scan scores, so it never holds them all.
 
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -31,6 +31,10 @@ impl<T> Nearest<T> {
         if self.kept.len() > self.k {
             self.kept.pop();
         }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.kept.len()
     }
 
     /// The kept rows, best first.

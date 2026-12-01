@@ -10,6 +10,9 @@
 \* The slow way checks every chunk, scores the ones that pass and sorts them.
 \* The fast way asks the vector index for the k nearest chunks, puts each
 \* through the same check, and asks for twice as many while fewer than k pass.
+\* An approximate index may find a nearer chunk only once it is asked for more,
+\* so every chunk of a wider search competes with those found before, and the
+\* best k stay.
 \* It gives up when asking again would pass the budget, when the index returns
 \* nothing new, or when it returns fewer chunks than asked for. Then it drops
 \* what it found and takes the slow way.
@@ -28,6 +31,8 @@
 \*   - a page is short while the reader may see more chunks (INV_FullPage);
 \*   - with an exact index, a page differs from the slow way's, the order of
 \*     equal scores included (INV_AnswerIsExhaustive);
+\*   - a page the index filled leaves out a chunk it returned that is nearer
+\*     than one on the page (INV_BestOfReturned);
 \*   - the search asks the index for more chunks than the budget (INV_WidthInBudget);
 \*   - where read rules apply, the explain counts tell more than the rows
 \*     the reader was shown (INV_ReportsOnlyShown).
@@ -35,9 +40,9 @@
 \* Code it models:
 \*   crates/engine/query/src/plan/chunk_similarity/widen.rs Widening::run (the widths, the budget, the three ways to give up)
 \*   crates/engine/query/src/plan/chunk_similarity/passages.rs Passages::take (the check per candidate, in the
-\*                                          index's order, until k pass), Passages::every_chunk (the slow way),
+\*                                          index's order, the best k kept), Passages::every_chunk (the slow way),
 \*                                          ChunkPassageScanNode::init, ChunkPassageScanNode::report (the counts)
-\*   crates/engine/query/src/plan/chunk_similarity/nearest.rs Nearest (the best k the slow way keeps)
+\*   crates/engine/query/src/plan/chunk_similarity/nearest.rs Nearest (the best k kept)
 \*   crates/engine/query/src/plan/chunk_read.rs ChunkReadCheck::allows (the verdict), ChunkReadCheck::has_rules
 \*   crates/engine/query/src/planner/chunk_passage.rs Planner::passage_route_scan (the scan and its check)
 \*   crates/engine/query/src/planner/builder/mod.rs Planner::plan_with_index_info (which queries take the fast way)
@@ -47,6 +52,7 @@ CONSTANTS
   N,                 \* how many chunks are stored; a chunk's number is its short ID
   Budget,            \* the most chunks one search may ask for
   Exact,             \* TRUE: the index returns the true nearest chunks; FALSE: it may miss any of them
+  Late,              \* TRUE: an approximate index may find a chunk only once it is asked for more than k
   GateCandidates,    \* TRUE: each chunk the index returns is checked (the guard)
   GateFallback,      \* TRUE: each chunk the slow way reads is checked (the guard)
   CountsAdmitted,    \* TRUE: the search stops at k chunks that passed, not k it read (the guard)
@@ -55,14 +61,18 @@ CONSTANTS
   FallsBack,         \* TRUE: a search that gave up takes the slow way (the guard)
   StartsOver,        \* TRUE: the slow way drops what the search found (the guard)
   KeepsBest,         \* TRUE: the slow way keeps the best k, not the first k (the guard)
+  MergesRounds,      \* TRUE: a wider search's chunks compete with those found before (the guard)
   OwnScore,          \* TRUE: a refused copy is dropped, never swapped for the shown one (the guard)
   HidesCounts        \* TRUE: under read rules the counts come from the shown rows (the guard)
 
 \* There are chunks, and at least one may be asked for.
 ASSUME N \in Nat \ {0} /\ Budget \in Nat \ {0}
 \* Every switch is yes-or-no.
-ASSUME {Exact, GateCandidates, GateFallback, CountsAdmitted, NearestFirst,
+ASSUME {Exact, Late, MergesRounds, GateCandidates, GateFallback, CountsAdmitted, NearestFirst,
         UsesBudget, FallsBack, StartsOver, KeepsBest, OwnScore, HidesCounts} \subseteq BOOLEAN
+
+\* An exact index finds every chunk at once.
+ASSUME Exact => ~Late
 
 \* The stored chunks, by short ID.
 Chunks == 1..N
@@ -72,6 +82,7 @@ VARIABLES
   passes,    \* the chunks that pass every check but the copy one
   copied,    \* whether chunk 2 is a copy of chunk 1, which is the one shown
   missed,    \* the chunks an approximate index never returns
+  late,      \* the chunks an approximate index returns only when asked for more than k
   k,         \* how many rows the page needs
   ruled,     \* whether read rules apply to the article or its chunks
   phase,     \* "search", "fallback" or "done"
@@ -84,10 +95,10 @@ VARIABLES
   gaveUp     \* why the search gave up, or "no"
 
 \* All the variables, for stuttering steps.
-vars == <<scores, passes, copied, missed, k, ruled, phase, width, widest, searches, read, seen, rows, gaveUp>>
+vars == <<scores, passes, copied, missed, late, k, ruled, phase, width, widest, searches, read, seen, rows, gaveUp>>
 
 \* The library and the question, which no step changes.
-fixed == <<scores, passes, copied, missed, k, ruled>>
+fixed == <<scores, passes, copied, missed, late, k, ruled>>
 
 \* The copy of chunk c a reader is shown.
 Shown(c) == IF copied /\ c = 2 THEN 1 ELSE c
@@ -113,11 +124,12 @@ Take(s, n) == SubSeq(s, 1, IF Len(s) < n THEN Len(s) ELSE n)
 \* The set of the items of a list.
 Items(s) == {s[i] : i \in 1..Len(s)}
 
-\* The chunks the index can return: those with a vector it does not miss.
-Indexed == {c \in Chunks : scores[c] > 0 /\ c \notin missed}
+\* The chunks the index can return when asked for `w`: those with a vector it
+\* does not miss, the late ones only when that is more than k.
+Indexed(w) == {c \in Chunks : scores[c] > 0 /\ c \notin missed /\ (c \in late => w > k)}
 
 \* The `w` nearest chunks the index returns, nearest first.
-Nearest(w) == Take(Ranked(Indexed), w)
+Nearest(w) == Take(Ranked(Indexed(w)), w)
 
 \* A row: a chunk with the score the page shows for it.
 Row(c) == [id |-> c, score |-> scores[c]]
@@ -170,7 +182,7 @@ TypeOK ==
   /\ scores \in [Chunks -> 0..2]                        \* a score or none
   /\ passes \subseteq Chunks                             \* chunks
   /\ copied \in BOOLEAN /\ ruled \in BOOLEAN              \* two flags
-  /\ missed \subseteq Chunks                             \* chunks
+  /\ missed \subseteq Chunks /\ late \subseteq Chunks      \* chunks
   /\ k \in 1..2                                          \* a small page
   /\ phase \in {"search", "fallback", "done"}            \* where the query is
   /\ width \in Nat /\ widest \in Nat                     \* widths
@@ -186,7 +198,8 @@ Init ==
   /\ passes \in SUBSET Chunks                            \* any verdicts
   /\ copied \in BOOLEAN                                  \* a copy or not
   /\ copied => (1 \in passes <=> 2 \in passes)           \* copies share their article's verdict
-  /\ missed \in (IF Exact THEN {{}} ELSE SUBSET Chunks)  \* an exact index misses none
+  /\ missed \in (IF Exact \/ Late THEN {{}} ELSE SUBSET Chunks)  \* an exact index misses none
+  /\ late \in (IF Late THEN SUBSET Chunks ELSE {{}})      \* and finds none late
   /\ k \in 1..2                                          \* a small page
   /\ ruled \in BOOLEAN                                   \* read rules or none
   /\ phase = "search"                                    \* the search comes first
@@ -208,24 +221,22 @@ PastBudget ==
   /\ GiveUp("budget")                                    \* so stop here
   /\ UNCHANGED <<fixed, width, widest, searches, read, seen, rows>>
 
-\* One search: the nearest `width` chunks, the new ones taken in order until
-\* the page is full. Then it ends, gives up, or asks for twice as many.
+\* One search: the nearest `width` chunks, each new one checked, the best k of
+\* them and the rows found before kept. Then it ends, gives up, or asks for
+\* twice as many.
 Search ==
   /\ phase = "search" /\ (UsesBudget => width <= Budget)  \* within the budget
   /\ LET got == Nearest(width)                             \* what the index returns
          fresh == SelectSeq(got, LAMBDA c : c \notin seen)  \* those not returned before
          kept == Kept(IF NearestFirst THEN fresh ELSE Reversed(fresh))  \* those that count, nearest first with the guard
-         room == k - Len(rows)                             \* how many rows are missing
-         taken == Take(kept, room)                         \* as many as fit
-         stop == IF Len(taken) = room THEN taken[room] ELSE 0  \* the candidate that filled the page
-         looked == {c \in Items(fresh) : stop = 0 \/ c = stop \/ Before(c, stop)}  \* the candidates read; the code reads to the end of a page
-         now == Len(rows) + Len(taken)                     \* the rows found so far
-         count == IF CountsAdmitted THEN now ELSE Cardinality(seen \cup Items(got))  \* what is held against k
+         found == rows \o (IF MergesRounds THEN KeptRows(kept) ELSE KeptRows(Take(kept, k - Len(rows))))  \* without the guard, only as many as still fit
+         best == IF MergesRounds THEN Take(Sorted(found), k) ELSE found  \* the best k of all rounds, with the guard
+         count == IF CountsAdmitted THEN Len(best) ELSE Cardinality(seen \cup Items(got))  \* what is held against k
      IN /\ searches' = searches + 1                        \* one more search
         /\ widest' = IF width > widest THEN width ELSE widest  \* the widest so far
         /\ seen' = seen \cup Items(got)                     \* remembered
-        /\ read' = read + Cardinality(looked)               \* each is read once
-        /\ rows' = rows \o KeptRows(taken)                  \* the new rows
+        /\ read' = read + Len(fresh)                        \* each new one is read once
+        /\ rows' = best                                     \* the rows so far
         /\ \/ /\ fresh = <<>>                               \* nothing the search had not seen
               /\ GiveUp("nothingNew") /\ width' = width     \* so asking again is pointless
            \/ /\ fresh # <<>> /\ count >= k                 \* the page is full
@@ -266,6 +277,14 @@ INV_FullPage == phase = "done" => Len(Page) >= Len(Exhaustive)
 
 \* With an exact index the page is the slow way's, row by row.
 INV_AnswerIsExhaustive == (phase = "done" /\ Exact) => Page = Exhaustive
+
+\* The scores of a list of rows.
+ScoresOf(r) == [i \in 1..Len(r) |-> r[i].score]
+
+\* A page the index filled shows the best scores of all the chunks it returned.
+INV_BestOfReturned ==
+  (phase = "done" /\ gaveUp = "no") =>
+    ScoresOf(Page) = ScoresOf(Take(Rows(Ranked({c \in seen : Admitted(c)})), k))
 
 \* No search asked for more chunks than the budget.
 INV_WidthInBudget == widest <= Budget

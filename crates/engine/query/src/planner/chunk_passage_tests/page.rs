@@ -75,15 +75,28 @@ fn a_widened_search_never_reads_a_chunk_again() {
 }
 
 #[test]
-fn a_wide_batch_is_read_a_page_at_a_time_until_the_page_is_full() {
+fn nearer_chunks_a_wider_search_finds_take_the_place_of_those_found_before() {
+    // The first search finds a refused chunk and the farthest one.
+    let mut chunks = vec![chunk(0, 0, [10.0, 0.0])];
+    chunks.extend(shelf(1, 4, 9.0));
+    let mut library = Library::new(chunks);
+    library.late = ([1, 2, 3].into_iter().collect(), 4);
+    let library = Arc::new(library);
+    let found = answer(&library, refuse_article_0(), &passages(", limit: 2"));
+    assert_eq!(short_ids(&found), vec![1, 2]);
+    assert!(!library.every_chunk_read.load(Ordering::Relaxed));
+}
+
+#[test]
+fn every_chunk_a_wider_search_returns_competes_for_the_page() {
     let mut chunks = shelf(0, 3, 10_000.0);
     chunks.iter_mut().for_each(|chunk| chunk.listed = false);
     chunks.extend(shelf(1, 200, 5_000.0));
     let library = Arc::new(Library::new(chunks));
     let found = answer(&library, None, &passages(", limit: 100"));
     assert_eq!(found.rows.len(), 100);
-    // The second search returns 100 new chunks, and three of them are enough.
-    assert_eq!(found.scan["docFetches"], json!(100 + 16));
+    // The second search returns 100 new chunks, and each may be nearer than those before.
+    assert_eq!(found.scan["docFetches"], json!(200));
     assert_eq!(found.scan["iterations"], json!(101));
     assert_eq!(found.scan["indexFetches"], json!(2));
 }
