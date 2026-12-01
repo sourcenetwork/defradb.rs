@@ -40,6 +40,7 @@ mod rank_index_answers;
 mod rank_metric;
 mod rank_nested;
 mod rank_own_app;
+mod rank_probed;
 mod rank_ran_out;
 mod rank_superseded;
 mod rank_support;

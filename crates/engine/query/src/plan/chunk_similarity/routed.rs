@@ -34,6 +34,8 @@ pub struct ChunkSimilarityScanNode {
     known: RapidHashMap<String, Known>,
     searched: bool,
     gave_up: Option<GaveUp>,
+    /// Whether the search that gave up returned every chunk the index holds.
+    read_all: bool,
     current: Doc,
     exec_info: ExecInfo,
 }
@@ -71,6 +73,7 @@ impl ChunkSimilarityScanNode {
             known: RapidHashMap::new(),
             searched: false,
             gave_up: None,
+            read_all: false,
             current: Doc::default(),
             exec_info: ExecInfo::default(),
         }
@@ -96,7 +99,7 @@ impl ChunkSimilarityScanNode {
         let Some(stream) = self.fallback.as_mut() else {
             return Ok(());
         };
-        let read_all = self.gave_up.is_some_and(GaveUp::index_read_all);
+        let read_all = self.read_all;
         let mut reads = Reads::default();
         let mut page: Vec<(Document, Scoring<'_>)> = Vec::new();
         let mut chunks = 0;
@@ -238,9 +241,15 @@ impl PlanNode for ChunkSimilarityScanNode {
                 self.fallback = None;
                 self.known = RapidHashMap::new();
                 self.gave_up = None;
+                self.read_all = false;
             }
-            Searched::Exhausted { gave_up, known } => {
+            Searched::Exhausted {
+                gave_up,
+                read_all,
+                known,
+            } => {
                 self.gave_up = Some(gave_up);
+                self.read_all = read_all;
                 self.ranked = VecDeque::new();
                 self.known = known;
                 self.fallback = Some(

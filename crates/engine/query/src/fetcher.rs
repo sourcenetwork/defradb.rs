@@ -150,6 +150,9 @@ pub struct VectorCandidates {
     /// Index entries the search read from storage, which an execute explain
     /// reports as `indexFetches`.
     pub index_reads: u64,
+    /// Whether these are every document the index holds. An index that came up
+    /// short can still hold one it missed.
+    pub complete: bool,
 }
 
 /// Storage abstraction for fetching documents.

@@ -154,6 +154,7 @@ impl DocFetcher for WideningFetcher {
         self.searches.fetch_add(1, Ordering::Relaxed);
         Ok(query::fetcher::VectorCandidates {
             short_ids: (1..=self.indexed.min(k as u64)).collect(),
+            complete: self.indexed < k as u64,
             index_reads: k as u64,
         })
     }

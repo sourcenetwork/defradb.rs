@@ -54,6 +54,25 @@ impl<'txn, T> KvNodeStore<'txn, T> {
         }
     }
 
+    /// Whether more than `count` live nodes are stored.
+    pub async fn holds_more_than(&self, count: usize) -> Result<bool>
+    where
+        T: Reader,
+    {
+        let mut iter = self
+            .txn
+            .iterator(IterOptions::default().with_prefix(self.node_prefix()))
+            .await?;
+        let mut live = 0;
+        while let Some(pair) = iter.next().await? {
+            live += usize::from(!decode_node(&pair.value)?.deleted);
+            if live > count {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Which build of the index this reads and writes.
     pub fn epoch(&self) -> u32 {
         self.epoch

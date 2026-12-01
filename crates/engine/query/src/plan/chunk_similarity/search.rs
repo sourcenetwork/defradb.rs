@@ -28,6 +28,8 @@ pub(crate) enum Searched {
     /// The search gave up before naming `k` parents, keeping what it learned.
     Exhausted {
         gave_up: GaveUp,
+        /// Whether the index returned every chunk it holds.
+        read_all: bool,
         known: RapidHashMap<String, Known>,
     },
 }
@@ -65,12 +67,6 @@ impl GaveUp {
             Self::NothingNew => "nothingNew",
             Self::RanOut => "ranOut",
         }
-    }
-
-    /// Whether the index returned every chunk it holds.
-    pub(crate) fn index_read_all(self) -> bool {
-        // Earlier widths sum to less than this one, so nothing new means fewer came back than asked.
-        self != Self::Budget
     }
 }
 
@@ -112,11 +108,11 @@ impl ChunkSearch<'_> {
         let mut parents: RapidHashMap<String, Document> = RapidHashMap::new();
         let mut hits: Vec<(String, f64)> = Vec::new();
         let mut held: RapidHashMap<String, RapidHashMap<String, Held>> = RapidHashMap::new();
-        let gave_up = loop {
+        let (gave_up, read_all) = loop {
             if width > budget {
-                break GaveUp::Budget;
+                break (GaveUp::Budget, false);
             }
-            let ids = self
+            let found = self
                 .fetcher
                 .vector_search(
                     &self.target.chunks,
@@ -125,13 +121,13 @@ impl ChunkSearch<'_> {
                     width,
                     None,
                 )
-                .await?
-                .short_ids;
+                .await?;
+            let ids = found.short_ids;
             searches += 1;
             let ran_out = ids.len() < width;
             let fresh: Vec<u64> = ids.into_iter().filter(|id| seen.insert(*id)).collect();
             if fresh.is_empty() {
-                break GaveUp::NothingNew;
+                break (GaveUp::NothingNew, found.complete);
             }
             let chunks = self.read_chunks(&fresh, &mut reads).await?;
             self.decide_parents(&chunks, check, &mut decided, &mut parents, &mut reads)
@@ -187,13 +183,14 @@ impl ChunkSearch<'_> {
                 });
             }
             if ran_out {
-                break GaveUp::RanOut;
+                break (GaveUp::RanOut, found.complete);
             }
             width = width.saturating_mul(2);
         };
         debug!(
             chunks = %self.target.chunks,
             ?gave_up,
+            read_all,
             searches,
             unlisted,
             unvectored,
@@ -216,7 +213,11 @@ impl ChunkSearch<'_> {
             })
             .collect();
         Ok(Search {
-            searched: Searched::Exhausted { gave_up, known },
+            searched: Searched::Exhausted {
+                gave_up,
+                read_all,
+                known,
+            },
             searches,
             reads,
         })

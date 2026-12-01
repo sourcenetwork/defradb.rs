@@ -330,6 +330,7 @@ impl DocFetcher for Index {
             .take(k)
             .collect();
         Ok(VectorCandidates {
+            complete: short_ids.len() < k && short_ids.len() == self.chunks.len(),
             index_reads: short_ids.len() as u64,
             short_ids,
         })
@@ -460,8 +461,9 @@ where
     (Some(ranked), found.reads)
 }
 
-/// Why a search for `k` parents gave up, if it did.
-fn gave_up(index: &Index, k: usize) -> Option<GaveUp> {
+/// Why a search for `k` parents gave up, if it did, and whether the index had
+/// returned every chunk it holds.
+fn gave_up(index: &Index, k: usize) -> Option<(GaveUp, bool)> {
     let target = target(index.lookup);
     let search = ChunkSearch {
         fetcher: index,
@@ -474,7 +476,9 @@ fn gave_up(index: &Index, k: usize) -> Option<GaveUp> {
         .unwrap()
         .searched
     {
-        Searched::Exhausted { gave_up, .. } => Some(gave_up),
+        Searched::Exhausted {
+            gave_up, read_all, ..
+        } => Some((gave_up, read_all)),
         Searched::Ranked(_) => None,
     }
 }
@@ -566,33 +570,33 @@ fn a_rejected_parent_is_skipped_and_the_search_widens_past_it() {
 #[test]
 fn an_index_that_runs_out_before_k_parents_reports_it() {
     let index = Index::new(vec![chunk("A", 0.9), chunk("B", 0.8)]);
-    assert_eq!(gave_up(&index, 3), Some(GaveUp::RanOut));
+    assert_eq!(gave_up(&index, 3), Some((GaveUp::RanOut, true)));
     assert_eq!(index.searches.load(Ordering::Relaxed), 1);
 }
 
 #[test]
 fn a_wider_search_that_finds_nothing_new_has_read_the_whole_index() {
     let index = Index::new(vec![chunk("A", 0.9), chunk("A", 0.8), chunk("B", 0.7)]);
-    let gave_up = gave_up(&index, 3).unwrap();
-    assert_eq!(gave_up, GaveUp::NothingNew);
-    assert!(gave_up.index_read_all());
+    assert_eq!(gave_up(&index, 3), Some((GaveUp::NothingNew, true)));
     // Three chunks for three, then the same three for six.
     assert_eq!(index.widest.load(Ordering::Relaxed), 6);
 }
 
 #[test]
-fn only_a_budget_give_up_leaves_chunks_unread() {
-    let ran_out = Index::new(vec![chunk("A", 0.9), chunk("B", 0.8)]);
-    let budget = Index::new(
-        (0..=MAX_VECTOR_CANDIDATES)
-            .map(|_| superseded("A", 0.5))
-            .collect(),
-    );
-    for (index, k) in [(ran_out, 3), (budget, 1)] {
-        let gave_up = gave_up(&index, k).unwrap();
-        let read_all = index.widest.load(Ordering::Relaxed) >= index.chunks.len();
-        assert_eq!(gave_up.index_read_all(), read_all, "{gave_up:?}");
-    }
+fn an_index_that_runs_out_but_holds_more_has_not_read_all() {
+    let index = Index::new(vec![chunk("A", 0.9), chunk("B", 0.8), missed("C", 0.7)]);
+    assert_eq!(gave_up(&index, 3), Some((GaveUp::RanOut, false)));
+}
+
+#[test]
+fn nothing_new_from_an_index_that_holds_more_is_not_everything() {
+    let index = Index::new(vec![
+        chunk("A", 0.9),
+        chunk("A", 0.8),
+        chunk("B", 0.7),
+        missed("C", 0.6),
+    ]);
+    assert_eq!(gave_up(&index, 3), Some((GaveUp::NothingNew, false)));
 }
 
 #[test]
@@ -601,7 +605,7 @@ fn the_search_stops_at_the_candidate_budget() {
         .map(|_| superseded("A", 0.5))
         .collect();
     let index = Index::new(chunks);
-    assert_eq!(gave_up(&index, 1), Some(GaveUp::Budget));
+    assert_eq!(gave_up(&index, 1), Some((GaveUp::Budget, false)));
     assert_eq!(index.widest.load(Ordering::Relaxed), MAX_VECTOR_CANDIDATES);
 }
 
@@ -663,10 +667,15 @@ fn a_search_that_runs_out_keeps_what_it_scored_for_the_fallback() {
         k: 3,
     };
     let found = workers::block_on(search.run(&AnyParent)).unwrap().unwrap();
-    let Searched::Exhausted { gave_up, known } = found.searched else {
+    let Searched::Exhausted {
+        gave_up,
+        read_all,
+        known,
+    } = found.searched
+    else {
         panic!("two parents can't fill a page of three");
     };
-    assert_eq!(gave_up, GaveUp::RanOut);
+    assert_eq!((gave_up, read_all), (GaveUp::RanOut, true));
     let ids = [parent_id("A"), parent_id("B")];
     let returned: Vec<Option<f64>> = ids.iter().map(|id| known[id].returned_best()).collect();
     assert_eq!(returned, vec![Some(0.9), Some(0.8)]);
@@ -723,11 +732,14 @@ fn the_exact_score_reads_a_held_hash_again_when_the_index_missed_a_better_copy()
             k: 3,
         };
         let searched = workers::block_on(search.run(&AnyParent)).unwrap().unwrap();
-        let Searched::Exhausted { known, .. } = searched.searched else {
+        let Searched::Exhausted {
+            read_all, known, ..
+        } = searched.searched
+        else {
             panic!("two parents can't fill a page of three");
         };
+        assert!(!read_all, "the index holds the copy it missed");
         let id = parent_id("A");
-        // Run out, the index's answer is the copy it returned.
         assert_eq!(known[&id].returned_best(), Some(0.5));
         let wanted = [Wanted {
             parent_id: &id,

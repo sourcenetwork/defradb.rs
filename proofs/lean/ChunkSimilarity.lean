@@ -34,11 +34,16 @@ chunks read, ties included, and drops the rest. `cut_stays_below` and
 `top_of_kept_is_top` say why that gives the same page.
 
 When the page needs more articles than the chunks read name, the query gives
-up. If the index ran out, it returned fewer chunks than asked, so it returned
-every chunk it holds. Then each article's best among them is its true best,
-whatever order they came in, and an article none of them names has no chunk to
-score (`ran_out_answer_is_exhaustive`, `ran_out_unfound_scores_none`). So the
-fallback reads no chunk again.
+up. The index may have run out: it returned fewer chunks than asked. That alone
+proves nothing. An index that searches only some of its lists, or a graph walk
+that can't reach a chunk, comes up short while it holds more
+(`short_alone_loses_an_article`). So a short search also counts what the index
+holds. If that is no more than the different chunks it returned, they are every
+chunk it holds (`short_and_counted_is_everything`). Then each article's best
+among them is its true best, whatever order they came in, and an article none of
+them names has no chunk to score (`ran_out_answer_is_exhaustive`,
+`ran_out_unfound_scores_none`). So the fallback reads no chunk again. When the
+index holds more, the fallback reads every article's chunks.
 
 Scores are natural numbers here: only their order matters, and larger is nearer.
 Two chunks of one article may hold the same text, so the same hash, with
@@ -49,8 +54,9 @@ Code it models:
   crates/engine/query/src/plan/chunk_similarity/best.rs   best_per_parent
   crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::run (stops at k accepted articles)
   crates/engine/query/src/plan/chunk_similarity/best.rs   top_with_ties (the articles kept for the page)
-  crates/engine/query/src/plan/chunk_similarity/search.rs GaveUp::index_read_all, Known::returned_best
-  crates/engine/query/src/plan/chunk_similarity/routed.rs scoring (the fallback once the index ran out)
+  crates/engine/query/src/plan/chunk_similarity/search.rs Known::returned_best, Searched::Exhausted (read_all)
+  crates/engine/query/src/plan/chunk_similarity/routed.rs scoring (the fallback once the index read all)
+  crates/database/db/src/index/vector/index.rs            VectorIndex::search_counted (the count)
 -/
 
 namespace ChunkSimilarity
@@ -341,7 +347,55 @@ theorem best_perm (p : Nat) {a b : List Chunk} (h : a.Perm b) :
   -- Two reorderings in a row: chain the two equalities.
   | trans _ _ ih1 ih2 => exact ih1.trans ih2
 
--- Promise (ran_out_answer_is_exhaustive): once the index ran out, the chunks it
+-- Promise (short_and_counted_is_everything): when the returned chunks are all
+-- different, the index holds each of them, and it holds no more chunks than that,
+-- then they are every chunk it holds, in some order.
+theorem short_and_counted_is_everything {α : Type} [DecidableEq α] :
+    ∀ (returned held : List α), returned.Nodup → (∀ x ∈ returned, x ∈ held) →
+      held.length ≤ returned.length → returned.Perm held := by
+  -- Take the returned chunks one by one.
+  intro returned
+  induction returned with
+  -- Nothing was returned, so nothing is held.
+  | nil =>
+    -- The held list is no longer than the empty one.
+    intro held _ _ hl
+    -- So it is empty, and two empty lists hold the same chunks.
+    cases held with
+    | nil => exact List.Perm.nil
+    | cons _ _ => simp at hl
+  -- The first chunk is held: set it aside on both sides.
+  | cons x xs ih =>
+    -- Name the three facts.
+    intro held hn hm hl
+    -- The first chunk differs from the rest, which differ from each other.
+    obtain ⟨hx, hxs⟩ := List.nodup_cons.mp hn
+    -- The index holds the first chunk.
+    have hxh : x ∈ held := hm x (List.mem_cons_self x xs)
+    -- The rest are held beside it, since none of them is the first one.
+    have hsub : ∀ y ∈ xs, y ∈ held.erase x := fun y hy =>
+      (List.mem_erase_of_ne (fun (e : y = x) => hx (e ▸ hy))).mpr
+        (hm y (List.mem_cons_of_mem x hy))
+    -- Setting one chunk aside leaves one less on both sides.
+    have hlen : (held.erase x).length ≤ xs.length := by
+      -- The held list loses exactly that chunk.
+      rw [List.length_erase_of_mem hxh]
+      -- And the returned list is one longer than its rest.
+      simp only [List.length_cons] at hl
+      omega
+    -- The rests hold the same chunks, so the whole lists do too.
+    exact (List.Perm.cons x (ih (held.erase x) hxs hsub hlen)).trans
+      (List.perm_cons_erase hxh).symm
+
+-- Promise (short_alone_loses_an_article): a short answer that was not counted
+-- can leave out an article's only chunk, and the article loses its score.
+theorem short_alone_loses_an_article :
+    -- The index returned article 0's chunk and missed article 1's, which scores 2.
+    best 1 [⟨0, 1, true⟩] < best 1 [⟨0, 1, true⟩, ⟨1, 2, true⟩] := by
+  -- Both sides are small numbers to compute.
+  decide
+
+-- Promise (ran_out_answer_is_exhaustive): once the index read all, the chunks it
 -- returned are every chunk it holds, in some order. Each article's best among
 -- them is its true best, so nothing has to be read again.
 theorem ran_out_answer_is_exhaustive (p : Nat) (returned all : List Chunk)
@@ -351,7 +405,7 @@ theorem ran_out_answer_is_exhaustive (p : Nat) (returned all : List Chunk)
   -- The two lists hold the same chunks.
   best_perm p h
 
--- Promise (ran_out_unfound_scores_none): once the index ran out, an article no
+-- Promise (ran_out_unfound_scores_none): once the index read all, an article no
 -- returned chunk counts for has no chunk that counts at all, so it scores
 -- nothing, which the query shows as null.
 theorem ran_out_unfound_scores_none (p : Nat) (returned all : List Chunk)

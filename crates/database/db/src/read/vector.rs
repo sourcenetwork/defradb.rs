@@ -40,9 +40,10 @@ pub(crate) async fn search_vector_index(
     index
         .search_counted(&mut view, query_vector, k, effort)
         .await
-        .map(|(hits, index_reads)| query::fetcher::VectorCandidates {
-            short_ids: hits.into_iter().map(|hit| hit.id.0).collect(),
-            index_reads,
+        .map(|found| query::fetcher::VectorCandidates {
+            short_ids: found.hits.into_iter().map(|hit| hit.id.0).collect(),
+            index_reads: found.reads,
+            complete: found.complete,
         })
         .map_err(|e| execution(format!("vector search: {e}")))
 }

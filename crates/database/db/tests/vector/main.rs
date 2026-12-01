@@ -20,6 +20,7 @@ mod kmeans_real_corpus;
 mod quantize_kmeans;
 mod quantize_pq;
 mod quantize_sample;
+mod search_complete;
 mod ssg_engine;
 mod ssg_vs_hnsw;
 mod support;
