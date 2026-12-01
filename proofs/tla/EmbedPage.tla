@@ -5,7 +5,8 @@
 \* every chunk goes well. The model may refuse a text: it answers, but not with
 \* a vector, and it would refuse it again. A vector may be unstorable: the
 \* index wants another length. And the model may be down for a while: then it
-\* answers nothing.
+\* answers nothing, the page ends without writing, and the next one asks for the
+\* texts behind that request first.
 \*
 \* A request carries many texts, and one refused text fails them all, so the
 \* page asks again for smaller and smaller parts until it knows which text is
@@ -24,6 +25,7 @@
 \*
 \* Code it models:
 \*   crates/database/db/src/chunk/embed/plan.rs    read (a page from the head)
+\*   crates/database/db/src/chunk/embed/pace.rs    Pace::down, Pace::order (where the next page starts asking)
 \*   crates/database/db/src/chunk/embed/ask.rs     ask (Page: refused and untried, Down)
 \*   crates/database/db/src/chunk/embed/apply.rs   apply, write (a savepoint per chunk, the
 \*                                                 untried carried ahead of the failed)
@@ -40,6 +42,7 @@ CONSTANTS
   Size,        \* how many notes a page takes
   Budget,      \* how many refused texts a page finds before it stops asking
   MaxDown,     \* how many times the model may be down
+  OnDown,      \* "Keep": a page the model left unanswered leaves the log alone | "Drop": it takes its notes off (the bug)
   OnRefused,   \* "Carry": a refused text goes behind the others | "Stop": it ends the page as a model that is down does (the bug)
   Order,       \* "UntriedFirst": the untried stay ahead of the failed | "FailedFirst" (the bug)
   OnUnstored   \* "Savepoint": only that chunk's write is undone | "LeaveOut": the page is, and the next one leaves the chunk out (the bug)
@@ -50,17 +53,20 @@ Chunks == Refused \cup Unstorable \cup Good
 ASSUME Size \in Nat /\ Size >= 1 /\ Budget \in Nat /\ Budget >= 1 /\ MaxDown \in Nat
 \* Each switch takes one of its values.
 ASSUME OnRefused \in {"Carry", "Stop"} /\ Order \in {"UntriedFirst", "FailedFirst"}
-ASSUME OnUnstored \in {"Savepoint", "LeaveOut"}
+ASSUME OnUnstored \in {"Savepoint", "LeaveOut"} /\ OnDown \in {"Keep", "Drop"}
+\* What stands for no chunk.
+ASSUME "none" \notin Chunks
 
 VARIABLES
   log,    \* the notes, oldest first
   later,  \* chunks a writer has still to write
   has,    \* chunks that hold their vector
   downs,  \* how many times the model was down
+  after,  \* the last chunk of the request the model left unanswered, or "none"
   left    \* the chunk the next page leaves out, with the bug
 
 \* Every variable.
-vars == <<log, later, has, downs, left>>
+vars == <<log, later, has, downs, after, left>>
 
 \* What a sequence holds.
 Range(s) == {s[i] : i \in 1..Len(s)}
@@ -70,19 +76,28 @@ Init ==
   /\ log = First                         \* the notes it starts with
   /\ later = Chunks \ Range(First)       \* the chunks to come
   /\ has = {} /\ downs = 0 /\ left = {}  \* nothing done yet
+  /\ after = "none"                      \* and nothing unanswered
 
 \* A write commits a chunk and its note.
 Write(c) ==
   /\ c \in later                         \* a chunk to come
   /\ later' = later \ {c}                \* is written,
   /\ log' = Append(log, c)               \* and owed
-  /\ UNCHANGED <<has, downs, left>>
+  /\ UNCHANGED <<has, downs, after, left>>
 
 \* The smaller of two numbers.
 Min(a, b) == IF a <= b THEN a ELSE b
 \* The page's notes, and those behind it.
 Head1 == SubSeq(log, 1, Min(Size, Len(log)))
 Behind == SubSeq(log, Min(Size, Len(log)) + 1, Len(log))
+
+\* The page's notes in the order it asks for them: those behind the unanswered
+\* request first, so it can't hold them up, and that request last.
+Asked ==
+  LET at == {i \in 1..Len(Head1) : Head1[i] = after}
+  IN IF at = {} THEN Head1
+     ELSE LET i == CHOOSE i \in at : TRUE
+          IN SubSeq(Head1, i + 1, Len(Head1)) \o SubSeq(Head1, 1, i)
 
 \* The refused texts among the first n notes of s.
 RefusedIn(s, n) == Cardinality({i \in 1..n : s[i] \in Refused})
@@ -97,10 +112,10 @@ Fails(c) == c \in Refused \cup Unstorable
 \* and leave the log, the others go to its tail, behind the untried.
 Page ==
   /\ log # <<>>                          \* something is owed
-  /\ ~(OnRefused = "Stop" /\ Head1[1] \in Refused)   \* the bug: a refused text first ends the page
-  /\ LET n == Tried(Head1)                           \* how far it asks
-         tried == SubSeq(Head1, 1, n)                \* what it asked for
-         untried == SubSeq(Head1, n + 1, Len(Head1)) \* what it did not get to
+  /\ ~(OnRefused = "Stop" /\ Asked[1] \in Refused)   \* the bug: a refused text first ends the page
+  /\ LET n == Tried(Asked)                           \* how far it asks
+         tried == SubSeq(Asked, 1, n)                \* what it asked for
+         untried == SubSeq(Asked, n + 1, Len(Asked)) \* what it did not get to
          failed == SelectSeq(tried, Fails)           \* those that stay owed
          bad == {c \in Range(tried) : c \in Unstorable \ left}   \* unstorable ones it would write
      IN IF OnUnstored = "LeaveOut" /\ bad # {}
@@ -112,13 +127,17 @@ Page ==
                        THEN Behind \o untried \o failed   \* tried last, asked last
                        ELSE failed \o untried \o Behind   \* the bug: the failed stay in front
              /\ left' = {}
+  /\ after' = "none"                      \* the model answered
   /\ UNCHANGED <<later, downs>>
 
-\* The model is down: the page stops and the log stays as it is.
+\* The model is down: it does not answer the page's first request, of any length.
+\* The page stops, the log stays as it is, and the next page asks past that request.
 Down ==
   /\ log # <<>> /\ downs < MaxDown       \* a page that could run, while the model may be down
   /\ downs' = downs + 1
-  /\ UNCHANGED <<log, later, has, left>>
+  /\ \E n \in 1..Len(Asked) : after' = Asked[n]   \* the last chunk it asked for
+  /\ log' = IF OnDown = "Keep" THEN log ELSE Behind   \* as it was, or (the bug) without the page's notes
+  /\ UNCHANGED <<later, has, left>>
 
 \* Any one step happens next.
 Next == Page \/ Down \/ \E c \in Chunks : Write(c)
