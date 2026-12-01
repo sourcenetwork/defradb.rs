@@ -162,12 +162,14 @@ unsafe fn reject_unsupported(options: &NodeInitOptions) -> Result<(), String> {
             "node_acp_path: node ACP lives in the node's store",
         ),
         (
+            // Older callers can still pass empty C strings in these slots.
             non_empty(options.remote_dac_log_id).is_some()
                 || non_empty(options.remote_dac_grpc_address).is_some()
                 || non_empty(options.remote_dac_comet_rpc_address).is_some()
                 || non_empty(options.vera_chain_id).is_some()
-                || !options.vera_signer_key.is_null(),
-            REMOTE_DOCUMENT_ACP,
+                || !options.vera_signer_key.is_null()
+                || options.vera_signer_key_len != 0,
+            "remote document ACP options (remote_dac_ and vera_) must be unset",
         ),
     ];
     match unsupported.iter().find(|(set, _)| *set) {
@@ -193,11 +195,7 @@ unsafe fn document_acp(options: &NodeInitOptions) -> Result<defra_node::Document
     }
 }
 
-/// Go's remote document ACP runs against the Go chain, which this
-/// implementation has no client for: its document ACP beyond the local engine
-/// is native Vera, which these options do not configure.
-const REMOTE_DOCUMENT_ACP: &str =
-    "remote document ACP (document_acp_type \"remote\", the remote_dac_ and vera_ options)";
+const REMOTE_DOCUMENT_ACP: &str = "remote document ACP (use document_acp_type \"local\")";
 
 /// A key the caller passed as a buffer and its length, or `None` for none.
 ///

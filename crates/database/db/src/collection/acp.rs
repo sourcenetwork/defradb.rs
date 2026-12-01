@@ -31,6 +31,8 @@ use acp::{DocumentACP, DocumentPermission, Identity};
 use identity::Did;
 use schema::CollectionVersion;
 
+pub(crate) const POLICY_IMMUTABLE: &str = "collection policy cannot be mutated.";
+
 /// [`check_doc_permission_as`] in [`defra_core::RequestContext::ambient`].
 pub async fn check_doc_permission(
     acp: &dyn DocumentACP,

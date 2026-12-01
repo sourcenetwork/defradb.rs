@@ -593,7 +593,7 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
             query::error::QueryError::execution(format!("failed to create index manager: {}", e))
         })?;
 
-        let idx_name = crate::index::fulltext_index_name(field_name);
+        let idx_name = collection.fulltext_index_for_query(field_name)?;
         let ft_index = index_manager
             .get_index(&idx_name)
             .and_then(|idx| idx.as_fulltext())
@@ -624,6 +624,29 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
         params: &query::planner::index_selection::IndexScanParams,
     ) -> query::error::Result<query::fetcher::IndexScanResult> {
         self.get_by_index_scan_impl(collection_name, params).await
+    }
+
+    async fn get_by_index_prefix_with_values(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        prefix_values: &[document::NormalValue],
+    ) -> query::error::Result<Option<Vec<query::fetcher::IndexScanEntry>>> {
+        let (collection, datastore, systemstore) =
+            crate::collection::loader::get_collection_with_lazy_load(
+                &*self.shared_txn()?,
+                collection_name,
+            )
+            .await?;
+        super::index_prefix::read_index_prefix(
+            &collection,
+            &datastore,
+            &systemstore,
+            &self.lens_store,
+            index_name,
+            prefix_values,
+        )
+        .await
     }
 
     fn supports_index_queries(&self) -> bool {

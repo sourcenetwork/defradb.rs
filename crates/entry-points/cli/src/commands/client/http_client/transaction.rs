@@ -24,7 +24,7 @@ impl HttpClient {
         let url = format!("{}/api/v0/tx/{}", self.base_url, txn_id);
         // Never resent: a commit answered with an unknown outcome may still
         // land, and a second attempt would report it as not found.
-        let response = self.send_with_retries("POST", &url, None, 0).await?;
+        let response = self.send_with_retries("POST", &url, None, 0, true).await?;
         if !response.status().is_success() {
             return Err(Self::extract_error(response).await);
         }

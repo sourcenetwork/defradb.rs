@@ -155,7 +155,7 @@ async fn every_transport_pairs_a_record_from_before_chunk_pairs_when_it_loads_it
     );
 }
 
-#[cfg(any(feature = "iroh", all(feature = "pinc", not(target_arch = "wasm32"))))]
+#[cfg(all(feature = "pinc", not(target_arch = "wasm32")))]
 #[nuclei::test]
 async fn a_restored_record_from_before_chunk_pairs_decides_its_chunks_by_the_parent() {
     let node = node().await;
@@ -163,6 +163,7 @@ async fn a_restored_record_from_before_chunk_pairs_decides_its_chunks_by_the_par
 
     crate::restore_p2p_state(
         node.store.clone(),
+        None,
         &node.transport,
         &node.coordinator,
         Some(&node.pusher),

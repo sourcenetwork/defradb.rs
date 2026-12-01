@@ -10,7 +10,7 @@ use acp::nac::NodePermission;
 use defra_core::RequestContext;
 use identity::Did;
 
-use crate::error::{Result, TransactionError};
+use crate::error::{QueryError, Result, TransactionError};
 use crate::executor::{GqlWarning, QueryExecutor, QueryRequest, QueryResponse, QueryResponseError};
 use crate::query_parse::{validate_operation, ParsedOperation};
 use crate::txn::{TransactionHandle, TransactionRegistry};
@@ -716,10 +716,34 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                     mutations, explain, ..
                 } => {
                     if let Some(explain_type) = explain {
-                        // Return mutation plan instead of executing
-                        runner
-                            .explain_mutation_with_identity(&request.query, identity, explain_type)
-                            .await
+                        if explain_type == crate::query_parse::ExplainType::Execute {
+                            match runner
+                                .execute_mutations_explain(
+                                    &mutations,
+                                    prepared.as_deref(),
+                                    identity.clone(),
+                                )
+                                .await
+                            {
+                                Ok(explain) => Ok(explain),
+                                Err(QueryError::NeedsInput(input)) => {
+                                    Err(QueryError::NeedsInput(input))
+                                }
+                                Err(error) => Ok(Self::mutation_explain_value(
+                                    Vec::new(),
+                                    vec![error.to_string()],
+                                )),
+                            }
+                        } else {
+                            // Return mutation plan instead of executing
+                            runner
+                                .explain_mutation_with_identity(
+                                    &request.query,
+                                    identity,
+                                    explain_type,
+                                )
+                                .await
+                        }
                     } else {
                         // Use pre-parsed mutations to avoid redundant re-parsing
                         match runner.mutator.as_ref() {
