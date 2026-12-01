@@ -63,6 +63,18 @@ const ENTRIES: &[(&str, &str, &[&str], &str)] = &[
         SECONDARY_INDEX,
         INDEXED_FIELD_PATCH,
     ),
+    (
+        "tests/integration/txn/patch_collection_test.go",
+        "TestTxn_PatchCollection_WithCommit_Succeeds",
+        SECONDARY_INDEX,
+        INDEXED_FIELD_PATCH,
+    ),
+    (
+        "tests/integration/txn/patch_collection_test.go",
+        "TestTxn_PatchCollection_WithoutCommit_PatchNotApplied",
+        SECONDARY_INDEX,
+        INDEXED_FIELD_PATCH,
+    ),
 ];
 
 const CHILD_PAGE: &str =
