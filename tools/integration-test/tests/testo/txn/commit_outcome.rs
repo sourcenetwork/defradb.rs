@@ -248,6 +248,35 @@ fn an_autocommit_write_that_fails_at_commit_is_all_or_nothing() {
     .execute();
 }
 
+/// A document write whose commit finds the store full keeps its
+/// `STORAGE_FULL` code beside the `indeterminate` its commit carried: over
+/// REST it answers 507 `STORAGE_FULL`, not a bare 400.
+#[test]
+#[mantra_macros::req_test("defra.txn.commit_outcome.indeterminate")]
+fn an_autocommit_document_write_that_finds_the_store_full_keeps_its_code() {
+    TestCase {
+        client_types: Some(RUST_CLIENTS),
+        ..TestCase::from_actions(vec![
+            faulty_node(),
+            add_collection(),
+            ArmCommitFault {
+                fault: CommitFault::StorageFull,
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({ "name": "Shahzad" })),
+                expected_error: Some("injected full storage".into()),
+                expected_error_code: Some("STORAGE_FULL".into()),
+                ..Default::default()
+            }
+            .into(),
+        ])
+    }
+    .execute();
+}
+
 /// The failed autocommit write's GraphQL error says the write may have
 /// landed, so a client knows not to resend it blindly.
 #[test]
