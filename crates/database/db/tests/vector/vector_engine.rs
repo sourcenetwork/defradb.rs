@@ -783,8 +783,11 @@ fn repeated_updates_keep_distinct_neighbors_and_entry_connectivity() {
         for _ in 0..3 {
             for id in [NodeId(3), entry] {
                 index.insert(id, &[id.0 as f32, 1.0]).await.unwrap();
-                let hits = index.search_with_ef(&[1.0, 1.0], 8, 32).await.unwrap();
-                assert_eq!(hits.len(), 8, "updating {id:?} disconnected the graph");
+                assert_eq!(
+                    reachable_from_entry(&index).await,
+                    8,
+                    "updating {id:?} disconnected the graph"
+                );
                 index
                     .store()
                     .iterate_nodes(|node| {
@@ -806,6 +809,31 @@ fn repeated_updates_keep_distinct_neighbors_and_entry_connectivity() {
         }
     })
     .unwrap()
+}
+
+/// How many nodes a walk of layer 0 reaches from the entry point. A search of
+/// a graph this small scans every node, so it cannot show reachability.
+async fn reachable_from_entry(index: &Hnsw<MemoryNodeStore>) -> usize {
+    let mut links = std::collections::BTreeMap::new();
+    index
+        .store()
+        .iterate_nodes(|node| {
+            links.insert(node.id, node.layers.first().cloned().unwrap_or_default());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let entry = index.store().get_meta().await.unwrap().unwrap().entry_point;
+    let mut seen = std::collections::BTreeSet::from([entry]);
+    let mut frontier = vec![entry];
+    while let Some(id) = frontier.pop() {
+        for next in links.get(&id).into_iter().flatten() {
+            if seen.insert(*next) {
+                frontier.push(*next);
+            }
+        }
+    }
+    seen.len()
 }
 
 /// A meta pointing at a node that is not stored is corruption. Continuing would

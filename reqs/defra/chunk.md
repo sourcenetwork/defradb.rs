@@ -544,13 +544,6 @@ An `upsert_Article` that finds no article creates one, asks the model for each o
 
 With an article whose second paragraph is about rivers, one about rivers and engines, and one about music, `Article(order: {_alias: {sim: DESC}}, limit: 2) { title sim: SIMILARITY(body_v: {vector: [1, 0, 0]}) }` returns the first with similarity 1 and the second with similarity 0.7071. Under `@explain(type: execute)`, the article scan names the chunk collection's vector index in `vectorIndex` and reads it once.
 
-# `defra.chunk.rank.hnsw_small_index`: Repeated embeddings cannot hide the best chunk in a small HNSW index
-
-- **Parents:** ["defra.chunk.rank"]
-- **Scenarios:** ["chunk::rank_best_chunk::default_hnsw_finds_the_only_matching_chunk_among_duplicates"]
-
-When the HNSW index's recorded live nodes and deletion waste fit within its search breadth, the index ranks all live, eligible vectors by distance, including vectors graph traversal cannot reach. With one article about rivers and music in 41 chunks, 40 of which embed to the same music vector, and a second article about music, a rivers query with `limit: 1` returns the rivers chunk when searching chunks and the first article when searching articles, both with similarity 1.
-
 # `defra.chunk.rank.filtered`: A filtered query scores the matching articles without the index
 
 - **Parents:** ["defra.chunk.rank"]

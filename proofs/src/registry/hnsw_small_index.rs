@@ -10,7 +10,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/database/db/src/index/vector/engine/hnsw/search.rs search_with_ef_where",
         model_ref: "HnswSmallIndexGreen.cfg / HnswSmallIndexWalkRed.cfg / HnswSmallIndexCountRed.cfg / HnswSmallIndexBreadthRed.cfg",
         tiers: &[Behavioral],
-        bound_by: "tools/integration-test/tests/testo/chunk/rank_best_chunk.rs default_hnsw_finds_the_only_matching_chunk_among_duplicates",
+        bound_by: "tools/integration-test/tests/testo/query/simple/with_similarity_hnsw_small_index.rs a_small_hnsw_index_finds_a_vector_added_among_duplicates",
     },
     Property {
         family: "Small HNSW indexes",
