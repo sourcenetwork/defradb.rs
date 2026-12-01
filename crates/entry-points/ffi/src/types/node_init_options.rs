@@ -214,8 +214,10 @@ pub struct NodeInitOptions {
     >,
     /// Passed back to the host keyring's callbacks on every call.
     pub peer_keyring_context: usize,
-    /// Seconds one query or mutation may run. 0 keeps the default of 30; a
-    /// negative value turns the limit off.
+    /// Seconds a query or mutation may spend preparing its inputs, and again
+    /// on each attempt at running it. A commit already handed over when an
+    /// attempt is stopped still lands. 0 keeps the default of 30; a negative
+    /// value turns the limit off.
     pub query_timeout_secs: i64,
 }
 

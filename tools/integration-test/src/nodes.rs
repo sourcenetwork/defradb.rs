@@ -94,7 +94,7 @@ pub struct NodeSpec {
     pub commit_gate: Option<Arc<crate::commit_gate::TestCommitGate>>,
     /// The HTTP server's bound on answering a commit; `None` leaves it off.
     pub commit_timeout: Option<Duration>,
-    /// The node's query timeout; `None` keeps the default.
+    /// The node's bound on each step of a request; `None` keeps the default.
     pub query_timeout: Option<Duration>,
     /// An in-process node serving these stream protocols, in place of the
     /// one `network` starts.

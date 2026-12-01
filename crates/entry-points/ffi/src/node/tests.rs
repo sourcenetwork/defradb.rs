@@ -195,8 +195,57 @@ fn an_encrypted_store_reopens_only_with_its_key() {
     assert!(error.contains("32 bytes"), "{error}");
 }
 
+/// A node a C host gave a limit of one second stops a write whose embedding
+/// provider never answers, and reads and writes after it as before.
 #[test]
 #[mantra_macros::req_test("defra.node.query_timeout.ffi")]
+fn a_write_past_the_hosts_query_timeout_is_stopped() {
+    // Nothing accepts, so a connection opens and no answer ever comes.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/api", silent.local_addr().unwrap());
+    let node = node_with(NodeInitOptions {
+        query_timeout_secs: 1,
+        ..local_options()
+    });
+    add_collection(
+        node,
+        &format!(
+            r#"type Book {{
+                text: String
+                text_v: [Float32!] @embedding(fields: ["text"], provider: "ollama", model: "m", url: "{url}")
+            }}
+            type Note {{ text: String }}"#
+        ),
+    );
+
+    let start = std::time::Instant::now();
+    let stopped = query(
+        node,
+        r#"mutation { add_Book(input: {text: "War and Peace"}) { _docID } }"#,
+    );
+    assert_eq!(
+        stopped["errors"][0]["message"],
+        "query execution timed out after 1 second; raise or turn off the node's query timeout: \
+         api.query_timeout in its config, with_query_timeout on its NodeBuilder, or \
+         query_timeout_secs in its C options",
+        "{stopped}"
+    );
+    let waited = start.elapsed();
+    assert!(waited < std::time::Duration::from_secs(10), "{waited:?}");
+
+    let books = query(node, "query { Book { text } }");
+    assert_eq!(books["data"]["Book"], serde_json::json!([]), "{books}");
+    let note = query(
+        node,
+        r#"mutation { add_Note(input: {text: "a"}) { text } }"#,
+    );
+    assert_eq!(note["data"]["add_Note"][0]["text"], "a", "{note}");
+    // The close waits for the call the stopped write left behind.
+    drop(silent);
+    close(node);
+}
+
+#[test]
 fn query_timeout_secs_sets_the_query_timeout() {
     let timeout = |secs| {
         let options = NodeInitOptions {

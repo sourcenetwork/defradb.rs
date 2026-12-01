@@ -74,8 +74,9 @@ pub struct ApiConfig {
     /// Max concurrent requests (0 = unlimited). Default: 1000.
     #[serde(default = "default_max_concurrent")]
     pub max_concurrent_requests: usize,
-    /// Bound on one GraphQL request, mutations included, in seconds (0 = no
-    /// timeout). Default: 30.
+    /// Bound on each step of a GraphQL request, mutations included: preparing
+    /// it, and each attempt at running it. In seconds (0 = no timeout).
+    /// Default: 30.
     #[serde(default = "default_query_timeout")]
     pub query_timeout: u64,
     /// Max idle age for explicit HTTP transactions in seconds (0 = disabled). Default: 600.
