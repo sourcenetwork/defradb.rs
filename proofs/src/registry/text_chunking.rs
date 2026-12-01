@@ -11,7 +11,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/engine/query/src/planner/builder/chunk_scope.rs Planner::chunk_source_index; crates/engine/query/src/plan/type_join/type_join_one.rs TypeJoinOne::scope_chunk_scan; crates/engine/query/src/plan/scan/chunk_scope.rs open_chunk_scope",
         model_ref: "MC_ChunkSourceScope_Green.cfg / MC_ChunkSourceScope_Red_All.cfg / MC_ChunkSourceScope_Red_First.cfg / MC_ChunkSourceScope_Red_NoFallback.cfg / MC_ChunkSourceScope_Red_NoShapeGuard.cfg",
         tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/chunk/embed_source.rs passage_search_reads_only_chunks_of_matching_sources",
+        bound_by: "tools/integration-test/tests/testo/chunk/embed_source.rs passage_search_keeps_storage_order_for_tied_sources",
     },
     Property {
         family: "Text chunking",
