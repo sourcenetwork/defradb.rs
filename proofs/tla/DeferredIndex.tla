@@ -62,11 +62,13 @@
 \* of positions in one transaction; a broken document holds the others in
 \* the log; a plan takes more entries than the largest cap.
 \*
-\* When a drain runs (requests, the sweep, a failing index) is modelled in
-\* DeferredDrainTask.tla; here a drain may start whenever something is owed.
+\* When a drain runs (requests, the sweep, a failing index's retry) is
+\* modelled in OwedWork.tla, and the shape of one page in OwedPage.tla; here a
+\* drain may start whenever something is owed.
 \*
 \* Code it models:
-\*   crates/database/db/src/index/manager/deferred.rs  IndexManager::owe (the append),
+\*   crates/database/db/src/index/manager/deferred.rs  IndexManager::owe (the append,
+\*                                            through crates/database/db/src/owed/note.rs owe),
 \*                                            IndexManager::place (a create),
 \*                                            IndexManager::replace (the walk's record read
 \*                                            and the record put it relies on)
@@ -75,12 +77,17 @@
 \*                                            still carries), apply (live value,
 \*                                            then position record; a failed
 \*                                            document appended again; a yield
-\*                                            per slice), truncate,
-\*                                            PlanSize::after (the next cap)
-\*   crates/database/db/src/index/deferred/task.rs     drain_turn (the cap kept per index)
+\*                                            per slice), truncate
+\*   crates/database/db/src/index/deferred/kind.rs     DeferredIndex (a full plan whose
+\*                                            documents are all skipped is carried
+\*                                            without a transaction)
+\*   crates/database/db/src/owed/size.rs               PageSize::after (the next cap)
+\*   crates/database/db/src/owed/turn.rs               turn (the cap kept per target)
 \*   crates/database/db/src/index/manager/read.rs      IndexManager::read_index (owed docs,
 \*                                            own appends included, records read
 \*                                            unvalidated)
+\*   crates/database/db/src/owed/log.rs                waiting (the log's documents and
+\*                                            the transaction's own appends)
 \*   crates/engine/storage/src/index/overlay.rs      the stored keys of owed docs hidden,
 \*                                            their live keys merged in order
 \*   crates/database/db/src/definition/migration/reindex/page.rs  clear (entries out, records kept)
@@ -338,7 +345,7 @@ TxCommit ==
 \* if that comes first, and the docs up to it.
 Plan(r) ==
   /\ dpc[r] = "Idle"                           \* not already draining
-  /\ Owed /= {}                                \* something is owed, so a drain was asked for (DeferredDrainTask.tla)
+  /\ Owed /= {}                                \* something is owed, so a drain was asked for (OwedWork.tla)
   /\ LET p == Min(trunc + dCap[r], Len(log))    \* the planned head: at most the cap's worth of entries
      IN /\ dP' = [dP EXCEPT ![r] = p]
         /\ dDocs' = [dDocs EXCEPT ![r] = {log[i] : i \in (trunc + 1)..p}]   \* the docs it plans

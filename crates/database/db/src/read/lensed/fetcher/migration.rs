@@ -346,7 +346,7 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
             &systemstore,
             collection,
             migrated_doc,
-            txn.deferred_drains(),
+            txn.owed_requests(),
         )
         .await
         .map_err(|e| {

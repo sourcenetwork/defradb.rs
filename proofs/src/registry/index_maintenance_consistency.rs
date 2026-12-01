@@ -108,7 +108,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Index-maintenance consistency",
         name: "INV_PlanBounded — no drain plan takes more log entries than the largest cap",
         axis: Tla,
-        anchor: "crates/database/db/src/index/deferred/drain.rs PlanSize::after; crates/database/db/src/index/deferred/task.rs drain_turn",
+        anchor: "crates/database/db/src/owed/size.rs PageSize::after; crates/database/db/src/owed/turn.rs turn",
         model_ref: "MC_DeferredIndex_{Green,Green_Deep,Green_Poison,Red_UncappedPlan}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/database/db/tests/index/deferred/plan_size.rs",
@@ -141,29 +141,6 @@ pub(super) const PROPERTIES: &[Property] = &[
         model_ref: "IndexKeyspace.short_id_bytes_prefix_eq / tag_not_prefix_of_legacy / key_not_in_document_family / key_not_in_version_family",
         tiers: &[Contract],
         bound_by: "crates/database/db/tests/definition/keyspace.rs index_keyspace_scans_stay_per_collection_across_short_ids; crates/engine/storage/src/keys/datastore/index_key.rs index_keyspace_is_tagged_across_the_byte_boundary, index_integer_encodings_are_prefix_free",
-    },
-    Property {
-        // Every write that owes a deferred index asks for its drain; the
-        // drain task keeps a failed index for the sweep, and the sweep runs
-        // on a fixed deadline that requests cannot push back.
-        family: "Index-maintenance consistency",
-        name: "INV_OwedKept — work a deferred index owes is always asked for or being drained",
-        axis: Tla,
-        anchor: "crates/database/db/src/index/deferred/task.rs",
-        model_ref: "MC_DeferredDrainTask_{Green,Red_StopAtFailure,Red_DropFailed,Red_NoRequeue,Red_SilentPurge,Red_RearmSweep,Red_NoSweep,Red_RequestFirst,Red_SharedNote}.cfg",
-        tiers: &[Boundary],
-        bound_by: "crates/database/db/tests/index/deferred_task.rs",
-    },
-    Property {
-        // A batch asks for each deferred index's drain once per attempt, not
-        // once per document it owes.
-        family: "Index-maintenance consistency",
-        name: "INV_OneAsk — an attempt registers one drain callback per deferred index it owes",
-        axis: Tla,
-        anchor: "crates/database/db/src/index/manager/deferred.rs IndexManager::owe",
-        model_ref: "MC_DeferredDrainTask_{Green,Red_AskPerDoc}.cfg",
-        tiers: &[Boundary],
-        bound_by: "crates/database/db/tests/index/deferred/requests.rs",
     },
     Property {
         // The drain finds a document's old entries only through its position

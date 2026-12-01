@@ -36,6 +36,13 @@ For a field whose CRDT merges by value (text, JSON), the index holds only the cu
 
 A counter field can be indexed. After local increments, or after two nodes increment concurrently and replicate to each other, an equality or range filter on the total fetches one index entry and one document, and a filter on any earlier total fetches none. An index on a counter can be created through the index API or `@index`, alone, in a composite, unique or collection-level index. Go rejects an index on a counter field.
 
+# `defra.index.counter.restart`: Increments a counter index still owes survive a restart
+
+- **Parents:** ["defra.index.counter"]
+- **Scenarios:** ["index::merged_field::counter::a_counter_index_follows_increments_made_before_a_restart"]
+
+An increment whose commit has returned is never lost by its counter index, even when the node stops before the index catches up. With `Note { count: Int @crdt(type: pcounter) @index }` on a node that keeps its data, a note created at 1 and incremented by 2 and then by 3, and the node restarted, `Note(filter: {count: {_eq: 6}})` returns the note, the same filter explained fetches one index entry and one document, and `Note(filter: {count: {_in: [1, 3]}})` fetches none. The index catches up by itself after the node starts, with no further write.
+
 # `defra.index.offset_limit`: Ordered index paging reserves offset in its scan budget
 
 - **Parents:** ["defra.index"]
