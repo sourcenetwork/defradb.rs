@@ -30,6 +30,8 @@ pub struct EmbeddingCallError {
     pub message: String,
     /// Whether sending the request again may succeed.
     pub retryable: bool,
+    /// What kind of failure it was.
+    pub kind: EmbeddingFailure,
 }
 
 impl EmbeddingCallError {
@@ -38,8 +40,54 @@ impl EmbeddingCallError {
         Self {
             message: message.into(),
             retryable: false,
+            kind: EmbeddingFailure::NotAsked,
         }
     }
+
+    fn no_vector(message: impl Into<String>) -> Self {
+        Self {
+            kind: EmbeddingFailure::NoVector,
+            ..Self::final_error(message)
+        }
+    }
+}
+
+/// What kind of failure an embedding request met. Its text holds nothing the
+/// provider wrote, which may repeat the request's text or its API key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum EmbeddingFailure {
+    #[error("embedding provider returned {}", status_line(*.0))]
+    Status(u16),
+    #[error("embedding provider gave no answer in time")]
+    Timeout,
+    #[error("embedding provider could not be reached")]
+    Unreachable,
+    #[error("embedding provider's answer could not be read")]
+    Unreadable,
+    #[error("embedding provider's answer holds no usable vector")]
+    NoVector,
+    #[error("embedding provider could not be asked")]
+    NotAsked,
+}
+
+impl EmbeddingFailure {
+    /// Whether the provider answered and turned down the text, rather than
+    /// being down or asked the wrong way.
+    pub fn refuses_text(self) -> bool {
+        match self {
+            Self::NoVector => true,
+            Self::Status(status) => {
+                (400..500).contains(&status)
+                    && !matches!(status, 401..=405 | 407 | 408 | 421 | 425 | 426 | 429)
+            }
+            Self::Timeout | Self::Unreachable | Self::Unreadable | Self::NotAsked => false,
+        }
+    }
+}
+
+fn status_line(status: u16) -> String {
+    http_client::StatusCode::from_u16(status)
+        .map_or_else(|_| status.to_string(), |status| status.to_string())
 }
 
 /// The HTTP client embedding requests go out on.
@@ -68,6 +116,7 @@ pub fn shared_client() -> Result<Client, EmbeddingCallError> {
     let shared = client(edge::on_demand().map_err(|error| EmbeddingCallError {
         message: error.to_string(),
         retryable: true,
+        kind: EmbeddingFailure::Unreachable,
     })?);
     #[cfg(target_arch = "wasm32")]
     let shared = Client::new();
@@ -95,7 +144,7 @@ pub async fn call_embedding(
         .await?
         .pop()
         .unwrap_or_else(|| {
-            Err(EmbeddingCallError::final_error(
+            Err(EmbeddingCallError::no_vector(
                 "embedding response missing /data/0/embedding",
             ))
         })
@@ -179,6 +228,7 @@ async fn post_embedding_request(
     let transport = |error: http_client::Error| EmbeddingCallError {
         message: error.to_string(),
         retryable: true,
+        kind: EmbeddingFailure::Unreachable,
     };
     let exchange = async {
         let resp = request.json(body).send().await.map_err(transport)?;
@@ -188,15 +238,22 @@ async fn post_embedding_request(
             return Err(EmbeddingCallError {
                 message: format!("embedding provider returned {}: {}", status, text),
                 retryable: status.as_u16() == 429 || status.is_server_error(),
+                kind: EmbeddingFailure::Status(status.as_u16()),
             });
         }
-        resp.json::<serde_json::Value>().await.map_err(transport)
+        resp.json::<serde_json::Value>()
+            .await
+            .map_err(|error| EmbeddingCallError {
+                kind: EmbeddingFailure::Unreadable,
+                ..transport(error)
+            })
     };
     with_deadline(timeout, exchange)
         .await
         .map_err(|_| EmbeddingCallError {
             message: format!("embedding provider gave no answer within {timeout:?}"),
             retryable: true,
+            kind: EmbeddingFailure::Timeout,
         })?
 }
 
@@ -228,7 +285,7 @@ fn openai_vectors(
         .enumerate()
         .map(|(index, vector)| {
             vector.unwrap_or_else(|| {
-                Err(EmbeddingCallError::final_error(format!(
+                Err(EmbeddingCallError::no_vector(format!(
                     "embedding response missing /data/{index}/embedding"
                 )))
             })
@@ -242,9 +299,9 @@ fn vector_at(answer: &serde_json::Value, pointer: &str) -> Result<Vec<f64>, Embe
         .pointer(pointer)
         .and_then(|v| v.as_array())
         .ok_or_else(|| {
-            EmbeddingCallError::final_error(format!("embedding response missing {pointer}"))
+            EmbeddingCallError::no_vector(format!("embedding response missing {pointer}"))
         })?;
-    parse_embedding_vector(values).map_err(EmbeddingCallError::final_error)
+    parse_embedding_vector(values).map_err(EmbeddingCallError::no_vector)
 }
 
 fn normalize_embedding(embedding: &mut [f64]) -> Result<(), EmbeddingCallError> {
@@ -254,7 +311,7 @@ fn normalize_embedding(embedding: &mut [f64]) -> Result<(), EmbeddingCallError> 
         .sum::<f64>()
         .sqrt();
     if magnitude == 0.0 {
-        return Err(EmbeddingCallError::final_error(
+        return Err(EmbeddingCallError::no_vector(
             "embedding response contains a zero vector",
         ));
     }
@@ -282,6 +339,44 @@ pub fn parse_embedding_vector(embedding: &[serde_json::Value]) -> Result<Vec<f64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_answer_about_the_text_refuses_it() {
+        let refuses = [
+            EmbeddingFailure::NoVector,
+            EmbeddingFailure::Status(400),
+            EmbeddingFailure::Status(413),
+            EmbeddingFailure::Status(422),
+            EmbeddingFailure::Status(499),
+        ];
+        assert!(refuses.into_iter().all(EmbeddingFailure::refuses_text));
+        let down = [
+            200, 302, 401, 402, 403, 404, 405, 407, 408, 421, 425, 426, 429, 500, 503,
+        ];
+        for status in down {
+            assert!(!EmbeddingFailure::Status(status).refuses_text(), "{status}");
+        }
+        for kind in [
+            EmbeddingFailure::Timeout,
+            EmbeddingFailure::Unreachable,
+            EmbeddingFailure::Unreadable,
+            EmbeddingFailure::NotAsked,
+        ] {
+            assert!(!kind.refuses_text(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_failure_names_its_status_and_nothing_else() {
+        assert_eq!(
+            EmbeddingFailure::Status(400).to_string(),
+            "embedding provider returned 400 Bad Request"
+        );
+        assert_eq!(
+            EmbeddingFailure::Status(599).to_string(),
+            "embedding provider returned 599 <unknown status code>"
+        );
+    }
 
     #[test]
     fn vectors_are_placed_by_their_index_and_a_missing_one_is_an_error() {
