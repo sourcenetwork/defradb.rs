@@ -13,6 +13,7 @@ mod map;
 mod name;
 mod part_ids;
 mod prune_history_pages;
+mod prune_history_writers;
 mod purge;
 mod relation_identity;
 mod retriever;
