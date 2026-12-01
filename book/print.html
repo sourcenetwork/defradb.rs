@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-2d7b9971.js";
+            window.path_to_searchindex_js = "searchindex-8c8bb8b8.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-88eb4745.js"></script>
@@ -931,6 +931,40 @@ any one core: whoever gets to polling first runs it, everyone else’s completio
 arrives like any other I/O, and a busy core is never woken to do someone else’s
 fsync.</p>
 </blockquote>
+<h2 id="when-a-commit-fails-what-the-caller-may-conclude"><a class="header" href="#when-a-commit-fails-what-the-caller-may-conclude">When a commit fails: what the caller may conclude</a></h2>
+<p>A failed commit says which of three things happened (<code>defra.txn.commit_outcome</code>):</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Outcome</th><th>Meaning</th><th>HTTP body</th><th>CLI exit</th></tr>
+</thead>
+<tbody>
+<tr><td>committed</td><td>durable and visible</td><td>200, empty</td><td>0</td></tr>
+<tr><td><code>aborted</code></td><td>nothing landed: running it again is safe</td><td>409 conflict, the refusal’s own status for any other refusal, or 404 for a transaction the registry retains as aborted</td><td>3</td></tr>
+<tr><td><code>indeterminate</code></td><td>it may have landed: only a read after the node recovers tells</td><td>500 or 507, or 404 when nothing or a commit is retained</td><td>4</td></tr>
+</tbody>
+</table>
+</div>
+<p>The engine’s answer is classed where it is given
+(<a href="https://github.com/sourcenetwork/defradb.rs/blob/main/crates/engine/storage/src/backends/regolith/transaction.rs"><code>commit_failure</code></a>):
+regolith documents what it refuses before applying anything (a conflict, a stall, a
+closed handle, a content mismatch, a panicking callback), and every other failure, an
+I/O error while the log record syncs first of all, may come after the record reached
+disk. The storage error carries that class through the database and query layers. The
+registry’s <code>commit_error</code> answers every other commit failure <code>aborted</code>, since each one
+came before the storage commit or was one of those refusals. The registry retains the
+class (<code>GET /api/v0/tx/{id}</code> answers it), and the wire sends it as <code>outcome</code>.</p>
+<p>The Rust client never resends a write after a 408, 500, 502 or 504: the resend would
+hide the answer or apply the write twice, and a 408 leaves the request running on the
+server. When such an answer carries no <code>outcome</code>, or a write sent gets no whole answer
+back (a timeout, a closed connection, a success whose body was cut off), the client
+concludes <code>indeterminate</code> itself and the CLI exits 4. A request that commits nothing (a
+read, a GraphQL query, a statement in an open transaction, a begin or a discard) carries
+no outcome, not even an <code>indeterminate</code> the server sent (a stopping node marks every
+request but a GET that way, since it cannot tell a GraphQL query from a mutation), so its
+failure exits 1. The model is
+<a href="https://github.com/sourcenetwork/defradb.rs/blob/main/proofs/tla/CommitOutcome.tla"><code>proofs/tla/CommitOutcome.tla</code></a>,
+the wire encoding’s proof <code>proofs/lean/CommitOutcome.lean</code>.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="conflict-rules"><a class="header" href="#conflict-rules">Conflict rules</a></h1>
 <p>This chapter is the complete rule table: for each kind of interaction a transaction can
@@ -1125,7 +1159,7 @@ none, it gets the retry-exhausted error. What the other is told:</p>
 <tr><td>Autocommit create (GraphQL <code>add_*</code>)</td><td><code>can not index a doc's field(s) that violates unique index. DocID: …, &lt;field&gt;: &lt;value&gt;</code>, code <code>UNIQUE_CONSTRAINT_VIOLATION</code>; nothing stored</td><td>verified: testo <code>index::unique_refusal_code</code>, db <code>write::conflict_reasons::every_round_of_a_free_unique_race_has_one_winner_and_one_typed_refusal</code></td></tr>
 <tr><td>Autocommit update (GraphQL <code>update_*</code>)</td><td><code>failed to update index: &lt;same text&gt;. IndexName: …</code>, code <code>UNIQUE_CONSTRAINT_VIOLATION</code>; the document keeps its old value</td><td>verified: testo <code>index::unique_refusal_code::an_update_refused_by_a_unique_index_carries_its_code</code></td></tr>
 <tr><td>Explicit transaction, embedded (in-process)</td><td>the second commit fails with <code>transaction conflict. Please retry</code>; nothing it wrote stays; re-running its create meets the unique code</td><td>verified: testo <code>txn::unique_isolation</code></td></tr>
-<tr><td>Explicit transaction, HTTP</td><td>the commit fails with <code>transaction conflict. Please retry</code> and no <code>code</code>; the re-run’s mutation carries <code>UNIQUE_CONSTRAINT_VIOLATION</code></td><td>verified for the text and the re-run’s code: testo <code>txn::unique_isolation</code> (Rust HTTP client). The commit answers <code>409</code> with <code>{"error": "transaction conflict. Please retry", "outcome": "transaction_conflict_aborted"}</code> (<code>commit_error_response</code> in <code>crates/surfaces/http/src/handlers/graphql/transactions.rs</code>); that status and receipt were observed against a running node and are not pinned by a test</td></tr>
+<tr><td>Explicit transaction, HTTP</td><td>the commit fails with <code>transaction conflict. Please retry</code> and no <code>code</code>; the re-run’s mutation carries <code>UNIQUE_CONSTRAINT_VIOLATION</code></td><td>verified for the text and the re-run’s code: testo <code>txn::unique_isolation</code> (Rust HTTP client). The commit answers <code>409</code> with <code>{"error": "transaction conflict. Please retry", "outcome": "aborted"}</code> (<code>commit_error_response</code> in <code>crates/surfaces/http/src/handlers/graphql/transactions.rs</code>); that status and receipt were observed against a running node and are not pinned by a test</td></tr>
 <tr><td>Explicit transaction, CLI</td><td>the same commit text; the CLI prints messages only, so no code is shown</td><td>verified for the text: testo <code>txn::unique_isolation::the_second_commit_of_a_unique_value_is_a_conflict</code></td></tr>
 <tr><td>REST document create (<code>POST /collections/{name}</code>)</td><td><code>409</code> with the unique text and <code>"code": "UNIQUE_CONSTRAINT_VIOLATION"</code>; nothing stored</td><td>verified: testo <code>index::unique_refusal_code::a_document_add_refused_by_a_unique_index_carries_its_code</code> (the Rust HTTP client’s <code>AddDoc</code> posts to this route), plus the <code>handlers::documents</code> and <code>error</code> unit tests in <code>crates/surfaces/http</code></td></tr>
 <tr><td><code>commit</code> and <code>commit_nowait</code></td><td>identical: a commit on a worker’s queue uses <code>commit_nowait</code>, which validates exactly as <code>commit</code> does</td><td>by regolith contract: regolith v0.2.5 <code>src/transaction/nowait.rs:1-6</code>; <code>RegolithTxn::commit</code></td></tr>
