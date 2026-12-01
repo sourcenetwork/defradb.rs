@@ -85,6 +85,91 @@ async fn visible_users(node: &Node, identity: Option<identity::Did>) -> usize {
     response.data.unwrap()["Users"].as_array().unwrap().len()
 }
 
+fn metric(value: &serde_json::Value, name: &str) -> Option<u64> {
+    match value {
+        serde_json::Value::Object(fields) => fields
+            .get(name)
+            .and_then(serde_json::Value::as_u64)
+            .or_else(|| fields.values().find_map(|field| metric(field, name))),
+        serde_json::Value::Array(items) => items.iter().find_map(|item| metric(item, name)),
+        _ => None,
+    }
+}
+
+#[test]
+fn execute_explain_reports_only_documents_the_caller_may_read() {
+    workers::block_on(async {
+        let (node, _) = node_with_protected_users().await;
+        let query = "query @explain(type: execute) { Users { name } }";
+
+        let reader = node
+            .execute_request(
+                query::QueryRequest::new(query)
+                    .with_identity(Some(identity::Did::new(DID_B).unwrap())),
+            )
+            .await;
+        assert!(!reader.has_errors(), "{:?}", reader.errors);
+        let reader_explain = &reader.data.unwrap()["explain"];
+        assert_eq!(metric(reader_explain, "filterMatches"), Some(0));
+        assert_eq!(metric(reader_explain, "docFetches"), Some(0));
+        assert_eq!(metric(reader_explain, "iterations"), Some(1));
+
+        let admin_context = defra_core::RequestContext::default()
+            .with_identity(Some(DID_A.to_string()))
+            .with_dac_bypass(true);
+        let admin = node
+            .execute_request(
+                query::QueryRequest::new(query)
+                    .with_identity(Some(identity::Did::new(DID_A).unwrap()))
+                    .with_context(admin_context),
+            )
+            .await;
+        assert!(!admin.has_errors(), "{:?}", admin.errors);
+        assert_eq!(
+            metric(&admin.data.unwrap()["explain"], "filterMatches"),
+            Some(1)
+        );
+
+        node.shutdown().await.unwrap();
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_autocommit_explained_mutation_runs_with_its_dac_bypass() {
+    workers::block_on(async {
+        let (node, doc_id) = node_with_protected_users().await;
+        let mutation = format!(
+            "mutation @explain(type: execute) {{ update_Users(docID: \"{doc_id}\", input: {{name: \"changed\"}}) {{ name }} }}"
+        );
+        let context = defra_core::RequestContext::default()
+            .with_identity(Some(DID_B.to_string()))
+            .with_dac_bypass(true);
+        let response = node
+            .execute_request(
+                query::QueryRequest::new(mutation)
+                    .with_identity(Some(identity::Did::new(DID_B).unwrap()))
+                    .with_context(context),
+            )
+            .await;
+        assert!(!response.has_errors(), "{:?}", response.errors);
+        assert_eq!(
+            response.data.unwrap()["explain"]["executionSuccess"],
+            serde_json::json!(true)
+        );
+
+        let stored = node
+            .execute_request(
+                query::QueryRequest::new("query { Users { name } }")
+                    .with_identity(Some(identity::Did::new(DID_A).unwrap())),
+            )
+            .await;
+        assert_eq!(stored.data.unwrap()["Users"][0]["name"], "changed");
+        node.shutdown().await.unwrap();
+    })
+    .unwrap();
+}
+
 #[test]
 fn add_dac_policy_returns_id_and_validates_policy() {
     workers::block_on(async {

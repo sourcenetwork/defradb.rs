@@ -1,4 +1,5 @@
 use identity::Did;
+use rapidhash::fast::RapidHashMap;
 use serde_json::{Map, Value as JsonValue};
 use std::sync::Arc;
 
@@ -11,22 +12,31 @@ use super::super::plan_drive;
 use super::super::{DocFetcher, QueryRunner};
 
 impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
-    /// Execute mutation and return explain output with execution metrics.
-    pub(crate) async fn execute_mutation_explain(
+    pub(crate) async fn execute_mutation_explain_on(
         &self,
         mutation_str: &str,
         caller_identity: Option<Did>,
+        mutator: Option<Arc<dyn crate::mutator::DocMutator>>,
+        fetcher: Option<Arc<dyn DocFetcher>>,
     ) -> Result<JsonValue> {
         use crate::query_parse::parse_mutations_with_limits;
 
         let mutations = parse_mutations_with_limits(mutation_str, None, self.query_limits)?;
         let mut operation_children: Vec<JsonValue> = Vec::new();
-        let mut execution_success = true;
         let mut execution_errors: Vec<String> = Vec::new();
+        let mut created_ids = RapidHashMap::default();
 
         for mutation in mutations {
             match self
-                .execute_single_mutation_with_metrics(&mutation, caller_identity.clone())
+                .execute_single_mutation_with_metrics_on(
+                    &mutation,
+                    caller_identity.clone(),
+                    mutator.as_ref().or(self.mutator.as_ref()),
+                    fetcher.clone().unwrap_or_else(|| self.fetcher.clone()),
+                    None,
+                    &mut created_ids,
+                    false,
+                )
                 .await
             {
                 Ok((mutation_explain, _doc_count, _exec_count)) => {
@@ -39,20 +49,24 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                     ) {
                         return Err(e);
                     }
-                    execution_success = false;
                     execution_errors.push(e.to_string());
                 }
             }
         }
 
-        // Go's executeAndExplainRequest calls Next() on the top-level operationNode.
-        // Each Next()=true yields one mutation result. After all mutations, Next()=false.
-        // So planExecutions = number_of_mutations + 1, sizeOfResult = number_of_mutations.
+        Ok(Self::mutation_explain_value(
+            operation_children,
+            execution_errors,
+        ))
+    }
+
+    pub(crate) fn mutation_explain_value(
+        operation_children: Vec<JsonValue>,
+        execution_errors: Vec<String>,
+    ) -> JsonValue {
         let num_mutations = operation_children.len() as u64;
         let plan_executions = num_mutations + 1;
         let size_of_result = num_mutations;
-
-        // Build explain result with execution metrics
         let mut explain_result = Map::new();
         explain_result.insert(
             "operationNode".to_string(),
@@ -60,7 +74,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         );
         explain_result.insert(
             "executionSuccess".to_string(),
-            serde_json::json!(execution_success),
+            serde_json::json!(execution_errors.is_empty()),
         );
         explain_result.insert(
             "planExecutions".to_string(),
@@ -78,20 +92,136 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             );
         }
 
-        Ok(serde_json::json!({ "explain": JsonValue::Object(explain_result) }))
+        serde_json::json!({ "explain": JsonValue::Object(explain_result) })
     }
 
-    /// Execute a single mutation and return explain with metrics.
-    ///
-    /// Go's mutation plan runs as: mutationNode → selectTopNode → selectNode → scanNode.
-    /// The filter lives at the scanNode level (not selectNode). Metrics accumulate:
-    /// - Create: single pass AFTER creation
-    /// - Delete: single pass BEFORE deletion
-    /// - Update/Upsert: two passes (Phase 1: scan+mutate, Phase 2: scan+return), metrics sum
-    pub(crate) async fn execute_single_mutation_with_metrics(
+    /// Execute an autocommit explained mutation as one batch attempt, so its
+    /// ACP bypass and document checks use the attempt's transaction.
+    pub(crate) async fn execute_mutations_explain(
+        &self,
+        mutations: &[Mutation],
+        prepared: Option<&crate::prepared::PreparedMutations>,
+        caller_identity: Option<Did>,
+    ) -> Result<JsonValue> {
+        let Some(mutator) = self.mutator.clone() else {
+            return Err(QueryError::execution(
+                "mutations require a mutator; call with_mutator() first",
+            ));
+        };
+        if self.context().txn().is_some()
+            || !prepared.is_some_and(|prepared| prepared.engine_managed_retry)
+        {
+            return self
+                .execute_mutations_explain_direct(mutations, caller_identity, prepared)
+                .await;
+        }
+        let Some(batch) = mutator.begin_batch().await? else {
+            return self
+                .execute_mutations_explain_direct(mutations, caller_identity, prepared)
+                .await;
+        };
+
+        let selected = match self.context().collection_version() {
+            Some(version_id) => Some(
+                self.collection_provider
+                    .get_collection_by_version_id(version_id)
+                    .await?
+                    .ok_or_else(|| {
+                        QueryError::execution(format!(
+                            "collection version '{version_id}' not found"
+                        ))
+                    })?,
+            ),
+            None => None,
+        };
+        let runner = Arc::new(self.scoped_runner(self.acp.clone()));
+        let mutations = Arc::new(mutations.to_vec());
+        let prepared = prepared.cloned();
+        let caller_identity = caller_identity.clone();
+        let acp = self.acp.clone();
+        let operation: crate::mutator::MutationBatchOperation =
+            Arc::new(move |batch_mutator, batch_fetcher| {
+                let runner = runner.clone();
+                let mutations = mutations.clone();
+                let prepared = prepared.clone();
+                let caller_identity = caller_identity.clone();
+                let acp = acp.clone();
+                let selected = selected.clone();
+                Box::pin(async move {
+                    if let Some(version) = selected {
+                        batch_mutator.pin_collection((*version).clone())?;
+                    }
+                    batch_mutator.set_document_acp(acp.clone());
+                    let attempt_acp = batch_fetcher.scoped_acp(acp).await?;
+                    let mut batch_runner = runner
+                        .scoped_runner(attempt_acp)
+                        .with_attempt_dac_bypass(batch_fetcher.as_ref(), prepared.as_ref())
+                        .await?;
+                    batch_runner.acp_registration_projection =
+                        batch_mutator.acp_registration_projection();
+                    batch_runner.retry_inputs =
+                        prepared.as_ref().map(|prepared| prepared.inputs.clone());
+
+                    let mut operation_children = Vec::new();
+                    let mut created_ids = RapidHashMap::default();
+                    for mutation in mutations.iter() {
+                        let (mutation_explain, _, _) = batch_runner
+                            .execute_single_mutation_with_metrics_on(
+                                mutation,
+                                caller_identity.clone(),
+                                Some(&batch_mutator),
+                                batch_fetcher.clone(),
+                                prepared.as_ref(),
+                                &mut created_ids,
+                                true,
+                            )
+                            .await?;
+                        operation_children.push(mutation_explain);
+                    }
+                    Ok(Self::mutation_explain_value(operation_children, Vec::new()))
+                })
+            });
+        batch.run(operation).await
+    }
+
+    async fn execute_mutations_explain_direct(
+        &self,
+        mutations: &[Mutation],
+        caller_identity: Option<Did>,
+        prepared: Option<&crate::prepared::PreparedMutations>,
+    ) -> Result<JsonValue> {
+        let runner = self
+            .with_attempt_dac_bypass(self.fetcher.as_ref(), prepared)
+            .await?;
+        let mut operation_children = Vec::new();
+        let mut created_ids = RapidHashMap::default();
+        for mutation in mutations {
+            let (mutation_explain, _, _) = runner
+                .execute_single_mutation_with_metrics_on(
+                    mutation,
+                    caller_identity.clone(),
+                    runner.mutator.as_ref(),
+                    runner.fetcher.clone(),
+                    prepared,
+                    &mut created_ids,
+                    false,
+                )
+                .await?;
+            operation_children.push(mutation_explain);
+        }
+        Ok(Self::mutation_explain_value(operation_children, Vec::new()))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn execute_single_mutation_with_metrics_on(
         &self,
         mutation: &Mutation,
         caller_identity: Option<Did>,
+        mutator: Option<&Arc<dyn crate::mutator::DocMutator>>,
+        fetcher: Arc<dyn DocFetcher>,
+        prepared: Option<&crate::prepared::PreparedMutations>,
+        created_ids: &mut RapidHashMap<String, String>,
+        strict_attempt: bool,
     ) -> Result<(JsonValue, usize, u64)> {
         use crate::mapper::MutationType;
 
@@ -99,6 +229,42 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             return Err(QueryError::execution(
                 "truncate mutations cannot be explained",
             ));
+        }
+
+        let mut prepared_mutation =
+            prepared.and_then(|prepared| prepared.mutations.get(&mutation.output_name()).cloned());
+        if let Some(prepared_mutation) = &mut prepared_mutation {
+            prepared_mutation.bind_created(created_ids);
+        }
+        let authorized = self
+            .authorize_mutation(
+                mutation,
+                &caller_identity,
+                fetcher.as_ref(),
+                None,
+                prepared.map(|prepared| &prepared.inputs),
+                strict_attempt,
+            )
+            .await?;
+        let collection = authorized.collection;
+        let mapping = authorized.mapping;
+        let resolved_doc_ids = authorized.resolved_doc_ids;
+        let acp_filtered_doc_ids = authorized.acp_filtered_doc_ids;
+        let bypass_expanded_targets = self.context().dac_bypass()
+            && matches!(
+                mutation.mutation_type,
+                MutationType::Update | MutationType::Upsert
+            )
+            && prepared_mutation.as_ref().is_some_and(|prepared| {
+                acp_filtered_doc_ids
+                    .as_ref()
+                    .or(resolved_doc_ids.as_ref())
+                    .is_some_and(|ids| ids.iter().any(|id| !prepared.update_targets.contains(id)))
+            });
+        if bypass_expanded_targets {
+            // Preparation ran before the attempt resolved the caller's bypass,
+            // so none of the targets it saw may be used for this attempt.
+            prepared_mutation = None;
         }
 
         let node_kind = match mutation.mutation_type {
@@ -126,8 +292,9 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         // For update/upsert: Phase 1 captures the "find + mutate" scan metrics.
         let phase1 = if mutation.mutation_type != MutationType::Add {
             Some(
-                self.execute_select_with_metrics(
+                self.execute_select_with_metrics_on(
                     &metric_select,
+                    fetcher.as_ref(),
                     caller_identity.clone(),
                     &mut Vec::new(),
                 )
@@ -138,16 +305,13 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         };
 
         // Execute the actual mutation
-        if let Some(ref mutator) = self.mutator {
+        if let Some(mutator) = mutator {
             use chrono::{FixedOffset, Utc};
             let utc_offset = FixedOffset::east_opt(0).unwrap();
-            let request_time = Utc::now().with_timezone(&utc_offset);
-
-            let collection = self.get_collection(&mutation.collection_name).await?;
-            let mapping = self.build_mutation_mapping(mutation)?;
-            let resolved_doc_ids = self
-                .resolve_filter_to_doc_ids(mutation, self.fetcher.as_ref())
-                .await?;
+            let request_time = prepared.map_or_else(
+                || Utc::now().with_timezone(&utc_offset),
+                |prepared| prepared.request_time,
+            );
 
             let mut plan: Box<dyn crate::planner::PlanNode> = match mutation.mutation_type {
                 MutationType::Add => {
@@ -161,46 +325,71 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                         .with_context(self.context().into_owned())
                         .with_collection(collection.clone())
                         .with_request_time(request_time)
-                        .with_inputs(inputs),
+                        .with_inputs(inputs)
+                        .with_prepared_documents(
+                            prepared_mutation
+                                .as_ref()
+                                .map(|prepared| prepared.creates.clone()),
+                        ),
                     )
                 }
                 MutationType::Update => {
                     let input = self.build_update_input(mutation, &collection)?;
-                    let fetcher: Arc<dyn crate::fetcher::DocFetcher> = self.fetcher.clone();
                     let mut node = crate::plan::UpdateNode::new(
                         &mutation.collection_name,
                         mutator.clone(),
-                        fetcher,
+                        fetcher.clone(),
                         mapping.clone(),
                     )
                     .with_context(self.context().into_owned())
                     .with_collection(collection.clone())
                     .with_request_time(request_time)
-                    .with_input(input);
+                    .with_input(input)
+                    .with_prepared_writes(
+                        prepared_mutation
+                            .as_ref()
+                            .map(|prepared| prepared.updates.clone()),
+                    )
+                    .with_prepared_update_targets(
+                        prepared_mutation
+                            .as_ref()
+                            .map(|prepared| prepared.update_targets.clone()),
+                    )
+                    .with_prepared_embeddings(
+                        prepared_mutation
+                            .as_ref()
+                            .map(|prepared| prepared.embeddings.clone()),
+                        prepared.map(|prepared| prepared.inputs.clone()),
+                    );
 
-                    if let Some(ref doc_ids) = resolved_doc_ids {
+                    if let Some(ref doc_ids) = acp_filtered_doc_ids {
+                        node = node.with_doc_ids(doc_ids.clone());
+                    } else if let Some(ref doc_ids) = resolved_doc_ids {
                         node = node.with_doc_ids(doc_ids.clone());
                     } else if let Some(ref doc_ids) = mutation.doc_ids {
                         node = node.with_doc_ids(doc_ids.clone());
                     }
-                    if resolved_doc_ids.is_none() && mutation.doc_ids.is_none() {
-                        if let Some(ref filter) = mutation.filter {
-                            node = node.with_filter(filter.clone());
-                        }
+                    if let Some(filter) = mutation
+                        .filter
+                        .as_ref()
+                        .filter(|filter| !filter.has_relation_filters())
+                    {
+                        node = node.with_filter(filter.clone());
                     }
                     Box::new(node)
                 }
                 MutationType::Delete => {
-                    let fetcher: Arc<dyn crate::fetcher::DocFetcher> = self.fetcher.clone();
                     let mut node = crate::plan::DeleteNode::new(
                         &mutation.collection_name,
                         mutator.clone(),
-                        fetcher,
+                        fetcher.clone(),
                         mapping.clone(),
                     )
                     .with_context(self.context().into_owned());
 
-                    if let Some(ref doc_ids) = resolved_doc_ids {
+                    if let Some(ref doc_ids) = acp_filtered_doc_ids {
+                        node = node.with_doc_ids(doc_ids.clone());
+                    } else if let Some(ref doc_ids) = resolved_doc_ids {
                         node = node.with_doc_ids(doc_ids.clone());
                     } else if let Some(ref doc_ids) = mutation.doc_ids {
                         node = node.with_doc_ids(doc_ids.clone());
@@ -221,7 +410,8 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                     )
                     .with_context(self.context().into_owned())
                     .with_collection(collection.clone())
-                    .with_request_time(request_time);
+                    .with_request_time(request_time)
+                    .with_prepared_writes(prepared_mutation.clone());
 
                     if !mutation.create_input.is_empty() {
                         let create_input = self
@@ -233,7 +423,9 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                             self.build_upsert_input_from_map(&collection, &mutation.update_input)?;
                         node = node.with_update_input(update_input);
                     }
-                    if let Some(ref doc_ids) = resolved_doc_ids {
+                    if let Some(ref doc_ids) = acp_filtered_doc_ids {
+                        node = node.with_doc_ids(doc_ids.clone());
+                    } else if let Some(ref doc_ids) = resolved_doc_ids {
                         node = node.with_doc_ids(doc_ids.clone());
                     } else if let Some(ref doc_ids) = mutation.doc_ids {
                         node = node.with_doc_ids(doc_ids.clone());
@@ -243,16 +435,31 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                 MutationType::Truncate => unreachable!(),
             };
 
-            // Execute the mutation plan (ignore results, we just need the side effects)
+            // Execute the mutation plan and retain created IDs for later mutations.
+            let mut result_doc_ids = Vec::new();
             let outcome = async {
                 plan.init().await?;
                 plan.start().await?;
-                while plan.next().await? {}
+                while plan.next().await? {
+                    if let Some(doc_id) = plan.value().doc_id() {
+                        result_doc_ids.push(doc_id.to_string());
+                    }
+                }
                 Ok(())
             }
             .await;
 
             plan_drive::close_after(plan.as_mut(), outcome).await?;
+            if let Some(prepared) = prepared_mutation {
+                for (created, actual) in prepared.creates.iter().zip(&result_doc_ids) {
+                    if let Some(write) = created.write_preparation() {
+                        created_ids.insert(
+                            crate::prepared::prepared_doc_id(write).to_string(),
+                            actual.clone(),
+                        );
+                    }
+                }
+            }
         }
 
         // Phase 2: Collect metrics AFTER mutation (create, update, upsert).
@@ -260,8 +467,9 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         // For update/upsert: Phase 2 captures the "return results" scan metrics.
         let phase2 = if mutation.mutation_type != MutationType::Delete {
             Some(
-                self.execute_select_with_metrics(
+                self.execute_select_with_metrics_on(
                     &metric_select,
+                    fetcher.as_ref(),
                     caller_identity.clone(),
                     &mut Vec::new(),
                 )

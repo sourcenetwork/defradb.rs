@@ -50,7 +50,9 @@
 \* The Rust code this models:
 \*   - the decision, in the request's transaction  crates/engine/query/src/runner/dac_bypass.rs QueryRunner::with_decided_dac_bypass,
 \*     called by a transaction's turn and by        crates/engine/query/src/runner/turn.rs QueryRunner::lent,
-\*     each attempt of an autocommit write          crates/engine/query/src/runner/mutation.rs QueryRunner::execute_parsed_mutations
+\*     each attempt of an autocommit write,         crates/engine/query/src/runner/dac_bypass.rs QueryRunner::with_attempt_dac_bypass,
+\*     explained or not                              crates/engine/query/src/runner/mutation.rs QueryRunner::execute_parsed_mutations,
+\*                                                   crates/engine/query/src/runner/explain/mutation.rs QueryRunner::execute_mutations_explain
 \*   - a write's preparation, which picks the       crates/engine/query/src/runner/prepare.rs QueryRunner::prepare_mutations,
 \*     documents under the bypass it records         crates/database/db/src/read/lensed/autocommit/mod.rs LensedAutoCommitFetcher::dac_bypass,
 \*                                                   crates/engine/query/src/prepared.rs PreparedDacBypass

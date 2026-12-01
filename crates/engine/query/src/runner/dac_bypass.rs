@@ -5,7 +5,8 @@
 use acp::Identity;
 use identity::Did;
 
-use crate::error::Result;
+use crate::error::{QueryError, Result};
+use crate::prepared::PreparedMutations;
 use crate::txn::TransactionRegistry;
 
 use super::{DocFetcher, QueryRunner};
@@ -41,6 +42,30 @@ where
             return Ok(None);
         }
         Ok(self.with_dac_bypass_as_decided(true))
+    }
+
+    /// This runner under the bypass `fetcher` decides, in an attempt's own
+    /// transaction, for the caller `prepared` recorded, so the grant and the
+    /// documents it reaches agree. An attempt that decides another bypass
+    /// than the one `prepared` chose its documents under ends, asking for
+    /// the request to be prepared again. Without a preparation the runner
+    /// keeps the bypass its request already carries.
+    pub(crate) async fn with_attempt_dac_bypass(
+        &self,
+        fetcher: &dyn DocFetcher,
+        prepared: Option<&PreparedMutations>,
+    ) -> Result<Self> {
+        let Some(prepared) = prepared else {
+            return Ok(self.clone());
+        };
+        let runner = self
+            .with_decided_dac_bypass(fetcher, prepared.dac_bypass.caller.as_ref())
+            .await?
+            .unwrap_or_else(|| self.clone());
+        match prepared.dac_bypass.stale(runner.context().dac_bypass()) {
+            Some(again) => Err(QueryError::NeedsInput(again)),
+            None => Ok(runner),
+        }
     }
 
     /// This runner with the bypass an attempt decided in its own

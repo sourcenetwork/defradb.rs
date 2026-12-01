@@ -479,9 +479,37 @@ where
                     explain, mutations, ..
                 } => {
                     if let Some(explain_type) = explain {
-                        this.with_collection_provider(txn_provider)
-                            .explain_mutation_with_identity(&request.query, identity, explain_type)
-                            .await
+                        if explain_type == crate::query_parse::ExplainType::Execute {
+                            if txn_ctx.is_readonly() {
+                                return Err(QueryError::execution(
+                                    "No sets or deletes are allowed in a read-only transaction",
+                                ));
+                            }
+                            let mutator = txn_ctx.doc_mutator().ok_or_else(|| {
+                                QueryError::execution(
+                                    "mutations not supported in this transaction context",
+                                )
+                            })?;
+                            mutator.set_document_acp(self.acp.clone());
+                            scoped_runner
+                                .with_collection_provider(txn_provider)
+                                .explain_mutation_with_identity_in(
+                                    &request.query,
+                                    identity,
+                                    explain_type,
+                                    Some(mutator),
+                                    Some(txn_ctx.doc_fetcher()),
+                                )
+                                .await
+                        } else {
+                            this.with_collection_provider(txn_provider)
+                                .explain_mutation_with_identity(
+                                    &request.query,
+                                    identity,
+                                    explain_type,
+                                )
+                                .await
+                        }
                     } else {
                         if txn_ctx.is_readonly() {
                             return Err(QueryError::execution(

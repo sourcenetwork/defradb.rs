@@ -51,17 +51,20 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         }
         let variables = super::executor::convert_variables(&request.variables);
         let parsed = request.operation(variables.as_ref(), self.query_limits)?;
-        if !parsed.has_unexplained_mutations() {
-            return Ok(None);
-        }
         let ParsedOperation::Mutation {
-            mutations,
-            explain: None,
-            ..
+            mutations, explain, ..
         } = &parsed
         else {
             return Ok(None);
         };
+        if mutations.is_empty()
+            || !matches!(
+                explain,
+                None | Some(crate::query_parse::ExplainType::Execute)
+            )
+        {
+            return Ok(None);
+        }
         let schema_has_embeddings = if mutator.requires_write_preparation_as(&self.context()) {
             false
         } else {
