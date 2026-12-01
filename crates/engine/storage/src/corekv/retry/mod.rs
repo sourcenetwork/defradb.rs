@@ -71,6 +71,15 @@ pub trait RetryAttemptIO: ReaderWriter + private::Sealed {
 
     #[doc(hidden)]
     fn into_any(self: Box<Self>) -> Box<dyn Any>;
+
+    /// Marks where the attempt's writes stand.
+    fn set_savepoint(&mut self) -> Result<()>;
+
+    /// Undoes the writes since the latest savepoint and forgets it.
+    fn rollback_to_savepoint(&mut self) -> Result<()>;
+
+    /// Forgets the latest savepoint and keeps the writes since.
+    fn release_savepoint(&mut self) -> Result<()>;
 }
 
 /// What an attempt returns, or the domain error it aborts with.
