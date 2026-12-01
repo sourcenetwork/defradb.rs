@@ -1,13 +1,15 @@
 //! Who may prune a collection's history, and where: the node permission of a
 //! collection truncate, checked before the collection is looked up, and never
-//! inside an explicit transaction.
+//! inside an explicit transaction; and who learns that a version is pruned.
 
 use integration_test::actions::{
-    Actions, AddCollection, AddDACPolicy, AddDoc, Close, PruneHistory, Request, Start, TxnBegin,
-    TxnDiscard, UpdateDoc,
+    Actions, AddCollection, AddDACPolicy, AddDoc, Close, NewNode, PruneHistory, Request, Start,
+    TxnBegin, TxnDiscard, UpdateDoc,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
+use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::json;
 
 use super::{add, collection, prune, rust_only, update, RETAINED};
@@ -217,4 +219,110 @@ fn pruned_read(error: Option<&str>, common: Common) -> Actions {
         ..Default::default()
     }
     .into()
+}
+
+const OPEN: &str = "open";
+const REFUSED: &str = "refused";
+
+fn on(node: &str) -> Common {
+    Common {
+        node: Some(node.into()),
+        ..Default::default()
+    }
+}
+
+/// A caller the application's read check refuses gets the same empty result
+/// from a pruned version as from a readable one; the error that names the
+/// pruned commit reaches only a node whose check lets the caller read it. The
+/// two nodes build the same history, so the document and commit read on the
+/// open node name the same ones on the other.
+#[test]
+#[mantra_macros::req_test("defra.retention.prune")]
+fn a_pruned_version_read_checks_the_app_read_first() {
+    let mut actions: Vec<Actions> = Vec::new();
+    for (node, refuse_reads) in [(OPEN, None), (REFUSED, Some("User".to_owned()))] {
+        actions.push(
+            NewNode {
+                refuse_reads,
+                common: on(node),
+                ..Default::default()
+            }
+            .into(),
+        );
+        actions.push(
+            AddCollection {
+                sdl: RETAINED.into(),
+                common: on(node),
+                ..Default::default()
+            }
+            .into(),
+        );
+        actions.push(
+            AddDoc {
+                collection: "User".into(),
+                doc_map: Some(json!({ "name": "John", "age": 21 })),
+                common: match node {
+                    OPEN => Common {
+                        capture: captures([("john", "/docID")]),
+                        ..on(node)
+                    },
+                    _ => on(node),
+                },
+                ..Default::default()
+            }
+            .into(),
+        );
+        for age in [22, 23] {
+            actions.push(
+                UpdateDoc {
+                    collection: "User".into(),
+                    doc_id: Text::reference("john"),
+                    doc_map: json!({ "age": age }),
+                    expected_data: json!({}),
+                    common: on(node),
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
+    }
+    actions.push(
+        Request {
+            request: Text::concat([
+                Text::from(r#"query { _commits(docID: ""#),
+                Text::reference("john"),
+                Text::from(
+                    r#"", filter: {fieldName: {_eq: "_C"}}, order: {height: ASC}) { cid } }"#,
+                ),
+            ]),
+            common: Common {
+                capture: captures([("old", "/data/_commits/0/cid")]),
+                ..on(OPEN)
+            },
+            ..Default::default()
+        }
+        .into(),
+    );
+    for node in [OPEN, REFUSED] {
+        actions.push(
+            PruneHistory {
+                collection: "User".into(),
+                expected_count: Some(1),
+                common: on(node),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    actions.push(pruned_read(
+        Some("its history was pruned to the collection's @retention depth"),
+        on(OPEN),
+    ));
+    actions.push(pruned_read(None, on(REFUSED)));
+    TestCase {
+        client_types: Some(&[ClientType::InProcess]),
+        without_db: true,
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
 }

@@ -16,6 +16,7 @@ use crate::executor::GqlWarning;
 use crate::mapper::{Requestable, Select};
 use crate::txn::TransactionRegistry;
 
+use super::chunk_access::ChunkReads;
 use super::plan;
 use super::{DocFetcher, QueryRunner};
 
@@ -57,6 +58,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         // For document-level CIDs, this returns a single document.
         let mut seen_cids = RapidHashSet::new();
         let mut documents = Vec::new();
+        let mut chunk_reads = ChunkReads::default();
         // Read keys are fetched as the identity acting in the request.
         let reader = self
             .acting_identity(caller_identity.as_ref())
@@ -105,6 +107,21 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                             doc_id = %doc_id,
                             "CID time-travel query: pruned history excluded by ACP"
                         );
+                        continue;
+                    }
+                    // The application's read check hides the document here as
+                    // it does a reconstructed one below, so the error naming
+                    // the document reaches only a caller who may read it.
+                    if !self
+                        .app_or_chunk_readable(
+                            &mut chunk_reads,
+                            fetcher,
+                            caller_identity.as_ref(),
+                            &collection,
+                            &doc_id,
+                        )
+                        .await?
+                    {
                         continue;
                     }
                     return Err(QueryError::HistoryPruned { doc_id, cid });
@@ -164,32 +181,19 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         } else {
             documents
         };
-        let chunk_reader = collection
-            .chunk_of
-            .is_some()
-            .then(|| Identity::from(app_identity.clone()));
-        let mut chunk_reads = super::chunk_access::ChunkReads::default();
         let mut readable = Vec::with_capacity(documents.len());
         for (doc, cid) in documents {
             let doc_id = doc.id().map(|id| id.to_string()).unwrap_or_default();
-            let allowed = match &chunk_reader {
-                Some(identity) => {
-                    self.chunk_readable(
-                        &mut chunk_reads,
-                        fetcher,
-                        identity,
-                        app_identity.as_ref(),
-                        &collection,
-                        &doc_id,
-                    )
-                    .await?
-                }
-                None => {
-                    self.app_may_read(app_identity.as_ref(), &collection, &doc_id)
-                        .await?
-                }
-            };
-            if allowed {
+            if self
+                .app_or_chunk_readable(
+                    &mut chunk_reads,
+                    fetcher,
+                    app_identity.as_ref(),
+                    &collection,
+                    &doc_id,
+                )
+                .await?
+            {
                 readable.push((doc, cid));
             }
         }
