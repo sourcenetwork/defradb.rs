@@ -11,16 +11,14 @@ use std::time::Duration;
 
 use futures::future::LocalBoxFuture;
 use futures::stream::{FuturesUnordered, StreamExt};
-use rapidhash::fast::RandomState;
 use rapidhash::RapidHashSet;
-use regolith::sync::{HopscotchMap, Semaphore};
+use regolith::sync::Semaphore;
 use storage::corekv::Store;
 
 use super::start::Lane;
-use super::status::status;
 use super::task::Drain;
 use super::turn::TurnReport;
-use super::{Drive, Failing, Owed, PageSize, Requests, Status, Target, Timer};
+use super::{Crowd, Drive, PageSize, Target, Timer};
 use crate::database::DB;
 
 /// How often a lane that waits on the network sweeps, and the longest wait
@@ -32,47 +30,6 @@ const SLOTS: usize = 4;
 
 /// The most of them whose last turn failed.
 const FAILED_SLOTS: usize = 2;
-
-/// What every handle of a database shares about these lanes.
-#[derive(Clone)]
-pub(crate) struct Crowd {
-    /// The targets asked for, until the router hands each to its lane.
-    pub(crate) requests: Requests,
-    pub(super) lanes: Arc<HopscotchMap<Target, Owed, RandomState>>,
-}
-
-impl Default for Crowd {
-    fn default() -> Self {
-        Self {
-            requests: Requests::default(),
-            lanes: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
-        }
-    }
-}
-
-impl Crowd {
-    /// How each kind of owed work stands now.
-    pub(crate) fn status(&self) -> Status {
-        let mut lanes: Vec<Owed> = self
-            .lanes
-            .keys()
-            .filter_map(|target| self.lanes.get(&target))
-            .collect();
-        lanes.push(Owed {
-            requests: self.requests.clone(),
-            ..Owed::default()
-        });
-        status(&lanes)
-    }
-
-    /// What the last tries of `target` left failing.
-    pub(crate) fn failing(&self, target: Target) -> Failing {
-        self.lanes
-            .get(&target)
-            .map(|lane| lane.failing(target))
-            .unwrap_or_default()
-    }
-}
 
 struct Slots {
     all: Semaphore,
@@ -182,7 +139,7 @@ where
                 let Some(db) = (router.db)() else { return };
                 match wake {
                     Wake::Ended(target) => router.ended(target),
-                    Wake::Request => router.route(&db),
+                    Wake::Request => router.route(),
                     Wake::Sweep => {
                         router.open_all(&db);
                         break;
@@ -221,7 +178,7 @@ where
             match kind.targets(db) {
                 Ok(targets) => {
                     for (_, target) in targets {
-                        if self.crowd.lanes.get(&target).is_none() {
+                        if !self.crowd.has(target) {
                             self.open(&kind, target);
                         }
                     }
@@ -234,8 +191,7 @@ where
     }
 
     fn open(&mut self, kind: &Rc<dyn Drive<S>>, target: Target) {
-        let owed = Owed::default();
-        self.crowd.lanes.insert(target, owed.clone());
+        let owed = self.crowd.add(target);
         let gone = Rc::new(Cell::new(false));
         let lane = Lane {
             drain: Drain::new((self.timer)(), SWEEP, owed),
@@ -254,28 +210,27 @@ where
         }));
     }
 
-    /// Hands each target asked for to its lane, opening one it has none for.
-    fn route(&mut self, db: &DB<S>) {
-        let mut missing = false;
-        for target in self.crowd.requests.take(|_| {}) {
-            match self.crowd.lanes.get(&target) {
-                Some(lane) => lane.requests.request(target),
-                // A target that is listed gets a lane, whose sweep does what was asked.
-                None => missing = true,
+    /// Hands each target asked for to its lane, opening one if it has none.
+    /// Whether the target is there is for the lane to find out.
+    fn route(&mut self) {
+        for target in self.crowd.requests.asked() {
+            let running = self.crowd.has(target);
+            if !running {
+                let kind = self.kinds.iter().find(|kind| kind.name() == target.kind);
+                if let Some(kind) = kind.cloned() {
+                    self.open(&kind, target);
+                }
             }
-        }
-        if missing {
-            self.open_all(db);
+            self.crowd.hand_over(target, |lane| match running {
+                true => lane.request(target),
+                // The first pass of a new lane takes it without a wake.
+                false => lane.defer(target),
+            });
         }
     }
 
-    /// Forgets the lane of `target`, which found it dropped. What it was asked
-    /// meanwhile is asked again, in case the target came back.
+    /// Forgets the lane of `target`, which found it dropped.
     fn ended(&mut self, target: Target) {
-        if let Some(lane) = self.crowd.lanes.remove(&target) {
-            if !lane.requests.take(|_| {}).is_empty() {
-                self.crowd.requests.request(target);
-            }
-        }
+        self.crowd.end(target, |router| router.request(target));
     }
 }

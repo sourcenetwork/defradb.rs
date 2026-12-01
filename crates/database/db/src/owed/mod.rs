@@ -17,6 +17,7 @@ mod drive;
 mod error;
 mod health;
 mod kind;
+mod lanes;
 mod log;
 mod note;
 mod page;
@@ -36,9 +37,9 @@ pub use status::{KindStatus, Status};
 pub use target::Target;
 pub use timer::Timer;
 
-pub(crate) use crowd::Crowd;
 pub(crate) use drive::{Drive, Driven};
 pub(crate) use kind::{Kind, Page, Planned, Worked};
+pub(crate) use lanes::Crowd;
 pub(crate) use log::{first_page, position, waiting};
 pub(crate) use note::{owe, Asks};
 pub(crate) use page::run_page;
@@ -62,7 +63,9 @@ pub struct Owed {
 impl Owed {
     /// How each kind of owed work stands now.
     pub fn status(&self) -> Status {
-        status::status([self])
+        let mut tally = status::Tally::default();
+        tally.add(self);
+        tally.status()
     }
 
     /// What the last tries of `target` left failing.

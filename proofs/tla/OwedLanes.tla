@@ -24,6 +24,8 @@
 \* Code it models:
 \*   crates/database/db/src/owed/crowd.rs   Router::route (Route), Router::ended (Ended),
 \*                                          Only::turn (Start, the slots)
+\*   crates/database/db/src/owed/lanes.rs   Crowd::hand_over (Route), Crowd::end (Ended), one step
+\*                                          each here; OwedHandover.tla takes them apart
 \*   crates/database/db/src/owed/start.rs   Lane::run (Start, Ends; one lane, see OwedWork.tla)
 EXTENDS Naturals, FiniteSets
 
@@ -89,8 +91,9 @@ Add(t) ==
   /\ there' = there \cup {t}             \* is back
   /\ UNCHANGED <<owed, root, lane, asked, running, ending, drops, stolen>>
 
-\* The router takes the request for t and hands it to t's lane, which it opens
-\* when there is none. A new lane tries its target before it waits for requests.
+\* The router hands the request for t to t's lane, which it opens when there is
+\* none, also for a target that is dropped: the lane finds that out. A new lane
+\* tries its target before it waits for requests.
 Route(t) ==
   /\ t \in root                          \* t was asked for
   /\ root' = root \ {t}                  \* the router takes it
@@ -137,7 +140,7 @@ Ended(t) ==
   /\ t \in ending                        \* it is about to end
   /\ ending' = ending \ {t}              \* it ends
   /\ lane' = lane \ {t}                  \* there is no lane for t
-  /\ root' = IF Reroute = "On" /\ t \in there THEN root \cup asked[t] ELSE root   \* a target that came back is asked for again
+  /\ root' = IF Reroute = "On" THEN root \cup asked[t] ELSE root   \* asked for again, in case the target came back
   /\ asked' = [asked EXCEPT ![t] = {}]   \* nothing is left in the lane
   /\ UNCHANGED <<there, owed, running, drops, stolen>>
 

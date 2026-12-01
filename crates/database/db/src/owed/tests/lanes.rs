@@ -40,6 +40,8 @@ struct Script {
     /// Every turn made, in order.
     visits: Atom<Vec<Target>>,
     dropped: Atom<Option<Dropped>>,
+    /// How many targets the status showed waiting at each look.
+    shown: Atom<Vec<usize>>,
 }
 
 impl Script {
@@ -57,6 +59,12 @@ impl Script {
         let visits = self.visits.load_clone();
         visits.iter().filter(|visit| **visit == target).count()
     }
+
+    fn look(&self, db: &DB<RegolithStore>) {
+        let mut shown = self.shown.load_clone();
+        shown.push(db.remote_owed.status().kind(KIND).waiting);
+        self.shown.store(shown);
+    }
 }
 
 struct Scripted(Arc<Script>);
@@ -70,6 +78,7 @@ impl Kind<RegolithStore> for Scripted {
     }
 
     fn targets(&self, db: &DB<RegolithStore>) -> Result<Vec<(String, Target)>, Error> {
+        self.0.look(db);
         let targets = self.0.listed.load_clone();
         if targets.is_empty() {
             if let Some(dropped) = self.0.dropped.load_clone() {
@@ -136,7 +145,12 @@ where
     let kinds: Vec<Box<dyn Drive<RegolithStore>>> =
         vec![Box::new(Driven(Arc::new(Scripted(Arc::clone(script)))))];
     let handle = Arc::clone(db);
-    let lanes = Router::run(move || Some(Arc::clone(&handle)), || RetriesOnly, kinds);
+    let timer = || {
+        // The router takes one for each lane it opens, in the middle of a handover.
+        script.look(db);
+        RetriesOnly
+    };
+    let lanes = Router::run(move || Some(Arc::clone(&handle)), timer, kinds);
     let watch = async {
         for _ in 0..10_000 {
             if until() {
@@ -261,12 +275,65 @@ fn a_request_for_a_target_that_comes_back_is_not_lost() {
                 script.dropped.store(Some(|db, script, target| {
                     script.list(&[target]);
                     let lane = db.remote_owed.lanes.get(&target).unwrap();
-                    lane.requests.request(target);
+                    lane.owed.requests.request(target);
                 }));
                 script.list(&[]);
                 db.remote_owed.requests.request(target);
             }
             script.visits(target) == 2
+        })
+        .await;
+
+        assert!(held, "{} visits", script.visits(target));
+    })
+    .unwrap();
+}
+
+/// A target asked for waits in the status until its first turn, also while the
+/// router opens its lane, which looks for it once and turns once.
+#[test]
+fn a_target_waits_while_its_lane_opens() {
+    workers::block_on(async {
+        let (db, script) = (db(), Arc::new(Script::default()));
+        let [target] = targets([1]);
+        let asked = std::cell::Cell::new(false);
+        let after = std::cell::Cell::new(0);
+
+        let held = run_until(&db, &script, || {
+            if !asked.replace(true) {
+                script.list(&[target]);
+                script.shown.store(Vec::new());
+                db.remote_owed.requests.request(target);
+            }
+            after.set(after.get() + script.visits(target));
+            after.get() > 100
+        })
+        .await;
+
+        assert!(held);
+        assert_eq!(script.shown.load_clone(), [1, 1], "as it opens and lists");
+        assert_eq!(script.visits(target), 1);
+    })
+    .unwrap();
+}
+
+/// A request whose target comes back while its new lane lists it is kept.
+#[test]
+fn a_request_for_a_target_that_comes_back_as_its_lane_opens_is_not_lost() {
+    workers::block_on(async {
+        let (db, script) = (db(), Arc::new(Script::default()));
+        let [target] = targets([1]);
+        let asked = std::cell::Cell::new(false);
+
+        let held = run_until(&db, &script, || {
+            if !asked.replace(true) {
+                script.dropped.store(Some(|db, script, target| {
+                    script.list(&[target]);
+                    db.remote_owed.requests.request(target);
+                }));
+                db.remote_owed.requests.request(target);
+            }
+            script.visits(target) == 1
         })
         .await;
 

@@ -22,7 +22,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Owed work",
         name: "INV_OwedKept / INV_Bounded / INV_OwnRequests / PROP_Drained: a target whose remote hangs holds up no other, no request is lost and the slots are never overrun",
         axis: Tla,
-        anchor: "crates/database/db/src/owed/crowd.rs Crowd, Router::run, Router::route, Router::ended, Only::turn; crates/database/db/src/owed/start.rs Lane::run",
+        anchor: "crates/database/db/src/owed/crowd.rs Router::run, Router::route, Router::ended, Only::turn; crates/database/db/src/owed/lanes.rs Crowd::hand_over, Crowd::end; crates/database/db/src/owed/start.rs Lane::run",
         model_ref: "MC_OwedLanes_{Green,Red_OneLane,Red_SlowTakeAll,Red_NoReroute,Red_TakesAny}.cfg",
         tiers: &[Contract],
         bound_by: "crates/database/db/src/owed/tests/lanes.rs a_lane_takes_and_forgets_nothing_of_another_lane, a_target_that_hangs_holds_up_no_other, hanging_targets_leave_slots_for_the_others, a_request_for_a_target_that_comes_back_is_not_lost",
@@ -70,6 +70,18 @@ pub(super) const PROPERTIES: &[Property] = &[
         model_ref: "MC_OwedStatus_{Green,Red_TakeFirst,Red_ReadOnce}.cfg",
         tiers: &[Contract],
         bound_by: "crates/database/db/src/owed/tests/handover.rs a_taken_request_waits_at_every_step_of_the_take, a_read_that_met_a_take_starts_again, a_read_that_met_a_requeue_starts_again",
+    },
+    Property {
+        // Requests move between the router and the lanes one step at a time,
+        // and the status is read from both. A read that met a handover counts
+        // its target, one that met a return starts again.
+        family: "Owed work",
+        name: "INV_Somewhere / INV_NoFalseCalm / INV_FewRestarts: a target that owes asked-for work is with the router or in its lane, no status read misses it in both, and only a returned request makes a read start again",
+        axis: Tla,
+        anchor: "crates/database/db/src/owed/lanes.rs Crowd::hand_over, Crowd::give, Crowd::end, Crowd::give_back, Crowd::status, Crowd::settled; crates/database/db/src/owed/crowd.rs Router::route, Router::ended",
+        model_ref: "MC_OwedHandover_{Green,Red_TakeFirst,Red_OpenUnasked,Red_RouterLists,Red_TwoTasks,Red_RemoveFirst,Red_IgnoreNumbers,Red_NumberEarly,Red_StampLate,Red_NoteLate,Red_RouterFirst,Red_TrustReturn,Red_MarkLate,Red_RestartOnMove}.cfg",
+        tiers: &[Contract],
+        bound_by: "crates/database/db/src/owed/tests/crowd.rs a_request_waits_at_every_step_of_its_handover, a_request_waits_at_every_step_of_its_return, a_request_that_meets_a_return_goes_back_with_it, a_read_that_met_a_new_lane_counts_its_target_at_once, a_read_that_met_handovers_counts_their_target_at_once, a_read_that_met_a_turn_and_a_new_request_finds_one_of_them, a_read_that_met_a_return_starts_again, a_read_that_met_a_return_before_its_lane_is_gone_starts_again, a_handover_is_numbered_once_the_lane_has_it_and_before_the_router_drops_it; crates/database/db/src/owed/tests/lanes.rs a_target_waits_while_its_lane_opens, a_request_for_a_target_that_comes_back_as_its_lane_opens_is_not_lost",
     },
     Property {
         // After each turn the task remembers exactly the failing items that
