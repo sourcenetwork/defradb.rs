@@ -11,7 +11,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/database/db/src/definition/migration/committed_lenses.rs PreparedLens::new, DB::reload_lens_configs; crates/database/db/src/definition/migration/prepared_path.rs recover_path_modules; crates/database/db/src/definition/migration/set.rs DB::set_migration_in_txn_with_store; crates/database/db/src/txn/registry/schemas.rs DbTransactionRegistry::set_migration_in_txn_as; crates/database/db/src/definition/patch/store.rs DB::store_new_version",
         model_ref: "MC_PreparedPathLens_{Green,Red_Path,Red_Recovery}.cfg",
         tiers: &[Behavioral],
-        bound_by: "tools/integration-test/tests/testo/collection_version/prepared_path_lens.rs prepared_bytes_survive_replacement_deletion_and_restart, legacy_path_recovers_stored_bytes_without_the_file, legacy_missing_blocks_refuses_mutable_path_fallback",
+        bound_by: "tools/integration-test/tests/testo/collection_version/prepared_path_lens.rs prepared_bytes_survive_replacement_deletion_and_restart, transaction_commits_prepared_bytes_after_path_replacement, migration_transaction_publishes_prepared_bytes, legacy_path_recovers_stored_bytes_without_the_file, legacy_missing_blocks_refuses_mutable_path_fallback; crates/database/db/tests/definition/patch_publication.rs patch_commit_owes_prepared_migration_bytes",
     },
     Property {
         family: "Prepared path lens",

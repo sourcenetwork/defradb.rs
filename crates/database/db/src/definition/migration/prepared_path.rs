@@ -16,10 +16,11 @@ pub(super) async fn recover_path_modules(
     {
         return Ok(());
     }
-    recover(blocks, id, config).await.map_err(|error| {
-        Error::Lens(format!(
-            "cannot recover path-only lens {id} from stored blocks: {error}; restore the lens blocks and configuration from a backup or peer"
-        ))
+    recover(blocks, id, config).await.map_err(|error| match error {
+        Error::Lens(reason) => Error::Lens(format!(
+            "cannot recover path-only lens {id} from stored blocks: {reason}; restore the lens blocks and configuration from a backup or peer"
+        )),
+        other => other,
     })
 }
 

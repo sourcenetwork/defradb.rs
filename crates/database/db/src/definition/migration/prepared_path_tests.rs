@@ -140,7 +140,21 @@ fn legacy_recovery_checks_blocks_and_preserves_the_record() {
             .await
             .unwrap_err()
             .to_string();
-            assert!(error.contains("missing block"), "{error}");
+            assert_eq!(
+                error,
+                format!(
+                    "lens error: cannot recover path-only lens {} from stored blocks: missing block {root}; restore the lens blocks and configuration from a backup or peer",
+                    prepared.id,
+                ),
+            );
+
+            let mut dual = original.clone();
+            dual.lenses[0].module = Some(b"inline fallback".to_vec());
+            let expected = dual.clone();
+            recover_path_modules(&txn.blockstore().unwrap(), &prepared.id, &mut dual)
+                .await
+                .unwrap();
+            assert_eq!(dual, expected);
         }
     })
     .unwrap();

@@ -12,6 +12,8 @@ use testo::prelude::*;
 pub struct LensFile {
     pub path: String,
     pub contents: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_from: Option<String>,
     pub legacy_lens: Option<Text>,
     #[serde(default)]
     pub remove_root: bool,
@@ -33,9 +35,15 @@ impl Op for LensFile {
     }
 
     fn run(&self, state: &State) -> Result<Value, Failure> {
-        match &self.contents {
-            Some(bytes) => std::fs::write(&self.path, bytes),
-            None => std::fs::remove_file(&self.path),
+        match (&self.contents, &self.copy_from) {
+            (Some(bytes), None) => std::fs::write(&self.path, bytes),
+            (None, Some(source)) => std::fs::copy(source, &self.path).map(|_| ()),
+            (None, None) => std::fs::remove_file(&self.path),
+            (Some(_), Some(_)) => {
+                return Err(Failure::operation(
+                    "set contents or copyFrom, not both".into(),
+                ))
+            }
         }
         .map_err(|error| Failure::operation(error.to_string()))?;
         if let Some(id) = &self.legacy_lens {

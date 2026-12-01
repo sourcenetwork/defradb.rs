@@ -5,13 +5,17 @@
 # `defra.lens.prepared_path_bytes`: Path-only lenses execute their prepared bytes
 
 - **Parents:** ["defra.lens"]
-- **Scenarios:** ["collection_version::prepared_path_lens::prepared_bytes_survive_replacement_deletion_and_restart", "collection_version::prepared_path_lens::transaction_commits_prepared_bytes_after_path_replacement"]
+- **Scenarios:** ["collection_version::prepared_path_lens::prepared_bytes_survive_replacement_deletion_and_restart", "collection_version::prepared_path_lens::transaction_commits_prepared_bytes_after_path_replacement", "collection_version::prepared_path_lens::migration_transaction_publishes_prepared_bytes"]
 
 A lens module supplied with Path and without Module executes the bytes read
 when it was prepared, including after the file is replaced or deleted and the
 database reopens. Its listed and persisted configuration contains Module bytes
 instead of Path, keeping module order, inverse flags and arguments. Its ID and
 peer-visible blocks are unchanged from an equivalent bytes-only lens.
+An explicit migration transaction publishes the prepared bytes even if the
+file changes between configuring the migration and committing the transaction.
+The DAG retains the original bytes; the JSON configuration and each listing
+also carry `4 × ceil(N/3)` base64 bytes for an N-byte module, plus JSON overhead.
 
 # `defra.lens.legacy_path_bytes`: Older path-only records recover from their DAG
 
@@ -19,8 +23,9 @@ peer-visible blocks are unchanged from an equivalent bytes-only lens.
 - **Scenarios:** ["collection_version::prepared_path_lens::legacy_path_recovers_stored_bytes_without_the_file", "collection_version::prepared_path_lens::legacy_missing_blocks_refuses_mutable_path_fallback"]
 
 On reopen, an older path-only configuration resolves its bytes from its stored
-lens DAG, never the filesystem. Missing, corrupt or mismatched blocks fail open
+lens DAG, never the filesystem. Missing, corrupt or mismatched blocks prevent opening
 with `cannot recover path-only lens <ID> from stored blocks: <reason>; restore the lens blocks and configuration from a backup or peer`.
+Storage read errors propagate without backup or peer restoration advice.
 The stored configuration is not rewritten during this read. Modules already
 containing Module, including modules also specifying Path, retain their existing
 configuration and path-first precedence.
@@ -33,7 +38,8 @@ Module representation instead of introducing data URIs. Path-only listings
 therefore return bytes; IDs, inverse flags, arguments and execution match the
 stored DAG. Modules specifying both Path and Module retain their submitted
 configuration and path-first execution semantics; the prepared-byte guarantee
-applies only to path-only modules.
+applies only to path-only modules. A dual-source module can still execute a
+changed file under the same ID after reopen.
 Go's store.add passes the submitted config to repository.Add after writing the
 DAG. Rust deliberately strengthens this initial registration boundary too,
 instead of reproducing a mutable-path race before the first reload.

@@ -1,22 +1,41 @@
+use base64::{engine::general_purpose::STANDARD, Engine};
 use integration_test::actions::shared::{Lens, LensModule};
 use integration_test::actions::{
-    AddCollection, AddDoc, AddLens, AddView, LensFile, NewNode, Request, Restart, TxnBegin,
-    TxnCommit,
+    AddCollection, AddDoc, AddLens, AddView, ConfigureMigration, LensFile, ListLenses, NewNode,
+    PatchCollection, Request, Restart, TxnBegin, TxnCommit,
 };
+use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
+use std::path::{Path, PathBuf};
+
+const RUST_CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
+
+fn module_fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../lenses/target/wasm32-unknown-unknown/debug/rust_wasm32_copy.wasm")
+}
+
+fn copy_module(path: &Path) -> LensFile {
+    LensFile {
+        path: path.to_string_lossy().into(),
+        copy_from: Some(module_fixture().to_string_lossy().into()),
+        ..Default::default()
+    }
+}
 
 fn scenario(legacy: bool, missing_blocks: bool, transactional: bool, id: &'static str) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("copy.wasm");
-    let module = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../lenses/target/wasm32-unknown-unknown/debug/rust_wasm32_copy.wasm");
-    std::fs::copy(module, &path).unwrap();
     let mut case = TestCase {
         id,
-        client_types: Some(&[ClientType::InProcess]),
+        client_types: Some(if legacy {
+            &[ClientType::InProcess]
+        } else {
+            RUST_CLIENTS
+        }),
         actions: vec![
             AddCollection {
                 sdl: "type Users { name: String }".into(),
@@ -108,6 +127,24 @@ fn scenario(legacy: bool, missing_blocks: bool, transactional: bool, id: &'stati
             .into(),
         );
     }
+    if !legacy {
+        case.actions.insert(
+            if transactional { 5 } else { 2 },
+            ListLenses {
+                include_module_source: true,
+                expected_data: json!({"lenses": [{
+                    "lensID": m::r("lens"),
+                    "modules": [{
+                        "Inverse": false,
+                        "Arguments": {"src": "name", "dst": "fullName"},
+                        "Module": STANDARD.encode(std::fs::read(module_fixture()).unwrap()),
+                    }],
+                }]}),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
     case.actions.insert(
         0,
         NewNode {
@@ -116,6 +153,7 @@ fn scenario(legacy: bool, missing_blocks: bool, transactional: bool, id: &'stati
         }
         .into(),
     );
+    case.actions.insert(1, copy_module(&path).into());
     case.execute();
 }
 
@@ -141,4 +179,63 @@ fn legacy_missing_blocks_refuses_mutable_path_fallback() {
 #[mantra_macros::req_test("defra.lens.prepared_path_bytes")]
 fn transaction_commits_prepared_bytes_after_path_replacement() {
     scenario(false, false, true, integration_test::scenario_id!());
+}
+
+#[test]
+#[mantra_macros::req_test("defra.lens.prepared_path_bytes")]
+fn migration_transaction_publishes_prepared_bytes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("copy.wasm");
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        actions: vec![
+            copy_module(&path).into(),
+            AddCollection {
+                sdl: "type Users { name: String age: Int }".into(),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({"name": "John", "age": 40})),
+                ..Default::default()
+            }
+            .into(),
+            PatchCollection {
+                patch: r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"yearsLived","Kind":"Int"}}]"#.into(),
+                ..Default::default()
+            }
+            .into(),
+            TxnBegin::default().into(),
+            ConfigureMigration {
+                txn: Some(0),
+                source_version_id: "bafyreihsneodeja4lfer5puptim3lkwvketyckrmkhfpgxm67ch5wenjwq".into(),
+                destination_version_id: "bafyreibyixl6ep6xsp5bftajqbl7rogm6xdunwc327p6izbgwsnk6gqg4e".into(),
+                lens: Lens {
+                    lenses: Some(vec![LensModule {
+                        path: format!("file://{}", path.display()),
+                        arguments: json!({"src": "age", "dst": "yearsLived"}),
+                    }]),
+                },
+                ..Default::default()
+            }
+            .into(),
+            LensFile {
+                path: path.to_string_lossy().into(),
+                contents: Some(b"not a WASM module".to_vec()),
+                ..Default::default()
+            }
+            .into(),
+            TxnCommit { txn: 0, ..Default::default() }.into(),
+            Request {
+                request: "{ Users { name age yearsLived } }".into(),
+                expected_data: json!({"Users": [{"name": "John", "age": 40, "yearsLived": 40}]}),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
 }
