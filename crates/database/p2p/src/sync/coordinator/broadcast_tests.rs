@@ -707,7 +707,7 @@ fn a_replicator_with_no_collections_gets_no_push_job() {
 #[test]
 fn a_filtered_replicator_reads_a_merged_head_its_node_received() {
     use super::super::access_tests::NoopTransport;
-    use crate::bitswap::{AccessMode, ReplicatorRegistry};
+    use crate::access::{AccessMode, ReplicatorRegistry};
     use crate::replicator::EqOnlyFilterMatcher;
     use crate::sync::collection_store::MemoryCollectionStorage;
     use crate::sync::head_provider::DocumentHeadProvider;
