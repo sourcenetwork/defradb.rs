@@ -40,6 +40,27 @@ where
     workers::block_on(done).unwrap().unwrap();
 }
 
+/// A clock that never moves.
+#[derive(Debug)]
+struct Stopped;
+
+impl workers::Clock for Stopped {
+    fn now_micros(&self) -> u64 {
+        0
+    }
+}
+
+/// A pool whose timers never fire, so no sweep and no retry runs on it.
+pub(crate) fn timeless_pool() -> workers::Pool {
+    let config = workers::Config {
+        clock: Some(Arc::new(Stopped)),
+        // The spin ends on the clock.
+        idle_spin: Duration::ZERO,
+        ..workers::Config::unplaced(1)
+    };
+    workers::Pool::start(storage::with_worker_io(config)).unwrap()
+}
+
 async fn pause() {
     workers::sleep(Duration::from_millis(20)).unwrap().await;
 }

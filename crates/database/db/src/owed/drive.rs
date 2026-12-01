@@ -27,7 +27,7 @@ where
         pages: usize,
         skip: RapidHashSet<u64>,
         size: PageSize,
-    ) -> LocalBoxFuture<'a, Result<TurnReport<String>, String>>;
+    ) -> LocalBoxFuture<'a, TurnReport<String>>;
 }
 
 /// The [`Drive`] of a [`Kind`].
@@ -54,12 +54,10 @@ where
         pages: usize,
         skip: RapidHashSet<u64>,
         size: PageSize,
-    ) -> LocalBoxFuture<'a, Result<TurnReport<String>, String>> {
+    ) -> LocalBoxFuture<'a, TurnReport<String>> {
         Box::pin(async move {
-            let report = turn(db, &self.0, label, target, pages, skip, size)
-                .await
-                .map_err(|error| error.to_string())?;
-            Ok(TurnReport {
+            let report = turn(db, &self.0, label, target, pages, skip, size).await;
+            TurnReport {
                 progress: report.progress,
                 moved: report.moved,
                 failed: report
@@ -70,7 +68,9 @@ where
                 carried: report.carried,
                 size: report.size,
                 seen: report.seen,
-            })
+                emptied: report.emptied,
+                broke: report.broke.map(|error| error.to_string()),
+            }
         })
     }
 }

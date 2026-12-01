@@ -8,6 +8,9 @@ use super::backoff::{delay, full, FIRST};
 use super::status::View;
 use super::{Owed, Target};
 
+#[path = "tests/passes.rs"]
+mod passes;
+
 fn target(kind: &'static str, id: u32) -> Target {
     Target {
         kind,

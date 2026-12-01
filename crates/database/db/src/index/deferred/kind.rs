@@ -81,8 +81,7 @@ where
         Ok(indexes)
     }
 
-    /// A plan whose every entry is skipped and would only be renumbered is
-    /// carried without a transaction.
+    /// A short plan whose every document is skipped is carried without a transaction.
     async fn plan(
         &self,
         db: &DB<S>,

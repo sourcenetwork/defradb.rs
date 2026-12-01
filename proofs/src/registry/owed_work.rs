@@ -12,9 +12,9 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_OwedKept / PROP_QuietSettles: work a target owes is always asked for or being done, and settles under steady traffic",
         axis: Tla,
         anchor: "crates/database/db/src/owed/pass.rs pass; crates/database/db/src/owed/task.rs Drain::next_wake, Drain::serve, Drain::settle; crates/database/db/src/owed/start.rs DB::start_owed_work",
-        model_ref: "MC_OwedWork_{Green,Green_RetryOnly,Red_StopAtFailure,Red_DropFailed,Red_NoRequeue,Red_SilentPurge,Red_RearmSweep,Red_NoSweep,Red_RequestFirst,Red_RequestBeforeRetry,Red_SharedNote}.cfg",
-        tiers: &[Boundary],
-        bound_by: "crates/database/db/tests/index/deferred_task.rs",
+        model_ref: "MC_OwedWork_{Green,Green_Live,Green_RetryOnly,Red_NoBackoff,Red_StopAtFailure,Red_DropFailed,Red_NoRequeue,Red_SilentPurge,Red_RearmSweep,Red_NoSweep,Red_RequestFirst,Red_RequestBeforeRetry,Red_SharedNote}.cfg",
+        tiers: &[Contract],
+        bound_by: "crates/database/db/tests/index/deferred_task.rs a_commit_is_drained_with_no_call_to_drain, a_failing_first_index_does_not_hold_up_the_second, a_purge_is_drained_with_no_call_to_drain, the_sweep_runs_while_requests_keep_coming",
     },
     Property {
         // A batch asks for each target's drain once per attempt, not once
@@ -24,8 +24,8 @@ pub(super) const PROPERTIES: &[Property] = &[
         axis: Tla,
         anchor: "crates/database/db/src/owed/note.rs owe, Asks; crates/database/db/src/index/manager/deferred.rs IndexManager::owe",
         model_ref: "MC_OwedWork_{Green,Red_AskPerDoc}.cfg",
-        tiers: &[Boundary],
-        bound_by: "crates/database/db/tests/index/deferred/requests.rs",
+        tiers: &[Contract],
+        bound_by: "crates/database/db/tests/index/deferred/requests.rs a_batch_registers_one_drain_callback_however_many_documents_it_owes, an_attempt_after_an_aborted_one_still_asks",
     },
     Property {
         // A failed target is left to its backoff: plain requests do not run
@@ -35,8 +35,8 @@ pub(super) const PROPERTIES: &[Property] = &[
         axis: Tla,
         anchor: "crates/database/db/src/owed/health.rs Health::backing_off, Health::arm, Health::fired; crates/database/db/src/owed/pass.rs pass",
         model_ref: "MC_OwedWork_{Green,Red_RequestRetriesFailed}.cfg",
-        tiers: &[Boundary],
-        bound_by: "crates/database/db/tests/index/deferred_task.rs",
+        tiers: &[Contract],
+        bound_by: "crates/database/db/tests/index/deferred.rs the_task_leaves_a_document_that_fails_to_migrate_to_the_sweep; crates/database/db/tests/index/deferred_task.rs a_failing_index_shows_in_the_status_and_its_retry_drains_it",
     },
     Property {
         // Status counts the requests, the targets a running pass took and the
@@ -46,8 +46,29 @@ pub(super) const PROPERTIES: &[Property] = &[
         axis: Tla,
         anchor: "crates/database/db/src/owed/status.rs status, Board; crates/database/db/src/owed/pass.rs pass",
         model_ref: "MC_OwedWork_{Green,Red_StatusForgetsPass}.cfg",
+        tiers: &[Contract],
+        bound_by: "crates/database/db/src/owed/tests.rs status_counts_asked_draining_and_failing_targets_per_kind, a_target_named_twice_waits_once",
+    },
+    Property {
+        // After each turn the task remembers exactly the failing items that
+        // are still owed, and nothing of a target that was dropped.
+        family: "Owed work",
+        name: "INV_MovedForgotten / INV_EmptyForgotten / INV_DroppedForgotten / INV_StuckRemembered: done items and dropped targets are forgotten, failing items still owed are not",
+        axis: Tla,
+        anchor: "crates/database/db/src/owed/turn.rs turn, TurnReport; crates/database/db/src/owed/health.rs Health::turned, Health::forget_absent; crates/database/db/src/owed/pass.rs pass",
+        model_ref: "MC_OwedHealth_{Green,Red_LoseMoved,Red_IgnoreEmpty,Red_KeepDropped,Red_ClearOnBreak}.cfg",
+        tiers: &[Contract],
+        bound_by: "crates/database/db/src/owed/tests/passes.rs an_item_done_before_a_later_page_breaks_is_not_failing, a_broken_turn_keeps_only_the_items_still_owed, an_empty_log_leaves_no_item_failing, a_target_dropped_while_failing_is_forgotten",
+    },
+    Property {
+        // The same memory, as a function of what one turn reported.
+        family: "Owed work",
+        name: "OwedHealth.moved_forgotten / failing_remembered / untouched_kept / only_failures / emptied_forgets / absent_forgotten / listed_kept",
+        axis: Lean,
+        anchor: "crates/database/db/src/owed/health.rs Health::turned, Health::forget_absent",
+        model_ref: "OwedHealth (lake build)",
         tiers: &[Boundary],
-        bound_by: "crates/database/db/tests/index/deferred_task.rs",
+        bound_by: "",
     },
     Property {
         // A page is planned on a snapshot, prepared outside any transaction

@@ -93,19 +93,18 @@ impl Health {
         state.last_error = Some(error);
     }
 
-    /// Notes what a turn did with each item, warning as `failed` does.
+    /// Notes what a turn did with each item, and its failure if it broke.
     pub(crate) fn turned(&mut self, label: &str, target: Target, report: &TurnReport<String>) {
-        let state = self.targets.entry(target).or_default();
-        if state.failures > 0 {
-            tracing::info!(
-                kind = target.kind,
-                target = %label,
-                failures = state.failures,
-                "owed work runs again"
-            );
-            state.failures = 0;
+        self.items(label, target, report);
+        match &report.broke {
+            Some(error) => self.failed(label, target, error.clone()),
+            None => self.ran(label, target, report),
         }
-        state.size = report.size;
+    }
+
+    /// Notes the items a turn's pages committed or left owed.
+    fn items(&mut self, label: &str, target: Target, report: &TurnReport<String>) {
+        let state = self.targets.entry(target).or_default();
         for item in &report.moved {
             if let Some(count) = state.items.remove(item) {
                 tracing::info!(
@@ -132,6 +131,28 @@ impl Health {
                 );
             }
         }
+        // Someone else did them: nothing is owed.
+        if report.emptied {
+            state.items.clear();
+        }
+        if !report.moved.is_empty() {
+            state.seen = state.items.len() as u64;
+        }
+    }
+
+    /// Notes a turn that ran to its end.
+    fn ran(&mut self, label: &str, target: Target, report: &TurnReport<String>) {
+        let state = self.targets.entry(target).or_default();
+        if state.failures > 0 {
+            tracing::info!(
+                kind = target.kind,
+                target = %label,
+                failures = state.failures,
+                "owed work runs again"
+            );
+            state.failures = 0;
+        }
+        state.size = report.size;
         if let Some((_, error)) = report.failed.first() {
             state.last_error = Some(error.clone());
         } else if state.items.is_empty() {
@@ -179,6 +200,24 @@ impl Health {
         if self.targets.get(&target).is_some_and(State::idle) {
             self.targets.remove(&target);
         }
+    }
+
+    /// Forgets the targets of `kind` that are not in `listed`, and returns them.
+    pub(crate) fn forget_absent(
+        &mut self,
+        kind: &str,
+        listed: &RapidHashSet<Target>,
+    ) -> Vec<Target> {
+        let absent: Vec<Target> = self
+            .targets
+            .keys()
+            .filter(|target| target.kind == kind && !listed.contains(target))
+            .copied()
+            .collect();
+        for target in &absent {
+            self.targets.remove(target);
+        }
+        absent
     }
 
     /// What status shows: the targets still to visit, those failing, and
