@@ -269,6 +269,18 @@ impl DocFetcher for FetcherWrapper {
             .await
     }
 
+    async fn index_entries_outside(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        known: &rapidhash::RapidHashSet<u64>,
+        limit: usize,
+    ) -> Result<Option<Vec<crate::fetcher::IndexEntryValues>>> {
+        self.get_fetcher()
+            .index_entries_outside(collection_name, index_name, known, limit)
+            .await
+    }
+
     async fn get_document_arrivals(
         &self,
         options: &crate::fetcher::DocumentArrivalOptions,

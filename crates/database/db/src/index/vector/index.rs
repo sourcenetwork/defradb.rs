@@ -6,7 +6,6 @@
 
 use async_trait::async_trait;
 use document::NormalValue;
-use rapidhash::RapidHashSet;
 use schema::{IndexDescription, VectorAlgorithm, VectorIndexDescription};
 use storage::corekv::{MaybeSend, Reader, Writer};
 use storage::index::CollectionIndex;
@@ -31,17 +30,6 @@ use std::sync::Arc;
 /// The only epoch until something triggers a rebuild. The key layout carries
 /// the component so that day does not require migrating every entry.
 const LIVE_EPOCH: u32 = 0;
-
-/// What a search found.
-#[derive(Debug)]
-pub struct Counted {
-    /// The nearest documents, nearest first.
-    pub hits: Vec<Neighbor>,
-    /// Index entries the search read.
-    pub reads: u64,
-    /// Whether the hits are every document the index holds.
-    pub complete: bool,
-}
 
 /// A collection's vector index.
 #[derive(Debug)]
@@ -181,14 +169,14 @@ impl VectorIndex {
 
     /// [`search`](Self::search), also answering how many index entries it
     /// read from the transaction, which an execute explain reports as
-    /// `indexFetches`, and whether the hits are every document the index holds.
+    /// `indexFetches`.
     pub async fn search_counted<T, E>(
         &self,
         txn: &mut T,
         query: &[E],
         k: usize,
         effort: Option<usize>,
-    ) -> Result<Counted>
+    ) -> Result<(Vec<Neighbor>, u64)>
     where
         T: Reader + Writer + MaybeSend,
         E: Element,
@@ -196,20 +184,7 @@ impl VectorIndex {
         let reads = AtomicU64::new(0);
         let store = self.store(txn).counting_reads(&reads);
         let hits = self.engine_over(store)?.search(query, k, effort).await?;
-        // A short answer proves nothing: a probe or a walk can miss a node.
-        let complete = match self.vector.algorithm {
-            _ if hits.len() >= k => false,
-            VectorAlgorithm::Flat => true,
-            _ => {
-                let found: RapidHashSet<NodeId> = hits.iter().map(|hit| hit.id).collect();
-                !self.store(txn).holds_more_than(found.len()).await?
-            }
-        };
-        Ok(Counted {
-            hits,
-            reads: reads.into_inner(),
-            complete,
-        })
+        Ok((hits, reads.into_inner()))
     }
 
     /// [`search`](Self::search) restricted to the documents `admit` accepts.

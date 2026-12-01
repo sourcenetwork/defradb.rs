@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use document::{CommitRow, Document};
 use identity::Did;
-use rapidhash::{HashMapExt, RapidHashMap};
+use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 use storage::corekv::MaybeSendSync;
 
 use crate::doc_stream::DocStream;
@@ -150,9 +150,6 @@ pub struct VectorCandidates {
     /// Index entries the search read from storage, which an execute explain
     /// reports as `indexFetches`.
     pub index_reads: u64,
-    /// Whether these are every document the index holds. An index that came up
-    /// short can still hold one it missed.
-    pub complete: bool,
 }
 
 /// Storage abstraction for fetching documents.
@@ -529,6 +526,19 @@ pub trait DocFetcher: MaybeSendSync {
         prefixes: &[Vec<document::NormalValue>],
     ) -> Result<Option<Vec<Vec<IndexEntryValues>>>> {
         let _ = (collection_name, index_name, prefixes);
+        Ok(None)
+    }
+
+    /// The entries of `index_name` for documents outside `known`, stopping
+    /// after `limit` of them; `None` when this fetcher can't read entries.
+    async fn index_entries_outside(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        known: &RapidHashSet<u64>,
+        limit: usize,
+    ) -> Result<Option<Vec<IndexEntryValues>>> {
+        let _ = (collection_name, index_name, known, limit);
         Ok(None)
     }
 

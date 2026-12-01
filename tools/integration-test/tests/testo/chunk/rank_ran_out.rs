@@ -34,15 +34,16 @@ fn an_index_that_ran_out_scores_every_article_from_what_it_returned() {
             ]),
         )
         .into(),
-        // Asked for five, the index returns its four chunks. The scan reads
-        // the three articles and scores them from those, reading no chunk again.
+        // Asked for five, the index returns its four chunks, and one more index
+        // read shows that the collection has no other. The scan reads the three
+        // articles and scores them from those, reading no chunk again.
         explained(
             ", limit: 5",
             json!({
                 "iterations": 4,
                 "docFetches": 9,
                 "fieldFetches": 4 * CHUNK_FIELDS + 4 * ARTICLE_FIELDS + 1,
-                "indexFetches": 1,
+                "indexFetches": 2,
                 "vectorIndex": CHUNK_VECTOR_INDEX,
                 "fallback": "ranOut",
             }),

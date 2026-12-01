@@ -5,7 +5,7 @@ use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use tracing::debug;
 
 use super::best::{best_per_parent, top_with_ties};
-use super::listed::{drain, Held};
+use super::listed::{drain, rest_of, Held, Rest};
 use super::target::{ChunkTarget, Reads};
 use crate::error::Result;
 use crate::fetcher::DocFetcher;
@@ -28,8 +28,8 @@ pub(crate) enum Searched {
     /// The search gave up before naming `k` parents, keeping what it learned.
     Exhausted {
         gave_up: GaveUp,
-        /// Whether the index returned every chunk it holds.
-        read_all: bool,
+        /// The stored chunks the index did not return, when they are known.
+        rest: Option<Rest>,
         known: RapidHashMap<String, Known>,
     },
 }
@@ -108,11 +108,11 @@ impl ChunkSearch<'_> {
         let mut parents: RapidHashMap<String, Document> = RapidHashMap::new();
         let mut hits: Vec<(String, f64)> = Vec::new();
         let mut held: RapidHashMap<String, RapidHashMap<String, Held>> = RapidHashMap::new();
-        let (gave_up, read_all) = loop {
+        let gave_up = loop {
             if width > budget {
-                break (GaveUp::Budget, false);
+                break GaveUp::Budget;
             }
-            let found = self
+            let ids = self
                 .fetcher
                 .vector_search(
                     &self.target.chunks,
@@ -121,13 +121,13 @@ impl ChunkSearch<'_> {
                     width,
                     None,
                 )
-                .await?;
-            let ids = found.short_ids;
+                .await?
+                .short_ids;
             searches += 1;
             let ran_out = ids.len() < width;
             let fresh: Vec<u64> = ids.into_iter().filter(|id| seen.insert(*id)).collect();
             if fresh.is_empty() {
-                break (GaveUp::NothingNew, found.complete);
+                break GaveUp::NothingNew;
             }
             let chunks = self.read_chunks(&fresh, &mut reads).await?;
             self.decide_parents(&chunks, check, &mut decided, &mut parents, &mut reads)
@@ -183,14 +183,19 @@ impl ChunkSearch<'_> {
                 });
             }
             if ran_out {
-                break (GaveUp::RanOut, found.complete);
+                break GaveUp::RanOut;
             }
             width = width.saturating_mul(2);
+        };
+        // An index can miss a chunk or hold no entry for it, so only the collection knows the rest.
+        let mut rest = match gave_up {
+            GaveUp::Budget => None,
+            _ => rest_of(self.fetcher, self.target, &seen, &mut reads).await?,
         };
         debug!(
             chunks = %self.target.chunks,
             ?gave_up,
-            read_all,
+            rest = rest.as_ref().map(|rest| rest.chunks.len()),
             searches,
             unlisted,
             unvectored,
@@ -212,10 +217,13 @@ impl ChunkSearch<'_> {
                 ))
             })
             .collect();
+        if let Some(rest) = &mut rest {
+            rest.refused = decided.into_keys().collect();
+        }
         Ok(Search {
             searched: Searched::Exhausted {
                 gave_up,
-                read_all,
+                rest,
                 known,
             },
             searches,

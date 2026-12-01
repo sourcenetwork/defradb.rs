@@ -54,8 +54,8 @@ fn an_article_whose_chunks_sit_in_an_unprobed_list_keeps_its_score() {
         )
         .into(),
         // The fifth search asks for 80, and the one list it probes has only
-        // the same 40. So the fallback looks up the chunks of every article and reads
-        // the 41 the index missed.
+        // the same 40. So one more index read lists the 41 chunks it missed, and
+        // the fallback reads those.
         explained(
             ", limit: 5",
             json!({

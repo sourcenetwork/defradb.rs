@@ -163,12 +163,12 @@ fn search_through_index(c: &mut Criterion) {
     group.bench_function(BenchmarkId::new("ivfpq_counted", dimensions), |b| {
         b.to_async(&rt).iter(|| async {
             let mut txn = store.new_txn(true).await.expect("a transaction");
-            let found = index
+            let (hits, reads) = index
                 .search_counted(&mut txn, black_box(&query), K, None)
                 .await
                 .expect("search");
             txn.discard();
-            black_box((found.hits.len(), found.reads))
+            black_box((hits.len(), reads))
         });
     });
 
@@ -189,12 +189,12 @@ fn search_through_index(c: &mut Criterion) {
     group.bench_function(BenchmarkId::new("hnsw_counted", 128), |b| {
         b.to_async(&rt).iter(|| async {
             let mut txn = store.new_txn(true).await.expect("a transaction");
-            let found = index
+            let (hits, reads) = index
                 .search_counted(&mut txn, black_box(&query), K, None)
                 .await
                 .expect("search");
             txn.discard();
-            black_box((found.hits.len(), found.reads))
+            black_box((hits.len(), reads))
         });
     });
     group.finish();

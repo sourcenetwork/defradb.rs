@@ -44,6 +44,7 @@ mod rank_probed;
 mod rank_ran_out;
 mod rank_superseded;
 mod rank_support;
+mod rank_unindexed;
 mod rank_unrouted;
 mod replicate_chunks;
 mod replicate_cleanup;
