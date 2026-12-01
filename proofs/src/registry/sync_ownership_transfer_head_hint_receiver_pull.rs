@@ -355,7 +355,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_FetchHasQualifiedProvider / LIVE_EventualCurrency — immutable origin plus durable same-root alternate",
         axis: Tla,
         anchor: "crates/database/p2p/src/sync/manager/process/pushlog.rs; crates/database/p2p/src/sync/pending_store/mod.rs; crates/database/p2p/src/sync/coordinator/mod.rs",
-        model_ref: "MC_SyncOwnership_Green_Liveness_IrohRelay.cfg",
+        model_ref: "MC_SyncOwnership_Green_Liveness_Relay.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },

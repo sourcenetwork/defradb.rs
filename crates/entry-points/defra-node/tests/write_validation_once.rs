@@ -12,7 +12,7 @@ use std::sync::Arc;
 mod outcome;
 
 use async_trait::async_trait;
-use defra_node::{AccessHooks, Node, NodeBuilder, P2PConfig};
+use defra_node::{AccessHooks, Node, NodeBuilder, PincConfig};
 use outcome::Result;
 use query::access_hooks::{WriteRequest, WriteValidator};
 use serde_json::Value as JsonValue;
@@ -71,7 +71,7 @@ fn a_write_validator_is_asked_once_per_mutation() -> Result<()> {
         .block_on(async {
             let validator = Arc::new(CountingValidator::default());
             let node = NodeBuilder::default()
-                .with_p2p(iroh_config())
+                .with_pinc(pinc_config())
                 .with_access_hooks(
                     AccessHooks::new(Vec::<String>::new()).with_write_validator(validator.clone()),
                 )
@@ -162,13 +162,10 @@ fn a_write_validator_is_asked_once_per_mutation() -> Result<()> {
         .unwrap()
 }
 
-fn iroh_config() -> P2PConfig {
-    P2PConfig {
+fn pinc_config() -> PincConfig {
+    PincConfig {
         peer_key: defra_node::PeerKeySource::Store,
-        bind_addr: Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
-        port: Some(0),
-        relay_mode: p2p::iroh::IrohRelayModeConfig::Disabled,
-        discovery: p2p::iroh::IrohDiscoveryConfig::Disabled,
+        bind: std::net::SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
         ..Default::default()
     }
 }
