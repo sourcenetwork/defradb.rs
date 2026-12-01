@@ -121,8 +121,9 @@ impl<'document, 'source> Walk<'document, 'source> {
                         .and_then(|parent| parent.field_by_name(&field.name))
                     {
                         for (name, value) in &field.arguments {
+                            // The parser reads these unregistered spellings as `docID`.
                             let argument = definition.args.get(name).or_else(|| {
-                                (field.name == "_documentArrivals" && name == "docIDs")
+                                matches!(name.as_str(), "docIDs" | "_docIDs")
                                     .then(|| definition.args.get("docID"))
                                     .flatten()
                             });

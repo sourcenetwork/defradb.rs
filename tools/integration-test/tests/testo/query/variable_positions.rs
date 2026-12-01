@@ -45,12 +45,6 @@ fn mistyped_variables_are_rejected() {
             "[ID!]",
         ),
         (
-            "query($id: ID) { _documentArrivals(collection: \"User\", docIDs: $id) { entries { docID } } }",
-            "id",
-            "ID",
-            "[ID!]",
-        ),
-        (
             "query($n: String) { User(limit: $n) { name } }",
             "n",
             "String",
@@ -147,12 +141,63 @@ fn mistyped_variables_are_rejected() {
             "Boolean",
         ),
     ];
+    let actions = rejections(&cases);
+    TestCase {
+        id: integration_test::scenario_id!(),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
+}
+
+/// The `docID` spellings only this node's parser takes (`_documentArrivals`
+/// and the `docIDs`/`_docIDs` aliases) are checked as `docID`. Go has none of
+/// them, so these run on the Rust clients only.
+#[test]
+#[mantra_macros::req_test("defra.query.variables.allowed-position")]
+fn doc_id_spellings_are_checked_as_doc_id() {
+    let cases = [
+        (
+            "query($id: ID) { _documentArrivals(collection: \"User\", docIDs: $id) { entries { docID } } }",
+            "id",
+            "ID",
+            "[ID!]",
+        ),
+        (
+            "query($id: ID) { User(docIDs: $id) { name } }",
+            "id",
+            "ID",
+            "[ID!]",
+        ),
+        (
+            "query($id: ID) { _commits(docIDs: $id) { cid } }",
+            "id",
+            "ID",
+            "[ID!]",
+        ),
+        (
+            "mutation($id: ID) { delete_User(_docIDs: $id) { _docID } }",
+            "id",
+            "ID",
+            "[ID!]",
+        ),
+    ];
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
+        ..TestCase::from_actions(rejections(&cases))
+    }
+    .execute();
+}
+
+/// Each case's request is refused with the GraphQL variable-position error,
+/// and none of them writes a document.
+fn rejections(cases: &[(&str, &str, &str, &str)]) -> Vec<integration_test::actions::Actions> {
     let mut actions = vec![AddCollection {
         sdl: "type User { name: String age: Int }".into(),
         ..Default::default()
     }
     .into()];
-    for (request, variable, declared, expected) in cases {
+    for &(request, variable, declared, expected) in cases {
         actions.push(Request {
             request: request.into(),
             variables: Some(if variable == "id" && declared == "ID" {
@@ -174,11 +219,7 @@ fn mistyped_variables_are_rejected() {
         }
         .into(),
     );
-    TestCase {
-        id: integration_test::scenario_id!(),
-        ..TestCase::from_actions(actions)
-    }
-    .execute();
+    actions
 }
 
 #[test]

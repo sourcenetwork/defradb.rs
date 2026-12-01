@@ -534,7 +534,7 @@ Divergences from Go, kept on purpose: a transient failure of a subscription's op
 # `defra.query.variables.allowed-position`: Variable declarations fit every use
 
 - **Parents:** ["go.query.simple.filter"]
-- **Scenarios:** ["query.variable_positions.mistyped_variables_are_rejected", "query.variable_positions.compatible_variable_wrappers_are_accepted", "query.variable_positions.explicit_transaction_rejects_mistyped_query_variables", "query.variable_positions.explicit_transaction_rejects_mistyped_mutation_variables", "query.variable_positions.syntax_errors_keep_the_graphql_prefix", "query.variable_positions.directives_and_skipped_selections_are_checked"]
+- **Scenarios:** ["query.variable_positions.mistyped_variables_are_rejected", "query.variable_positions.doc_id_spellings_are_checked_as_doc_id", "query.variable_positions.compatible_variable_wrappers_are_accepted", "query.variable_positions.explicit_transaction_rejects_mistyped_query_variables", "query.variable_positions.explicit_transaction_rejects_mistyped_mutation_variables", "query.variable_positions.syntax_errors_keep_the_graphql_prefix", "query.variable_positions.directives_and_skipped_selections_are_checked"]
 
 Reported in [#3259](https://github.com/sourcenetwork/defradb.rs/issues/3259).
 
@@ -542,7 +542,9 @@ A GraphQL variable's declared type must be compatible with every argument or
 nested input position where it is used, in queries, mutations, subscriptions,
 fragments and directives, even when its value is null or the selection is
 skipped. Validation finishes before any mutation root runs. A scalar
-declaration is not promoted to a list at a variable use.
+declaration is not promoted to a list at a variable use. The `docIDs` and
+`_docIDs` spellings Rust accepts for `docID` are checked as `docID`, so
+`query($id: ID) { User(docIDs: $id) { name } }` fails the same way.
 For `subscription($id: ID) { User(docID: $id) { name age } }`, validation fails
 with `Variable "$id" of type "ID" used in position expecting type "[ID!]".`.
 Other mismatches use the same message with the variable name, declared type
