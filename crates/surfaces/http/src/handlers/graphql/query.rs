@@ -118,6 +118,12 @@ pub(crate) fn graphql_required_permission(query: &str, limits: QueryLimits) -> N
     graphql_operation(query, limits).0
 }
 
+/// Whether a GraphQL query string is a mutation, which may commit; a
+/// malformed one that starts as a mutation counts as one.
+pub(crate) fn graphql_is_write(query: &str, limits: QueryLimits) -> bool {
+    graphql_operation(query, limits).1
+}
+
 fn graphql_operation(query: &str, limits: QueryLimits) -> (NodePermission, bool) {
     match parse_request_with_limits(query, None, None, limits) {
         Ok(ParsedOperation::Mutation { mutations, .. }) => {

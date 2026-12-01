@@ -211,8 +211,9 @@ fn a_route_added_by_router_transform_stays_admitted_until_it_ends() {
 
 /// A request the stopped edge no longer runs is answered 503 with
 /// `indeterminate`, so a client never resends a write that may have
-/// committed (`defra.txn.commit_outcome.no_resend`). A read commits nothing,
-/// so its 503 carries no outcome.
+/// committed (`defra.txn.commit_outcome.no_resend`). A GraphQL mutation sent
+/// as a GET runs as one sent as a POST does, so it is a write too. A read
+/// commits nothing, so its 503 carries no outcome.
 #[test]
 fn a_request_on_a_stopped_edge_is_answered_indeterminate() {
     let write = || {
@@ -223,14 +224,20 @@ fn a_request_on_a_stopped_edge_is_answered_indeterminate() {
             ))
             .unwrap()
     };
-    let read = || {
-        Request::get("/api/v0/collections")
-            .body(Body::empty())
-            .unwrap()
-    };
+    let get = |uri: &str| Request::get(uri).body(Body::empty()).unwrap();
     for (label, request, outcome) in [
         ("a write", write(), serde_json::json!("indeterminate")),
-        ("a read", read(), serde_json::Value::Null),
+        (
+            "a GraphQL GET mutation",
+            get("/api/v0/graphql?query=mutation%20%7B%20add_User(input%3A%20%7B%7D)%20%7B%20_docID%20%7D%20%7D"),
+            serde_json::json!("indeterminate"),
+        ),
+        (
+            "a GraphQL GET query",
+            get("/api/v0/graphql?query=%7B%20User%20%7B%20name%20%7D%20%7D"),
+            serde_json::Value::Null,
+        ),
+        ("a read", get("/api/v0/collections"), serde_json::Value::Null),
     ] {
         let edge = edge::testing::edge();
         let scope = edge.scope();

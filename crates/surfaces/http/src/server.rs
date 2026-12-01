@@ -113,6 +113,26 @@ fn is_commit_request(request: &axum::extract::Request) -> bool {
     })
 }
 
+/// Whether a request may commit, so that a node stopping while it runs
+/// cannot say what it did: any unsafe method, and a GraphQL GET whose
+/// operation is a mutation, which `graphql_get` runs as a POST would. Only
+/// a GET whose query names `mutation` is parsed.
+fn may_commit(request: &axum::extract::Request, limits: QueryLimits) -> bool {
+    if !request.method().is_safe() {
+        return true;
+    }
+    let graphql = crate::go_paths::API_PREFIXES
+        .iter()
+        .any(|prefix| request.uri().path().strip_prefix(prefix) == Some("/graphql"));
+    graphql
+        && request.method() == Method::GET
+        && axum::extract::Query::<crate::handlers::GraphqlQueryParams>::try_from_uri(request.uri())
+            .is_ok_and(|axum::extract::Query(params)| {
+                params.query.contains("mutation")
+                    && crate::handlers::graphql::graphql_is_write(&params.query, limits)
+            })
+}
+
 /// HTTP server for DefraDB.
 pub struct Server {
     config: ServerConfig,
@@ -545,11 +565,12 @@ impl Server {
         // wait, while the handler, and the pool work it started, run to their
         // end inside the drain. Accepted connections outlive the accept loop.
         let edge = self.edge.clone();
+        let limits = self.config.query_limits;
         let admitted = axum::middleware::from_fn(
             move |request: axum::extract::Request, next: axum::middleware::Next| {
-                // A GET or another safe method commits nothing, so a node
-                // that stops while it runs has no commit to describe.
-                let commits = !request.method().is_safe();
+                // A read commits nothing, so a node that stops while it runs
+                // has no commit to describe.
+                let commits = may_commit(&request, limits);
                 let handled = edge.spawn(next.run(request)).within(Duration::MAX);
                 async move {
                     match handled.await {
