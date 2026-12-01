@@ -50,22 +50,33 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "crates/database/db/src/owed/tests.rs status_counts_asked_draining_and_failing_targets_per_kind, a_target_named_twice_waits_once",
     },
     Property {
+        // The status is read from the requests and the board while the task
+        // moves targets between them, one step at a time.
+        family: "Owed work",
+        name: "INV_Somewhere / INV_NoFalseCalm: a target that owes asked-for work is in the requests or on the board, and no status read misses it in both",
+        axis: Tla,
+        anchor: "crates/database/db/src/owed/requests.rs Requests::take; crates/database/db/src/owed/status.rs Board::with, status; crates/database/db/src/owed/pass.rs pass",
+        model_ref: "MC_OwedStatus_{Green,Red_TakeFirst,Red_ReadOnce}.cfg",
+        tiers: &[Contract],
+        bound_by: "crates/database/db/src/owed/tests/handover.rs a_taken_request_waits_at_every_step_of_the_take, a_read_that_met_a_take_starts_again, a_read_that_met_a_requeue_starts_again",
+    },
+    Property {
         // After each turn the task remembers exactly the failing items that
         // are still owed, and nothing of a target that was dropped.
         family: "Owed work",
-        name: "INV_MovedForgotten / INV_EmptyForgotten / INV_DroppedForgotten / INV_StuckRemembered: done items and dropped targets are forgotten, failing items still owed are not",
+        name: "INV_MovedForgotten / INV_EmptyForgotten / INV_DroppedForgotten / INV_StuckRemembered / INV_ShownOwed: done items and dropped targets are forgotten and not shown as owed, failing items still owed are kept",
         axis: Tla,
-        anchor: "crates/database/db/src/owed/turn.rs turn, TurnReport; crates/database/db/src/owed/health.rs Health::turned, Health::forget_absent; crates/database/db/src/owed/pass.rs pass",
-        model_ref: "MC_OwedHealth_{Green,Red_LoseMoved,Red_IgnoreEmpty,Red_KeepDropped,Red_ClearOnBreak}.cfg",
+        anchor: "crates/database/db/src/owed/turn.rs turn, TurnReport; crates/database/db/src/owed/health.rs Health::turned, Health::forget_absent, Health::view; crates/database/db/src/owed/pass.rs pass",
+        model_ref: "MC_OwedHealth_{Green,Red_LoseMoved,Red_IgnoreEmpty,Red_KeepDropped,Red_ClearOnBreak,Red_CountPlanned}.cfg",
         tiers: &[Contract],
-        bound_by: "crates/database/db/src/owed/tests/passes.rs an_item_done_before_a_later_page_breaks_is_not_failing, a_broken_turn_keeps_only_the_items_still_owed, an_empty_log_leaves_no_item_failing, a_target_dropped_while_failing_is_forgotten",
+        bound_by: "crates/database/db/src/owed/tests/passes.rs an_item_done_before_a_later_page_breaks_is_not_failing, a_broken_turn_keeps_only_the_items_still_owed, an_empty_log_leaves_no_item_failing, a_turn_whose_last_page_empties_the_log_shows_no_entry_owed, a_turn_with_more_to_do_shows_the_items_it_left_failing, a_target_dropped_while_failing_is_forgotten",
     },
     Property {
         // The same memory, as a function of what one turn reported.
         family: "Owed work",
-        name: "OwedHealth.moved_forgotten / failing_remembered / untouched_kept / only_failures / emptied_forgets / absent_forgotten / listed_kept",
+        name: "OwedHealth.moved_forgotten / failing_remembered / untouched_kept / only_failures / emptied_forgets / all_moved_shows_none / shown_le / absent_forgotten / listed_kept",
         axis: Lean,
-        anchor: "crates/database/db/src/owed/health.rs Health::turned, Health::forget_absent",
+        anchor: "crates/database/db/src/owed/health.rs Health::turned, Health::forget_absent, Health::view",
         model_ref: "OwedHealth (lake build)",
         tiers: &[Boundary],
         bound_by: "",

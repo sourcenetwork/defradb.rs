@@ -43,15 +43,20 @@ where
     S: Store + 'static,
 {
     let requests = &db.owed.requests;
-    let requested = match scope {
-        Scope::Retry(target) => requests.take_one(target),
-        Scope::Sweep | Scope::Requests => requests.take(),
+    let show = |targets: &RapidHashSet<Target>| {
+        db.owed.board.publish(health.view(sorted(targets)));
     };
-    let mut draining = requested.clone();
-    if let Scope::Retry(target) = scope {
-        draining.insert(target);
-    }
-    db.owed.board.publish(health.view(sorted(&draining)));
+    let (requested, mut draining) = match scope {
+        Scope::Retry(target) => {
+            let draining = RapidHashSet::from_iter([target]);
+            show(&draining);
+            (requests.take_one(target), draining)
+        }
+        Scope::Sweep | Scope::Requests => {
+            let requested = requests.take(show);
+            (requested.clone(), requested)
+        }
+    };
     let mut passed = Passed::default();
     for kind in kinds {
         let targets = match kind.targets(db) {

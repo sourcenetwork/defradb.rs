@@ -24,8 +24,6 @@ pub(crate) struct TurnReport<E> {
     pub(crate) carried: bool,
     /// The size the target's next page takes.
     pub(crate) size: PageSize,
-    /// Log entries the turn's last page took.
-    pub(crate) seen: u64,
     /// Whether the turn found the log empty.
     pub(crate) emptied: bool,
     /// Why the turn stopped early. The pages before it committed.
@@ -53,7 +51,6 @@ where
         failed: Vec::new(),
         carried: false,
         size,
-        seen: 0,
         emptied: false,
         broke: None,
     };
@@ -63,7 +60,6 @@ where
             Ok(Some(worked)) => worked,
             Ok(None) => {
                 report.size = PageSize::default();
-                report.seen = 0;
                 report.emptied = true;
                 return report;
             }
@@ -74,7 +70,6 @@ where
         };
         report.size = report.size.after(worked.full, worked.progressed);
         report.carried |= worked.carried;
-        report.seen = worked.seen;
         page.size = report.size;
         page.skip
             .extend(worked.failed.iter().map(|(item, _)| *item));

@@ -8,6 +8,8 @@ use super::backoff::{delay, full, FIRST};
 use super::status::View;
 use super::{Owed, Target};
 
+#[path = "tests/handover.rs"]
+mod handover;
 #[path = "tests/passes.rs"]
 mod passes;
 

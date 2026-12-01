@@ -72,7 +72,6 @@ impl Kind<RegolithStore> for Scripted {
                     .into_iter()
                     .map(|item| (item, Error::Other(format!("item {item} broke"))))
                     .collect(),
-                seen: 1,
                 full: false,
             })),
         }
@@ -257,6 +256,43 @@ fn forgetting_dropped_targets_leaves_other_kinds_alone() {
 
         assert_eq!(task.status(), KindStatus::default());
         assert!(task.health.backing_off(other));
+    })
+    .unwrap();
+}
+
+/// Entries a turn moved are not shown as owed, though its last page leaves
+/// the log empty without seeing it.
+#[test]
+fn a_turn_whose_last_page_empties_the_log_shows_no_entry_owed() {
+    workers::block_on(async {
+        let mut task = Task::new(&[target(KIND, 1)]);
+        let pages = [moving(1), moving(2), moving(3), moving(4)];
+
+        task.pass(Scope::Sweep, &pages).await;
+
+        let status = task.status();
+        assert_eq!((status.waiting, status.items), (1, 0), "{status:?}");
+        task.pass(Scope::Requests, &[Step::Empty]).await;
+        assert_eq!(task.status(), KindStatus::default());
+    })
+    .unwrap();
+}
+
+/// A turn that ends with more to do shows the items it left failing.
+#[test]
+fn a_turn_with_more_to_do_shows_the_items_it_left_failing() {
+    workers::block_on(async {
+        let mut task = Task::new(&[target(KIND, 1)]);
+        let mixed = Step::Page {
+            moved: vec![1],
+            failed: vec![8, 9],
+        };
+
+        task.pass(Scope::Sweep, &[mixed, moving(2), moving(3), moving(4)])
+            .await;
+
+        let status = task.status();
+        assert_eq!((status.waiting, status.items), (1, 2), "{status:?}");
     })
     .unwrap();
 }

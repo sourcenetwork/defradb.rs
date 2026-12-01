@@ -255,17 +255,16 @@ impl Node {
         u64::from_be_bytes(key[key.len() - 8..].try_into().unwrap())
     }
 
-    /// Sets or removes the position record of a document.
-    async fn put_record(&self, index_id: u32, doc: u64, record: Option<&[u8]>) {
+    /// Sets the position record of a document and returns the one it had.
+    async fn swap_record(&self, index_id: u32, doc: u64, record: &[u8]) -> Vec<u8> {
         let txn = self.db.new_txn(false).await.unwrap();
         let datastore = txn.datastore().unwrap();
         let key = index_position_key(self.short_id, index_id, doc);
-        match record {
-            Some(record) => datastore.set(&key, record).await.unwrap(),
-            None => datastore.delete(&key).await.unwrap(),
-        }
+        let old = datastore.get(&key).await.unwrap().unwrap().to_vec();
+        datastore.set(&key, record).await.unwrap();
         drop(datastore);
         txn.commit().await.unwrap();
+        old
     }
 
     fn status(&self) -> KindStatus {
@@ -440,7 +439,7 @@ fn a_failing_document_is_retried_on_its_backoff_without_a_sweep() {
         let node = Node::open(NO_SWEEP).await;
         let id = node.create(1).await;
         let doc = node.recorded_doc(node.by_count).await;
-        node.put_record(node.by_count, doc, Some(b"bad")).await;
+        let intact = node.swap_record(node.by_count, doc, b"bad").await;
         node.increment(&id, &["count"], 4).await;
 
         let failing = node.status_until(|status| status.failing).await;
@@ -450,13 +449,21 @@ fn a_failing_document_is_retried_on_its_backoff_without_a_sweep() {
         assert!(error.contains(&id.to_string()), "{error}");
         assert_eq!(node.owed(node.by_count).await, 1, "the document stays owed");
 
-        node.put_record(node.by_count, doc, None).await;
+        // A record is what finds the old entry, so the repair puts it back.
+        node.swap_record(node.by_count, doc, &intact).await;
 
         let calm = node
             .status_until(|status| *status == KindStatus::default())
             .await;
         assert_eq!(calm, KindStatus::default());
         assert_eq!(node.owed(node.by_count).await, 0);
-        assert_eq!(node.stored_at(node.by_count, 5).await, 1);
+        assert_eq!(
+            (
+                node.stored_at(node.by_count, 1).await,
+                node.stored_at(node.by_count, 5).await
+            ),
+            (0, 1),
+            "the retry moved the entry"
+        );
     });
 }

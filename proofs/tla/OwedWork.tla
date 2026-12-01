@@ -43,6 +43,8 @@
 \* The status says which targets wait: those asked for, those a running pass
 \* took and has not visited yet, and those failing. It is read live, so it
 \* must count every target with work that someone asked for.
+\* Here a pass takes its requests in one step and a read is one step;
+\* OwedStatus.tla takes both apart.
 \*
 \* What must never happen: a target owes work that nobody has asked for and no
 \* pass is about to do; a failed target is tried again by a plain request; the

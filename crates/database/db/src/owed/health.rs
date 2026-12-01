@@ -27,8 +27,6 @@ struct State {
     /// Which timer is current, so a stale one does nothing.
     generation: u32,
     last_error: Option<String>,
-    /// Log entries still owed as far as the last turn saw.
-    seen: u64,
 }
 
 impl State {
@@ -37,7 +35,7 @@ impl State {
     }
 
     fn idle(&self) -> bool {
-        self.clean() && self.size == PageSize::default() && !self.armed && self.seen == 0
+        self.clean() && self.size == PageSize::default() && !self.armed
     }
 }
 
@@ -135,9 +133,6 @@ impl Health {
         if report.emptied {
             state.items.clear();
         }
-        if !report.moved.is_empty() {
-            state.seen = state.items.len() as u64;
-        }
     }
 
     /// Notes a turn that ran to its end.
@@ -158,10 +153,6 @@ impl Health {
         } else if state.items.is_empty() {
             state.last_error = None;
         }
-        state.seen = match report.progress {
-            super::turn::Progress::More => report.seen,
-            _ => state.items.len() as u64,
-        };
         if state.clean() {
             state.retries = 0;
         }
@@ -220,8 +211,8 @@ impl Health {
         absent
     }
 
-    /// What status shows: the targets still to visit, those failing, and
-    /// how much each target still owes.
+    /// What status shows: the targets still to visit, those failing, and the
+    /// entries each is known to still owe.
     pub(crate) fn view(&self, draining: Vec<Target>) -> View {
         let mut failing = Vec::new();
         let mut seen = Vec::new();
@@ -229,8 +220,8 @@ impl Health {
             if !state.clean() {
                 failing.push((*target, state.last_error.clone()));
             }
-            if state.seen > 0 {
-                seen.push((*target, state.seen));
+            if !state.items.is_empty() {
+                seen.push((*target, state.items.len() as u64));
             }
         }
         View {

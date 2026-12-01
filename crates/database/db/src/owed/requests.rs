@@ -44,13 +44,16 @@ impl Requests {
         self.0.wake.notified().await;
     }
 
-    /// Every target asked for since the last take.
-    pub(crate) fn take(&self) -> RapidHashSet<Target> {
-        let mut targets = RapidHashSet::new();
-        for target in self.asked() {
-            if self.0.asked.remove(&target).is_some() {
-                targets.insert(target);
-            }
+    /// Every target asked for since the last take. `show` puts them on the
+    /// board before they leave, so a status read never misses them.
+    pub(crate) fn take<F>(&self, show: F) -> RapidHashSet<Target>
+    where
+        F: FnOnce(&RapidHashSet<Target>),
+    {
+        let targets: RapidHashSet<Target> = self.asked().into_iter().collect();
+        show(&targets);
+        for target in &targets {
+            self.0.asked.remove(target);
         }
         targets
     }

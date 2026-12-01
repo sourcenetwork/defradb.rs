@@ -80,8 +80,6 @@ pub(crate) struct Worked<E> {
     pub(crate) progressed: bool,
     /// Whether the page stopped at its size, so more may be owed behind it.
     pub(crate) full: bool,
-    /// How many log entries the page took.
-    pub(crate) seen: u64,
 }
 
 impl<E> Default for Worked<E> {
@@ -92,7 +90,6 @@ impl<E> Default for Worked<E> {
             carried: false,
             progressed: false,
             full: false,
-            seen: 0,
         }
     }
 }

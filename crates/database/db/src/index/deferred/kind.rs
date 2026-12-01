@@ -134,7 +134,6 @@ where
             )
             .await?;
             worked.full = applying.plan.full();
-            worked.seen = u64::try_from(applying.plan.entries()).unwrap_or(u64::MAX);
             Ok(worked)
         })
     }
