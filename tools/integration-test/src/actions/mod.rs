@@ -175,6 +175,7 @@ client_actions! {
         VerifyBlockSignature,
     ],
     shared: [
+        ParkedChunkReplay,
         StartCliHub,
         StopCliHub,
         Connect,
