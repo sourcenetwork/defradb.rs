@@ -35,16 +35,14 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         chunk: &Document,
     ) -> std::result::Result<(), MergeError> {
         // An encrypted chunk this node can read has its parent decrypted into
-        // the document; fall back to the signed link when the field was skipped.
-        let parent_id = match chunk
+        // the document. A chunk it cannot read has its fields skipped, so its
+        // merge stores none and does not get here; a chunk that names no
+        // parent shows nothing.
+        let Some(parent_id) = chunk
             .get(CHUNK_SOURCE_ID_FIELD)
             .and_then(NormalValue::as_str)
-        {
-            Some(parent) => Some(parent.to_owned()),
-            None => self.linked_parent(context.block, context.metadata).await?,
-        };
-        // A chunk this node cannot read names no parent and shows nothing.
-        let Some(parent_id) = parent_id else {
+            .map(str::to_owned)
+        else {
             return Ok(());
         };
         let Some(hook) = self
@@ -100,7 +98,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
     /// that has not arrived waits for it, indexed under the parent's DocID so
     /// the parent's first merge re-drives it. A provider that cannot join the
     /// transaction judges the chunk's signer here. The parent is the one the
-    /// chunk's unencrypted first block names.
+    /// chunk's first block names, decrypted when the chunk is encrypted.
     pub(super) async fn prepare_chunk_merge(
         &self,
         frame: ChunkFrame<'_, '_>,
@@ -189,7 +187,8 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         Ok(!matches!(state?, ParentState::Missing))
     }
 
-    /// The parent a chunk's first block names in its unencrypted parent field.
+    /// The parent a chunk's first block names in its parent field, decrypting
+    /// that field when it is encrypted: the merge has not decoded it yet.
     async fn linked_parent(
         &self,
         block: &Block,
