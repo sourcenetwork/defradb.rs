@@ -152,10 +152,11 @@ mod tests {
         let root = crate::anchor::repository_root();
         let cfgs = top_level_cfgs(&root);
         let unmatched: Vec<String> = properties()
-            .flat_map(|p| model_cfgs(p.model_ref).map(move |name| (p, name)))
-            .filter_map(|(p, name)| {
-                (!cfgs.iter().any(|cfg| wildcard_matches(cfg, &name)))
-                    .then(|| format!("{}: {}", p.family, name))
+            .flat_map(|p| {
+                let names: Vec<String> = model_cfgs(p.model_ref).collect();
+                stale_names(&names, &cfgs)
+                    .into_iter()
+                    .map(move |name| format!("{}: {}", p.family, name))
             })
             .collect();
         assert!(
@@ -175,6 +176,18 @@ mod tests {
             "configs in proofs/tla that no registry model_ref names:\n{}",
             unregistered.join("\n")
         );
+    }
+
+    /// The registry names, alternatives expanded, that no config on disk matches.
+    fn stale_names<C>(names: &[String], cfgs: &[C]) -> Vec<String>
+    where
+        C: AsRef<str>,
+    {
+        names
+            .iter()
+            .filter(|name| !cfgs.iter().any(|cfg| wildcard_matches(cfg.as_ref(), name)))
+            .cloned()
+            .collect()
     }
 
     fn unregistered_cfgs(cfgs: &[String], names: &[String]) -> Vec<String> {
@@ -210,12 +223,10 @@ mod tests {
     #[test]
     fn cfg_coverage_keeps_each_stale_alternative() {
         let cfgs = ["MC_Model_Green.cfg", "MC_Model_Red_Broken.cfg"];
-        let unmatched: Vec<String> =
-            model_cfgs("MC_Model_{Green,Red_*,Missing,Absent_*}.cfg / MC_Deleted.cfg")
-                .filter(|name| !cfgs.iter().any(|cfg| wildcard_matches(cfg, name)))
-                .collect();
+        let names: Vec<String> =
+            model_cfgs("MC_Model_{Green,Red_*,Missing,Absent_*}.cfg / MC_Deleted.cfg").collect();
         assert_eq!(
-            unmatched,
+            stale_names(&names, &cfgs),
             [
                 "MC_Model_Missing.cfg",
                 "MC_Model_Absent_*.cfg",
@@ -315,7 +326,6 @@ mod tests {
             .expect("proofs/tla is a readable directory");
         let mut cfgs: Vec<String> = entries
             .map(|entry| entry.expect("proofs/tla entries are readable"))
-            .filter(|entry| entry.path().is_file())
             .map(|entry| {
                 entry
                     .file_name()
