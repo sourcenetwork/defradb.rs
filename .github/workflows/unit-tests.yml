@@ -49,12 +49,12 @@ jobs:
         -p replication-filter -p telemetry
       DATA: -p query -p db -p vera -p vera-embedded -p pg-compat
       NETWORK: >-
-        -p p2p -p defra-p2p-adapter -p orbis -p net -p edge -p inputs
+        -p p2p -p defra-pinc -p defra-p2p-adapter -p orbis -p net -p edge -p inputs
         -p workers
       SURFACES: >-
         -p defra-http -p cli -p ffi -p defra-node
         -p lens-host -p defra-wasm -p benches -p ffi-test
-      NODE_P2P: -p defra-node --features p2p,http,libp2p
+      NODE_P2P: -p defra-node --features p2p,http
     steps:
       # macOS builds one feature set for every step: each cargo command with other
       # features or packages rebuilt a large part of the tree (about 25 of a 63-minute
@@ -70,7 +70,7 @@ jobs:
           case "$GROUP" in
             all)
               packages="$CORE $DATA $NETWORK $SURFACES -p conformance"
-              features="--features defra-node/p2p,defra-node/http,defra-node/libp2p,p2p/iroh-transport"
+              features="--features defra-node/p2p,defra-node/http"
               filter="not (package(conformance) & not kind(lib))" ;;
             core) packages="$CORE" ;; data) packages="$DATA" ;;
             network) packages="$NETWORK" ;; surfaces) packages="$SURFACES" ;;
@@ -109,11 +109,8 @@ jobs:
       # queue kept failing on (#3308); they reuse this group's p2p build.
       - if: matrix.group == 'network'
         run: cargo nextest run --cargo-profile super-dev -p conformance --lib
-      # Same packages and features as the run above, so nothing is rebuilt.
-      - name: Check loopback gateway discovery listeners
-        if: runner.os == 'macOS'
-        run: >-
-          cargo nextest run --cargo-profile super-dev $PACKAGES $FEATURES --run-ignored only
-          -E 'package(p2p) & test(=iroh::endpoint_config::bind_tests::loopback_endpoint_does_not_open_wildcard_gateway_discovery_listeners)'
+      # The node's P2P tests need features the workspace run leaves off.
+      - if: matrix.group == 'all'
+        run: cargo nextest run --cargo-profile super-dev $NODE_P2P
       # nextest does not run doctests.
       - run: cargo test --doc --profile super-dev $PACKAGES $FEATURES

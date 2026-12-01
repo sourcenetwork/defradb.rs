@@ -24,7 +24,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/database/db/src/merge/merge_handler/field_ops.rs apply_field_op_once; crates/database/db/src/write/doc.rs; crates/database/db/tests/merge/merge_handler_tests.rs; crates/database/db txn registry",
         model_ref: "MC_TxnRegistry_Green.cfg / MC_TwoStoreCounter_Green.cfg / MC_MixedFieldMaterialization_Green.cfg",
         tiers: &[Behavioral, Boundary],
-        bound_by: "proofs/tests/behavioral/partition.rs convergence_concurrent_same_doc_merge_storm, convergence_concurrent_pncounter_same_doc_merge_storm, convergence_concurrent_mixed_lww_and_counter_fields_merge",
+        bound_by: "tools/integration-test/tests/testo/net/simple/peer/crdt/pncounter_convergence.rs p2_p_update_with_pn_counter_five_nodes_repeated_updates_all_converge, p2_p_update_with_pn_counter_repeated_simultaneous_updates_converges; tools/integration-test/tests/testo/net/simple/peer/crdt/lww.rs p2_p_update_with_lww_concurrent_same_field_converges_to_same_value",
     },
     Property {
         // A counter block that arrives on its own before its document has a
