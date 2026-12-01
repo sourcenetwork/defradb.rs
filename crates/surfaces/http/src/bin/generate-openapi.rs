@@ -32,10 +32,18 @@ fn run() -> Result<(), GenerateOpenApiError> {
         [output] => PathBuf::from(output),
         _ => return Err(GenerateOpenApiError::Usage),
     };
-    fs::write(&output, defra_http::openapi::render()).map_err(|source| {
-        GenerateOpenApiError::Write {
-            path: output,
-            source,
-        }
+    // Written beside the destination and renamed over it, so a failed write
+    // leaves the current artifact as it was.
+    let mut partial = output.clone().into_os_string();
+    partial.push(".partial");
+    let partial = PathBuf::from(partial);
+    let written = fs::write(&partial, defra_http::openapi::render())
+        .and_then(|()| fs::rename(&partial, &output));
+    if written.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    written.map_err(|source| GenerateOpenApiError::Write {
+        path: output,
+        source,
     })
 }
