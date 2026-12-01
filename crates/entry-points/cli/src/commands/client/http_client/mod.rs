@@ -101,6 +101,7 @@ pub struct HttpClient {
     client: &'static Client,
     base_url: String,
     auth_token: Option<String>,
+    origin: Option<String>,
     verbose: bool,
 }
 
@@ -121,6 +122,7 @@ impl HttpClient {
             client: get_shared_client(edge)?,
             base_url: normalized_url.to_string(),
             auth_token: None,
+            origin: None,
             verbose: false,
         })
     }
@@ -131,18 +133,33 @@ impl HttpClient {
         self
     }
 
+    /// Tag every request with `origin` (the `x-defradb-origin` header): the
+    /// events its writes publish carry the tag, and a subscription sent with
+    /// it skips them.
+    pub fn with_origin(mut self, origin: Option<String>) -> Self {
+        self.origin = origin;
+        self
+    }
+
     /// Enable verbose mode to print request/response details
     pub fn with_verbose(mut self, verbose: bool) -> Self {
         self.verbose = verbose;
         self
     }
 
-    /// Add authorization header if auth_token is set
+    /// Add the authorization header if auth_token is set, and the origin
+    /// header if origin is.
     fn add_auth_header(&self, request: RequestBuilder) -> RequestBuilder {
-        if let Some(ref token) = self.auth_token {
-            request.header("Authorization", format!("Bearer {}", token))
-        } else {
-            request
+        let request = match &self.auth_token {
+            Some(token) => request.header("Authorization", format!("Bearer {}", token)),
+            None => request,
+        };
+        match &self.origin {
+            Some(origin) => request.header(
+                defra_http::auth_middleware::ORIGIN_HEADER_NAME,
+                origin.as_str(),
+            ),
+            None => request,
         }
     }
 

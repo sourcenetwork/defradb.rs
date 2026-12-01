@@ -337,6 +337,7 @@ where
             None,
             None,
             self.follows.clone(),
+            self.context.origin().map(str::to_owned),
         )
         .map_err(|e| {
             QueryError::execution(format!("failed to register chunk update callback: {e}"))
