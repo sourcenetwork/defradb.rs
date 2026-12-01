@@ -129,7 +129,11 @@ fn may_commit(request: &axum::extract::Request, limits: QueryLimits) -> bool {
         && axum::extract::Query::<crate::handlers::GraphqlQueryParams>::try_from_uri(request.uri())
             .is_ok_and(|axum::extract::Query(params)| {
                 params.query.contains("mutation")
-                    && crate::handlers::graphql::graphql_is_write(&params.query, limits)
+                    && crate::handlers::graphql::graphql_is_write(
+                        &params.query,
+                        params.operation_name.as_deref(),
+                        limits,
+                    )
             })
 }
 

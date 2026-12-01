@@ -114,18 +114,32 @@ fn wants_sse(headers: &HeaderMap) -> bool {
 /// - Other mutations → `DocumentUpdate`
 /// - Subscriptions → `DocumentRead`
 /// - Introspection → `DocumentRead`
-pub(crate) fn graphql_required_permission(query: &str, limits: QueryLimits) -> NodePermission {
-    graphql_operation(query, limits).0
+pub(crate) fn graphql_required_permission(
+    query: &str,
+    operation_name: Option<&str>,
+    limits: QueryLimits,
+) -> NodePermission {
+    graphql_operation(query, operation_name, limits).0
 }
 
-/// Whether a GraphQL query string is a mutation, which may commit; a
-/// malformed one that starts as a mutation counts as one.
-pub(crate) fn graphql_is_write(query: &str, limits: QueryLimits) -> bool {
-    graphql_operation(query, limits).1
+/// Whether the operation a GraphQL request selects is a mutation, which may
+/// commit; a malformed one that starts as a mutation counts as one.
+pub(crate) fn graphql_is_write(
+    query: &str,
+    operation_name: Option<&str>,
+    limits: QueryLimits,
+) -> bool {
+    graphql_operation(query, operation_name, limits).1
 }
 
-fn graphql_operation(query: &str, limits: QueryLimits) -> (NodePermission, bool) {
-    match parse_request_with_limits(query, None, None, limits) {
+/// The permission and write flag of the operation the request selects: a
+/// document holding several operations runs the one `operationName` names.
+fn graphql_operation(
+    query: &str,
+    operation_name: Option<&str>,
+    limits: QueryLimits,
+) -> (NodePermission, bool) {
+    match parse_request_with_limits(query, None, operation_name, limits) {
         Ok(ParsedOperation::Mutation { mutations, .. }) => {
             if mutations
                 .iter()
@@ -202,7 +216,11 @@ pub async fn graphql(
     check_encrypted_fields(&state, &request.query)?;
 
     // Enforce NAC permission before executing the query
-    let (permission, is_write) = graphql_operation(&request.query, state.query_limits);
+    let (permission, is_write) = graphql_operation(
+        &request.query,
+        request.operation_name.as_deref(),
+        state.query_limits,
+    );
     require_permission(&state, &identity, permission)
         .await
         .map_err(|error| match is_write {
@@ -329,7 +347,11 @@ pub async fn graphql_transactional(
     check_encrypted_fields(&state, &request.query)?;
 
     // Enforce NAC permission before executing the query
-    let (permission, is_write) = graphql_operation(&request.query, state.query_limits);
+    let (permission, is_write) = graphql_operation(
+        &request.query,
+        request.operation_name.as_deref(),
+        state.query_limits,
+    );
 
     // Check if this is a subscription query.
     // Fast path: skip the full GraphQL parse for mutations/queries (the common case).
@@ -729,8 +751,22 @@ mod tests {
     #[test]
     fn a_malformed_mutation_is_still_a_write() {
         assert_eq!(
-            graphql_operation("mutation { add_User(", QueryLimits::default()),
+            graphql_operation("mutation { add_User(", None, QueryLimits::default()),
             (NodePermission::DocumentRead, true)
+        );
+    }
+
+    #[test]
+    fn the_operation_a_request_names_decides_its_permission() {
+        let document =
+            "query Read { User { name } } mutation Write { add_User(input: {}) { _docID } }";
+        assert_eq!(
+            graphql_operation(document, Some("Write"), QueryLimits::default()),
+            (NodePermission::DocumentUpdate, true)
+        );
+        assert_eq!(
+            graphql_operation(document, Some("Read"), QueryLimits::default()),
+            (NodePermission::DocumentRead, false)
         );
     }
 }
