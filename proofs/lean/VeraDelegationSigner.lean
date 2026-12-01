@@ -17,7 +17,7 @@ refuse, or the provider refuses a signature vera.rs would accept.
 
 Rust owner: `admit` in `crates/engine/vera-delegation/src/signer/admission.rs`, called
 by `create_scoped_bearer_token_at` in `crates/engine/vera-delegation/src/bearer.rs`. The verifier it mirrors is
-`verify_bearer_token` in vera.rs `vera-crypto`.
+`verify_bearer_token` in `vera-crypto:src/jwt.rs`.
 
 The model is over what the tests observe of a signature. That ECDSA and
 Ed25519 verification themselves are sound is assumed, not modeled.

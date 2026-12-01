@@ -21,8 +21,8 @@ pub(super) const PROPERTIES: &[Property] = &[
         axis: Lean,
         anchor: "crates/building-blocks/crdt/src/field/lww.rs LwwField::merge; crates/building-blocks/crdt/src/field/counter.rs CounterField::merge; crates/building-blocks/crdt/src/stored.rs StoredDocument::apply componentwise field merge",
         model_ref: "DefraConvergence.MixedField (lake build); MC_MixedFieldMaterialization_Green.cfg",
-        tiers: &[Contract, Behavioral],
-        bound_by: "proofs/tests/lean_conformance.rs lean_merge_result_vocab_matches_rust; proofs/tests/behavioral/partition.rs convergence_concurrent_mixed_lww_and_counter_fields_merge, convergence_concurrent_pncounter_signed_deltas_sum",
+        tiers: &[Contract, Pending(3411)],
+        bound_by: "proofs/tests/lean_conformance.rs lean_merge_result_vocab_matches_rust",
     },
     Property {
         family: "CRDT merge laws",

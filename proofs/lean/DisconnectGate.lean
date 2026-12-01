@@ -76,7 +76,7 @@ The order of writes and drops around the gate is the TLA+ model
 `proofs/tla/PincStickyDisconnect.tla`; this file proves the table's own laws
 for queues of any length.
 
-Rust anchors: `crates/database/p2p/src/pinc/disconnect_gate.rs`
+Rust anchors: `crates/database/pinc/src/disconnect_gate.rs`
 `PeerFifo::insert` (which returns `Insert { added, evicted }`), `PeerFifo::remove`,
 `PeerFifo::contains`, `PeerFifo::evicted`, and `MAX_GATED_PEERS`.
 -/
