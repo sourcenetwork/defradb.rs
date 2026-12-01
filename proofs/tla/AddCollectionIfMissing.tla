@@ -34,6 +34,7 @@ CONSTANTS
   Defs,          \* the definitions an SDL can give it
   Validated,     \* the commit checks the definitions its decision read
   Compared,      \* keeping compares the definitions before it keeps
+  Asked,         \* only a request that asked to keep a collection may keep it
   KeepWrites     \* keeping writes the collection again (a bug when TRUE)
 
 \* "none" stands for no stored definition.
@@ -83,10 +84,11 @@ Read(r) ==
 
 \* What r decides from what it read: create when nothing was there; refuse
 \* when it did not ask to keep; keep a same one; refuse a different one. With
-\* the compare left out, any stored definition is kept.
+\* the compare left out, any stored definition is kept. With the ask left out,
+\* a request that did not ask to keep is treated as one that did.
 Decision(r) ==
   IF seen[r] = None THEN "created"
-  ELSE IF mode[r] = "Refuse" THEN "exists"
+  ELSE IF Asked /\ mode[r] = "Refuse" THEN "exists"
   ELSE IF ~Compared \/ seen[r] = want[r] THEN "kept"
   ELSE "differs"
 

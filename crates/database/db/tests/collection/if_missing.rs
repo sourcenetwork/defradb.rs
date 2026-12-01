@@ -2,8 +2,11 @@
 //! definition.
 
 use db::AddCollectionError as Error;
-use db::DB;
+use std::sync::Arc;
+
+use db::{DbTransactionRegistry, DB};
 use defra_core::RequestContext;
+use query::txn::TransactionRegistry;
 use schema::IfExists;
 use storage::RegolithStore;
 
@@ -167,6 +170,147 @@ fn a_patched_collection_is_the_same_as_its_current_sdl() {
             owner.kind.relation_collection_id(),
             Some(active.collection_id.as_str())
         );
+    })
+    .unwrap()
+}
+
+const USERS: &str = "type Users { name: String }";
+const PATCHED_USERS: &str = "type Users { name: String age: Int }";
+
+/// A database whose `Users` was patched, so it keeps an ID its current SDL
+/// does not parse to.
+async fn with_patched_users() -> DB<RegolithStore> {
+    let db = new_db();
+    let ctx = RequestContext::default();
+    db.add_collection(&ctx, USERS).await.unwrap();
+    db.patch_collection(
+        &ctx,
+        r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"age","Kind":"Int"}}]"#,
+        None,
+    )
+    .await
+    .unwrap();
+    db
+}
+
+/// The stored collection of this name, whose IDs are the hashes of what is
+/// stored and whose blocks a peer can ask for by them.
+async fn stored_under_its_own_ids(db: &DB<RegolithStore>, name: &str) -> schema::CollectionVersion {
+    let stored = db.get_collection(name).unwrap().unwrap().schema().clone();
+    let txn = db.new_txn(true).await.unwrap();
+    let blockstore = txn.blockstore().unwrap();
+    let ids = std::iter::once(&stored.version_id)
+        .chain(stored.fields.iter().map(|field| &field.id))
+        .filter(|id| !id.is_empty());
+    for id in ids {
+        let cid = cid::Cid::try_from(id.as_str()).unwrap();
+        assert!(
+            blockstore.get(&cid.to_bytes()).await.unwrap().is_some(),
+            "no block {id} of {name}"
+        );
+    }
+    let _ = txn.discard();
+    for field in stored.fields.iter().filter(|field| !field.id.is_empty()) {
+        let hashed = schema::generate_field_cid(field).unwrap().to_string();
+        assert_eq!(field.id, hashed, "{name}.{}", field.name);
+    }
+    stored
+}
+
+/// Beside a kept collection that was patched, a new one is stored as it is
+/// when it is added on its own.
+async fn added_beside_is_as_added_alone(rest: &str, names: &[&str]) {
+    let ctx = RequestContext::default();
+    let alone = with_patched_users().await;
+    alone.add_collection(&ctx, rest).await.unwrap();
+
+    let beside = with_patched_users().await;
+    beside
+        .add_collection_with(&ctx, &format!("{PATCHED_USERS} {rest}"), IfExists::KeepSame)
+        .await
+        .unwrap();
+
+    for name in names {
+        let own = stored_under_its_own_ids(&alone, name).await;
+        let added = stored_under_its_own_ids(&beside, name).await;
+        assert_eq!(added.collection_id, own.collection_id, "{name}");
+        assert_eq!(added.version_id, own.version_id, "{name}");
+        assert_eq!(added.fields, own.fields, "{name}");
+    }
+}
+
+#[test]
+fn a_relation_to_a_kept_collection_is_hashed_with_the_id_it_keeps() {
+    workers::block_on(added_beside_is_as_added_alone(
+        "type Book { title: String owner: Users }",
+        &["Book"],
+    ))
+    .unwrap()
+}
+
+#[test]
+fn a_chain_behind_a_kept_collection_is_hashed_with_the_ids_it_is_stored_under() {
+    workers::block_on(added_beside_is_as_added_alone(
+        "type Book { title: String owner: Users } type Review { text: String book: Book }",
+        &["Book", "Review"],
+    ))
+    .unwrap()
+}
+
+#[test]
+fn a_chain_is_kept_when_its_sdl_is_added_again() {
+    workers::block_on(async {
+        let db = with_patched_users().await;
+        let ctx = RequestContext::default();
+        let sdl = format!(
+            "{PATCHED_USERS} type Book {{ title: String owner: Users }} \
+             type Review {{ text: String book: Book }}"
+        );
+        let first = db
+            .add_collection_with(&ctx, &sdl, IfExists::KeepSame)
+            .await
+            .unwrap();
+        let again = db
+            .add_collection_with(&ctx, &sdl, IfExists::KeepSame)
+            .await
+            .unwrap();
+        let ids = |versions: &[schema::CollectionVersion]| {
+            versions
+                .iter()
+                .map(|v| v.version_id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&first), ids(&again));
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_relation_to_a_collection_kept_in_a_transaction_is_hashed_with_its_id() {
+    workers::block_on(async {
+        let ctx = RequestContext::default();
+        let book = "type Book { title: String owner: Users }";
+        let alone = with_patched_users().await;
+        alone.add_collection(&ctx, book).await.unwrap();
+        let own = stored_under_its_own_ids(&alone, "Book").await;
+
+        let db = Arc::new(with_patched_users().await);
+        let registry = DbTransactionRegistry::new(Arc::clone(&db));
+        let handle = registry.begin_as(&ctx, false).await.unwrap();
+        registry
+            .add_collection(
+                &ctx,
+                handle.as_str(),
+                &format!("{PATCHED_USERS} {book}"),
+                IfExists::KeepSame,
+            )
+            .await
+            .unwrap();
+        registry.commit(&handle).await.unwrap();
+
+        let added = stored_under_its_own_ids(&db, "Book").await;
+        assert_eq!(added.collection_id, own.collection_id);
+        assert_eq!(added.fields, own.fields);
     })
     .unwrap()
 }

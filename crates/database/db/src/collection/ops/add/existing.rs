@@ -1,8 +1,8 @@
 //! The collections of an SDL that exist already, when the caller asked to
 //! keep a same one rather than refuse it.
 
-use rapidhash::{HashMapExt, RapidHashMap};
-use schema::{CollectionVersion, FieldKind, IfExists};
+use rapidhash::RapidHashMap;
+use schema::{CollectionVersion, IfExists};
 
 use super::AddCollectionError;
 
@@ -31,7 +31,6 @@ impl Sorted {
         }
         let pool: Vec<_> = parsed.iter().chain(existing).cloned().collect();
         let mut kept = Vec::new();
-        let mut moved = RapidHashMap::new();
         for collection in &parsed {
             let Some(found) = existing
                 .iter()
@@ -44,26 +43,12 @@ impl Sorted {
                     collection.name.clone(),
                 ));
             }
-            if found.collection_id != collection.collection_id {
-                moved.insert(
-                    collection.collection_id.clone(),
-                    found.collection_id.clone(),
-                );
-            }
             kept.push(found.clone());
         }
-        let mut create: Vec<_> = parsed
+        let create = parsed
             .into_iter()
             .filter(|c| !kept.iter().any(|k| k.name == c.name))
             .collect();
-        // A kept collection keeps its own ID, so relations to it must name that one.
-        for field in create.iter_mut().flat_map(|c| c.fields.iter_mut()) {
-            if let FieldKind::Relation { collection_id, .. } = &mut field.kind {
-                if let Some(id) = moved.get(collection_id.as_str()) {
-                    *collection_id = id.clone();
-                }
-            }
-        }
         Ok(Self {
             create,
             kept,

@@ -257,6 +257,8 @@ impl<'a> SdlParser<'a> {
         // unless a policy is attached, which reaches the version only.
         let mut all_version_ids: RapidHashMap<String, String> = RapidHashMap::new();
         let mut headstore: RapidHashMap<String, (Cid, u64)> = RapidHashMap::new();
+        // The IDs relations commit to: a kept collection's own, else the one above.
+        let mut relation_ids: RapidHashMap<String, String> = RapidHashMap::new();
 
         for type_name in &processing_order {
             let type_def = self.type_defs.get(type_name).ok_or_else(|| {
@@ -266,12 +268,15 @@ impl<'a> SdlParser<'a> {
                 type_def,
                 &type_names,
                 &collection_set,
-                &all_collection_ids, // Pass already-calculated CollectionIDs
+                &relation_ids, // Pass already-calculated CollectionIDs
                 &primary_directives,
                 &headstore,
             )?;
             // Store this type's CollectionID for later types to reference
             all_collection_ids.insert(type_name.clone(), collection.collection_id.clone());
+            let kept = self.kept_collections.get(type_name);
+            let relation_id = kept.unwrap_or(&collection.collection_id).clone();
+            relation_ids.insert(type_name.clone(), relation_id);
             all_version_ids.insert(type_name.clone(), collection.version_id.clone());
 
             // Update simulated headstore: store this collection's CID with height=1
@@ -338,7 +343,7 @@ impl<'a> SdlParser<'a> {
                 type_def,
                 &type_names,
                 &collection_set,
-                &all_collection_ids, // Now has ALL CollectionIDs
+                &relation_ids, // Now has ALL CollectionIDs
                 &primary_directives,
                 &headstore,
             )?;

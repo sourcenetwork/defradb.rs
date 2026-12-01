@@ -34,22 +34,41 @@ where
         })
     }
 
+    /// The cached collections that are active, by name, which
+    /// [`schema::IfExists::KeepSame`] may keep.
+    fn active_collections(&self) -> RapidHashMap<String, String> {
+        self.collections.peek(|cache| {
+            cache
+                .names()
+                .filter_map(|name| {
+                    let collection = cache.get(name)?;
+                    let active = collection.schema().is_active;
+                    active.then(|| (name.clone(), collection.collection_id().to_owned()))
+                })
+                .collect()
+        })
+    }
+
     /// Parse `sdl` against `known_collections`, validate it and check each
-    /// `@policy` directive, producing the collections to create.
+    /// `@policy` directive, producing the collections to create. Relations to
+    /// one of `kept` commit to the ID it keeps.
     pub(crate) async fn prepare_new_collections(
         &self,
         sdl: &str,
         known_collections: RapidHashMap<String, String>,
+        kept: RapidHashMap<String, String>,
     ) -> std::result::Result<Vec<CollectionVersion>, AddCollectionError> {
-        let collections = query::parse_sdl_with_known_collections(sdl, known_collections).map_err(
-            |e| match e {
+        let collections = query::sdl_parse::SdlParser::new(sdl)
+            .with_known_collections(known_collections)
+            .with_kept_collections(kept)
+            .parse()
+            .map_err(|e| match e {
                 query::QueryError::Parse(message) => AddCollectionError::Parse(message),
                 query::QueryError::UnsupportedFieldType(refusals) => {
                     AddCollectionError::UnsupportedFieldType(refusals)
                 }
                 other => AddCollectionError::Parse(other.to_string()),
-            },
-        )?;
+            })?;
         schema::definition_validation::validate_new_collections(&collections)
             .map_err(|e| AddCollectionError::Validation(format!("schema error: {e}")))?;
         self.check_policies(&collections).await?;
@@ -117,8 +136,12 @@ where
     ) -> std::result::Result<Vec<CollectionVersion>, AddCollectionError> {
         self.check_collection_patch(context).await?;
         let creator = Self::creator_of(context)?;
+        let kept = match if_exists {
+            schema::IfExists::Refuse => RapidHashMap::default(),
+            schema::IfExists::KeepSame => self.active_collections(),
+        };
         let collections = self
-            .prepare_new_collections(sdl, self.known_collections())
+            .prepare_new_collections(sdl, self.known_collections(), kept)
             .await?;
 
         self.create_collections_atomic(

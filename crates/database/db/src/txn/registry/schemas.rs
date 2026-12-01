@@ -148,8 +148,12 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                 known_collections.extend(db.known_collections());
                 known_collections.extend(named(true));
 
+                let kept = match if_exists {
+                    schema::IfExists::Refuse => rapidhash::RapidHashMap::default(),
+                    schema::IfExists::KeepSame => named(true).collect(),
+                };
                 let collections = db
-                    .prepare_new_collections(&sdl, known_collections)
+                    .prepare_new_collections(&sdl, known_collections, kept)
                     .await
                     .map_err(to_error)?;
                 let mut sorted = crate::collection::ops::add::existing::Sorted::new(

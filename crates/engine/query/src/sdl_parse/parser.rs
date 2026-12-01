@@ -30,6 +30,9 @@ pub struct SdlParser<'a> {
     /// parsed, by name, each with its collection ID. A field may relate to
     /// one, and the relation commits to that ID.
     pub(super) known_collections: RapidHashMap<String, String>,
+    /// The collections of the SDL being parsed that exist already and keep
+    /// their collection ID, by name. Relations to one commit to that ID.
+    pub(super) kept_collections: RapidHashMap<String, String>,
     /// Accumulated errors from parsing (for multi-error reporting)
     pub(super) errors: Vec<String>,
 }
@@ -117,6 +120,7 @@ impl<'a> SdlParser<'a> {
             warnings: Vec::new(),
             current_type: None,
             known_collections: RapidHashMap::new(),
+            kept_collections: RapidHashMap::new(),
             errors: Vec::new(),
         }
     }
@@ -125,6 +129,13 @@ impl<'a> SdlParser<'a> {
     /// collection ID.
     pub fn with_known_collections(mut self, collections: RapidHashMap<String, String>) -> Self {
         self.known_collections = collections;
+        self
+    }
+
+    /// Set the collections of the SDL that keep the collection ID they have,
+    /// by name, so what relates to them is hashed with it.
+    pub fn with_kept_collections(mut self, collections: RapidHashMap<String, String>) -> Self {
+        self.kept_collections = collections;
         self
     }
 

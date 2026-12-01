@@ -497,4 +497,4 @@ With the option, a collection that exists with a different definition fails the 
 - **Parents:** ["defra.collection_version.define.if_missing"]
 - **Scenarios:** ["collection_version::if_missing::missing_collections_are_added_beside_a_kept_one"]
 
-With the option, an SDL whose collections partly exist adds the missing ones and keeps the same ones, in one transaction. A new collection's relation to a kept one points to the kept collection. The answer lists every collection of the SDL in the order an add without the option would.
+With the option, an SDL whose collections partly exist adds the missing ones and keeps the same ones, in one transaction. A new collection's relation to a kept one points to the kept collection. Its collection and version IDs are the ones it gets when it is added on its own beside the kept collections, also when a kept collection was patched and keeps an ID its SDL no longer parses to. The answer lists every collection of the SDL in the order an add without the option would.

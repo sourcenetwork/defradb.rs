@@ -129,6 +129,7 @@ fn a_different_collection_fails_and_changes_nothing() {
                 expected_error: Some(
                     "collection already exists with a different definition. Name: Users".into(),
                 ),
+                expected_http_status: Some(409),
                 ..Default::default()
             }
             .into(),
@@ -256,6 +257,7 @@ fn a_same_collection_is_kept_in_a_transaction() {
                 expected_error: Some(
                     "collection already exists with a different definition. Name: Users".into(),
                 ),
+                expected_http_status: Some(409),
                 ..Default::default()
             }
             .into(),
