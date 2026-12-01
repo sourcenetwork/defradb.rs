@@ -14,14 +14,32 @@ theorem newer_retained (newer captured : Nat) (different : newer ≠ captured) :
 -- Completing the current token clears its debt.
 theorem current_cleared (token : Nat) : settle (some token) token = none := by
   simp [settle] -- Equal tokens select the branch that clears debt.
--- Failure makes no durable change, so any token remains retryable.
-def failed (owed : Option Nat) : Option Nat := owed
--- A failed rebuild preserves exactly the debt it saw.
-theorem failure_retryable (owed : Option Nat) : failed owed = owed := rfl
--- A collection's request occupies one map entry, regardless of its old presence.
-def request (_queued : Bool) : Bool := true
+-- Recording a unique clash changes failure metadata, not the token.
+def failed (owed : Option (Nat × Bool)) : Option (Nat × Bool) :=
+  owed.map fun debt => (debt.1, true) -- Keep the token and mark the clash.
+-- A failed rebuild preserves its token for retry.
+theorem failure_retryable (owed : Option (Nat × Bool)) :
+    (failed owed).map Prod.fst = owed.map Prod.fst := by
+  cases owed <;> rfl -- No record stays absent; an existing token is unchanged.
+-- A unit-valued map is represented by membership at each collection key.
+abbrev Requests := String → Option Unit
+-- Inserting replaces only the entry for the requested collection.
+def request (queued : Requests) (key : String) : Requests :=
+  fun collection => if collection = key then some () else queued collection
+-- Taking one entry in the drain snapshot removes only that key.
+def take (queued : Requests) (key : String) : Requests :=
+  fun collection => if collection = key then none else queued collection
 -- Repeated requests coalesce into the same single entry.
-theorem requests_coalesce (queued : Bool) : request (request queued) = request queued := rfl
--- Taking that entry lets the next request re-arm it.
-theorem request_rearms : request false = true := rfl
+theorem requests_coalesce (queued : Requests) (key : String) :
+    request (request queued key) key = request queued key := by
+  funext collection -- Compare the two maps at any collection key.
+  by_cases same : collection = key <;> simp [request, same] -- Only this key changes.
+-- Taking removes the request, and a new insert makes it available again.
+theorem request_rearms (queued : Requests) (key : String) :
+    take (request queued key) key key = none ∧
+    request (take (request queued key) key) key = request queued key := by
+  constructor -- Check removal and reinsertion separately.
+  · simp [take] -- The taken key is absent.
+  · funext collection -- Compare every key, including unrelated requests.
+    by_cases same : collection = key <;> simp [request, take, same] -- The other keys were untouched.
 end OwedReindexSettlement

@@ -37,6 +37,7 @@ mod settlement;
 mod task;
 
 pub(crate) use settlement::Settlements;
+pub(crate) use task::ReindexBackoff;
 
 use std::sync::Arc;
 

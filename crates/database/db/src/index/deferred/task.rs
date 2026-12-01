@@ -16,6 +16,7 @@ use storage::corekv::Store;
 use super::drain::{drain_index, PlanSize};
 use super::{DrainRequests, IndexRef};
 use crate::database::DB;
+use crate::definition::migration::ReindexBackoff;
 use crate::index::error::{Error, Result};
 
 /// How many plans an index drains in one pass before the others get a turn.
@@ -48,7 +49,7 @@ struct TurnReport {
 /// forward, kept by the drain task with each index's next plan size.
 #[derive(Default)]
 struct Failures {
-    reindexes: RapidHashSet<String>,
+    reindexes: ReindexBackoff,
     indexes: RapidHashMap<IndexRef, u32>,
     docs: RapidHashMap<IndexRef, RapidHashMap<u64, u32>>,
     sizes: RapidHashMap<IndexRef, PlanSize>,
@@ -263,6 +264,9 @@ where
     /// a sweep. Returns how many indexes had work.
     async fn drain_pass(&self, failures: &mut Failures, sweep: bool) -> usize {
         let requested = self.deferred_drains.take();
+        if !sweep && requested.is_empty() {
+            return 0;
+        }
         let indexes = match self.deferred_indexes() {
             Ok(indexes) => indexes,
             Err(error) => {
@@ -315,13 +319,15 @@ where
         worked
     }
 
-    /// The first pass after open is a sweep: requests made before a crash are gone.
-    async fn settle(&self, failures: &mut Failures) {
-        self.settle_requested_reindexes(&mut failures.reindexes, true)
-            .await;
-        let indexes = self.drain_pass(failures, true).await;
-        if indexes > 0 {
-            tracing::info!(indexes, "deferred indexes owed work at open; draining it");
+    async fn maintenance_pass(&self, failures: &mut Failures, sweep: bool) {
+        self.drain_pass(failures, sweep).await;
+        for collection_id in self
+            .take_reindex_turns(&mut failures.reindexes, sweep)
+            .await
+        {
+            self.settle_requested_reindex(&mut failures.reindexes, collection_id)
+                .await;
+            self.drain_pass(failures, false).await;
         }
     }
 
@@ -344,7 +350,7 @@ where
         };
         let mut failures = Failures::default();
         match db.upgrade() {
-            Some(db) => db.settle(&mut failures).await,
+            Some(db) => db.maintenance_pass(&mut failures, true).await,
             None => return,
         }
         loop {
@@ -355,15 +361,9 @@ where
                     return;
                 };
                 match wake {
-                    Wake::Request => {
-                        db.settle_requested_reindexes(&mut failures.reindexes, false)
-                            .await;
-                        db.drain_pass(&mut failures, false).await;
-                    }
+                    Wake::Request => db.maintenance_pass(&mut failures, false).await,
                     Wake::Sweep => {
-                        db.settle_requested_reindexes(&mut failures.reindexes, true)
-                            .await;
-                        db.drain_pass(&mut failures, true).await;
+                        db.maintenance_pass(&mut failures, true).await;
                         break;
                     }
                 }
@@ -371,15 +371,19 @@ where
         }
     }
 
-    /// Starts the deferred index drain on the database's pool: everything
-    /// owed at open first, then each request, and a sweep on a fixed deadline.
+    /// Starts maintenance on the database's pool. Open already attempted the
+    /// owed reindexes; drain deferred indexes first, then service requests
+    /// and periodic recovery sweeps.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn start_deferred_index_task(self: Arc<Self>) -> workers::Background {
         let pool = self.pool().cloned();
         workers::spawn_background(pool.as_ref(), "db::deferred_index", move || async move {
             let every = self.options().deferred_index_sweep();
             let mut failures = Failures::default();
-            self.settle(&mut failures).await;
+            let indexes = self.drain_pass(&mut failures, true).await;
+            if indexes > 0 {
+                tracing::info!(indexes, "deferred indexes owed work at open; draining it");
+            }
             loop {
                 let Ok(sweep) = workers::sleep(every) else {
                     tracing::error!(
@@ -391,15 +395,9 @@ where
                 let mut sweep = std::pin::pin!(sweep);
                 loop {
                     match next_wake(&self.deferred_drains, sweep.as_mut()).await {
-                        Wake::Request => {
-                            self.settle_requested_reindexes(&mut failures.reindexes, false)
-                                .await;
-                            self.drain_pass(&mut failures, false).await;
-                        }
+                        Wake::Request => self.maintenance_pass(&mut failures, false).await,
                         Wake::Sweep => {
-                            self.settle_requested_reindexes(&mut failures.reindexes, true)
-                                .await;
-                            self.drain_pass(&mut failures, true).await;
+                            self.maintenance_pass(&mut failures, true).await;
                             break;
                         }
                     }

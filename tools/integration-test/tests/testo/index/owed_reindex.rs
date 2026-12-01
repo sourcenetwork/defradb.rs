@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 use testo::action::ActionInstance;
 
 const RUST_CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
+const SWEEP_OUTSIDE_SCENARIO_MS: u64 = 3_600_000;
 
 #[test]
 #[mantra_macros::req_test("defra.collection_version.merge_reindex_settlement")]
@@ -36,6 +37,7 @@ fn off_version_merge_settles_indexes() {
         actions.push(
             NewNode {
                 network: true,
+                deferred_index_sweep_ms: Some(SWEEP_OUTSIDE_SCENARIO_MS),
                 common: on(node),
                 ..Default::default()
             }
@@ -109,7 +111,10 @@ fn off_version_merge_settles_indexes() {
             request: EXPLAIN_FILTER_BY_AGE.into(),
             expected_data: m::explain_scan(json!({ "indexFetches": 1 })),
             common: Common {
-                eventually: Some(Eventually::default()),
+                eventually: Some(Eventually {
+                    timeout_millis: Some(10_000),
+                    ..Default::default()
+                }),
                 ..on("db1")
             },
             ..Default::default()
@@ -137,7 +142,7 @@ fn maintenance_retries_a_failed_rebuild_without_another_schema_change() {
         id: integration_test::scenario_id!(),
         client_types: Some(RUST_CLIENTS),
         actions: [
-            stopped_rebuild(),
+            stopped_rebuild(None),
             vec![Request {
                 request: EXPLAIN_FILTER_BY_AGE.into(),
                 expected_data: m::explain_scan(json!({ "indexFetches": 1 })),
@@ -178,10 +183,13 @@ fn users() -> Vec<Value> {
 /// A collection indexed on `age`, its users, the last one without an `age`,
 /// and a migration whose lens adds 5 to `age`, which the rebuild fails on at
 /// that last user, who is then purged.
-fn stopped_rebuild() -> Vec<ActionInstance<integration_test::actions::Actions>> {
+fn stopped_rebuild(
+    sweep_ms: Option<u64>,
+) -> Vec<ActionInstance<integration_test::actions::Actions>> {
     vec![
         NewNode {
             database_dir: Some("".into()),
+            deferred_index_sweep_ms: sweep_ms,
             ..Default::default()
         }
         .into(),
@@ -272,8 +280,22 @@ fn a_stopped_rebuild_stays_owed_and_the_next_open_settles_it() {
         id: integration_test::scenario_id!(),
         client_types: Some(RUST_CLIENTS),
         actions: [
-            stopped_rebuild(),
-            vec![Restart::default().into()],
+            stopped_rebuild(Some(SWEEP_OUTSIDE_SCENARIO_MS)),
+            vec![
+                Request {
+                    request: EXPLAIN_FILTER_BY_AGE.into(),
+                    expected_data: m::explain_scan(json!({ "indexFetches": 0 })),
+                    ..Default::default()
+                }
+                .into(),
+                Request {
+                    request: FILTER_BY_AGE.into(),
+                    expected_data: json!({ "Users": [{ "name": "u020", "age": 25 }] }),
+                    ..Default::default()
+                }
+                .into(),
+                Restart::default().into(),
+            ],
             settled(),
         ]
         .concat(),
@@ -289,7 +311,7 @@ fn a_stopped_rebuild_stays_owed_and_the_next_schema_change_settles_it() {
         id: integration_test::scenario_id!(),
         client_types: Some(RUST_CLIENTS),
         actions: [
-            stopped_rebuild(),
+            stopped_rebuild(Some(SWEEP_OUTSIDE_SCENARIO_MS)),
             vec![PatchCollection {
                 patch: r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"rank","Kind":"Int"}}]"#
                     .into(),

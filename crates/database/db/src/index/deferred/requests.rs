@@ -17,6 +17,7 @@ struct Inner {
     /// Keyed by index, so it never holds more entries than there are
     /// deferred indexes, however many commits ask.
     asked: HopscotchMap<IndexRef, (), RandomState>,
+    /// Keyed by collection, so a merge burst queues at most one entry per collection.
     reindexes: HopscotchMap<String, (), RandomState>,
     wake: Notify,
 }

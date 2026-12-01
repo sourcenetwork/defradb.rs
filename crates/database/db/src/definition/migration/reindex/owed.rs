@@ -341,12 +341,13 @@ where
         Ok(collection_ids)
     }
 
-    /// Settles every owed reindex once. A rebuild that fails is reported and
-    /// stays owed.
+    /// Waits for any in-flight settlement on each owed collection, then
+    /// attempts its current debt once. Failures stay owed and are reported;
+    /// a newer token that supersedes an attempt is handed to maintenance.
     pub async fn settle_owed_reindexes(&self) -> Result<ReindexReport> {
         let mut report = ReindexReport::default();
         for collection_id in self.owed_reindexes().await? {
-            match self.settle_owed_reindex(&collection_id).await {
+            match self.settle_owed_reindex(&collection_id, true).await {
                 Ok(true) => report.settled += 1,
                 Ok(false) => {}
                 Err(error) => {
@@ -373,20 +374,32 @@ where
         }
     }
 
-    pub(crate) async fn settle_owed_reindex(&self, collection_id: &str) -> Result<bool> {
-        let Some(mut owner) = self.reindex_settlements.request(collection_id) else {
+    /// Runs one settlement turn. Maintenance never waits behind a schema
+    /// caller. An owner releases before re-reading debt: a request maintenance
+    /// took while the owner was busy is then either satisfied or re-queued.
+    pub(super) async fn settle_owed_reindex(
+        &self,
+        collection_id: &str,
+        wait_for_owner: bool,
+    ) -> Result<bool> {
+        let ownership = self.reindex_settlements.for_collection(collection_id);
+        let Some(owner) = (if wait_for_owner {
+            Some(ownership.acquire(1).await)
+        } else {
+            ownership.try_acquire(1)
+        }) else {
             return Ok(false);
         };
-        loop {
-            owner.begin();
-            self.settle_owed_reindex_once(collection_id).await?;
-            let txn = self.new_txn(true).await?;
-            let remains = reindex_owed(&txn.systemstore()?, collection_id).await?;
-            txn.discard()?;
-            if !remains && owner.finish() {
-                return Ok(true);
-            }
+        self.settle_owed_reindex_once(collection_id).await?;
+        drop(owner);
+        let txn = self.new_txn(true).await?;
+        let remains = reindex_owed(&txn.systemstore()?, collection_id).await?;
+        txn.discard()?;
+        if remains {
+            self.deferred_drains
+                .request_reindex(collection_id.to_owned());
         }
+        Ok(!remains)
     }
 
     async fn settle_owed_reindex_once(&self, collection_id: &str) -> Result<()> {
