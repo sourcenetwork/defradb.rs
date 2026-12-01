@@ -12,7 +12,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_EventualUnique per field — each AgentRequest field converges to one LWW winner (priority, then bytes)",
         axis: Tla,
         anchor: "crates/building-blocks/crdt/src/field/lww.rs LwwField::merge; gents:crates/gents/src/request/lifecycle/claim.rs claim_inner (foreign substrate, not the defradb.rs binary)",
-        model_ref: "MC_Claim_Filtered_Eventual.cfg",
+        model_ref: "MC_Claim_{Filtered_Eventual,Filtered_Execution,Split_Eventual,Unfiltered_Eventual,Unfiltered_Execution}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },

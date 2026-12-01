@@ -9,8 +9,8 @@
 //! test behind it fails `every_bound_tier_names_its_tests`. A `.cfg` that is
 //! deleted or renamed while a registry `model_ref` still names it fails
 //! `every_registry_cfg_exists` (run-all.sh discovers its configs, so a stale
-//! name would otherwise stop failing anything); the cfgs no registry entry
-//! names are the remaining gap, tracked by follow-up #3331.
+//! name would otherwise stop failing anything). Conversely,
+//! `every_disk_cfg_is_registered` rejects configs no registry entry names.
 //!
 //! The checks read the tree, not the built binary, so no test here runs TLC.
 
@@ -165,6 +165,65 @@ mod tests {
         );
     }
 
+    #[test]
+    fn every_disk_cfg_is_registered() {
+        let root = crate::anchor::repository_root();
+        let names: Vec<String> = properties().flat_map(|p| model_cfgs(p.model_ref)).collect();
+        let unregistered = unregistered_cfgs(&top_level_cfgs(&root), &names);
+        assert!(
+            unregistered.is_empty(),
+            "configs in proofs/tla that no registry model_ref names:\n{}",
+            unregistered.join("\n")
+        );
+    }
+
+    fn unregistered_cfgs(cfgs: &[String], names: &[String]) -> Vec<String> {
+        cfgs.iter()
+            .filter(|cfg| !names.iter().any(|name| wildcard_matches(cfg, name)))
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn cfg_coverage_accepts_only_named_configs() {
+        let names: Vec<String> = model_cfgs(
+            "MC_Exact.cfg / MC_Model_{Green,Red_*}.cfg / MC_Other_{Green,Red_Broken}.cfg",
+        )
+        .collect();
+        let cfgs = [
+            "MC_Exact.cfg",
+            "MC_Model_Green.cfg",
+            "MC_Model_Red_Broken.cfg",
+            "MC_Model_Red_Other.cfg",
+            "MC_Other_Green.cfg",
+            "MC_Other_Red_Broken.cfg",
+            "MC_Unregistered.cfg",
+            "MC_Model_Green_Extra.cfg",
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            unregistered_cfgs(&cfgs, &names),
+            ["MC_Unregistered.cfg", "MC_Model_Green_Extra.cfg"]
+        );
+    }
+
+    #[test]
+    fn cfg_coverage_keeps_each_stale_alternative() {
+        let cfgs = ["MC_Model_Green.cfg", "MC_Model_Red_Broken.cfg"];
+        let unmatched: Vec<String> =
+            model_cfgs("MC_Model_{Green,Red_*,Missing,Absent_*}.cfg / MC_Deleted.cfg")
+                .filter(|name| !cfgs.iter().any(|cfg| wildcard_matches(cfg, name)))
+                .collect();
+        assert_eq!(
+            unmatched,
+            [
+                "MC_Model_Missing.cfg",
+                "MC_Model_Absent_*.cfg",
+                "MC_Deleted.cfg"
+            ]
+        );
+    }
+
     /// Every `.cfg` name `model_ref` names, with `{a,b,…}` alternatives
     /// expanded and `*` kept as a wildcard for the match.
     fn model_cfgs(model_ref: &str) -> impl Iterator<Item = String> {
@@ -255,9 +314,14 @@ mod tests {
         let entries = std::fs::read_dir(root.join("proofs").join("tla"))
             .expect("proofs/tla is a readable directory");
         let mut cfgs: Vec<String> = entries
-            .flatten()
-            .map(|entry| entry.file_name())
-            .filter_map(|name| name.to_str().map(str::to_owned))
+            .map(|entry| entry.expect("proofs/tla entries are readable"))
+            .filter(|entry| entry.path().is_file())
+            .map(|entry| {
+                entry
+                    .file_name()
+                    .into_string()
+                    .expect("config names are UTF-8")
+            })
             .filter(|name| name.ends_with(".cfg"))
             .collect();
         cfgs.sort();

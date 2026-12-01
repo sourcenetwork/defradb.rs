@@ -22,7 +22,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_NoLoss / INV_NoDoubleApply under concurrent same-doc mutation",
         axis: Tla,
         anchor: "crates/database/db/src/merge/merge_handler/field_ops.rs apply_field_op_once; crates/database/db/src/write/doc.rs; crates/database/db/tests/merge/merge_handler_tests.rs; crates/database/db txn registry",
-        model_ref: "MC_TxnRegistry_Green.cfg / MC_TwoStoreCounter_Green.cfg / MC_MixedFieldMaterialization_Green.cfg",
+        model_ref: "MC_TxnRegistry_{Green,Red_NaiveSweep}.cfg / MC_TwoStoreCounter_{Green,Red_DoubleApply,Red_Split}.cfg / MC_MixedFieldMaterialization_{Green,Red_WholeDoc}.cfg",
         tiers: &[Behavioral, Boundary],
         bound_by: "tools/integration-test/tests/testo/net/simple/peer/crdt/pncounter_convergence.rs p2_p_update_with_pn_counter_five_nodes_repeated_updates_all_converge, p2_p_update_with_pn_counter_repeated_simultaneous_updates_converges; tools/integration-test/tests/testo/net/simple/peer/crdt/lww.rs p2_p_update_with_lww_concurrent_same_field_converges_to_same_value",
     },

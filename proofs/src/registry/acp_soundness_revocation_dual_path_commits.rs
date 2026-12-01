@@ -116,7 +116,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_RevocationConsistent + both User and _commits paths gated",
         axis: Tla,
         anchor: "crates/engine/acp; crates/building-blocks/zanzibar; crates/engine/query dag-scan",
-        model_ref: "MC_Acp_Green.cfg / MC_Commits_Green.cfg",
+        model_ref: "MC_Acp_{Green,StaleStore_Red}.cfg / MC_Commits_{Green,Red_ReplicationUngated,Red_UserOnly}.cfg",
         tiers: &[Behavioral, Contract],
         bound_by: "proofs/tests/behavioral/acp.rs acp_dual_path_gating_and_revocation; proofs/tests/lean_conformance.rs lean_relation_expression_vocab_matches_rust",
     },

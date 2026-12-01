@@ -13,7 +13,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_OneFetchPerRoot per claim key (root, replier's sorted explicit-replicator collection set), reply-driven fetches only / INV_NoReplyLost",
         axis: Tla,
         anchor: "crates/database/p2p/src/sync/coordinator/mod.rs DagFetchLimiter::claim_root, RootKey, RootClaim, PendingDagFetchTask; crates/database/p2p/src/sync/coordinator/event_handler/doc_sync.rs handle_doc_sync_reply; crates/database/p2p/src/sync/coordinator/event_handler/branchable_sync.rs handle_branchable_sync_reply; crates/database/p2p/src/sync/coordinator/event_handler/car.rs CarIngestDisposition::StorageContended; crates/database/p2p/src/sync/manager/process/mod.rs try_acquire_car_storage_owners",
-        model_ref: "MC_RootSingleFlight_Green.cfg",
+        model_ref: "MC_RootSingleFlight_{Green,Red_Keep,Red_NoGuard,Red_RootOnly}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
