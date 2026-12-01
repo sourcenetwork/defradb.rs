@@ -105,19 +105,26 @@ pub struct NodeSpec {
     /// A Rust node in a process of its own, which a test can kill
     /// (`crate::crash`), under the HTTP and CLI clients.
     pub own_process: bool,
+    /// The env the node's store opens its files through, armed by
+    /// `ArmCommitFault`; it lives across a restart, disarmed.
+    pub fault: Option<Arc<storage::testing::FaultEnv>>,
+    /// The embedder's write validator the node asks before each local
+    /// mutation; access hooks need a transport, so the node runs pinc.
+    pub write_validator: Option<Arc<dyn query::access_hooks::WriteValidator>>,
 }
 
 impl NodeSpec {
-    /// Admission limits, a loaded Go config, a refused-reads hook, a Badger
-    /// datastore, a relaying hub, a pinc bind and bootstrap peers are a
-    /// Rust node's options: under go-http such a node is a Rust node reached
-    /// over HTTP, as rust-http does.
+    /// Admission limits, a loaded Go config, a refused-reads hook, a write
+    /// validator, a Badger datastore, a relaying hub, a pinc bind and
+    /// bootstrap peers are a Rust node's options: under go-http such a node
+    /// is a Rust node reached over HTTP, as rust-http does.
     pub fn needs_rust_node(&self) -> bool {
         self.admission.is_some()
             || self.go_config
             || self.go_datastore
             || self.refused_reads.is_some()
             || self.accept_truncate.is_some()
+            || self.write_validator.is_some()
             || self.relay_hub
             || self.pinc_bind.is_some()
             || !self.bootstrap_peers.is_empty()
@@ -416,9 +423,24 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
     if let Some(dir) = &spec.dir {
         builder = builder.data_path(dir.path());
     }
+    if let Some(fault) = &spec.fault {
+        let mut options = storage::RegolithStoreOptions::default();
+        options.engine = options.engine.env(fault.clone());
+        builder = builder.with_regolith_options(options);
+    }
     // A node that takes access hooks needs a transport for them, so a node
-    // with a refused read runs pinc even when it is not networked.
-    if spec.network || spec.refused_reads.is_some() || spec.accept_truncate.is_some() {
+    // with a refused read or a write validator runs pinc even when it is not
+    // networked.
+    let write_validator = spec
+        .accept_truncate
+        .map(|accept| {
+            Arc::new(crate::truncate_validator::TruncateValidator::new(
+                accept,
+                &spec.expected_truncate_filters,
+            )) as Arc<dyn query::access_hooks::WriteValidator>
+        })
+        .or_else(|| spec.write_validator.clone());
+    if spec.network || spec.refused_reads.is_some() || write_validator.is_some() {
         builder = pinc_transport(builder, spec, listen);
     }
     if let Some(config) = http {
@@ -426,20 +448,17 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
     } else if let Some((ttl, tick)) = spec.txn_ttl {
         builder = builder.with_transaction_idle_timeout(ttl, tick);
     }
-    let mut hooks = defra_node::AccessHooks::default();
-    if let Some(collection) = &spec.refused_reads {
-        let validator = crate::refused_reads::RefusedReads::new(collection.clone());
-        hooks = hooks.with_read_validator(Arc::new(validator));
-    }
-    if let Some(accept) = spec.accept_truncate {
-        hooks = hooks.with_write_validator(Arc::new(
-            crate::truncate_validator::TruncateValidator::new(
-                accept,
-                &spec.expected_truncate_filters,
-            ),
-        ));
-    }
-    if spec.refused_reads.is_some() || spec.accept_truncate.is_some() {
+    // `with_access_hooks` replaces the hooks it holds, so a node that both
+    // refuses reads and validates writes gets both validators on one value.
+    if spec.refused_reads.is_some() || write_validator.is_some() {
+        let mut hooks = defra_node::AccessHooks::default();
+        if let Some(collection) = &spec.refused_reads {
+            let validator = crate::refused_reads::RefusedReads::new(collection.clone());
+            hooks = hooks.with_read_validator(Arc::new(validator));
+        }
+        if let Some(validator) = write_validator {
+            hooks = hooks.with_write_validator(validator);
+        }
         builder = builder.with_access_hooks(hooks);
     }
     if let Some(retries) = spec.max_txn_retries {

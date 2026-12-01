@@ -6,6 +6,7 @@ use axum::{
     Json,
 };
 use db::Error as DbError;
+use defra_core::CommitOutcome;
 use query::error::{QueryError, TransactionError};
 use query::executor::TXN_CONFLICT_MESSAGE;
 use query::rest::RestError;
@@ -72,17 +73,30 @@ pub enum HttpError {
     #[error("{0}")]
     DocumentDeleted(String),
 
-    /// A write the server knows it did not apply.
+    /// A write failure whose commit outcome the server decided: the typed
+    /// outcome, not the variant's own mapping, decides the wire value.
     #[error("{0}")]
-    WriteAborted(Box<HttpError>),
+    Commit(Box<HttpError>, CommitOutcome),
 }
 
 impl HttpError {
-    /// Mark a write refusal whose commit the server knows did not run.
+    /// Mark a write refusal whose commit the server knows did not run. Full
+    /// storage and an internal failure may follow a commit, and a failure
+    /// whose commit already decided its outcome keeps it.
     pub(crate) fn write_aborted(self) -> Self {
         match self {
-            Self::StorageFull(_) | Self::Internal(_) | Self::WriteAborted(_) => self,
-            other => Self::WriteAborted(Box::new(other)),
+            Self::StorageFull(_) | Self::Internal(_) | Self::Commit(..) => self,
+            other => other.with_commit_outcome(CommitOutcome::NotCommitted),
+        }
+    }
+
+    /// Mark a write failure with the outcome its commit decided. A typed
+    /// outcome wins over the variant's own mapping, so a commit failure is
+    /// classified once, where it was decided.
+    pub(crate) fn with_commit_outcome(self, outcome: CommitOutcome) -> Self {
+        match (self, outcome) {
+            (Self::Commit(inner, _), outcome) => Self::Commit(inner, outcome),
+            (other, outcome) => Self::Commit(Box::new(other), outcome),
         }
     }
 }
@@ -142,9 +156,12 @@ impl HttpError {
             HttpError::Refused { message, .. } => (StatusCode::BAD_REQUEST, message.clone()),
             HttpError::DocumentAlreadyExists(msg) => (StatusCode::CONFLICT, msg.clone()),
             HttpError::DocumentDeleted(msg) => (StatusCode::BAD_REQUEST, msg.clone()),
-            HttpError::WriteAborted(inner) => {
+            // A carried outcome wins over the variant's mapping: it was
+            // decided where the commit answered
+            // (`defra.txn.commit_outcome`).
+            HttpError::Commit(inner, outcome) => {
                 let (status, message, code, _) = inner.wire_parts();
-                return (status, message, code, Some(WriteOutcome::Aborted));
+                return (status, message, code, WriteOutcome::of_commit(*outcome));
             }
         };
 
@@ -401,15 +418,20 @@ impl From<DbError> for HttpError {
 }
 
 impl From<TransactionError> for HttpError {
+    /// A transaction error that ended a commit carries its typed outcome; it
+    /// decides the wire value, so a commit failure is classified once, where
+    /// the commit answered (`defra.txn.commit_outcome`). Every other variant
+    /// keeps the status its own kind names.
     fn from(err: TransactionError) -> Self {
+        let outcome = err.commit_outcome();
         let message = err.to_string();
-
-        match err {
+        let mapped = match err {
             TransactionError::NotFound(_) => HttpError::NotFound(message),
             TransactionError::AlreadyFinalized(_) => HttpError::Conflict(message),
-            TransactionError::Execution(message) | TransactionError::Operation(message) => {
-                http_error_from_backend_message(message)
-            }
+            TransactionError::Execution(message)
+            | TransactionError::CommitRefused(message)
+            | TransactionError::CommitUncertain(message)
+            | TransactionError::Operation(message) => http_error_from_backend_message(message),
             TransactionError::Storage(cause) if cause.is_storage_full() => {
                 HttpError::StorageFull(message)
             }
@@ -420,6 +442,10 @@ impl From<TransactionError> for HttpError {
             }
             TransactionError::NotSupported(_) => HttpError::BadRequest(message),
             TransactionError::UnsupportedFieldType(refusals) => collection_refused(refusals.into()),
+        };
+        match outcome.map(WriteOutcome::of_commit) {
+            Some(Some(_)) => mapped.with_commit_outcome(outcome.expect("checked above")),
+            _ => mapped,
         }
     }
 }
@@ -779,6 +805,37 @@ mod storage_failure_tests {
         assert_eq!(body["outcome"], "indeterminate", "{body}");
         let (_, body) = wire(HttpError::Internal("worker failed".into()).write_aborted());
         assert!(body.get("outcome").is_none(), "{body}");
+    }
+
+    /// A commit failure carries its typed outcome, which decides the wire
+    /// value instead of the variant's own mapping: `aborted` for a refusal,
+    /// `indeterminate` for a storage failure at commit
+    /// (`defra.txn.commit_outcome`).
+    #[test]
+    fn a_carried_commit_outcome_wins_over_the_variant_mapping() {
+        let (status, body) = wire(
+            HttpError::from(TransactionError::Storage(storage::Error::Backend(
+                "commit failed".into(),
+            )))
+            .with_commit_outcome(CommitOutcome::Indeterminate),
+        );
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body["outcome"], "indeterminate", "{body}");
+        let (status, body) = wire(
+            HttpError::from(TransactionError::conflict("lost"))
+                .with_commit_outcome(CommitOutcome::NotCommitted),
+        );
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["outcome"], "aborted", "{body}");
+    }
+
+    /// A unique refusal decided before any commit keeps `aborted`, the class
+    /// #3587's variant mapping gave it.
+    #[test]
+    fn a_pre_commit_unique_refusal_is_aborted() {
+        let (status, body) = wire(HttpError::UniqueViolation(VIOLATION.into()).write_aborted());
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["outcome"], "aborted", "{body}");
     }
 }
 

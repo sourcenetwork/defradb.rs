@@ -36,7 +36,7 @@ impl HttpClient {
         let response = self
             .send(Method::DELETE, &path, &[], Some(body), txn)
             .await?;
-        Ok(response.json().await?)
+        response.json().await
     }
 
     /// Delete one or more collections by name via Go-compatible

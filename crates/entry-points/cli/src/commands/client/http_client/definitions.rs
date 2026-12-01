@@ -1,6 +1,6 @@
 //! Collection definitions and lenses over Go's HTTP API.
 
-use net::http::{Method, Response};
+use net::http::Method;
 use schema::{CollectionSelector, CollectionVersion};
 use serde_json::{json, Map, Value};
 
@@ -85,12 +85,12 @@ impl HttpClient {
         let response = self
             .send(Method::GET, "collections", &query, None, txn)
             .await?;
-        Ok(response.json().await?)
+        response.json().await
     }
 }
 
 /// The `lensId` of Go's set-migration and add-lens answers.
-async fn lens_id(response: Response) -> Result<String> {
+async fn lens_id(response: super::Answer) -> Result<String> {
     let body: Value = response.json().await?;
     body.get("lensId")
         .and_then(Value::as_str)

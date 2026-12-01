@@ -156,6 +156,7 @@ fn new_write_survives_a_kill() -> Vec<ActionInstance<Actions>> {
 
 #[test]
 #[mantra_macros::req_test("defra.txn.crash_recovery.committed")]
+#[mantra_macros::req_test("defra.txn.commit_outcome.committed")]
 fn a_commit_answered_success_survives_a_kill() {
     let mut actions = two_users_in_a_transaction();
     actions.push(TxnCommit::default().into());
