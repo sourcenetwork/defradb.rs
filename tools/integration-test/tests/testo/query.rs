@@ -51,6 +51,7 @@ mod relation_field_args;
 mod relation_order_with_filter;
 mod schema_descriptions;
 mod subscription_introspection;
+mod variable_positions;
 mod inline_array {
     mod simple;
     mod with_average;

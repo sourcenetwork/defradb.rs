@@ -191,12 +191,32 @@ where
         delegation: Option<DelegatedAuthority>,
     ) -> Turned {
         let variables = convert_variables(&request.variables);
+        let parsed = if parsed.is_none() && request.parsed.is_none() && request.query.contains('$')
+        {
+            let provider = match turn.context() {
+                Ok(context) => context.collection_provider(),
+                Err(error) => return Turned::Done(QueryResponse::error(error.to_string())),
+            };
+            let mut validation_runner = self.scoped_runner(self.acp.clone());
+            if let Some(provider) = provider {
+                validation_runner.collection_provider = provider;
+            }
+            validation_runner
+                .checked_operation(&request, variables.as_ref())
+                .await
+        } else {
+            parsed.map_or_else(
+                || request.operation(variables.as_ref(), self.query_limits),
+                Ok,
+            )
+        };
         let parsed = match parsed {
-            Some(parsed) => parsed,
-            None => match request.operation(variables.as_ref(), self.query_limits) {
-                Ok(parsed) => parsed,
-                Err(error) => return Turned::Done(request_error(&error, true)),
-            },
+            Ok(parsed) => parsed,
+            Err(error) => {
+                return Turned::Done(QueryResponse::error(QueryResponseError::from_query_error(
+                    error,
+                )));
+            }
         };
         let statement = !turn.is_readonly()
             && matches!(&parsed, ParsedOperation::Mutation { explain: None, .. });

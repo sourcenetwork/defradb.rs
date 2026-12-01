@@ -28,7 +28,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             return Ok(None);
         }
         let variables = super::executor::convert_variables(&request.variables);
-        let parsed = request.operation(variables.as_ref(), self.query_limits)?;
+        let parsed = self.checked_operation(request, variables.as_ref()).await?;
         let ParsedOperation::Mutation {
             mutations, explain, ..
         } = &parsed
