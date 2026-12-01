@@ -48,6 +48,22 @@ pub struct AcpPolicy {
     pub creation_time: Option<String>,
 }
 
+/// A document relationship request in Go's field names, which both servers
+/// read.
+fn doc_relationship_body(
+    collection: &str,
+    doc_id: &str,
+    relation: &str,
+    actor: &str,
+) -> Result<String> {
+    Ok(serde_json::to_string(&serde_json::json!({
+        "CollectionName": collection,
+        "DocID": doc_id,
+        "Relation": relation,
+        "TargetActor": actor,
+    }))?)
+}
+
 /// NAC relationship request
 #[derive(Debug, Serialize)]
 pub struct NacRelationshipRequest {
@@ -113,12 +129,7 @@ impl HttpClient {
         actor: &str,
         txn: Option<&str>,
     ) -> Result<JsonValue> {
-        let body = serde_json::to_string(&serde_json::json!({
-            "collection": collection,
-            "docID": doc_id,
-            "relation": relation,
-            "actor": actor,
-        }))?;
+        let body = doc_relationship_body(collection, doc_id, relation, actor)?;
         if txn.is_none() {
             let url = format!("{}/api/v0/acp/document/relationship", self.base_url);
             return self.request_json("POST", &url, Some(&body)).await;
@@ -143,12 +154,7 @@ impl HttpClient {
         actor: &str,
         txn: Option<&str>,
     ) -> Result<JsonValue> {
-        let body = serde_json::to_string(&serde_json::json!({
-            "collection": collection,
-            "docID": doc_id,
-            "relation": relation,
-            "actor": actor,
-        }))?;
+        let body = doc_relationship_body(collection, doc_id, relation, actor)?;
         if txn.is_none() {
             let url = format!("{}/api/v0/acp/document/relationship", self.base_url);
             return self.request_json("DELETE", &url, Some(&body)).await;
