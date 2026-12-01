@@ -41,8 +41,8 @@ fn txn_patch_collection_with_commit_succeeds() {
             .into(),
             Request {
                 txn: Some(0),
-                request: "{ Users { email } }".into(),
-                expected_data: json!({ "Users": [] }),
+                request: "{ Users { name } }".into(),
+                expected_error: Some(r#"Cannot query field "name" on type "Users"."#.into()),
                 ..Default::default()
             }
             .into(),
@@ -62,6 +62,51 @@ fn txn_patch_collection_with_commit_succeeds() {
                 "#
                 .into(),
                 expected_error: Some(r#"Cannot query field "name" on type "Users"."#.into()),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("go.txn.definitions.commit-visible")]
+fn txn_patch_collection_added_in_the_same_transaction_is_visible() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            TxnBegin::default().into(),
+            AddCollection {
+                txn: Some(0),
+                sdl: "type Users { name: String }".into(),
+                ..Default::default()
+            }
+            .into(),
+            PatchCollection {
+                txn: Some(0),
+                patch:
+                    r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"email","Kind":11}}]"#
+                        .into(),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                txn: Some(0),
+                request: "{ Users { name email } }".into(),
+                expected_data: json!({ "Users": [] }),
+                ..Default::default()
+            }
+            .into(),
+            TxnCommit {
+                txn: 0,
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "{ Users { name email } }".into(),
+                expected_data: json!({ "Users": [] }),
                 ..Default::default()
             }
             .into(),
@@ -207,7 +252,12 @@ fn txn_failed_patch_rolls_back_only_its_own_changes() {
 
     TestCase {
         id: integration_test::scenario_id!(),
-        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp]),
+        client_types: Some(&[
+            ClientType::InProcess,
+            ClientType::RustHttp,
+            ClientType::GoHttp,
+            ClientType::Cli,
+        ]),
         actions: vec![
             AddCollection {
                 sdl: "type Users { name: String } type Empty { value: String }".into(),

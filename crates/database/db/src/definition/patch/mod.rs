@@ -245,9 +245,7 @@ where
             self.settle_owed_reindexes_after_commit().await;
         }
         for deleted in deleted {
-            if let Err(error) = self.after_version_deleted(deleted) {
-                tracing::error!(%error, "Could not finish deletion of a committed collection version");
-            }
+            self.after_version_deleted(deleted);
         }
         for stored in stored {
             self.after_version_stored(stored).await;

@@ -418,7 +418,7 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                         cache
                     });
                     for collection_id in &removed_collection_ids {
-                        let _ = db.forbid_collection_id(collection_id);
+                        db.forbid_collection_id(collection_id);
                     }
                 })))?;
 

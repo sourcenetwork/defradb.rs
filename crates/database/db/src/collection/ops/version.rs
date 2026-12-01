@@ -393,7 +393,8 @@ impl<S: Store> crate::database::DB<S> {
         txn.commit().await?;
         deleted
             .iter()
-            .try_for_each(|deleted| self.after_version_deleted(deleted))
+            .for_each(|deleted| self.after_version_deleted(deleted));
+        Ok(())
     }
 
     /// [`Self::delete_collection_version_as`]'s reads and writes, in `txn`.
@@ -543,9 +544,9 @@ impl<S: Store> crate::database::DB<S> {
     /// The in-memory follow-up to a committed version deletion: a collection
     /// with no version left is forbidden and its vector codes evicted. The
     /// cache entry is removed by the deletion's commit callback.
-    pub(crate) fn after_version_deleted(&self, deleted: &DeletedVersion) -> Result<()> {
+    pub(crate) fn after_version_deleted(&self, deleted: &DeletedVersion) {
         if deleted.is_last_local_version {
-            self.forbid_collection_id(&deleted.collection_id)?;
+            self.forbid_collection_id(&deleted.collection_id);
             self.vector_codes.evict_collection(deleted.root_id);
         }
         tracing::info!(
@@ -553,7 +554,6 @@ impl<S: Store> crate::database::DB<S> {
             collection_name = %deleted.name,
             "Deleted collection version"
         );
-        Ok(())
     }
 
     /// [`Self::delete_collection_versions_batch_as`] in [`defra_core::RequestContext::ambient`].
@@ -587,7 +587,8 @@ impl<S: Store> crate::database::DB<S> {
         txn.commit().await?;
         deleted
             .iter()
-            .try_for_each(|deleted| self.after_version_deleted(deleted))
+            .for_each(|deleted| self.after_version_deleted(deleted));
+        Ok(())
     }
 
     /// [`Self::delete_collection_versions_batch_as`]'s reads and writes, in

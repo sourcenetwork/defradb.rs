@@ -96,4 +96,21 @@ mod tests {
         assert_eq!(committed["gql"]["data"], json!({"Account": []}));
         client.close().await.unwrap();
     }
+
+    #[wasm_bindgen_test]
+    async fn browser_lists_lenses_inside_a_transaction() {
+        use crate::client::DefraClient;
+
+        let config = js_sys::JSON::parse(
+            &json!({"dbName": format!("txn-list-lenses-{}", js_sys::Date::now())}).to_string(),
+        )
+        .unwrap();
+        let mut client = DefraClient::create(config).await.unwrap();
+        let txn = client.txn_begin(false).await.unwrap();
+        let listed = client.list_lenses(Some(txn.clone())).await.unwrap();
+        let listed: serde_json::Value = crate::bindings::from_js(listed).unwrap();
+        assert_eq!(listed, json!({}));
+        client.txn_discard(&txn).await.unwrap();
+        client.close().await.unwrap();
+    }
 }

@@ -13,14 +13,15 @@
 \*     its writes stay private until the caller commits.
 \*   - A request with no transaction runs on its own (autocommit) and its
 \*     writes reach the shared store at once.
-\*   - A failed patch rolls back its statement and leaves earlier writes alone.
+\*   - A failed patch or set-active statement rolls back and leaves earlier
+\*     writes alone.
 \*
 \* What must never happen:
 \*   1. A caller without the permission changes anything. (INV_NoEffectWithoutPermission)
 \*   2. A request that names a transaction writes straight to the shared
 \*      store, outside its transaction: the bug the HTTP patch handler had
 \*      when it ignored the transaction header. (INV_TxnNeverAutocommits)
-\*   3. A failed patch leaves writes behind. (INV_FailedStatementRollsBack)
+\*   3. A failed statement leaves writes behind. (INV_FailedStatementRollsBack)
 \*
 \* The Rust code this models:
 \*   - NodeCore's patch_collection, set_active_collection_version,
@@ -46,8 +47,8 @@ CONSTANTS
 
 \* A request carries no transaction when its txn is NoTxn.
 NoTxn == "none"
-\* The operations: a patch, and every other write-shaped operation as one.
-Ops == {"patch", "other"}
+\* The operations with statement savepoints, and every other write as one.
+Ops == {"patch", "setActive", "other"}
 
 VARIABLES
   store,     \* the writes that reached the shared store: <<caller, op>> pairs
@@ -87,15 +88,15 @@ Request(c, op, t, fails) ==
        THEN /\ store' = store \cup {<<c, op>>}
             /\ leaked' = (leaked \/ t # NoTxn)                \* a named transaction was bypassed
             /\ UNCHANGED <<private, keptFailed>>
-     ELSE IF fails /\ Bug # "KeepFailed"
+     ELSE IF fails /\ (Bug = "None" \/ (Bug = "KeepFailedSetActive" /\ op # "setActive"))
        THEN UNCHANGED <<store, private, leaked, keptFailed>>           \* roll back the failed statement
      ELSE /\ private' = [private EXCEPT ![t] = @ \cup {<<c, op>>}]  \* held by its transaction
           /\ keptFailed' = (keptFailed \/ fails)           \* remember a failed write that escaped rollback
           /\ UNCHANGED <<store, leaked>>
 
-\* Failed statements are modeled for patches in explicit transactions.
+\* Failed patch and set-active statements run in explicit transactions.
 Next == \E c \in Callers, op \in Ops, t \in Txns \cup {NoTxn}, fails \in BOOLEAN :
-  /\ (fails => op = "patch" /\ t # NoTxn)
+  /\ (fails => op \in {"patch", "setActive"} /\ t # NoTxn)
   /\ Request(c, op, t, fails)
 
 Spec == Init /\ [][Next]_vars
@@ -109,6 +110,6 @@ INV_NoEffectWithoutPermission ==
 \* the shared store directly.
 INV_TxnNeverAutocommits == ~leaked
 
-\* A failed patch leaves none of its writes in the enclosing transaction.
+\* A failed statement leaves none of its writes in the enclosing transaction.
 INV_FailedStatementRollsBack == ~keptFailed
 ====
