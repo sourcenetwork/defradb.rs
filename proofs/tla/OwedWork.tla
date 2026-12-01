@@ -17,9 +17,17 @@
 \*
 \* A failed target waits: plain requests leave it alone, so it does not fail
 \* again on every write. Its retry timer, armed when it fails and never pushed
-\* back, or the sweep, whichever comes first, tries it again. How long the
-\* retry waits (doubling, capped, jittered) is in OwedBackoff.lean; here the
-\* timer is simply due at some point.
+\* back, or the sweep, whichever comes first, tries it again. Time is counted
+\* in ticks here. A failing target's first retry waits one tick, each later one
+\* twice as long as the one before, never longer than the sweep's interval, and
+\* the target goes back to one tick once it drains. So a target that keeps
+\* failing is retried again and again, whether or not anyone asks for it. Its
+\* timer starts when the pass that failed it ends, as the task starts it then.
+\* The exact waits and their jitter are in OwedBackoff.lean.
+\*
+\* A tick is long next to one poll of the task (the first wait is at least an
+\* eighth of a second), so an idle task that has a reason to wake does so
+\* before the next tick. A pass may take any number of ticks.
 \*
 \* Who acts: a hot target written all the time; a quiet target written by a
 \* purge and by a batch update, whose turn can fail once; a poison target
@@ -44,7 +52,8 @@
 \* A turn that does some items but leaves one owed because it fails is kept
 \* for the retry and the sweep without a wake, as a failed target is here.
 \* Requests still do the target's other items and skip that one; each retry
-\* and sweep tries it again.
+\* and sweep tries it again. What the task remembers about each item is in
+\* OwedHealth.tla.
 \*
 \* The task also keeps, per target, how many entries its next page takes: it
 \* grows while pages come back full and shrinks once the backlog is gone or a
@@ -67,7 +76,9 @@
 \*   crates/database/db/src/owed/start.rs     DB::start_owed_work, DB::run_owed_work, Lane::run
 \*                                            (the fixed sweep deadline)
 \*   crates/database/db/src/owed/health.rs    Health::backing_off, Health::arm (a pending
-\*                                            retry is never pushed back), Health::fired
+\*                                            retry is never pushed back), Health::fired,
+\*                                            Health::ran (a clean target's wait starts over)
+\*   crates/database/db/src/owed/backoff.rs   full (doubled per retry in a row, capped)
 \*   crates/database/db/src/owed/requests.rs  Requests::request, defer, take (a set: queue below)
 \*   crates/database/db/src/owed/status.rs    status (requests, draining and failing targets)
 \*   crates/database/db/src/owed/note.rs      owe and Asks (the first owe of a target asks
@@ -83,6 +94,7 @@ CONSTANTS
   Hot,           \* the target a steady stream of writes keeps owing
   Quiet,         \* the target a purge and a batch update owe; its turn may fail once
   Interval,      \* how many ticks pass before the sweep is due
+  Attempts,      \* how many attempts the batch update may make, at most two
   Isolate,       \* "On": a failing target leaves the rest of the pass alone | "Off": the pass stops there
   KeepFailed,    \* "On": a failed target is kept for later | "Off": its request is dropped
   Requeue,       \* "On": a target with work left after its turn asks again | "Off": it does not
@@ -91,6 +103,7 @@ CONSTANTS
   SweepFirst,    \* "On": a due sweep wins over a stored request | "Off": either may win
   AskOnce,       \* "PerTxn": a batch asks once per attempt | "PerDoc": once per item | "Shared": its note outlives the attempt
   Retry,         \* "On": a failed target arms a retry timer | "Off": only the sweep tries it again
+  Waits,         \* "Backoff": a retry waits, longer each time in a row | "None": it is due at once
   FailedWaits,   \* "On": a plain request leaves a failed target alone | "Off": it tries it again
   RetryFirst,    \* "On": a due retry wins over a stored request | "Off": either may win
   StatusPass     \* "On": the status counts the targets a running pass took | "Off": it forgets them
@@ -102,6 +115,8 @@ Targets == {Poison, Hot, Quiet}
 ASSUME Poison < Hot /\ Hot < Quiet
 \* The sweep needs at least two ticks, so a pass can come between them.
 ASSUME Interval \in Nat /\ Interval >= 2
+\* Two attempts of the batch are enough to explore: one aborts, one runs again.
+ASSUME Attempts \in 0..2
 \* Each switch takes one of its values.
 ASSUME Isolate \in {"On", "Off"}
 ASSUME KeepFailed \in {"On", "Off"}
@@ -111,6 +126,7 @@ ASSUME SweepTimer \in {"Fixed", "Rearm", "None"}
 ASSUME SweepFirst \in {"On", "Off"}
 ASSUME AskOnce \in {"PerTxn", "PerDoc", "Shared"}
 ASSUME Retry \in {"On", "Off"}
+ASSUME Waits \in {"Backoff", "None"}
 ASSUME FailedWaits \in {"On", "Off"}
 ASSUME RetryFirst \in {"On", "Off"}
 ASSUME StatusPass \in {"On", "Off"}
@@ -120,9 +136,10 @@ VARIABLES
   queue,     \* the targets asked for that no pass has taken yet
   permit,    \* whether a wake is stored for the task (it holds at most one)
   failed,    \* the targets whose last turn failed
-  armed,     \* the targets with a retry timer running
-  ripe,      \* the targets whose retry timer ran out and wait for the task
-  spent,     \* the targets retried since the last request or sweep pass
+  armed,     \* the targets with a retry timer, running or run out
+  left,      \* ticks until each target's retry timer runs out
+  level,     \* retries armed for each target since it last drained, up to the one that waits longest
+  starting,  \* the targets whose retry timer starts when the running pass ends
   timer,     \* ticks since the sweep was armed
   pc,        \* the task: "Wait" (asleep) or "Pass" (running a pass)
   todo,      \* the targets the running pass has still to visit
@@ -139,7 +156,7 @@ VARIABLES
   crashed    \* whether the one crash happened
 
 \* Every variable, for stuttering and fairness.
-vars == <<owed, queue, permit, failed, armed, ripe, spent, timer, pc, todo, taken, scope, early,
+vars == <<owed, queue, permit, failed, armed, left, level, starting, timer, pc, todo, taken, scope, early,
           flaky, purged, tx, tries, docs, asks, noted, crashed>>
 
 \* The batch's variables, for the steps that leave them alone.
@@ -149,13 +166,24 @@ batch == <<tx, tries, docs, asks, noted>>
 task == <<pc, todo, taken, scope, early>>
 
 \* The retry timers, for the steps that leave them alone.
-retries == <<armed, ripe, spent>>
+retries == <<armed, left, level, starting>>
 
 \* The first target of a set in the task's order.
 First(S) == CHOOSE i \in S : \A j \in S : i <= j
 
 \* The sweep is due: the timer ran out, if there is a sweep at all.
 Due == SweepTimer /= "None" /\ timer = Interval
+
+\* The level from which a retry waits as long as it ever does: the first n
+\* whose doubled wait reaches the sweep's interval.
+Top == CHOOSE n \in 1..Interval : 2^(n - 1) >= Interval /\ \A m \in 1..(n - 1) : 2^(m - 1) < Interval
+
+\* How many ticks a retry of level n waits: one, doubled per level, capped at
+\* the interval, unless the bug makes it due at once.
+Wait(n) == IF Waits = "None" THEN 0 ELSE IF 2^(n - 1) < Interval THEN 2^(n - 1) ELSE Interval
+
+\* The targets whose retry timer ran out and waits for the task.
+Ripe == {i \in armed : left[i] = 0}
 
 \* One more turn of work for target i, capped at 2.
 Owe(i) == owed' = [owed EXCEPT ![i] = IF @ < 2 THEN @ + 1 ELSE @]
@@ -171,8 +199,9 @@ TypeOK ==
   /\ permit \in BOOLEAN                  \* the stored wake
   /\ failed \subseteq Targets            \* failures
   /\ armed \subseteq Targets             \* retry timers
-  /\ ripe \subseteq Targets              \* retry timers that ran out
-  /\ spent \subseteq Targets             \* targets retried since the last request or sweep
+  /\ left \in [Targets -> 0..Interval]   \* ticks each has to go
+  /\ level \in [Targets -> 0..Top]       \* retries in a row
+  /\ starting \subseteq Targets          \* timers the pass is about to start
   /\ timer \in 0..Interval               \* the sweep timer
   /\ pc \in {"Wait", "Pass"}             \* the task's step
   /\ todo \subseteq Targets              \* the pass's work
@@ -191,9 +220,9 @@ Init ==
   /\ queue = {}                          \* nobody asked yet
   /\ permit = FALSE                      \* no wake stored
   /\ failed = {}                         \* nothing failed yet
-  /\ armed = {}                          \* no retry timer yet
-  /\ ripe = {}                           \* and none ran out
-  /\ spent = {}                          \* and nothing was retried
+  /\ armed = {} /\ starting = {}         \* no retry timer yet, none about to start
+  /\ left = [i \in Targets |-> 0]        \* so none has ticks to go
+  /\ level = [i \in Targets |-> 0]       \* and nothing was retried
   /\ timer = 0                           \* the sweep was just armed
   /\ pc = "Pass"                         \* the settle at open runs first
   /\ todo = Targets                      \* it visits every target
@@ -227,7 +256,7 @@ Purge ==
 \* A batch update on the quiet collection starts an attempt: a fresh manager,
 \* so a fresh note, unless the bug keeps the note across attempts.
 BatchBegin ==
-  /\ tx = "Idle" /\ tries < 2           \* an abort and one more try are enough to explore
+  /\ tx = "Idle" /\ tries < Attempts    \* attempts left
   /\ tx' = "Open" /\ tries' = tries + 1 \* the attempt opens
   /\ docs' = 0 /\ asks' = 0              \* nothing owed or asked yet
   /\ noted' = IF AskOnce = "Shared" THEN noted ELSE FALSE   \* the bug: the note survives
@@ -260,13 +289,6 @@ BatchAbort ==
   /\ tx' = "Idle" /\ docs' = 0 /\ asks' = 0   \* nothing it did stays
   /\ UNCHANGED <<owed, queue, permit, failed, retries, timer, task, flaky, purged, tries, noted, crashed>>
 
-\* Time passes toward the sweep.
-Tick ==
-  /\ SweepTimer /= "None"                \* there is a timer to run
-  /\ timer < Interval                    \* it has not run out
-  /\ timer' = timer + 1
-  /\ UNCHANGED <<owed, queue, permit, failed, retries, task, flaky, purged, batch, crashed>>
-
 \* The task wakes for the sweep: every target, and the requests too.
 WakeSweep ==
   /\ pc = "Wait"                         \* asleep
@@ -276,54 +298,51 @@ WakeSweep ==
   /\ taken' = queue                      \* it takes the requests with it
   /\ queue' = {}                         \* so they leave the request set
   /\ timer' = 0                          \* the sweep is armed again
-  /\ spent' = {}                         \* every target gets a retry again
-  /\ UNCHANGED <<owed, permit, failed, armed, ripe, early, flaky, purged, batch, crashed>>
-
-\* Target i's retry timer runs out, whatever the task is doing. Each retry
-\* of a target waits twice as long as the one before, so the model lets a
-\* target's timer run out only once between two request or sweep passes: a
-\* failing target cannot hold the requests off with back to back retries.
-Ripen(i) ==
-  /\ i \in armed                         \* its timer is running
-  /\ i \notin spent                      \* and it was not just retried
-  /\ armed' = armed \ {i}                \* the timer stops
-  /\ ripe' = ripe \cup {i}               \* waiting for the task to notice
-  /\ UNCHANGED <<owed, queue, permit, failed, spent, timer, task, flaky, purged, batch, crashed>>
+  /\ UNCHANGED <<owed, permit, failed, retries, early, flaky, purged, batch, crashed>>
 
 \* The task wakes for target i's due retry and retries that one target.
 WakeRetry(i) ==
   /\ pc = "Wait"                         \* asleep
-  /\ i \in ripe                          \* its retry is due
+  /\ i \in Ripe                          \* its retry is due
   /\ SweepFirst = "On" => ~Due           \* a due sweep goes first when the guard is on
-  /\ ripe' = ripe \ {i}                  \* the timer is spent
-  /\ spent' = spent \cup {i}             \* and the target was just retried
+  /\ armed' = armed \ {i}                \* the timer is spent
   /\ pc' = "Pass" /\ scope' = "Retry"    \* a retry pass starts
   /\ todo' = {i}                         \* it visits that target only
   /\ taken' = queue \cap {i}             \* it takes that target's request, if there is one
   /\ queue' = queue \ {i}                \* so a commit after this asks afresh
-  /\ UNCHANGED <<owed, permit, failed, armed, timer, early, flaky, purged, batch, crashed>>
+  /\ UNCHANGED <<owed, permit, failed, left, level, starting, timer, early, flaky, purged, batch, crashed>>
 
 \* The task wakes for a request and takes every target asked for.
 WakeRequest ==
   /\ pc = "Wait"                         \* asleep
   /\ permit                              \* a wake is stored
   /\ SweepFirst = "On" => ~Due           \* a due sweep goes first when the guard is on
-  /\ RetryFirst = "On" => ripe = {}      \* and so do due retries
+  /\ RetryFirst = "On" => Ripe = {}      \* and so do due retries
   /\ pc' = "Pass" /\ scope' = "Request"  \* a request pass starts
   /\ todo' = queue                       \* it visits what was asked for
   /\ taken' = queue                      \* the status keeps counting those
   /\ queue' = {} /\ permit' = FALSE      \* the requests and the wake are taken
   /\ timer' = IF SweepTimer = "Rearm" THEN 0 ELSE timer   \* the bug: a pass pushes the sweep back
-  /\ spent' = {}                         \* every target gets a retry again
-  /\ UNCHANGED <<owed, failed, armed, ripe, early, flaky, purged, batch, crashed>>
+  /\ UNCHANGED <<owed, failed, retries, early, flaky, purged, batch, crashed>>
+
+\* Time passes: every running timer comes a tick closer. The task wakes before
+\* that when it can, and a timer the running pass arms starts only at its end.
+Tick ==
+  /\ pc = "Wait" => ~(Due \/ permit \/ Ripe /= {})
+                                         \* an idle task with a reason to wake wakes first
+  /\ \/ SweepTimer /= "None" /\ timer < Interval   \* the sweep has ticks to go,
+     \/ \E i \in armed : left[i] > 0     \* or a retry has
+  /\ timer' = IF SweepTimer /= "None" /\ timer < Interval THEN timer + 1 ELSE timer   \* the sweep comes closer
+  /\ left' = [i \in Targets |-> IF i \in armed /\ left[i] > 0 THEN left[i] - 1 ELSE left[i]]   \* so does each retry
+  /\ UNCHANGED <<owed, queue, permit, failed, armed, level, starting, task, flaky, purged, batch, crashed>>
 
 \* A turn of target i runs in this pass: always on a sweep or a retry, and on
 \* a request only if i is not failing, unless the bug lets it.
 Runs(i) == scope /= "Request" \/ i \notin failed \/ FailedWaits = "Off"
 
-\* The retry timers after target i fails: one more if retries are on, unless
-\* one is already running or due for it, which is never pushed back.
-ArmFor(i) == IF Retry = "On" /\ i \notin ripe THEN armed \cup {i} ELSE armed
+\* Whether a failure of target i arms a retry timer: one that is running or
+\* due is left as it is, never pushed back.
+Arms(i) == Retry = "On" /\ i \notin armed
 
 \* The pass visits its next target.
 Visit ==
@@ -334,18 +353,20 @@ Visit ==
      /\ \/ /\ ~Runs(i)                   \* a failed target waits for its retry or the sweep
            /\ queue' = queue \cup {i}    \* it is kept, without a wake
            /\ todo' = todo \ {i}         \* the pass moves on
-           /\ UNCHANGED <<owed, permit, failed, armed, flaky>>
+           /\ UNCHANGED <<owed, permit, failed, level, starting, flaky>>
         \/ /\ Runs(i)                    \* its turn runs
            /\ owed[i] = 0                \* and finds nothing owed
            /\ failed' = failed \ {i}     \* that counts as a success
+           /\ level' = [level EXCEPT ![i] = 0]   \* so its next failure waits a tick again
            /\ todo' = todo \ {i}         \* the pass moves on
-           /\ UNCHANGED <<owed, queue, permit, armed, flaky>>
+           /\ UNCHANGED <<owed, queue, permit, starting, flaky>>
         \/ /\ Runs(i)                    \* its turn runs
            /\ owed[i] > 0                \* with work to do
            /\ i = Poison \/ (i = Quiet /\ flaky)   \* and fails
            /\ flaky' = IF i = Quiet THEN FALSE ELSE flaky   \* the quiet target fails once only
            /\ failed' = failed \cup {i}  \* the failure is remembered
-           /\ armed' = ArmFor(i)         \* and its retry timer runs (a running one stays as it is)
+           /\ starting' = IF Arms(i) THEN starting \cup {i} ELSE starting   \* its retry timer is to start
+           /\ level' = IF Arms(i) THEN [level EXCEPT ![i] = IF @ < Top THEN @ + 1 ELSE @] ELSE level   \* and waits longer
            /\ queue' = IF KeepFailed = "On" THEN queue \cup {i} ELSE queue   \* kept for later, without a wake
            /\ todo' = IF Isolate = "On" THEN todo \ {i} ELSE {}   \* the bug: the rest of the pass is dropped
            /\ UNCHANGED <<owed, permit>>
@@ -354,19 +375,23 @@ Visit ==
            /\ ~(i = Quiet /\ flaky)      \* and does not fail
            /\ owed' = [owed EXCEPT ![i] = @ - 1]   \* one turn of work is done
            /\ failed' = failed \ {i}     \* it drains again
+           /\ level' = [level EXCEPT ![i] = 0]   \* so its next failure waits a tick again
            /\ IF owed[i] > 1 /\ Requeue = "On"
               THEN queue' = queue \cup {i} /\ permit' = TRUE   \* more left: it asks again, after the others
               ELSE UNCHANGED <<queue, permit>>
            /\ todo' = todo \ {i}         \* the pass moves on
-           /\ UNCHANGED <<armed, flaky>>
-  /\ UNCHANGED <<ripe, spent, timer, pc, scope, purged, batch, crashed>>
+           /\ UNCHANGED <<starting, flaky>>
+  /\ UNCHANGED <<armed, left, timer, pc, scope, purged, batch, crashed>>
 
-\* The pass is over and the task goes back to sleep.
+\* The pass is over: the retry timers it armed start, and the task goes back to sleep.
 PassEnd ==
   /\ pc = "Pass" /\ todo = {}            \* nothing left to visit
   /\ pc' = "Wait"                        \* asleep again
   /\ taken' = {}                         \* a pass that stopped early took nothing more
-  /\ UNCHANGED <<owed, queue, permit, failed, retries, timer, todo, scope, early, flaky, purged, batch, crashed>>
+  /\ armed' = armed \cup starting        \* the new timers run
+  /\ left' = [i \in Targets |-> IF i \in starting THEN Wait(level[i]) ELSE left[i]]   \* each for its wait
+  /\ starting' = {}                      \* they are started
+  /\ UNCHANGED <<owed, queue, permit, failed, level, timer, todo, scope, early, flaky, purged, batch, crashed>>
 
 \* A crash forgets the requests, the wake, the failures, the timers and an
 \* open attempt; the logs stay. The reopened node settles with a sweep pass.
@@ -375,7 +400,9 @@ Crash ==
   /\ crashed' = TRUE
   /\ queue' = {} /\ permit' = FALSE      \* requests lived in memory only
   /\ failed' = {} /\ armed' = {}         \* so did the failures and their timers
-  /\ ripe' = {} /\ spent' = {}           \* due or not
+  /\ starting' = {}                      \* started or not
+  /\ left' = [i \in Targets |-> 0]       \* no ticks to go
+  /\ level' = [i \in Targets |-> 0]      \* and no retries to remember
   /\ pc' = "Pass" /\ todo' = Targets /\ scope' = "Sweep"   \* the settle at open
   /\ taken' = {}                         \* it took no requests
   /\ timer' = 0                          \* a fresh sweep timer
@@ -388,19 +415,21 @@ Next ==
   \/ HotWrite \/ Purge \/ Tick
   \/ BatchBegin \/ BatchOwe \/ BatchCommit \/ BatchAbort
   \/ WakeSweep \/ WakeRequest \/ Visit \/ PassEnd \/ Crash
-  \/ \E i \in Targets : Ripen(i) \/ WakeRetry(i)
+  \/ \E i \in Targets : WakeRetry(i)
 
 \* A due retry is served whenever the task waits often enough: the task
 \* polls every due timer before the requests, so one due timer cannot hide
 \* another. Without that order only plain weak fairness is left.
 RetryServed(i) == IF RetryFirst = "On" THEN SF_vars(WakeRetry(i)) ELSE WF_vars(WakeRetry(i))
 
-\* Time passes, the task keeps running when it can, timers run out, due
-\* retries are served as above, and the hot target is written forever.
+\* Time passes (a pass takes time, so ticks keep coming even when the task is
+\* never idle), the task keeps running when it can, due retries are served as
+\* above (the hot target never fails, so it has none), and the hot target is
+\* written forever.
 Fairness ==
-  /\ WF_vars(Tick) /\ WF_vars(WakeSweep) /\ WF_vars(WakeRequest)
+  /\ SF_vars(Tick) /\ WF_vars(WakeSweep) /\ WF_vars(WakeRequest)
   /\ WF_vars(Visit) /\ WF_vars(PassEnd) /\ WF_vars(HotWrite)
-  /\ \A i \in Targets : WF_vars(Ripen(i)) /\ RetryServed(i)
+  /\ RetryServed(Poison) /\ RetryServed(Quiet)
 
 \* Start in Init, take any steps, under the fairness above.
 Spec == Init /\ [][Next]_vars /\ Fairness

@@ -65,6 +65,11 @@ where
                 continue;
             }
         };
+        // Dropped while it failed: nothing will visit it again.
+        let listed = targets.iter().map(|(_, target)| *target).collect();
+        for target in health.forget_absent(kind.name(), &listed) {
+            requests.take_one(target);
+        }
         for (label, target) in targets {
             let all = match scope {
                 Scope::Sweep => true,
@@ -78,29 +83,21 @@ where
                 Scope::Requests => false,
             };
             let stuck = health.stuck(target, all);
-            match kind
+            let report = kind
                 .turn(db, &label, target, TURN, stuck, health.size(target))
-                .await
-            {
-                Ok(report) => {
-                    health.turned(&label, target, &report);
-                    match report.progress {
-                        Progress::Idle => {}
-                        Progress::Drained => passed.worked += 1,
-                        Progress::More => {
-                            passed.worked += 1;
-                            requests.request(target);
-                        }
-                    }
-                    // Owed again, kept for the sweep without a wake.
-                    if report.carried && report.progress != Progress::More {
-                        requests.defer(target);
-                    }
+                .await;
+            health.turned(&label, target, &report);
+            match report.progress {
+                Progress::Idle => {}
+                Progress::Drained => passed.worked += 1,
+                Progress::More => {
+                    passed.worked += 1;
+                    requests.request(target);
                 }
-                Err(error) => {
-                    health.failed(&label, target, error);
-                    requests.defer(target);
-                }
+            }
+            // Owed again, kept for the sweep without a wake.
+            if (report.carried || report.broke.is_some()) && report.progress != Progress::More {
+                requests.defer(target);
             }
             passed.arms.extend(health.arm(target));
             health.tidy(target);

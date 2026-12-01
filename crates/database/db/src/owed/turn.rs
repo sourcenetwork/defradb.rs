@@ -26,6 +26,10 @@ pub(crate) struct TurnReport<E> {
     pub(crate) size: PageSize,
     /// Log entries the turn's last page took.
     pub(crate) seen: u64,
+    /// Whether the turn found the log empty.
+    pub(crate) emptied: bool,
+    /// Why the turn stopped early. The pages before it committed.
+    pub(crate) broke: Option<E>,
 }
 
 /// Does up to `pages` pages of one target, carrying forward `skip` and the items
@@ -38,7 +42,7 @@ pub(crate) async fn turn<K, S>(
     pages: usize,
     skip: RapidHashSet<u64>,
     size: PageSize,
-) -> Result<TurnReport<K::Error>, K::Error>
+) -> TurnReport<K::Error>
 where
     K: Kind<S>,
     S: Store + 'static,
@@ -50,16 +54,23 @@ where
         carried: false,
         size,
         seen: 0,
+        emptied: false,
+        broke: None,
     };
     let mut page = Page { size, skip };
     for _ in 0..pages {
-        let worked = run_page(db, kind, label, target, &page)
-            .await
-            .map_err(|source| kind.failed(label, target, source))?;
-        let Some(worked) = worked else {
-            report.size = PageSize::default();
-            report.seen = 0;
-            return Ok(report);
+        let worked = match run_page(db, kind, label, target, &page).await {
+            Ok(Some(worked)) => worked,
+            Ok(None) => {
+                report.size = PageSize::default();
+                report.seen = 0;
+                report.emptied = true;
+                return report;
+            }
+            Err(source) => {
+                report.broke = Some(kind.failed(label, target, source));
+                return report;
+            }
         };
         report.size = report.size.after(worked.full, worked.progressed);
         report.carried |= worked.carried;
@@ -70,14 +81,14 @@ where
         report.moved.extend(worked.moved);
         report.failed.extend(worked.failed);
         if !worked.progressed {
-            return Ok(report);
+            return report;
         }
         report.progress = Progress::Drained;
         // A page is a bounded slice: the core's other tasks run between pages.
         workers::yield_now().await;
     }
     report.progress = Progress::More;
-    Ok(report)
+    report
 }
 
 /// Does all of a kind's work but the items that fail, which stay owed. A failing
@@ -89,7 +100,7 @@ where
 {
     let mut failure = None;
     for (label, target) in kind.targets(db)? {
-        match turn(
+        let report = turn(
             db,
             &kind,
             &label,
@@ -98,16 +109,11 @@ where
             RapidHashSet::default(),
             PageSize::default(),
         )
-        .await
-        {
-            Ok(report) => {
-                if let Some((_, source)) = report.failed.into_iter().next() {
-                    failure.get_or_insert(kind.failed(&label, target, source));
-                }
-            }
-            Err(error) => {
-                failure.get_or_insert(error);
-            }
+        .await;
+        let item = report.failed.into_iter().next();
+        let item = item.map(|(_, source)| kind.failed(&label, target, source));
+        if let Some(error) = report.broke.or(item) {
+            failure.get_or_insert(error);
         }
     }
     failure.map_or(Ok(()), Err)

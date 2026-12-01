@@ -78,7 +78,7 @@
 \*                                            then position record; a failed
 \*                                            document appended again; a yield
 \*                                            per slice), truncate
-\*   crates/database/db/src/index/deferred/kind.rs     DeferredIndex (a full plan whose
+\*   crates/database/db/src/index/deferred/kind.rs     DeferredIndex (a short plan whose
 \*                                            documents are all skipped is carried
 \*                                            without a transaction)
 \*   crates/database/db/src/owed/size.rs               PageSize::after (the next cap)
