@@ -278,7 +278,7 @@ impl IndexManager {
         for ft_desc in &schema.fulltext_indexes {
             let desc = fulltext_index_description(ft_desc);
             let idx_name = desc.name.clone();
-            let ft_index = FullTextIndex::new(collection_short_id, desc, ft_desc.clone());
+            let ft_index = FullTextIndex::try_new(collection_short_id, desc, ft_desc.clone())?;
             manager
                 .indexes
                 .insert(idx_name, IndexType::FullText(ft_index));
@@ -348,7 +348,7 @@ impl IndexManager {
                 desc.name
             )));
         }
-        let index = FullTextIndex::new(self.collection_short_id, desc.clone(), fulltext);
+        let index = FullTextIndex::try_new(self.collection_short_id, desc.clone(), fulltext)?;
         self.indexes
             .insert(desc.name.clone(), IndexType::FullText(index));
         Ok(desc)

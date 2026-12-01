@@ -515,6 +515,20 @@ The `@immutable` fields of a document share one block. `_commits(cid: <that bloc
 
 `BM25(query:, fields:)` scores each document on its `@fulltext` fields. defradb.rs only; Go has no full-text search.
 
+# `defra.bm25.english_analysis`: English stemming and stop-word filtering
+
+- **Parents:** ["defra.bm25"]
+- **Scenarios:** ["query::bm25::simple::english_stems_inflections_and_filters_stop_words"]
+
+Native and browser BM25 match `running` with `runs` on an English full-text field, and a query containing only `the` scores zero. English is the default when `@fulltext` omits `language`.
+
+# `defra.bm25.browser_language`: Full-text language support by target
+
+- **Parents:** ["defra.bm25"]
+- **Scenarios:** ["query::bm25::simple::native_fulltext_retains_spanish_analysis"]
+
+Browser full-text indexes support English. `english` is matched case-insensitively. Creating a browser full-text index with another language fails with `unsupported browser full-text language '<language>'; use 'english'`. Native full-text indexes retain their multilingual support.
+
 # `defra.bm25.score`: Matching documents score above zero
 
 - **Parents:** ["defra.bm25"]

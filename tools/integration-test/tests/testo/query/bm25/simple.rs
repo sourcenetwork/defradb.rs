@@ -208,3 +208,45 @@ fn ordering_by_the_score_ranks_the_best_match_first() {
         ],
     );
 }
+
+#[test]
+#[mantra_macros::req_test("defra.bm25.english_analysis")]
+fn english_stems_inflections_and_filters_stop_words() {
+    case(
+        integration_test::scenario_id!(),
+        vec![
+            collection(),
+            article("The athlete is running", ""),
+            request(
+                r#"{ Article {
+                    stem: BM25(query: "runs", fields: ["title"])
+                    stop: BM25(query: "the", fields: ["title"])
+                } }"#,
+                json!({ "Article": [{ "stem": m::positive(), "stop": 0.0 }] }),
+            ),
+        ],
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.bm25.browser_language")]
+fn native_fulltext_retains_spanish_analysis() {
+    case(
+        integration_test::scenario_id!(),
+        vec![
+            AddCollection {
+                sdl: r#"type Article { title: String @fulltext(language: "spanish") body: String category: String }"#.into(),
+                ..Default::default()
+            }
+            .into(),
+            article("Los gatos caminan", ""),
+            request(
+                r#"{ Article {
+                    stem: BM25(query: "gato", fields: ["title"])
+                    stop: BM25(query: "los", fields: ["title"])
+                } }"#,
+                json!({ "Article": [{ "stem": m::positive(), "stop": 0.0 }] }),
+            ),
+        ],
+    );
+}

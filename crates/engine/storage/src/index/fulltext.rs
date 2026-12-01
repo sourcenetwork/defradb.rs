@@ -9,12 +9,16 @@
 //!   Stats shard:  /[col_id]/[idx_id]/0xff/s/[shard]     -> [doc_delta, field_len_delta]
 
 use async_trait::async_trait;
-use bm25::{DefaultTokenizer, Language, Tokenizer};
+use bm25::Tokenizer;
+#[cfg(not(target_arch = "wasm32"))]
+use bm25::{DefaultTokenizer as FullTextTokenizer, Language};
 use bytes::Bytes;
 use document::NormalValue;
 use rapidhash::{HashMapExt, RapidHashMap};
 use schema::{FullTextIndexDescription, IndexDescription};
 
+#[cfg(target_arch = "wasm32")]
+use super::english_fulltext::{check_language, EnglishTokenizer as FullTextTokenizer};
 use super::validate_doc_short_id;
 use super::CollectionIndex;
 use crate::corekv::{IterOptions, MaybeSend, Reader, Result, Writer};
@@ -25,6 +29,7 @@ const STATS_SHARD_TAG: u8 = b's';
 const STATS_SHARD_HASH: u64 = 0x9e37_79b9_7f4a_7c15;
 
 /// Map a language string to the bm25 crate's Language enum.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn parse_language(lang: &str) -> Language {
     match lang.to_lowercase().as_str() {
         "arabic" => Language::Arabic,
@@ -55,22 +60,45 @@ pub struct FullTextIndex {
     collection_short_id: u32,
     desc: IndexDescription,
     ft_desc: FullTextIndexDescription,
-    tokenizer: DefaultTokenizer,
+    tokenizer: FullTextTokenizer,
 }
 
 impl FullTextIndex {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new(
         collection_short_id: u32,
         desc: IndexDescription,
         ft_desc: FullTextIndexDescription,
     ) -> Self {
         let lang = parse_language(&ft_desc.language);
-        let tokenizer = DefaultTokenizer::new(lang);
+        let tokenizer = FullTextTokenizer::new(lang);
         Self {
             collection_short_id,
             desc,
             ft_desc,
             tokenizer,
+        }
+    }
+
+    pub fn try_new(
+        collection_short_id: u32,
+        desc: IndexDescription,
+        ft_desc: FullTextIndexDescription,
+    ) -> Result<Self> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Ok(Self::new(collection_short_id, desc, ft_desc))
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        {
+            check_language(&ft_desc.language)?;
+            Ok(Self {
+                collection_short_id,
+                desc,
+                ft_desc,
+                tokenizer: FullTextTokenizer::default(),
+            })
         }
     }
 

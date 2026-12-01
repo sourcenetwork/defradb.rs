@@ -16,6 +16,13 @@ use crate::index::vector::index::VectorIndex;
 /// the manager that dispatches on it rather than in `storage` with the
 /// implementations, so a kind whose engine lives here can be a variant.
 #[non_exhaustive]
+#[cfg_attr(
+    target_arch = "wasm32",
+    expect(
+        clippy::large_enum_variant,
+        reason = "The browser tokenizer is smaller. Keep all indexes inline to avoid an allocation."
+    )
+)]
 pub enum IndexType {
     Simple(SimpleIndex),
     Unique(UniqueIndex),
@@ -50,11 +57,11 @@ impl IndexType {
         desc: IndexDescription,
     ) -> crate::index::error::Result<Self> {
         if let Some(fulltext) = desc.fulltext().cloned() {
-            return Ok(IndexType::FullText(FullTextIndex::new(
+            return Ok(IndexType::FullText(FullTextIndex::try_new(
                 collection_short_id,
                 desc,
                 fulltext,
-            )));
+            )?));
         }
         if desc.is_vector() {
             return Ok(IndexType::Vector(VectorIndex::try_new(

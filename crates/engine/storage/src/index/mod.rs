@@ -32,6 +32,8 @@
 //! - Range scan (`scan_range`): Find entries within a range of values
 //! - Full scan (`scan`): Iterate all index entries
 
+#[cfg(target_arch = "wasm32")]
+pub mod english_fulltext;
 mod eq_iterator;
 mod fulltext;
 mod in_iterator;
@@ -47,7 +49,9 @@ mod unique;
 mod tests;
 
 pub use eq_iterator::ExactMatchIterator;
-pub use fulltext::{parse_language, FullTextIndex};
+#[cfg(not(target_arch = "wasm32"))]
+pub use fulltext::parse_language;
+pub use fulltext::FullTextIndex;
 pub use in_iterator::InIterator;
 pub use iterator::{Bound, IndexEntry, IndexIterator};
 pub use matcher::{
