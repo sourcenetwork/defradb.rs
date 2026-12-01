@@ -3,7 +3,7 @@
 \* durable record and in-memory registry each preserve the previous status
 \* timestamp on update. This models one copy, not their publication ordering.
 \* A timestamp can be zero after status recovery.
-\* Rust: crates/surfaces/p2p-adapter/src/replicator_install_store.rs Prepare::run and bitswap/registry.rs
+\* Rust: crates/surfaces/p2p-adapter/src/replicator_install_store.rs Prepare::run and access/registry.rs
 \* ReplicatorRegistry::set_replicator_info.
 EXTENDS Naturals
 \* Overwrite plants the bug that replaces the timestamp during an update.
