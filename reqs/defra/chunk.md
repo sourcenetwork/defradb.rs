@@ -544,6 +544,13 @@ An `upsert_Article` that finds no article creates one, asks the model for each o
 
 With an article whose second paragraph is about rivers, one about rivers and engines, and one about music, `Article(order: {_alias: {sim: DESC}}, limit: 2) { title sim: SIMILARITY(body_v: {vector: [1, 0, 0]}) }` returns the first with similarity 1 and the second with similarity 0.7071. Under `@explain(type: execute)`, the article scan names the chunk collection's vector index in `vectorIndex` and reads it once.
 
+# `defra.chunk.rank.hnsw_breadth`: Repeated embeddings cannot hide a match within search breadth
+
+- **Parents:** ["defra.chunk.rank"]
+- **Scenarios:** ["chunk::rank_best_chunk::default_hnsw_finds_the_match_among_repeated_chunks"]
+
+When the default HNSW chunk index contains at most 64 stored vectors, a similarity query with `limit: 1` returns the best matching article even when many indexed chunks share an embedding. With forty music paragraphs, one rivers paragraph and one separate music article, a query for rivers returns the article containing the rivers paragraph with similarity 1.
+
 # `defra.chunk.rank.filtered`: A filtered query scores the matching articles without the index
 
 - **Parents:** ["defra.chunk.rank"]

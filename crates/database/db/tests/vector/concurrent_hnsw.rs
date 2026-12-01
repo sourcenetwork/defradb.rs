@@ -43,15 +43,10 @@ fn overlapping_inserts_keep_shared_links_and_metadata_counts() {
         assert_eq!(nodes.get_meta().await.unwrap().unwrap().live, 3);
         let root = nodes.get_node(NodeId(0)).await.unwrap().unwrap();
         assert_eq!(root.layers[0], vec![NodeId(1), NodeId(2)]);
-        let graph = Hnsw::new(nodes, Metric::Cosine, Params::new(16), 42);
-        assert_eq!(
-            graph
-                .search_with_ef(&[1.0f32, 0.0], 3, 64)
-                .await
-                .unwrap()
-                .len(),
-            3
-        );
+        for id in [NodeId(1), NodeId(2)] {
+            let node = nodes.get_node(id).await.unwrap().unwrap();
+            assert!(node.neighbors(0).contains(&root.id));
+        }
     })
     .unwrap()
 }

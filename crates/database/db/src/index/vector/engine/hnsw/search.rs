@@ -7,13 +7,15 @@ use std::collections::BinaryHeap;
 use super::{Candidate, Hnsw};
 use crate::index::error::{Error, Result};
 use crate::index::vector::engine::ann::{Admit, AdmitAll, Neighbor};
+use crate::index::vector::engine::flat::scan_nearest;
 use crate::index::vector::store::{NodeId, VectorNodeStore};
 use defra_core::vector::Element;
 
 impl<S: VectorNodeStore> Hnsw<S> {
     /// Up to `k` nearest live nodes to `query`, nearest first.
     ///
-    /// K-NN-SEARCH (paper Algorithm 5): descend greedily from the entry point
+    /// A corpus that fits within the search breadth is scored exactly.
+    /// Otherwise, descend greedily from the entry point
     /// at the top layer down to layer 1, then search layer 0 with
     /// `ef = max(ef_search, k)`. An empty graph gives an empty result, not an
     /// error.
@@ -33,7 +35,7 @@ impl<S: VectorNodeStore> Hnsw<S> {
     /// Returns a full `k` whenever `k` admitted nodes are reachable: the walk
     /// stops early only once it holds `ef >= k` *admitted* results nothing in
     /// the frontier can improve on, and otherwise runs until the reachable
-    /// graph is exhausted. A shortfall means the corpus has fewer matches.
+    /// graph is exhausted.
     pub async fn search_with_ef_where<E: Element, A: Admit>(
         &self,
         query: &[E],
@@ -60,6 +62,16 @@ impl<S: VectorNodeStore> Hnsw<S> {
                 got: query.len(),
             });
         }
+        // The metadata is a hint. The bounded scan checks the actual size,
+        // including graphs whose legacy metadata did not count their nodes.
+        if meta.live <= ef as u64 {
+            if let Some(found) =
+                scan_nearest(&self.store, self.metric, &query, k, ef, admit).await?
+            {
+                return Ok(found);
+            }
+        }
+
         let mut current = self.candidate(&query, entry);
 
         for layer in (1..=meta.top_layer).rev() {

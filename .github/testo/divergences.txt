@@ -161,3 +161,5 @@ testo explain::execute::vector_index_fetches::ivfflat_search_counts_its_reads
 testo explain::execute::vector_index_fetches::ivfpq_search_counts_its_reads
 testo explain::execute::vector_index_fetches::ssg_search_counts_its_reads
 testo explain::execute::vector_index_fetches::diskann_search_counts_its_reads
+# Go's HNSW misses the only matching vector inserted after 100 identical vectors.
+testo query::simple::with_similarity_hnsw_repeated_vectors::hnsw_finds_a_distinct_match_beyond_the_search_breadth

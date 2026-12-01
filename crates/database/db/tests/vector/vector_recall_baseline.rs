@@ -133,11 +133,11 @@ impl<S: VectorNodeStore> VectorNodeStore for Counting<S> {
         self.inner.put_meta(meta).await
     }
 
-    async fn iterate_nodes<F>(&self, visit: F) -> Result<()>
+    async fn scan_nodes<F>(&self, limit: usize, visit: F) -> Result<bool>
     where
         F: FnMut(Node) -> Result<()> + MaybeSend,
     {
-        self.inner.iterate_nodes(visit).await
+        self.inner.scan_nodes(limit, visit).await
     }
 
     async fn clear(&mut self) -> Result<()> {

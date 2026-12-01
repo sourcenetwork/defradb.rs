@@ -80,39 +80,57 @@ impl<S: VectorNodeStore> VectorIndexEngine for Flat<S> {
             return Ok(Vec::new());
         }
         let query = self.metric.prepare(query);
+        Ok(
+            scan_nearest(&self.store, self.metric, &query, k, usize::MAX, admit)
+                .await?
+                .unwrap_or_default(),
+        )
+    }
+}
 
-        // A max-heap of size k: the worst of the current best is on top, so a
-        // new candidate is one comparison and at most one pop.
-        let mut best: std::collections::BinaryHeap<Ranked> =
-            std::collections::BinaryHeap::with_capacity(k + 1);
-        let metric = self.metric;
-        self.store
-            .iterate_nodes(|node| {
-                if !admit.admits(node.id) {
-                    return Ok(());
+/// Ranks a complete scan, or returns `None` if the store exceeds the budget.
+pub(super) async fn scan_nearest<S, A>(
+    store: &S,
+    metric: Metric,
+    query: &[f32],
+    k: usize,
+    budget: usize,
+    admit: &A,
+) -> Result<Option<Vec<Neighbor>>>
+where
+    S: VectorNodeStore,
+    A: Admit,
+{
+    let mut best = std::collections::BinaryHeap::new();
+    let exhausted = store
+        .scan_nodes(budget, |node| {
+            if !admit.admits(node.id) {
+                return Ok(());
+            }
+            let candidate = Ranked {
+                id: node.id,
+                distance: metric.distance_stored(query, &node.vector),
+            };
+            if best.len() < k {
+                best.push(candidate);
+            } else if let Some(mut worst) = best.peek_mut() {
+                if candidate < *worst {
+                    *worst = candidate;
                 }
-                let distance = metric.distance_stored(&query, &node.vector);
-                best.push(Ranked {
-                    id: node.id,
-                    distance,
-                });
-                if best.len() > k {
-                    best.pop();
-                }
-                Ok(())
-            })
-            .await?;
+            }
+            Ok(())
+        })
+        .await?;
 
-        let mut out: Vec<Ranked> = best.into_vec();
-        out.sort();
-        Ok(out
+    Ok(exhausted.then(|| {
+        best.into_sorted_vec()
             .into_iter()
             .map(|r| Neighbor {
                 id: r.id,
                 distance: r.distance,
             })
-            .collect())
-    }
+            .collect()
+    }))
 }
 
 /// Nearest is least, so the heap's top is the worst kept result.

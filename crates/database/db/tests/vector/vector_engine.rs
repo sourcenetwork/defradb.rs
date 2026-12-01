@@ -83,11 +83,11 @@ impl<S: VectorNodeStore> VectorNodeStore for Counting<S> {
         self.inner.put_meta(meta).await
     }
 
-    async fn iterate_nodes<F>(&self, visit: F) -> Result<()>
+    async fn scan_nodes<F>(&self, limit: usize, visit: F) -> Result<bool>
     where
         F: FnMut(Node) -> Result<()> + MaybeSend,
     {
-        self.inner.iterate_nodes(visit).await
+        self.inner.scan_nodes(limit, visit).await
     }
 
     async fn clear(&mut self) -> Result<()> {
@@ -620,7 +620,7 @@ fn tombstoned_nodes_are_never_returned_but_still_route() {
 fn an_insert_into_a_fully_tombstoned_graph_is_findable() {
     workers::block_on(async {
         let mut corpus = Corpus::new(CORPUS_SEED);
-        let vectors = corpus.vectors(50, 8);
+        let vectors = corpus.vectors(DEFAULT_EF_SEARCH + 1, 8);
         let mut index = build(&vectors, GRAPH_SEED).await;
 
         for i in 0..vectors.len() {
@@ -760,6 +760,18 @@ fn updating_the_only_upper_layer_node_preserves_lower_layer_routes() {
         index.insert(NodeId(lower), &[0.0, 1.0]).await.unwrap();
         index.insert(NodeId(upper), &[1.0, 1.0]).await.unwrap();
         index.insert(NodeId(upper), &[2.0, 1.0]).await.unwrap();
+        let store = index.store();
+        assert_eq!(
+            store.get_meta().await.unwrap().unwrap().entry_point,
+            NodeId(upper)
+        );
+        assert!(store
+            .get_node(NodeId(upper))
+            .await
+            .unwrap()
+            .unwrap()
+            .neighbors(0)
+            .contains(&NodeId(lower)));
         let hits = index.search_with_ef(&[0.0, 1.0], 2, 4).await.unwrap();
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].id, NodeId(lower));
@@ -783,8 +795,11 @@ fn repeated_updates_keep_distinct_neighbors_and_entry_connectivity() {
         for _ in 0..3 {
             for id in [NodeId(3), entry] {
                 index.insert(id, &[id.0 as f32, 1.0]).await.unwrap();
-                let hits = index.search_with_ef(&[1.0, 1.0], 8, 32).await.unwrap();
-                assert_eq!(hits.len(), 8, "updating {id:?} disconnected the graph");
+                assert_eq!(
+                    reachable_from_entry(&index).await,
+                    8,
+                    "updating {id:?} disconnected the graph"
+                );
                 index
                     .store()
                     .iterate_nodes(|node| {
@@ -806,6 +821,21 @@ fn repeated_updates_keep_distinct_neighbors_and_entry_connectivity() {
         }
     })
     .unwrap()
+}
+
+async fn reachable_from_entry(index: &Hnsw<MemoryNodeStore>) -> usize {
+    let store = index.store();
+    let entry = store.get_meta().await.unwrap().unwrap().entry_point;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut frontier = vec![entry];
+    while let Some(id) = frontier.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let node = store.get_node(id).await.unwrap().unwrap();
+        frontier.extend_from_slice(node.neighbors(0));
+    }
+    seen.len()
 }
 
 /// A meta pointing at a node that is not stored is corruption. Continuing would
@@ -997,11 +1027,7 @@ fn rebuild_purges_stale_self_links_from_an_older_graph() {
         assert!(meta.rebuilds > 0, "the rebuilt graph reads as built");
         assert!(!index.should_rebuild().await.unwrap());
 
-        // The healed graph still answers: every node stays reachable.
-        for id in 0..8u64 {
-            let hits = index.search_with_ef(&[id as f32, 1.0], 1, 8).await.unwrap();
-            assert_eq!(hits.first().map(|hit| hit.id), Some(NodeId(id)));
-        }
+        assert_eq!(reachable_from_entry(&index).await, 8);
     })
     .unwrap()
 }
@@ -1037,6 +1063,7 @@ fn rebuild_drops_tombstoned_nodes_and_links() {
                 "a live node still links the tombstoned id"
             );
         }
+        assert_eq!(reachable_from_entry(&index).await, 6);
         let hits = index.search_with_ef(&[2.0, 1.0], 6, 8).await.unwrap();
         assert!(hits
             .iter()
