@@ -99,9 +99,11 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
             &systemstore,
             Some(self.db.lens_store()),
             &collection,
-            index_name,
-            prefixes,
-            limit,
+            crate::read::index_entries::PrefixRead {
+                index_name,
+                prefixes,
+                limit,
+            },
         )
         .await;
         let _ = txn.discard();

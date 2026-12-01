@@ -76,9 +76,11 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
             &systemstore,
             Some(&self.lens_store),
             &collection,
-            index_name,
-            prefixes,
-            limit,
+            crate::read::index_entries::PrefixRead {
+                index_name,
+                prefixes,
+                limit,
+            },
         )
         .await
     }

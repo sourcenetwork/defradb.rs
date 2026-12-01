@@ -613,9 +613,11 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
             &systemstore,
             None,
             &collection,
-            index_name,
-            prefixes,
-            limit,
+            crate::read::index_entries::PrefixRead {
+                index_name,
+                prefixes,
+                limit,
+            },
         )
         .await
     }

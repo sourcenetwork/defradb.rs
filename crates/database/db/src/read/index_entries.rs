@@ -12,8 +12,16 @@ use storage::index::IndexIterator;
 use crate::collection::Collection;
 use crate::index::IndexManager;
 
-/// The entries of `index_name` under each of `prefixes`, with their indexed
-/// values, all read from one index handle.
+/// Which entries a prefix read wants: those of `index_name` under each of
+/// `prefixes`, at most `limit` in all.
+pub(crate) struct PrefixRead<'a> {
+    pub(crate) index_name: &'a str,
+    pub(crate) prefixes: &'a [Vec<NormalValue>],
+    pub(crate) limit: Option<u64>,
+}
+
+/// The entries `read` names, with their indexed values, all read from one
+/// index handle.
 /// `None` when a reindex is owed, so the caller reads the documents instead.
 pub(crate) async fn prefix_entries(
     index_manager: &IndexManager,
@@ -21,10 +29,13 @@ pub(crate) async fn prefix_entries(
     systemstore: &NamespaceView,
     lens_store: Option<&Arc<dyn TransformStore>>,
     collection: &Collection,
-    index_name: &str,
-    prefixes: &[Vec<NormalValue>],
-    limit: Option<u64>,
+    read: PrefixRead<'_>,
 ) -> query::error::Result<Option<Vec<Vec<IndexEntryValues>>>> {
+    let PrefixRead {
+        index_name,
+        prefixes,
+        limit,
+    } = read;
     let collection_name = &collection.schema().name;
     let owed =
         crate::definition::migration::reindex_owed(systemstore, &collection.schema().collection_id)
