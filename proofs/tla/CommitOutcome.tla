@@ -16,6 +16,9 @@
 \* ran it (`aborted`), or when its connection never opened. A commit is sent
 \* once whatever the answer: a second attempt commits nothing and answers
 \* `transaction not found`, which would replace the class the caller needs.
+\* An answer whose status alone says "try later" (a 503 or a 429 with no
+\* outcome) tells the client nothing about the commit: it concludes nothing,
+\* and it does not send the write again either.
 \*
 \* What must never happen: the client concludes "aborted" while the write is
 \* on disk (it would run it again and apply it twice), or concludes
@@ -36,8 +39,10 @@
 \* (commit_error_response) and
 \* crates/entry-points/cli/src/commands/client/http_client/mod.rs
 \* (HttpClient::outcome_allows_retry, HttpClient::extract_error,
-\* HttpClient::send_error) and crates/building-blocks/net/src/http/error.rs
-\* (Error::from_client, Error::is_connect).
+\* HttpClient::reply_error, HttpClient::may_follow_a_commit,
+\* HttpClient::unread_body, HttpClient::send_error) and
+\* crates/building-blocks/net/src/http/error.rs (Error::from_client,
+\* Error::is_connect).
 EXTENDS Naturals, TLC
 
 \* Each constant is one guard of the design; a RED configuration flips one.
@@ -52,9 +57,13 @@ EXTENDS Naturals, TLC
 \* ResendOnAbortedOnly: a write is sent again only when the answer says
 \*   aborted, or the connection never opened (FALSE: any transient status or
 \*   lost answer is resent, applying a write that landed twice).
-\* LostReplyUnknown: a client whose write got no answer it can read (a 5xx
-\*   with no outcome, a timeout after the request was sent) concludes
-\*   indeterminate (FALSE: it concludes aborted and may run it again).
+\* LostReplyUnknown: a client whose write got no answer it can read (a 408
+\*   or a 5xx other than 503 with no outcome, a timeout after the request was
+\*   sent, a body cut off whatever its status) concludes indeterminate
+\*   (FALSE: it concludes aborted and may run it again).
+\* UnmarkedSaysNothing: a client whose write was answered a 503 or a 429
+\*   with no outcome concludes nothing and does not send it again (FALSE: it
+\*   takes the bare status for a refusal and concludes aborted).
 \* CommitSentOnce: a commit is sent once, whatever its answer (FALSE: an
 \*   aborted commit is sent again, and the caller learns only
 \*   `transaction not found`, never the class of the commit it sent).
@@ -64,7 +73,8 @@ EXTENDS Naturals, TLC
 \*   it, is taken for a connection that never opened, and the write is sent
 \*   again).
 CONSTANTS ClassifyFailure, RetainFailure, NotFoundSaysUnknown, ReportRefusal,
-          ResendOnAbortedOnly, LostReplyUnknown, CommitSentOnce, SentOnDispatch
+          ResendOnAbortedOnly, LostReplyUnknown, UnmarkedSaysNothing,
+          CommitSentOnce, SentOnDispatch
 
 \* phase: where the commit is: "open", "applying", "refused" or "done".
 \* durable: whether the transaction's writes are on disk.
@@ -186,19 +196,37 @@ ResendCommit == /\ ~CommitSentOnce
                 /\ UNCHANGED <<phase, durable, reported, retained, sent, resends,
                                applied>>
 
-\* The answer never reaches the client in a form it can read: a 5xx with no
-\* outcome, or a timeout after the request was sent. This can happen at any
-\* phase, even before the engine starts, because the server keeps running a
-\* request whose wait timed out. The server's own commit bound is this step
-\* too: it answers 503 `indeterminate` and lets the commit run on. The client
-\* concludes indeterminate (or, in the RED configuration that drops
-\* LostReplyUnknown, aborted). Models
+\* The answer never reaches the client in a form it can read: a 408, or a
+\* 5xx other than 503, with no outcome; a timeout after the request was
+\* sent; or a body cut off part way, whatever its status, a 503's included.
+\* This can happen at any phase, even before the engine starts, because the
+\* server keeps running a request whose wait timed out. The server's own
+\* commit bound is this step too: it answers 503 `indeterminate` and lets
+\* the commit run on. The client concludes indeterminate (or, in the RED
+\* configuration that drops LostReplyUnknown, aborted). Models
 \* crates/entry-points/cli/src/commands/client/http_client/mod.rs
-\* (HttpClient::extract_error) and crates/surfaces/http/src/server.rs (the
-\* commit bound's answer).
+\* (HttpClient::reply_error, HttpClient::unread_body) and
+\* crates/surfaces/http/src/server.rs (the commit bound's answer).
 LoseReply == /\ belief' = IF LostReplyUnknown THEN "indeterminate" ELSE "aborted"
              /\ UNCHANGED <<phase, durable, reported, retained, sent, resends,
                             applied>>
+
+\* The answer is a 503 or a 429 that carries no outcome: a bare "try later".
+\* No write path of the node answers one (admission queues a request rather
+\* than refuse it), but something in front of the node may, at any phase.
+\* The status says nothing of the commit, so the client concludes nothing
+\* ("none"); and since an answer came back, the request reached a server,
+\* so the client counts it as sent and the resend rule keeps it from
+\* sending it again. In the RED configuration that drops
+\* UnmarkedSaysNothing, the client reads the bare status as a refusal and
+\* concludes aborted. Models
+\* crates/entry-points/cli/src/commands/client/http_client/mod.rs
+\* (HttpClient::may_follow_a_commit, which leaves 503 out of what may
+\* follow a commit, and HttpClient::outcome_allows_retry).
+HearUnmarked == /\ belief' = IF UnmarkedSaysNothing THEN "none" ELSE "aborted"
+                /\ sent' = TRUE
+                /\ UNCHANGED <<phase, durable, reported, retained, resends,
+                               applied>>
 
 \* The client sends the write again. The rule is #3587's: only an answer that
 \* says the server did not run it (`aborted`), or a connection that never
@@ -218,7 +246,7 @@ Resend == /\ resends < 1
 
 \* Any one step, by the engine, the registry or the client.
 Next == Refuse \/ Apply \/ Succeed \/ Fail \/ Expire \/ Hear \/ Ask \/ Recommit
-        \/ ResendCommit \/ LoseReply \/ Resend
+        \/ ResendCommit \/ LoseReply \/ HearUnmarked \/ Resend
 
 \* The whole behaviour: start in Init, then take any steps.
 Spec == Init /\ [][Next]_vars
