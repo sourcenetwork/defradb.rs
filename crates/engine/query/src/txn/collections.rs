@@ -10,7 +10,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use defra_core::thread_bounds::MaybeBoxFuture;
 use defra_core::RequestContext;
-use schema::CollectionVersion;
+use schema::{CollectionVersion, PolicyDescription};
 use storage::corekv::MaybeSend;
 
 use crate::collection_provider::CollectionProvider;
@@ -97,6 +97,17 @@ where
         let version_id = version_id.to_owned();
         self.lookup(move |provider| {
             Box::pin(async move { provider.get_collection_by_version_id(&version_id).await })
+        })
+        .await
+    }
+
+    async fn effective_policy_for_version(
+        &self,
+        version: &CollectionVersion,
+    ) -> Result<Option<PolicyDescription>> {
+        let version = version.clone();
+        self.lookup(move |provider| {
+            Box::pin(async move { provider.effective_policy_for_version(&version).await })
         })
         .await
     }

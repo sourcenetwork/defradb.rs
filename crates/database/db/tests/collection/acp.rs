@@ -15,12 +15,16 @@ use db::collection::acp::register_collection_if_needed;
 use db::collection::acp::register_doc_if_needed;
 use db::collection::acp::warn_on_unsafe_policy_transition;
 use db::collection::acp::AcpContext;
+use db::{AutoCommitMutator, DbDocMutator, DB};
+use document::Document;
 use identity::Did;
+use query::DocMutator;
 use schema::CollectionVersion;
 use schema::FieldDescription;
 use schema::FieldKind;
 use schema::PolicyDescription;
 use std::sync::Arc;
+use storage::RegolithStore;
 
 fn test_did() -> Did {
     Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK").unwrap()
@@ -493,6 +497,379 @@ fn test_block_unsafe_policy_transition_allows_forced() {
     // Force=true allows unsafe transitions
     let result = block_unsafe_policy_transition("users", Some(&old_policy), None, true);
     assert!(result.is_ok());
+}
+
+#[test]
+fn a_create_racing_a_policy_binding_conflicts_at_commit() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        let owner = test_did();
+        let context = defra_core::RequestContext::default()
+            .with_identity(Some(owner.to_string()));
+        db.add_collection(
+            &context,
+            r#"type Users @governed(root: "users-root") { name: String }"#,
+        )
+        .await
+        .unwrap();
+        let collection = db.get_collection("Users").unwrap().unwrap();
+        let mut doc = Document::new(collection.schema_arc());
+        doc.set("name", "Alice").unwrap();
+        let mutator = DbDocMutator::new(db.clone(), db.new_txn(false).await.unwrap());
+        mutator.create("Users", doc).await.unwrap();
+        let writer = mutator.take_txn().await.unwrap();
+
+        db.set_document_acp(Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
+            acp::PersistentZanzibarStore::from_store(store),
+        ))));
+        db.patch_collection(
+            &context,
+            r#"[{"op":"add","path":"/Users/Policy","value":{"ID":"users-policy","ResourceName":"users"}}]"#,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let error = writer.commit().await.unwrap_err();
+        assert!(matches!(
+            error,
+            db::Error::Datastore(datastore::Error::Storage(error)) if error.is_txn_conflict()
+        ));
+    })
+    .unwrap();
+}
+
+#[test]
+fn binding_a_policy_registers_retained_documents_in_the_new_version() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        let owner = test_did();
+        let context = defra_core::RequestContext::default()
+            .with_identity(Some(owner.to_string()));
+        db.add_collection(
+            &context,
+            r#"type Users @governed(root: "users-root") { name: String }"#,
+        )
+        .await
+        .unwrap();
+        let before = db.get_collection("Users").unwrap().unwrap();
+        let collection_id = before.collection_id().to_owned();
+        let old_version = before.version_id().to_owned();
+        let mut doc = Document::new(before.schema_arc());
+        doc.set("name", "Alice").unwrap();
+        let created = AutoCommitMutator::new(db.clone())
+            .create("Users", doc)
+            .await
+            .unwrap();
+        let mut deleted_doc = Document::new(before.schema_arc());
+        deleted_doc.set("name", "Bob").unwrap();
+        let deleted = AutoCommitMutator::new(db.clone())
+            .create("Users", deleted_doc)
+            .await
+            .unwrap();
+        AutoCommitMutator::new(db.clone())
+            .delete_as(&context, "Users", &deleted.doc_id)
+            .await
+            .unwrap();
+
+        let acp: Arc<dyn DocumentACP> = Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
+            acp::PersistentZanzibarStore::from_store(store.clone()),
+        )));
+        db.set_document_acp(acp.clone());
+        db.patch_collection(
+            &context,
+            r#"[{"op":"add","path":"/Users/Policy","value":{"ID":"users-policy","ResourceName":"users"}}]"#,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let after = db.get_collection("Users").unwrap().unwrap();
+        assert_eq!(after.collection_id(), collection_id);
+        assert_ne!(after.version_id(), old_version);
+        assert_eq!(
+            after.schema().policy,
+            Some(PolicyDescription::new("users-policy", "users"))
+        );
+        assert!(
+            acp.is_doc_registered("users-policy", "users", &created.doc_id.to_string())
+                .await
+                .unwrap()
+        );
+        assert!(
+            acp.is_doc_registered("users-policy", "users", &deleted.doc_id.to_string())
+                .await
+                .unwrap()
+        );
+        assert!(
+            check_doc_permission(
+                acp.as_ref(),
+                &Identity::Authenticated(owner),
+                DocumentPermission::Read,
+                after.schema(),
+                &created.doc_id.to_string(),
+                None,
+            )
+            .await
+            .unwrap()
+        );
+        assert!(
+            !check_doc_permission(
+                acp.as_ref(),
+                &Identity::Authenticated(test_did2()),
+                DocumentPermission::Read,
+                after.schema(),
+                &created.doc_id.to_string(),
+                None,
+            )
+            .await
+            .unwrap()
+        );
+        drop(db);
+
+        let reopened = DB::open_from_arc(store.clone()).await.unwrap();
+        let after_restart = reopened.get_collection("Users").unwrap().unwrap();
+        assert_eq!(
+            after_restart.schema().policy,
+            Some(PolicyDescription::new("users-policy", "users"))
+        );
+        let restarted_acp = acp::ZanzibarDocumentACP::new(Arc::new(
+            acp::PersistentZanzibarStore::from_store(store),
+        ));
+        assert!(
+            restarted_acp
+                .is_doc_registered("users-policy", "users", &created.doc_id.to_string())
+                .await
+                .unwrap()
+        );
+        assert!(
+            restarted_acp
+                .is_doc_registered("users-policy", "users", &deleted.doc_id.to_string())
+                .await
+                .unwrap()
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn binding_a_policy_refuses_an_ungoverned_collection() {
+    workers::block_on(async {
+        let db = Arc::new(DB::from_arc(Arc::new(RegolithStore::in_memory().unwrap())).unwrap());
+        let context = defra_core::RequestContext::default()
+            .with_identity(Some(test_did().to_string()));
+        db.add_collection(&context, "type Users { name: String }")
+            .await
+            .unwrap();
+        let error = db
+            .patch_collection(
+                &context,
+                r#"[{"op":"add","path":"/Users/Policy","value":{"ID":"users-policy","ResourceName":"users"}}]"#,
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("@governed(root:)"));
+        assert!(db
+            .get_collection("Users")
+            .unwrap()
+            .unwrap()
+            .schema()
+            .policy
+            .is_none());
+    })
+    .unwrap();
+}
+
+#[test]
+fn replacing_a_missing_policy_uses_the_go_compatibility_refusal() {
+    workers::block_on(async {
+        let db = Arc::new(DB::from_arc(Arc::new(RegolithStore::in_memory().unwrap())).unwrap());
+        let context = defra_core::RequestContext::default()
+            .with_identity(Some(test_did().to_string()));
+        db.add_collection(
+            &context,
+            r#"type Users @governed(root: "users-root") { name: String }"#,
+        )
+        .await
+        .unwrap();
+        let error = db
+            .patch_collection(
+                &context,
+                r#"[{"op":"replace","path":"/Users/Policy","value":{"ID":"users-policy","ResourceName":"users"}}]"#,
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "invalid patch: collection policy cannot be mutated.");
+        assert!(db
+            .get_collection("Users")
+            .unwrap()
+            .unwrap()
+            .schema()
+            .policy
+            .is_none());
+    })
+    .unwrap();
+}
+
+#[test]
+fn binding_a_policy_refuses_a_provider_that_cannot_join_the_activation() {
+    workers::block_on(async {
+        let db = Arc::new(DB::from_arc(Arc::new(RegolithStore::in_memory().unwrap())).unwrap());
+        let context = defra_core::RequestContext::default()
+            .with_identity(Some(test_did().to_string()));
+        db.add_collection(
+            &context,
+            r#"type Users @governed(root: "users-root") { name: String }"#,
+        )
+        .await
+        .unwrap();
+        let collection = db.get_collection("Users").unwrap().unwrap();
+        let mut doc = Document::new(collection.schema_arc());
+        doc.set("name", "Alice").unwrap();
+        AutoCommitMutator::new(db.clone())
+            .create("Users", doc)
+            .await
+            .unwrap();
+        let acp: Arc<dyn DocumentACP> =
+            Arc::new(LocalDocumentACP::new(Arc::new(MemoryAcpStore::new())));
+        db.set_document_acp(acp);
+
+        let error = db
+            .patch_collection(
+                &context,
+                r#"[{"op":"add","path":"/Users/Policy","value":{"ID":"users-policy","ResourceName":"users"}}]"#,
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("can join the activation transaction"));
+        assert!(db
+            .get_collection("Users")
+            .unwrap()
+            .unwrap()
+            .schema()
+            .policy
+            .is_none());
+    })
+    .unwrap();
+}
+
+#[test]
+fn binding_a_policy_refuses_an_anonymous_caller_before_scanning_documents() {
+    workers::block_on(async {
+        let db = Arc::new(DB::from_arc(Arc::new(RegolithStore::in_memory().unwrap())).unwrap());
+        let owner = defra_core::RequestContext::default()
+            .with_identity(Some(test_did().to_string()));
+        db.add_collection(
+            &owner,
+            r#"type Users @governed(root: "users-root") { name: String }"#,
+        )
+        .await
+        .unwrap();
+        let acp: Arc<dyn DocumentACP> = Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
+            acp::PersistentZanzibarStore::from_store(db.store().clone()),
+        )));
+        db.set_document_acp(acp);
+
+        let error = db
+            .patch_collection(
+                &defra_core::RequestContext::default(),
+                r#"[{"op":"add","path":"/Users/Policy","value":{"ID":"users-policy","ResourceName":"users"}}]"#,
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("requires an identity"));
+        assert!(db
+            .get_collection("Users")
+            .unwrap()
+            .unwrap()
+            .schema()
+            .policy
+            .is_none());
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_bound_policy_cannot_be_replaced_or_removed() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        let context = defra_core::RequestContext::default()
+            .with_identity(Some(test_did().to_string()));
+        db.add_collection(
+            &context,
+            r#"type Users @governed(root: "users-root") { name: String }"#,
+        )
+        .await
+        .unwrap();
+        let old_version = db
+            .get_collection("Users")
+            .unwrap()
+            .unwrap()
+            .version_id()
+            .to_owned();
+        let acp: Arc<dyn DocumentACP> = Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
+            acp::PersistentZanzibarStore::from_store(store),
+        )));
+        db.set_document_acp(acp);
+        db.patch_collection(
+            &context,
+            r#"[{"op":"add","path":"/Users/Policy","value":{"ID":"users-policy","ResourceName":"users"}}]"#,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let replace = db
+            .patch_collection(
+                &context,
+                r#"[{"op":"replace","path":"/Users/Policy","value":{"ID":"other-policy","ResourceName":"users"}}]"#,
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(replace
+            .to_string()
+            .contains("collection policy cannot be mutated"));
+        let remove = db
+            .patch_collection(
+                &context,
+                r#"[{"op":"remove","path":"/Users/Policy"}]"#,
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(remove
+            .to_string()
+            .contains("collection policy cannot be mutated"));
+        let bound_version = db
+            .get_collection("Users")
+            .unwrap()
+            .unwrap()
+            .version_id()
+            .to_owned();
+        let activate_old = db
+            .set_active_collection_version_as(&context, &old_version)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            activate_old.to_string(),
+            "invalid patch: collection policy cannot be mutated."
+        );
+        let active = db.get_collection("Users").unwrap().unwrap();
+        assert_eq!(active.version_id(), bound_version);
+        assert_eq!(
+            active.schema().policy,
+            Some(PolicyDescription::new("users-policy", "users"))
+        );
+    })
+    .unwrap();
 }
 
 // ============================================================================

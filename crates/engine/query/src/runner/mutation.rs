@@ -279,6 +279,19 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R
                             batch_mutator.set_document_acp(acp.clone());
                             let attempt_acp = batch_fetcher.scoped_acp(acp.clone()).await?;
                             let mut batch_runner = runner.scoped_runner(attempt_acp);
+                            let context = batch_runner.context().into_owned();
+                            let bypass = match caller_identity.as_ref() {
+                                Some(identity)
+                                    if !context.dac_bypass() && !context.dac_bypass_denied() =>
+                                {
+                                    batch_fetcher.dac_bypass(identity).await?
+                                }
+                                _ => false,
+                            };
+                            if bypass {
+                                batch_runner =
+                                    batch_runner.for_request(context.with_dac_bypass(true));
+                            }
                             batch_runner.acp_registration_projection =
                                 batch_mutator.acp_registration_projection();
                             batch_runner.retry_inputs = prepared.as_ref().map(|p| p.inputs.clone());
@@ -310,10 +323,25 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R
             }
         }
 
+        let direct_runner = {
+            let context = self.context().into_owned();
+            let fetcher = fetcher_override.as_deref().unwrap_or(self.fetcher.as_ref());
+            let bypass = match caller_identity.as_ref() {
+                Some(identity) if !context.dac_bypass() && !context.dac_bypass_denied() => {
+                    fetcher.dac_bypass(identity).await?
+                }
+                _ => false,
+            };
+            if bypass {
+                self.for_request(context.with_dac_bypass(true))
+            } else {
+                self.clone()
+            }
+        };
         let mut results = Map::new();
 
         for mutation in mutations {
-            let result = self
+            let result = direct_runner
                 .execute_single_mutation(
                     &mutation,
                     mutator.clone(),
@@ -345,6 +373,9 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R
         prepared_inputs: Option<&crate::prepared::PreparedInputMemo>,
         strict_attempt: bool,
     ) -> Result<bool> {
+        if identity.is_authenticated() && self.context().dac_bypass() {
+            return Ok(true);
+        }
         let result = crate::txn::check_doc_access_with_prepared_inputs(
             self.acp.as_ref(),
             self.acp_registration_projection.as_deref(),
@@ -645,6 +676,18 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R
     ) -> Result<JsonValue> {
         let fetcher: Arc<dyn crate::fetcher::DocFetcher> =
             fetcher_override.unwrap_or_else(|| self.fetcher.clone());
+        let prepared = if self.context().dac_bypass()
+            && matches!(
+                mutation.mutation_type,
+                MutationType::Update | MutationType::Delete | MutationType::Upsert
+            ) {
+            // Preparation may have run before this attempt resolved the
+            // caller's bypass, so its target set can be narrower than the
+            // authorized set. Re-select the targets in this attempt.
+            None
+        } else {
+            prepared
+        };
         let mut selected_mutation = mutation.clone();
         let mut authorization = None;
         if let Some(ids) = prepared.and_then(|prepared| prepared.doc_ids.as_ref()) {

@@ -61,11 +61,9 @@
 \*     them too and builds the ones it lacks, unless its text is encrypted),
 \*     remove_all (the merge of the article's delete deletes its chunks)
 \*   crates/database/p2p/src/sync/doc_sync_ids.rs  with_followers (the one place a synced
-\*     article adds its chunks, used by both doc sync handlers below)
+\*     article adds its chunks, used by the doc sync handler below)
 \*   crates/database/p2p/src/sync/coordinator/event_handler/doc_sync.rs
 \*     SyncCoordinator::handle_doc_sync_request (the stream doc sync)
-\*   crates/database/p2p/src/sync/coordinator/pubsub_services.rs  DocSyncHandler::handle
-\*     (the pubsub doc sync)
 \*   crates/database/db/src/merge/head_provider.rs  DbHeadProvider::following_doc_ids
 \*   crates/database/db/src/chunk/follow.rs  current_chunk_ids (cut the current text, look up
 \*     each chunk the peer can't make by parent and hash; a deleted parent has none)

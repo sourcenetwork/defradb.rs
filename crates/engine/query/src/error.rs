@@ -243,6 +243,10 @@ pub enum QueryError {
     #[error("collection '{0}' owes a reindex since this query planned its index")]
     IndexOwed(String),
 
+    /// A dynamic full-text index is unavailable while its entries are incomplete.
+    #[error("fulltext index for field '{field}' is not ready on collection '{collection}'")]
+    FullTextIndexNotReady { field: String, collection: String },
+
     /// Schema validation error
     #[error("schema error: {0}")]
     Schema(#[from] schema::SchemaError),
@@ -352,6 +356,7 @@ impl QueryError {
             | Self::AccessCheckUnavailable { .. }
             | Self::NeedsInput(_)
             | Self::IndexOwed(_)
+            | Self::FullTextIndexNotReady { .. }
             | Self::Execution(_)
             | Self::UniqueViolation(_)
             | Self::DocumentNotFound(_)
