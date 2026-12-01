@@ -233,7 +233,9 @@ fn peer_document_is_unknown_until_replication_makes_it_visible() {
         }
         .into(),
         // Replication copies the signed blocks without registering the row on
-        // the replica, so the writer sees the unregistered document as public.
+        // the replica. This `Visible` comes from the public rule for
+        // unregistered documents, not from the writer owning the row: on the
+        // replica any actor holding `DocumentRead` sees it too.
         ObserveDocumentAccess {
             doc_ids: ids,
             ..observe("replica", writer, json!(["Visible", "Denied"]))
