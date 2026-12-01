@@ -19,6 +19,22 @@ A store NAC was enabled on comes back with NAC enforced when the node restarts w
 
 `GET /api/v0/acp/node/explain?subject=<did>` (in process, `explain_nac_subject`) answers, for each node permission the subject holds, one entry `{"permission": <name>, "via": {"kind": "source", "path": [...]}}` for each source whose members name the subject for that permission, however many there are. `path` is the chain of source names from the node to that source, outermost first, and is its shortest chain; when several chains to the source are equally short, it is the lexicographically smallest of them, comparing source names in order. A source reached by more than one chain still gives one entry. A permission's source entries come in lexicographic order of their paths, after its `owner`, `admin` and `direct` entries. With `delete-document` granted to actor 2 through sibling sources `alpha` and `beta`, and through `shared` under both, the subject's entries are `["alpha"]`, `["alpha", "shared"]` and `["beta"]`. A cycle among sources ends the walk without repeating an entry, and revoking a source's member removes that source's entry only.
 
+# `defra.acp.nac_admin_dac_bypass_paths`: A NAC admin bypasses DAC on every path
+
+- **Parents:** ["defra.acp"]
+- **Scenarios:** ["acp::nac::relation_admin::dac_bypass_paths::a_nac_admin_bypasses_dac_on_commits_aggregates_subscriptions_and_writes", "acp::nac::relation_admin::dac_bypass_paths::an_anonymous_write_does_not_inherit_a_node_admins_bypass", "acp::nac::relation_admin::dac_bypass_paths::an_anonymous_explained_write_does_not_inherit_a_node_admins_bypass"]
+
+While NAC is enabled, an identity NAC grants `bypass-dac` (a NAC admin) reads and writes documents DAC would hide from it on every path, as Go's `canDACBypass` decides: a query, a `_commits` query, a top-level aggregate such as `COUNT(Users: {})`, the events of a subscription it opened, a filtered `update_Users` and a `delete_Users` by docID. A request whose caller denied it the bypass, and an identity without `bypass-dac` that NAC lets read, update and delete documents, get on those paths only what DAC grants them: no rows, a count of 0, no events, and no document changed, without an error (`go.acp.nac.admin.dac-bypass`).
+
+The bypass belongs to the identity that made the request: an anonymous write, explained (`mutation @explain(type: execute)`) or not, on a node whose default query identity is a NAC admin gets no bypass, as an anonymous read gets none, and changes no document even when NAC grants the caller the permissions needed to reach DAC.
+
+# `defra.acp.nac_admin_dac_bypass_attempt`: A write decides its DAC bypass again in each attempt
+
+- **Parents:** ["defra.acp.nac_admin_dac_bypass_paths"]
+- **Scenarios:** ["access::dac_bypass_writes::a_bypass_granted_after_preparation_reaches_every_document", "access::dac_bypass_writes::a_bypass_revoked_after_preparation_reaches_only_what_dac_grants"]
+
+A write decides the DAC bypass in each attempt's own transaction. A grant or revoke that lands after the write picked its documents and before its attempt does not leave the write changing only the documents picked under the old bypass: the write picks them again under the bypass its attempt decided.
+
 # `defra.acp.vera_delete_archive`: A vera.rs delete retires its object
 
 - **Parents:** ["defra.acp"]
