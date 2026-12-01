@@ -130,7 +130,7 @@ pub struct Server {
     index: Option<Arc<dyn IndexOperations>>,
     encrypted_index: Option<Arc<dyn EncryptedIndexOperations>>,
     backup: Option<Arc<dyn BackupOperations>>,
-    storage_stats: Option<Arc<dyn crate::handlers::storage_stats::StorageStatsSource>>,
+    storage_stats: Option<Arc<crate::handlers::storage_stats::StorageStatsScans>>,
     block: Option<Arc<dyn BlockOperations>>,
     schema: Option<Arc<dyn CollectionOperations>>,
     nac: Option<Arc<dyn NodeAcpOperations>>,
@@ -313,7 +313,9 @@ impl Server {
     where
         S: storage::corekv::Store + 'static,
     {
-        self.storage_stats = Some(database);
+        self.storage_stats = Some(Arc::new(
+            crate::handlers::storage_stats::StorageStatsScans::new(database),
+        ));
         self
     }
 

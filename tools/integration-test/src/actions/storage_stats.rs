@@ -12,6 +12,8 @@ use crate::test_case::State;
 pub struct StorageStats {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub versions: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub txn: Option<usize>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -34,6 +36,7 @@ impl StorageStats {
             })
             .transpose()
             .map_err(|error| Failure::operation(error.to_string()))?;
+        let txn = state.txn_id(self.txn);
         let edge = network_edge();
         let (status, body) = state
             .block_on(edge.clone().spawn(async move {
@@ -41,6 +44,9 @@ impl StorageStats {
                 let mut request = client.get(&url);
                 if let Some(token) = token {
                     request = request.header("Authorization", format!("Bearer {token}"));
+                }
+                if let Some(txn) = txn {
+                    request = request.header("x-defradb-tx", txn);
                 }
                 let response = request.send().await?;
                 let status = response.status();
@@ -82,7 +88,7 @@ impl Op for StorageStats {
                     Some(_) => return Err(Failure::unsupported("malformed versions under CLI")),
                 };
                 state
-                    .defra_client_as(self.common.node(), None, identity, args)
+                    .defra_client_as(self.common.node(), self.txn, identity, args)
                     .map_err(Failure::operation)?
             }
             client => {

@@ -25,7 +25,7 @@ impl StorageArgs {
         let client = HttpClient::new(&ctx.url, &ctx.edge)?
             .with_auth_token(ctx.auth_token.clone())
             .with_verbose(ctx.verbose);
-        let report = client.storage_stats(versions).await?;
+        let report = client.storage_stats(versions, ctx.tx_id.as_deref()).await?;
         println!("{}", serde_json::to_string_pretty(&report)?);
         Ok(())
     }

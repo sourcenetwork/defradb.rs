@@ -150,7 +150,7 @@ fn responses_for(path: &str, operation: &mut Value) {
 
 fn description(path: &str) -> &'static str {
     if path == "/storage/stats" {
-        "Return logical key and value byte counts by store, collection, field and index from one read-only snapshot."
+        "Return logical key and value byte counts by store, collection, field and index from one read-only snapshot. One scan runs at a time; a request while one runs answers 503."
     } else if path.strip_prefix("/api/v0").unwrap_or(path) == "/graphql/ws" {
         "GraphQL subscriptions over a WebSocket upgrade, which this server does not serve yet: the route answers 501 Not Implemented. Any method is accepted."
     } else {

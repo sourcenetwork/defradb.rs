@@ -441,9 +441,33 @@ impl HttpClient {
         Ok(response)
     }
 
-    pub(super) async fn storage_stats(&self, versions: bool) -> Result<JsonValue> {
+    /// The node's storage report. A transaction ID is forwarded so the node
+    /// refuses it rather than this command dropping it.
+    pub(super) async fn storage_stats(
+        &self,
+        versions: bool,
+        txn_id: Option<&str>,
+    ) -> Result<JsonValue> {
         let url = format!("{}/api/v1/storage/stats?versions={versions}", self.base_url);
-        self.request_json("GET", &url, None).await
+        let Some(txn_id) = txn_id else {
+            return self.request_json("GET", &url, None).await;
+        };
+        if self.verbose {
+            eprintln!(">>> GET {}", url);
+        }
+        let response = self
+            .add_auth_header(self.client.get(&url))
+            .header("x-defradb-tx", txn_id)
+            .send()
+            .await
+            .map_err(Error::HttpRequest)?;
+        if self.verbose {
+            eprintln!("<<< HTTP {}", response.status());
+        }
+        if !response.status().is_success() {
+            return Err(Self::extract_error(response).await);
+        }
+        Ok(response.json().await?)
     }
 
     async fn request_json<T: DeserializeOwned>(

@@ -8,7 +8,7 @@ use query::rest::RestOperations;
 use query::QueryLimits;
 use serde_json::Map;
 
-use crate::handlers::storage_stats::StorageStatsSource;
+use crate::handlers::storage_stats::StorageStatsScans;
 
 use super::{
     BackupOperations, BlockOperations, CollectionLookup, CollectionManagementOperations,
@@ -35,7 +35,7 @@ pub struct AppStateFields {
     pub index: Option<Arc<dyn IndexOperations>>,
     pub encrypted_index: Option<Arc<dyn EncryptedIndexOperations>>,
     pub backup: Option<Arc<dyn BackupOperations>>,
-    pub(crate) storage_stats: Option<Arc<dyn StorageStatsSource>>,
+    pub(crate) storage_stats: Option<Arc<StorageStatsScans>>,
     pub block: Option<Arc<dyn BlockOperations>>,
     pub schema: Option<Arc<dyn CollectionOperations>>,
     pub nac: Option<Arc<dyn NodeAcpOperations>>,
@@ -238,7 +238,7 @@ pub struct AppStateBuilder {
     index: Option<Arc<dyn IndexOperations>>,
     encrypted_index: Option<Arc<dyn EncryptedIndexOperations>>,
     backup: Option<Arc<dyn BackupOperations>>,
-    storage_stats: Option<Arc<dyn StorageStatsSource>>,
+    storage_stats: Option<Arc<StorageStatsScans>>,
     block: Option<Arc<dyn BlockOperations>>,
     schema: Option<Arc<dyn CollectionOperations>>,
     nac: Option<Arc<dyn NodeAcpOperations>>,
@@ -326,8 +326,8 @@ impl AppStateBuilder {
         self
     }
 
-    pub(crate) fn with_storage_stats(mut self, source: Arc<dyn StorageStatsSource>) -> Self {
-        self.storage_stats = Some(source);
+    pub(crate) fn with_storage_stats(mut self, scans: Arc<StorageStatsScans>) -> Self {
+        self.storage_stats = Some(scans);
         self
     }
 
