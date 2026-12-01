@@ -33,7 +33,8 @@ Rust owner: crates/database/db/src/chunk/id.rs `chunk_doc_id`, `of_document`;
 the writer in crates/database/db/src/chunk/sync/write.rs `ChunkWrites::create`
 and `doc_id_of` in crates/database/db/src/chunk/rebuild.rs; the receiver,
 `DbMergeHandler::genesis_doc_id` in
-crates/database/db/src/merge/merge_handler/chunk_identity.rs. The model writes each length as one symbol;
+crates/database/db/src/merge/merge_handler/chunk_identity.rs, which a merge calls
+whether it takes a history at once (doc_identity.rs) or in turns (history_walk.rs). The model writes each length as one symbol;
 the Rust writes it as eight fixed bytes, which give every length below 2^64
 exactly one spelling, so the two framings tell the same lists apart. The
 model treats the hash (SHA-256) as the boundary it is: equal bytes give equal

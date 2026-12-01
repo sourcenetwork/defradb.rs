@@ -16,8 +16,14 @@
 \* vector's register, which keeps the one with the greater bytes, the same
 \* way on every node.
 \*
+\* A node merges a long history in turns: it stops after each block and goes
+\* on later. A first block that merges in such a turn must name the same
+\* document as one that merges at once, worked out from the same fields.
+\*
 \* What must never happen:
 \*   - a node holds two documents for the one chunk (INV_OneDocPerChunk);
+\*   - a document gets another DocID than the one its fields give
+\*     (INV_NamedByFields);
 \*   - once both nodes hold both first blocks, they show different vectors
 \*     for the chunk (INV_SettledPeersAgree).
 \*
@@ -30,12 +36,17 @@
 \*   - Register: the vector's register keeps the greater value. Without it the
 \*     block that arrived last wins, so each node ends on the other's vector
 \*     (MC_ChunkFirstBlocks_Red_LastWins).
+\*   - TurnsByFields: a first block that merges in turns names its document
+\*     from its fields too. Without it that block's own hash names the
+\*     document (MC_ChunkFirstBlocks_Red_TurnsByBlock).
 \*
 \* The Rust this models:
 \*   crates/database/db/src/chunk/id.rs        chunk_doc_id (the DocID leaves the vector out)
 \*   crates/database/db/src/chunk/sync/write.rs ChunkWrites::create (the writer names its chunk)
 \*   crates/database/db/src/merge/merge_handler/chunk_identity.rs  DbMergeHandler::genesis_doc_id
 \*                                              (the receiver names it the same way)
+\*   crates/database/db/src/merge/merge_handler/history_walk.rs  DbMergeHandler::history_page
+\*                                              (a first block that merges in turns, named the same way)
 \*   crates/database/db/src/chunk/guard.rs     check_chunk_merge (a block may carry another vector)
 \*   crates/building-blocks/crdt/src/field/lww.rs  LwwField::merge (the greater bytes win a tie)
 \* Numbers, finite sets and TLC's function operators are all this model needs.
@@ -44,7 +55,8 @@ EXTENDS Integers, FiniteSets, TLC
 CONSTANTS
   IdWithoutVector,  \* TRUE: the DocID leaves the vector out (the fix)
   TakeSecondFirst,  \* TRUE: a second first block of a stored chunk may carry another vector (the fix)
-  Register          \* TRUE: the vector's register keeps the greater value (the fix)
+  Register,         \* TRUE: the vector's register keeps the greater value (the fix)
+  TurnsByFields     \* TRUE: a first block that merges in turns is named by its fields too (the fix)
 
 VARIABLES
   made,     \* made[p]: the vector of the first block p wrote, 0 before p writes, -1 if p wrote none
@@ -67,6 +79,10 @@ Chunk == "c"
 
 \* The DocID a first block names: the chunk alone, or with the vector too (the bug).
 Id(v) == IF IdWithoutVector THEN <<Chunk, 0>> ELSE <<Chunk, v>>
+
+\* The DocID a block that merges in turns names: the same one, or the one its
+\* own hash gives, which depends on the vector the block carries (the bug).
+IdInTurns(v) == IF TurnsByFields THEN Id(v) ELSE <<Chunk, v>>
 
 \* Every DocID there can be.
 AllIds == {<<Chunk, 0>>} \cup {<<Chunk, v>> : v \in AllVectors}
@@ -100,11 +116,12 @@ Write(p) ==
 \* Node q receives the first block node p wrote. A block for a DocID q does not
 \* hold makes a new document. One for a DocID q holds is a second first block:
 \* with the fix it merges into the register, without it the guard refuses it.
-Receive(p, q) ==
+\* `turns` says whether q merges the block in turns or at once.
+Receive(p, q, turns) ==
   /\ p # q                                          \* a block goes to the other node
   /\ made[p] > 0                                    \* p wrote a block
   /\ LET v == made[p]                               \* the vector p's block carries
-         i == Id(v)                                 \* the DocID q works out from the block
+         i == IF turns THEN IdInTurns(v) ELSE Id(v) \* the DocID q works out from the block
      IN /\ docs' = [docs EXCEPT ![q] =
               IF i \notin DOMAIN @ THEN (i :> v) @@ @                  \* a new document
               ELSE IF TakeSecondFirst THEN [@ EXCEPT ![i] = Kept(@, v)] \* merged into the register
@@ -114,7 +131,7 @@ Receive(p, q) ==
 
 Next ==
   \/ \E p \in Peers : Write(p)                     \* a node writes the commit
-  \/ \E p, q \in Peers : Receive(p, q)             \* a node receives the other's block
+  \/ \E p, q \in Peers, turns \in BOOLEAN : Receive(p, q, turns)   \* a node receives the other's block
 
 Spec == Init /\ [][Next]_vars
 
@@ -126,6 +143,9 @@ Settled ==
 
 \* A node holds at most one document for the chunk.
 INV_OneDocPerChunk == \A p \in Peers : Cardinality(DOMAIN docs[p]) <= 1
+
+\* Every document has the DocID some first block's fields give.
+INV_NamedByFields == \A p \in Peers : DOMAIN docs[p] \subseteq {Id(v) : v \in AllVectors}
 
 \* Once both nodes hold both first blocks, they show the same documents with
 \* the same vectors.

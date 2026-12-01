@@ -242,19 +242,21 @@ impl Op for NewNode {
             };
             state.check_p2p_peers(self.common.node(), &rust)?;
         }
-        let (network, pinc_bind, pinc_public_addrs, bootstrap_peers) = match cli_config {
-            true => {
-                let args: Vec<&str> = self.start_args.iter().map(Text::as_str).collect();
-                cli_config_network(self.go_config.as_deref(), &args)?
-            }
-            false => (
-                self.network,
-                self.default_pinc_bind
-                    .then(|| defra_node::PincConfig::default().bind),
-                Vec::new(),
-                Vec::new(),
-            ),
-        };
+        let (network, pinc_bind, pinc_public_addrs, bootstrap_peers, max_merge_depth) =
+            match cli_config {
+                true => {
+                    let args: Vec<&str> = self.start_args.iter().map(Text::as_str).collect();
+                    cli_config_network(self.go_config.as_deref(), &args)?
+                }
+                false => (
+                    self.network,
+                    self.default_pinc_bind
+                        .then(|| defra_node::PincConfig::default().bind),
+                    Vec::new(),
+                    Vec::new(),
+                    None,
+                ),
+            };
         let spec = NodeSpec {
             network,
             dir,
@@ -262,6 +264,7 @@ impl Op for NewNode {
             pinc_public_addrs,
             go_config: cli_config,
             bootstrap_peers,
+            max_merge_depth,
             relay_hub: self.relay_hub,
             go_datastore: self.go_datastore,
             admission: self.admission.clone(),
@@ -300,13 +303,14 @@ const GO_BADGER_MANIFEST: [u8; 32] = [
     0x00, 0x00, 0x00, 0x08, 0xb1, 0xdb, 0xb0, 0x99, 0x0a, 0x06, 0x08, 0x01, 0x20, 0x01, 0x30, 0x01,
 ];
 
-/// Whether a node runs P2P, its pinc bind, the public addresses it lists and
-/// the peers it dials at start.
+/// Whether a node runs P2P, its pinc bind, the public addresses it lists,
+/// the peers it dials at start and how many blocks it merges in one go.
 type CliNetwork = (
     bool,
     Option<std::net::SocketAddr>,
     Vec<std::net::SocketAddr>,
     Vec<String>,
+    Option<usize>,
 );
 
 /// Loads a Go-written `config.yaml` (when given) and `defradb start` flags
@@ -348,6 +352,7 @@ fn cli_config_network(body: Option<&str>, start_args: &[&str]) -> Result<CliNetw
         Some(config.net.pinc_bind()),
         config.net.pinc_public_addrs.clone(),
         config.net.peers.clone(),
+        Some(config.datastore.max_merge_depth),
     ))
 }
 

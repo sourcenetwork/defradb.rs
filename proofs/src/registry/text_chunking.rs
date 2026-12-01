@@ -208,11 +208,11 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Text chunking",
-        name: "INV_OneDocPerChunk / INV_SettledPeersAgree: nodes whose models give one chunk different vectors hold one document for it and, once they swap first blocks, show the same vector",
+        name: "INV_OneDocPerChunk / INV_NamedByFields / INV_SettledPeersAgree: nodes whose models give one chunk different vectors hold one document for it and, once they swap first blocks, show the same vector",
         axis: Tla,
-        anchor: "crates/database/db/src/chunk/id.rs chunk_doc_id; crates/database/db/src/chunk/sync/write.rs ChunkWrites::create; crates/database/db/src/merge/merge_handler/chunk_identity.rs DbMergeHandler::genesis_doc_id; crates/database/db/src/chunk/guard.rs check_chunk_merge; crates/building-blocks/crdt/src/field/lww.rs LwwField::merge",
-        model_ref: "MC_ChunkFirstBlocks_Green.cfg / MC_ChunkFirstBlocks_Red_IdWithVector.cfg / MC_ChunkFirstBlocks_Red_RefuseSecondFirst.cfg / MC_ChunkFirstBlocks_Red_LastWins.cfg",
+        anchor: "crates/database/db/src/chunk/id.rs chunk_doc_id; crates/database/db/src/chunk/sync/write.rs ChunkWrites::create; crates/database/db/src/merge/merge_handler/chunk_identity.rs DbMergeHandler::genesis_doc_id; crates/database/db/src/merge/merge_handler/history_walk.rs DbMergeHandler::history_page; crates/database/db/src/chunk/guard.rs check_chunk_merge; crates/building-blocks/crdt/src/field/lww.rs LwwField::merge",
+        model_ref: "MC_ChunkFirstBlocks_Green.cfg / MC_ChunkFirstBlocks_Red_IdWithVector.cfg / MC_ChunkFirstBlocks_Red_RefuseSecondFirst.cfg / MC_ChunkFirstBlocks_Red_LastWins.cfg / MC_ChunkFirstBlocks_Red_TurnsByBlock.cfg",
         tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/chunk/embed_same_id.rs nodes_whose_models_differ_give_a_chunk_the_same_id",
+        bound_by: "tools/integration-test/tests/testo/chunk/embed_same_id.rs nodes_whose_models_differ_give_a_chunk_the_same_id; tools/integration-test/tests/testo/chunk/replicate_turns.rs a_chunk_whose_delete_merges_in_turns_keeps_the_writers_id; crates/database/db/tests/merge/chunk_history.rs",
     },
 ];
