@@ -45,6 +45,7 @@ pub struct NodeSpec {
     /// The collection whose reads the node's app read validator refuses; the
     /// node runs its transport so it can install the read hooks.
     pub refused_reads: Option<String>,
+    pub accept_truncate: Option<bool>,
     /// The node was configured through the Rust CLI's loader, from a
     /// Go-written `config.yaml` or `defradb start` flags, so it is a Rust
     /// node under every client.
@@ -115,6 +116,7 @@ impl NodeSpec {
             || self.go_config
             || self.go_datastore
             || self.refused_reads.is_some()
+            || self.accept_truncate.is_some()
             || self.relay_hub
             || self.pinc_bind.is_some()
             || !self.bootstrap_peers.is_empty()
@@ -415,7 +417,7 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
     }
     // A node that takes access hooks needs a transport for them, so a node
     // with a refused read runs pinc even when it is not networked.
-    if spec.network || spec.refused_reads.is_some() {
+    if spec.network || spec.refused_reads.is_some() || spec.accept_truncate.is_some() {
         builder = pinc_transport(builder, spec, listen);
     }
     if let Some(config) = http {
@@ -423,11 +425,18 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
     } else if let Some((ttl, tick)) = spec.txn_ttl {
         builder = builder.with_transaction_idle_timeout(ttl, tick);
     }
+    let mut hooks = defra_node::AccessHooks::default();
     if let Some(collection) = &spec.refused_reads {
         let validator = crate::refused_reads::RefusedReads::new(collection.clone());
-        builder = builder.with_access_hooks(
-            defra_node::AccessHooks::default().with_read_validator(Arc::new(validator)),
-        );
+        hooks = hooks.with_read_validator(Arc::new(validator));
+    }
+    if let Some(accept) = spec.accept_truncate {
+        hooks = hooks.with_write_validator(Arc::new(crate::truncate_validator::TruncateValidator(
+            accept,
+        )));
+    }
+    if spec.refused_reads.is_some() || spec.accept_truncate.is_some() {
+        builder = builder.with_access_hooks(hooks);
     }
     if let Some(retries) = spec.max_txn_retries {
         builder = builder.with_max_txn_retries(retries);

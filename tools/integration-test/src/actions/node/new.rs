@@ -92,6 +92,8 @@ pub struct NewNode {
     /// collection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refuse_reads: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept_truncate: Option<bool>,
     /// A Rust node that takes its node identity from the process's signing
     /// registry, where the test registers it first as an FFI host does,
     /// rather than loading it from a key it is given.
@@ -160,6 +162,7 @@ impl Op for NewNode {
         probe.database_dir = None;
         probe.admission = None;
         probe.refuse_reads = None;
+        probe.accept_truncate = None;
         probe.registered_identity = false;
         probe.without_node_identity = false;
         probe.go_config = None;
@@ -211,6 +214,9 @@ impl Op for NewNode {
         }
         self.check_own_process(state.client_type())?;
         self.check_refuse_reads(state.client_type())?;
+        if self.accept_truncate.is_some() && state.client_type() != ClientType::InProcess {
+            return Err(Failure::unsupported("acceptTruncate requires in-process"));
+        }
         let max_txn_retries = self.max_txn_retries(state.client_type())?;
         let registered_identity = self.registered_identity(state.client_type())?;
         let dir = match self.database_dir.is_some() || self.go_datastore {
@@ -260,6 +266,7 @@ impl Op for NewNode {
             go_datastore: self.go_datastore,
             admission: self.admission.clone(),
             refused_reads: self.refuse_reads.clone(),
+            accept_truncate: self.accept_truncate,
             node_identity,
             registered_identity,
             go_index: Some(go_index),

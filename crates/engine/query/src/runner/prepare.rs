@@ -67,6 +67,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         if !mutator.requires_write_preparation_as(&self.context())
             && !schema_has_embeddings
             && !request_batch
+            && self.write_validator.is_none()
         {
             return Ok(None);
         }
@@ -142,6 +143,22 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             }
         }
         let mut documents = Vec::new();
+        if contains_truncate && self.write_validator.is_some() {
+            if mutations.len() != 1 {
+                return Err(QueryError::parse(
+                    "truncate mutation must be the only field in an operation",
+                ));
+            }
+            let filter = mutations[0].truncate_filter();
+            self.authorize_truncate(
+                &mutations[0],
+                &identity,
+                filter.as_ref(),
+                Some(&prepared.inputs),
+                false,
+            )
+            .await?;
+        }
         let mut projected_ids = rapidhash::RapidHashSet::default();
         for mutation in mutations {
             if !matches!(

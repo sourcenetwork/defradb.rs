@@ -4,4 +4,5 @@ mod go_datastore;
 mod identity;
 mod identity_only;
 mod openapi_document;
+mod truncate_validator;
 mod version;
