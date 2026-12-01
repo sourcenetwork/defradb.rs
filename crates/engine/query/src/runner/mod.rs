@@ -57,6 +57,8 @@ mod se_transport;
 mod similarity_validation_tests;
 mod strict_access;
 mod turn;
+#[cfg(test)]
+mod variable_check_provider_tests;
 mod version;
 
 pub use executor::within_deadline;
