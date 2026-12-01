@@ -6,7 +6,9 @@ items fail. The task remembers the failing ones, to report them and to try
 them again. After each turn it updates that memory from the items the turn's
 pages moved and the items they left failing, even when a later page of the
 turn broke. A turn that saw the log empty leaves nothing to remember. And a
-target that no longer exists is forgotten with everything about it.
+target that no longer exists is forgotten with everything about it. The status
+shows how many items the target still owes as far as the task knows, which is
+how many it remembers as failing, however many the turn's last page took.
 
 What must never happen:
 * an item the turn moved is still remembered (`moved_forgotten`);
@@ -15,12 +17,15 @@ What must never happen:
 * an item nobody saw fail is remembered (`only_failures`);
 * an item is remembered although the log is empty (`emptied_forgets`);
 * a dropped target is remembered, or one that is still there is forgotten
-  (`absent_forgotten`, `listed_kept`).
+  (`absent_forgotten`, `listed_kept`);
+* the status shows an item as owed although the turn moved every item
+  (`all_moved_shows_none`), or more items than were remembered or failed
+  (`shown_le`).
 
 The memory is modelled as a list of item numbers; its order means nothing.
 
-Rust anchors: `Health::turned`, `Health::items` and `Health::forget_absent` in
-`crates/database/db/src/owed/health.rs`.
+Rust anchors: `Health::turned`, `Health::items`, `Health::forget_absent` and
+`Health::view` in `crates/database/db/src/owed/health.rs`.
 -/
 
 namespace OwedHealth
@@ -76,6 +81,36 @@ theorem emptied_forgets (memory moved fails : List Nat) :
     noted memory moved fails true = [] := by
   -- By definition.
   simp [noted]
+
+-- How many items the status shows as still owed.
+def shown (memory : List Nat) : Nat :=
+  -- As many as are remembered.
+  memory.length
+
+-- A turn that moved every item it knew of shows none as owed, whether or not
+-- it got to see the log empty.
+theorem all_moved_shows_none (memory moved : List Nat) (emptied : Bool)
+    -- Every remembered item moved, and none failed.
+    (h : ∀ i ∈ memory, i ∈ moved) :
+    shown (noted memory moved [] emptied) = 0 := by
+  -- Nothing passes the filter, so nothing is left to count.
+  cases emptied <;> simp_all [shown, noted]
+
+-- A turn never shows more items than were remembered before it or failed in it.
+theorem shown_le (memory moved fails : List Nat) (emptied : Bool) :
+    shown (noted memory moved fails emptied) ≤ memory.length + fails.length := by
+  -- Look at both kinds of turn.
+  cases emptied with
+  -- The log was empty, so nothing is shown.
+  | true => simp [shown, noted]
+  -- A filter never makes a list longer.
+  | false =>
+    -- The shown items are what passed the filter and the failing ones.
+    have kept := List.length_filter_le (fun i => !moved.contains i) memory
+    -- Count both halves.
+    simp only [shown, noted, Bool.false_eq_true, if_false, List.length_append]
+    -- The first half is no longer than the memory was.
+    omega
 
 -- The remembered targets of one kind after a pass listed those that exist.
 def forgetAbsent (remembered listed : List Nat) : List Nat :=

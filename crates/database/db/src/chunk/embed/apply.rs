@@ -48,7 +48,6 @@ pub(super) async fn apply(txn: &mut BasicTxn, plan: &Plan) -> Result<Worked<Erro
     .with_drains(Some(&plan.host.index_requests));
     let mut worked = Worked {
         moved: plan.done.clone(),
-        seen: u64::try_from(plan.entries()).unwrap_or(u64::MAX),
         ..Worked::default()
     };
     let mut failed: Vec<u64> = Vec::new();

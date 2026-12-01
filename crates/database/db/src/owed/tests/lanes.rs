@@ -185,7 +185,7 @@ fn a_lane_takes_and_forgets_nothing_of_another_lane() {
         }
 
         assert_eq!(db.remote_owed.status(), before);
-        let requested: RapidHashSet<Target> = db.remote_owed.requests.take();
+        let requested: RapidHashSet<Target> = db.remote_owed.requests.take(|_| {});
         assert!(requested.contains(&asked));
     })
     .unwrap();

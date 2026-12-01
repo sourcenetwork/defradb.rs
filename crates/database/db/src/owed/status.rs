@@ -12,8 +12,8 @@ use super::{Owed, Target};
 pub struct KindStatus {
     /// Targets that owe work: asked for, being worked on, or failing.
     pub waiting: usize,
-    /// Log entries those targets still owed when the drain last looked: a
-    /// lower bound, since a full page stops looking.
+    /// Log entries those targets are known to still owe: a lower bound, since
+    /// entries no turn has reached yet are not counted.
     pub items: u64,
     /// Whether a target or an item failed its latest try.
     pub failing: bool,
@@ -77,6 +77,21 @@ impl Board {
     fn load(&self) -> Arc<View> {
         self.0.load_clone()
     }
+
+    /// The view with what `read` returns, read while that view stayed published.
+    /// Mixing two views could miss a target that moved between them and `read`.
+    pub(crate) fn with<T, F>(&self, mut read: F) -> (Arc<View>, T)
+    where
+        F: FnMut() -> T,
+    {
+        loop {
+            let view = self.load();
+            let value = read();
+            if Arc::ptr_eq(&view, &self.load()) {
+                return (view, value);
+            }
+        }
+    }
 }
 
 /// The drain task's side of the status.
@@ -86,7 +101,7 @@ pub(crate) struct View {
     pub(crate) draining: Vec<Target>,
     /// Targets whose last turn failed or left items failing, with why.
     pub(crate) failing: Vec<(Target, Option<String>)>,
-    /// Log entries each target still owed when the drain last looked.
+    /// Log entries each target was known to still owe when the drain last looked.
     pub(crate) seen: Vec<(Target, u64)>,
     /// The items failing on each target whose turn itself ran.
     pub(crate) stuck: Vec<(Target, Vec<u64>)>,
@@ -112,8 +127,8 @@ where
     let mut kinds: RapidHashMap<&'static str, KindStatus> = RapidHashMap::default();
     let mut failing = Vec::new();
     for lane in lanes {
-        let view = lane.board.load();
-        waiting.extend(lane.requests.asked());
+        let (view, asked) = lane.board.with(|| lane.requests.asked());
+        waiting.extend(asked);
         waiting.extend(view.draining.iter().copied());
         waiting.extend(view.failing.iter().map(|(target, _)| *target));
         waiting.extend(view.seen.iter().map(|(target, _)| *target));

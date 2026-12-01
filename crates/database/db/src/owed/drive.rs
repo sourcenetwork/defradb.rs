@@ -67,7 +67,6 @@ where
                     .collect(),
                 carried: report.carried,
                 size: report.size,
-                seen: report.seen,
                 emptied: report.emptied,
                 broke: report.broke.map(|error| error.to_string()),
             }

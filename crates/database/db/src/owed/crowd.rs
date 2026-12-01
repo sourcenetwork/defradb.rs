@@ -257,7 +257,7 @@ where
     /// Hands each target asked for to its lane, opening one it has none for.
     fn route(&mut self, db: &DB<S>) {
         let mut missing = false;
-        for target in self.crowd.requests.take() {
+        for target in self.crowd.requests.take(|_| {}) {
             match self.crowd.lanes.get(&target) {
                 Some(lane) => lane.requests.request(target),
                 // A target that is listed gets a lane, whose sweep does what was asked.
@@ -273,7 +273,7 @@ where
     /// meanwhile is asked again, in case the target came back.
     fn ended(&mut self, target: Target) {
         if let Some(lane) = self.crowd.lanes.remove(&target) {
-            if !lane.requests.take().is_empty() {
+            if !lane.requests.take(|_| {}).is_empty() {
                 self.crowd.requests.request(target);
             }
         }
