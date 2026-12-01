@@ -13,4 +13,22 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Behavioral, Boundary],
         bound_by: "proofs/tests/behavioral/ssi.rs ssi_write_skew_prevented",
     },
+    Property {
+        family: "Storage transaction validation",
+        name: "OneMarkerWinner / content-addressed blocks admit concurrent writers",
+        axis: Tla,
+        anchor: "crates/engine/storage/src/backends/regolith/classifier.rs DefraKeyClassifier::classify",
+        model_ref: "MC_DefraKeyClassifier_{Green,Red_BlockConcurrency,Red_BroadBlockPrefix}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "Storage transaction validation",
+        name: "DecisionsValidated: write decisions are read inside their transaction",
+        axis: Tla,
+        anchor: "crates/engine/storage/src/backends/regolith/transaction.rs",
+        model_ref: "MC_TransactionDecisions_{Green,Red_OutsideRead}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
 ];
