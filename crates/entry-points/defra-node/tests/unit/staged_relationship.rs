@@ -34,11 +34,12 @@ where
 
 /// A remote provider kept in memory. It holds [`OWNER`]'s key and those in
 /// `keys`, takes a token `delegation:<did>` as that DID's delegation and a
-/// token `request:<did>|<command>` ([`request_token`]) as that DID's
-/// delegation bound to one command, lets only an object's owner change its
-/// relationships, and rejects any other change with a receipt. It proves
-/// its decisions, as vera.rs does: only an owner or a `writer` updates or
-/// deletes an object, and a `reader` also holds every other permission.
+/// token `request:<did>|<command>` with an optional `|<tag>`
+/// ([`request_token`]) as that DID's delegation bound to one command, lets only
+/// an object's owner change its relationships, and rejects any other change
+/// with a receipt. It proves its decisions, as vera.rs does: only an owner or a
+/// `writer` updates or deletes an object, and a `reader` also holds every other
+/// permission.
 pub(super) struct Remote {
     policies: Map<String, String>,
     pub(super) owners: Map<String, String>,
@@ -48,6 +49,8 @@ pub(super) struct Remote {
     pub(super) keys: Map<String, ()>,
     /// Every delegation bound to one request has expired.
     pub(super) lapsed: AtomicBool,
+    /// Expired request-bound delegations, keyed by the full token.
+    pub(super) expired_requests: Map<String, ()>,
     /// How many access decisions the provider was asked to record.
     pub(super) decisions: std::sync::atomic::AtomicU64,
     pub(super) down: AtomicBool,
@@ -117,8 +120,8 @@ fn named(command: &PolicyCommand<'_>) -> String {
     }
 }
 
-/// `did`'s delegation bound to the one command `command` names
-/// (`register <object>`, or `set`/`delete <object> <relation> <subject>`).
+/// `did`'s delegation bound to the named command, optionally followed by
+/// `|<tag>` to distinguish credentials for the same command.
 pub(super) fn request_token(did: &str, command: &str) -> String {
     format!("request:{did}|{command}")
 }
@@ -132,6 +135,7 @@ impl Remote {
             writes: SegQueue::new(),
             keys: map(),
             lapsed: AtomicBool::new(false),
+            expired_requests: map(),
             decisions: std::sync::atomic::AtomicU64::new(0),
             down: AtomicBool::new(false),
             cut_off: map(),
@@ -339,7 +343,10 @@ impl VeraProvider for Remote {
         command: &PolicyCommand<'_>,
     ) -> Option<Result<String, ProviderError>> {
         let (did, names) = token.strip_prefix("request:")?.split_once('|')?;
-        Some(if self.lapsed.load(Ordering::SeqCst) {
+        let names = names.split_once('|').map_or(names, |(command, _)| command);
+        let expired =
+            self.lapsed.load(Ordering::SeqCst) || self.expired_requests.contains_key(token);
+        Some(if expired {
             Err(ProviderError::Config("the delegation has expired".into()))
         } else if names != named(command) {
             Err(ProviderError::Config(
