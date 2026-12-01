@@ -17,7 +17,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/database/kms/src/defra_kms.rs serve_request; crates/database/kms/src/nac_dac_policy.rs",
         model_ref: "MC_Kms_Green.cfg",
         tiers: &[Behavioral, Boundary],
-        bound_by: "proofs/tests/behavioral/kms.rs kms_unauthorized_dek_release_denied",
+        bound_by: "tools/integration-test/tests/testo/encryption/peer_node_identity_grant.rs an_ungranted_peer_receives_the_blocks_but_not_the_key",
     },
     Property {
         family: "KMS key distribution",

@@ -28,12 +28,12 @@ pub trait IndexOperations: defra_core::thread_bounds::MaybeSendSync {
 
     /// Create an index on a collection. Returns the created index info.
     ///
-    /// `name` of `None` auto-generates one. `vector` makes this a vector index,
-    /// in which case `unique` does not apply. Both are parameters rather than a
-    /// defaulted second method so an implementor cannot quietly ignore the
-    /// vector config and build an ordinary index over the vector field.
+    /// `name` of `None` auto-generates one. A `vector` or `fulltext` config
+    /// selects that index kind. Both kinds cover one field and cannot be unique.
+    /// Full-text indexes use the canonical name `__fulltext__:field`.
     /// When `build_in_background` is true, return after the index definition
     /// commits and let the backfill finish independently.
+    #[allow(clippy::too_many_arguments)]
     async fn create_index(
         &self,
         collection: &str,
@@ -41,6 +41,7 @@ pub trait IndexOperations: defra_core::thread_bounds::MaybeSendSync {
         name: Option<&str>,
         unique: bool,
         vector: Option<schema::VectorIndexDescription>,
+        fulltext: Option<schema::FullTextIndexDescription>,
         build_in_background: bool,
     ) -> Result<IndexInfo, String>;
 

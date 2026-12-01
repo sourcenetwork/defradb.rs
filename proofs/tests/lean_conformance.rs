@@ -43,7 +43,8 @@ fn lean_merge_result_vocab_matches_rust() {
         eprintln!("skipping lean_merge_result_vocab_matches_rust: `lake` (Lean) not on PATH");
         return;
     }
-    let snapshot: ContractSnapshot = load_contract().expect("load Lean conformance contract");
+    let snapshot: ContractSnapshot =
+        load_contract().unwrap_or_else(|error| panic!("load Lean conformance contract: {error}"));
     let vocab = snapshot
         .vocab("MergeResult")
         .expect("MergeResult vocabulary present in Lean contract");
@@ -61,7 +62,8 @@ fn lean_relation_expression_vocab_matches_rust() {
         );
         return;
     }
-    let snapshot: ContractSnapshot = load_contract().expect("load Lean conformance contract");
+    let snapshot: ContractSnapshot =
+        load_contract().unwrap_or_else(|error| panic!("load Lean conformance contract: {error}"));
     let vocab = snapshot
         .vocab("RelationExpression")
         .expect("RelationExpression vocabulary present in Lean contract");
@@ -101,7 +103,8 @@ fn lean_arbitration_constants_match_rust() {
         eprintln!("skipping lean_arbitration_constants_match_rust: `lake` (Lean) not on PATH");
         return;
     }
-    let snapshot: ContractSnapshot = load_contract().expect("load Lean conformance contract");
+    let snapshot: ContractSnapshot =
+        load_contract().unwrap_or_else(|error| panic!("load Lean conformance contract: {error}"));
     let vocab = snapshot
         .vocab("ArbitrationConstants")
         .expect("ArbitrationConstants vocabulary present in Lean contract");
@@ -139,7 +142,8 @@ fn lean_refusal_vocab_matches_rust() {
         eprintln!("skipping lean_refusal_vocab_matches_rust: `lake` (Lean) not on PATH");
         return;
     }
-    let snapshot: ContractSnapshot = load_contract().expect("load Lean conformance contract");
+    let snapshot: ContractSnapshot =
+        load_contract().unwrap_or_else(|error| panic!("load Lean conformance contract: {error}"));
     let vocab = snapshot
         .vocab("UniqueRefusal")
         .expect("UniqueRefusal vocabulary present in Lean contract");

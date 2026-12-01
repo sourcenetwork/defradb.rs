@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use defra_core::RequestContext;
+use serde::{Deserialize, Serialize};
 use storage::corekv::{MaybeSend, MaybeSendSync};
 
 use crate::error::TransactionError;
@@ -583,6 +584,31 @@ impl TransactionOutcome {
             Self::Committing => "committing",
             Self::Committed => "committed",
             Self::Aborted => "aborted",
+        }
+    }
+}
+
+/// What a client may infer about a write or commit after an error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WriteOutcome {
+    /// The write did not run and may be sent again.
+    Aborted,
+    /// The write may have landed and must not be replayed blindly.
+    Indeterminate,
+    /// The server cannot tell whether the write or commit landed.
+    Unknown,
+    /// A typed commit conflict was decided before the commit record.
+    TransactionConflictAborted,
+}
+
+impl WriteOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Aborted => "aborted",
+            Self::Indeterminate => "indeterminate",
+            Self::Unknown => "unknown",
+            Self::TransactionConflictAborted => "transaction_conflict_aborted",
         }
     }
 }

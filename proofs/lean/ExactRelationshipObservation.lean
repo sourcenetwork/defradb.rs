@@ -9,7 +9,7 @@ What must never happen: an unauthorized caller learns anything, including
 whether the document is registered; proofs from different roots, or about a
 different subject, produce a definitive presence or absence.
 
-The code: `exact_relationship::query` in
+The code: `query` in
 `crates/engine/vera/src/vera_rs/provider/exact_relationship.rs` (Vera) and
 `ZanzibarDocumentACP::observe_actor_relationship` in
 `crates/engine/acp/src/zanzibar/acp/document_acp.rs` (local). -/

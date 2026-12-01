@@ -10,6 +10,7 @@ use storage::index::IndexIterator;
 use crate::index::IndexManager;
 use crate::read::seek::apply_cursor_seek_to_iterator;
 
+use super::super::index_prefix::read_index_prefix;
 use super::LensedAutoCommitFetcher;
 
 /// Fails with [`query::error::QueryError::IndexOwed`] when `collection` owes a
@@ -34,6 +35,41 @@ pub(super) async fn refuse_owed_index(
 }
 
 impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
+    pub(super) fn get_by_index_prefix_with_values_impl<'a>(
+        &'a self,
+        collection_name: &'a str,
+        index_name: &'a str,
+        prefix_values: &'a [document::NormalValue],
+    ) -> MaybeBoxFuture<'a, query::error::Result<Option<Vec<query::fetcher::IndexScanEntry>>>> {
+        Box::pin(async move {
+            let collection = self
+                .db
+                .get_collection(collection_name)
+                .map_err(|e| query::error::QueryError::execution(format!("db error: {e}")))?
+                .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
+            let txn = self.db.new_txn(true).await.map_err(|e| {
+                query::error::QueryError::execution(format!("failed to create txn: {e}"))
+            })?;
+            let datastore = txn.datastore().map_err(|e| {
+                query::error::QueryError::execution(format!("failed to get datastore: {e}"))
+            })?;
+            let systemstore = txn.systemstore().map_err(|e| {
+                query::error::QueryError::execution(format!("failed to get systemstore: {e}"))
+            })?;
+            let entries = read_index_prefix(
+                &collection,
+                &datastore,
+                &systemstore,
+                self.db.lens_store(),
+                index_name,
+                prefix_values,
+            )
+            .await?;
+            let _ = txn.discard();
+            Ok(entries)
+        })
+    }
+
     pub(super) fn get_by_index_scan_impl<'a>(
         &'a self,
         collection_name: &'a str,

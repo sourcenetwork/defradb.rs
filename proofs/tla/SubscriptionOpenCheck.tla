@@ -27,9 +27,8 @@
 \* `crates/surfaces/http/src/handlers/graphql/query.rs` (the `open_failure`
 \* check before its event loop, which keeps the stream on
 \* `OpenFailure::Transient`, and the event loop, which sends an update's error
-\* and ends), `QueryError::is_invalid_request` in
-\* `crates/engine/query/src/error.rs`, `subscribe` in
-\* `crates/entry-points/ffi/src/query/exec.rs` (its open check, and its update
+\* and ends); `QueryError::is_invalid_request` in `crates/engine/query/src/error.rs`;
+\* `subscribe` in `crates/entry-points/ffi/src/query/exec.rs` (its open check, and its update
 \* loop, which sends an update `update_refused` in
 \* `crates/engine/query/src/subscription.rs` finds invalid and ends), and
 \* `SubscriptionRequest::open` in
