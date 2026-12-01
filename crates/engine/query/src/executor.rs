@@ -708,8 +708,9 @@ pub trait QueryExecutor: MaybeSendSync {
 
     /// Privileged authorization observations in the transaction's snapshot.
     /// The caller authenticates the actor and restricts this API to trusted
-    /// native code. Decisions distinguish denial from absence and must not be
-    /// disclosed to untrusted requesters. No document metadata is returned.
+    /// native code. Definitive absence requires the local write-authority
+    /// scope. Negative results that disclose existence require the actor's
+    /// active node DAC bypass permission. No document metadata is returned.
     /// Local ACP and row reads are transaction-bound; application hooks may
     /// consult external state and are not fenced by this transaction.
     async fn observe_document_access_in_txn(

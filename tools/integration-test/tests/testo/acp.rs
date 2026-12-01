@@ -16,6 +16,7 @@ mod dac {
         mod with_perm_invalid_expr;
         mod with_unused_relations;
     }
+    mod authoritative_absence;
     mod avg;
     mod bind_existing;
     mod bind_existing_deactivate;
