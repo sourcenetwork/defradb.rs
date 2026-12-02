@@ -542,7 +542,7 @@ An `upsert_Article` that finds no article creates one, asks the model for each o
 
 - **Parents:** ["defra.chunk.embed"]
 
-`SIMILARITY(body_v: ...)` on `Article`, where `body_v` embeds a `@chunk` field, scores each article by its best chunk: the highest similarity among the chunks its current text lists. Each article appears once. A query the vector index can answer, as for a single-vector field, reads the chunk index nearest first, widens until the chunks it read name enough articles, and scores every article from its listed chunks when the index runs out. A routed article's score is always its best listed chunk's; which articles make the page is as exact as the index, so an approximate index such as HNSW, the default, can leave out an article an exact one would return. Any other query scores every article from its listed chunks, with the same `VECTOR_INDEX_UNUSED` warning a single-vector field gives.
+`SIMILARITY(body_v: ...)` on `Article`, where `body_v` embeds a `@chunk` field, scores each article by its best chunk: the highest similarity among the chunks its current text lists. Each article appears once. A query the vector index can answer, as for a single-vector field, reads the chunk index nearest first, widens until the chunks it read name enough articles, and scores every article from its listed chunks when the index runs out. A routed article's score is the best of the chunks the index returned that its current text lists and the reader may read: the index's answer is the answer, as for a single-vector field, and no other chunk of the article is read. With an exact index (flat) that is its best listed chunk's. An approximate index such as HNSW, the default, can miss an article's best chunk, so it can score an article lower or leave out an article an exact one would return. Any other query scores every article from its listed chunks, with the same `VECTOR_INDEX_UNUSED` warning a single-vector field gives.
 
 # `defra.chunk.rank.best_chunk`: Articles rank by their best chunk, through the chunk index
 
@@ -550,6 +550,13 @@ An `upsert_Article` that finds no article creates one, asks the model for each o
 - **Scenarios:** ["chunk::rank_best_chunk::articles_rank_by_their_best_chunk_through_the_chunk_index"]
 
 With an article whose second paragraph is about rivers, one about rivers and engines, and one about music, `Article(order: {_alias: {sim: DESC}}, limit: 2) { title sim: SIMILARITY(body_v: {vector: [1, 0, 0]}) }` returns the first with similarity 1 and the second with similarity 0.7071. Under `@explain(type: execute)`, the article scan names the chunk collection's vector index in `vectorIndex` and reads it once.
+
+# `defra.chunk.rank.index_answers`: A routed article reads only the chunks the index returned
+
+- **Parents:** ["defra.chunk.rank"]
+- **Scenarios:** ["chunk::rank_index_answers::a_routed_article_reads_only_the_chunks_the_index_returned"]
+
+With an exact (`flat`) vector index on `body_v`, an article whose first paragraph is about rivers and whose 40 other paragraphs are about music, and one about rivers and engines, `Article(order: {_alias: {sim: DESC}}, limit: 1) { title sim: SIMILARITY(body_v: {vector: [1, 0, 0]}) }` returns the first with similarity 1. Under `@explain(type: execute)`, the article scan reads the chunk vector index once and fetches two documents: the rivers chunk and its article, none of the article's 40 music chunks.
 
 # `defra.chunk.rank.filtered`: A filtered query scores the matching articles without the index
 
