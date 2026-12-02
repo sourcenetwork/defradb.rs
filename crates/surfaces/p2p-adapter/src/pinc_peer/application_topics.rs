@@ -5,7 +5,7 @@
 //! before a message reaches the subscription. pinc itself drops a message
 //! whose origin this node revoked, so no revocation check is repeated here.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use defra_pinc::PincTransport;
@@ -13,7 +13,7 @@ use p2p::rt::mpsc;
 use p2p::transport::PeerId;
 use p2p::{P2PTransport, TransportEvent};
 use rapidhash::{RapidHashMap, RapidHashSet};
-use regolith::sync::Atom;
+use regolith::sync::{Atom, Event};
 use tracing::debug;
 
 use crate::P2PError;
@@ -88,6 +88,10 @@ pub struct ApplicationTopicSubscription {
     topic: String,
     messages: mpsc::Receiver<ApplicationTopicMessage>,
     losses: Arc<Losses>,
+    /// Set once the node shut down. The registry's old snapshot, which holds
+    /// this subscription's sender, is reclaimed later, so the channel alone
+    /// would not end.
+    closed: Arc<Event>,
     /// Held only to be dropped with the subscription.
     _registration: Registration,
 }
@@ -101,7 +105,25 @@ impl ApplicationTopicSubscription {
     /// The next message, or `None` once the node has shut down and every
     /// message delivered before has been taken.
     pub async fn recv(&mut self) -> Option<ApplicationTopicMessage> {
-        self.messages.recv().await
+        if let Ok(message) = self.messages.try_recv() {
+            return Some(message);
+        }
+        if self.closed.is_set() {
+            return None;
+        }
+        let closed = Arc::clone(&self.closed);
+        let received = {
+            let next = std::pin::pin!(self.messages.recv());
+            let shutdown = std::pin::pin!(closed.wait());
+            match futures::future::select(next, shutdown).await {
+                futures::future::Either::Left((message, _)) => Some(message),
+                futures::future::Either::Right(_) => None,
+            }
+        };
+        match received {
+            Some(message) => message,
+            None => self.messages.try_recv().ok(),
+        }
     }
 
     /// The next message already delivered, without waiting.
@@ -173,7 +195,7 @@ pub struct ApplicationTopics {
     transport: PincTransport,
     subscribers: Registry,
     next_id: Arc<AtomicU64>,
-    closed: Arc<AtomicBool>,
+    closed: Arc<Event>,
 }
 
 impl ApplicationTopics {
@@ -182,7 +204,7 @@ impl ApplicationTopics {
             transport,
             subscribers: Arc::new(Atom::new(Subscribers::default())),
             next_id: Arc::new(AtomicU64::new(0)),
-            closed: Arc::new(AtomicBool::new(false)),
+            closed: Arc::new(Event::new()),
         }
     }
 
@@ -190,12 +212,12 @@ impl ApplicationTopics {
     /// down: each subscription's `recv` then returns what it already holds
     /// and ends with `None`.
     pub fn close(&self) {
-        self.closed.store(true, Ordering::SeqCst);
+        self.closed.set();
         clear(&self.subscribers);
     }
 
     fn refuse_closed(&self) -> Result<(), P2PError> {
-        if self.closed.load(Ordering::SeqCst) {
+        if self.closed.is_set() {
             return Err(P2PError::Transport(
                 "application topics are closed: the node shut down".to_owned(),
             ));
@@ -249,6 +271,7 @@ impl ApplicationTopics {
             topic: topic.to_owned(),
             messages: receiver,
             losses,
+            closed: Arc::clone(&self.closed),
             _registration: registration,
         })
     }

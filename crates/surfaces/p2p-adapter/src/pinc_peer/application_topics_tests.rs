@@ -189,6 +189,7 @@ fn dropping_the_handle_leaves_the_registry() {
         topic: "station/up".into(),
         messages,
         losses,
+        closed: Arc::new(Event::new()),
         _registration: registration,
     };
     assert_eq!(subscribers_of(&registry, &wire), 1);
@@ -213,13 +214,16 @@ fn closing_the_registry_ends_a_subscription_after_what_it_holds() {
     let registry = registry();
     let wire = wire_topic("station/up").unwrap();
     let (messages, losses, registration) = subscribe(&registry, &wire, 1, None);
+    let closed = Arc::new(Event::new());
     let mut subscription = ApplicationTopicSubscription {
         topic: "station/up".into(),
         messages,
         losses,
+        closed: Arc::clone(&closed),
         _registration: registration,
     };
     deliver(&registry, &wire, &peer(PUBLISHER), b"m".to_vec());
+    closed.set();
     clear(&registry);
     let received = workers::block_on(p2p::rt::time::timeout(Duration::from_secs(5), async {
         (subscription.recv().await, subscription.recv().await)
