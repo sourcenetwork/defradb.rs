@@ -28,15 +28,6 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/database/db/src/txn/registry/views.rs DbTransactionRegistry::add_view_collections, DbTransactionRegistry::add_view_attempt",
         model_ref: "MC_AddViewAction_{Green,Red_*}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/database/db/tests/access/external_registration.rs a_branchable_view_completes_one_action_across_registration_attempts, a_failed_branchable_view_undoes_its_external_registration",
-    },
-    Property {
-        family: "View materialization in a transaction",
-        name: "AddViewAction.retries_keep_claims / success_completes_claims / failure_has_no_completions",
-        axis: Lean,
-        anchor: "crates/database/db/src/txn/registry/views.rs DbTransactionRegistry::add_view_collections, DbTransactionRegistry::add_view_attempt",
-        model_ref: "AddViewAction (lake build)",
-        tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/txn/view_materialization.rs autocommit_add_view_completes_its_refresh_action",
+        bound_by: "crates/database/db/tests/access/external_registration.rs a_branchable_view_completes_one_action_across_registration_attempts, a_failed_branchable_view_undoes_its_external_registration, a_view_attempt_that_conflicts_at_commit_announces_completion_once; tools/integration-test/tests/testo/txn/view_materialization.rs autocommit_add_view_completes_its_refresh_action",
     },
 ];
