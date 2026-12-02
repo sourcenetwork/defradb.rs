@@ -33,17 +33,23 @@ EXTENDS Naturals, FiniteSets
 \* indexed scan's index-entry and collection counts; DocCidPoints is the
 \* number of unique document CIDs requested. PredictionCap is the probe cap.
 \* CidByBlock off plants a bug that predicts every CID of a branchable
-\* collection as a collection scan instead of telling the two blocks apart. UseCap off plants a bug
+\* collection as a collection scan instead of telling the two blocks apart.
+\* BudgetExhausted says the plain scan's probe passed more deleted keys than
+\* its budget of four per counted row, so the code reports the cap for it;
+\* UseBudget off plants a bug that reports the live count anyway. A point read
+\* is bounded only when it names more points than the cap; PointStrict off
+\* plants a bug that also flags exactly the cap. UseCap off plants a bug
 \* that skips the cap; RightSource off plants a bug that reads the collection
 \* count for the indexed scan; FlagPerScan off plants a bug that sets bounded
 \* from the request total instead of from any one scan.
 CONSTANTS PlainRows, IndexedIndexRows, IndexedPlanRows, DocCidPoints, PredictionCap, UseCap,
-          RightSource, FlagPerScan, CidByBlock
+          RightSource, FlagPerScan, CidByBlock, BudgetExhausted, UseBudget, PointStrict
 
 \* The counts are naturals and the switches booleans.
 ASSUME {PlainRows, IndexedIndexRows, IndexedPlanRows, DocCidPoints, PredictionCap} \subseteq Nat
 ASSUME UseCap \in BOOLEAN /\ RightSource \in BOOLEAN /\ FlagPerScan \in BOOLEAN
-ASSUME CidByBlock \in BOOLEAN
+ASSUME CidByBlock \in BOOLEAN /\ BudgetExhausted \in BOOLEAN /\ UseBudget \in BOOLEAN
+ASSUME PointStrict \in BOOLEAN
 
 \* The request's scans.
 Scans == {"plain", "indexed", "doccid", "collcid"}
@@ -65,8 +71,13 @@ vars == <<pending, reported, total, bounded>>
 Cap(n) == IF n < PredictionCap THEN n ELSE PredictionCap
 
 \* The full count of the source the planner reads for scan s.
+\* What the plain scan's probe counts: the live rows, or the cap when the
+\* deleted keys exhausted its budget.
+PlainCount == IF BudgetExhausted THEN PredictionCap ELSE PlainRows
+
 TrueRows(s) == CASE s = "indexed" -> IndexedIndexRows
                 [] s = "doccid" -> DocCidPoints
+                [] s = "plain" -> PlainCount
                 [] OTHER -> PlainRows
 
 \* The collection count of scan s.
@@ -76,11 +87,25 @@ CollectionRows(s) == IF s = "indexed" THEN IndexedPlanRows ELSE TrueRows(s)
 \* collection count even where an index serves the scan; with CidByBlock off
 \* it takes the collection count for a document's CID.
 SourceRows(s) == CASE s = "doccid" /\ ~CidByBlock -> PlainRows
+                  [] s = "plain" /\ ~UseBudget -> PlainRows
                   [] RightSource -> TrueRows(s)
                   [] OTHER -> CollectionRows(s)
 
 \* The count the code reports for scan s, capped unless UseCap is off.
 Estimate(s) == IF UseCap THEN Cap(SourceRows(s)) ELSE SourceRows(s)
+
+\* Whether the code flags scan s as stopped at the cap: a point read when it
+\* names more points than the cap (with PointStrict off, at the cap too), any
+\* other scan when its count reaches the cap.
+Flags(s) == IF s = "doccid" /\ PointStrict
+            THEN DocCidPoints > PredictionCap
+            ELSE Estimate(s) >= PredictionCap
+
+\* Whether scan s really stopped at the cap: a point read names more points
+\* than the cap, any other scan reaches it.
+Stopped(s) == IF s = "doccid"
+              THEN DocCidPoints > PredictionCap
+              ELSE Cap(TrueRows(s)) >= PredictionCap
 
 \* Nothing predicted yet: every scan pending, empty totals.
 Init ==
@@ -99,7 +124,7 @@ Predict(s) ==
                     IF x = s THEN Estimate(s) ELSE reported[x]]
   /\ total' = total + Estimate(s)
   /\ bounded' = IF FlagPerScan
-                THEN bounded \/ Estimate(s) >= PredictionCap
+                THEN bounded \/ Flags(s)
                 ELSE total + Estimate(s) >= PredictionCap
 
 \* Scans are predicted in any order.
@@ -114,7 +139,7 @@ INV_ScanBounded == \A s \in DOMAIN reported : reported[s] <= PredictionCap
 \* Promise: each scan reports the capped count of the source the planner reads.
 INV_SourceMatches == \A s \in DOMAIN reported : reported[s] = Cap(TrueRows(s))
 
-\* Promise: bounded is set exactly when some predicted scan reached the cap.
+\* Promise: bounded is set exactly when some predicted scan stopped at the cap.
 INV_BoundedFlag ==
-  bounded = (\E s \in DOMAIN reported : reported[s] >= PredictionCap)
+  bounded = (\E s \in DOMAIN reported : Stopped(s))
 =============================================================================
