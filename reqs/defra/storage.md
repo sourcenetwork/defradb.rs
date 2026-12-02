@@ -380,11 +380,11 @@ A GraphQL write error carries `extensions.outcome`, and a REST write error body 
 - **Parents:** ["defra.txn"]
 - **Scenarios:** ["http::commit_bound::a_commit_past_its_bound_answers_unknown_and_keeps_running", "http::commit_bound::the_bound_is_only_for_transaction_commits", "http::commit_bound::a_begin_is_not_bounded_as_a_commit", "txn::http_commit_bound::an_http_commit_past_its_bound_answers_unknown_and_lands"]
 
-The HTTP server bounds only how long it waits to answer an explicit transaction commit. Past that bound, it answers `503` with JSON naming the bound and `outcome: "unknown"`. It does not cancel the commit: the worker-local commit keeps its ticket and lands or fails on its own, so the caller must not treat this as an abort. A transaction begin is not bounded this way, and a bound of `0` disables it.
+The HTTP server bounds only how long it waits to answer an explicit transaction commit. Past that bound, it answers `503` with JSON naming the bound and `outcome: "indeterminate"` ([`defra.txn.commit_outcome.indeterminate`](#defratxncommit_outcomeindeterminate-a-commit-the-node-cannot-vouch-for-says-indeterminate)). It does not cancel the commit: the worker-local commit keeps its ticket and lands or fails on its own, so the caller must not treat this as an abort. A transaction begin is not bounded this way, and a bound of `0` disables it.
 
 The bound is `commit_timeout_ms`, in milliseconds, on the HTTP server, and it is opt in: `0`, the default, disables it.
 
-The CLI's `client tx commit` sends a commit once and never retries it, so it reports the bound's answer, `commit outcome unknown after <bound> milliseconds`, rather than a later attempt's "not found".
+The CLI's `client tx commit` sends a commit once and never retries it, so it reports the bound's answer, `commit outcome unknown after <bound> milliseconds`, rather than a later attempt's "not found", and exits with status 4.
 
 # `defra.txn.crash_recovery`: A node killed during a commit recovers whole transactions
 
@@ -426,6 +426,61 @@ A transaction runs `update_Snap(input: {status: "claimed"}) { content }` and get
 - **Scenarios:** ["txn::relation_join_read::a_one_to_one_join_read_does_not_fail_the_commit", "txn::relation_join_read::a_writer_of_the_same_link_still_loses_the_commit", "mutation::add::field_kinds::one_to_one_to_one::with_txn::transactional_creation_and_linking_of_relational_documents_backward"]
 
 With `Book { name: String publisher: Publisher @primary }` and `Publisher { name: String published: Book }` and publishers Website and Online, an explicit transaction adds `{name: "Mine", _publisherID: <Website>}` and runs `Book { name publisher { name } }`, which returns only its own book. An autocommit `add_Book` of `{name: "Theirs", _publisherID: <Online>}` then succeeds, and committing the transaction succeeds too: the join's read of the books decides nothing, so it is not checked at commit. `Book { name publisher { name } }` then returns both books. If the autocommit book links Website instead, committing the transaction fails with `transaction conflict. Please retry` and only the autocommit book is stored: the transaction's own check that Website was free is still validated. The same holds for two explicit transactions that each add a book for a different publisher and then query books: both commit. Go fails the second of those commits with `transaction conflict. Please retry`; that is a deliberate divergence.
+
+# `defra.txn.commit_outcome`: Every failed commit says whether it committed
+
+- **Parents:** ["defra.http.write-outcome"]
+
+A commit that fails tells its caller which of two things happened: nothing was committed, or the node cannot know whether it was. That is a typed decision made where the storage engine answers, `defra_core::CommitOutcome` (`Committed`, `NotCommitted`, `Indeterminate`), carried through the database, query and registry layers. The query layer converts it once into the wire's `query::txn::WriteOutcome`: `NotCommitted` is `aborted`, `Indeterminate` is `indeterminate`, and a commit that landed carries no outcome because only a failure reports one. The wire that then carries it is [`defra.http.write-outcome`](#defrahttpwrite-outcome-a-refused-write-says-whether-it-ran): `extensions.outcome` on a GraphQL write error, `outcome` on a REST write error body, and `outcome` on a commit failure's body from `POST /api/v0/tx/{id}`. The CLI's exit status and the in-process `commit_outcome()` read the same class. Go has no outcome field, so a Go node is not checked for it. `GET /api/v0/tx/{id}` keeps `unknown` for an ID it will not answer for (a foreign caller, an ID that names nothing, an expired record, an earlier start).
+
+# `defra.txn.commit_outcome.committed`: An acknowledged commit stays
+
+- **Parents:** ["defra.txn.commit_outcome"]
+- **Scenarios:** ["txn::commit_outcome::an_acknowledged_commit_reads_back_after_restart", "txn::crash::a_commit_answered_success_survives_a_kill"]
+
+A document created in an explicit transaction whose commit answered success reads back in a new transaction, and again after the node stops in order and starts on the same directory. A commit answered success is also there after the process is killed with SIGKILL and started again (`defra.txn.crash_recovery.committed`).
+
+# `defra.txn.commit_outcome.not_committed`: A refused commit leaves nothing and says `aborted`
+
+- **Parents:** ["defra.txn.commit_outcome"]
+- **Scenarios:** ["txn::commit_outcome::a_conflict_refusal_leaves_nothing_and_reports_aborted", "txn::commit_outcome::a_before_commit_refusal_leaves_nothing_and_reports_aborted"]
+
+A commit refused before anything is durable (a write conflict, a unique-index violation, a validation or ACP refusal, any error before the storage commit, or a storage refusal regolith documents as applying nothing: a stall, a closed store, a content mismatch, a panicking callback) answers `"outcome": "aborted"`, and none of its writes is visible. Every commit failure that is not `indeterminate` below is such a refusal: it keeps its HTTP status and text and carries `"outcome": "aborted"`, as `GET /api/v0/tx/{id}` then does. A store latched by an earlier failed log sync refuses every later commit with that I/O error, and such a refusal is reported `indeterminate`, the safe side. A commit that loses a write conflict answers HTTP 409 with `{"error": "transaction conflict. Please retry", "outcome": "aborted"}`, and the CLI exits with status 3. `GET /api/v0/tx/{id}` then answers `{"outcome": "aborted"}`. This is also the class #3587's variant mapping gives a write refusal decided before any commit (invalid input, denial, a closed database), so both routes end in one classifier: the carried class wins where a commit decided one, and the variant mapping answers only refusals that never reached a commit.
+
+# `defra.txn.commit_outcome.indeterminate`: A commit the node cannot vouch for says `indeterminate`
+
+- **Parents:** ["defra.txn.commit_outcome"]
+- **Scenarios:** ["txn::commit_outcome::an_injected_io_failure_at_commit_reports_indeterminate", "txn::commit_outcome::an_autocommit_write_that_fails_at_commit_is_all_or_nothing", "txn::commit_outcome::an_autocommit_write_that_fails_at_commit_carries_indeterminate", "txn::commit_outcome::an_autocommit_document_write_that_finds_the_store_full_keeps_its_code", "txn::http_commit_bound::an_http_commit_past_its_bound_answers_unknown_and_lands"]
+
+A commit whose storage commit fails with an I/O error, corruption, a failed merge or an engine error the node does not know answers `"outcome": "indeterminate"` with the storage error's text, which for an I/O failure names it: `Input/output error (os error 5)`. The HTTP status stays what it was: 507 for full storage, 500 otherwise. A full store keeps its `STORAGE_FULL` code too, on a REST document write as on a commit: the outcome is carried beside the failure's kind, never in its place. The CLI exits with status 4. `GET /api/v0/tx/{id}` then answers `{"outcome": "indeterminate"}`. After the node starts again without the fault, the transaction's writes are either all there or all absent. A GraphQL write committed on its own carries `extensions.outcome: "indeterminate"` for the same failure. A commit whose node task ends without an answer (the node shuts down while it runs, or the task panics or passes its deadline) is `indeterminate` too, with the text `the node shut down before the commit answered` or `transaction task failed: <reason>`, since the commit may have started. The server's commit bound answers `503` with `"outcome": "indeterminate"` (`defra.txn.http_commit_bound`). At the client, a request that commits (any request other than GET, except a GraphQL query, a statement sent in an open transaction, a transaction begin and a transaction discard) is `indeterminate`, and the CLI exits with status 4, when its answer is a 408 (the server stops waiting, but the request runs on) or a 5xx other than 503 and carries no `outcome`, or when its answer did not come back whole after the request was sent (a timeout, a connection closed before or during the reply, a body cut off, whatever its status, a 503's included). An error answer whose body was cut off keeps its status in the error's text. An `outcome` the server sent wins. A success body that arrived whole but does not decode says nothing of the commit, so its error carries no outcome. A GraphQL query, a statement in an open transaction, a begin and a discard commit nothing, so their errors carry no outcome, not even one the server sent, and the CLI exits with status 1 for them. A request the client could not build, or whose connection never opened, never reached the server and carries no outcome.
+
+# `defra.txn.commit_outcome.no_open_txn`: A commit that finds no open transaction reports what is known of it
+
+- **Parents:** ["defra.txn.commit_outcome"]
+- **Scenarios:** ["txn::commit_outcome::a_commit_on_a_finished_transaction_reports_retained_status"]
+
+A commit of an ID that names no open transaction answers HTTP 404 `transaction not found`, as before, with the outcome its owner would read from `GET /api/v0/tx/{id}`: `aborted` after a discard, an expiry or a refused commit, and `indeterminate` when nothing is retained or the retained status is `committed` (a repeated commit cannot tell its caller that this request committed). A caller that does not own the transaction gets the same answer as for an ID that names nothing. A malformed ID has no outcome: it answers HTTP 400 `invalid transaction id`, and the CLI exits with status 1.
+
+# `defra.txn.commit_outcome.no_resend`: A write the server may have applied is not sent again
+
+- **Parents:** ["defra.txn.commit_outcome", "defra.http.write-outcome"]
+- **Scenarios:** ["txn::commit_outcome::an_indeterminate_commit_is_not_resent", "txn::write_outcome::a_refused_graphql_write_carries_aborted"]
+
+The HTTP client sends a write (a commit, a REST write, a GraphQL mutation) again only when the connection failed before the request was sent, or the answer's body says `"outcome": "aborted"`; no status alone is enough. A node that stops while it holds a request answers it 503 with `{"error": "node is shutting down", "outcome": "indeterminate"}`, since its handler may have committed; that answer is not resent and the CLI exits with status 4. A GET, or another safe method, commits nothing, so its 503 carries no `outcome`; a `GET /api/v0/graphql` whose operation is a mutation is the exception, since the node runs it as it runs a POST, so its 503 carries `indeterminate`. A 408, a 429, an unmarked 503, any other 5xx answer, or a timeout after the request was sent goes back to the caller at once: an indeterminate commit reaches its caller as the I/O error, never as `transaction not found`, and the server sees one commit request. An unmarked 503 or a 429 says nothing of the commit, so the client concludes no outcome from it and the CLI exits with status 1. No HTTP write path returns 429 or an unmarked 503 for a write: admission queues the request instead of refusing it, which is why the status says nothing. A 408 is not resent because the server's request timeout drops only its wait: the handler and the commit it started run on. `POST /api/v0/graphql` answers a failed mutation, a commit failure included, with HTTP 200 and GraphQL errors, so there is nothing to resend. A commit is sent once whatever the answer: its failure is reported as the failure, never as a repeated commit's `transaction not found`. Every GET and every GraphQL query keeps the client's retries on 408, 429, 500, 502, 503 and 504, and on a timeout, the shutdown 503 included.
+
+# `defra.txn.commit_outcome.cli_exit`: The CLI's exit status names the outcome
+
+- **Parents:** ["defra.txn.commit_outcome"]
+- **Scenarios:** ["txn::commit_outcome::a_conflict_refusal_leaves_nothing_and_reports_aborted", "txn::commit_outcome::a_before_commit_refusal_leaves_nothing_and_reports_aborted", "txn::commit_outcome::an_injected_io_failure_at_commit_reports_indeterminate", "txn::commit_outcome::an_autocommit_graphql_write_that_fails_at_commit_exits_indeterminate", "txn::commit_outcome::a_commit_on_a_finished_transaction_reports_retained_status"]
+
+`defradb client` exits 0 on success, 1 for an error with no commit outcome (as Go's does for every error), 3 when the server answered `"outcome": "aborted"`, and 4 when it answered `"outcome": "indeterminate"` or when the client concluded `indeterminate` itself for a request that commits ([`defra.txn.commit_outcome.indeterminate`](#defratxncommit_outcomeindeterminate-a-commit-the-node-cannot-vouch-for-says-indeterminate): a 408 or a 5xx other than 503 with no `outcome`, or an answer that did not come back whole after the request was sent). The server's answer is the `outcome` of a REST error body, or the `extensions.outcome` of a GraphQL mutation's errors, where `indeterminate` wins over `aborted` when they differ. Status 2 stays clap's usage error. Every failure still prints `Error: <message>` on stderr. The status is read from the typed outcome, the one the client parsed out of the `outcome` field (`query::txn::WriteOutcome`) or the one it concluded, not from any response header.
+
+# `defra.txn.commit_outcome.statement_atomicity`: A failed statement in an explicit transaction leaves nothing of itself
+
+- **Parents:** ["defra.txn.commit_outcome"]
+- **Scenarios:** ["txn::commit_outcome::a_failed_statement_in_an_explicit_transaction_leaves_nothing_and_keeps_earlier_ones"]
+
+In an explicit transaction, a document created by an earlier statement stays after a later statement fails, and the failed statement leaves nothing: a second create of the same document fails with `a document with the given ID already exists`, the transaction commits, and exactly one document reads back. A statement's failure carries no commit outcome, because the transaction is still open.
 
 # `defra.document`: Documents
 
