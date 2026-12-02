@@ -31,6 +31,16 @@ pub struct AdmissionSpec {
     pub max_doc_sync_request_doc_ids: Option<usize>,
 }
 
+/// How a Rust node paces the initial replay it sends a newly added
+/// replicator: a per-peer bucket of `burst` documents refilled at `rate` per
+/// second. Live pushes and what the node receives keep their own limits.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayPacing {
+    pub burst: u32,
+    pub rate: f64,
+}
+
 /// Starts a node. Without options it is a plain in-process node; every option below is one of the corpus's ways to start one.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -91,6 +101,9 @@ pub struct NewNode {
     /// A Rust node with the given admission limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admission: Option<AdmissionSpec>,
+    /// A Rust node that paces its initial replays as given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_pacing: Option<ReplayPacing>,
     /// A Rust node whose app read validator refuses every read of this
     /// collection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -183,6 +196,7 @@ impl Op for NewNode {
         probe.network = false;
         probe.database_dir = None;
         probe.admission = None;
+        probe.replay_pacing = None;
         probe.refuse_reads = None;
         probe.embedding_shift = None;
         probe.accept_truncate = None;
@@ -308,6 +322,7 @@ impl Op for NewNode {
             relay_hub: self.relay_hub,
             go_datastore: self.go_datastore,
             admission: self.admission.clone(),
+            replay_pacing: self.replay_pacing.clone(),
             refused_reads: self.refuse_reads.clone(),
             embedding_url,
             accept_truncate: self.accept_truncate,

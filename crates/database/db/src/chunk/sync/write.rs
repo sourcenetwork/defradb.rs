@@ -153,6 +153,7 @@ where
         Ok(owed)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn create(
         &self,
         target: &ChunkCollection,
@@ -160,6 +161,7 @@ where
         mut doc: Document,
         hash: String,
         encrypt: bool,
+        sign: bool,
         owes: Option<&Asks>,
     ) -> Result<DerivedWrite> {
         let collection = &target.collection;
@@ -210,8 +212,9 @@ where
             identity,
             None,
             encryption.as_ref(),
-            // Unsigned, so every node that builds a chunk builds the same blocks.
-            None,
+            // An unprotected parent's chunks are unsigned, so every node builds
+            // the same blocks for a chunk.
+            sign.then(|| self.context.signing()).flatten(),
             self.db.kms().as_ref(),
             self.prepared_inputs,
             None,
@@ -324,6 +327,7 @@ where
             None,
             None,
             self.follows.clone(),
+            self.context.origin().map(str::to_owned),
         )
         .map_err(|e| {
             QueryError::execution(format!("failed to register chunk update callback: {e}"))

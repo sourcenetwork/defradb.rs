@@ -1,7 +1,7 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "chunk-split, schema, db, query, p2p, p2p-adapter";
+pub(super) const CRATES: &str = "chunk-split, schema, db, query, inputs, p2p, p2p-adapter";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
@@ -21,6 +21,15 @@ pub(super) const PROPERTIES: &[Property] = &[
         model_ref: "ChunkSourceScope (lake build)",
         tiers: &[Boundary],
         bound_by: "tools/integration-test/tests/testo/chunk/embed_source.rs passage_search_reads_only_chunks_of_matching_sources",
+    },
+    Property {
+        family: "Text chunking",
+        name: "join_windows / window_bounded / answers_in_order",
+        axis: Lean,
+        anchor: "crates/database/db/src/write/prepare/embedding_batches.rs resolve_in_windows",
+        model_ref: "ChunkEmbeddingWindows (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/src/write/prepare/embedding_batches/tests.rs every_window_of_a_wave_gets_its_own_deadline; tools/integration-test/tests/testo/chunk/embed_batches.rs a_large_edit_embeds_all_its_chunks_in_bounded_batches, each_window_of_a_slow_edit_gets_its_own_deadline",
     },
     Property {
         family: "Text chunking",
@@ -47,7 +56,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/database/db/src/chunk/sync/mod.rs ChunkWrites::sync_chunks; crates/database/db/src/chunk/sync/lookup.rs ChunkCollection::stored_of, ChunkCollection::settle, ChunkCollection::waits; crates/database/db/src/chunk/sync/write.rs ChunkWrites::create; crates/database/db/src/chunk/source.rs winning_commit, is_merged, set_source; crates/database/db/src/chunk/rebuild.rs reconcile; crates/database/db/src/chunk/peer_delete.rs delete_verdict, parent_state; crates/database/db/src/chunk/peer_create.rs create_is_stale; crates/database/db/src/merge/merge_handler/composite_persist.rs DbMergeHandler::reconcile_chunks",
         model_ref: "MC_ChunkCleanup_Green.cfg / MC_ChunkCleanup_Green_ThreePeers.cfg / MC_ChunkCleanup_Red_NoWriteClean.cfg / MC_ChunkCleanup_Red_NoMergeClean.cfg / MC_ChunkCleanup_Red_KeepStale.cfg / MC_ChunkCleanup_Red_NoDeleteGuard.cfg / MC_ChunkCleanup_Red_SameGen.cfg / MC_ChunkCleanup_Red_LocalGen.cfg / MC_ChunkCleanup_Red_NoReanchor.cfg / MC_ChunkCleanup_Red_DropWaiting.cfg / MC_ChunkCleanup_Red_SecondCopy.cfg / MC_ChunkCleanup_Red_KeepFirstId.cfg",
         tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/chunk/write_cleanup.rs an_edit_deletes_the_chunks_it_no_longer_uses; tools/integration-test/tests/testo/chunk/write_revert.rs reverting_the_text_makes_its_chunks_again_under_a_new_source; tools/integration-test/tests/testo/chunk/replicate_cleanup.rs a_replicated_peer_follows_an_edit_and_its_revert, peers_that_edit_apart_and_revert_hold_the_same_chunks; tools/integration-test/tests/testo/chunk/replicate_same_ids.rs chunks_that_arrive_before_their_article_get_the_writers_ids, peers_that_edit_at_once_hold_the_same_chunk_ids; tools/integration-test/tests/testo/chunk/replicate_late_node.rs a_node_that_joins_after_a_merge_holds_the_same_chunks, a_node_that_gets_the_winners_chunks_before_each_edit_holds_the_same_chunks",
+        bound_by: "tools/integration-test/tests/testo/chunk/write_cleanup.rs an_edit_deletes_the_chunks_it_no_longer_uses; tools/integration-test/tests/testo/chunk/write_revert.rs reverting_the_text_makes_its_chunks_again_under_a_new_source; tools/integration-test/tests/testo/chunk/replicate_cleanup.rs a_replicated_peer_follows_an_edit_and_its_revert, peers_that_edit_apart_and_revert_hold_the_same_chunks; tools/integration-test/tests/testo/chunk/replicate_same_ids.rs chunks_that_arrive_before_their_article_get_the_writers_ids, peers_that_edit_at_once_hold_the_same_chunk_ids; tools/integration-test/tests/testo/chunk/replicate_late_node.rs a_node_that_joins_after_a_merge_holds_the_same_chunks, a_node_that_gets_the_winners_chunks_before_each_edit_holds_the_same_chunks, a_node_that_gets_the_winners_chunks_around_the_winning_edit_ends_with_the_same_chunks",
     },
     Property {
         family: "Text chunking",
@@ -98,7 +107,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Text chunking",
         name: "INV_ShownIsLiveAndReadable / INV_ShownIsTheText / INV_ShownPassesOwnApp / INV_ServedIsReadable / INV_DelegatedKeyInScope / INV_RankedIsBestListed",
         axis: Tla,
-        anchor: "crates/engine/query/src/plan/chunk_parent.rs parent_hashes, verified_hash; crates/engine/query/src/plan/chunk_gate.rs ChunkGate::allows, ChunkGate::decide; crates/engine/query/src/plan/permission_filter.rs permission_check; crates/database/db/src/chunk/access.rs history_parents, read_owners, parent_collection; crates/engine/query/src/runner/chunk_access.rs chunk_readable, ChunkReads; crates/engine/query/src/planner/builder/mod.rs maybe_wrap_with_acp_filter; crates/surfaces/p2p-adapter/src/read_gate.rs DbBlockReadGate::may_read, DbBlockClassifier::classify; crates/database/db/src/block/verify.rs load_authorized_block_signature; crates/surfaces/http/src/handlers/events.rs can_observe_document_event; crates/database/kms/src/defra_kms.rs DefraKms::local_release_decision; crates/database/kms/src/nac_dac_policy.rs Delegation::covers; crates/engine/query/src/planner/builder/mod.rs Planner::plan_with_index_info; crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::run, ChunkSearch::rescore; crates/engine/query/src/plan/chunk_similarity/routed.rs ChunkSimilarityScanNode::score_fallback_page; crates/engine/query/src/plan/chunk_similarity/node.rs ChunkSimilarityNode::score_page; crates/engine/query/src/plan/chunk_similarity/listed.rs best_scores, Held; crates/engine/query/src/plan/chunk_similarity/target.rs ChunkTarget::readable; crates/engine/query/src/planner/chunk_similarity.rs Planner::chunks_gate_reads",
+        anchor: "crates/engine/query/src/plan/chunk_parent.rs parent_hashes, verified_hash; crates/engine/query/src/plan/chunk_gate.rs ChunkGate::allows, ChunkGate::decide; crates/engine/query/src/plan/permission_filter.rs permission_check; crates/database/db/src/chunk/access.rs history_parents, read_owners, parent_collection; crates/engine/query/src/runner/chunk_access.rs chunk_readable, ChunkReads; crates/engine/query/src/planner/builder/mod.rs maybe_wrap_with_acp_filter; crates/surfaces/p2p-adapter/src/read_gate.rs DbBlockReadGate::may_read, DbBlockClassifier::classify; crates/database/db/src/block/verify.rs load_authorized_block_signature; crates/surfaces/http/src/handlers/events.rs can_observe_document_event; crates/database/kms/src/defra_kms.rs DefraKms::local_release_decision; crates/database/kms/src/nac_dac_policy.rs Delegation::covers; crates/engine/query/src/planner/builder/mod.rs Planner::plan_with_index_info; crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::run; crates/engine/query/src/plan/chunk_similarity/routed.rs ChunkSimilarityScanNode::score_fallback_page; crates/engine/query/src/plan/chunk_similarity/node.rs ChunkSimilarityNode::score_page; crates/engine/query/src/plan/chunk_similarity/listed.rs best_scores, Held; crates/engine/query/src/plan/chunk_similarity/target.rs ChunkTarget::readable; crates/engine/query/src/planner/chunk_similarity.rs Planner::chunks_gate_reads",
         model_ref: "MC_ChunkRead_Green.cfg / MC_ChunkRead_Red_NoDeletedCheck.cfg / MC_ChunkRead_Red_NoHashCheck.cfg / MC_ChunkRead_Red_SharedMemo.cfg / MC_ChunkRead_Red_NoMergedCheck.cfg / MC_ChunkRead_Red_NoGrantCheck.cfg / MC_ChunkRead_Red_NoCutCheck.cfg / MC_ChunkRead_Red_NoResolveCheck.cfg / MC_ChunkRead_Red_NoOwnAppCheck.cfg / MC_ChunkRead_Red_DelegationScope.cfg / MC_ChunkRead_Red_RouteSkipsList.cfg / MC_ChunkRead_Red_RouteUnderRules.cfg / MC_ChunkRead_Red_NoHashCheckRank.cfg / MC_ChunkRead_Red_NoDeletedCheckRank.cfg / MC_ChunkRead_Red_NoGrantCheckRank.cfg / MC_ChunkRead_Red_NoOwnAppCheckRank.cfg / MC_ChunkRead_Red_HeldKeepsLast.cfg",
         tiers: &[Boundary],
         bound_by: "",
@@ -132,6 +141,15 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Text chunking",
+        name: "INV_RequestedFirst / INV_ServerRejectsChangedRequest / INV_SnapshotPinned / INV_NoDuplicate / INV_PageBounded / INV_Complete / LIVE_Complete",
+        axis: Tla,
+        anchor: "crates/database/p2p/src/sync/doc_sync_ids.rs page_with_followers; crates/database/p2p/src/sync/coordinator/event_handler/doc_sync.rs SyncCoordinator::handle_doc_sync_request, SyncCoordinator::handle_doc_sync_reply",
+        model_ref: "MC_DocSyncPaging_Green.cfg / MC_DocSyncPaging_Green_ServerSnapshot.cfg / MC_DocSyncPaging_Green_ClientSnapshot.cfg / MC_DocSyncPaging_Red_Restart.cfg / MC_DocSyncPaging_Red_Stop.cfg / MC_DocSyncPaging_Red_Unbounded.cfg / MC_DocSyncPaging_Red_Snapshot.cfg / MC_DocSyncPaging_Red_ServerSnapshot.cfg / MC_DocSyncPaging_Red_FollowersFirst.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/chunk/replicate_doc_sync_many.rs a_document_sync_pages_an_article_with_many_chunks",
+    },
+    Property {
+        family: "Text chunking",
         name: "INV_CommittedHeadOwned / LIVE_AllDelivered",
         axis: Tla,
         anchor: "crates/database/db/src/merge/broadcast_mutator/heads.rs register_committed_heads; crates/database/db/src/merge/broadcast_mutator/mod.rs BroadcastMutator::register_write_heads, BroadcastMutator::derived_heads; crates/database/db/src/merge/broadcast_mutator/batch.rs BroadcastBatchMutator::register_pending",
@@ -154,9 +172,18 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Text chunking",
-        name: "prefix_best_exact / unread_ranks_no_higher / prefix_top_is_top / rescore_never_lowers / cut_stays_below / top_of_kept_is_top",
+        name: "INV_NoRogueChunk / INV_WriterChunkKept / INV_EachChunkOnce: a peer's chunk of a protected parent merges only from a signer who may update the parent, including the local transaction and the remote provider's documented edge staleness, the writer's own chunk is never refused, and no chunk is held twice",
+        axis: Tla,
+        anchor: "crates/database/db/src/merge/merge_handler/chunk_signer.rs check_chunk_signer, prepare_chunk_merge, parent_held, parent_state, linked_parent; crates/database/db/src/collection/crud.rs Collection::read_hint; crates/database/db/src/merge/governance/judge.rs release_merged_composite; crates/database/db/src/merge/merge_handler/protected_update.rs check_signed_update; crates/database/db/src/merge/merge_handler/composite_persist.rs persist_merged_document; crates/database/db/src/chunk/sync/mod.rs plan_chunks; crates/database/db/src/chunk/sync/write.rs ChunkWrites::create; crates/database/db/src/chunk/rebuild.rs reconcile",
+        model_ref: "MC_ChunkSigner_Green.cfg / MC_ChunkSigner_Green_Remote.cfg / MC_ChunkSigner_Red_NoParentCheck.cfg / MC_ChunkSigner_Red_Unsigned.cfg / MC_ChunkSigner_Red_NoParentWait.cfg / MC_ChunkSigner_Red_OutsideTxn.cfg / MC_ChunkSigner_Red_Rebuild.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/chunk/replicate_protected.rs a_peer_chunk_merges_only_from_a_signer_who_may_update_the_parent, a_chunk_that_arrives_before_its_parent_merges_when_the_parent_arrives, an_encrypted_protected_chunk_merges_after_its_parent",
+    },
+    Property {
+        family: "Text chunking",
+        name: "prefix_best_exact / unread_ranks_no_higher / prefix_top_is_top / returned_never_above_true / missed_chunk_lowers / cut_stays_below / top_of_kept_is_top",
         axis: Lean,
-        anchor: "crates/engine/query/src/plan/chunk_similarity/best.rs best_per_parent, top_with_ties; crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::run, ChunkSearch::rescore",
+        anchor: "crates/engine/query/src/plan/chunk_similarity/best.rs best_per_parent, top_with_ties; crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::run",
         model_ref: "ChunkSimilarity (lake build)",
         tiers: &[Boundary],
         bound_by: "",
@@ -232,5 +259,14 @@ pub(super) const PROPERTIES: &[Property] = &[
         model_ref: "MC_ChunkFirstBlocks_Green.cfg / MC_ChunkFirstBlocks_Red_IdWithVector.cfg / MC_ChunkFirstBlocks_Red_RefuseSecondFirst.cfg / MC_ChunkFirstBlocks_Red_LastWins.cfg / MC_ChunkFirstBlocks_Red_TurnsByBlock.cfg",
         tiers: &[Boundary],
         bound_by: "tools/integration-test/tests/testo/chunk/embed_same_id.rs nodes_whose_models_differ_give_a_chunk_the_same_id; tools/integration-test/tests/testo/chunk/replicate_turns.rs a_chunk_whose_delete_merges_in_turns_keeps_the_writers_id; crates/database/db/tests/merge/chunk_history.rs",
+    },
+    Property {
+        family: "Text chunking",
+        name: "INV_Bounded / INV_InTime / INV_StopsOnFailure",
+        axis: Tla,
+        anchor: "crates/database/db/src/write/prepare/embedding_batches.rs resolve_in_windows; crates/database/db/src/write/prepare.rs resolve_inputs; crates/building-blocks/inputs/src/service.rs Service::get_many",
+        model_ref: "MC_ChunkEmbeddingBatches_Green.cfg / MC_ChunkEmbeddingBatches_Red_Unbounded.cfg / MC_ChunkEmbeddingBatches_Red_SharedDeadline.cfg / MC_ChunkEmbeddingBatches_Red_KeepsGoing.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/src/write/prepare/embedding_batches/tests.rs every_window_of_a_wave_gets_its_own_deadline; crates/database/db/tests/chunk/embedding.rs a_failed_sibling_starts_no_further_embedding_windows; tools/integration-test/tests/testo/chunk/embed_batches.rs a_large_edit_embeds_all_its_chunks_in_bounded_batches, each_window_of_a_slow_edit_gets_its_own_deadline",
     },
 ];

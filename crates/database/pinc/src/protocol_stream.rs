@@ -7,7 +7,9 @@
 //! as a whole one; dropping a receive half stops the stream. Each half
 //! signals its pump when it is dropped, so this holds while the pump waits
 //! on the peer: a send pump blocked writing to a peer that does not read is
-//! reset the moment its half goes, as at a handler's deadline.
+//! reset the moment its half goes, as at a handler's deadline. The node can
+//! also reset both pumps itself through [`StreamCancel`], without waiting for
+//! the handler: a handler blocked in synchronous code cannot drop its halves.
 //!
 //! A handler that returns stops the stream's receive half with
 //! [`STOP_HANDLED`], and only that stop lets the opener's finish hold: a
@@ -33,14 +35,55 @@ pub const RESET_CANCELLED: u64 = 7;
 /// [`Error::StreamReset`] and this code.
 pub const STOP_HANDLED: u64 = 8;
 
-/// Writes a send half may have waiting for its pump.
+/// Ops a send half may have waiting for its pump, and so the most whose
+/// answer it may leave unread: the pump never waits to hand back an answer.
 const SEND_QUEUE: usize = 4;
+/// Bytes a handler's send half may have handed to its pump without hearing
+/// back. A write within it returns once queued, so a handler's reply costs
+/// no wait on the endpoint's thread per write. An opener's half has none:
+/// each of its writes returns once the stream took it.
+pub(super) const HANDLER_SEND_AHEAD: usize = 256 * 1024;
 /// Chunks a receive half may have waiting to be read.
 const RECV_QUEUE: usize = 4;
+/// The most bytes a receive pump gathers into one chunk from what its stream
+/// already holds.
+const RECV_GATHER: usize = 64 * 1024;
 
-enum SendOp {
+/// What a send half asks of its pump.
+pub(crate) enum SendOp {
     Write(Vec<u8>),
     Finish,
+}
+
+/// What the pump of a send half holds: the ops to run, where each answer
+/// goes, and the signal that the half was dropped.
+pub(crate) struct SendPumpEnd {
+    pub(crate) ops: mpsc::Receiver<SendOp>,
+    pub(crate) done: mpsc::Sender<Result<()>>,
+    pub(crate) dropped: oneshot::Receiver<()>,
+}
+
+/// A send half that may leave up to `send_ahead` bytes of writes
+/// unanswered, and the end its pump holds.
+pub(crate) fn send_half(send_ahead: usize) -> (ProtocolSendStream, SendPumpEnd) {
+    let (ops, ops_rx) = mpsc::channel(SEND_QUEUE);
+    let (done_tx, done) = mpsc::channel(SEND_QUEUE);
+    let (dropped, dropped_rx) = oneshot::channel();
+    (
+        ProtocolSendStream {
+            ops: Some(ops),
+            done,
+            unanswered: std::collections::VecDeque::with_capacity(SEND_QUEUE),
+            ahead: 0,
+            ahead_limit: send_ahead,
+            _dropped: dropped,
+        },
+        SendPumpEnd {
+            ops: ops_rx,
+            done: done_tx,
+            dropped: dropped_rx,
+        },
+    )
 }
 
 /// The send half of a protocol stream. Dropping it unfinished resets the
@@ -49,16 +92,24 @@ pub struct ProtocolSendStream {
     ops: Option<mpsc::Sender<SendOp>>,
     /// The pump's answer to each op, in the order they were sent.
     done: mpsc::Receiver<Result<()>>,
-    /// Ops sent whose answer was not read: a caller that stopped waiting on
-    /// a write leaves its answer for the next op to read first.
-    unanswered: usize,
+    /// The bytes of each op sent whose answer was not read yet, oldest
+    /// first: writes handed on ahead of their answer, and the answer of a
+    /// call that stopped waiting, left for the next op to read first.
+    unanswered: std::collections::VecDeque<usize>,
+    /// The sum of `unanswered`.
+    ahead: usize,
+    /// The most `ahead` may stay at once a write returns.
+    ahead_limit: usize,
     /// Dropped with this half, which tells its pump to reset the stream
     /// even while it waits on the peer.
     _dropped: oneshot::Sender<()>,
 }
 
 impl ProtocolSendStream {
-    /// Writes all of `bytes`, returning once the stream has taken them.
+    /// Writes all of `bytes`, returning once the stream has taken them. A
+    /// handler's half returns as soon as its pump has them queued, while at
+    /// most 256 KiB of its writes are still to land; a queued write that
+    /// fails is reported by the next write or by [`finish`](Self::finish).
     pub async fn write_all(&mut self, bytes: &[u8]) -> Result<()> {
         self.write_vec(bytes.to_vec()).await
     }
@@ -69,25 +120,55 @@ impl ProtocolSendStream {
         self.run(SendOp::Write(bytes)).await
     }
 
-    /// Ends the stream after what was written. Nothing more can be written
-    /// afterwards.
+    /// Ends the stream after what was written, returning once every write
+    /// and the finish landed. Nothing more can be written afterwards.
     pub async fn finish(&mut self) -> Result<()> {
-        let finished = self.run(SendOp::Finish).await;
+        let finished = self.finish_ops().await;
         self.ops = None;
         finished
     }
 
+    async fn finish_ops(&mut self) -> Result<()> {
+        self.run(SendOp::Finish).await?;
+        self.flush().await
+    }
+
     async fn run(&mut self, op: SendOp) -> Result<()> {
-        while self.unanswered > 0 {
-            let answer = self.done.recv().await.ok_or(Error::ConnectionClosed)?;
-            self.unanswered -= 1;
-            answer?;
+        let bytes = match &op {
+            SendOp::Write(bytes) => bytes.len(),
+            SendOp::Finish => 0,
+        };
+        while self.unanswered.len() >= SEND_QUEUE {
+            self.answer().await?;
         }
         let ops = self.ops.as_ref().ok_or(Error::ConnectionClosed)?;
-        ops.send(op).await.map_err(|_| Error::ConnectionClosed)?;
-        self.unanswered += 1;
+        if ops.send(op).await.is_err() {
+            // The pump ended: a write queued before says why.
+            self.flush().await?;
+            return Err(Error::ConnectionClosed);
+        }
+        self.unanswered.push_back(bytes);
+        self.ahead += bytes;
+        while self.ahead > self.ahead_limit {
+            self.answer().await?;
+        }
+        Ok(())
+    }
+
+    /// Reads every unread answer, failing on the first failure among them.
+    async fn flush(&mut self) -> Result<()> {
+        while !self.unanswered.is_empty() {
+            self.answer().await?;
+        }
+        Ok(())
+    }
+
+    /// Reads the oldest unread answer.
+    async fn answer(&mut self) -> Result<()> {
         let answer = self.done.recv().await.ok_or(Error::ConnectionClosed)?;
-        self.unanswered -= 1;
+        if let Some(bytes) = self.unanswered.pop_front() {
+            self.ahead -= bytes;
+        }
         answer
     }
 }
@@ -165,55 +246,86 @@ impl ProtocolRecvStream {
     }
 }
 
+/// Resets a bridged stream from the node's side: both pumps end the stream
+/// with [`RESET_CANCELLED`] at once, whatever its handler is doing. Dropped
+/// unfired, it does nothing.
+pub(super) struct StreamCancel {
+    send: oneshot::Sender<()>,
+    recv: oneshot::Sender<()>,
+}
+
+impl StreamCancel {
+    /// Resets the stream: its send half with, and its receive half stopped
+    /// with, [`RESET_CANCELLED`].
+    pub(super) fn fire(self) {
+        let _ = self.send.send(());
+        let _ = self.recv.send(());
+    }
+}
+
+/// Resolves once the [`StreamCancel`] fired; never, when it was dropped
+/// unfired.
+async fn fired(cancel: oneshot::Receiver<()>) {
+    if cancel.await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
 /// Bridges the pinc halves of a stream to `Send` handles: the returned pumps
-/// run on the endpoint's thread until their half is done.
+/// run on the endpoint's thread until their half is done or the returned
+/// [`StreamCancel`] fires. The send half may leave up to `send_ahead` bytes
+/// of writes unanswered.
 pub(super) fn bridge<H>(
     send: SendStream<H>,
     recv: RecvStream<H>,
+    send_ahead: usize,
 ) -> (
     ProtocolSendStream,
     ProtocolRecvStream,
     impl std::future::Future<Output = ()>,
     impl std::future::Future<Output = ()>,
+    StreamCancel,
 )
 where
     H: Hosted,
 {
-    let (ops, ops_rx) = mpsc::channel(SEND_QUEUE);
-    let (done_tx, done) = mpsc::channel(SEND_QUEUE);
+    let (send_half, pump_end) = send_half(send_ahead);
     let (chunks_tx, chunks) = mpsc::channel(RECV_QUEUE);
-    let (send_dropped, send_dropped_rx) = oneshot::channel();
     let (stop, stop_rx) = oneshot::channel();
+    let (cancel_send, cancel_send_rx) = oneshot::channel();
+    let (cancel_recv, cancel_recv_rx) = oneshot::channel();
     (
-        ProtocolSendStream {
-            ops: Some(ops),
-            done,
-            unanswered: 0,
-            _dropped: send_dropped,
-        },
+        send_half,
         ProtocolRecvStream {
             chunks,
             pending: Vec::new(),
             read: 0,
             stop: Some(stop),
         },
-        pump_send(send, ops_rx, done_tx, send_dropped_rx),
-        pump_recv(recv, chunks_tx, stop_rx),
+        pump_send(send, pump_end, cancel_send_rx),
+        pump_recv(recv, chunks_tx, stop_rx, cancel_recv_rx),
+        StreamCancel {
+            send: cancel_send,
+            recv: cancel_recv,
+        },
     )
 }
 
 /// Run the send half's writes and its finish until it is done. A half
-/// dropped unfinished, between two writes or in the middle of one, resets
-/// the stream: the write in flight is abandoned with it.
-async fn pump_send<H>(
-    mut send: SendStream<H>,
-    mut ops: mpsc::Receiver<SendOp>,
-    done: mpsc::Sender<Result<()>>,
-    dropped: oneshot::Receiver<()>,
-) where
+/// dropped unfinished, between two writes or in the middle of one, or a
+/// cancel, resets the stream: the write in flight is abandoned with it.
+async fn pump_send<H>(mut send: SendStream<H>, end: SendPumpEnd, cancel: oneshot::Receiver<()>)
+where
     H: Hosted,
 {
-    let mut dropped = dropped.fuse();
+    let SendPumpEnd {
+        mut ops,
+        done,
+        dropped,
+    } = end;
+    let cancelled = fired(cancel);
+    futures::pin_mut!(cancelled);
+    let mut dropped = futures::future::select(dropped, cancelled).fuse();
     loop {
         let op = futures::select_biased! {
             _ = dropped => None,
@@ -264,14 +376,22 @@ async fn pump_recv<H>(
     mut recv: RecvStream<H>,
     chunks: mpsc::Sender<Result<Vec<u8>>>,
     stop: oneshot::Receiver<u64>,
+    cancel: oneshot::Receiver<()>,
 ) where
     H: Hosted,
 {
-    let mut stop = stop.fuse();
+    let cancelled = fired(cancel);
+    futures::pin_mut!(cancelled);
+    let mut stop = futures::future::select(stop, cancelled)
+        .map(|either| match either {
+            futures::future::Either::Left((code, _)) => code.unwrap_or(RESET_CANCELLED),
+            futures::future::Either::Right(_) => RESET_CANCELLED,
+        })
+        .fuse();
     let code = loop {
         let mut chunk = Vec::new();
         let read = futures::select_biased! {
-            code = stop => Err(code.unwrap_or(RESET_CANCELLED)),
+            code = stop => Err(code),
             read = recv.read_with(|bytes| {
                 chunk.extend_from_slice(bytes);
                 bytes.len()
@@ -280,19 +400,53 @@ async fn pump_recv<H>(
         match read {
             Err(code) => break code,
             Ok(Ok(Some(_))) => {
-                if chunks.send(Ok(chunk)).await.is_err() {
-                    // The half went, its stop code sent or dropped with it.
-                    break (&mut stop).await.unwrap_or(RESET_CANCELLED);
+                gather(&mut recv, &mut chunk);
+                // A full queue under a handler stuck in synchronous code must
+                // not hold off a cancel.
+                let stopped = futures::select_biased! {
+                    code = stop => Some(code),
+                    sent = chunks.send(Ok(chunk)).fuse() => match sent {
+                        Ok(()) => None,
+                        // The half went, its stop code sent or dropped with it.
+                        Err(_) => Some((&mut stop).await),
+                    },
+                };
+                if let Some(code) = stopped {
+                    break code;
                 }
             }
             Ok(Ok(None)) => return,
             Ok(Err(error)) => {
-                let _ = chunks.send(Err(stream_error(error))).await;
+                futures::select_biased! {
+                    _ = stop => {}
+                    _ = chunks.send(Err(stream_error(error))).fuse() => {}
+                }
                 return;
             }
         }
     };
     recv.stop(code).await;
+}
+
+/// Adds to `chunk` what `recv` already holds, up to [`RECV_GATHER`] bytes,
+/// without waiting: a fast upload crosses to its reader once per batch, not
+/// once per packet. An end or a failure met here stays with the stream for
+/// the next read to report.
+fn gather<H>(recv: &mut RecvStream<H>, chunk: &mut Vec<u8>)
+where
+    H: Hosted,
+{
+    while chunk.len() < RECV_GATHER {
+        let read = recv
+            .read_with(|bytes| {
+                chunk.extend_from_slice(bytes);
+                bytes.len()
+            })
+            .now_or_never();
+        if !matches!(read, Some(Ok(Some(n))) if n > 0) {
+            break;
+        }
+    }
 }
 
 fn stream_error(error: pinc::Error) -> Error {

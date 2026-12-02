@@ -69,27 +69,30 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "",
     },
     Property {
-        // The witnesses are integration tests outside this conformance
-        // binary: p2p_admission_restart and issue1154_repro. Assumes a pending
-        // store is installed: without one the registration, and so the ack, is
-        // backed in memory only. Every production embedding installs one.
+        // The witnesses were integration tests outside this conformance
+        // binary, p2p_admission_restart and issue1154_repro; they ran on
+        // libp2p and were deleted in #3415, and #3411 ports them to pinc.
+        // Assumes a pending store is installed: without one the
+        // registration, and so the ack, is backed in memory only. Every
+        // production embedding installs one.
         family: "P2P delivery liveness",
         name: "INV_AckBacked — a success ack stays backed across a hub restart by a merge, a resident registration or a durable record",
         axis: Tla,
         anchor: "crates/database/p2p/src/sync/manager/process/pushlog.rs process_block_inner; crates/database/p2p/src/sync/manager/process/pending_dag.rs resync_persisted_pending_dags",
         model_ref: "MC_PendingDagRestart_{Green,Red_ProcessLocal}.cfg",
-        tiers: &[Boundary],
+        tiers: &[Pending(3411)],
         bound_by: "",
     },
     Property {
-        // The witness is the p2p_admission integration test, outside this
-        // conformance binary.
+        // The witness was the p2p_admission integration test, outside this
+        // conformance binary; it ran on libp2p and was deleted in #3415, and
+        // #3411 ports it to pinc.
         family: "P2P delivery liveness",
         name: "INV_SuccessImpliesRegisteredOrMerged — a PushLog at pending capacity is nacked, never acked with its registration dropped",
         axis: Tla,
         anchor: "crates/database/p2p/src/sync/manager/process/pushlog.rs process_block_inner",
         model_ref: "MC_PushLogAdmission_{Green,Red_SuccessOnFull}.cfg",
-        tiers: &[Boundary],
+        tiers: &[Pending(3411)],
         bound_by: "",
     },
 ];

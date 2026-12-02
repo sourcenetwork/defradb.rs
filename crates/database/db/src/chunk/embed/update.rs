@@ -211,6 +211,8 @@ impl Update {
                 creator_did: None,
                 follows: parent.cloned(),
             },
+            // No client asked for this write, so no subscriber skips it as its own.
+            None,
         )?;
         Ok(())
     }

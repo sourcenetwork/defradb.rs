@@ -5,7 +5,7 @@ use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use tracing::debug;
 
 use super::best::{best_per_parent, top_with_ties};
-use super::listed::{best_scores, drain, page_full, Held, Wanted};
+use super::listed::{drain, Held};
 use super::target::{ChunkTarget, Reads};
 use crate::error::Result;
 use crate::fetcher::DocFetcher;
@@ -23,7 +23,7 @@ pub(crate) trait ParentCheck {
 
 /// What a routed search found.
 pub(crate) enum Searched {
-    /// At least `k` parents, each with its exact best listed chunk's score.
+    /// At least `k` parents, each scored by the best listed chunk the index returned for it.
     Ranked(Vec<(Document, f64)>),
     /// The search gave up before naming `k` parents, keeping what it learned.
     Exhausted {
@@ -82,7 +82,7 @@ pub(crate) struct ChunkSearch<'a> {
 type Listed = Option<RapidHashSet<String>>;
 
 impl ChunkSearch<'_> {
-    /// Finds `k` parents through the index; an approximate index may miss one, never mis-score it.
+    /// Finds `k` parents, each scored by the chunks the index returned, as a single-vector field is.
     pub(crate) async fn run<C>(&self, check: &C) -> Result<Search>
     where
         C: ParentCheck,
@@ -163,10 +163,10 @@ impl ChunkSearch<'_> {
                 "chunk vector index candidates"
             );
             if best.len() >= self.k {
-                let top = top_with_ties(best, self.k);
-                let ranked = self
-                    .rescore(top, &decided, &mut parents, &held, &mut reads)
-                    .await?;
+                let ranked = top_with_ties(best, self.k)
+                    .into_iter()
+                    .filter_map(|(id, score)| Some((parents.remove(&id)?, score)))
+                    .collect();
                 return Ok(Search {
                     searched: Searched::Ranked(ranked),
                     searches,
@@ -207,41 +207,6 @@ impl ChunkSearch<'_> {
             searches,
             reads,
         })
-    }
-
-    /// The exact scores of the parents that can make the page, read a page of parents at a time.
-    async fn rescore(
-        &self,
-        top: Vec<(String, f64)>,
-        decided: &RapidHashMap<String, Listed>,
-        parents: &mut RapidHashMap<String, Document>,
-        held: &RapidHashMap<String, RapidHashMap<String, Held>>,
-        reads: &mut Reads,
-    ) -> Result<Vec<(Document, f64)>> {
-        let none = RapidHashMap::new();
-        let mut kept = Vec::with_capacity(top.len());
-        let mut wanted = Vec::with_capacity(top.len());
-        for (id, found) in &top {
-            let Some(Some(listed)) = decided.get(id) else {
-                continue;
-            };
-            kept.push((id, *found));
-            // The index may have missed a better chunk of this parent.
-            wanted.push(Wanted {
-                parent_id: id,
-                listed,
-                held: held.get(id).unwrap_or(&none),
-            });
-        }
-        let mut exact = Vec::with_capacity(wanted.len());
-        for page in pages(&wanted) {
-            exact.extend(best_scores(self.fetcher, self.target, page, reads).await?);
-        }
-        Ok(kept
-            .into_iter()
-            .zip(exact)
-            .filter_map(|((id, found), exact)| Some((parents.remove(id)?, exact.unwrap_or(found))))
-            .collect())
     }
 
     async fn read_chunks(&self, short_ids: &[u64], reads: &mut Reads) -> Result<Vec<Document>> {
@@ -303,25 +268,6 @@ impl ChunkSearch<'_> {
         }
         Ok(())
     }
-}
-
-/// Splits the parents into runs that `page_full` allows, in order.
-fn pages<'a, 'w>(wanted: &'a [Wanted<'w>]) -> impl Iterator<Item = &'a [Wanted<'w>]> {
-    let mut rest = wanted;
-    std::iter::from_fn(move || {
-        if rest.is_empty() {
-            return None;
-        }
-        let mut chunks = 0;
-        let mut len = 0;
-        while len < rest.len() && !page_full(len, chunks) {
-            chunks += rest[len].listed.len();
-            len += 1;
-        }
-        let (page, tail) = rest.split_at(len);
-        rest = tail;
-        Some(page)
-    })
 }
 
 #[cfg(test)]

@@ -174,13 +174,6 @@ impl Node {
         )
         .await?;
 
-        if let Some(set_acp) = p2p_setup.wire_merge_acp.take() {
-            set_acp(acp_setup.document_acp.clone());
-        }
-        if let Some(set_acp) = p2p_setup.wire_doc_pusher_acp.take() {
-            set_acp(acp_setup.document_acp.clone());
-        }
-
         let nac = Self::setup_nac_manager(
             config,
             user_did.as_ref(),

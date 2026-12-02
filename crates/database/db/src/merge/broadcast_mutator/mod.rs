@@ -858,7 +858,7 @@ impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport> DocMutator
                 )
                 .await;
 
-                // Announce the composite via GossipSub, once, as Go does
+                // Announce the composite on its topics, once, as Go does
                 log_broadcast_failure(
                     &broadcast_with_creator(
                         &sync,
@@ -1353,7 +1353,7 @@ impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport> DocMutator
             async move {
                 let creator_ref = creator_did.as_deref();
 
-                // Announce via GossipSub, once, as Go does
+                // Announce on the topics, once, as Go does
                 log_broadcast_failure(
                     &broadcast_with_creator(
                         &sync,

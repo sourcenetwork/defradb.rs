@@ -8,7 +8,8 @@ use crate::ffi_entry;
 use crate::target::{go_string, split_comma_separated};
 use crate::types::DefraResult;
 
-/// Connects to the comma-separated peer multiaddrs `peer_addresses`.
+/// Connects to the comma-separated peer addresses `peer_addresses`, each
+/// `<peer id>@<ip>:<port>`.
 ///
 /// # Safety
 ///
@@ -26,7 +27,8 @@ pub unsafe fn defra_p2p_connect(
     }
 }
 
-/// Disconnects from the comma-separated peer multiaddrs `peer_addresses`.
+/// Disconnects from the comma-separated peer addresses `peer_addresses`, each
+/// `<peer id>@<ip>:<port>`.
 ///
 /// # Safety
 ///
@@ -45,7 +47,7 @@ pub unsafe fn defra_p2p_disconnect(
 }
 
 /// Answers with the addresses other peers reach this node at, as a JSON
-/// array: each multiaddr with this node's peer ID appended. A node without
+/// array of `<peer id>@<ip>:<port>`. A node without
 /// P2P answers `null`, as Go's does, rather than an error.
 pub fn defra_p2p_info(node_ptr: usize, identity_ptr: usize) -> DefraResult {
     ffi_entry! {
