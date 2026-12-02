@@ -12,10 +12,10 @@ use db::{
 };
 use events::Bus;
 use query::runner::QueryRunner;
-use query::QueryExecutor;
 use query::{
     parse_request_with_limits, ParsedOperation, QueryError, QueryLimits, TransactionError,
 };
+use query::{QueryExecutor, QueryRequest};
 use rapidhash::RapidHashMap;
 use storage::RegolithStore;
 
@@ -488,9 +488,20 @@ impl DefraClient {
                     .await
             }
             _ => {
-                runner
-                    .execute_query_with_identity_and_vars(request, self.caller(), variables)
-                    .await
+                let mut request = QueryRequest::new(request).with_identity(self.caller());
+                request.variables = variables.map(|variables| {
+                    serde_json::Value::Object(
+                        variables
+                            .iter()
+                            .map(|(name, value)| (name.clone(), value.clone()))
+                            .collect(),
+                    )
+                });
+                let response = runner.execute(request).await;
+                if let Some(error) = response.errors.into_iter().next() {
+                    return Err(QueryError::execution(error.message));
+                }
+                Ok(response.data.unwrap_or(serde_json::Value::Null))
             }
         }
     }

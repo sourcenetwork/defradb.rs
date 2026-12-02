@@ -54,6 +54,9 @@ pub struct Property {
     /// resolved against the tree by `anchor::every_registry_anchor_resolves`.
     pub anchor: &'static str,
     /// The TLC config (`*.cfg`) or Lean theorem that establishes it.
+    /// Config names may use `{a,b}` alternatives and `*` wildcards. Every
+    /// expanded pattern must match a config, and every top-level config
+    /// must match a registry reference.
     pub model_ref: &'static str,
     /// How this property is bound to the implementation.
     pub tiers: &'static [Tier],

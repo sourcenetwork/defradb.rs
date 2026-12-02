@@ -64,9 +64,9 @@ A unique composite index allows several documents with null in either or both fi
 # `defra.index.query.composite-none`: `_none` on a later field of a composite index
 
 - **Parents:** ["go.index.query"]
-- **Scenarios:** ["index::composite_none::composite_index_with_none_on_second_field_uses_first_field", "index::composite_none::none_on_second_field_without_index_matches", "index::composite_none::composite_index_with_only_none_on_second_field_scans", "index::composite_none::only_none_without_index_matches"]
+- **Scenarios:** ["index::composite_none::composite_index_with_none_on_second_field_uses_first_field", "index::composite_none::none_on_second_field_without_index_matches", "index::composite_none::composite_index_with_only_none_on_second_field_scans", "index::composite_none::only_none_without_index_matches", "index::composite_none::composite_index_none_includes_the_empty_array", "index::composite_none::none_without_an_index_includes_the_empty_array"]
 
-A filter with `_eq` on the first field of a composite index and `_none` on its second (array) field uses the index to narrow by the first field, applies `_none` to the fetched documents, and returns the same documents as without the index (sourcenetwork/defradb#3401). `_none` on the second field alone does not use the index and still returns the right documents. The indexed `_eq` plus `_none`-on-a-later-field shape is also covered, without an unindexed twin, by `go.index.array.composite` (`index::array_composite::array_composite_index_with_filter_on_indexed_array_using_none_should_use_index`).
+A filter with `_eq` on the first field of a composite index and `_none` on its second (array) field uses the index to narrow by the first field, applies `_none` to the fetched documents, and returns the same documents as without the index (sourcenetwork/defradb#3401). `_none` on the second field alone does not use the index and still returns the right documents. The indexed `_eq` plus `_none`-on-a-later-field shape is also covered, without an unindexed twin, by `go.index.array.composite` (`index::array_composite::array_composite_index_with_filter_on_indexed_array_using_none_should_use_index`). An empty array also matches `_none`, including when the first field uses the composite index.
 
 # `go.index.query.combined`: Indexed and non-indexed conditions together
 
@@ -157,7 +157,7 @@ When a parent-side foreign key is indexed and the query filters through it, a re
 - **Parents:** ["go.index.relation"]
 - **Scenarios:** ["index::aggregate_over_relation::group_by_indexed_fk_with_fk_filter_sums_the_group", "index::aggregate_over_relation::group_by_unindexed_fk_with_fk_filter_sums_the_group", "index::aggregate_over_relation::group_by_indexed_fk_with_indexed_related_filter_counts_the_group", "index::aggregate_over_relation::group_by_unindexed_fk_with_related_filter_counts_the_group", "index::aggregate_over_relation::indexed_parent_filter_aggregates_children_through_indexed_fk", "index::aggregate_over_relation::unindexed_parent_filter_aggregates_children", "index::aggregate_over_relation::child_aggregates_with_filter_on_indexed_child_field", "index::aggregate_over_relation::child_aggregates_with_filter_on_unindexed_child_field", "index::aggregate_over_relation::indexed_child_average_excludes_a_null_before_its_limit", "index::aggregate_over_relation::unindexed_child_average_excludes_a_null_before_its_limit"]
 
-Aggregates over a relation return the same values whether or not the fields involved are indexed: `groupBy` on an indexed foreign key with an `_eq` filter on that key and `SUM`/`COUNT` over `GROUP` (the query shape of sourcenetwork/defradb#2829), `groupBy` on the foreign key with a filter on an indexed field of the related document, `SUM` and `AVG` over children of a parent found through a unique index, and a `COUNT` of children whose filter is on an indexed child field. An `AVG` with a limited, ordered child read excludes a null averaged field before the limit. The child-index form reads the index and reports its `indexFetches` in execute explain; it may include entries for other parents that satisfy the indexable filter, so this requirement fixes the result rather than matching Go's narrower fetch count.
+Aggregates over a relation return the same values whether or not the fields involved are indexed: `groupBy` on an indexed foreign key with an `_eq` filter on that key and `SUM`/`COUNT` over `GROUP` (the query shape of sourcenetwork/defradb#2829), `groupBy` on the foreign key with a filter on an indexed field of the related document, `SUM` and `AVG` over children of a parent found through a unique index, and a `COUNT` of children whose filter is on an indexed child field. An `AVG` with a limited, ordered child read excludes a null averaged field before the limit. The child-index form reads the index and reports its `indexFetches` in execute explain; it may include entries for other parents that satisfy the indexable filter, so this requirement fixes the result rather than matching Go's narrower fetch count. Selecting the grouped row's joined parent returns the same parent and aggregate with or without the foreign-key index.
 
 # `go.index.relation.sub-filter`: Child sub-filters through indexes
 
@@ -372,6 +372,26 @@ With node access control enabled and owned by identity 1, an identity-only node 
 `GET /api/v0/tx/{id}` returns `{"outcome":"open"}` while its owner's transaction has no commit queued, `{"outcome":"committing"}` from the moment a commit or discard is queued until its final result is known, `{"outcome":"committed"}` after a successful commit, `{"outcome":"aborted"}` after a discard, an idle expiry, an abandon, or a commit refused before anything was durable, and `{"outcome":"indeterminate"}` after a commit whose storage commit failed in a way that may have left it durable (`defra.txn.commit_outcome.indeterminate`). `unknown` is never a final result: it means the node will not answer for the ID. The request belongs to the identity that began the transaction; every other caller, including no identity, gets `{"outcome":"unknown"}` with HTTP 200, exactly as an ID that names nothing does. A malformed ID is refused with HTTP 400 and the error `invalid transaction id`. A final result is retained for at least the transaction idle age; after that it is `unknown`. Each worker retains at most 4096 outcomes: past that the oldest final results are dropped early and read `unknown`, while the outcome of a transaction that is still open or committing is never dropped. An ID carries a token for the server start that issued it, so an ID from an earlier start is `unknown` and never names a new transaction.
 
 The wire ID is Go-compatible numeric `u64`. For compatibility, a bare numeric route whose high bits are zero is still accepted; it names the reserved legacy start `0`, which no new transaction uses. Every new ID is below 2^53, so a client that reads it as a JSON number, as JavaScript does, gets the same ID back.
+
+# `go.index.vector.maintenance`: When a vector index applies a write to its graph
+
+- **Parents:** ["go.index.vector"]
+
+`@index(vector: {maintenance: SYNC | DEFERRED})`, from Go's sourcenetwork/defradb#5326.
+
+# `go.index.vector.maintenance.mode`: Declaring the maintenance mode
+
+- **Parents:** ["go.index.vector.maintenance"]
+- **Scenarios:** ["index::vector_deferred::vector_index_create_with_deferred_maintenance_in_sdl_is_stored", "index::vector_deferred::vector_index_create_without_maintenance_defaults_to_sync", "index::vector_deferred::vector_index_create_with_explicit_sync_maintenance_is_stored_as_default", "index::vector_deferred::vector_index_create_with_unknown_maintenance_in_sdl_is_rejected", "index::vector_deferred::vector_index_create_with_deferred_maintenance_through_the_index_api", "index::vector_deferred::vector_index_create_with_unknown_maintenance_through_the_index_api_is_rejected"]
+
+`maintenance: DEFERRED` in `@index(vector: {...})`, or `"Maintenance": "DEFERRED"` in the vector config the index API and `defradb client index new --vector` take, is stored, and the listed index's `KindDescription` carries `"Maintenance": "DEFERRED"`. Without it, or with `SYNC` (`"SYNC"` or `""` on the wire), the index is synchronous and its `KindDescription` has no `Maintenance` member, so a description stored before the modes keeps its bytes. An unknown mode in SDL fails with `Expected type "VectorIndexMaintenance", found LAZY`; one in the index API's JSON with `vector index with unknown maintenance. Maintenance: LAZY`.
+
+# `go.index.vector.maintenance.deferred`: A deferred index's writes are searchable at once
+
+- **Parents:** ["go.index.vector.maintenance"]
+- **Scenarios:** ["index::vector_deferred::vector_index_deferred_add_update_delete_search_is_correct", "index::vector_deferred::vector_index_deferred_concurrent_writers_all_searchable", "index::vector_deferred::vector_index_deferred_writes_are_searchable_after_a_restart"]
+
+On a deferred vector index a created, updated or deleted document is reflected by the next similarity query (`order: {_alias: {sim: DESC}}, limit: k`): a new vector is ranked, an updated one ranks by its new value, and a deleted document is gone, before the graph has caught up. Concurrent writers do not conflict with each other on the index, and their documents are all found. Writes not yet applied when the node stops are found after it restarts, and are applied then.
 
 # `defra.index.owed_reindex.resume`: A migration's reindex that stops part way resumes
 

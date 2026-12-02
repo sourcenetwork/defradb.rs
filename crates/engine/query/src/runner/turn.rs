@@ -247,8 +247,15 @@ where
         let Some(version_id) = request.context.collection_version() else {
             return Ok(false);
         };
-        let version = self
-            .collection_provider
+        let provider = if turn.is_readonly() {
+            turn.context()
+                .map_err(|error| QueryResponse::error(error.to_string()))?
+                .collection_provider()
+                .unwrap_or_else(|| self.collection_provider.clone())
+        } else {
+            self.collection_provider.clone()
+        };
+        let version = provider
             .get_collection_by_version_id(version_id)
             .await
             .map_err(|error| QueryResponse::error(error.to_string()))?
@@ -406,26 +413,17 @@ where
         // node access control grants `bypass-dac` reads past document ACP,
         // unless the request's caller denied it the bypass. A delegated read
         // answers for its actor, so the principal's bypass never reaches it.
-        let context = self.context();
-        let unresolved = !require_bound_nac
-            && request.identity.is_some()
-            && !context.dac_bypass()
-            && !context.dac_bypass_denied();
-        let bypass = match unresolved {
-            true => match txn_ctx.doc_fetcher().dac_bypass(&nac_identity).await {
-                Ok(bypass) => bypass,
+        let bypassed = match require_bound_nac {
+            true => None,
+            false => match self
+                .with_decided_dac_bypass(txn_ctx.doc_fetcher().as_ref(), request.identity.as_ref())
+                .await
+            {
+                Ok(bypassed) => bypassed,
                 Err(error) => return Ok(Turned::Done(QueryResponse::error(error.to_string()))),
             },
-            false => false,
         };
-        let bypassed;
-        let this = match bypass {
-            true => {
-                bypassed = self.for_request(self.context().into_owned().with_dac_bypass(true));
-                &bypassed
-            }
-            false => self,
-        };
+        let this = bypassed.as_ref().unwrap_or(self);
 
         let identity = self.resolve_identity(request.identity);
         let mut warnings: Vec<GqlWarning> = Vec::new();
@@ -464,13 +462,14 @@ where
                     }
                     let fetcher = txn_ctx.doc_fetcher();
                     if let Some(explain_type) = explain {
-                        this.with_collection_provider(txn_provider)
-                            .explain_query_with_identity_and_vars(
+                        scoped_runner
+                            .explain_query_with_fetcher(
                                 &request.query,
                                 identity,
                                 explain_type,
                                 variables.as_ref(),
                                 &mut warnings,
+                                fetcher.as_ref(),
                             )
                             .await
                     } else {
@@ -511,7 +510,7 @@ where
                                 )
                                 .await
                         } else {
-                            self.with_collection_provider(txn_provider)
+                            this.with_collection_provider(txn_provider)
                                 .explain_mutation_with_identity(
                                     &request.query,
                                     identity,

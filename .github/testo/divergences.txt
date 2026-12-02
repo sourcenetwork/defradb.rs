@@ -6,6 +6,15 @@
 # - an entry a pull request adds is printed as a warning naming that pull request.
 # A test belongs here or in known-failures/go-http.txt, never both.
 
+# Go refuses indexes on accumulated counter fields, so it cannot create the
+# schema for the indexed truncate case. The unindexed case still runs on Go.
+testo collection::truncate::under_writers::truncate_finishes_while_writers_update_the_collection
+# Go's HNSW search returns a duplicate instead of the one vector its graph cannot
+# reach, added after 41 identical ones; Rust ranks every live vector of an index this small.
+testo query::simple::with_similarity_hnsw_small_index::a_small_hnsw_index_finds_a_vector_added_after_duplicates
+# Rust reports a GraphQL validation error for a collection added after the read-only transaction starts; Go reports "collection not found".
+testo txn::query_snapshot::read_only_transactions_hide_later_collection_definitions
+
 # Go accepts removing this indexed field; Rust refuses it. Go's indexed-field
 # patch behavior is tracked at https://github.com/sourcenetwork/defradb/issues/4722.
 testo index::remove_indexed_field::removing_an_indexed_field_names_the_index_and_keeps_the_collection_usable
@@ -23,6 +32,8 @@ testo issues::t_3044::indexed_collection_query_after_two_lenses_returns_migrated
 testo index::like_nil::like_skips_a_document_without_the_field
 # Go's JSON index never sees a top-level empty array, so `_all` misses it; Rust finds it, as without the index.
 testo index::json_array_filter::all_keeps_an_empty_array
+# Go omits empty arrays from a composite index, so `_none` misses the empty array; Rust retains it.
+testo index::composite_none::composite_index_none_includes_the_empty_array
 # Go's array index writes no entry for an empty array, so `_all` misses it; Rust finds it, as without the index.
 testo index::all_empty_array::all_on_an_indexed_array_finds_an_empty_array
 # Same gap, through a range under `_all`.
