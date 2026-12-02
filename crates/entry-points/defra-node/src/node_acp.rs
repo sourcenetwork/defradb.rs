@@ -182,11 +182,12 @@ where
 /// settle in the background any a previous run left owed (a crash, or a
 /// provider call that failed). Until settled, such a document is readable only
 /// by its creator. The node's drainer then runs on the same task for as long
-/// as the node does (`owed_drainer.rs`): it submits the relationship changes
-/// a previous run left owed, and every change committed since, after each
-/// commit that staged one and after a back-off while the provider is away.
-/// The task's storage runs on the pool it is started on; the provider sends
-/// its own calls to the network edge.
+/// as the node does (`acp::drain_owed_changes`): it submits both owed
+/// registrations and relationship changes a previous run left owed, and every
+/// change committed since, after each commit that staged one and after a
+/// bounded back-off while the provider is away or a submission fails
+/// transiently. The task's storage runs on the pool it is started on; the
+/// provider sends its own calls to the network edge.
 #[cfg(feature = "vera")]
 fn gate_external_acp<S>(
     provider: Arc<dyn acp::DocumentACP>,
@@ -199,18 +200,6 @@ where
     let redrive = Arc::clone(&gate);
     let start: StartRedrive = Box::new(move |pool| {
         workers::spawn_background(pool, "acp::redrive_owed", move || async move {
-            match redrive.redrive_owed().await {
-                Ok(report) if report.settled > 0 => tracing::info!(
-                    settled = report.settled,
-                    failed = report.failed,
-                    "Settled ACP registrations owed from a previous run"
-                ),
-                Ok(_) => {}
-                Err(error) => tracing::warn!(
-                    %error,
-                    "Could not read owed ACP registrations; their documents stay readable only by their creators"
-                ),
-            }
             acp::drain_owed_changes(redrive).await;
         })
     });

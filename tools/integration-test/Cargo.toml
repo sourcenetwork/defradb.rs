@@ -94,6 +94,8 @@ path = "src/bin/gen_scenarios/main.rs"
 required-features = ["generator"]
 
 [dev-dependencies]
+defra-node = { path = "../../crates/entry-points/defra-node", features = ["embedded-vera"] }
+vera-embedded = { path = "../../crates/engine/vera-embedded", features = ["node", "testing"] }
 query = { path = "../../crates/engine/query", features = ["testing"] }
 vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "18d9f25a238e9187b3dcfa72c750281ae544b2ce" }
 mantra-macros = "0.9"

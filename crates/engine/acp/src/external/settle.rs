@@ -159,8 +159,10 @@ pub(super) enum Step {
 enum Registration {
     /// Nothing is owed for the object any more.
     Done,
-    /// It stays owed, and so do the object's changes.
+    /// It stays owed (parked), and so do the object's changes.
     Held,
+    /// It failed transiently and stays staged for another retry pass.
+    Retryable,
     Unavailable,
 }
 
@@ -267,8 +269,18 @@ where
         &self,
         objects: Option<&RapidHashSet<ObjectKey>>,
     ) -> Result<OwedSettlement> {
+        self.pass_with_held(objects, RapidHashSet::new()).await
+    }
+
+    /// [`Self::pass`], pre-populated with `held` objects whose owed
+    /// registration already failed earlier in the same combined pass so their
+    /// changes wait without re-attempting the registration twice in one pass.
+    pub(super) async fn pass_with_held(
+        &self,
+        objects: Option<&RapidHashSet<ObjectKey>>,
+        mut held: RapidHashSet<ObjectKey>,
+    ) -> Result<OwedSettlement> {
         let mut report = OwedSettlement::default();
-        let mut held = RapidHashSet::new();
         let mut handled = Handled::new();
         let mut after = None;
         loop {
@@ -367,15 +379,23 @@ where
         }
     }
 
+    /// The oldest unsettled change of `tuple` inside the caller's snapshot
+    /// `changes`.
+    pub(super) async fn oldest_on_in(
+        changes: &crate::outbox::OwedChanges,
+        tuple: &OwedTuple,
+    ) -> Result<Option<OwedChange>> {
+        match changes.tuple(tuple).await? {
+            Some(state) => changes.get(state.oldest).await,
+            None => Ok(None),
+        }
+    }
+
     /// The oldest unsettled change of `tuple`, as committed now.
     pub(super) async fn oldest_on(&self, tuple: &OwedTuple) -> Result<Option<OwedChange>> {
         let txn = self.begin(true).await?;
         let changes = self.owed_changes(&txn.acpstore(), StagedCount::new());
-        let oldest = match changes.tuple(tuple).await {
-            Ok(Some(state)) => changes.get(state.oldest).await,
-            Ok(None) => Ok(None),
-            Err(error) => Err(error),
-        };
+        let oldest = Self::oldest_on_in(&changes, tuple).await;
         drop(changes);
         txn.discard()
             .map_err(|error| Error::Storage(error.to_string()))?;
@@ -518,6 +538,10 @@ where
             Registration::Held => {
                 held.insert(object);
                 return Ok(vec![Step::Left]);
+            }
+            Registration::Retryable => {
+                held.insert(object);
+                return Ok(vec![Step::Failed]);
             }
             Registration::Unavailable => return Ok(vec![Step::Unavailable]),
         }
@@ -668,14 +692,11 @@ where
         }
     }
 
-    /// The delegation that lets the node send the registration `owed` when
-    /// its own record no longer does: the first, in queue order, of those
-    /// recorded with the changes its creator still owes on the same object
-    /// that admits the registration. `None` when the record serves, or
-    /// nothing does. A pass and the report both decide by this, so what is
-    /// reported as sendable is what a pass sends.
-    pub(super) async fn creators_delegation(
+    /// [`Self::creators_delegation`] reading owed changes from the caller's
+    /// snapshot `changes`.
+    pub(super) async fn creators_delegation_in(
         &self,
+        changes: &crate::outbox::OwedChanges,
         owed: &PendingRegistration,
     ) -> Result<Option<String>> {
         if self.recorded_registrar(owed, None).is_ok() {
@@ -684,7 +705,7 @@ where
         let creator = self.provider.canonical_actor(&owed.creator);
         let mut after = None;
         loop {
-            let page = self.owed_changes_after(after).await?;
+            let page = changes.page(after).await?;
             let Some(last) = page.last() else {
                 return Ok(None);
             };
@@ -704,9 +725,33 @@ where
         }
     }
 
+    /// The delegation that lets the node send the registration `owed` when
+    /// its own record no longer does: the first, in queue order, of those
+    /// recorded with the changes its creator still owes on the same object
+    /// that admits the registration. `None` when the record serves, or
+    /// nothing does. A pass and the report both decide by this, so what is
+    /// reported as sendable is what a pass sends.
+    pub(super) async fn creators_delegation(
+        &self,
+        owed: &PendingRegistration,
+    ) -> Result<Option<String>> {
+        if self.recorded_registrar(owed, None).is_ok() {
+            return Ok(None);
+        }
+        let txn = self.begin(true).await?;
+        let changes = self.owed_changes(&txn.acpstore(), StagedCount::new());
+        let found = self.creators_delegation_in(&changes, owed).await;
+        drop(changes);
+        txn.discard()
+            .map_err(|error| Error::Storage(error.to_string()))?;
+        found
+    }
+
     /// Settle the registration `change`'s object still owes, if any, with
     /// what its record holds, or with a delegation recorded with a change
     /// its creator owes on the object ([`Self::creators_delegation`]).
+    /// Registrations parked as refused or awaiting authority with no usable
+    /// delegation are not resubmitted automatically.
     async fn register_first(&self, change: &OwedChange) -> Result<Registration> {
         let tuple = &change.tuple;
         let Some(owed) = self
@@ -715,10 +760,15 @@ where
         else {
             return Ok(Registration::Done);
         };
+        if !self.registration_sendable(&owed).await?
+            && !super::registration::is_reconcilable_replica_refusal(&owed)
+        {
+            return Ok(Registration::Held);
+        }
         let also = self.creators_delegation(&owed).await?;
-        match self.settle_with(&owed, also.as_deref()).await {
+        match self.settle_outcome(&owed, also.as_deref()).await {
             Ok(()) => {}
-            Err(Error::ProviderUnavailable(reason)) => {
+            Err(super::registration::SettleError::Provider(Error::ProviderUnavailable(reason))) => {
                 tracing::debug!(
                     target: "acp::audit",
                     doc_id = %owed.doc_id,
@@ -727,14 +777,29 @@ where
                 );
                 return Ok(Registration::Unavailable);
             }
-            Err(error) => {
+            Err(super::registration::SettleError::Cleanup(error)) => {
                 tracing::debug!(
                     target: "acp::audit",
                     doc_id = %owed.doc_id,
                     %error,
+                    "Owed ACP registration accepted by provider; local cleanup failed and will retry"
+                );
+                return Ok(Registration::Retryable);
+            }
+            Err(super::registration::SettleError::Provider(error)) => {
+                let retryable = super::registration::is_registration_retryable(&owed, &error);
+                tracing::debug!(
+                    target: "acp::audit",
+                    doc_id = %owed.doc_id,
+                    %error,
+                    retryable,
                     "Owed ACP registration not settled; its document's changes wait"
                 );
-                return Ok(Registration::Held);
+                return Ok(if retryable {
+                    Registration::Retryable
+                } else {
+                    Registration::Held
+                });
             }
         }
         // A record written again meanwhile is another registration to settle.
