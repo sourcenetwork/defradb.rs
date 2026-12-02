@@ -17,6 +17,7 @@ mod peer_identity;
 mod protocol_streams;
 mod redial;
 mod relay;
+mod request_write;
 mod send_ahead;
 mod sticky_disconnect;
 mod topics;

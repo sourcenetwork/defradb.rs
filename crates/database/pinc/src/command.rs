@@ -32,6 +32,9 @@ pub enum ReplyBody {
 pub enum Outbound {
     /// The decoded reply is the answer.
     Ask,
+    /// As `Ask`, but a request written and then not answered fails with
+    /// `Error::NoReply`, so the caller can tell it from one never sent.
+    AskAnswered,
     /// The request is all; the peer only finishes its side.
     Tell,
     /// The reply becomes a transport event, made from the reply's bytes. The
