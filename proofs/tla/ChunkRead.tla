@@ -11,7 +11,9 @@
 \* made once per query.
 \*
 \* The article stores no list of its chunks, so the decision cuts the current
-\* text itself to learn which chunks it uses.
+\* text itself to learn which chunks it uses. A Text CRDT can supply that
+\* snapshot text by merging separate edits. The gate cuts that result in the
+\* same way as a writer's text. The vector routes model embedded LWW chunks.
 \*
 \* An app read validator may also govern the chunk collection itself. It can
 \* refuse a reader a chunk the article would let them see, so a chunk shows
