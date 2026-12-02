@@ -22,10 +22,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "B3 filtered replication",
         name: "INV_AckedReadsAcked / INV_AckedIsHeld / INV_NeverPushedNeverAcked / INV_FilterRespected: replication acknowledgements are read at the scope they are pushed at",
         axis: Tla,
-        anchor: "crates/database/p2p/src/ack_scope.rs AckScope::new; crates/database/p2p/src/replicator.rs ReplicatorInfo::ack_scope; crates/database/p2p/src/sync/coordinator/broadcast.rs SyncCoordinator::push_jobs; crates/database/db/src/merge/replication_ack.rs replication_acknowledged",
+        anchor: "crates/database/p2p/src/ack_scope.rs AckScope::new; crates/database/p2p/src/replicator.rs ReplicatorInfo::ack_scope; crates/database/p2p/src/sync/coordinator/broadcast.rs SyncCoordinator::push_jobs; crates/database/p2p/src/sync/head_provider.rs DocumentHeadProvider::get_document_json; crates/database/db/src/merge/head_provider.rs DbHeadProvider::get_document_json; crates/database/db/src/merge/replication_ack.rs replication_acknowledged",
         model_ref: "MC_ReplicationAckScope_{Green,Red_MainRule,Red_PushToFiltered}.cfg",
         tiers: &[Boundary],
-        bound_by: "",
+        bound_by: "tools/integration-test/tests/testo/net/simple/replicator/with_filter.rs a_relay_filters_a_document_it_received_from_a_peer; crates/database/p2p/src/sync/coordinator/broadcast_tests.rs a_filtered_replicator_reads_a_merged_head_its_node_received",
     },
     Property {
         // Adding a replicator timestamps it; updates retain its status time.

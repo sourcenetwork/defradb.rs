@@ -51,6 +51,16 @@ impl Node {
         ScopedNode::new(self, Scope::default().with_dac_bypass(bypass))
     }
 
+    /// This node's requests tagged with the client tag `origin`, or none for
+    /// `None`: the update events its writes publish carry the tag, so a
+    /// subscriber that knows it can skip them.
+    pub fn with_origin<O>(&self, origin: O) -> ScopedNode<'_>
+    where
+        O: Into<Option<String>>,
+    {
+        ScopedNode::new(self, Scope::default().with_origin(origin.into()))
+    }
+
     /// This node running in the explicit transaction `id`, begun elsewhere.
     /// The transaction stays the caller's: dropping the scope leaves it open.
     pub fn with_transaction(&self, id: TxnId) -> TxnNode<'_> {

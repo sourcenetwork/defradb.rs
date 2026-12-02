@@ -143,7 +143,7 @@ pub struct ManageRequest {
     #[serde(rename = "MessageID")]
     pub message_id: String,
 
-    /// ID of the sender (PeerID when using libp2p).
+    /// ID of the sender: its peer ID.
     #[serde(rename = "SenderID")]
     pub sender_id: String,
 
@@ -248,7 +248,7 @@ pub struct ManageReply {
     #[serde(rename = "MessageID")]
     pub message_id: String,
 
-    /// ID of the sender (PeerID when using libp2p).
+    /// ID of the sender: its peer ID.
     #[serde(rename = "SenderID")]
     pub sender_id: String,
 
@@ -361,7 +361,7 @@ pub struct ManageQueryRequest {
     #[serde(rename = "MessageID")]
     pub message_id: String,
 
-    /// ID of the sender (PeerID when using libp2p).
+    /// ID of the sender: its peer ID.
     #[serde(rename = "SenderID")]
     pub sender_id: String,
 
@@ -464,7 +464,7 @@ pub struct ManageQueryReply {
     #[serde(rename = "MessageID")]
     pub message_id: String,
 
-    /// ID of the sender (PeerID when using libp2p).
+    /// ID of the sender: its peer ID.
     #[serde(rename = "SenderID")]
     pub sender_id: String,
 
