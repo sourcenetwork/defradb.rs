@@ -67,21 +67,20 @@ pub(crate) fn check_encrypted_fields(state: &AppState, query: &str) -> Result<()
         Ok(p) => p,
         Err(_) => return Ok(()),
     };
-    let encrypted_select = match &parsed {
-        ParsedOperation::Query { selects, .. } => selects.iter().find(|s| s.is_encrypted),
-        ParsedOperation::Subscription { select, .. } => {
-            if select.is_encrypted {
-                Some(select.as_ref())
-            } else {
-                None
-            }
-        }
+    let encrypted_collection = match &parsed {
+        ParsedOperation::Query { selects, .. } => selects
+            .iter()
+            .find(|s| s.is_encrypted)
+            .map(|select| select.collection_name.as_str()),
+        ParsedOperation::Subscription { select, .. } => select
+            .is_encrypted
+            .then_some(select.collection_name.as_str()),
+        ParsedOperation::Export(plan) => plan.encrypted_collection(),
         _ => None,
     };
-    if let Some(select) = encrypted_select {
+    if let Some(collection) = encrypted_collection {
         return Err(HttpError::BadRequest(format!(
-            "Cannot query field \"encrypted_{}\" on type \"Query\".",
-            select.collection_name
+            "Cannot query field \"encrypted_{collection}\" on type \"Query\"."
         )));
     }
     Ok(())
