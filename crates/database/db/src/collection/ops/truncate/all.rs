@@ -77,7 +77,8 @@ impl<S: Store> crate::database::DB<S> {
 
     /// Set the deletion marker of a chunk of documents in one engine-retried
     /// transaction. It reads nothing and puts only markers, which no update
-    /// writes, so an update never makes it run again.
+    /// writes, and blind bitmap merges, which conflict with nothing, so an
+    /// update never makes it run again.
     async fn mark_chunk_deleted(
         self: &Arc<Self>,
         collection: &Collection,
