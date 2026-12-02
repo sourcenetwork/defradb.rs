@@ -6,8 +6,8 @@
 //!
 //! Most counters live on the `SyncDiagnostics` struct and are scoped to one
 //! `SyncManager`. Gossip decode failures are kept in a process-global static
-//! because the libp2p and iroh gossip paths run in the transport layer and do
-//! not have direct access to a `SyncManager`.
+//! because the pinc gossip path runs in the transport layer and does not
+//! have direct access to a `SyncManager`.
 
 use std::{
     collections::VecDeque,
@@ -22,7 +22,7 @@ use super::walk_stats::{MissingLinkWalkSnapshot, MissingLinkWalkStats, WalkEndin
 
 /// Process-global counter of gossip payload decode failures.
 ///
-/// Both the libp2p and iroh gossip paths increment this via
+/// The pinc gossip path increments this via
 /// `record_gossip_decode_failure`. Exposed through every
 /// `SyncDiagnostics::snapshot()` so tests see the same number across all
 /// managers in the process.

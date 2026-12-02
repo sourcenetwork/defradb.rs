@@ -38,7 +38,7 @@ fn test_p2p_manage_collection_add_parses() {
         "collection",
         "add",
         "--target",
-        "/ip4/127.0.0.1/tcp/9000/p2p/abc",
+        "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a@127.0.0.1:9000",
         "--identity",
         "deadbeef",
         "Users",
@@ -54,7 +54,10 @@ fn test_p2p_manage_collection_add_parses() {
     let P2pManageCollectionCommand::Add(add) = collection.command else {
         panic!("expected add subcommand");
     };
-    assert_eq!(add.target.target, "/ip4/127.0.0.1/tcp/9000/p2p/abc");
+    assert_eq!(
+        add.target.target,
+        "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a@127.0.0.1:9000"
+    );
     assert_eq!(add.target.identity.as_deref(), Some("deadbeef"));
     assert_eq!(add.collection_ids, vec!["Users", "Posts"]);
 }
@@ -78,11 +81,11 @@ fn test_p2p_manage_replicator_add_parses() {
         "replicator",
         "add",
         "--target",
-        "/ip4/127.0.0.1/tcp/9000/p2p/abc",
+        "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a@127.0.0.1:9000",
         "--identity",
         "deadbeef",
         "--address",
-        "/ip4/127.0.0.1/tcp/9001/p2p/def",
+        "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c@127.0.0.1:9001",
         "Users",
     ]);
 
@@ -95,7 +98,10 @@ fn test_p2p_manage_replicator_add_parses() {
     let P2pManageReplicatorCommand::Add(add) = replicator.command else {
         panic!("expected add subcommand");
     };
-    assert_eq!(add.address, "/ip4/127.0.0.1/tcp/9001/p2p/def");
+    assert_eq!(
+        add.address,
+        "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c@127.0.0.1:9001"
+    );
     assert_eq!(add.collection_ids, vec!["Users"]);
 }
 
@@ -114,11 +120,17 @@ fn test_p2p_disconnect_parses_every_address() {
     let wrap = Wrap::parse_from([
         "p2p",
         "disconnect",
-        "/ip4/1.2.3.4/tcp/1",
-        "/ip4/1.2.3.4/tcp/2",
+        "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a@1.2.3.4:1",
+        "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c@1.2.3.4:2",
     ]);
     let P2pCommand::Disconnect(args) = wrap.cmd else {
         panic!("expected disconnect subcommand");
     };
-    assert_eq!(args.addresses, ["/ip4/1.2.3.4/tcp/1", "/ip4/1.2.3.4/tcp/2"]);
+    assert_eq!(
+        args.addresses,
+        [
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a@1.2.3.4:1",
+            "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c@1.2.3.4:2"
+        ]
+    );
 }

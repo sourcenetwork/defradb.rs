@@ -30,7 +30,7 @@ pub struct DocSyncRequest {
     #[serde(rename = "MessageID")]
     pub message_id: String,
 
-    /// ID of the sender (PeerID when using libp2p).
+    /// ID of the sender: its peer ID.
     #[serde(rename = "SenderID")]
     pub sender_id: String,
 
@@ -182,7 +182,7 @@ pub struct DocSyncReply {
     #[serde(rename = "MessageID")]
     pub message_id: String,
 
-    /// ID of the sender (PeerID when using libp2p).
+    /// ID of the sender: its peer ID.
     #[serde(rename = "SenderID")]
     pub sender_id: String,
 

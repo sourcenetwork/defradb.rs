@@ -124,7 +124,7 @@ mod tests {
     #[test]
     fn manage_request_body_deserialize() {
         let json = r#"{
-            "Target": "/ip4/127.0.0.1/tcp/9000/p2p/12D3KooWtest",
+            "Target": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a@127.0.0.1:9000",
             "AuthToken": "header.payload.sig",
             "Op": {"Kind": "CollectionAdd", "collection_ids": ["Users"]}
         }"#;
@@ -136,7 +136,7 @@ mod tests {
     #[test]
     fn manage_query_request_body_deserialize() {
         let json = r#"{
-            "Target": "/ip4/127.0.0.1/tcp/9000/p2p/12D3KooWtest",
+            "Target": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a@127.0.0.1:9000",
             "AuthToken": "header.payload.sig",
             "Op": {"Kind": "ReplicatorList"}
         }"#;

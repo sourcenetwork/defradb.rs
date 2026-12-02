@@ -1,9 +1,9 @@
 //! Management-channel request/reply correlation.
 //!
 //! Tracks in-flight management-channel message IDs → response channels so
-//! inbound [`ManageReply`] and [`ManageQueryReply`] envelopes (delivered
-//! asynchronously over the two-stream protocol) can be routed back to the
-//! requester.
+//! inbound [`ManageReply`] and [`ManageQueryReply`] envelopes (each read from
+//! its request's stream and delivered asynchronously as a transport event)
+//! can be routed back to the requester.
 //!
 //! Two independent correlators are provided:
 //! - [`ManageCorrelator`] for mutating operations (ack/error reply via [`ManageReply`]).

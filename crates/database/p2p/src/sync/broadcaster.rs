@@ -1,6 +1,6 @@
 //! Broadcasting functionality for P2P sync.
 //!
-//! This module handles broadcasting block updates to the network via GossipSub.
+//! This module handles broadcasting block updates to the network over topics.
 //! Updates are published to both document-specific and collection-specific topics.
 //!
 //! # Go Compatibility

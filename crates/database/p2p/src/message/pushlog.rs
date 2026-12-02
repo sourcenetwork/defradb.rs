@@ -30,7 +30,7 @@ pub struct PushLogRequest {
     #[serde(rename = "MessageID")]
     pub message_id: String,
 
-    /// ID of the sender (PeerID when using libp2p).
+    /// ID of the sender: its peer ID.
     #[serde(rename = "SenderID")]
     pub sender_id: String,
 
@@ -201,7 +201,7 @@ pub struct PushLogReply {
     #[serde(rename = "MessageID")]
     pub message_id: String,
 
-    /// ID of the sender (PeerID when using libp2p).
+    /// ID of the sender: its peer ID.
     #[serde(rename = "SenderID")]
     pub sender_id: String,
 
@@ -392,12 +392,12 @@ mod push_log_fixture_tests {
     }
 }
 
-/// PushLog broadcast message for GossipSub publishing.
+/// PushLog broadcast message for topic publishing.
 ///
 /// This is a lightweight version of PushLogRequest used for pubsub broadcasts.
 /// Unlike request-response messages, pubsub messages do NOT include MetaData
-/// signing fields - libp2p's GossipSub handles message authentication via
-/// `MessageAuthenticity::Signed`.
+/// signing fields: the transport authenticates the publisher (pinc signs every
+/// topic message; Go's gossipsub uses `MessageAuthenticity::Signed`).
 ///
 /// # Wire Compatibility
 ///
@@ -430,10 +430,10 @@ pub struct PushLogBroadcast {
 
     /// Peer that originally published this head hint.
     ///
-    /// This is an additive gossip-only provider identity. Iroh receivers trust
-    /// it only when `OriginSignature` verifies with the endpoint key named
-    /// here; libp2p replaces it with the native signed gossipsub author. Older
-    /// CBOR readers ignore this field and older payloads decode with `None`.
+    /// This is an additive gossip-only provider identity. A pinc receiver
+    /// trusts it only when `OriginSignature` verifies with the peer key named
+    /// here, and otherwise takes the publisher pinc verified. Older CBOR
+    /// readers ignore this field and older payloads decode with `None`.
     #[serde(
         rename = "SourcePeerID",
         default,
@@ -442,7 +442,7 @@ pub struct PushLogBroadcast {
     pub source_peer_id: Option<String>,
 
     /// Signature by `SourcePeerID` over the canonical broadcast with this
-    /// field absent. Iroh relays preserve the envelope, allowing receivers to
+    /// field absent. Relays preserve the envelope, allowing receivers to
     /// authenticate the original publisher independently from the connected
     /// hop selected as the durable CAR recovery provider.
     #[serde(
@@ -477,7 +477,7 @@ pub struct PushLogBroadcast {
 ///
 /// Postcard is positional and cannot default an absent trailing field.  New
 /// publishers use CBOR, but receivers must continue to accept postcard frames
-/// emitted by an old Iroh peer during an upgrade.
+/// emitted by a Rust node built before pinc.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct LegacyPostcardPushLogBroadcast {
     doc_id: String,
@@ -621,9 +621,9 @@ impl PushLogBroadcast {
             collection_id: req.collection_id.clone(),
             creator: req.creator.clone(),
             block: req.block.clone(),
-            // Go gossip uses the request-shaped CBOR envelope.  Its SenderID
-            // is the only origin information available to Iroh receivers;
-            // libp2p replaces this hint with the signed native author.
+            // Go gossip uses the request-shaped CBOR envelope. Its SenderID
+            // is the origin hint; a pinc receiver replaces it with the
+            // publisher pinc verified unless an origin signature names another.
             source_peer_id: (!req.sender_id.is_empty()).then(|| req.sender_id.clone()),
             origin_signature: None,
             authenticated_source_peer_id: None,
@@ -632,7 +632,7 @@ impl PushLogBroadcast {
         }
     }
 
-    /// Bytes covered by the Iroh origin signature.
+    /// Bytes covered by the origin signature.
     pub fn origin_signing_bytes(&self) -> Result<Vec<u8>, defra_core::cbor::Error> {
         if let Some(bytes) = &self.received_origin_signing_bytes {
             return Ok(bytes.clone());
@@ -684,7 +684,7 @@ impl PushLogBroadcast {
     /// CBOR is the canonical gossip encoding because it is self-describing and
     /// tolerates added fields. Request-shaped CBOR must be checked before the
     /// lighter broadcast shape because serde ignores unknown map fields.
-    /// Postcard remains accepted for older Iroh peers.
+    /// Postcard remains accepted from Rust nodes built before pinc.
     pub fn decode_gossip_payload(
         payload: &[u8],
     ) -> Result<(Self, PushLogGossipPayloadEncoding), String> {
@@ -789,7 +789,7 @@ mod tests {
             "bae-eabce396-ddf9-5a76-85ac-ade4e4205de9".to_string(),
             Bytes::from_static(&[0xaa; 38]),
             "bafyreiabcdefghijklmnopqrstuvwxyz123456789012345678".to_string(),
-            "12D3KooWExamplePeerIdForTestingOnly0000000000000".to_string(),
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a".to_string(),
             Bytes::from_static(&[0xbb; 128]),
         );
 

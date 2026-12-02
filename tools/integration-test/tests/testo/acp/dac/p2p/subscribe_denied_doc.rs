@@ -2,7 +2,7 @@
 //! the head of every new document over gossip, but it may only fetch the rest
 //! of a document's blocks when its node identity can read that document. The
 //! one it was never granted stays off the peer, however long the peer has had
-//! to fetch it: Bitswap serves its field blocks only through the ACP gate.
+//! to fetch it: block sync serves its field blocks only through the ACP gate.
 
 use integration_test::actions::{
     Actions, AddCollection, AddCollectionSubscription, AddDACActorRelationship, AddDACPolicy,

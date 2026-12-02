@@ -2458,8 +2458,9 @@ async fn gossip_car_authority_is_rederived_from_acp_without_subscription_event_a
     // This is a cold sender coordinator: no volatile head-hint grant, no
     // outbound replicator record, and deliberately no PeerSubscribed event.
     // The authenticated requester's ACP identity plus the exact classified
-    // root must be sufficient; otherwise Iroh can race CAR recovery ahead of
-    // its gossip neighbor observation and strand a success-acked pending root.
+    // root must be sufficient; otherwise the requester can race CAR recovery
+    // ahead of its topic neighbour observation and strand a success-acked
+    // pending root.
     let receiver_did =
         identity::Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK").unwrap();
     let serve_acp = Arc::new(LateBoundServeAcp::new());
@@ -3170,7 +3171,7 @@ async fn two_stream_controlled_mode_allows_locally_subscribed_collection() {
     }
 }
 
-// --- GossipSub access check tests ---
+// --- Gossip access check tests ---
 
 #[nuclei::test(threads = 0)]
 async fn gossip_controlled_mode_rejects_unregistered_unsubscribed_peer() {
@@ -4411,7 +4412,7 @@ async fn busy_replies_complete_block_sync_waiters_as_busy() {
 }
 
 /// #1088 W5 (in-process half): 8 pushers × 6 docs fan into a hub whose pending
-/// map holds 2 slots. Nothing drains (no Bitswap in NoopTransport), so exactly
+/// map holds 2 slots. Nothing drains (no block sync in NoopTransport), so exactly
 /// `cap` pushes can be admitted; every other push must be nacked — never
 /// success-acked (M1) — and the pending depth must never exceed the cap.
 #[nuclei::test(threads = 0)]
