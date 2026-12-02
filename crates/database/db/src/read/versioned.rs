@@ -401,7 +401,7 @@ impl<S: Store> VersionedFetcher<S> {
         doc_id: &str,
         anchor: query::fetcher::HistoricalAnchor<'_>,
     ) -> Result<Option<Document>> {
-        use super::related_history::{position, versions_through};
+        use super::related_history::{cutoff, pending_versions, versions_through, Cutoff};
         use crate::docid::map::{get_doc_id, peek_doc_ref, peek_doc_short_id};
 
         let txn = self.txn.as_deref().ok_or(Error::TxnNotActive)?;
@@ -410,7 +410,7 @@ impl<S: Store> VersionedFetcher<S> {
             return Ok(None);
         };
         let cid = Self::parse_cid(anchor.cid)?;
-        let Some(cutoff) = position(&store, parent.doc_short_id, &cid).await? else {
+        let Some(cutoff) = cutoff(&store, parent.doc_short_id, &cid).await? else {
             return Ok(None);
         };
         let Some(short_id) =
@@ -418,14 +418,28 @@ impl<S: Store> VersionedFetcher<S> {
         else {
             return Ok(None);
         };
-        let mut scan = versions_through(&store, short_id, cutoff).await?;
+        // A cutoff the transaction itself wrote also sees the related
+        // document's versions the transaction wrote.
+        let pending = match cutoff {
+            Cutoff::Pending => pending_versions(&store, short_id).await?,
+            Cutoff::At(_) => Vec::new(),
+        };
+        let mut scan = versions_through(&store, short_id, &cutoff).await?;
         let mut missing = RapidHashSet::new();
         let blocks = async {
             let mut blocks = RapidHashMap::new();
             let mut budget = workers::Budget::new(128);
-            while let Some(row) = scan.next().await? {
+            let mut pending = pending.into_iter();
+            loop {
+                let entry = match pending.next() {
+                    Some(entry) => entry,
+                    None => match scan.next().await? {
+                        Some(row) => row.value.to_vec(),
+                        None => break,
+                    },
+                };
                 budget.spend(1).await;
-                let root = Cid::try_from(row.value.as_ref()).map_err(|error| {
+                let root = Cid::try_from(entry.as_slice()).map_err(|error| {
                     Error::Serialization(format!("invalid history CID: {error}"))
                 })?;
                 if !blocks.contains_key(&root) {
