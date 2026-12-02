@@ -10,9 +10,11 @@ use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 use schema::CollectionVersion;
 use serde_json::Value as JsonValue;
 
+use super::explain;
 use super::listed::{best_scores, page_full, Held, Wanted};
-use super::search::{ChunkSearch, GaveUp, Known, ParentCheck, Searched};
+use super::search::{ChunkSearch, Known, ParentCheck, Searched};
 use super::target::{ChunkTarget, Reads};
+use super::widen::GaveUp;
 use crate::doc_stream::DocStream;
 use crate::document::{document_to_plan_doc, DocumentMapping};
 use crate::error::Result;
@@ -260,12 +262,7 @@ impl PlanNode for ChunkSimilarityScanNode {
     }
 
     fn explain_inner(&self) -> JsonValue {
-        serde_json::json!({
-            "filter": JsonValue::Null,
-            "collectionName": self.collection.name,
-            "collectionID": self.collection.version_id,
-            "prefixes": [format!("/{}", self.collection.resolved_root_id())],
-        })
+        explain::scan(&self.collection)
     }
 
     fn exec_info(&self) -> ExecInfo {
@@ -273,23 +270,10 @@ impl PlanNode for ChunkSimilarityScanNode {
     }
 
     fn explain_execute_inner(&self) -> JsonValue {
-        let mut obj = serde_json::json!({
-            "iterations": self.exec_info.iterations,
-            "docFetches": self.exec_info.docs_fetched,
-            "fieldFetches": self.exec_info.fields_fetched,
-            "indexFetches": self.exec_info.indexes_fetched,
-        });
-        if let Some(name) = self
+        let index = self
             .searched
             .then(|| self.target.vector_index_name(self.index_id))
-            .flatten()
-        {
-            obj["vectorIndex"] = JsonValue::String(name.to_string());
-        }
-        // A search that gave up scored every parent, so the index did not answer.
-        if let Some(gave_up) = self.gave_up {
-            obj["fallback"] = JsonValue::String(gave_up.name().to_string());
-        }
-        obj
+            .flatten();
+        explain::routed_scan(&self.exec_info, index, self.gave_up)
     }
 }
