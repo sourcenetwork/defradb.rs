@@ -82,7 +82,7 @@ pub struct Planner {
     pub(crate) lens_store: Option<Arc<dyn lens::TransformStore>>,
     /// Optional ACP for permission filtering in plans
     acp: Option<Arc<dyn DocumentACP>>,
-    acp_registration_projection: Option<Arc<crate::txn::AcpRegistrationProjection>>,
+    pub(super) acp_registration_projection: Option<Arc<crate::txn::AcpRegistrationProjection>>,
     /// Identity for ACP permission checks
     identity_did: Option<Did>,
     /// The request's DAC bypass (`RequestContext::dac_bypass`); that of
@@ -93,7 +93,7 @@ pub struct Planner {
     /// `with_strict_access` sets it
     strict_access: bool,
     /// App read validator, applied after ACP
-    retry_inputs: Option<crate::prepared::PreparedInputMemo>,
+    pub(super) retry_inputs: Option<crate::prepared::PreparedInputMemo>,
     read_validator: Option<Arc<dyn crate::access_hooks::ReadValidator>>,
     /// Pre-computed FTS scores: output_name → (doc_id → score)
     pub(crate) fts_scores: RapidHashMap<String, RapidHashMap<String, f64>>,
@@ -236,7 +236,7 @@ impl Planner {
             .is_some_and(|validator| validator.governs(collection))
     }
 
-    fn acp_read(&self, collection: &CollectionVersion) -> Option<crate::plan::AcpRead> {
+    pub(super) fn acp_read(&self, collection: &CollectionVersion) -> Option<crate::plan::AcpRead> {
         match (&self.acp, &collection.policy) {
             (Some(acp), Some(policy)) => Some(crate::plan::AcpRead {
                 acp: acp.clone(),
@@ -271,28 +271,8 @@ impl Planner {
         plan: Box<dyn PlanNode>,
         collection: &CollectionVersion,
     ) -> Box<dyn PlanNode> {
-        if let Some(source) = &collection.chunk_of {
-            let parent = self.get_collection(&source.collection);
-            let gate = crate::plan::ChunkGate::new(
-                self.fetcher.clone(),
-                collection,
-                parent.as_deref(),
-                parent
-                    .as_deref()
-                    .and_then(|parent| self.acp_read(parent))
-                    .map(|read| {
-                        crate::plan::AcpReadCheck::from_read(
-                            read,
-                            self.acp_registration_projection.clone(),
-                            self.retry_inputs.clone(),
-                        )
-                    }),
-                parent.as_deref().and_then(|parent| self.app_read(parent)),
-            );
-            return Box::new(
-                PermissionFilterNode::inherited(plan, gate)
-                    .with_app_check(self.app_read(collection)),
-            );
+        if let Some(check) = self.chunk_read_check(collection) {
+            return Box::new(PermissionFilterNode::inherited(plan, check));
         }
         let acp = self.acp_read(collection);
         let app = self.app_read(collection);
@@ -400,8 +380,9 @@ impl Planner {
             // prepare_filter removes computed aliases before classifying the filter.
             || select.filter.as_ref().is_some_and(|filter| filter.waits_for_scores())
             || (self.acp.is_some() && collection.policy.is_some())
-            || collection.chunk_of.is_some()
-            || self.app_gates_reads(&collection)
+            // A passage search checks every chunk in its scan, so read rules drop none above it.
+            || (collection.chunk_of.is_none() && self.app_gates_reads(&collection))
+            || (collection.chunk_of.is_some() && select.doc_ids.is_some())
             // The route reads chunks before their own app check could hide them.
             || self.chunks_gate_reads(&collection);
 
@@ -493,14 +474,18 @@ impl Planner {
         // - Complex filters (_and/_or with mixed scalar+relation): Apply whole filter after join
         // - Multi-level relation filters: Apply after all joins (like complex filters)
 
-        let chunk_scan = match &vector_route {
-            Some(route) => self.chunk_route_scan(route, select, &collection, &scan_mapping)?,
-            None => None,
+        let (chunk_scan, passage_scan) = match &vector_route {
+            Some(route) => (
+                self.chunk_route_scan(route, select, &collection, &scan_mapping)?,
+                self.passage_route_scan(route, select, &collection, &scan_mapping)?,
+            ),
+            None => (None, None),
         };
         let routes_chunks = chunk_scan.is_some();
+        let routes_passages = passage_scan.is_some();
 
         // 1. Choose between IndexScanNode and ScanNode based on index availability
-        let mut plan: Box<dyn PlanNode> = if let Some(scan) = chunk_scan {
+        let mut plan: Box<dyn PlanNode> = if let Some(scan) = chunk_scan.or(passage_scan) {
             scan
         } else if let Some(ref params) = index_scan {
             let mut index_scan_node =
@@ -763,7 +748,9 @@ impl Planner {
 
         // Check access before scoring, so a hidden document is never scored, then
         // apply the alias filter on the scores. Before GroupBy/Aggregates/OrderBy/Limit.
-        plan = self.maybe_wrap_with_acp_filter(plan, &collection);
+        if !routes_passages {
+            plan = self.maybe_wrap_with_acp_filter(plan, &collection);
+        }
         plan = self.add_similarity_nodes(plan, select, &scan_mapping, &collection)?;
         if !routes_chunks {
             plan = self.add_chunk_similarity_nodes(plan, select, &scan_mapping, &collection)?;

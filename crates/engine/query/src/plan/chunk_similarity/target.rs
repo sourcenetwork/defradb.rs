@@ -121,11 +121,7 @@ impl ChunkTarget {
 
     /// A chunk's score, or `None` when it has no vector.
     pub(crate) fn score(&self, chunk: &Document) -> Result<Option<f64>> {
-        let Some(value) = chunk.get(&self.field) else {
-            return Ok(None);
-        };
-        // Through JSON, as `SimilarityNode` reads it, so both paths score alike.
-        let Some(vector) = SimilarityNode::extract_vector(&normal_value_to_json(value)?) else {
+        let Some(vector) = stored_vector(chunk, &self.field)? else {
             return Ok(None);
         };
         if vector.len() != self.vector.len() {
@@ -147,6 +143,17 @@ impl ChunkTarget {
             .find(|(index_id, _)| *index_id == id)
             .map(|(_, name)| name.as_str())
     }
+}
+
+/// A chunk's vector, or `None` when it has none.
+pub(super) fn stored_vector(chunk: &Document, field: &str) -> Result<Option<Vec<f64>>> {
+    let Some(value) = chunk.get(field) else {
+        return Ok(None);
+    };
+    // Through JSON, as `SimilarityNode` reads it, so both paths score alike.
+    Ok(SimilarityNode::extract_vector(&normal_value_to_json(
+        value,
+    )?))
 }
 
 /// The documents a chunked similarity read, which explain reports.
