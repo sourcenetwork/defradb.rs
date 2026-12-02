@@ -178,9 +178,9 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "A live write whose marker a newer generation supersedes (a replay's or a second live writer's) is owed by that marker and never reported undurable, and its head stays delivered or marked, because a live ack completes the marker only at its own generation and only while its head is the whole frontier, on the retired branch too; a stale replay refreshes only the marker it still owns and cannot recreate retry state after that live delivery is acknowledged",
         axis: Tla,
         anchor: "crates/engine/storage/src/stores/peerstore.rs register_scope_marker, register_scope_marker_at, refresh_push_failure_with_generation; crates/database/db/src/merge/push_docs.rs push_existing_docs_with_config_and_allowlist; crates/database/db/src/merge/push_docs_replay.rs persist_owned_replay_failures; crates/database/p2p/src/sync/coordinator/push_worker.rs run_push_job, is_whole_frontier",
-        model_ref: "MC_LiveMarkerGeneration_{Green,Red_Superseded,Red_NoFence,Red_NoHeadFence,Red_StaleReplay}.cfg",
+        model_ref: "MC_LiveMarkerGeneration_{Green,Red_Superseded,Red_NoFence,Red_NoHeadFence,Red_StaleReplay,Red_StaleRead}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/engine/storage/src/stores/peerstore_tests.rs live_registration_superseded_by_replay_marker_is_owed_by_it; crates/database/db/tests/merge/push_docs_replay.rs a_live_write_overlapping_initial_replay_is_not_deferred_after_ack; crates/database/p2p/src/sync/coordinator/push_worker_tests.rs retired_older_head_with_newer_generation_leaves_the_marker",
+        bound_by: "crates/engine/storage/src/stores/peerstore_tests.rs live_registration_superseded_by_replay_marker_is_owed_by_it; crates/database/db/tests/merge/push_docs_replay.rs a_live_write_overlapping_initial_replay_is_not_deferred_after_ack; tools/integration-test/tests/testo/net/replay_overlap.rs a_live_write_to_an_unreplayed_document_is_delivered_before_retry; crates/database/p2p/src/sync/coordinator/push_worker_tests.rs retired_older_head_with_newer_generation_leaves_the_marker",
     },
     Property {
         family: "Sync ownership transfer (head hint / receiver pull)",
