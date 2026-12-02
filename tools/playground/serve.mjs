@@ -1,5 +1,6 @@
 import { createReadStream, realpathSync, statSync } from "node:fs";
 import { createServer } from "node:http";
+import { pipeline } from "node:stream";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -81,7 +82,8 @@ createServer((request, response) => {
       "cross-origin-opener-policy": "same-origin",
       "cross-origin-embedder-policy": "require-corp",
     });
-    stream.pipe(response);
+    // Closes the file with the response, including on a client abort.
+    pipeline(stream, response, () => {});
   });
   stream.on("error", () => {
     if (response.headersSent) response.destroy();
