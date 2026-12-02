@@ -476,8 +476,16 @@ jobs:
         with:
           path: ~/.cache/defra-harness
           key: go-defradb-${{ runner.os }}-${{ hashFiles('crates/foundation/defra-version/src/lib.rs') }}
+      - name: Restore Go action-gate executable
+        id: go-action-gate
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            target/go/defradb-action-gate
+            target/go/defradb-action-gate.stamp
+          key: go-action-gate-${{ runner.os }}-${{ hashFiles('crates/foundation/defra-version/src/lib.rs', 'tools/integration-test/go-action-gate/*') }}
       - name: Install Go toolchain
-        if: steps.go-defradb.outputs.cache-hit != 'true'
+        if: steps.go-defradb.outputs.cache-hit != 'true' || steps.go-action-gate.outputs.cache-hit != 'true'
         uses: actions/setup-go@v7
         with:
           # The pinned GO_COMPAT_COMMIT declares `go 1.26.10`, so an older
@@ -491,6 +499,8 @@ jobs:
           just setup-go-defradb
           echo "dir=$(just --evaluate go_defradb_dir)" >> "$GITHUB_OUTPUT"
           echo "pin=$(just --evaluate go_defradb_pin)" >> "$GITHUB_OUTPUT"
+      - name: Prepare Go action-gate executable
+        run: just setup-go-action-gate
       - name: Save Go DefraDB
         if: env.SAVE_CACHE == 'true' && steps.go-defradb.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
@@ -501,6 +511,19 @@ jobs:
         with:
           name: go-defradb
           path: ${{ steps.prepare.outputs.dir }}/defradb
+          retention-days: 1
+      - name: Save Go action-gate executable
+        if: env.SAVE_CACHE == 'true' && steps.go-action-gate.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            target/go/defradb-action-gate
+            target/go/defradb-action-gate.stamp
+          key: ${{ steps.go-action-gate.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: go-action-gate
+          path: target/go/defradb-action-gate
           retention-days: 1
 
   build-binaries:
@@ -966,6 +989,11 @@ jobs:
         with:
           name: go-defradb
           path: target/go
+      - uses: actions/download-artifact@v8
+        if: matrix.client == 'go-http'
+        with:
+          name: go-action-gate
+          path: target/go
       - name: Build the lens modules
         # A stray CARGO_TARGET_DIR keeps --target-dir honest (#2350): without
         # the flag the modules land there and the lens tests can't find them.
@@ -989,6 +1017,8 @@ jobs:
           else
             echo "DEFRA_CLIENT=$DEFRA_CLIENT_NAME" >> "$GITHUB_ENV"
             if [ "$CLIENT" = go-http ]; then
+              chmod +x target/go/defradb-action-gate
+              echo "DEFRA_GO_ACTION_GATE_BINARY=$PWD/target/go/defradb-action-gate" >> "$GITHUB_ENV"
               echo "FILTER=($TESTO_FILTER) $GO_HTTP_FILTER" >> "$GITHUB_ENV"
             else
               echo "FILTER=$TESTO_FILTER" >> "$GITHUB_ENV"

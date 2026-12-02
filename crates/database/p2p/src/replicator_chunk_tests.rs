@@ -4,7 +4,7 @@ use crate::replicator::{Admission, EqOnlyFilterMatcher, ReplicationFilter, Repli
 
 pub(crate) const ARTICLES: &str = "articles";
 pub(crate) const CHUNKS: &str = "articles__body_chunk";
-const PEER: &str = "12D3KooWGjMkcMy5PM9iSbgWWgUnH5dQhvzhNu7w3Gk4kHZBsxnJ";
+const PEER: &str = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
 
 /// A peer that takes only public articles, with their chunks.
 pub(crate) fn public_articles_peer() -> ReplicatorInfo {
@@ -36,7 +36,7 @@ fn chunk_sources_round_trip_beside_the_filters() {
     let bytes = info.to_bytes().unwrap();
     assert_eq!(
         std::str::from_utf8(&bytes).unwrap(),
-        r#"{"ID":"12D3KooWGjMkcMy5PM9iSbgWWgUnH5dQhvzhNu7w3Gk4kHZBsxnJ","Addresses":[],"CollectionIDs":["articles","articles__body_chunk"],"Status":0,"LastStatusChange":"0001-01-01T00:00:00Z","Filters":{"articles":{"predicate":{"kind":{"_eq":"public"}}}},"ChunkSources":{"articles__body_chunk":"articles"}}"#
+        r#"{"ID":"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a","Addresses":[],"CollectionIDs":["articles","articles__body_chunk"],"Status":0,"LastStatusChange":"0001-01-01T00:00:00Z","Filters":{"articles":{"predicate":{"kind":{"_eq":"public"}}}},"ChunkSources":{"articles__body_chunk":"articles"}}"#
     );
     assert_eq!(ReplicatorInfo::from_bytes(&bytes).unwrap(), info);
 }

@@ -1,4 +1,4 @@
-//! GossipSub message handling.
+//! Gossip (topic head hint) message handling.
 
 use std::sync::atomic::Ordering;
 
@@ -30,7 +30,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                 peer_id = %propagation_source,
                 doc_id = %message.doc_id,
                 collection_id = %message.collection_id,
-                "Dropping document-topic GossipSub message for an unfollowed document"
+                "Dropping document-topic gossip message for an unfollowed document"
             );
             return Ok(());
         }
@@ -141,7 +141,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             doc_id = %message.doc_id,
             collection_id = %message.collection_id,
             topic = %topic,
-            "Received GossipSub message"
+            "Received gossip message"
         );
 
         let topic_matches_collection = topic == message.collection_id;
@@ -223,9 +223,9 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                     "head hint has no authenticated content origin".to_string(),
                 )
             })?;
-        // Being the propagation hop is not routability evidence. iroh-gossip
-        // keeps its own overlay and can hand us a hint straight from its
-        // origin over a connection the transport never made, and a durable
+        // Being the propagation hop is not routability evidence. pinc carries
+        // topics through hubs and can hand us a hint straight from its origin
+        // over a connection the transport never made, and a durable
         // obligation bound to an unreachable origin defers until it
         // "reconnects" — which never happens. Only a peer the transport
         // reports as connected can serve a rooted fetch.
