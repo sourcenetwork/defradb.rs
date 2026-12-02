@@ -136,7 +136,6 @@ fn refresh_replaces_the_cache_at_the_statement_and_can_be_discarded() {
 fn explicit_refresh_conflict_preserves_the_newer_cache() {
     TestCase {
         id: integration_test::scenario_id!(),
-        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
         actions: vec![
             source().into(),
             add(None, "original").into(),

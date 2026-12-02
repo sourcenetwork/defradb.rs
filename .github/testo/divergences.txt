@@ -183,3 +183,6 @@ testo txn::view_materialization::failed_refresh_in_txn_keeps_the_cache_and_earli
 # Go rejects the missing source during query validation before starting a refresh.
 # Rust reaches the build, rolls back the view and records the failed refresh action.
 testo txn::view_materialization::failed_autocommit_add_view_leaves_a_visible_action
+# Go's autocommit refresh waits on the collection lock the open transaction holds, so the request times out after 30s.
+# Rust refreshes from committed state at once, and the transaction's commit then conflicts and keeps the newer cache.
+testo txn::view_materialization::explicit_refresh_conflict_preserves_the_newer_cache
