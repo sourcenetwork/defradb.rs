@@ -830,6 +830,16 @@ impl<S: Store> DB<S> {
     /// If `readonly` is true, the transaction cannot perform writes.
     /// Returns `Error::DatabaseClosed` if the database has been closed.
     pub async fn new_txn(&self, readonly: bool) -> Result<DbTxn<S>> {
+        self.ready_to_begin().await?;
+        let id = self.next_txn_id();
+        let basic_txn = BasicTxn::new(&*self.store, id, readonly)
+            .await
+            .map_err(Error::Storage)?;
+        Ok(self.new_db_txn(basic_txn).on_store(Arc::clone(&self.store)))
+    }
+
+    /// Wait until what begins now may begin.
+    pub(crate) async fn ready_to_begin(&self) -> Result<()> {
         if self.closed.load(Ordering::SeqCst) {
             return Err(Error::DatabaseClosed);
         }
@@ -838,11 +848,7 @@ impl<S: Store> DB<S> {
         if self.commit_fences.any() {
             self.commit_fences.cleared().await;
         }
-        let id = self.next_txn_id();
-        let basic_txn = BasicTxn::new(&*self.store, id, readonly)
-            .await
-            .map_err(Error::Storage)?;
-        Ok(self.new_db_txn(basic_txn).on_store(Arc::clone(&self.store)))
+        Ok(())
     }
 
     /// Runs `read` against a read-only transaction lent to it, then discards

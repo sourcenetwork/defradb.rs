@@ -67,6 +67,7 @@ impl QueryExecutor for FailingMockExecutor {
         &self,
         _context: &defra_core::RequestContext,
         _sdl: &str,
+        _if_exists: schema::IfExists,
     ) -> std::result::Result<Vec<schema::CollectionVersion>, TransactionError> {
         Err(self.txn_error())
     }
@@ -212,6 +213,7 @@ impl QueryExecutor for MockQueryExecutor {
         &self,
         _context: &defra_core::RequestContext,
         _sdl: &str,
+        _if_exists: schema::IfExists,
     ) -> std::result::Result<Vec<schema::CollectionVersion>, TransactionError> {
         Ok(vec![mock_collection_version("MockCollection")])
     }
