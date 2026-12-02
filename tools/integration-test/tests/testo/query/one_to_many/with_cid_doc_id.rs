@@ -5,7 +5,6 @@ use integration_test::actions::{AddCollection, AddDoc, Request, UpdateDoc};
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
-use integration_test::ClientType;
 use serde_json::json;
 
 #[test]
@@ -13,7 +12,6 @@ use serde_json::json;
 fn query_one_to_many_with_child_update_and_first_cid_and_doc_id() {
     TestCase {
         id: integration_test::scenario_id!(),
-        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
         actions: vec![
             AddCollection {
                 sdl: r#"
