@@ -210,11 +210,13 @@ impl defra_http::router::CollectionOperations for HttpSchemaOps {
     async fn add_collection(
         &self,
         sdl: &str,
+        if_exists: schema::IfExists,
     ) -> Result<Vec<CollectionVersion>, defra_http::router::CollectionRefusal> {
         self.schema_ops
             .add_collection(
                 &RequestContext::bound_or_ambient(self.context.as_ref()),
                 sdl,
+                if_exists,
             )
             .await
             .map_err(|error| match error {

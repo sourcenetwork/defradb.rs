@@ -42,6 +42,7 @@ impl QueryExecutor for OutcomeExecutor {
         &self,
         _context: &defra_core::RequestContext,
         _sdl: &str,
+        _if_exists: schema::IfExists,
     ) -> std::result::Result<Vec<schema::CollectionVersion>, TransactionError> {
         Err(TransactionError::not_supported("outcome test"))
     }

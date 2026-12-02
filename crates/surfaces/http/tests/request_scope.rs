@@ -33,6 +33,7 @@ impl CollectionOperations for BoundCollectionOperations {
     async fn add_collection(
         &self,
         _sdl: &str,
+        _if_exists: schema::IfExists,
     ) -> Result<Vec<CollectionVersion>, CollectionRefusal> {
         Err(self
             .0
@@ -48,7 +49,7 @@ async fn observe(
 ) -> Json<Vec<Option<String>>> {
     let schema = state.schema.clone().expect("schema operations");
     let bound_identity = bound(&schema, &context)
-        .add_collection("")
+        .add_collection("", schema::IfExists::Refuse)
         .await
         .err()
         .map(|refusal| refusal.message);

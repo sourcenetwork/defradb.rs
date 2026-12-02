@@ -482,6 +482,59 @@ retries. Preserving source snapshot order at publication is follow-up work.
 
 The browser client's `getCollections()` returns data-only `client.CollectionVersion` objects with the JavaScript shape Go produces by `json.Marshal` on the untagged struct. This is deliberately different from Go's `getCollections()`, which returns collection handles with methods. The wasm client returns the same version-object shape Go uses in `addCollection` and `version` responses. Its keys are, in this order: `Name`, `VersionID`, `CollectionID`, `CollectionSet`, `Query`, `PreviousVersion`, `Fields`, `Indexes`, `EncryptedIndexes`, `Policy`, `IsActive`, `IsMaterialized`, `IsBranchable`, `IsEmbeddedOnly`, `IsPlaceholder`, `VectorEmbeddings`, and no others. An unset `CollectionSet`, `Query`, `PreviousVersion` or `Policy` is `null`, never missing or `undefined`. Each entry of `Fields` has the keys `FieldID`, `Name`, `Kind`, `Typ`, `RelationName`, `IsPrimary`, `DefaultValue`, `Size`, in that order. `Kind` is the scalar kind's number (`Int` is `4`, `String` is `11`, `[Float32!]` is `9`) or, for a relation, `{"Array": false, "CollectionID": "<id>"}` or `{"RelativeID": "<id>", "Array": true}`. `Typ` is the CRDT type's number (`0` none, `1` lww, `4` pncounter, `5` pcounter), not its name. `RelationName` and `DefaultValue` are `null` when unset. Integer defaults use JavaScript Number with the same rounding as parsing the Go JSON response, including integers outside the safe-integer range. Each entry of `Indexes` is `{Name, ID, Fields, Kind, KindDescription, Unique}`, with `Kind` `0` and `KindDescription` `{Unique}` for an ordered index, and `Kind` `1` and `KindDescription` `{Fields, Algorithm, Metric, Dimensions}` plus the selected algorithm's `HNSW`, `IVFPQ`, `IVFFLAT`, `SSG` or `DISKANN` block for a vector index. Unselected algorithm blocks are absent, and `Fields` there is the list of field names. `Policy` is `{ID, ResourceName}`, `CollectionSet` `{CollectionSetID, RelativeID}`, `PreviousVersion` `{SourceCollectionID, Transform}`, `Query` `{Query, Transform}`, each `Transform` `null` when unset. A wasm client is not a testo client, so the shape is checked by the crate's native unit tests over the serializer and a browser test over the JavaScript object.
 
+# `defra.collection_version.define.if_missing`: Adding collections only when they are missing
+
+- **Parents:** ["go.collection_version.define"]
+
+An app that keeps its data across restarts can add its schema on every start without listing its collections first. Adding collections takes an option to add them only if missing: `?if-missing=true` on `POST /api/v0/collections`, `--if-missing` on `defradb client collection add`, `add_collection_if_missing` on an embedded node (`Node`, `ScopedNode`, `TxnNode`), `if_missing: 1` in the C API's `DefraCollectionAddOptions`, and `addCollectionIfMissing` on the browser client. It works the same in an explicit transaction. Without the option nothing changes: an existing collection fails with `collection already exists. Name: <name>`, as in Go, which has no such option. A Go node has none of these.
+
+A collection of the SDL exists when an active collection has its name. Its definition is the same when the active version and the SDL's version are equal after leaving out what the store or the collection's history assigns: version, collection, field and index IDs, the collection set, the previous version and the active flag. Fields, indexes, encrypted and full-text indexes, embeddings and `@chunk` fields are compared whatever their order, and a relation by the name of the collection it points to. Everything else must match exactly: each field's name, kind, CRDT type, relation name, primary side, `@default`, size and `@immutable`; each index's name, fields, directions, uniqueness and vector settings, including the ones a relation adds; `@policy`, `@branchable`, `@governed`, embeddings and `@chunk` settings. So an index added later with `index create` makes the definition different, and an SDL that describes a patched collection's current version is the same.
+
+The primary side of a relation, and the index a one-to-one relation adds, follow from both of its sides. When the SDL leaves out the collection on the other side, the stored one's side is used.
+
+# `defra.collection_version.define.if_missing.missing`: A missing collection is added
+
+- **Parents:** ["defra.collection_version.define.if_missing"]
+- **Scenarios:** ["collection_version::if_missing::a_missing_collection_is_added"]
+
+With the option, a collection that does not exist is added exactly as without it, and the answer lists it.
+
+# `defra.collection_version.define.if_missing.same`: A same collection is kept and returned
+
+- **Parents:** ["defra.collection_version.define.if_missing"]
+- **Scenarios:** ["collection_version::if_missing::a_same_collection_is_kept_and_returned", "collection_version::if_missing::a_same_collection_is_kept_in_a_transaction"]
+
+With the option, a collection that exists with the same definition is left alone: no new version, its documents untouched. The answer lists its active version as if it had just been added, with its existing version ID. Field order and spacing in the SDL do not matter.
+
+# `defra.collection_version.define.if_missing.different`: A different collection fails the add
+
+- **Parents:** ["defra.collection_version.define.if_missing"]
+- **Scenarios:** ["collection_version::if_missing::a_different_collection_fails_and_changes_nothing", "collection_version::if_missing::a_same_collection_is_kept_in_a_transaction"]
+
+With the option, a collection that exists with a different definition fails the whole add with `collection already exists with a different definition. Name: <name>` (status 409 over HTTP), and nothing is added or changed. It is not migrated.
+
+# `defra.collection_version.define.if_missing.partial`: Missing collections are added beside kept ones
+
+- **Parents:** ["defra.collection_version.define.if_missing"]
+- **Scenarios:** ["collection_version::if_missing::missing_collections_are_added_beside_a_kept_one", "collection_version::if_missing::a_kept_name_that_starts_with_a_new_one_does_not_change_its_identity"]
+
+With the option, an SDL whose collections partly exist adds the missing ones and keeps the same ones, in one transaction. A new collection's relation to a kept one points to the kept collection. Its collection and version IDs are the ones it gets when it is added on its own beside the kept collections, also when a kept collection was patched and keeps an ID its SDL no longer parses to, and when a kept collection's name starts with the new one's, such as `AuthorContact` kept beside a new `Author`. The answer lists every collection of the SDL in the order an add without the option would.
+
+# `defra.collection_version.define.if_missing.counterpart`: The other side of a relation may be left out
+
+- **Parents:** ["defra.collection_version.define.if_missing"]
+- **Scenarios:** ["collection_version::if_missing::a_collection_is_kept_without_the_other_side_of_its_relation"]
+
+With the option, an SDL may define one stored collection and leave out the one its relation points to. The collection is the same when it is what it was when both were added: after `type Author { name: String book: Book @primary } type Book { name: String author: Author }`, adding `type Book { name: String author: Author }` alone keeps `Book`. An SDL that states another side still differs: `type Book { name: String author: Author @primary }` fails with `collection already exists with a different definition. Name: Book`.
+
+# `defra.collection_version.define.if_missing.concurrent`: Two adds of a missing collection at once
+
+- **Parents:** ["defra.collection_version.define.if_missing"]
+- **Scenarios:** ["collection_version::if_missing::concurrent_adds_of_a_missing_collection_all_succeed", "collection_version::if_missing::a_transaction_that_loses_the_race_gets_the_conflict"]
+- **Scope:** "a client cannot order the two commits, so which add loses, and what it meets then, is checked by the database tests in crates/database/db/tests/collection/if_missing/race.rs"
+
+With the option, two adds of the same missing collection at once both succeed: one adds it, and the other decides again against it, keeping it when it is the same and failing with `collection already exists with a different definition. Name: <name>` when it differs. A collection the other add created, patched or deleted meanwhile counts as it is then, also for the IDs of the new collections that relate to it, whether or not the SDL defines it. An add whose stored collections change every time it decides again stops after as many tries as the transaction retries allow, with `the stored collections kept changing while these were added: transaction conflict. Please retry` (status 409 over HTTP). Without the option, the add that loses fails with a transaction conflict. In an explicit transaction the conflict goes to its caller when it commits.
+
 # `go.collection.truncate.actions`: Truncate in the actions list
 
 - **Parents:** ["go.collection.truncate"]

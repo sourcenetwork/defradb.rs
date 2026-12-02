@@ -252,11 +252,13 @@ pub trait CollectionOperations: defra_core::thread_bounds::MaybeSendSync {
 
     /// Add a schema from SDL string.
     ///
-    /// Parses the SDL and creates collections for each type defined.
-    /// Returns the created collection versions.
+    /// Parses the SDL and creates collections for each type defined, with
+    /// `if_exists` deciding what one that already exists does. Returns the
+    /// collection versions created or kept.
     async fn add_collection(
         &self,
         sdl: &str,
+        if_exists: schema::IfExists,
     ) -> Result<Vec<schema::CollectionVersion>, super::CollectionRefusal>;
 }
 

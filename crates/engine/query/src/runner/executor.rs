@@ -319,8 +319,11 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         &self,
         context: &RequestContext,
         sdl: &str,
+        if_exists: schema::IfExists,
     ) -> std::result::Result<Vec<schema::CollectionVersion>, TransactionError> {
-        self.registry.add_collection_as(context, sdl).await
+        self.registry
+            .add_collection_as(context, sdl, if_exists)
+            .await
     }
 
     async fn get_collections_as(

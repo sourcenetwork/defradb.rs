@@ -76,7 +76,9 @@ impl<'a> SdlParser<'a> {
                 // 1. In the current schema (type_names)
                 // 2. Actually PRIMARY (will be included in CID)
                 let relation_name = self.relation_name_for_field(type_name, field);
-                if type_names.contains(target)
+                // A kept collection's ID is known, so nothing waits for it in a cycle.
+                if self.kept_collections.id(target).is_none()
+                    && type_names.contains(target)
                     && is_field_primary(type_name, target, &relation_name, field.field_type.is_list)
                 {
                     refs.insert(target.clone());
