@@ -193,7 +193,9 @@ impl Planner {
                 // child has index on filtered field AND parent has index on FK field.
                 let parent_fk_field_name =
                     schema::CollectionVersion::relation_id_field_name(&relation_field.name);
-                let parent_fk_index = if child_has_index {
+                let scoped_chunk_scan =
+                    relation_name == schema::CHUNK_SOURCE_FIELD && plan.accepts_chunk_source_ids();
+                let parent_fk_index = if child_has_index && !scoped_chunk_scan {
                     parent_collection.indexes.iter().find(|idx| {
                         idx.fields
                             .first()

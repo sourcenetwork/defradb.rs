@@ -27,6 +27,26 @@ where
     F: DocFetcher + 'static,
     R: TransactionRegistry,
 {
+    /// The application's read check of one document outside a query plan:
+    /// a chunk's own check, or the read validator for any other document.
+    pub(crate) async fn app_or_chunk_readable(
+        &self,
+        reads: &mut ChunkReads,
+        fetcher: &dyn DocFetcher,
+        caller: Option<&Did>,
+        collection: &CollectionVersion,
+        doc_id: &str,
+    ) -> Result<bool> {
+        match collection.chunk_of {
+            Some(_) => {
+                let identity = Identity::from(caller.cloned());
+                self.chunk_readable(reads, fetcher, &identity, caller, collection, doc_id)
+                    .await
+            }
+            None => self.app_may_read(caller, collection, doc_id).await,
+        }
+    }
+
     pub(crate) async fn chunk_readable(
         &self,
         reads: &mut ChunkReads,

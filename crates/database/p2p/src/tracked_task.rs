@@ -40,22 +40,34 @@ struct MarkFinished(Arc<AtomicBool>);
 
 impl Drop for MarkFinished {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+struct FinishedAfterDrop<F> {
+    // Field order also covers dropping the run future before its first poll.
+    future: F,
+    finished: MarkFinished,
+}
+
+impl<F: Future<Output = ()>> FinishedAfterDrop<F> {
+    async fn run(self, stopped: Arc<Event>) {
+        let Self { future, finished } = self;
+        let _ = select(std::pin::pin!(future), std::pin::pin!(stopped.wait())).await;
+        drop(finished);
     }
 }
 
 impl TrackedTask {
     pub fn spawn(edge: &Edge, future: impl Future<Output = ()> + MaybeSend + 'static) -> Self {
         let finished = Arc::new(AtomicBool::new(false));
-        let marker = MarkFinished(Arc::clone(&finished));
         let stop = Arc::new(Event::new());
         let stopped = Arc::clone(&stop);
-        let handle = edge
-            .spawn(async move {
-                let _marker = marker;
-                let _ = select(std::pin::pin!(future), std::pin::pin!(stopped.wait())).await;
-            })
-            .within(Duration::MAX);
+        let task = FinishedAfterDrop {
+            future,
+            finished: MarkFinished(Arc::clone(&finished)),
+        };
+        let handle = edge.spawn(task.run(stopped)).within(Duration::MAX);
         Self {
             finished,
             stop,
@@ -64,7 +76,7 @@ impl TrackedTask {
     }
 
     pub fn is_finished(&self) -> bool {
-        self.finished.load(Ordering::Relaxed)
+        self.finished.load(Ordering::Acquire)
     }
 
     pub fn abort(&self) {
@@ -95,7 +107,7 @@ impl Drop for TrackedTask {
 
 impl TrackedAbort {
     pub fn is_finished(&self) -> bool {
-        self.finished.load(Ordering::Relaxed)
+        self.finished.load(Ordering::Acquire)
     }
 
     pub fn abort(&self) {
@@ -199,6 +211,42 @@ mod tests {
 
         while !abort.is_finished() {
             crate::rt::yield_now().await;
+        }
+    }
+
+    struct Pending(Arc<AtomicBool>);
+
+    impl Future for Pending {
+        type Output = ();
+
+        fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+            Poll::Pending
+        }
+    }
+
+    impl Drop for Pending {
+        fn drop(&mut self) {
+            assert!(!self.0.load(Ordering::Acquire));
+        }
+    }
+
+    #[test]
+    fn completion_is_recorded_after_the_future_is_dropped() {
+        for poll_first in [false, true] {
+            let finished = Arc::new(AtomicBool::new(false));
+            let task = FinishedAfterDrop {
+                future: Pending(Arc::clone(&finished)),
+                finished: MarkFinished(Arc::clone(&finished)),
+            };
+            {
+                let mut task = std::pin::pin!(task.run(Arc::new(Event::new())));
+                if poll_first {
+                    let mut cx = Context::from_waker(futures::task::noop_waker_ref());
+                    assert!(task.as_mut().poll(&mut cx).is_pending());
+                }
+                assert!(!finished.load(Ordering::Acquire));
+            }
+            assert!(finished.load(Ordering::Acquire));
         }
     }
 }

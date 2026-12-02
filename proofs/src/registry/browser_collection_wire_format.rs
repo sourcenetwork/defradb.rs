@@ -8,7 +8,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "SelectedBlockOnly / DefaultIsNumber",
         axis: Tla,
         anchor: "crates/surfaces/wasm/src/collection_js.rs IndexJs::from, collections_to_js",
-        model_ref: "CollectionWire.tla",
+        model_ref: "CollectionWire.tla / MC_CollectionWire_{Green,Red_Blocks,Red_Integer}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },

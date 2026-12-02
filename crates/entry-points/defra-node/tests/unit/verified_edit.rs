@@ -60,7 +60,7 @@ impl Verified {
         let history = self
             .node
             .execute_request(
-                query::QueryRequest::new("query($docID:[String!]!) { _commits(docID:$docID) { cid docID fieldName height delta collectionVersionId links { cid fieldName } heads { cid } signature { type identity value } } }")
+                query::QueryRequest::new("query($docID:[ID!]!) { _commits(docID:$docID) { cid docID fieldName height delta collectionVersionId links { cid fieldName } heads { cid } signature { type identity value } } }")
                     .with_variables(json!({ "docID": [doc] }))
                     .with_identity(Some(Did::new(&self.user).unwrap())),
             )
@@ -119,7 +119,7 @@ impl Verified {
                     signed.evidence(),
                 )
                 .unwrap();
-                let request = query::QueryRequest::new("mutation($id:ID!, $input:RecordMutationInputArg!) { update_Record(docID:$id,input:$input) {_docID} }")
+                let request = query::QueryRequest::new("mutation($id:ID!, $input:RecordMutationInputArg!) { update_Record(docID:[$id],input:$input) {_docID} }")
                     .with_variables(json!({ "id": doc, "input": patch }));
                 (graph, request)
             }
