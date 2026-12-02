@@ -55,24 +55,33 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             if !plan.is_mutation() {
                 return Ok(None);
             }
-            // The bypass node access control grants the caller now; each
-            // attempt decides it again in its own transaction.
-            let bypassed = match self
-                .with_decided_dac_bypass(self.fetcher.as_ref(), request.identity.as_ref())
-                .await?
-            {
-                Some(runner) => runner.context().dac_bypass(),
-                None => self.context().dac_bypass(),
+            // The bypass node access control grants the caller now, or the
+            // one an attempt decided in its own transaction; each attempt
+            // decides it again there. Prepared again, the request keeps its
+            // time and the inputs it already resolved.
+            let bypassed = match again {
+                Some((_, bypassed)) => bypassed,
+                None => match self
+                    .with_decided_dac_bypass(self.fetcher.as_ref(), request.identity.as_ref())
+                    .await?
+                {
+                    Some(runner) => runner.context().dac_bypass(),
+                    None => self.context().dac_bypass(),
+                },
             };
             return Ok(Some({
                 Arc::new(PreparedMutations {
-                    request_time: Utc::now().with_timezone(&FixedOffset::east_opt(0).unwrap()),
+                    request_time: match again {
+                        Some((stale, _)) => stale.request_time,
+                        None => Utc::now().with_timezone(&FixedOffset::east_opt(0).unwrap()),
+                    },
                     mutations: RapidHashMap::default(),
-                    inputs: match &request.known_inputs {
-                        Some(known) => {
+                    inputs: match (again, &request.known_inputs) {
+                        (Some((stale, _)), _) => stale.inputs.clone(),
+                        (None, Some(known)) => {
                             crate::prepared::PreparedInputMemo::default().with_known(known.clone())
                         }
-                        None => crate::prepared::PreparedInputMemo::default(),
+                        (None, None) => crate::prepared::PreparedInputMemo::default(),
                     },
                     engine_managed_retry: mutator.engine_retries_batches(),
                     parsed: Some(Arc::new(parsed.clone())),

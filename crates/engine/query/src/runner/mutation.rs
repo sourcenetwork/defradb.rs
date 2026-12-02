@@ -1796,6 +1796,57 @@ mod tests {
     .unwrap()
     }
 
+    /// An `@export` mutation prepared again under an attempt's bypass keeps
+    /// the request's time and the inputs it already resolved, and takes the
+    /// attempt's bypass instead of deciding one now.
+    #[test]
+    fn an_export_mutation_prepared_again_keeps_its_time_and_inputs() {
+        workers::block_on(async {
+            let collection = CollectionVersion::new(
+                "User",
+                "v1",
+                "coll-user",
+                vec![
+                    FieldDescription::new(
+                        "1",
+                        "_docID",
+                        FieldKind::doc_id(),
+                        schema::CType::LwwRegister,
+                    ),
+                    FieldDescription::new(
+                        "2",
+                        "name",
+                        FieldKind::string(),
+                        schema::CType::LwwRegister,
+                    ),
+                ],
+            );
+            let runner = QueryRunner::new(MockFetcher::new(), vec![collection])
+                .with_mutator(Arc::new(CapturingMutator::new()));
+            let request = QueryRequest::new(
+                r#"mutation { create_User(input: {name: "a"}) { name @export(as: "n") } }"#,
+            );
+
+            let first = runner.prepare_mutations(&request).await.unwrap().unwrap();
+            assert!(!first.dac_bypass.bypassed);
+            let input = crate::prepared::PreparedInputRequest::new(
+                crate::prepared::PreparedInputKind::AcpDecision,
+                b"resolved".as_slice(),
+            );
+            first.inputs.insert(input.clone(), b"ok".as_slice());
+
+            let again = runner
+                .prepare_mutations_again(&request, &first, true)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(again.request_time, first.request_time);
+            assert_eq!(again.inputs.get(&input).as_deref(), Some(b"ok".as_slice()));
+            assert!(again.dac_bypass.bypassed);
+        })
+        .unwrap()
+    }
+
     #[test]
     fn query_executor_mutation_scopes_broadcast_creator_did() {
         workers::block_on(async {
