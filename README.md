@@ -2,7 +2,7 @@
 
 Rust implementation of [DefraDB](https://github.com/sourcenetwork/defradb) — a peer-to-peer document database with content-addressed CRDTs, access control, and GraphQL.
 
-Targets embedded, edge, browser (WASM), and server deployments with **full Go DefraDB network interoperability**.
+Targets embedded, edge, browser (WASM), and server deployments, with Go DefraDB's CLI, HTTP API and GraphQL behaviour.
 
 Storage is [Regolith](https://github.com/sourcenetwork/regolith), an ACID,
 pure-Rust embedded LSM-tree engine built for edge systems. It is the only
@@ -28,6 +28,13 @@ Compatible with Go DefraDB v1.0.0-rc1. Full feature parity across CLI, HTTP API 
 - **WASM client** — full database client compiled to WebAssembly for browsers
 - **FFI bindings** — C-compatible static library for embedding in Go and other languages
 - **Docker** — multi-arch images at `ghcr.io/sourcenetwork/defradb-rs`
+
+The browser ships English BM25 stemming and stop words. It accepts the
+`@fulltext` default and any name that native builds resolve to English, such
+as `en`. Existing non-English indexes do not block ordinary browser reads
+or writes, but their postings are neither searchable nor maintained there.
+Drop and recreate an index with English to search it in a browser, or rebuild
+it on a native build to use its original analyzer.
 
 ## Building
 
@@ -299,7 +306,7 @@ A replicator can carry an optional per-collection predicate so a source node onl
 
 ```bash
 defradb client p2p replicator add -c MyCollection \
-  --filter-field agent_did --filter-value did:key:alice <peer-multiaddr>
+  --filter-field agent_did --filter-value did:key:alice <peer-id>@<ip>:<port>
 ```
 
 The filter field must be a scalar, `@immutable` LWW field on the collection.
@@ -308,7 +315,16 @@ The filter field must be a scalar, `@immutable` LWW field on the collection.
 
 ## Storage Diagnostics
 
-Stop the node before inspecting its on-disk store:
+Query a running node through the CLI or send `GET /api/v1/storage/stats`
+(`?versions=true` to include version counts). With Node Access Control enabled,
+the request requires the `read-document` permission.
+
+```bash
+defradb --url localhost:9181 client storage stats
+defradb --url localhost:9181 client storage stats --versions
+```
+
+For an offline report, stop the node and point the command at its on-disk store.
 
 ```bash
 defradb --rootdir /path/to/node storage stats

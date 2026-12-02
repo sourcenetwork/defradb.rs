@@ -91,6 +91,7 @@ where
         document_acp: document_acp_config,
         query_limits,
         max_txn_retries,
+        deferred_index_sweep,
         chunk_size,
         node_acp_enabled,
         node_acp_owner,
@@ -98,6 +99,7 @@ where
         introspection_cache,
         replication_filter,
         index_build_gate,
+        action_start_gate,
         backfill_batch_docs,
         commit_gate,
     } = config;
@@ -172,6 +174,9 @@ where
     if let Some(retries) = max_txn_retries {
         db_options = db_options.with_max_txn_retries(retries);
     }
+    if let Some(every) = deferred_index_sweep {
+        db_options = db_options.with_deferred_index_sweep(every);
+    }
     if let Some(size) = chunk_size {
         db_options = db_options.with_chunk_size(size);
     }
@@ -180,6 +185,9 @@ where
     }
     if let Some(gate) = index_build_gate {
         db_options = db_options.with_index_build_gate(gate.0);
+    }
+    if let Some(gate) = action_start_gate {
+        db_options = db_options.with_action_start_gate(gate.0);
     }
     if let Some(docs) = backfill_batch_docs {
         db_options = db_options.with_backfill_batch_docs(docs);
@@ -541,7 +549,7 @@ where
         .as_ref()
         .and_then(|vera| vera.rpc_addr());
     #[cfg(feature = "embedded-vera")]
-    let embedded_vera = crate::single_slot(acp_setup.embedded_vera);
+    let embedded_vera = acp_setup.embedded_vera;
     database.set_dac_policies(acp_setup.dac_policies);
     let schema_ops = db_impls::DbSchemaOps::new(database.clone(), query_limits, registry.clone());
     let acp_ops: Arc<dyn acp_ops::AcpOps> = Arc::new(acp_ops::DbAcpOps::new(
@@ -559,6 +567,19 @@ where
         database.clone().start_downsample_task(),
         database.clone().start_deferred_index_task(),
     ]));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use storage::stores::prolly_nodes::{reclaim_every, NODES_PER_SWEEP};
+        let store = Arc::clone(database.store());
+        background_tasks.push(workers::spawn_background(
+            database.pool(),
+            "prolly::reclaim",
+            move || async move {
+                let _ =
+                    reclaim_every(store, std::time::Duration::from_secs(60), NODES_PER_SWEEP).await;
+            },
+        ));
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(replay) = database.clone().start_parked_replay() {
         background_tasks.push(replay);

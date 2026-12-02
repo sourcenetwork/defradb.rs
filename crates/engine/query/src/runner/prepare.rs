@@ -50,7 +50,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             return Ok(None);
         }
         let variables = super::executor::convert_variables(&request.variables);
-        let parsed = request.operation(variables.as_ref(), self.query_limits)?;
+        let parsed = self.checked_operation(request, variables.as_ref()).await?;
         let ParsedOperation::Mutation {
             mutations, explain, ..
         } = &parsed
@@ -89,6 +89,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         if !mutator.requires_write_preparation_as(&self.context())
             && !schema_has_embeddings
             && !request_batch
+            && self.write_validator.is_none()
         {
             return Ok(None);
         }
@@ -186,6 +187,24 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         let this = bypassed.as_ref().unwrap_or(self);
         prepared.dac_bypass.bypassed = this.context().dac_bypass();
         let mut documents = Vec::new();
+        if contains_truncate && self.write_validator.is_some() {
+            if mutations.len() != 1 {
+                return Err(QueryError::parse(
+                    "truncate mutation must be the only field in an operation",
+                ));
+            }
+            if explain.is_none() {
+                let filter = mutations[0].truncate_filter();
+                self.authorize_truncate(
+                    &mutations[0],
+                    &identity,
+                    filter.as_ref(),
+                    Some(&prepared.inputs),
+                    false,
+                )
+                .await?;
+            }
+        }
         let mut projected_ids = rapidhash::RapidHashSet::default();
         for mutation in mutations {
             if !matches!(
@@ -250,12 +269,15 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                     .collect::<Result<Vec<_>>>()?;
                 // Every chunk of a new document is new, so ask for their
                 // vectors now instead of in a wave after a wasted attempt.
+                let mut seen = rapidhash::RapidHashSet::default();
                 let chunk_requests: Vec<_> = mutator
                     .chunk_embedding_requests(&mutation.collection_name, &docs)
                     .await?
                     .into_iter()
                     // A restore brings its vectors along, so the provider is not asked.
-                    .filter(|request| prepared.inputs.get(request).is_none())
+                    .filter(|request| {
+                        prepared.inputs.get(request).is_none() && seen.insert(request.clone())
+                    })
                     .collect();
                 if !chunk_requests.is_empty() {
                     let answers = mutator

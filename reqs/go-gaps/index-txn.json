@@ -885,25 +885,31 @@
   },
   {
     "id": "go.txn.definitions.commit-visible",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/basic/transactions.rs::txn_schema_add_and_mutate",
-      "crates/database/db/tests/definition/committed_lenses.rs::a_lens_added_in_a_transaction_is_durable_with_its_commit",
-      "crates/database/db/tests/txn/registry_suite.rs::test_set_migration_in_txn_promotes_transform_on_commit"
+      "tools/integration-test/tests/testo/txn/add_collection.rs::txn_add_collection_with_commit_succeeds",
+      "tools/integration-test/tests/testo/txn/add_lens.rs::txn_add_lens_with_commit_succeeds",
+      "tools/integration-test/tests/testo/txn/add_view.rs::txn_add_view_with_commit_succeeds",
+      "tools/integration-test/tests/testo/txn/patch_collection.rs::txn_patch_collection_with_commit_succeeds",
+      "tools/integration-test/tests/testo/txn/refresh_view.rs::txn_refresh_view_with_commit_succeeds",
+      "tools/integration-test/tests/testo/txn/set_active_collection_version.rs::txn_set_active_collection_version_with_commit_succeeds"
     ],
-    "evidence": "transactions.rs:69 collection added in a txn is queryable after commit; committed_lenses.rs:206 lens config added in a txn is in the system store after commit; registry_suite.rs:412 a migration set in a txn is in the global lens store after commit",
-    "note": "Unverified: PatchCollection, SetActiveCollectionVersion, AddView and RefreshView inside a transaction taking effect after commit (no test runs them under x-defradb-tx or the txn registry)."
+    "evidence": "The tagged transaction scenarios pass in-process, over Rust HTTP and over Go HTTP.",
+    "note": "The refresh view scenario covers materialized views."
   },
   {
     "id": "go.txn.definitions.uncommitted-invisible",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/basic/transactions.rs::txn_schema_add_and_mutate",
-      "tools/integration-test/tests/legacy/basic/transactions.rs::txn_collection_listing_via_header_is_scoped",
-      "crates/database/db/tests/txn/registry_suite.rs::test_set_migration_in_txn_is_only_visible_inside_transaction"
+      "tools/integration-test/tests/testo/txn/add_collection.rs::txn_add_collection_without_commit_empty_results",
+      "tools/integration-test/tests/testo/txn/add_lens.rs::txn_add_lens_without_commit_fails",
+      "tools/integration-test/tests/testo/txn/add_view.rs::txn_add_view_without_commit_fails",
+      "tools/integration-test/tests/testo/txn/patch_collection.rs::txn_patch_collection_without_commit_patch_not_applied",
+      "tools/integration-test/tests/testo/txn/set_active_collection_version.rs::txn_set_active_collection_version_without_commit_version_not_changed",
+      "tools/integration-test/tests/testo/txn/set_migration.rs::txn_set_migration_without_commit_succeeds"
     ],
-    "evidence": "transactions.rs:55 querying a collection added in an open txn fails outside it; transactions.rs:172 the collection is not listed outside the txn; registry_suite.rs:373 an uncommitted migration is not in the global lens list",
-    "note": "Unverified: an uncommitted patch ('Cannot query field \"name\"'), an unswitched active version, an uncommitted view ('Cannot query field \"UserView\" on type \"Query\"'), an uncommitted lens failing with 'lens CID not found', and the migrated field reading null when the migration was not committed (registry test checks the lens list, not query results)."
+    "evidence": "The tagged transaction scenarios pass in-process, over Rust HTTP and over Go HTTP.",
+    "note": "The collection patch scenario checks both an open transaction and discard."
   },
   {
     "id": "go.txn.definitions.same-txn-visibility",

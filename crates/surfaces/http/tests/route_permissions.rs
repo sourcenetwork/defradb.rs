@@ -495,6 +495,7 @@ const REVIEWED: &[(&str, &str, &str)] = &[
     ("/api/v0/encrypted-indexes", "GET", "EncryptedIndexListAll"),
     ("/api/v0/debug/dump", "GET", "DocumentRead"),
     ("/api/v0/purge", "POST", "DocumentUpdate"),
+    ("/api/v0/storage/stats", "GET", "DocumentRead"),
     ("/api/v0/node/options", "GET", "P2pPeerInfo"),
     ("/api/v0/node/identity", "GET", "P2pPeerConnect"),
 ];

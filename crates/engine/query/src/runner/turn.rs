@@ -191,12 +191,32 @@ where
         delegation: Option<DelegatedAuthority>,
     ) -> Turned {
         let variables = convert_variables(&request.variables);
+        let parsed = if parsed.is_none() && request.parsed.is_none() && request.query.contains('$')
+        {
+            let provider = match turn.context() {
+                Ok(context) => context.collection_provider(),
+                Err(error) => return Turned::Done(QueryResponse::error(error.to_string())),
+            };
+            let mut validation_runner = self.scoped_runner(self.acp.clone());
+            if let Some(provider) = provider {
+                validation_runner.collection_provider = provider;
+            }
+            validation_runner
+                .checked_operation(&request, variables.as_ref())
+                .await
+        } else {
+            parsed.map_or_else(
+                || request.operation(variables.as_ref(), self.query_limits),
+                Ok,
+            )
+        };
         let parsed = match parsed {
-            Some(parsed) => parsed,
-            None => match request.operation(variables.as_ref(), self.query_limits) {
-                Ok(parsed) => parsed,
-                Err(error) => return Turned::Done(request_error(&error, true)),
-            },
+            Ok(parsed) => parsed,
+            Err(error) => {
+                return Turned::Done(QueryResponse::error(QueryResponseError::from_query_error(
+                    error,
+                )));
+            }
         };
         let statement = !turn.is_readonly()
             && matches!(&parsed, ParsedOperation::Mutation { explain: None, .. });
@@ -247,8 +267,15 @@ where
         let Some(version_id) = request.context.collection_version() else {
             return Ok(false);
         };
-        let version = self
-            .collection_provider
+        let provider = if turn.is_readonly() {
+            turn.context()
+                .map_err(|error| QueryResponse::error(error.to_string()))?
+                .collection_provider()
+                .unwrap_or_else(|| self.collection_provider.clone())
+        } else {
+            self.collection_provider.clone()
+        };
+        let version = provider
             .get_collection_by_version_id(version_id)
             .await
             .map_err(|error| QueryResponse::error(error.to_string()))?
@@ -455,13 +482,14 @@ where
                     }
                     let fetcher = txn_ctx.doc_fetcher();
                     if let Some(explain_type) = explain {
-                        this.with_collection_provider(txn_provider)
-                            .explain_query_with_identity_and_vars(
+                        scoped_runner
+                            .explain_query_with_fetcher(
                                 &request.query,
                                 identity,
                                 explain_type,
                                 variables.as_ref(),
                                 &mut warnings,
+                                fetcher.as_ref(),
                             )
                             .await
                     } else {

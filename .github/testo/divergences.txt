@@ -9,6 +9,16 @@
 # Go refuses indexes on accumulated counter fields, so it cannot create the
 # schema for the indexed truncate case. The unindexed case still runs on Go.
 testo collection::truncate::under_writers::truncate_finishes_while_writers_update_the_collection
+# Go's HNSW search returns a duplicate instead of the one vector its graph cannot
+# reach, added after 41 identical ones; Rust ranks every live vector of an index this small.
+testo query::simple::with_similarity_hnsw_small_index::a_small_hnsw_index_finds_a_vector_added_after_duplicates
+# Rust reports a GraphQL validation error for a collection added after the read-only transaction starts; Go reports "collection not found".
+testo txn::query_snapshot::read_only_transactions_hide_later_collection_definitions
+
+# A patch that fails on its missing migration module: Go keeps the patch's deletion of
+# the `Empty` version in the transaction, so the query after the commit fails with
+# "collection not found"; Rust rolls the whole failed statement back.
+testo txn::patch_collection::txn_failed_patch_rolls_back_only_its_own_changes
 # Go accepts removing this indexed field; Rust refuses it. Go's indexed-field
 # patch behavior is tracked at https://github.com/sourcenetwork/defradb/issues/4722.
 testo index::remove_indexed_field::removing_an_indexed_field_names_the_index_and_keeps_the_collection_usable
@@ -19,6 +29,8 @@ testo collection_version::updates::add::simple::collection_version_updates_add_s
 # Defra.rs should return an error for a view source query with more than one top-level selection; Go silently keeps the first selection
 # and creates the view (undesirable).
 testo view::simple::with_multiple_sources::add_view_with_two_source_selections_fails_and_creates_no_view
+# When the source collection is removed, Go reports "collection not found" and clears the previous cached rows.
+testo view::simple::refresh_atomic::failed_refresh_preserves_previous_rows
 # Rust stamps a migrated document only when every transition on its path ran a transform; Go stamps a partial read, so the
 # field a later lens sets comes back null (sourcenetwork/defradb#4736).
 testo issues::t_3044::indexed_collection_query_after_two_lenses_returns_migrated_fields
@@ -166,3 +178,6 @@ testo explain::execute::vector_index_fetches::ivfflat_search_counts_its_reads
 testo explain::execute::vector_index_fetches::ivfpq_search_counts_its_reads
 testo explain::execute::vector_index_fetches::ssg_search_counts_its_reads
 testo explain::execute::vector_index_fetches::diskann_search_counts_its_reads
+# Go has no origin tag: it ignores the x-defradb-origin header, so a tagged subscription also receives the updates its own
+# tagged requests made. Rust skips them before running the subscription's query.
+testo subscription::with_origin::a_subscription_skips_the_updates_its_own_origin_made

@@ -207,6 +207,10 @@ name = "query_e2e"
 harness = false
 
 [[bench]]
+name = "subscription_event"
+harness = false
+
+[[bench]]
 name = "join_indexed_side"
 harness = false
 

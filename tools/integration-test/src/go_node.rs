@@ -42,6 +42,8 @@ pub struct GoOptions {
     pub node_key: Option<NodeKey>,
     pub signing: bool,
     pub se_key: Option<[u8; 32]>,
+    /// The private directory used by the action-listing fixture.
+    pub action_gate_dir: Option<PathBuf>,
 }
 
 /// A node identity's private key as Go's keyring stores it under
@@ -92,6 +94,9 @@ impl GoNode {
             None => vec!["--no-p2p".to_owned()],
         };
         let mut command = Command::new(binary);
+        if let Some(dir) = &options.action_gate_dir {
+            command.env("DEFRA_TEST_ACTION_GATE", dir);
+        }
         command.arg("--rootdir").arg(&data).args([
             "--no-log-color",
             "start",

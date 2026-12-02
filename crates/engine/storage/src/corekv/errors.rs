@@ -66,6 +66,9 @@ impl std::fmt::Display for TransactionConflict {
 #[derive(Error, Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Error {
+    #[error("unsupported browser full-text language '{0}'; use 'english'")]
+    UnsupportedBrowserFulltextLanguage(String),
+
     /// A projection's actual actor cannot administer its required source edge.
     #[error(
         "source projection requires an authorized actor; use an explicit owner-authorized repair"

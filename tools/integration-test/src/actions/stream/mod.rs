@@ -10,13 +10,16 @@ mod admit;
 mod new_stream_node;
 mod open;
 mod read_kept;
+mod unblock;
 
 pub use admit::{AllowStreamPeer, DenyStreamPeer};
 pub use new_stream_node::NewStreamNode;
 pub use open::{OpenStream, ReadMode};
 pub use read_kept::ReadKeptStream;
+pub use unblock::UnblockStreamHandlers;
 
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -36,6 +39,27 @@ use crate::test_case::State;
 /// knows its stream reached a handler.
 pub const STARTED: &[u8] = b"started";
 
+/// What a blocking handler writes after `started` once it is released, and
+/// what it writes when its escape passes first.
+pub const RELEASED: &[u8] = b"released";
+pub const NEVER_RELEASED: &[u8] = b"never released";
+
+/// How long a blocking handler blocks before it gives up waiting to be
+/// released: under its protocol's 30 s deadline and over a kept stream's 10 s
+/// read timeout, so a release that never came reads as `never released`, and a
+/// stream reset only once the handler yields reads as still open.
+const BLOCKING_ESCAPE: Duration = Duration::from_secs(15);
+
+static HANDLERS_RELEASED: AtomicBool = AtomicBool::new(false);
+
+fn block_handlers() {
+    HANDLERS_RELEASED.store(false, Ordering::Release);
+}
+
+pub(super) fn unblock_handlers() {
+    HANDLERS_RELEASED.store(true, Ordering::Release);
+}
+
 /// How a test protocol's handler behaves.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,6 +77,11 @@ pub enum Handler {
     /// Releases its request, writes `started`, then writes 16 MiB in one
     /// write, far past any stream window, and never returns.
     Flood,
+    /// Releases its request, writes `started`, then blocks its thread
+    /// synchronously until `UnblockStreamHandlers` runs, writes `released`
+    /// and finishes. Fifteen seconds without a release, it writes `never
+    /// released` instead.
+    Blocking,
     /// Releases its request, writes `started`, finishes and returns without
     /// reading past its request.
     Returns,
@@ -137,6 +166,13 @@ pub struct StreamNodeSpec {
 
 /// Build an in-process node as `spec` says, its handlers bound to it.
 pub fn build(spec: &StreamNodeSpec) -> Result<Arc<Node>, String> {
+    if spec
+        .protocols
+        .iter()
+        .any(|protocol| protocol.handler == Handler::Blocking)
+    {
+        block_handlers();
+    }
     let slot: Arc<OnceCell<Weak<Node>>> = Arc::new(OnceCell::new());
     let mut builder = NodeBuilder::default();
     if !spec.without_network {
@@ -212,6 +248,22 @@ impl StreamHandler for TestHandler {
                 let _ = stream.send.write_all(STARTED).await;
                 let _ = stream.send.write_all(&vec![0u8; 16 << 20]).await;
                 std::future::pending::<()>().await;
+            }
+            Handler::Blocking => {
+                stream.request.release();
+                if stream.send.write_all(STARTED).await.is_err() {
+                    return;
+                }
+                let escape = std::time::Instant::now() + BLOCKING_ESCAPE;
+                let mut released = HANDLERS_RELEASED.load(Ordering::Acquire);
+                while !released && std::time::Instant::now() < escape {
+                    std::thread::sleep(Duration::from_millis(1));
+                    released = HANDLERS_RELEASED.load(Ordering::Acquire);
+                }
+                let outcome = if released { RELEASED } else { NEVER_RELEASED };
+                if stream.send.write_all(outcome).await.is_ok() {
+                    let _ = stream.send.finish().await;
+                }
             }
             Handler::Returns => {
                 stream.request.release();

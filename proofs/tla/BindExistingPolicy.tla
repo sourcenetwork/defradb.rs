@@ -25,7 +25,7 @@
 \* in crates/database/db/src/definition/patch/store.rs;
 \* DB::effective_policy_for_version in
 \* crates/database/db/src/collection/ops/lookup.rs;
-\* DB::set_active_collection_version_as in
+\* DB::stage_active_collection_version in
 \* crates/database/db/src/collection/ops/version.rs; DbBlockClassifier::attribute
 \* in crates/surfaces/p2p-adapter/src/read_gate.rs; and
 \* load_authorized_block_signature in crates/database/db/src/block/verify.rs.

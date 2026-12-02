@@ -5,4 +5,6 @@ mod identity;
 mod identity_only;
 mod openapi_document;
 mod storage_checkpoint;
+mod storage_stats;
+mod truncate_validator;
 mod version;

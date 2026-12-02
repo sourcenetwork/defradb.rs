@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use events::{EventName, Message};
 use query::subscription::{
-    open_failure, response_has_data, subscription_accepts_doc_id, subscription_doc_ids,
-    subscription_to_scoped_query, validate_subscription, OpenFailure,
+    open_failure, response_has_data, subscription_accepts_doc_id, subscription_accepts_origin,
+    subscription_doc_ids, subscription_to_scoped_query, validate_subscription, OpenFailure,
 };
 use rapidhash::{HashMapExt, RapidHashMap};
 use regolith::sync::Atom;
@@ -40,6 +40,11 @@ pub struct SubscriptionRequest {
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_error: Option<String>,
+    /// The client origin tag the subscription carries (the `x-defradb-origin`
+    /// header over HTTP): it skips the updates requests with the same tag
+    /// made. Go has no such tag and ignores the header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     #[serde(flatten)]
     pub common: Common,
 }
@@ -173,6 +178,7 @@ impl SubscriptionRequest {
             )
             .expect("a token for a test identity")
         });
+        let origin = self.origin.clone();
         let body = match &self.variables {
             Some(variables) => json!({ "query": query, "variables": variables }),
             None => json!({ "query": query }),
@@ -189,6 +195,10 @@ impl SubscriptionRequest {
                         .json(&body);
                     if let Some(token) = token {
                         request = request.bearer_auth(token);
+                    }
+                    if let Some(origin) = origin {
+                        request =
+                            request.header(defra_http::auth_middleware::ORIGIN_HEADER_NAME, origin);
                     }
                     request.send().await
                 }
@@ -253,7 +263,9 @@ impl SubscriptionRequest {
                 node: self.common.node().to_owned(),
                 query: query.to_owned(),
                 variables: self.variables.clone(),
-                scope: state.scope_as(None, identity),
+                scope: state
+                    .scope_as(None, identity)
+                    .with_origin(self.origin.clone()),
                 expected: self.expected_count.and_then(|n| usize::try_from(n).ok()),
                 source,
                 first,
@@ -301,7 +313,9 @@ impl SubscriptionRequest {
             let Some(update) = message.as_update() else {
                 continue;
             };
-            if !subscription_accepts_doc_id(doc_ids.as_deref(), &update.doc_id) {
+            if !subscription_accepts_origin(open.scope.origin.as_deref(), update.origin.as_deref())
+                || !subscription_accepts_doc_id(doc_ids.as_deref(), &update.doc_id)
+            {
                 continue;
             }
             let scoped = subscription_to_scoped_query(

@@ -20,7 +20,7 @@ pub enum DocumentAcpConfig {
     Provider(crate::DocumentAcpProvider),
     /// Document ACP via a Vera node this node runs in its own process.
     #[cfg(feature = "embedded-vera")]
-    EmbeddedVera(crate::EmbeddedVeraConfig),
+    EmbeddedVera(Box<crate::EmbeddedVeraConfig>),
 }
 
 /// Configuration for the optional HTTP GraphQL server.
@@ -273,6 +273,10 @@ pub struct SyncTuning {
     pub rate_limit_burst: u32,
     /// Per-peer rate limit refill rate (tokens per second). Default: 50.
     pub rate_limit_rate: f64,
+    /// Per-peer initial-replay burst capacity. Default: 500.
+    pub replay_rate_limit_burst: u32,
+    /// Per-peer initial-replay refill rate (tokens per second). Default: 50.
+    pub replay_rate_limit_rate: f64,
     /// Maximum pending-DAG registrations held while block sync completes missing
     /// links; overflow is nacked back to the pusher. Each source peer may use
     /// at most one quarter of this capacity. Default: 1000.
@@ -299,6 +303,8 @@ impl Default for SyncTuning {
             max_doc_sync_request_doc_ids: defaults.max_doc_sync_request_doc_ids,
             rate_limit_burst: defaults.rate_limit_burst,
             rate_limit_rate: defaults.rate_limit_rate,
+            replay_rate_limit_burst: db::merge::push_docs_replay::DEFAULT_REPLAY_RATE_LIMIT_BURST,
+            replay_rate_limit_rate: db::merge::push_docs_replay::DEFAULT_REPLAY_RATE_LIMIT_RATE,
             max_pending_dags: defaults.max_pending_dags,
             gossip_deferral_peer_bytes: defaults.gossip_deferral_peer_bytes,
             gossip_deferral_total_bytes: defaults.gossip_deferral_total_bytes,
@@ -371,6 +377,8 @@ pub struct NodeConfig {
     pub query_limits: query::QueryLimits,
     /// Retries of a conflicting transaction; `None` keeps the database default.
     pub max_txn_retries: Option<u32>,
+    /// Interval for the deferred index and owed reindex maintenance sweep.
+    pub deferred_index_sweep: Option<Duration>,
     /// Bytes per block chunk; `None` keeps the database default.
     pub chunk_size: Option<usize>,
     /// Enable node access control at startup, owned by the node identity
@@ -387,6 +395,8 @@ pub struct NodeConfig {
     pub replication_filter: Option<ReplicationFilterHandle>,
     /// The gate index backfills pass before each batch; `None` holds none.
     pub index_build_gate: Option<IndexBuildGateHandle>,
+    /// The gate collection actions pass after committing their start record.
+    pub action_start_gate: Option<ActionStartGateHandle>,
     /// Documents an index backfill may index in one transaction; `None`
     /// uses the built-in page size.
     pub backfill_batch_docs: Option<usize>,
@@ -409,6 +419,24 @@ impl std::fmt::Debug for IndexBuildGateHandle {
 }
 
 impl PartialEq for IndexBuildGateHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// An embedder's [`ActionStartGate`](crate::ActionStartGate), compared by identity.
+#[derive(Clone)]
+pub struct ActionStartGateHandle(pub Arc<dyn crate::ActionStartGate>);
+
+impl std::fmt::Debug for ActionStartGateHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ActionStartGateHandle")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for ActionStartGateHandle {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }

@@ -5,8 +5,8 @@
 //!
 //! Two providers are available:
 //! - `DbCollectionProvider`: reads from the process-wide collection cache
-//! - `TxnCollectionProvider`: reads from a transaction's systemstore first,
-//!   falling back to the process-wide cache for schemas not yet in the transaction
+//! - `TxnCollectionProvider`: reads definitions from the transaction snapshot;
+//!   writable transactions can also fall back to the process-wide cache
 
 use async_trait::async_trait;
 use query::error::{QueryError, Result as QueryResult};
@@ -83,8 +83,7 @@ impl<S: Store + 'static> CollectionProvider for DbCollectionProvider<S> {
 
 /// Transaction-aware collection provider.
 ///
-/// Reads from the transaction's systemstore first (which includes uncommitted
-/// writes like newly added schemas), then falls back to the process-wide cache.
+/// Reads from the transaction's systemstore, including uncommitted definitions.
 pub struct TxnCollectionProvider<S: Store + 'static> {
     db: Arc<DB<S>>,
     /// The transaction lent to it; whoever lent it keeps it.
@@ -111,6 +110,15 @@ impl<S: Store + 'static> TxnCollectionProvider<S> {
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl<S: Store + 'static> CollectionProvider for TxnCollectionProvider<S> {
     async fn get_collection(&self, name: &str) -> QueryResult<Option<Arc<CollectionVersion>>> {
+        let txn = self.txn()?;
+        if txn.is_readonly().map_err(snapshot_error)? {
+            let systemstore = txn.systemstore().map_err(snapshot_error)?;
+            return Ok(
+                collection::loader::query_collection(&txn, &systemstore, name)
+                    .await?
+                    .map(|collection| collection.schema_for_queries()),
+            );
+        }
         // A version the request pinned answers for its name, active or not,
         // so validation and planning see the fields the request works with.
         if let Some(pinned) = self.txn()?.pinned_collection(name) {
@@ -181,12 +189,17 @@ impl<S: Store + 'static> CollectionProvider for TxnCollectionProvider<S> {
     }
 
     async fn list_collections(&self) -> QueryResult<Vec<String>> {
-        let mut names: rapidhash::RapidHashSet<String> = self
-            .db
-            .list_collections()
-            .map_err(|e| QueryError::execution(e.to_string()))?
-            .into_iter()
-            .collect();
+        let txn = self.txn()?;
+        let mut names: rapidhash::RapidHashSet<String> =
+            if txn.is_readonly().map_err(snapshot_error)? {
+                Default::default()
+            } else {
+                self.db
+                    .list_collections()
+                    .map_err(snapshot_error)?
+                    .into_iter()
+                    .collect()
+            };
 
         {
             let systemstore = self
@@ -228,13 +241,24 @@ impl<S: Store + 'static> CollectionProvider for TxnCollectionProvider<S> {
         &self,
         version_id: &str,
     ) -> QueryResult<Option<Arc<CollectionVersion>>> {
-        // Committed history (active + inactive) is sufficient for the ACP-gated
-        // `_commits` path; the DB full lookup scans all stored versions.
-        match self.db.get_collection_by_version_id_full(version_id).await {
-            Ok(Some(coll)) => Ok(Some(coll.schema_for_queries())),
-            Ok(None) => Ok(None),
-            Err(e) => Err(QueryError::execution(e.to_string())),
-        }
+        let txn = self.txn()?;
+        let systemstore = txn.systemstore().map_err(snapshot_error)?;
+        let key = storage::keys::systemstore::CollectionKey::new(version_id);
+        let Some(data) = systemstore
+            .get(&key.bytes())
+            .await
+            .map_err(snapshot_error)?
+        else {
+            return Ok(None);
+        };
+        let mut version = serde_json::from_slice(&data).map_err(snapshot_error)?;
+        collection::populate_collection_root_id(&systemstore, &mut version)
+            .await
+            .map_err(snapshot_error)?;
+        let collection = collection::Collection::load_index_actions(version, &systemstore)
+            .await
+            .map_err(snapshot_error)?;
+        Ok(Some(collection.schema_for_queries()))
     }
 
     async fn effective_policy_for_version(
@@ -243,6 +267,10 @@ impl<S: Store + 'static> CollectionProvider for TxnCollectionProvider<S> {
     ) -> QueryResult<Option<PolicyDescription>> {
         self.db
             .effective_policy_for_version(version)
-            .map_err(|e| QueryError::execution(e.to_string()))
+            .map_err(snapshot_error)
     }
+}
+
+fn snapshot_error(error: impl std::fmt::Display) -> QueryError {
+    QueryError::execution(error.to_string())
 }

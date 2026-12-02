@@ -31,6 +31,16 @@ pub struct AdmissionSpec {
     pub max_doc_sync_request_doc_ids: Option<usize>,
 }
 
+/// How a Rust node paces the initial replay it sends a newly added
+/// replicator: a per-peer bucket of `burst` documents refilled at `rate` per
+/// second. Live pushes and what the node receives keep their own limits.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayPacing {
+    pub burst: u32,
+    pub rate: f64,
+}
+
 /// Starts a node. Without options it is a plain in-process node; every option below is one of the corpus's ways to start one.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,6 +69,9 @@ pub struct NewNode {
     /// many times, in place of its default retry budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_txn_retries: Option<u32>,
+    /// The sweep interval of a Rust node hosted by the test harness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deferred_index_sweep_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database_dir: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -91,10 +104,20 @@ pub struct NewNode {
     /// A Rust node with the given admission limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admission: Option<AdmissionSpec>,
+    /// A Rust node that paces its initial replays as given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_pacing: Option<ReplayPacing>,
     /// A Rust node whose app read validator refuses every read of this
     /// collection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refuse_reads: Option<String>,
+    /// Install an in-process validator that accepts (`true`) or refuses (`false`)
+    /// truncate requests. `None` leaves truncate without a validator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept_truncate: Option<bool>,
+    /// Expected truncate filter conditions, in callback order; `null` means no filter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected_truncate_filters: Vec<Value>,
     /// A Rust node that takes its node identity from the process's signing
     /// registry, where the test registers it first as an FFI host does,
     /// rather than loading it from a key it is given.
@@ -172,7 +195,10 @@ impl Op for NewNode {
         probe.network = false;
         probe.database_dir = None;
         probe.admission = None;
+        probe.replay_pacing = None;
         probe.refuse_reads = None;
+        probe.accept_truncate = None;
+        probe.expected_truncate_filters.clear();
         probe.registered_identity = false;
         probe.without_node_identity = false;
         probe.go_config = None;
@@ -196,6 +222,7 @@ impl Op for NewNode {
         probe.commit_gate = false;
         probe.commit_timeout_ms = None;
         probe.max_txn_retries = None;
+        probe.deferred_index_sweep_ms = None;
         probe.own_process = false;
         probe.write_validator = None;
         if probe != Self::default() {
@@ -234,7 +261,21 @@ impl Op for NewNode {
         }
         self.check_own_process(state.client_type())?;
         self.check_refuse_reads(state.client_type())?;
+        let client = state.client_type();
+        if self.accept_truncate.is_some() && client != ClientType::InProcess {
+            return Err(Failure::unsupported(format!(
+                "{} argument acceptTruncate under {client:?}",
+                Self::name()
+            )));
+        }
         let max_txn_retries = self.max_txn_retries(state.client_type())?;
+        if self.deferred_index_sweep_ms.is_some()
+            && (self.own_process || state.client_type() == ClientType::GoHttp)
+        {
+            return Err(Failure::unsupported(
+                "deferredIndexSweepMs requires a Rust node hosted by the test harness",
+            ));
+        }
         let registered_identity = self.registered_identity(state.client_type())?;
         let fault = self.commit_fault(state.client_type())?;
         let dir = match (self.database_dir.is_some() || self.go_datastore, &fault) {
@@ -283,7 +324,10 @@ impl Op for NewNode {
             relay_hub: self.relay_hub,
             go_datastore: self.go_datastore,
             admission: self.admission.clone(),
+            replay_pacing: self.replay_pacing.clone(),
             refused_reads: self.refuse_reads.clone(),
+            accept_truncate: self.accept_truncate,
+            expected_truncate_filters: self.expected_truncate_filters.clone(),
             node_identity,
             default_identity: self.default_identity_seed,
             registered_identity,
@@ -300,6 +344,7 @@ impl Op for NewNode {
                 .map(Arc::new),
             commit_timeout: self.commit_timeout_ms.map(Duration::from_millis),
             max_txn_retries,
+            deferred_index_sweep: self.deferred_index_sweep_ms.map(Duration::from_millis),
             vera: Self::shared_vera(state)?,
             own_process: self.own_process,
             fault,

@@ -1,7 +1,7 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "client, db, lens, query, http, cli, ffi, defra-node";
+pub(super) const CRATES: &str = "client, db, lens, query, http, cli, ffi, defra-node, defra-wasm";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
@@ -26,14 +26,14 @@ pub(super) const PROPERTIES: &[Property] = &[
         // Collection patch, set-active, set-migration, add/list lens and get
         // collections each have one core function every edge calls: it
         // checks NAC before any effect, runs in the transaction the context
-        // carries or else autocommits, and refuses a patch inside one.
+        // carries or else autocommits, and rolls back a failed patch statement.
         family: "Schema-evolution operations in the core",
-        name: "INV_NoEffectWithoutPermission / INV_TxnNeverAutocommits / INV_PatchInTxnChangesNothing",
+        name: "INV_NoEffectWithoutPermission / INV_TxnNeverAutocommits / INV_FailedStatementRollsBack",
         axis: Tla,
-        anchor: "crates/database/db/src/txn/registry/lifecycle.rs get_collections_as, patch_collection_as, set_active_collection_version_as, set_migration_as, add_lens_as, list_lenses_as; crates/entry-points/defra-node/src/node_core/collection.rs; crates/surfaces/http/src/handlers/{collections,lens}.rs",
-        model_ref: "MC_CoreDispatch_{Green,Red_NoNac,Red_IgnoreTxn}.cfg",
+        anchor: "crates/database/db/src/txn/registry/lifecycle.rs get_collections_as, patch_collection_as, set_active_collection_version_as, set_migration_as, add_lens_as, list_lenses_as; crates/entry-points/defra-node/src/node_core/collection.rs; crates/surfaces/http/src/handlers/{collections,lens}.rs; crates/surfaces/wasm/src/client/collection_ops.rs",
+        model_ref: "MC_CoreDispatch_{Green,Red_NoNac,Red_IgnoreTxn,Red_KeepFailed,Red_KeepFailedSetActive}.cfg",
         tiers: &[Boundary],
-        bound_by: "",
+        bound_by: "tools/integration-test/tests/testo/txn/patch_collection.rs txn_patch_collection_with_commit_succeeds, txn_patch_collection_without_commit_patch_not_applied, txn_failed_patch_rolls_back_only_its_own_changes",
     },
     Property {
         // Listing lenses returns every module of every lens, in order, as

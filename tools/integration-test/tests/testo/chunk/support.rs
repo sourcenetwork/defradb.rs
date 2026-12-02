@@ -157,9 +157,17 @@ pub fn no_chunks(node: Option<&str>) -> Actions {
 
 /// Polls a read until the peer has caught up.
 pub fn eventually(action: Actions) -> Actions {
+    eventually_with_timeout(action, None)
+}
+
+/// Polls a read until the peer has caught up, with an explicit timeout.
+pub fn eventually_with_timeout(action: Actions, timeout_millis: Option<u64>) -> Actions {
     match action {
         Actions::Request(mut request) => {
-            request.common.eventually = Some(Eventually::default());
+            request.common.eventually = Some(Eventually {
+                timeout_millis,
+                ..Eventually::default()
+            });
             request.into()
         }
         other => other,
