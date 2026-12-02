@@ -44,6 +44,8 @@ pub struct NodeSpec {
     pub default_identity: Option<u64>,
     /// The node's admission limits, if not the defaults.
     pub admission: Option<crate::actions::AdmissionSpec>,
+    /// The node's initial-replay pacing, if not the default.
+    pub replay_pacing: Option<crate::actions::ReplayPacing>,
     /// The collection whose reads the node's app read validator refuses; the
     /// node runs its transport so it can install the read hooks.
     pub refused_reads: Option<String>,
@@ -116,12 +118,13 @@ pub struct NodeSpec {
 }
 
 impl NodeSpec {
-    /// Admission limits, a loaded Go config, a refused-reads hook, a write
+    /// Admission limits, replay pacing, a loaded Go config, a refused-reads hook, a write
     /// validator, a Badger datastore, a relaying hub, a pinc bind and
     /// bootstrap peers are a Rust node's options: under go-http such a node
     /// is a Rust node reached over HTTP, as rust-http does.
     pub fn needs_rust_node(&self) -> bool {
         self.admission.is_some()
+            || self.replay_pacing.is_some()
             || self.go_config
             || self.go_datastore
             || self.refused_reads.is_some()
@@ -301,8 +304,8 @@ impl TestNode {
         }
     }
 
-    /// Start recording the node's update, merge, topic, peer disconnection
-    /// and peer exchange events.
+    /// Start recording the node's update, merge, topic, peer disconnection,
+    /// peer exchange and replicator replay completion events.
     pub fn watch(&self) -> Result<(), String> {
         let node = self
             .embedded
@@ -316,6 +319,7 @@ impl TestNode {
             EventName::P2PGossipHeadDropped,
             EventName::SEArtifactReceived,
             EventName::PeersLearned,
+            EventName::ReplicatorCompleted,
         ]);
         self.events
             .store(Some(Arc::new(Events::new(subscription.into_receiver()))));
@@ -556,6 +560,10 @@ fn pinc_transport(
             config.sync.max_doc_sync_request_doc_ids = max;
         }
     }
+    if let Some(pacing) = &spec.replay_pacing {
+        config.sync.replay_rate_limit_burst = pacing.burst;
+        config.sync.replay_rate_limit_rate = pacing.rate;
+    }
     builder.with_pinc(config)
 }
 
@@ -703,6 +711,9 @@ struct EventLog {
     /// The peers whose lists the node read and settled the dials of, not yet
     /// awaited, oldest first.
     peers_learned: VecDeque<String>,
+    /// The replicators whose initial replay finished, not yet awaited,
+    /// oldest first.
+    replicators_completed: VecDeque<String>,
     /// Every document a searchable-encryption artifact arrived for.
     se_synced: RapidHashSet<String>,
     /// The field blocks each local update's head links to, by head: field
@@ -782,6 +793,9 @@ impl Events {
             }),
             MessageData::PeersLearned(event) => {
                 self.update(|log| log.peers_learned.push_back(event.peer_id))
+            }
+            MessageData::ReplicatorCompletedWithData(event) => {
+                self.update(|log| log.replicators_completed.push_back(event.peer_id))
             }
             _ => {}
         }
@@ -932,6 +946,24 @@ impl Events {
             self.receive(left)
                 .await
                 .map_err(|reason| format!("no peer list learned from {peers:?}: {reason}"))?;
+        }
+    }
+
+    /// Wait until the initial replay to replicator `peer` finished,
+    /// consuming that completion.
+    pub async fn replicator_completed(&self, peer: &str, deadline: Duration) -> Result<(), String> {
+        let end = std::time::Instant::now() + deadline;
+        loop {
+            let mut log = self.log.load_clone();
+            if let Some(at) = log.replicators_completed.iter().position(|id| id == peer) {
+                log.replicators_completed.remove(at);
+                self.log.store(log);
+                return Ok(());
+            }
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            self.receive(left)
+                .await
+                .map_err(|reason| format!("replay to {peer} did not finish: {reason}"))?;
         }
     }
 
