@@ -3,23 +3,45 @@ use super::{Axis::*, Property, Tier::*};
 /// The crates this family's models cover.
 pub(super) const CRATES: &str = "db-index (vector), query";
 
+const TLA_ANCHOR: &str = "crates/engine/query/src/planner/vector_routing.rs route, keeps_pending_writes, refuse_unrouted_graph_only; crates/database/db/src/index/vector/index.rs search_counted; crates/database/db/src/index/vector/engine/diskann/mod.rs search_where_with_pending; crates/database/db/src/index/vector/engine/diskann/graph.rs search_graph; crates/engine/query/src/plan/scan.rs open_vector_stream, open_vector_fallback_scan";
+
+const BOUND_BY: &str = "tools/integration-test/tests/testo/query/simple/with_similarity_graph_only.rs graph_only_similarity_skips_pending_writes, a_graph_only_page_the_graph_cannot_fill_stays_short, a_graph_only_query_on_an_untrained_index_reads_every_vector, a_graph_only_query_the_index_does_not_answer_is_refused, a_graph_only_query_on_an_index_without_pending_writes_is_unchanged; crates/database/db/tests/index/deferred_vector.rs a_graph_only_search_leaves_out_the_backlog, a_graph_only_search_of_an_empty_graph_returns_nothing; crates/database/db/tests/vector/diskann_streaming.rs graph_only_search_skips_a_pending_insert";
+
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Graph-only similarity",
-        name: "INV_GraphOnlyAddsNoPending — a similarity query with includePending false returns graph candidates and never discovers pending-only vectors, while the default still includes them",
+        name: "INV_GraphOnlyAddsNoPending — a graph-only similarity query never returns a pending write: it skips the pending set and backlog, takes neither the staging nor the collection fallback, and is refused where the index does not answer it",
         axis: Tla,
-        anchor: "crates/engine/query/src/planner/vector_routing.rs route; crates/database/db/src/index/vector/engine/diskann/graph.rs search_graph, pending_candidates",
-        model_ref: "MC_GraphOnlySimilarity_Green.cfg (GREEN) / MC_GraphOnlySimilarity_Red_AddsPending.cfg (RED)",
+        anchor: TLA_ANCHOR,
+        model_ref: "MC_GraphOnlySimilarity_Green.cfg (GREEN) / MC_GraphOnlySimilarity_Red_AddsPending.cfg, MC_GraphOnlySimilarity_Red_StagingFallback.cfg, MC_GraphOnlySimilarity_Red_CollectionFallback.cfg, MC_GraphOnlySimilarity_Red_UnroutedRuns.cfg (RED)",
         tiers: &[Contract],
-        bound_by: "crates/database/db/tests/vector/diskann_streaming.rs graph_only_search_skips_a_pending_insert; tools/integration-test/tests/testo/query/simple/with_similarity_graph_only.rs graph_only_similarity_skips_pending_writes",
+        bound_by: BOUND_BY,
     },
     Property {
         family: "Graph-only similarity",
-        name: "graph_only_returns_graph / graph_only_member_is_graph / default_includes_pending / graph_only_excludes_pending_only — the graph-only result is the graph list, and the default list keeps pending candidates",
-        axis: Lean,
-        anchor: "crates/engine/query/src/planner/vector_routing.rs route; crates/database/db/src/index/vector/engine/diskann/graph.rs search_graph",
-        model_ref: "GraphOnlySimilarity.graph_only_returns_graph / graph_only_member_is_graph / default_includes_pending / graph_only_excludes_pending_only",
+        name: "INV_UntrainedFindsAll — a graph-only query on an untrained DISKANN index reads the staging set, so it finds every vector",
+        axis: Tla,
+        anchor: "crates/database/db/src/index/vector/engine/diskann/mod.rs search_where_with_pending",
+        model_ref: "MC_GraphOnlySimilarity_Green.cfg (GREEN) / MC_GraphOnlySimilarity_Red_UntrainedEmpty.cfg (RED)",
         tiers: &[Contract],
-        bound_by: "crates/database/db/tests/vector/diskann_streaming.rs graph_only_search_skips_a_pending_insert; tools/integration-test/tests/testo/query/simple/with_similarity_graph_only.rs graph_only_similarity_skips_pending_writes",
+        bound_by: BOUND_BY,
+    },
+    Property {
+        family: "Graph-only similarity",
+        name: "INV_NoPendingSetUnchanged — on an index that keeps no pending writes the option changes nothing, the collection fallback included",
+        axis: Tla,
+        anchor: "crates/engine/query/src/planner/vector_routing.rs route, keeps_pending_writes; crates/engine/query/src/plan/chunk_similarity/target.rs ChunkTarget::new",
+        model_ref: "MC_GraphOnlySimilarity_Green.cfg (GREEN) / MC_GraphOnlySimilarity_Red_NoNormalize.cfg (RED)",
+        tiers: &[Contract],
+        bound_by: BOUND_BY,
+    },
+    Property {
+        family: "Graph-only similarity",
+        name: "graph_only_no_pending / untrained_finds_all / no_pending_set_unchanged / default_includes_pending — a graph-only answer holds no pending document, an untrained index's staging set is found whole, an index without pending writes answers both queries alike, and the default keeps the pending writes",
+        axis: Lean,
+        anchor: TLA_ANCHOR,
+        model_ref: "GraphOnlySimilarity.graph_only_no_pending / untrained_finds_all / no_pending_set_unchanged / default_includes_pending",
+        tiers: &[Contract],
+        bound_by: BOUND_BY,
     },
 ];

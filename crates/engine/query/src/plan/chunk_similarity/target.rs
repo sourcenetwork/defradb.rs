@@ -79,7 +79,16 @@ impl ChunkTarget {
                 similarity.metric,
             )
             .engine_metric(),
-            include_pending: similarity.include_pending,
+            include_pending: similarity.include_pending
+                || !chunks.indexes.iter().any(|index| {
+                    index
+                        .vector()
+                        .is_some_and(crate::planner::vector_routing::keeps_pending_writes)
+                        && index
+                            .fields
+                            .first()
+                            .is_some_and(|field| field.name == similarity.target_field)
+                }),
             app: None,
             splitter: splitter(chunked).ok(),
         })

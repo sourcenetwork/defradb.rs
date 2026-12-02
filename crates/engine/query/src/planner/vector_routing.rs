@@ -20,9 +20,13 @@
 //! necessary. Relation and `_alias` filters take the exact path. Child routing
 //! decisions do not emit warnings.
 
+use crate::error::QueryError;
 use crate::executor::{GqlWarning, WARNING_CODE_VECTOR_INDEX_UNUSED};
 use crate::mapper::{OrderDirection, Requestable, Select};
-use schema::{DistanceMetric, IndexDescription, VectorIndexDescription};
+use schema::{
+    DistanceMetric, IndexDescription, VectorAlgorithm, VectorIndexDescription,
+    VectorIndexMaintenance,
+};
 use serde_json::Value as JsonValue;
 
 /// What a routable query resolved to.
@@ -37,7 +41,9 @@ pub struct VectorRoute {
     /// `limit + offset`, because the offset skips results the graph still has
     /// to produce; the limit node applies the offset afterwards.
     pub k: usize,
-    /// Whether a deferred index includes writes still pending maintenance.
+    /// Whether the search includes writes the index keeps apart from its
+    /// graph. Always true for an index that keeps none, so a graph-only query
+    /// changes nothing there, its collection fallback included.
     pub include_pending: bool,
 }
 
@@ -222,8 +228,53 @@ pub fn route(
         index_id,
         query_vector: similarity.vector.clone(),
         k: limit.saturating_add(query.offset),
-        include_pending: similarity.include_pending,
+        include_pending: similarity.include_pending || !keeps_pending_writes(&vector),
     })
+}
+
+/// Whether `vector` keeps writes apart from its graph until maintenance
+/// applies them: a DISKANN index's pending set, and a deferred index's
+/// backlog. These are what `includePending: false` skips.
+pub fn keeps_pending_writes(vector: &VectorIndexDescription) -> bool {
+    vector.algorithm == VectorAlgorithm::DiskAnn
+        || vector.maintenance == VectorIndexMaintenance::Deferred
+}
+
+/// Refuses a graph-only similarity the vector index does not answer.
+///
+/// Scoring documents exactly reads every write, the pending ones included, so
+/// `includePending: false` on a field whose index keeps pending writes is
+/// honoured only on the vector index path. `routed` says whether `select` took
+/// it. A field whose indexes keep no pending writes has nothing to skip, so its
+/// result is the same either way and the query runs.
+pub fn refuse_unrouted_graph_only(
+    select: &Select,
+    indexes: &[IndexDescription],
+    routed: bool,
+) -> crate::error::Result<()> {
+    if routed {
+        return Ok(());
+    }
+    for field in &select.fields {
+        let Requestable::Similarity(similarity) = field else {
+            continue;
+        };
+        if similarity.include_pending {
+            continue;
+        }
+        let keeps_pending = vector_indexes_on(indexes, &similarity.target_field)
+            .iter()
+            .any(|(_, vector)| keeps_pending_writes(vector));
+        if keeps_pending {
+            return Err(QueryError::invalid_argument(format!(
+                "_similarity on {} with 'includePending: false' must be answered from its \
+                 vector index: order by that similarity alone, descending, with a limit, no \
+                 filter and no showDeleted",
+                similarity.target_field
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The warning a declined routing raises, or `None` when there is nothing worth

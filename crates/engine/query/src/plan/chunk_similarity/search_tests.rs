@@ -532,6 +532,21 @@ fn a_parent_scores_its_best_chunk_even_when_the_index_misses_it() {
     );
 }
 
+/// The chunk the index missed stands for one still pending: a graph-only
+/// search keeps the score the index gave rather than read it.
+#[test]
+fn a_graph_only_search_keeps_the_scores_the_index_gave() {
+    let index = Index::new(vec![chunk("B", 0.6), chunk("A", 0.5), missed("A", 0.95)]);
+    let target = ChunkTarget {
+        include_pending: false,
+        ..target(index.lookup)
+    };
+    assert_eq!(
+        run_on(&index, &target, 2, &AnyParent).0.unwrap(),
+        vec![("A", 0.5), ("B", 0.6)]
+    );
+}
+
 #[test]
 fn a_deleted_parent_never_ranks() {
     let mut index = Index::new(vec![chunk("A", 0.9), chunk("B", 0.6)]);

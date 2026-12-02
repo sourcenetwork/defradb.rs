@@ -4,7 +4,7 @@
 use query::planner::vector_routing::{route, similarity_query, NotRouted};
 use schema::{
     DistanceMetric, HnswParams, IndexDescription, IndexedFieldDescription, VectorAlgorithm,
-    VectorIndexDescription,
+    VectorIndexDescription, VectorIndexMaintenance,
 };
 
 const BM25_ALIAS: &str = "dense_v1_bm25_score";
@@ -13,6 +13,10 @@ const SIMILARITY_ALIAS: &str = "dense_v1_similarity_score";
 const VECTOR: [f64; 4] = [0.1, 0.2, 0.3, 0.4];
 
 fn vector_index() -> Vec<IndexDescription> {
+    vector_index_with(VectorIndexMaintenance::Sync)
+}
+
+fn vector_index_with(maintenance: VectorIndexMaintenance) -> Vec<IndexDescription> {
     vec![IndexDescription {
         name: "by_embedding".to_string(),
         id: 5,
@@ -33,7 +37,7 @@ fn vector_index() -> Vec<IndexDescription> {
         ivfflat: None,
         ssg: None,
         diskann: None,
-        maintenance: Default::default(),
+        maintenance,
     })]
 }
 
@@ -88,7 +92,25 @@ fn the_dense_ranked_hybrid_query_routes() {
 }
 
 #[test]
-fn include_pending_false_reaches_the_route() {
+fn include_pending_false_reaches_the_route_of_an_index_with_pending_writes() {
+    let query = hybrid_query(None, SIMILARITY_ALIAS, 20).replace(
+        "SIMILARITY(embedding: {",
+        "SIMILARITY(embedding: {includePending: false, ",
+    );
+
+    let routed = route(
+        &similarity_query(&parse(&query)),
+        &vector_index_with(VectorIndexMaintenance::Deferred),
+    )
+    .expect("the graph-only query must route");
+
+    assert!(!routed.include_pending);
+}
+
+/// A synchronous HNSW index keeps no pending writes, so a graph-only query
+/// routes as the default does, collection fallback included.
+#[test]
+fn include_pending_false_changes_nothing_on_an_index_without_pending_writes() {
     let query = hybrid_query(None, SIMILARITY_ALIAS, 20).replace(
         "SIMILARITY(embedding: {",
         "SIMILARITY(embedding: {includePending: false, ",
@@ -96,7 +118,7 @@ fn include_pending_false_reaches_the_route() {
 
     let routed = route_query(&query).expect("the graph-only query must route");
 
-    assert!(!routed.include_pending);
+    assert!(routed.include_pending);
 }
 
 #[test]

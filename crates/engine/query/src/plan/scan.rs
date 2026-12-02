@@ -214,6 +214,13 @@ impl ScanNode {
             self.vector_k.saturating_mul(2)
         };
 
+        // A graph-only page wider than the budget still searches the graph,
+        // at the budget: it has no collection fallback to hand the page to.
+        let next_k = if !route.include_pending && self.vector_k == 0 {
+            next_k.min(MAX_VECTOR_CANDIDATES)
+        } else {
+            next_k
+        };
         if next_k > MAX_VECTOR_CANDIDATES {
             self.vector_exhausted = true;
             return Ok(false);

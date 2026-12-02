@@ -526,8 +526,10 @@ fn parse_include_pending_value(
     value: &Value<'_, String>,
     variables: Option<&RapidHashMap<String, JsonValue>>,
 ) -> Result<bool> {
+    if is_null_argument(value, variables) {
+        return Ok(true);
+    }
     match value {
-        Value::Null => Ok(true),
         Value::Boolean(include_pending) => Ok(*include_pending),
         Value::Variable(_) => resolve_bool_value(value, variables, "includePending"),
         _ => Err(QueryError::parse(

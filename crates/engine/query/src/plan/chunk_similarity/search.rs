@@ -235,8 +235,14 @@ impl ChunkSearch<'_> {
             });
         }
         let mut exact = Vec::with_capacity(wanted.len());
-        for page in pages(&wanted) {
-            exact.extend(best_scores(self.fetcher, self.target, page, reads).await?);
+        if self.target.include_pending {
+            for page in pages(&wanted) {
+                exact.extend(best_scores(self.fetcher, self.target, page, reads).await?);
+            }
+        } else {
+            // A graph-only search keeps the scores the index gave: rescoring
+            // every listed chunk would read the pending ones it skips.
+            exact.resize(wanted.len(), None);
         }
         Ok(kept
             .into_iter()

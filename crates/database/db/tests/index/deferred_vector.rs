@@ -461,3 +461,53 @@ fn an_update_counts_one_pending_write() {
     })
     .unwrap();
 }
+
+/// The names nearest `[1, 0, 0]` from the graph alone (`includePending: false`).
+async fn nearest_in_graph(node: &Node, limit: usize) -> Vec<String> {
+    let data = node
+        .run(&format!(
+            "query {{ User(order: {{_alias: {{sim: DESC}}}}, limit: {limit}) {{ name sim: SIMILARITY(vector: {{vector: [1, 0, 0], includePending: false}}) }} }}"
+        ))
+        .await;
+    data["User"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|doc| doc["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_graph_only_search_leaves_out_the_backlog() {
+    workers::block_on(async {
+        let node = Node::deferred().await;
+        node.create("xy", [0.9, 0.4, 0.0]).await;
+        node.drain().await;
+        node.create("x", [1.0, 0.0, 0.0]).await;
+        assert_eq!(node.stored().await, (1, 1), "x is still pending");
+
+        assert_eq!(node.nearest(2).await, ["x", "xy"]);
+        assert_eq!(
+            nearest_in_graph(&node, 2).await,
+            ["xy"],
+            "the pending x is skipped, and nothing reads the collection for it"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_graph_only_search_of_an_empty_graph_returns_nothing() {
+    workers::block_on(async {
+        let node = Node::deferred().await;
+        node.create("x", [1.0, 0.0, 0.0]).await;
+        assert_eq!(node.stored().await, (1, 0), "only the backlog holds x");
+
+        assert_eq!(node.nearest(1).await, ["x"]);
+        assert!(
+            nearest_in_graph(&node, 1).await.is_empty(),
+            "an empty graph does not hand the page to a collection scan"
+        );
+    })
+    .unwrap();
+}

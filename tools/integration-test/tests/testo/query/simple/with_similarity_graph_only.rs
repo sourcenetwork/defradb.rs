@@ -1,100 +1,246 @@
-//! A graph-only similarity query leaves out DISKANN pending writes.
+//! A graph-only similarity query (`includePending: false`) leaves out the
+//! writes a DISKANN index keeps pending, and is refused where the vector index
+//! does not answer it. Rust-only: Go has neither the option nor DISKANN.
 
-use integration_test::actions::{AddCollection, AddDoc, Request};
+use integration_test::actions::{Actions, AddCollection, AddDoc, Request};
 use integration_test::m;
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
-use serde_json::json;
+use serde_json::{json, Value};
 
 const TRAIN_DOCS: usize = 1_024;
 
-#[test]
-#[mantra_macros::req_test("go.query.simple.similarity.graph-only")]
-fn graph_only_similarity_skips_pending_writes() {
+/// Wider than the graph the training documents build.
+const WIDE_PAGE: usize = 1_100;
+
+const CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
+
+const DISKANN_SDL: &str = r#"
+    type User {
+        name: String
+        vector: [Float32!] @index(vector: {
+            dimensions: 2,
+            diskann: {metric: COSINE, R: 8, lBuild: 8, lSearch: 8, m: 1}
+        })
+    }
+"#;
+
+const UNROUTED_ERROR: &str = "_similarity on vector with 'includePending: false' must be answered \
+     from its vector index: order by that similarity alone, descending, with a limit, no filter \
+     and no showDeleted";
+
+fn collection(sdl: &str) -> Actions {
+    AddCollection {
+        sdl: sdl.into(),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn add(name: &str, vector: Value) -> Actions {
+    AddDoc {
+        collection: "User".into(),
+        doc_map: Some(json!({ "name": name, "vector": vector })),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// Enough documents to train the index, `graph-near` the nearest of them to
+/// `[1, 0]`, then `pending-near`, which stays pending after training.
+fn trained_with_a_pending_write() -> Vec<Actions> {
     let training_docs: Vec<_> = (0..TRAIN_DOCS)
         .map(|index| {
-            let vector = if index == 0 {
-                json!([0.9, 0.1])
+            let (name, vector) = if index == 0 {
+                ("graph-near".to_string(), json!([0.9, 0.1]))
             } else {
-                json!([0.0, 1.0])
+                (format!("graph-far-{index}"), json!([0.0, 1.0]))
             };
-            json!({
-                "name": if index == 0 { "graph-near".to_string() } else { format!("graph-far-{index}") },
-                "vector": vector,
-            })
+            json!({ "name": name, "vector": vector })
         })
         .collect();
+    vec![
+        collection(DISKANN_SDL),
+        AddDoc {
+            collection: "User".into(),
+            docs: Some(training_docs),
+            ..Default::default()
+        }
+        .into(),
+        add("pending-near", json!([1.0, 0.0])),
+    ]
+}
 
+/// The `limit` nearest to `[1, 0]`; `selector` goes inside `SIMILARITY`.
+fn nearest(selector: &str, limit: usize, expected: Value) -> Actions {
+    Request {
+        request: format!(
+            "query {{ User(order: {{_alias: {{sim: DESC}}}}, limit: {limit}) {{ name sim: SIMILARITY(vector: {{vector: [1, 0]{selector}}}) }} }}"
+        )
+        .into(),
+        expected_data: json!({ "User": expected }),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn graph_near() -> Value {
+    json!({
+        "name": "graph-near",
+        "sim": m::similarity_score("COSINE", json!([0.9, 0.1]), json!([1, 0])),
+    })
+}
+
+fn pending_near() -> Value {
+    json!({
+        "name": "pending-near",
+        "sim": m::similarity_score("COSINE", json!([1, 0]), json!([1, 0])),
+    })
+}
+
+fn holds(name: &str) -> Value {
+    m::first_where("name", name, m::object(json!({ "name": name })))
+}
+
+fn run(id: &'static str, actions: Vec<Actions>) {
     TestCase {
-        id: integration_test::scenario_id!(),
-        actions: vec![
-            AddCollection {
-                sdl: r#"
-                    type User {
-                        name: String
-                        vector: [Float32!] @index(vector: {
-                            dimensions: 2,
-                            diskann: {metric: COSINE, R: 8, lBuild: 8, lSearch: 8, m: 1}
-                        })
-                    }
-                "#
-                .into(),
-                ..Default::default()
-            }
-            .into(),
-            AddDoc {
-                collection: "User".into(),
-                docs: Some(training_docs),
-                ..Default::default()
-            }
-            .into(),
-            AddDoc {
-                collection: "User".into(),
-                doc_map: Some(json!({ "name": "pending-near", "vector": [1.0, 0.0] })),
-                ..Default::default()
-            }
-            .into(),
+        id,
+        client_types: Some(CLIENTS),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+fn graph_only_similarity_skips_pending_writes() {
+    let mut actions = trained_with_a_pending_write();
+    actions.extend([
+        nearest("", 1, json!([pending_near()])),
+        nearest(", includePending: true", 1, json!([pending_near()])),
+        nearest(", includePending: false", 1, json!([graph_near()])),
+    ]);
+    run(integration_test::scenario_id!(), actions);
+}
+
+/// A page wider than the graph is not filled from the pending write: not by
+/// the engine's exact staging scan, and not by the collection scan.
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+fn a_graph_only_page_the_graph_cannot_fill_stays_short() {
+    let mut actions = trained_with_a_pending_write();
+    actions.extend([
+        nearest("", WIDE_PAGE, holds("pending-near")),
+        nearest(
+            ", includePending: false",
+            WIDE_PAGE,
+            m::all(json!([m::not(holds("pending-near")), holds("graph-near")])),
+        ),
+    ]);
+    run(integration_test::scenario_id!(), actions);
+}
+
+/// Before training every vector is in the exact staging set and nothing is
+/// pending, so a graph-only query finds what the default finds.
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+fn a_graph_only_query_on_an_untrained_index_reads_every_vector() {
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            collection(DISKANN_SDL),
+            add("graph-near", json!([0.9, 0.1])),
+            add("far", json!([0.0, 1.0])),
+            nearest(", includePending: false", 1, json!([graph_near()])),
+        ],
+    );
+}
+
+/// Scoring documents exactly would read the pending writes, so a graph-only
+/// query the index does not answer is refused rather than run.
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+fn a_graph_only_query_the_index_does_not_answer_is_refused() {
+    let refused = |request: &str| -> Actions {
+        Request {
+            request: request.into(),
+            expected_error: Some(UNROUTED_ERROR.into()),
+            ..Default::default()
+        }
+        .into()
+    };
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            collection(DISKANN_SDL),
+            add("graph-near", json!([0.9, 0.1])),
+            refused(
+                "query { User(order: {_alias: {sim: DESC}}) { name sim: SIMILARITY(vector: {vector: [1, 0], includePending: false}) } }",
+            ),
+            refused(
+                r#"query { User(filter: {name: {_eq: "graph-near"}}, order: {_alias: {sim: DESC}}, limit: 1) { name sim: SIMILARITY(vector: {vector: [1, 0], includePending: false}) } }"#,
+            ),
+        ],
+    );
+}
+
+/// An index that keeps no pending writes has nothing to skip, so the option
+/// changes nothing, routed or not, the collection fallback included.
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+fn a_graph_only_query_on_an_index_without_pending_writes_is_unchanged() {
+    let both = json!([
+        graph_near(),
+        { "name": "far", "sim": m::similarity_score("COSINE", json!([0.0, 1.0]), json!([1, 0])) },
+    ]);
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            collection(
+                "type User { name: String vector: [Float32!] @index(vector: {dimensions: 2, hnsw: {metric: COSINE}}) }",
+            ),
+            add("graph-near", json!([0.9, 0.1])),
+            add("far", json!([0.0, 1.0])),
+            nearest(", includePending: false", 5, both.clone()),
             Request {
-                request: r#"
-                    query {
-                        User(order: {_alias: {sim: DESC}}, limit: 1) {
-                            name
-                            sim: SIMILARITY(vector: {vector: [1, 0]})
-                        }
-                    }
-                "#
-                .into(),
-                expected_data: json!({
-                    "User": [{
-                        "name": "pending-near",
-                        "sim": m::similarity_score("COSINE", json!([1, 0]), json!([1, 0])),
-                    }],
-                }),
-                ..Default::default()
-            }
-            .into(),
-            Request {
-                request: r#"
-                    query {
-                        User(order: {_alias: {sim: DESC}}, limit: 1) {
-                            name
-                            sim: SIMILARITY(vector: {vector: [1, 0], includePending: false})
-                        }
-                    }
-                "#
-                .into(),
-                expected_data: json!({
-                    "User": [{
-                        "name": "graph-near",
-                        "sim": m::similarity_score("COSINE", json!([0.9, 0.1]), json!([1, 0])),
-                    }],
-                }),
+                request: "query { User(order: {_alias: {sim: DESC}}) { name sim: SIMILARITY(vector: {vector: [1, 0], includePending: false}) } }".into(),
+                expected_data: json!({ "User": both }),
                 ..Default::default()
             }
             .into(),
         ],
-        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
-        ..Default::default()
-    }
-    .execute();
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+fn include_pending_takes_a_boolean() {
+    let query = "query Q($flag: Boolean) { User(order: {_alias: {sim: DESC}}, limit: 1) { name sim: SIMILARITY(vector: {vector: [1, 0], includePending: $flag}) } }";
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            collection(DISKANN_SDL),
+            add("graph-near", json!([0.9, 0.1])),
+            Request {
+                request: r#"query { User(order: {_alias: {sim: DESC}}, limit: 1) { name sim: SIMILARITY(vector: {vector: [1, 0], includePending: "no"}) } }"#.into(),
+                expected_error: Some("_similarity 'includePending' must be a boolean".into()),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: query.into(),
+                variables: Some(json!({ "flag": "no" })),
+                expected_error: Some("Variable \"$flag\"".into()),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: query.into(),
+                variables: Some(json!({ "flag": null })),
+                expected_data: json!({ "User": [graph_near()] }),
+                ..Default::default()
+            }
+            .into(),
+        ],
+    );
 }

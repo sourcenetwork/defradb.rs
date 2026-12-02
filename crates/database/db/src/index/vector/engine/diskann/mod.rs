@@ -307,8 +307,9 @@ impl<S: VectorNodeStore> VectorIndexEngine for DiskAnn<S> {
         include_pending: bool,
     ) -> Result<Vec<Neighbor>> {
         match self.trained().await? {
-            None if include_pending => self.staging.search_where(query, k, effort, admit).await,
-            None => Ok(Vec::new()),
+            // Before training every vector is in the exact staging set and
+            // nothing is pending, so a graph-only search reads it too.
+            None => self.staging.search_where(query, k, effort, admit).await,
             Some(trained) => {
                 self.search_graph(&trained, query, k, effort, admit, include_pending)
                     .await
