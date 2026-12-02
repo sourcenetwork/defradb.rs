@@ -93,10 +93,18 @@ impl<S: Store> crate::database::DB<S> {
             let doc_short_ids = doc_short_ids.clone();
             Box::pin(async move {
                 let datastore = txn.datastore()?;
+                // The bitmap mark commits with the deletion marker, so a stop
+                // before the purge cannot leave a count above what reads see.
                 for &doc_short_id in &doc_short_ids {
                     collection
                         .set_deletion_marker(&datastore, doc_short_id)
                         .await?;
+                    crate::docid::bitmap::remove(
+                        &datastore,
+                        collection.resolved_root_id(),
+                        doc_short_id,
+                    )
+                    .await?;
                 }
                 Ok(())
             })
