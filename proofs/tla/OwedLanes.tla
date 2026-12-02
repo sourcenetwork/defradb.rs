@@ -42,6 +42,7 @@ CONSTANTS
   Lanes,        \* "PerTarget": a lane per target | "One": one lane, a turn at a time (the bug)
   Reroute,      \* "On": requests of a lane that ended go back to the router | "Off": they are lost
   Marks,        \* "AtEnd": a turn that broke makes its target slow | "AtStart": a starting one does, after it took its slot (the bug)
+  Cap,          \* "On": a turn waits for one of the Slots | "Off": it starts whatever runs (the bug)
   Own           \* "On": a lane takes only its own target's requests | "Off": it takes any
 
 \* Hanging and failed targets are targets, and at least one target works.
@@ -49,7 +50,7 @@ ASSUME Hangs \subseteq Targets /\ Slow \subseteq Targets /\ Fails \subseteq Targ
 \* There is a slot, and slow targets get at least one.
 ASSUME Slots \in Nat /\ SlowSlots \in Nat /\ 1 <= SlowSlots /\ SlowSlots <= Slots
 \* Each switch takes one of its values.
-ASSUME MaxBreaks \in Nat /\ Marks \in {"AtEnd", "AtStart"}
+ASSUME MaxBreaks \in Nat /\ Marks \in {"AtEnd", "AtStart"} /\ Cap \in {"On", "Off"}
 ASSUME Lanes \in {"PerTarget", "One"} /\ Reroute \in {"On", "Off"} /\ Own \in {"On", "Off"}
 
 VARIABLES
@@ -119,7 +120,7 @@ SlowRunning == Cardinality(running \cap slow)
 
 \* Whether a turn of t may take a slot.
 Free(t) ==
-  /\ Cardinality(running) < (IF Lanes = "One" THEN 1 ELSE Slots)   \* a slot is free, or the one lane is
+  /\ Cap = "On" => Cardinality(running) < (IF Lanes = "One" THEN 1 ELSE Slots)   \* a slot is free, or the one lane is
   /\ t \in slow => Cardinality(held) < SlowSlots                  \* and one a failed target may have
 
 \* Lane t takes its requests and starts a turn, or finds its target dropped.
