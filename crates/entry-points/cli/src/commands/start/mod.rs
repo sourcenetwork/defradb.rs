@@ -51,7 +51,9 @@ pub struct StartArgs {
     #[arg(long)]
     pub pinc_bind_addr: Option<std::net::IpAddr>,
 
-    /// The UDP port the pinc endpoint binds (default: one the OS picks)
+    /// The UDP port the pinc endpoint binds (default: 9171, Go's, so the
+    /// node keeps its address across restarts; 0 lets the OS pick one, which
+    /// may change on each start)
     #[arg(long)]
     pub pinc_bind_port: Option<u16>,
 

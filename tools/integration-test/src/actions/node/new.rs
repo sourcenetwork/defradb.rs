@@ -158,6 +158,13 @@ pub struct NewNode {
     /// embedder that names no bind, in place of the harness's loopback one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub default_pinc_bind: bool,
+    /// A node configured through the CLI's loader (`start_args`,
+    /// `go_config`) that names no pinc port binds `defradb start`'s default
+    /// port, 9171, on every start, as the CLI does. Without it the harness
+    /// moves such a node to a port the OS picks: tests run side by side and
+    /// 9171 holds one node, so at most one test may set this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cli_default_port: bool,
     /// `defradb start` flags (`--peers <addr>`, `--pinc-bind-addr ..`) the
     /// CLI's loader reads into the node's config, over `go_config` when that
     /// is set: a Rust node under every client, configured as `defradb start`
@@ -222,6 +229,7 @@ impl Op for NewNode {
         probe.go_datastore = false;
         probe.relay_hub = false;
         probe.default_pinc_bind = false;
+        probe.cli_default_port = false;
         probe.start_args = Vec::new();
         probe.commit_fault = false;
         probe.node_identity_seed = None;
@@ -332,7 +340,7 @@ impl Op for NewNode {
         let start = match cli_config {
             true => {
                 let args: Vec<&str> = self.start_args.iter().map(Text::as_str).collect();
-                cli_config_start(self.go_config.as_deref(), &args)?
+                cli_config_start(self.go_config.as_deref(), &args, self.cli_default_port)?
             }
             false => CliStart {
                 network: self.network,
@@ -350,6 +358,7 @@ impl Op for NewNode {
             dir,
             pinc_bind: start.pinc_bind,
             pinc_public_addrs: start.pinc_public_addrs,
+            cli_default_port: self.cli_default_port,
             go_config: cli_config,
             bootstrap_peers: start.bootstrap_peers,
             development: start.development,
@@ -432,7 +441,14 @@ struct CliStart {
 /// it runs in development mode and who owns its node ACP. Go's listen
 /// addresses are libp2p's, which a pinc node has no use for, so the bind is
 /// the CLI's own: loopback unless `net.pinc_bind_addr` names another.
-fn cli_config_start(body: Option<&str>, start_args: &[&str]) -> Result<CliStart, Failure> {
+/// A node that names no port binds one the OS picks rather than `defradb
+/// start`'s 9171 unless `keep_default_port`: tests run side by side and 9171
+/// holds one node. A port the flags or config name, 9171 included, is kept.
+fn cli_config_start(
+    body: Option<&str>,
+    start_args: &[&str],
+    keep_default_port: bool,
+) -> Result<CliStart, Failure> {
     use clap::Parser;
     let root = tempfile::tempdir()
         .map_err(|e| Failure::operation(format!("could not make the node's rootdir: {e}")))?;
@@ -459,9 +475,13 @@ fn cli_config_start(body: Option<&str>, start_args: &[&str]) -> Result<CliStart,
             .and_then(|()| config.validate())
             .map_err(|e| Failure::operation(format!("invalid start flags: {e}")))?;
     }
+    let mut bind = config.net.pinc_bind();
+    if config.net.pinc_bind_port.is_none() && !keep_default_port {
+        bind.set_port(0);
+    }
     Ok(CliStart {
         network: !config.net.p2p_disabled,
-        pinc_bind: Some(config.net.pinc_bind()),
+        pinc_bind: Some(bind),
         pinc_public_addrs: config.net.pinc_public_addrs.clone(),
         bootstrap_peers: config.net.peers.clone(),
         development: Some(config.development),
@@ -767,5 +787,20 @@ mod tests {
             ..Default::default()
         };
         assert!(NewNode::check_own_process_node(ClientType::GoHttp, &go).is_ok());
+    }
+
+    /// A CLI-configured node keeps a port its flags name, `defradb start`'s
+    /// 9171 included; only a node that names none moves to a port the OS
+    /// picks, unless the test keeps the default.
+    #[test]
+    fn a_cli_node_keeps_the_pinc_port_its_flags_name() {
+        let port = |args: &[&str], keep: bool| {
+            let start = cli_config_start(None, args, keep).unwrap();
+            start.pinc_bind.unwrap().port()
+        };
+        assert_eq!(port(&["--pinc-bind-port", "9171"], false), 9171);
+        assert_eq!(port(&["--pinc-bind-port", "9200"], false), 9200);
+        assert_eq!(port(&["--pinc-bind-addr", "127.0.0.1"], false), 0);
+        assert_eq!(port(&["--pinc-bind-addr", "127.0.0.1"], true), 9171);
     }
 }
