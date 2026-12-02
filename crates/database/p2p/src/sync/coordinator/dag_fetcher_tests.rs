@@ -2118,7 +2118,7 @@ async fn clock_owned_fetch_with_busy_permit(peer_busy: bool) {
         let outcome = crate::rt::time::timeout(Duration::from_secs(1), fetch)
             .await
             .expect("a busy peer must not hold the pending-DAG slot");
-        assert_eq!(outcome, (FetchTaskEnd::Settled, AttemptSample::Skipped));
+        assert_eq!(outcome, (FetchTaskEnd::Contended, AttemptSample::Skipped));
         assert!(event_rx.recv().await.is_none());
         assert!(transport.sync_batches().is_empty());
         assert_eq!(

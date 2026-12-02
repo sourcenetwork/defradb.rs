@@ -121,6 +121,10 @@ pub(crate) enum FetchTaskEnd {
     /// Still making progress at its quantum: due again at once, behind every
     /// root already due.
     Preempted,
+    /// Gave its slot back before any network attempt because its source
+    /// peer's permits were taken: due again at once, without counting the
+    /// dispatch.
+    Contended,
 }
 
 /// Fetch an entire DAG rooted at `root_cid`.
@@ -260,7 +264,7 @@ pub async fn poll_fetch_dag<B: Blockstore + 'static, T: P2PTransport>(
                         "DAG fetch peer permit is busy; returning the slot to its retry clock"
                     );
                     trace_stall(&context, root_cid);
-                    return (FetchTaskEnd::Settled, AttemptSample::Skipped);
+                    return (FetchTaskEnd::Contended, AttemptSample::Skipped);
                 }
             }
             let permits = limiter.acquire(&context.source_peer, reserved).await;

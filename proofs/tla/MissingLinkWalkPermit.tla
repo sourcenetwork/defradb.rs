@@ -8,7 +8,9 @@
 \* root from the same peer can begin its own local work. When the walk ends,
 \* the network attempt reserves a free peer permit before waiting for a global permit.
 \* If the peer is still busy, the root gives back its pending-DAG slot and the
-\* retry clock brings it back later instead of holding the slot while it waits.
+\* retry clock brings it back with the next permit that peer frees, instead of
+\* holding the slot while it waits. Giving the slot back is not a failure, so
+\* the root is not charged a retry backoff for it.
 \*
 \* What must never happen: a root holds its peer permit while walking local
 \* blocks; another root cannot take that peer's free permit during the walk;
