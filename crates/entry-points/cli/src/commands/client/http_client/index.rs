@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use net::http::Method;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use urlencoding::encode;
 
 use super::HttpClient;
@@ -19,7 +20,9 @@ struct GoIndexCreateRequest {
     #[serde(rename = "Unique", skip_serializing_if = "std::ops::Not::not")]
     unique: bool,
     #[serde(rename = "Vector", skip_serializing_if = "Option::is_none")]
-    vector: Option<schema::VectorIndexDescription>,
+    vector: Option<Value>,
+    #[serde(rename = "FullText", skip_serializing_if = "Option::is_none")]
+    fulltext: Option<schema::FullTextIndexDescription>,
     #[serde(
         rename = "BuildInBackground",
         skip_serializing_if = "std::ops::Not::not"
@@ -134,8 +137,10 @@ impl HttpClient {
         unique: bool,
         vector: Option<schema::VectorIndexDescription>,
     ) -> Result<IndexInfo> {
-        self.index_create_with_build_mode(txn, collection, fields, name, unique, vector, false)
-            .await
+        self.index_create_with_build_mode(
+            txn, collection, fields, name, unique, vector, None, false,
+        )
+        .await
     }
 
     /// Create an index and optionally return while its backfill runs.
@@ -148,6 +153,52 @@ impl HttpClient {
         name: Option<&str>,
         unique: bool,
         vector: Option<schema::VectorIndexDescription>,
+        fulltext: Option<schema::FullTextIndexDescription>,
+        build_in_background: bool,
+    ) -> Result<IndexInfo> {
+        let vector = vector.map(serde_json::to_value).transpose()?;
+        self.index_create_vector_with_build_mode(
+            txn,
+            collection,
+            fields,
+            name,
+            unique,
+            vector,
+            fulltext,
+            build_in_background,
+        )
+        .await
+    }
+
+    /// [`Self::index_create`] with the vector configuration left as JSON, so a
+    /// caller can exercise the server's validation of its own wire shape.
+    pub async fn index_create_vector_value(
+        &self,
+        txn: Option<&str>,
+        collection: &str,
+        fields: &[String],
+        name: Option<&str>,
+        unique: bool,
+        vector: Option<Value>,
+    ) -> Result<IndexInfo> {
+        self.index_create_vector_with_build_mode(
+            txn, collection, fields, name, unique, vector, None, false,
+        )
+        .await
+    }
+
+    /// [`Self::index_create`] with the vector configuration left as JSON and
+    /// an explicit backfill mode.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn index_create_vector_with_build_mode(
+        &self,
+        txn: Option<&str>,
+        collection: &str,
+        fields: &[String],
+        name: Option<&str>,
+        unique: bool,
+        vector: Option<Value>,
+        fulltext: Option<schema::FullTextIndexDescription>,
         build_in_background: bool,
     ) -> Result<IndexInfo> {
         let request = GoIndexCreateRequest {
@@ -161,6 +212,7 @@ impl HttpClient {
                 .collect(),
             unique,
             vector,
+            fulltext,
             build_in_background,
         };
         let path = format!("collections/{}/indexes", encode(collection));
@@ -212,11 +264,10 @@ impl HttpClient {
         collection: &str,
     ) -> Result<serde_json::Value> {
         let path = format!("collections/{}/indexes", encode(collection));
-        Ok(self
-            .send(Method::GET, &path, &[], None, txn)
+        self.send(Method::GET, &path, &[], None, txn)
             .await?
             .json()
-            .await?)
+            .await
     }
 
     /// Delete index `name` of `collection`, in transaction `txn` when given.

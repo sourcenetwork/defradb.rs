@@ -193,6 +193,29 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
         Ok(self.owners.as_ref().map_or(0, Owners::len))
     }
 
+    /// Make the next commit of `txn_id` fail in its before-commit pass.
+    ///
+    /// The callback runs before the storage commit, so nothing can be durable
+    /// when it refuses the commit. Testo uses this to exercise a non-conflict
+    /// `not_committed` outcome.
+    #[cfg(feature = "testing")]
+    pub async fn arm_next_commit_refusal_as(
+        &self,
+        context: &RequestContext,
+        txn_id: &str,
+    ) -> Result<()> {
+        self.in_txn(context, txn_id, |owned| {
+            Box::pin(async move {
+                owned.alone()?.before_commit(Box::new(|| {
+                    Err(storage::corekv::Error::Other(
+                        "injected before-commit refusal".into(),
+                    ))
+                }))
+            })
+        })
+        .await
+    }
+
     fn owners(&self) -> std::result::Result<&Owners<OwnedTxn<S>, Caller>, Unavailable> {
         self.owners
             .as_ref()

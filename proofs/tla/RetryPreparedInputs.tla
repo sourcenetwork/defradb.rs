@@ -14,13 +14,16 @@
 \* answer; an attempt is spent asking for an answer preparation already got.
 \*
 \* Code it models: crates/engine/query/src/runner/prepare.rs
-\* prepare_mutations (preparation, which calls authorize_mutation with
+\* prepare_mutations (preparation, which calls authorize_mutation or
+\* authorize_truncate with
 \* strict_attempt = false); crates/engine/query/src/runner/mutation.rs
-\* authorize_mutation (the strict attempt that ends in NeedsInput) and
+\* authorize_mutation and authorize_truncate (the strict attempt that ends in NeedsInput) and
 \* check_doc_access_prepared; crates/engine/query/src/runner/executor.rs
 \* resolve_wave and resolve_write_validation_input (the answer fetched
 \* outside the attempt); crates/engine/query/src/prepared.rs
 \* PreparedInputMemo (insert keeps the first answer).
+\* For truncate, the attempt is its authorization boundary before chunked
+\* removal, not a storage transaction spanning the whole collection.
 EXTENDS Naturals
 \* KeepMemoOnConflict: a conflict leaves the memo alone (the GREEN rule).
 \* ResolveOutside: a provider is asked only while no attempt is open.
@@ -33,7 +36,7 @@ ASSUME ResolveOutside \in BOOLEAN
 \* The same for the third switch.
 ASSUME StorePreparedAnswer \in BOOLEAN
 \* active: an attempt (a transaction) is open.
-\* context: what the question depends on now (schema, heads); "c0" or "c1".
+\* context: what the question depends on now (schema, heads, truncate selection); "c0" or "c1".
 \* memoContext: which context the memo holds an answer for, or "none".
 \* providerCalls: how many times the provider was asked.
 \* networkInAttempt: provider calls made while an attempt was open.

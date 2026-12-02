@@ -253,7 +253,24 @@ pub(super) fn validate_policy_not_modified(
         }
 
         if new_col.policy != old_col.policy {
-            errs.push("collection policy cannot be mutated.".to_string());
+            let binds_existing = old_col.policy.is_none()
+                && new_col.policy.is_some()
+                && old_col.governance_root.is_some()
+                && new_col.governance_root == old_col.governance_root;
+            if !binds_existing {
+                let message = if old_col.policy.is_none()
+                    && new_col.governance_root.is_none()
+                    && new_col
+                        .policy
+                        .as_ref()
+                        .is_some_and(|policy| policy.validate().is_ok())
+                {
+                    "adding an access control policy to an existing collection requires @governed(root:)."
+                } else {
+                    "collection policy cannot be mutated."
+                };
+                errs.push(message.to_string());
+            }
         }
     }
     errs

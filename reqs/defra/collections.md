@@ -50,7 +50,7 @@ After adding one or several fields (in one or successive patches) the new versio
 # `go.collection_version.patch.add_field.atomicity`: A failing patch changes nothing
 
 - **Parents:** ["go.collection_version.patch.add_field"]
-- **Scenarios:** ["collection_version.updates.add.field.collection-version-updates-add-field-introspection-does-not-amend-gql-types-given-bad-patch", "collection_version.updates.add.field.collection-version-updates-add-field-multiple-in-patch-partial-success"]
+- **Scenarios:** ["collection_version.updates.add.field.collection-version-updates-add-field-introspection-does-not-amend-gql-types-given-bad-patch", "collection_version.updates.add.field.collection-version-updates-add-field-multiple-in-patch-partial-success", "txn::patch_collection::txn_failed_patch_rolls_back_only_its_own_changes"]
 
 When one operation in a patch fails (`no type found for given name. Type: 111`), none of its operations apply: the valid field is not queryable, the original definition remains and the GraphQL types are not amended.
 
@@ -260,9 +260,9 @@ Filters are evaluated against migrated values (also when the migration sits betw
 # `go.collection_version.migrations.query.txn`: Migrations inside transactions
 
 - **Parents:** ["go.collection_version.migrations.query"]
-- **Scenarios:** ["collection_version.migrations.query.collection-migration-query-with-txn", "collection_version.migrations.query.collection-migration-query-with-txn-and-commit"]
+- **Scenarios:** ["collection_version.migrations.query.collection-migration-query-with-txn", "collection_version.migrations.query.collection-migration-query-with-txn-and-commit", "txn::patch_collection::txn_patch_collection_uses_its_lens_before_commit"]
 
-A migration configured in a transaction applies to queries in that transaction, and after commit to queries outside it.
+A migration configured in a transaction applies to queries in that transaction, and after commit to queries outside it. The same rule applies to a lens attached by a collection patch in that transaction.
 
 # `go.collection_version.migrations.query.update`: Migrations and updates
 
@@ -416,6 +416,11 @@ A document re-added after truncate gets the same docID and the same head CID as 
 - **Scope:** "the large-integer test: Go, HTTP, CLI and C clients with collection save/named mutations only"
 
 A truncate limited to certain documents removes only those (idempotently on retry), matches large integers exactly (2^53 vs 2^53+1), works through plain and unique secondary indexes, and frees a unique value so a document with it can be created again.
+
+For GraphQL requests on an embedded Rust node, the node-local write validator
+may refuse the operation before removal (`defra.write_validator.truncate`).
+Acceptance leaves the effective selection unchanged, including intersected
+document-ID and filter constraints.
 
 # `defra.collection.truncate.filter_branchable`: A filtered truncate of a branchable collection keeps its history
 

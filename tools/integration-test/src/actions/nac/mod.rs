@@ -1,13 +1,17 @@
 mod add_actor_relationship;
 mod delete_actor_relationship;
 mod disable;
+mod explain;
 mod re_enable;
+mod source_permission;
 mod status;
 
 pub use add_actor_relationship::AddNACActorRelationship;
 pub use delete_actor_relationship::DeleteNACActorRelationship;
 pub use disable::DisableNAC;
+pub use explain::ExplainNACSubject;
 pub use re_enable::ReEnableNAC;
+pub use source_permission::ChangeNACSourcePermission;
 pub use status::GetNACStatus;
 
 use crate::scenario::Failure;
