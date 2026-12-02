@@ -69,6 +69,7 @@ impl Drop for BroadcastDone {
 /// the release of composites waiting on it, and its broadcast to peers. All
 /// three run in commit-receipt order, like every ordered event, and the
 /// transaction's commit returns once the broadcast's markers are durable.
+/// Both events carry `origin`, the tag of the request that made the write.
 ///
 /// Mirrors Go's `db.sendUpdate` callback registration at
 /// `internal/db/collection.go:755` and the branchable collection event at
@@ -88,6 +89,7 @@ pub(crate) fn register_update_event_callback<S>(
     collection_block: Option<(Cid, Bytes)>,
     creator_did: Option<String>,
     follows: Option<FollowedParent>,
+    origin: Option<String>,
 ) -> Result<()>
 where
     S: Store + 'static,
@@ -115,24 +117,30 @@ where
     };
     txn.on_commit(OnCommit::Ordered(Box::new(move || {
         if let Some(bus) = &bus {
-            bus.publish(Message::update(Update::new(
-                event.doc_id.clone(),
-                event.doc_cid,
-                event.collection_id.clone(),
-                event.doc_block.clone(),
-                false,
-                false,
-            )));
-            if let Some((col_cid, col_block)) = &event.collection_block {
-                bus.publish(Message::update(Update::new_with_subject_doc_id(
-                    String::new(),
+            bus.publish(Message::update(
+                Update::new(
                     event.doc_id.clone(),
-                    *col_cid,
+                    event.doc_cid,
                     event.collection_id.clone(),
-                    col_block.clone(),
+                    event.doc_block.clone(),
                     false,
                     false,
-                )));
+                )
+                .with_origin(origin.clone()),
+            ));
+            if let Some((col_cid, col_block)) = &event.collection_block {
+                bus.publish(Message::update(
+                    Update::new_with_subject_doc_id(
+                        String::new(),
+                        event.doc_id.clone(),
+                        *col_cid,
+                        event.collection_id.clone(),
+                        col_block.clone(),
+                        false,
+                        false,
+                    )
+                    .with_origin(origin.clone()),
+                ));
             }
         }
         if let Some(release) = &release {
