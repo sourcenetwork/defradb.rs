@@ -154,16 +154,23 @@ where
         let request_time = prepared.request_time;
         let runner = Arc::new(self.scoped_runner(self.acp.clone()));
         let request = Arc::new(request);
+        let prepared = Arc::new(prepared.clone());
         let operation: MutationBatchOperation = Arc::new(move |mutator, fetcher| {
             let (runner, request, plan) = (runner.clone(), request.clone(), plan.clone());
             let (selected, identity, inputs) = (selected.clone(), identity.clone(), inputs.clone());
+            let prepared = prepared.clone();
             Box::pin(async move {
                 if let Some(version) = selected {
                     mutator.pin_collection((*version).clone())?;
                 }
                 mutator.set_document_acp(runner.acp.clone());
                 let acp = fetcher.scoped_acp(runner.acp.clone()).await?;
-                let mut runner = runner.scoped_runner(acp);
+                // The DAC bypass the request was prepared under, decided again
+                // in this attempt's transaction, as plain mutations do.
+                let mut runner = runner
+                    .scoped_runner(acp)
+                    .with_attempt_dac_bypass(fetcher.as_ref(), Some(&prepared))
+                    .await?;
                 runner.acp_registration_projection = mutator.acp_registration_projection();
                 runner.retry_inputs = Some(inputs.clone());
                 runner
@@ -198,7 +205,12 @@ where
         request.parsed = Some(Arc::new(ParsedOperation::Export(plan)));
         let response = QueryExecutor::execute(self, request).await;
         if let Some(error) = response.errors.into_iter().next() {
-            return Err(QueryError::execution(error.message));
+            // An invalid request stays one, as on the direct path.
+            return Err(if error.is_invalid_request() {
+                QueryError::InvalidArgument(error.message)
+            } else {
+                QueryError::execution(error.message)
+            });
         }
         response
             .data

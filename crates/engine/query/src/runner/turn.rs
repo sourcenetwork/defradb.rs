@@ -125,7 +125,8 @@ where
         Fut: std::future::Future<Output = std::result::Result<Turned, TransactionError>>,
     {
         let inputs = PreparedInputMemo::default();
-        let request_time = parsed.is_none().then(|| Utc::now().fixed_offset());
+        // One time for every attempt of this request, parsed here or not.
+        let request_time = Some(Utc::now().fixed_offset());
         // Inputs are fetched as the identity acting in the request, the one
         // its runs act as, not the transaction's.
         let acting = self.for_caller(self.resolve_identity(request.identity.clone()).as_ref());
@@ -283,6 +284,7 @@ where
 
     /// The part of a run that holds the transaction: every handle it makes
     /// is dropped when it returns.
+    #[allow(clippy::too_many_arguments)]
     async fn lent(
         &self,
         turn: &mut dyn TxnTurn,
