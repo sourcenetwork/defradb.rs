@@ -21,7 +21,7 @@ Resolve == /\ phase = "scan"
 Check == /\ phase \in {"scan", "resolved"}
          /\ (phase = "resolved" \/ EarlyCheck)
          /\ phase' = "done"
-         /\ accepted' = (sibling \/ (linked /\ ~EarlyCheck))
+         /\ accepted' = (sibling \/ linked)
          /\ UNCHANGED <<relation, linked, sibling>>
 \* A finished selection keeps its result.
 Done == /\ phase = "done"
