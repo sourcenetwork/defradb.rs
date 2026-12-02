@@ -1575,3 +1575,37 @@ fn an_add_after_a_full_removal_restores_the_replicator_row() {
     })
     .unwrap()
 }
+
+#[test]
+fn a_removal_always_outrun_by_a_newer_incarnation_ends_in_a_conflict() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let peerstore = Peerstore::new(store).with_max_txn_retries(3);
+        peerstore.create_replicator("peer", b"users").await.unwrap();
+        // An incarnation no allocation reaches: every attempt finds a newer
+        // add or removal committed and allocates again.
+        let mut txn = peerstore.store.new_txn(false).await.unwrap();
+        txn.set(
+            &crate::keys::peerstore::ReplicatorIncarnationKey::new("peer").bytes(),
+            &encode_retry_marker_generation(u64::MAX),
+        )
+        .await
+        .unwrap();
+        txn.commit().await.unwrap();
+
+        let removal = peerstore
+            .remove_replicator_collections(
+                "peer",
+                false,
+                Box::new(|_| Ok(ReplicatorRemoveRewriteOutcome::Delete)),
+            )
+            .await;
+
+        assert!(
+            matches!(removal, Err(crate::corekv::Error::TxnConflict)),
+            "{removal:?}"
+        );
+        assert!(peerstore.has_replicator("peer").await.unwrap());
+    })
+    .unwrap()
+}

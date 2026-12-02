@@ -292,6 +292,32 @@ enum PeerstoreRetryAttempt {
     },
 }
 
+/// Delete everything a peerstore keeps for a replicator besides its row and
+/// incarnation: its retry markers, acknowledged heads and retry schedule. One
+/// place for every removal path, so a new per-peer key is removed by all.
+async fn delete_replicator_state(
+    io: &mut dyn crate::corekv::RetryAttemptIO,
+    peer_id: &str,
+) -> Result<()> {
+    let mut keys = Vec::new();
+    for prefix in [
+        ReplicatorRetryDocIDKey::peer_prefix(peer_id),
+        ReplicatorRetryCollectionKey::peer_prefix(peer_id),
+        ReplicatorAckedHeadsKey::peer_prefix(peer_id, false),
+        ReplicatorAckedHeadsKey::peer_prefix(peer_id, true),
+    ] {
+        let mut iter = io.iterator(IterOptions::new().with_prefix(prefix)).await?;
+        while let Some(pair) = iter.next().await? {
+            keys.push(pair.key);
+        }
+        iter.close().await?;
+    }
+    for key in keys {
+        io.delete(&key).await?;
+    }
+    io.delete(&ReplicatorRetryIDKey::new(peer_id).bytes()).await
+}
+
 impl RetryAttemptFn for PeerstoreRetryAttempt {
     fn run<'a>(&'a mut self, txn: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
         Box::pin(async move {
@@ -304,24 +330,7 @@ impl RetryAttemptFn for PeerstoreRetryAttempt {
                     // validates the peer incarnation before writing.
                     let _ = io.get(&key).await?;
                     io.delete(&key).await?;
-                    let mut keys = Vec::new();
-                    for prefix in [
-                        ReplicatorRetryDocIDKey::peer_prefix(peer_id.as_str()),
-                        ReplicatorRetryCollectionKey::peer_prefix(peer_id.as_str()),
-                        ReplicatorAckedHeadsKey::peer_prefix(peer_id.as_str(), false),
-                        ReplicatorAckedHeadsKey::peer_prefix(peer_id.as_str(), true),
-                    ] {
-                        let mut iter = io.iterator(IterOptions::new().with_prefix(prefix)).await?;
-                        while let Some(pair) = iter.next().await? {
-                            keys.push(pair.key);
-                        }
-                        iter.close().await?;
-                    }
-                    for key in keys {
-                        io.delete(&key).await?;
-                    }
-                    io.delete(&ReplicatorRetryIDKey::new(peer_id.as_str()).bytes())
-                        .await?;
+                    delete_replicator_state(io.as_mut(), peer_id.as_str()).await?;
                     txn.finish_attempt_io(io, crate::corekv::TxnCallbacks::default())?;
                     Ok(Box::new(()) as crate::corekv::RetryAttemptValue)
                 }
@@ -823,24 +832,7 @@ impl RetryAttemptFn for RemoveReplicatorAttempt {
             let replicator_key = ReplicatorKey::new(&self.peer_id).bytes();
             if self.remove_all {
                 io.delete(&replicator_key).await?;
-                let mut keys = Vec::new();
-                for prefix in [
-                    ReplicatorRetryDocIDKey::peer_prefix(&self.peer_id),
-                    ReplicatorRetryCollectionKey::peer_prefix(&self.peer_id),
-                    ReplicatorAckedHeadsKey::peer_prefix(&self.peer_id, false),
-                    ReplicatorAckedHeadsKey::peer_prefix(&self.peer_id, true),
-                ] {
-                    let mut iter = io.iterator(IterOptions::new().with_prefix(prefix)).await?;
-                    while let Some(pair) = iter.next().await? {
-                        keys.push(pair.key);
-                    }
-                    iter.close().await?;
-                }
-                for key in keys {
-                    io.delete(&key).await?;
-                }
-                io.delete(&ReplicatorRetryIDKey::new(&self.peer_id).bytes())
-                    .await?;
+                delete_replicator_state(io.as_mut(), &self.peer_id).await?;
                 io.set(
                     &incarnation_key,
                     &encode_retry_marker_generation(self.incarnation),
@@ -872,24 +864,7 @@ impl RetryAttemptFn for RemoveReplicatorAttempt {
                 }
                 Ok(ReplicatorRemoveRewriteOutcome::Delete) => {
                     io.delete(&replicator_key).await?;
-                    let mut keys = Vec::new();
-                    for prefix in [
-                        ReplicatorRetryDocIDKey::peer_prefix(&self.peer_id),
-                        ReplicatorRetryCollectionKey::peer_prefix(&self.peer_id),
-                        ReplicatorAckedHeadsKey::peer_prefix(&self.peer_id, false),
-                        ReplicatorAckedHeadsKey::peer_prefix(&self.peer_id, true),
-                    ] {
-                        let mut iter = io.iterator(IterOptions::new().with_prefix(prefix)).await?;
-                        while let Some(pair) = iter.next().await? {
-                            keys.push(pair.key);
-                        }
-                        iter.close().await?;
-                    }
-                    for key in keys {
-                        io.delete(&key).await?;
-                    }
-                    io.delete(&ReplicatorRetryIDKey::new(&self.peer_id).bytes())
-                        .await?;
+                    delete_replicator_state(io.as_mut(), &self.peer_id).await?;
                     io.set(
                         &incarnation_key,
                         &encode_retry_marker_generation(self.incarnation),
@@ -1385,7 +1360,10 @@ impl<S: Store> Peerstore<S> {
         rewrite: ReplicatorRemoveRewrite,
     ) -> Result<ReplicatorRemoval> {
         let rewrite: SharedReplicatorRemoveRewrite = Arc::from(rewrite);
-        loop {
+        // A newer incarnation committed between the allocation and the read is
+        // another add or removal winning the race: a conflict, bounded by the
+        // same policy as every other re-run.
+        for _ in 0..self.retry.max_attempts {
             let incarnation = self
                 .store
                 .allocate(b"/rep/incarnation/sequence", 1)
@@ -1403,6 +1381,7 @@ impl<S: Store> Peerstore<S> {
                 return Ok(removal);
             }
         }
+        Err(crate::corekv::Error::TxnConflict)
     }
 
     /// Register the dirty scope before a live head announcement.
