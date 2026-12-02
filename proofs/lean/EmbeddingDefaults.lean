@@ -10,8 +10,9 @@ Nothing inherited is stored. A collection keeps only what its SDL states: each
 field's own settings and the collection's own defaults. The settings a write
 uses are resolved when it runs, from the field, then the collection's
 defaults, then the node's. So the same SDL is the same stored collection on
-every node, a patch of a collection's defaults reaches every field that sets
-no value itself, and a node whose defaults change embeds with the new ones.
+every node, and a node whose defaults change embeds with the new ones. A
+collection's defaults are never patched (the patch is refused), so the
+collection level does not change under a field that inherits from it.
 
 What must never happen: a field setting is replaced by a shared setting, a
 collection setting is replaced by the node's, resolving an already resolved
@@ -22,7 +23,7 @@ Rust anchors:
 - `crates/foundation/schema/src/embedding.rs` `VectorEmbeddingDefaults::with_missing_from`,
   `infer_provider`, `default_url`, `VectorEmbeddingDescription::with_defaults`
   and `with_resolved_embeddings` (the settings validation checks);
-- `crates/database/db/src/search/embedding.rs` `resolve_embedding_config` and `query_input`
+- `crates/database/db/src/search/embedding.rs` `resolve_embedding_config`
   (the same guard and inference for node settings);
 - `crates/database/db/src/search/config.rs` `EmbeddingClientConfig::with_collection_defaults`
   and `crates/database/db/src/database/mod.rs` `DbOptions::embedding_config_for`
@@ -347,19 +348,6 @@ theorem stored_ignores_defaults (field c₁ n₁ c₂ n₂ : Defaults) :
     storedDescription field c₁ n₁ = storedDescription field c₂ n₂ := by
   -- Both sides are the field itself.
   rfl
-
--- Promise: after a patch sets the collection's model, every write of a field
--- that names no model uses it.
-theorem patched_collection_model_reaches_unset_fields (value : String)
-    (field collection node : Defaults) (signals : Signals) (unset_model : field.model = none) :
-    (resolveAtWrite field { collection with model := some value } node signals).model
-      = some value := by
-  -- The field passes the choice on, and the collection's new value answers.
-  cases field with
-  | mk provider model url =>
-    simp only at unset_model
-    subst unset_model
-    simp [resolveAtWrite, resolveAtRuntime, writeConfig, resolve, choose, unset]
 
 -- Promise: a node whose default model changes embeds every field that names
 -- no model, in a collection that names none, with the new model.

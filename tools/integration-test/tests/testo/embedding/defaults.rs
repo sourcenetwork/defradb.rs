@@ -216,7 +216,7 @@ fn a_shared_model_supplies_its_provider() {
 
 #[test]
 #[mantra_macros::req_test("defra.embedding.defaults.collection")]
-fn a_patch_of_the_collections_defaults_reaches_every_field_without_its_own_value() {
+fn a_patch_of_the_collections_defaults_is_refused() {
     let mut test = generated_vector_length(
         TestCase {
             id: integration_test::scenario_id!(),
@@ -234,6 +234,7 @@ fn a_patch_of_the_collections_defaults_reaches_every_field_without_its_own_value
     test.actions.extend([
         PatchCollection {
             patch: r#"[{"op":"replace","path":"/Article/VectorEmbeddingDefaults/Model","value":"nomic-embed-text"}]"#.into(),
+            expected_error: Some("a collection's VectorEmbeddingDefaults can't be patched".into()),
             ..Default::default()
         }
         .into(),
@@ -246,11 +247,45 @@ fn a_patch_of_the_collections_defaults_reaches_every_field_without_its_own_value
         Request {
             request: r#"query { Article(filter: {title: {_eq: "Engines"}}) { title_v } }"#.into(),
             result_types: Some(json!({ "/Article/0/title_v": "float32Array" })),
-            expected_data: json!({ "Article": [{ "title_v": m::length(768) }] }),
+            expected_data: json!({ "Article": [{ "title_v": m::length(1536) }] }),
             ..Default::default()
         }
         .into(),
     ]);
+    test.execute();
+}
+
+/// A collection's own settings beat the node's: the node's model would give
+/// 768 dimensions, the collection's gives 1536.
+#[test]
+#[mantra_macros::req_test("defra.embedding.defaults.node")]
+fn a_collections_settings_override_its_nodes() {
+    let mut test = generated_vector_length(
+        TestCase {
+            id: integration_test::scenario_id!(),
+            client_types: Some(RUST_CLIENTS),
+            ..Default::default()
+        },
+        r#"
+            type Article @embedding(provider: "openai", model: "text-embedding-3-small", url: "https://api.openai.com/v1") {
+                title: String
+                title_v: [Float32!] @embedding(fields: ["title"])
+            }
+        "#,
+        1536,
+    );
+    test.actions.insert(
+        0,
+        NewNode {
+            embedding: Some(Box::new(NodeEmbedding {
+                provider: Some("ollama".into()),
+                model: Some("nomic-embed-text".into()),
+                url: Some("http://localhost:11434/api".into()),
+            })),
+            ..Default::default()
+        }
+        .into(),
+    );
     test.execute();
 }
 

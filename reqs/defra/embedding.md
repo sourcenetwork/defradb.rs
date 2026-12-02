@@ -2,19 +2,19 @@
 
 - **Parents:** []
 
-Embedding settings may be declared once for a collection or node and inherited by embedding fields. The directive arguments and configuration keys use Go's names: `provider`, `model`, and `url`. Inherited settings are resolved when a document is written, in the order field, then collection, then node; they are never stored in a field's description. A query embedding has no field or collection: it uses the provider, model and URL it names, else the node's.
+Embedding settings may be declared once for a collection or node and inherited by embedding fields. The directive arguments and configuration keys use Go's names: `provider`, `model`, and `url`. Inherited settings are resolved when a document is written, in the order field, then collection, then node; they are never stored in a field's description. A query embedding has no field or collection: it uses the provider, model and URL it names, else the node's, through `Node::embed_text` and dense search alike; with neither naming a provider, the one its model or endpoint infers, else the OpenAI-compatible form.
 
 # `defra.embedding.defaults.collection`: Collection defaults
 
 - **Parents:** ["defra.embedding.defaults"]
-- **Scenarios:** ["embedding::defaults::a_field_inherits_its_collections_settings", "embedding::defaults::a_field_overrides_its_collections_settings", "embedding::defaults::a_patch_of_the_collections_defaults_reaches_every_field_without_its_own_value"]
+- **Scenarios:** ["embedding::defaults::a_field_inherits_its_collections_settings", "embedding::defaults::a_field_overrides_its_collections_settings", "embedding::defaults::a_patch_of_the_collections_defaults_is_refused"]
 
-`type Article @embedding(provider: "openai", model: "text-embedding-3-small", url: "https://api.openai.com/v1") { title: String title_v: [Float32!] @embedding(fields: ["title"]) }` embeds `title_v` with the type-level provider, model, and URL. A non-empty value on the field's `@embedding` replaces the collection value only for that setting, while the other settings continue to inherit. A patch of the collection's `VectorEmbeddingDefaults` (for example `/Article/VectorEmbeddingDefaults/Model`) applies to every later write of every embedding field that does not set that value itself; documents already embedded keep their vectors.
+`type Article @embedding(provider: "openai", model: "text-embedding-3-small", url: "https://api.openai.com/v1") { title: String title_v: [Float32!] @embedding(fields: ["title"]) }` embeds `title_v` with the type-level provider, model, and URL. A non-empty value on the field's `@embedding` replaces the collection value only for that setting, while the other settings continue to inherit. A patch of the collection's `VectorEmbeddingDefaults` (for example `/Article/VectorEmbeddingDefaults/Model`), or one that replaces the collection with other defaults, fails with `invalid patch: a collection's VectorEmbeddingDefaults can't be patched`, and later writes embed with the settings as they were.
 
 # `defra.embedding.defaults.node`: Node defaults
 
 - **Parents:** ["defra.embedding.defaults"]
-- **Scenarios:** ["embedding::defaults::a_field_inherits_its_nodes_settings", "embedding::defaults::a_field_overrides_its_nodes_settings", "embedding::defaults::two_nodes_with_different_defaults_hold_one_version_and_embed_with_their_own"]
+- **Scenarios:** ["embedding::defaults::a_field_inherits_its_nodes_settings", "embedding::defaults::a_field_overrides_its_nodes_settings", "embedding::defaults::two_nodes_with_different_defaults_hold_one_version_and_embed_with_their_own", "embedding::defaults::a_collections_settings_override_its_nodes"]
 
 A node started with `embedding.provider`, `embedding.model`, and `embedding.url` (or `--embedding-provider`, `--embedding-model`, and `--embedding-url`) supplies those settings to embedding fields that neither they nor their collection name. A collection default replaces the node default, and a field value replaces both. The node's settings in force when a document is written apply: the same SDL added on nodes with different defaults is the same collection version, with the same version ID, and each node embeds with its own defaults; after a restart with other defaults, new documents embed with the new ones. Documents replicated between nodes whose defaults differ keep the vector their writer made, so one field can hold vectors of different models; a field that must embed with one model names it. A collection is accepted when its fields, completed by its own and this node's defaults, name a provider and a model.
 
