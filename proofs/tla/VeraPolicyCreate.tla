@@ -41,7 +41,7 @@
 \*     VeraRsProvider::confirm_tx            a send whose refusal is returned
 \*   crates/engine/vera/src/dac.rs VeraDocumentACP::add_policy
 \*                                          the "caller" guard
-\*   vera.rs vera_client::predict_policy_id  the id itself (abstract here)
+\*   vera-client:src/policy_id.rs predict_policy_id  the id itself (abstract here)
 EXTENDS Naturals, FiniteSets   \* numbers, and counting the policies a request made
 
 CONSTANTS

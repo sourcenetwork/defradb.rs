@@ -323,6 +323,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                             field: delta.field_name,
                             collection_id: context.metadata.collection_id,
                             priority: delta.priority,
+                            encrypted: state.is_encrypted(context.block),
                         },
                     )
                     .await?;

@@ -2,6 +2,7 @@
 //!
 //! Converts Select operations into executable plan trees.
 
+mod chunk_scope;
 mod cursor;
 mod filter_prep;
 mod groupby;
@@ -252,6 +253,8 @@ impl Planner {
                 strict: self.strict_access,
                 policy_id: policy.id.clone(),
                 resource_name: policy.resource_name.clone(),
+                collection_id: collection.collection_id.clone(),
+                is_branchable: collection.is_branchable,
             }),
             _ => None,
         }
@@ -384,6 +387,7 @@ impl Planner {
         let filter_parts = self.prepare_filter(select, &collection, &computed_field_names)?;
         let scalar_filter = filter_parts.scalar_filter;
         let relation_filter = filter_parts.relation_filter;
+        let filter_for_relation_paths = filter_parts.filter_for_relation_paths;
         let filter_for_plan = filter_parts.filter_for_plan;
         let is_complex_filter = filter_parts.is_complex_filter;
 
@@ -542,6 +546,8 @@ impl Planner {
             }
             if let Some(route) = vector_route {
                 scan = scan.with_vector_route(route);
+            } else if let Some(index) = self.chunk_source_index(select, &collection) {
+                scan = scan.with_chunk_source_index(index);
             }
             // Keep separately supplied document IDs out of the scan filter.
             if let Some(ref doc_ids) = select.doc_ids {
@@ -609,7 +615,7 @@ impl Planner {
         // already handles it via apply_multi_level_sub_joins.
         // Example: Book(filter: {author: {published: {rating: {_eq: 4.9}}}}) { name }
         // (no author selection, so we need to add the full join chain here)
-        if let Some(ref filter) = filter_for_plan {
+        if let Some(ref filter) = filter_for_relation_paths {
             // Get relation names from selection
             let selected_relation_names: Vec<&str> = select
                 .fields
@@ -623,25 +629,21 @@ impl Planner {
                 })
                 .collect();
 
-            let multi_level_paths = self.relation_filter_paths(filter, &collection);
-            for path in multi_level_paths {
-                // Only handle paths where the first relation is NOT in the selection set
-                if let Some(first_relation) = path.first() {
-                    if selected_relation_names.contains(&first_relation.as_str()) {
-                        // This path is handled by apply_joins via apply_multi_level_sub_joins
-                        continue;
-                    }
-                    let (new_plan, new_mapping) = self.apply_multi_level_filter_joins(
-                        plan,
-                        &path,
-                        &collection,
-                        filter,
-                        scan_mapping.clone(),
-                    )?;
-                    plan = new_plan;
-                    scan_mapping = new_mapping;
-                }
-            }
+            let paths = self.relation_filter_paths(filter, &collection);
+            let unselected_paths: Vec<_> = paths
+                .iter()
+                .map(Vec::as_slice)
+                .filter(|path| {
+                    path.first()
+                        .is_some_and(|name| !selected_relation_names.contains(&name.as_str()))
+                })
+                .collect();
+            (plan, scan_mapping) = self.apply_multi_level_filter_joins(
+                plan,
+                &unselected_paths,
+                &collection,
+                scan_mapping,
+            )?;
         }
 
         // 3c. Apply joins for single-level relation fields referenced in filter but NOT in selection set.
@@ -668,8 +670,7 @@ impl Planner {
                 .collect();
 
             // Get relation names that are already handled as part of multi-level paths
-            let multi_level_first_relations: Vec<String> = select
-                .filter
+            let multi_level_first_relations: Vec<String> = filter_for_relation_paths
                 .as_ref()
                 .map(|f| {
                     self.relation_filter_paths(f, &collection)

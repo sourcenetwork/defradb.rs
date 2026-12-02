@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use cid::Cid;
-use defra_core::block::{Block, CrdtDelta};
+use defra_core::block::{Block, CrdtDelta, IMMUTABLE_LINK_NAME};
 use defra_core::thread_bounds::MaybeSendSync;
 use document::{DocID, Document, NormalValue};
 use kovan_map::HopscotchMap;
@@ -43,6 +43,21 @@ pub trait MergeView: MaybeSendSync {
         &self,
         cid: &Cid,
     ) -> Result<Option<Vec<(String, FieldValue)>>, String>;
+
+    /// The entries [`Self::composite_fields`] returns for `names`, in the
+    /// composite's order. Backends may decode only the named fields.
+    async fn composite_fields_named(
+        &self,
+        cid: &Cid,
+        names: &[&str],
+    ) -> Result<Option<Vec<(String, FieldValue)>>, String> {
+        Ok(self.composite_fields(cid).await?.map(|fields| {
+            fields
+                .into_iter()
+                .filter(|(name, _)| names.contains(&name.as_str()))
+                .collect()
+        }))
+    }
 
     /// The genesis composite reached by following first heads from `cid`.
     /// `None` when an ancestor on the way is not held.
@@ -133,6 +148,56 @@ impl<'a, S: Store, B: blockstore::Blockstore> DbMergeView<'a, S, B> {
             Err(error) => Err(error.to_string()),
         }
     }
+
+    async fn composite_fields_matching(
+        &self,
+        cid: &Cid,
+        names: Option<&[&str]>,
+    ) -> Result<Option<Vec<(String, FieldValue)>>, String> {
+        let Some(composite) = self.load(cid).await? else {
+            return Ok(None);
+        };
+        let mut fields = Vec::new();
+        for link in composite.links.iter().flatten() {
+            let inspect = if link.name == IMMUTABLE_LINK_NAME {
+                names.is_none_or(|names| !names.is_empty())
+            } else {
+                names.is_none_or(|names| names.contains(&link.name.as_str()))
+            };
+            if !inspect {
+                continue;
+            }
+            let report_link = names.is_none_or(|names| names.contains(&link.name.as_str()));
+            let value = match self.load(&link.link).await? {
+                None => FieldValue::NotHeld(link.link),
+                Some(field) if field.encryption.is_some() => FieldValue::Encrypted,
+                // An Immutable block stands for its fields, each reported by name.
+                Some(Block {
+                    delta: CrdtDelta::Immutable(payload),
+                    ..
+                }) => {
+                    fields.extend(
+                        payload
+                            .fields
+                            .iter()
+                            .filter(|(name, _)| {
+                                names.is_none_or(|names| names.contains(&name.as_str()))
+                            })
+                            .map(|(name, data)| (name.clone(), decode(data))),
+                    );
+                    continue;
+                }
+                Some(field) => field
+                    .delta
+                    .field()
+                    .map_or(FieldValue::Undecodable, |delta| decode(delta.data)),
+            };
+            if report_link {
+                fields.push((link.name.clone(), value));
+            }
+        }
+        Ok(Some(fields))
+    }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -150,35 +215,15 @@ where
         &self,
         cid: &Cid,
     ) -> Result<Option<Vec<(String, FieldValue)>>, String> {
-        let Some(composite) = self.load(cid).await? else {
-            return Ok(None);
-        };
-        let mut fields = Vec::new();
-        for link in composite.links.iter().flatten() {
-            let value = match self.load(&link.link).await? {
-                None => FieldValue::NotHeld(link.link),
-                Some(field) if field.encryption.is_some() => FieldValue::Encrypted,
-                // An Immutable block stands for its fields, each reported by name.
-                Some(Block {
-                    delta: CrdtDelta::Immutable(payload),
-                    ..
-                }) => {
-                    fields.extend(
-                        payload
-                            .fields
-                            .iter()
-                            .map(|(name, data)| (name.clone(), decode(data))),
-                    );
-                    continue;
-                }
-                Some(field) => field
-                    .delta
-                    .field()
-                    .map_or(FieldValue::Undecodable, |delta| decode(delta.data)),
-            };
-            fields.push((link.name.clone(), value));
-        }
-        Ok(Some(fields))
+        self.composite_fields_matching(cid, None).await
+    }
+
+    async fn composite_fields_named(
+        &self,
+        cid: &Cid,
+        names: &[&str],
+    ) -> Result<Option<Vec<(String, FieldValue)>>, String> {
+        self.composite_fields_matching(cid, Some(names)).await
     }
 
     async fn genesis(&self, cid: &Cid) -> Result<Option<Cid>, String> {
