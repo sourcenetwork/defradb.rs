@@ -276,13 +276,13 @@ impl<S: Store + 'static> PincPeer<S> {
         // The fallback for a deferred verdict no arrival can release: one
         // named nothing, one past the index's capacity, and everything the
         // index held before this process started.
-        // It runs on the database's worker pool and ends with the
-        // coordinator's shutdown.
-        drop(db::merge::governance::start_governance_sweep(
+        // It runs on the database's worker pool; the peer's shutdown stops
+        // and awaits it.
+        let governance_sweep = db::merge::governance::start_governance_sweep(
             Arc::clone(&replication.merge_handler_inner),
             db::merge::governance::SWEEP_INTERVAL,
             coordinator.shutdown_handle(),
-        ));
+        );
 
         let event_handler_task = spawn_event_handler(
             events,
@@ -355,20 +355,23 @@ impl<S: Store + 'static> PincPeer<S> {
             query_correlator: manage_query_correlator,
         };
 
+        let shutdown = PincPeerShutdown::new(
+            transport.clone(),
+            coordinator.shutdown_handle(),
+            endpoint_task,
+            retry_loop_task,
+            Consumers {
+                services: vec![event_handler_task, replication_task],
+                merges,
+            },
+            failure_recorder_task,
+            edge.clone(),
+        );
+        shutdown.hold_sweep(governance_sweep);
+
         tracing::info!(peer_id = %local_peer_id, "pinc peer started");
         Ok(Self {
-            shutdown: PincPeerShutdown::new(
-                transport.clone(),
-                coordinator.shutdown_handle(),
-                endpoint_task,
-                retry_loop_task,
-                Consumers {
-                    services: vec![event_handler_task, replication_task],
-                    merges,
-                },
-                failure_recorder_task,
-                edge.clone(),
-            ),
+            shutdown,
             transport,
             coordinator,
             replication,

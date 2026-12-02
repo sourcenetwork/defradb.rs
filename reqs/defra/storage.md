@@ -586,6 +586,13 @@ A node with P2P on announces each committed write on its document and collection
 
 A block the node admits for processing whose bytes do not hash to the CID it names is refused before anything of it is stored, whichever way it arrives: a PushLog (gossip, pubsub or a replicator's direct push), a gossip head kept for later, a block fetched by block sync, or a fetched CAR, which is refused whole. An admitted push is answered with `block CID verification failed for <cid>: content hash does not match`, and no document is stored from it. The receive gate does not judge such a head, so a push it would refuse is still answered with that error rather than as a handled skip. A CAR refused this way leaves its document waiting for another provider. A push or gossip head the node sheds before processing it (at pending-DAG or byte-budget capacity) is not checked.
 
+# `defra.p2p.shutdown_sweeps`: Shutdown stops the P2P sweeps before the store closes
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pinc_sweep_shutdown::shutdown_ends_a_sweep_held_in_a_merge_before_the_store_closes"]
+
+A node's shutdown stops the sweeps its P2P peer runs over the database, the governance sweep and, when it is on, the orphan block sweep, as P2P shuts down, and waits up to one second for each to end before it goes on. A sweep caught in the middle of a pass, even one waiting on a merge validator's verdict, ends there, its merge and that merge's transaction with it, before the node's workers stop and its store begins to close, so the close does not wait out its timeout for the sweep and shutdown returns well inside it. A sweep still running when that second is up stays aborted and ends when the workers stop, before the store closes. The merges P2P's replication hands to the pool end as `defra.p2p.shutdown_merges` says.
+
 # `defra.commits`: Commit history queries beyond Go
 
 - **Parents:** ["defra"]
