@@ -23,8 +23,18 @@ def defaultLimit : Nat := 512
 -- The smallest chunk the schema accepts, in characters.
 def minChunkWidth : Nat := 64
 
--- The model limits compiled into the resolver for supported models.
-def knownLimit (provider model : String) : Option Nat :=
+-- The name an Ollama model is matched by: the part before its `:tag`, so
+-- `nomic-embed-text:latest` is `nomic-embed-text`. Other providers' names
+-- are matched whole.
+def baseName (provider model : String) : String :=
+  -- Only Ollama names carry a tag.
+  if provider = "ollama" then model.takeWhile (· ≠ ':') else model
+
+-- The model limits compiled into the resolver for supported models, looked
+-- up by the model's base name.
+def knownLimit (provider name : String) : Option Nat :=
+  -- Match on the name before any Ollama tag.
+  let model := baseName provider name
   -- OpenAI's current text embedding models all accept 8191 input tokens.
   if provider = "openai" ∧
       (model = "text-embedding-3-small" ∨
@@ -91,13 +101,26 @@ theorem override_takes_precedence {provider model : String} {n : Nat} (hn : 0 < 
 theorem known_model_is_derived :
     resolve "openai" "text-embedding-3-small" none = 8191 := by
   -- Evaluate the compiled provider/model table.
-  simp [resolve, knownLimit]
+  simp [resolve, knownLimit, baseName]
+
+-- Promise: an Ollama name whose part before the tag is a known model takes
+-- that model's limit (`nomic-embed-text:latest` cuts to `nomic-embed-text`;
+-- string cutting is stated as the hypothesis, the kernel does not run it).
+theorem tagged_ollama_model_is_derived (name : String)
+    (cut : name.takeWhile (· ≠ ':') = "nomic-embed-text") :
+    resolve "ollama" name none = 8192 := by
+  -- The base name is the known model, so the table answers.
+  have base : baseName "ollama" name = "nomic-embed-text" := by
+    simp only [baseName, if_pos rfl]
+    exact cut
+  simp only [resolve, knownLimit, base]
+  decide
 
 -- Promise: an unknown model falls back to the conservative default.
 theorem unknown_model_uses_default :
     resolve "other" "other" none = defaultLimit := by
   -- The compiled table has no entry, so `getD` takes the default.
-  simp [resolve, knownLimit, defaultLimit]
+  simp [resolve, knownLimit, baseName, defaultLimit]
 
 -- Promise: truncation returns no more bytes than the chosen limit.
 theorem truncate_bounded {α : Type} (size : α → Nat) :
