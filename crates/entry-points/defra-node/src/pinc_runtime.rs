@@ -60,6 +60,8 @@ where
     peer_config.strict_replicated_doc_access = strict_replicated_doc_access;
     peer_config.sync = config.sync.sync_config();
     peer_config.retry_schedule = retry_schedule.clone();
+    peer_config.replay_rate_limit_burst = config.sync.replay_rate_limit_burst;
+    peer_config.replay_rate_limit_rate = config.sync.replay_rate_limit_rate;
     peer_config.load_persisted_collections = config.load_persisted_collections;
     peer_config.rebroadcast_on_merge = config.rebroadcast_on_merge;
     let replicator_push_options = ReplicatorPushOptionsState::default();

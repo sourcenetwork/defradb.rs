@@ -1,12 +1,36 @@
-use db::merge::push_docs_replay::ReplayDocumentFailure;
+use db::merge::push_docs_common::load_latest_composite_head_cids;
 use db::merge::push_docs_replay::*;
 use p2p::message::PushLogReply;
 use p2p::transport::PeerId;
+use query::mutator::DocMutator;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
+
+async fn register_replay_failure<S>(
+    peerstore: &storage::stores::Peerstore<S>,
+    peer: &PeerId,
+    incarnation: u64,
+    doc_id: &str,
+    collection_id: &str,
+) -> OwnedReplayDocumentFailure
+where
+    S: storage::corekv::Store,
+{
+    let generation = peerstore
+        .observe_push_head_for_incarnation(peer.as_str(), doc_id, collection_id, incarnation)
+        .await
+        .unwrap()
+        .generation()
+        .expect("the replay registers its marker");
+    OwnedReplayDocumentFailure {
+        doc_id: doc_id.to_owned(),
+        collection_id: collection_id.to_owned(),
+        marker_generation: generation,
+    }
+}
 
 #[test]
 fn replay_push_gate_caps_concurrent_sends() {
@@ -301,24 +325,19 @@ fn unfinished_replay_uses_configured_schedule_and_marks_replicator_inactive() {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs();
-        persist_replay_failures(
-            &peerstore,
-            &peer,
-            incarnation.unwrap(),
-            &[ReplayDocumentFailure {
-                doc_id: "doc-1".to_string(),
-                collection_id: "collection".to_string(),
-            }],
-        )
-        .await
-        .unwrap();
+        let incarnation = incarnation.unwrap();
+        let failure =
+            register_replay_failure(&peerstore, &peer, incarnation, "doc-1", "collection").await;
+        persist_owned_replay_failures(&peerstore, &peer, incarnation, &[failure])
+            .await
+            .unwrap();
 
         assert_eq!(
             peerstore
                 .get_replicator_incarnation(peer.as_str())
                 .await
                 .unwrap(),
-            incarnation,
+            Some(incarnation),
             "deferring a replay must preserve the install incarnation"
         );
         let retries = peerstore.get_retry_documents(peer.as_str()).await.unwrap();
@@ -345,14 +364,14 @@ fn unfinished_replay_uses_configured_schedule_and_marks_replicator_inactive() {
 }
 
 #[test]
-fn stale_replay_does_not_mark_reconfigured_peer_inactive() {
+fn a_stale_replay_failure_does_not_refresh_a_reconfigured_peers_marker() {
     workers::block_on(async {
         let peerstore =
             storage::stores::Peerstore::new(Arc::new(storage::RegolithStore::in_memory().unwrap()));
-        let peer = PeerId::new("peer-reconfigured".to_owned());
-        let info = p2p::ReplicatorInfo::from_raw(peer.to_string(), vec!["old".into()], Vec::new());
+        let peer = PeerId::new("peer-replay-reconfigured".to_owned());
+        let old = p2p::ReplicatorInfo::from_raw(peer.to_string(), vec!["old".into()], Vec::new());
         peerstore
-            .create_replicator(peer.as_str(), &info.to_bytes().unwrap())
+            .create_replicator(peer.as_str(), &old.to_bytes().unwrap())
             .await
             .unwrap();
         let old_incarnation = peerstore
@@ -360,43 +379,314 @@ fn stale_replay_does_not_mark_reconfigured_peer_inactive() {
             .await
             .unwrap()
             .unwrap();
+        let replay_generation = peerstore
+            .observe_push_head_for_incarnation(peer.as_str(), "old-doc", "old", old_incarnation)
+            .await
+            .unwrap()
+            .generation()
+            .expect("the replay registers its marker");
+
         let replacement =
             p2p::ReplicatorInfo::from_raw(peer.to_string(), vec!["new".into()], Vec::new());
-        let replacement_bytes = replacement.to_bytes().unwrap();
         peerstore
-            .create_replicator(peer.as_str(), &replacement_bytes)
+            .create_replicator(peer.as_str(), &replacement.to_bytes().unwrap())
             .await
             .unwrap();
         let replacement_incarnation = peerstore
             .get_replicator_incarnation(peer.as_str())
             .await
+            .unwrap()
             .unwrap();
-        persist_replay_failures(
+        assert_ne!(replacement_incarnation, old_incarnation);
+        assert_eq!(
+            peerstore.get_retry_documents(peer.as_str()).await.unwrap()[0].generation,
+            replay_generation,
+            "the old replay marker is still present before its failure is recorded"
+        );
+
+        persist_owned_replay_failures(
             &peerstore,
             &peer,
             old_incarnation,
-            &[ReplayDocumentFailure {
+            &[OwnedReplayDocumentFailure {
                 doc_id: "old-doc".into(),
                 collection_id: "old".into(),
+                marker_generation: replay_generation,
             }],
         )
         .await
         .unwrap();
+
         assert_eq!(
+            peerstore.get_retry_documents(peer.as_str()).await.unwrap()[0].generation,
+            replay_generation,
+            "the replaced install's failure must not refresh the old marker"
+        );
+        let saved = peerstore
+            .get_replicator(peer.as_str())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            p2p::ReplicatorInfo::from_bytes(&saved).unwrap().status,
+            p2p::ReplicatorStatus::Active
+        );
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_live_acknowledgement_is_not_recreated_by_a_stale_replay() {
+    workers::block_on(async {
+        let peerstore =
+            storage::stores::Peerstore::new(Arc::new(storage::RegolithStore::in_memory().unwrap()));
+        let peer = PeerId::new("peer-live-ack".to_owned());
+        let info =
+            p2p::ReplicatorInfo::from_raw(peer.to_string(), vec!["notes".into()], Vec::new());
+        peerstore
+            .create_replicator(peer.as_str(), &info.to_bytes().unwrap())
+            .await
+            .unwrap();
+        let incarnation = peerstore
+            .get_replicator_incarnation(peer.as_str())
+            .await
+            .unwrap()
+            .unwrap();
+
+        let replay = peerstore
+            .observe_push_head_for_incarnation(peer.as_str(), "doc", "notes", incarnation)
+            .await
+            .unwrap();
+        let replay_generation = replay.generation().expect("replay registered");
+        let live_generation = peerstore
+            .observe_push_head_with_generation(peer.as_str(), "doc", "notes")
+            .await
+            .unwrap()
+            .expect("live head registered");
+        let live_heads = vec!["bafy-live-head".to_owned()];
+        assert!(
             peerstore
-                .get_replicator(peer.as_str())
+                .complete_retry_scope(
+                    peer.as_str(),
+                    "doc",
+                    "notes",
+                    false,
+                    live_generation,
+                    &live_heads,
+                )
+                .await
+                .unwrap(),
+            "the live push completes its own marker"
+        );
+
+        persist_owned_replay_failures(
+            &peerstore,
+            &peer,
+            incarnation,
+            &[OwnedReplayDocumentFailure {
+                doc_id: "doc".into(),
+                collection_id: "notes".into(),
+                marker_generation: replay_generation,
+            }],
+        )
+        .await
+        .unwrap();
+
+        assert!(
+            peerstore
+                .get_retry_documents(peer.as_str())
                 .await
                 .unwrap()
-                .unwrap()
-                .as_ref(),
-            replacement_bytes.as_slice()
+                .is_empty(),
+            "the acknowledged live push must not be deferred again"
         );
         assert_eq!(
             peerstore
-                .get_replicator_incarnation(peer.as_str())
+                .acknowledged_heads(peer.as_str(), "doc", false)
                 .await
                 .unwrap(),
-            replacement_incarnation
+            Some(live_heads),
+            "the stale replay keeps the live push's acknowledgement"
+        );
+        let saved = peerstore
+            .get_replicator(peer.as_str())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            p2p::ReplicatorInfo::from_bytes(&saved).unwrap().status,
+            p2p::ReplicatorStatus::Active
+        );
+    })
+    .unwrap()
+}
+
+#[mantra_macros::req_test("defra.net.push.replay_overlap_ack")]
+#[test]
+fn a_live_write_overlapping_initial_replay_is_not_deferred_after_ack() {
+    workers::block_on(async {
+        const COLLECTION: &str = "OverlapNote";
+        const SDL: &str = "type OverlapNote { body: String }";
+        const DOCUMENTS: usize = 3;
+
+        let db = Arc::new(
+            db::DB::from_arc(Arc::new(storage::RegolithStore::in_memory().unwrap())).unwrap(),
+        );
+        db.set_network(edge::testing::edge());
+        db.add_collection(&defra_core::RequestContext::ambient(), SDL)
+            .await
+            .unwrap();
+
+        let schema = db.get_collection(COLLECTION).unwrap().unwrap().schema_arc();
+        let collection_id = schema.collection_id.clone();
+        let mutator = db::AutoCommitMutator::new(db.clone());
+        let mut documents = Vec::new();
+        for index in 0..DOCUMENTS {
+            let mut doc = document::Document::new(schema.clone());
+            doc.set("body", format!("before-{index}")).unwrap();
+            let created = query::mutator::DocMutator::create(&mutator, COLLECTION, doc)
+                .await
+                .unwrap();
+            documents.push(created.doc_id.to_string());
+        }
+
+        let peer = PeerId::new("peer-replay-live-race".to_owned());
+        let peerstore = Arc::new(db.peerstore());
+        let info = p2p::ReplicatorInfo::from_raw(
+            peer.to_string(),
+            vec![collection_id.clone()],
+            Vec::new(),
+        );
+        peerstore
+            .create_replicator(peer.as_str(), &info.to_bytes().unwrap())
+            .await
+            .unwrap();
+        let incarnation = peerstore
+            .get_replicator_incarnation(peer.as_str())
+            .await
+            .unwrap()
+            .unwrap();
+
+        let live_write_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let delivered_heads = Arc::new(kovan::Atom::new(Vec::<String>::new()));
+        let overlap = {
+            let db = db.clone();
+            let peerstore = peerstore.clone();
+            let peer = peer.clone();
+            let live_write_done = live_write_done.clone();
+            let delivered_heads = delivered_heads.clone();
+            let collection_id = collection_id.clone();
+            let documents = documents.clone();
+            Arc::new(move |currently_sending: String| {
+                let db = db.clone();
+                let peerstore = peerstore.clone();
+                let peer = peer.clone();
+                let live_write_done = live_write_done.clone();
+                let delivered_heads = delivered_heads.clone();
+                let collection_id = collection_id.clone();
+                let documents = documents.clone();
+                Box::pin(async move {
+                    if live_write_done.swap(true, Ordering::SeqCst) {
+                        return;
+                    }
+
+                    // Update every document after the one already on the wire.
+                    // Their replay markers have not been registered yet, so the
+                    // replay must take its snapshot after registering each marker
+                    // instead of using the replay-wide snapshot.
+                    for doc_id in documents.iter().filter(|doc_id| **doc_id != currently_sending) {
+                        let mut doc = db::AutoCommitMutator::new(db.clone())
+                            .get_for_update(
+                                COLLECTION,
+                                &document::DocID::from_string(doc_id).unwrap(),
+                            )
+                            .await
+                            .unwrap()
+                            .unwrap();
+                        doc.set("body", "after").unwrap();
+                        db::AutoCommitMutator::new(db.clone())
+                            .update(
+                                COLLECTION,
+                                doc,
+                                rapidhash::RapidHashSet::from_iter(["body".to_string()]),
+                            )
+                            .await
+                            .unwrap();
+
+                        let txn = db.new_txn(true).await.unwrap();
+                        let systemstore = txn.systemstore().unwrap();
+                        let doc_short_id = db::docid::map::get_doc_ref(&systemstore, doc_id)
+                            .await
+                            .unwrap()
+                            .unwrap()
+                            .doc_short_id;
+                        let mut heads = load_latest_composite_head_cids(
+                            &txn.headstore().unwrap(),
+                            &txn.blockstore().unwrap(),
+                            doc_short_id,
+                        )
+                        .await;
+                        heads.sort_unstable();
+                        let acknowledged = heads.iter().map(ToString::to_string).collect::<Vec<_>>();
+                        let live_generation = peerstore
+                            .observe_push_head_with_generation(
+                                peer.as_str(),
+                                doc_id,
+                                &collection_id,
+                            )
+                            .await
+                            .unwrap()
+                            .expect("the live write registers its marker");
+                        peerstore
+                            .complete_retry_scope(
+                                peer.as_str(),
+                                doc_id,
+                                &collection_id,
+                                false,
+                                live_generation,
+                                &acknowledged,
+                            )
+                            .await
+                            .unwrap();
+                        delivered_heads.rcu(|all| {
+                            let mut all = all.clone();
+                            all.extend(acknowledged.iter().cloned());
+                            all
+                        });
+                    }
+                }) as futures::future::BoxFuture<'static, ()>
+            })
+        };
+        let (sent, received) = regolith::sync::bounded(64);
+        let transport = ConnectedPeerTransport::new("local", peer.as_str())
+            .with_replies(true, sent)
+            .with_reply_hook(overlap);
+        let started = Instant::now();
+
+        db::merge::push_existing_docs_with_config(
+            &transport,
+            &db,
+            None,
+            &peer,
+            &[COLLECTION.to_owned()],
+            &info,
+            db::merge::PushExistingDocsSeOptions::default(),
+            ReplayPushConfig {
+                install_incarnation: Some(incarnation),
+                max_concurrent_document_tasks: 1,
+                max_concurrent_outbound_pushes: 1,
+                ..Default::default()
+            },
+            &p2p::EqOnlyFilterMatcher,
+            &p2p::sync::HeadHintCarAuthority::default(),
+        )
+        .await
+        .unwrap();
+
+        assert!(live_write_done.load(Ordering::SeqCst));
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the replay must not leave the acknowledged write parked on the default retry"
         );
         assert!(
             peerstore
@@ -404,7 +694,29 @@ fn stale_replay_does_not_mark_reconfigured_peer_inactive() {
                 .await
                 .unwrap()
                 .is_empty(),
-            "a replay for the old install must leave no retry marker for its replacement"
+            "the stale replay must not recreate the marker the live ack cleared"
+        );
+
+        let delivered_heads = delivered_heads.load_clone();
+        assert!(!delivered_heads.is_empty());
+        let mut sent_cids = Vec::new();
+        while let Some(request) = received.try_recv() {
+            sent_cids.push(cid::Cid::try_from(request.cid.as_ref()).unwrap().to_string());
+        }
+        for head in delivered_heads {
+            assert!(
+                sent_cids.contains(&head),
+                "the replay used its stale snapshot and did not deliver acknowledged head {head}; sent={sent_cids:?}"
+            );
+        }
+        let saved = peerstore
+            .get_replicator(peer.as_str())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            p2p::ReplicatorInfo::from_bytes(&saved).unwrap().status,
+            p2p::ReplicatorStatus::Active
         );
     })
     .unwrap()
@@ -433,8 +745,14 @@ fn a_newer_marker_on_one_failed_document_does_not_stop_the_rest() {
             .await
             .unwrap()
             .unwrap();
+        let mut failures = Vec::new();
+        for doc_id in ["doc-1", "doc-2", "doc-3"] {
+            failures.push(
+                register_replay_failure(&peerstore, &peer, incarnation, doc_id, "notes").await,
+            );
+        }
         // The live push's marker carries a generation allocated after the
-        // replay's, so the replay's transaction finds a newer one holding it.
+        // replay's, so the replay's refresh finds a newer one holding it.
         let raw = storage::namespace::NamespacedStore::new(
             store.clone(),
             storage::namespace::Namespace::Peerstore,
@@ -448,14 +766,7 @@ fn a_newer_marker_on_one_failed_document_does_not_stop_the_rest() {
         .unwrap();
         txn.commit().await.unwrap();
 
-        let failures: Vec<_> = ["doc-1", "doc-2", "doc-3"]
-            .into_iter()
-            .map(|doc_id| ReplayDocumentFailure {
-                doc_id: doc_id.to_owned(),
-                collection_id: "notes".to_owned(),
-            })
-            .collect();
-        persist_replay_failures(&peerstore, &peer, incarnation, &failures)
+        persist_owned_replay_failures(&peerstore, &peer, incarnation, &failures)
             .await
             .unwrap();
 
@@ -471,8 +782,16 @@ fn a_newer_marker_on_one_failed_document_does_not_stop_the_rest() {
             Some(u64::MAX),
             "the newer marker stays"
         );
-        assert!(generation("doc-2").is_some(), "doc-2 lost its retry marker");
-        assert!(generation("doc-3").is_some(), "doc-3 lost its retry marker");
+        let refreshed_doc_2 = generation("doc-2").expect("doc-2 kept its retry marker");
+        let refreshed_doc_3 = generation("doc-3").expect("doc-3 kept its retry marker");
+        assert_ne!(
+            refreshed_doc_2, failures[1].marker_generation,
+            "doc-2's owned marker was refreshed"
+        );
+        assert_ne!(
+            refreshed_doc_3, failures[2].marker_generation,
+            "doc-3's owned marker was refreshed"
+        );
         let saved = peerstore
             .get_replicator(peer.as_str())
             .await
@@ -644,12 +963,17 @@ fn forgotten_peer_cannot_be_resurrected_by_unfinished_replay() {
             .unwrap();
         let persistence_peer = peer.clone();
         let persistence_store = storage::stores::Peerstore::new(store.clone());
-        let failures = [ReplayDocumentFailure {
-            doc_id: "doc-1".to_string(),
-            collection_id: "collection".to_string(),
-        }];
+        let failure = register_replay_failure(
+            &persistence_store,
+            &persistence_peer,
+            incarnation,
+            "doc-1",
+            "collection",
+        )
+        .await;
+        let failures = [failure];
         let (persisted, deleted) = futures::join!(
-            persist_replay_failures(
+            persist_owned_replay_failures(
                 &persistence_store,
                 &persistence_peer,
                 incarnation,
@@ -700,21 +1024,22 @@ fn a_first_replay_hint_seeds_the_missing_retry_schedule() {
             .await
             .unwrap();
 
-        persist_replay_failures(
+        let incarnation = peerstore
+            .get_replicator_incarnation(peer.as_str())
+            .await
+            .unwrap()
+            .unwrap();
+        let failure = register_replay_failure(
             &peerstore,
             &peer,
-            peerstore
-                .get_replicator_incarnation(peer.as_str())
-                .await
-                .unwrap()
-                .unwrap(),
-            &[ReplayDocumentFailure {
-                doc_id: "doc-seed".into(),
-                collection_id: "collection-seed".into(),
-            }],
+            incarnation,
+            "doc-seed",
+            "collection-seed",
         )
-        .await
-        .unwrap();
+        .await;
+        persist_owned_replay_failures(&peerstore, &peer, incarnation, &[failure])
+            .await
+            .unwrap();
         peerstore.activate_retry_peer(peer.as_str()).await.unwrap();
         let remaining = remaining_retry_after(&peerstore, &peer)
             .await
@@ -1228,19 +1553,13 @@ fn a_same_incarnation_rewrite_does_not_skip_the_inactive_flip() {
             .await
             .unwrap()
             .unwrap();
+        let failure =
+            register_replay_failure(&setup, &peer, incarnation, "doc-1", "collection").await;
 
         let peerstore = storage::stores::Peerstore::new(store.clone());
-        persist_replay_failures(
-            &peerstore,
-            &peer,
-            incarnation,
-            &[ReplayDocumentFailure {
-                doc_id: "doc-1".to_string(),
-                collection_id: "collection".to_string(),
-            }],
-        )
-        .await
-        .unwrap();
+        persist_owned_replay_failures(&peerstore, &peer, incarnation, &[failure])
+            .await
+            .unwrap();
 
         assert!(
             store.transactions.load(Ordering::SeqCst) >= 2,
