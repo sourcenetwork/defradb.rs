@@ -317,8 +317,7 @@ impl State {
             .slot(name)
             .map(|slot| slot.spec.clone())
             .unwrap_or_default();
-        self.start_node(name, spec);
-        Ok(())
+        self.start_stopped(name, spec)
     }
 
     /// The context a request runs in: inside transaction number `txn` when

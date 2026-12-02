@@ -106,8 +106,8 @@ fn a_transferred_document_is_its_new_owners_on_the_chain_after_its_creators_gran
             .await;
         assert!(
             matches!(
-                refused,
-                Err(defra_node::Error::Acp(acp::Error::NotOwner { .. }))
+                super::acp_refusal(&refused),
+                Some(acp::Error::NotOwner { .. })
             ),
             "{refused:?}"
         );

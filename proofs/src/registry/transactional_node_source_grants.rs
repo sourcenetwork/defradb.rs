@@ -49,4 +49,13 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary, Contract],
         bound_by: "crates/entry-points/defra-node/tests/unit/source_nac.rs source_admission_matches_executed_lean_model",
     },
+    Property {
+        family: "Transactional node source grants",
+        name: "INV_Atomic / INV_Independent / INV_Authority / INV_Registered",
+        axis: Tla,
+        anchor: "crates/database/db/src/document_projection.rs; crates/engine/query/src/txn/source_nac.rs",
+        model_ref: "MC_HostMutationProjection_{Green,Red_Atomic,Red_Authority,Red_Direct,Red_Other,Red_Owner,Red_Raw,Red_Replicated,Red_Schema}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
 ];

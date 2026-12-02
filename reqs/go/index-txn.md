@@ -279,22 +279,6 @@ After `CommitTransaction`, documents added, updated (by ID or filter), deleted, 
 
 Collection, view, lens and migration changes inside a transaction.
 
-# `go.txn.definitions.commit-visible`: Committed definition changes take effect
-
-- **Parents:** ["go.txn.definitions"]
-- **Go-Tests:** ["txn/add_collection_test.go::TestTxn_AddCollection_WithCommit_Succeeds", "txn/patch_collection_test.go::TestTxn_PatchCollection_WithCommit_Succeeds", "txn/set_active_collection_version_test.go::TestTxn_SetActiveCollectionVersion_WithCommit_Succeeds", "txn/add_view_test.go::TestTxn_AddView_WithCommit_Succeeds", "txn/refresh_view_test.go::TestTxn_RefreshView_WithCommit_Succeeds", "txn/add_lens_test.go::TestTxn_AddLens_WithCommit_Succeeds"]
-- **Scope:** "TestTxn_RefreshView_WithCommit_Succeeds: materialized views only"
-
-After commit, a collection added, a collection patch, `SetActiveCollectionVersion`, a view added or refreshed, and a lens added inside the transaction are in effect for later requests.
-
-# `go.txn.definitions.uncommitted-invisible`: Uncommitted definition changes do not take effect
-
-- **Parents:** ["go.txn.definitions"]
-- **Go-Tests:** ["txn/add_collection_test.go::TestTxn_AddCollection_WithoutCommit_EmptyResults", "txn/patch_collection_test.go::TestTxn_PatchCollection_WithoutCommit_PatchNotApplied", "txn/set_active_collection_version_test.go::TestTxn_SetActiveCollectionVersion_WithoutCommit_VersionNotChanged", "txn/add_view_test.go::TestTxn_AddView_WithoutCommit_Fails", "txn/add_lens_test.go::TestTxn_AddLens_WithoutCommit_Fails", "txn/set_migration_test.go::TestTxn_SetMigration_WithoutCommit_Succeeds"]
-- **Scope:** "database types: badger file, badger in-memory, defra in-memory (not leveldb, Go issue #4442)"
-
-Without commit, a collection added in a transaction is not listed outside it, a patched field fails with `Cannot query field "name" on type "Users".`, an unswitched version field fails with `Cannot query field "email" on type "Users".`, a view fails with `Cannot query field "UserView" on type "Query".`, a lens fails with `lens CID not found`, and a migration set in the transaction is not applied (field reads null).
-
 # `go.txn.indexes`: Index operations in transactions
 
 - **Parents:** ["go.txn"]

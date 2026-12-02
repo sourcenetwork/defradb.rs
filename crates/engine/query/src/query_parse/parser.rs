@@ -116,13 +116,14 @@ pub struct ExcludedMutation {
 }
 
 /// Type alias for fragment definitions map
-pub(super) type FragmentMap<'a> = RapidHashMap<String, &'a FragmentDefinition<'a, String>>;
+pub(super) type FragmentMap<'document, 'source> =
+    RapidHashMap<String, &'document FragmentDefinition<'source, String>>;
 
 /// Parse a selection into Select operations, handling fragments.
-fn parse_selection_to_selects<'a>(
-    selection: &'a Selection<'a, String>,
+fn parse_selection_to_selects<'source>(
+    selection: &Selection<'source, String>,
     variables: Option<&RapidHashMap<String, JsonValue>>,
-    fragments: &FragmentMap<'a>,
+    fragments: &FragmentMap<'_, 'source>,
     selects: &mut Vec<Select>,
     visiting: &mut FragmentPath,
 ) -> Result<()> {
@@ -253,10 +254,10 @@ struct MutationFields {
 
 /// Parse `selection` into `fields`; with `included` false, an enclosing
 /// directive already left it out.
-fn parse_selection_to_mutations<'a>(
-    selection: &'a Selection<'a, String>,
+fn parse_selection_to_mutations<'source>(
+    selection: &Selection<'source, String>,
     variables: Option<&RapidHashMap<String, JsonValue>>,
-    fragments: &FragmentMap<'a>,
+    fragments: &FragmentMap<'_, 'source>,
     fields: &mut MutationFields,
     included: bool,
     visiting: &mut FragmentPath,
@@ -482,14 +483,33 @@ pub fn parse_request_with_limits(
     operation_name: Option<&str>,
     limits: QueryLimits,
 ) -> Result<ParsedOperation> {
-    let mut doc: Document<'_, String> = graphql_parser::parse_query(query).map_err(|e| {
+    parse_request_document(
+        parse_document(query)?,
+        query,
+        variables,
+        operation_name,
+        limits,
+    )
+}
+
+pub(crate) fn parse_document(query: &str) -> Result<Document<'_, String>> {
+    graphql_parser::parse_query(query).map_err(|e| {
         let msg = e.to_string();
         if msg.contains("Parse error at") {
             QueryError::parse(format!("Syntax Error GraphQL: {}", msg))
         } else {
             QueryError::parse(msg)
         }
-    })?;
+    })
+}
+
+pub(crate) fn parse_request_document(
+    mut doc: Document<'_, String>,
+    query: &str,
+    variables: Option<&RapidHashMap<String, JsonValue>>,
+    operation_name: Option<&str>,
+    limits: QueryLimits,
+) -> Result<ParsedOperation> {
     super::fragment_cycles::check_fragment_cycles(&doc.definitions)?;
     super::variables::omit_unset_variables(&mut doc, variables, operation_name);
 
@@ -769,10 +789,10 @@ fn apply_limit_to_filter(filter: &mut crate::mapper::Filter, limits: QueryLimits
 }
 
 /// Parse a single GraphQL field into a Select operation.
-pub(super) fn parse_field_to_select(
-    field: &Field<'_, String>,
+pub(super) fn parse_field_to_select<'source>(
+    field: &Field<'source, String>,
     variables: Option<&RapidHashMap<String, JsonValue>>,
-    fragments: &FragmentMap<'_>,
+    fragments: &FragmentMap<'_, 'source>,
     visiting: &mut FragmentPath,
 ) -> Result<Select> {
     let (collection_name, is_encrypted) = if field.name.starts_with("encrypted_") {
@@ -1052,11 +1072,11 @@ fn push_unique(
 }
 
 /// Parse a selection set into fields and document mapping.
-pub(super) fn parse_selection_set(
-    selection_set: &SelectionSet<'_, String>,
+pub(super) fn parse_selection_set<'source>(
+    selection_set: &SelectionSet<'source, String>,
     _collection_name: &str,
     variables: Option<&RapidHashMap<String, JsonValue>>,
-    fragments: &FragmentMap<'_>,
+    fragments: &FragmentMap<'_, 'source>,
     visiting: &mut FragmentPath,
 ) -> Result<(Vec<Requestable>, DocumentMapping)> {
     let mut fields = Vec::new();

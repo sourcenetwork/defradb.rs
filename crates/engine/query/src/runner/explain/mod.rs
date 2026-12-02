@@ -64,6 +64,26 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         variables: Option<&RapidHashMap<String, JsonValue>>,
         warnings: &mut Vec<GqlWarning>,
     ) -> Result<JsonValue> {
+        self.explain_query_with_fetcher(
+            query,
+            caller_identity,
+            explain_type,
+            variables,
+            warnings,
+            self.fetcher.as_ref(),
+        )
+        .await
+    }
+
+    pub(crate) async fn explain_query_with_fetcher(
+        &self,
+        query: &str,
+        caller_identity: Option<Did>,
+        explain_type: ExplainType,
+        variables: Option<&RapidHashMap<String, JsonValue>>,
+        warnings: &mut Vec<GqlWarning>,
+        fetcher: &dyn DocFetcher,
+    ) -> Result<JsonValue> {
         match explain_type {
             ExplainType::Simple | ExplainType::Debug => {
                 // Simple and Debug modes: explain without execution
@@ -108,7 +128,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             }
             ExplainType::Execute => {
                 // Execute mode: run the query and collect metrics
-                self.execute_explain_with_vars(query, caller_identity, variables, warnings)
+                self.execute_explain_with_vars(query, caller_identity, variables, warnings, fetcher)
                     .await
             }
         }

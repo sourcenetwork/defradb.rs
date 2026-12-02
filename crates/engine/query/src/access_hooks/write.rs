@@ -12,8 +12,12 @@ pub struct WriteRequest<'a> {
     pub identity: Option<&'a Did>,
     pub collection: &'a CollectionVersion,
     pub kind: MutationType,
+    /// Effective truncate selection, including docID constraints; None selects all.
+    /// Only populated for truncate. Truncate has no resolved IDs or input maps.
+    pub truncate_filter: Option<&'a crate::mapper::Filter>,
     /// Targets of an update, upsert or delete, resolved from IDs or filter.
-    /// Empty for a create, whose document IDs derive from blocks not yet built.
+    /// Empty for a create, whose document IDs derive from blocks not yet built,
+    /// and for truncate, whose selection is carried in `truncate_filter`.
     pub doc_ids: &'a [String],
     pub create_input: &'a [RapidHashMap<String, JsonValue>],
     pub update_input: &'a RapidHashMap<String, JsonValue>,
@@ -43,6 +47,8 @@ pub(crate) struct WriteValidationInput {
     #[serde(with = "super::collection_input")]
     pub collection: CollectionVersion,
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncate_filter: Option<(serde_json::Map<String, JsonValue>, usize)>,
     pub doc_ids: Vec<String>,
     pub create_input: Vec<RapidHashMap<String, JsonValue>>,
     pub update_input: RapidHashMap<String, JsonValue>,
@@ -75,6 +81,7 @@ mod retry_tests {
             identity: None,
             collection: CollectionVersion::new("Users", "same-version", "users", vec![]),
             kind: "update".to_string(),
+            truncate_filter: None,
             doc_ids: vec!["doc-1".to_string()],
             create_input: vec![],
             update_input: RapidHashMap::default(),
@@ -92,5 +99,27 @@ mod retry_tests {
         let changed_schema_key = first.prepared_request().unwrap();
 
         assert_ne!(first_key, changed_schema_key);
+        first.truncate_filter = Some((
+            serde_json::json!({"body": {"_eq": "first"}})
+                .as_object()
+                .unwrap()
+                .clone(),
+            12,
+        ));
+        let filtered_key = first.prepared_request().unwrap();
+        let restored: WriteValidationInput =
+            serde_json::from_slice(filtered_key.exact_request()).unwrap();
+        assert_eq!(restored.truncate_filter, first.truncate_filter);
+        first.truncate_filter = Some((
+            serde_json::json!({"body": {"_eq": "second"}})
+                .as_object()
+                .unwrap()
+                .clone(),
+            12,
+        ));
+        assert_ne!(filtered_key, first.prepared_request().unwrap());
+        let second_key = first.prepared_request().unwrap();
+        first.truncate_filter.as_mut().unwrap().1 = 24;
+        assert_ne!(second_key, first.prepared_request().unwrap());
     }
 }

@@ -9,7 +9,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_ResidentWithinBudget / INV_ShareBound / LIVE_HealthyHandled / LIVE_WaitEnds",
         axis: Tla,
         anchor: "crates/database/pinc/src/serve.rs Node::serve_stream, Node::admit; crates/database/pinc/src/inbound_budget.rs InboundBudget::admit, InboundBudget::peer_share, InboundDeadlines::body; crates/database/p2p/src/sync/dispatch_queue.rs dispatch_queue; crates/database/p2p/src/sync/event_dispatcher.rs run_event_dispatcher",
-        model_ref: "MC_InboundAdmission_Green.cfg",
+        model_ref: "MC_InboundAdmission_{Green,Red_IdleOnly,Red_NoDeadline,Red_NoReadDeadline,Red_NoShare,Red_PerConnection,Red_ReadFirst,Red_ReleaseOnQueue,Red_SharedBudget,Red_SharedDrain}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },

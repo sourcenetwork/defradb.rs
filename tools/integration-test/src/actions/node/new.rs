@@ -42,6 +42,9 @@ pub struct NewNode {
     pub network: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_identity_seed: Option<u64>,
+    /// The identity the query runner uses when a request carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_identity_seed: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub enable_signing: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -96,6 +99,13 @@ pub struct NewNode {
     /// collection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refuse_reads: Option<String>,
+    /// Install an in-process validator that accepts (`true`) or refuses (`false`)
+    /// truncate requests. `None` leaves truncate without a validator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept_truncate: Option<bool>,
+    /// Expected truncate filter conditions, in callback order; `null` means no filter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected_truncate_filters: Vec<Value>,
     /// A Rust node that takes its node identity from the process's signing
     /// registry, where the test registers it first as an FFI host does,
     /// rather than loading it from a key it is given.
@@ -174,6 +184,8 @@ impl Op for NewNode {
         probe.database_dir = None;
         probe.admission = None;
         probe.refuse_reads = None;
+        probe.accept_truncate = None;
+        probe.expected_truncate_filters.clear();
         probe.registered_identity = false;
         probe.without_node_identity = false;
         probe.go_config = None;
@@ -183,6 +195,7 @@ impl Op for NewNode {
         probe.start_args = Vec::new();
         probe.commit_fault = false;
         probe.node_identity_seed = None;
+        probe.default_identity_seed = None;
         probe.enable_signing = false;
         probe.key_type = None;
         probe.with_identity = false;
@@ -226,8 +239,22 @@ impl Op for NewNode {
                 state.client_type()
             )));
         }
+        if self.default_identity_seed.is_some() && state.client_type() == ClientType::GoHttp {
+            return Err(Failure::unsupported(format!(
+                "{} argument defaultIdentitySeed under {:?}",
+                Self::name(),
+                state.client_type()
+            )));
+        }
         self.check_own_process(state.client_type())?;
         self.check_refuse_reads(state.client_type())?;
+        let client = state.client_type();
+        if self.accept_truncate.is_some() && client != ClientType::InProcess {
+            return Err(Failure::unsupported(format!(
+                "{} argument acceptTruncate under {client:?}",
+                Self::name()
+            )));
+        }
         let max_txn_retries = self.max_txn_retries(state.client_type())?;
         if self.query_timeout_secs.is_some() && state.client_type() == ClientType::GoHttp {
             return Err(Failure::unsupported(format!(
@@ -284,7 +311,10 @@ impl Op for NewNode {
             go_datastore: self.go_datastore,
             admission: self.admission.clone(),
             refused_reads: self.refuse_reads.clone(),
+            accept_truncate: self.accept_truncate,
+            expected_truncate_filters: self.expected_truncate_filters.clone(),
             node_identity,
+            default_identity: self.default_identity_seed,
             registered_identity,
             go_index: Some(go_index),
             signing,
