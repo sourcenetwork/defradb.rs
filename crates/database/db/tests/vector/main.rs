@@ -9,6 +9,7 @@ mod diskann_shared_quantizer;
 mod diskann_streaming;
 mod diskann_write_cost;
 mod edge_selection;
+mod hnsw_breadth;
 mod ivf_real_corpus;
 mod ivfflat_engine;
 mod ivfflat_exactness;
