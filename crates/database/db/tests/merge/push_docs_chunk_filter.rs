@@ -28,8 +28,9 @@ const ABSENT_PARENT: &str = "bae-00000000-0000-0000-0000-000000000000";
 const REQUEST_CAPACITY: usize = 32;
 /// Paragraphs of 64 characters or less, so each is a chunk of its own.
 const PARAGRAPHS: [&str; 3] = ["First paragraph.", "Second paragraph.", "Third paragraph."];
-/// Two articles, each checked once as itself and once for all its chunks.
-const FILTER_CHECKS_FOR_TWO_ARTICLES: usize = 4;
+/// Two articles, each checked once as itself and once for all its chunks; the
+/// matching one is checked again at the snapshot its heads are read from.
+const FILTER_CHECKS_FOR_TWO_ARTICLES: usize = 5;
 
 struct Node {
     db: Arc<DB<RegolithStore>>,

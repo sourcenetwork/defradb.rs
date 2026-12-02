@@ -44,6 +44,8 @@ pub struct NodeSpec {
     pub default_identity: Option<u64>,
     /// The node's admission limits, if not the defaults.
     pub admission: Option<crate::actions::AdmissionSpec>,
+    /// The node's initial-replay pacing, if not the default.
+    pub replay_pacing: Option<crate::actions::ReplayPacing>,
     /// The collection whose reads the node's app read validator refuses; the
     /// node runs its transport so it can install the read hooks.
     pub refused_reads: Option<String>,
@@ -95,6 +97,8 @@ pub struct NodeSpec {
     /// The gate the node's index backfills pass before each batch; it lives
     /// across a restart, as Go's package-level hook does.
     pub index_gate: Option<Arc<crate::index_gate::TestIndexGate>>,
+    /// The gate for a scenario that lists a running collection action.
+    pub(crate) action_gate: Option<Arc<crate::action_gate::TestActionGate>>,
     /// Documents an index backfill may index in one transaction.
     pub backfill_batch_docs: Option<usize>,
     /// The gate explicit commits pass before they begin, for a real-node
@@ -120,12 +124,13 @@ pub struct NodeSpec {
 }
 
 impl NodeSpec {
-    /// Admission limits, a loaded Go config, a refused-reads hook, a write
+    /// Admission limits, replay pacing, a loaded Go config, a refused-reads hook, a write
     /// validator, a Badger datastore, a relaying hub, a pinc bind and
     /// bootstrap peers are a Rust node's options: under go-http such a node
     /// is a Rust node reached over HTTP, as rust-http does.
     pub fn needs_rust_node(&self) -> bool {
         self.admission.is_some()
+            || self.replay_pacing.is_some()
             || self.go_config
             || self.go_datastore
             || self.refused_reads.is_some()
@@ -227,7 +232,12 @@ impl TestNode {
                 Ok(Self::new(None, Some(url), spec, Some(node), Vec::new()))
             }
             ClientType::GoHttp => {
-                let binary = go_binary().unwrap_or_else(|error| panic!("{error}"));
+                let binary = if spec.action_gate.is_some() {
+                    crate::client_type::go_action_gate_binary()
+                        .map_err(|error| error.to_string())?
+                } else {
+                    go_binary().unwrap_or_else(|error| panic!("{error}"))
+                };
                 let options = GoOptions {
                     p2p: spec.network.then_some(listen),
                     dir: spec.dir.as_ref().map(|dir| dir.path().to_owned()),
@@ -238,6 +248,11 @@ impl TestNode {
                     node_key: go_node_key(&spec),
                     signing: spec.signing.is_some(),
                     se_key: spec.se_key,
+                    action_gate_dir: spec
+                        .action_gate
+                        .as_deref()
+                        .and_then(crate::action_gate::TestActionGate::go_dir)
+                        .map(std::path::Path::to_owned),
                 };
                 let node = GoNode::start(&binary, &options).map_err(|error| error.to_string())?;
                 let url = node.api_url().to_owned();
@@ -305,8 +320,8 @@ impl TestNode {
         }
     }
 
-    /// Start recording the node's update, merge, topic, peer disconnection
-    /// and peer exchange events.
+    /// Start recording the node's update, merge, topic, peer disconnection,
+    /// peer exchange and replicator replay completion events.
     pub fn watch(&self) -> Result<(), String> {
         let node = self
             .embedded
@@ -320,6 +335,7 @@ impl TestNode {
             EventName::P2PGossipHeadDropped,
             EventName::SEArtifactReceived,
             EventName::PeersLearned,
+            EventName::ReplicatorCompleted,
         ]);
         self.events
             .store(Some(Arc::new(Events::new(subscription.into_receiver()))));
@@ -479,6 +495,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
     if let Some(url) = &spec.embedding_url {
         builder = builder.with_embedding_url(url.clone());
     }
+    if let Some(gate) = &spec.action_gate {
+        builder = builder.with_action_start_gate(gate.clone());
+    }
     if let Some(gate) = &spec.index_gate {
         builder = builder.with_index_build_gate(gate.clone());
     }
@@ -568,6 +587,10 @@ fn pinc_transport(
         if let Some(max) = limits.max_doc_sync_request_doc_ids {
             config.sync.max_doc_sync_request_doc_ids = max;
         }
+    }
+    if let Some(pacing) = &spec.replay_pacing {
+        config.sync.replay_rate_limit_burst = pacing.burst;
+        config.sync.replay_rate_limit_rate = pacing.rate;
     }
     builder.with_pinc(config)
 }
@@ -716,6 +739,9 @@ struct EventLog {
     /// The peers whose lists the node read and settled the dials of, not yet
     /// awaited, oldest first.
     peers_learned: VecDeque<String>,
+    /// The replicators whose initial replay finished, not yet awaited,
+    /// oldest first.
+    replicators_completed: VecDeque<String>,
     /// Every document a searchable-encryption artifact arrived for.
     se_synced: RapidHashSet<String>,
     /// The field blocks each local update's head links to, by head: field
@@ -795,6 +821,9 @@ impl Events {
             }),
             MessageData::PeersLearned(event) => {
                 self.update(|log| log.peers_learned.push_back(event.peer_id))
+            }
+            MessageData::ReplicatorCompletedWithData(event) => {
+                self.update(|log| log.replicators_completed.push_back(event.peer_id))
             }
             _ => {}
         }
@@ -945,6 +974,24 @@ impl Events {
             self.receive(left)
                 .await
                 .map_err(|reason| format!("no peer list learned from {peers:?}: {reason}"))?;
+        }
+    }
+
+    /// Wait until the initial replay to replicator `peer` finished,
+    /// consuming that completion.
+    pub async fn replicator_completed(&self, peer: &str, deadline: Duration) -> Result<(), String> {
+        let end = std::time::Instant::now() + deadline;
+        loop {
+            let mut log = self.log.load_clone();
+            if let Some(at) = log.replicators_completed.iter().position(|id| id == peer) {
+                log.replicators_completed.remove(at);
+                self.log.store(log);
+                return Ok(());
+            }
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            self.receive(left)
+                .await
+                .map_err(|reason| format!("replay to {peer} did not finish: {reason}"))?;
         }
     }
 

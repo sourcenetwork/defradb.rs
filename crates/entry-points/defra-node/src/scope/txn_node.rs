@@ -127,6 +127,18 @@ impl<'n> TxnNode<'n> {
         }
     }
 
+    /// This scope's requests tagged with `origin` instead, or with none for
+    /// `None`. See [`Node::with_origin`].
+    pub fn with_origin<O>(self, origin: O) -> Self
+    where
+        O: Into<Option<String>>,
+    {
+        Self {
+            scope: self.scope.with_origin(origin.into()),
+            ..self
+        }
+    }
+
     /// The node acting for `actor`, an identity the embedding process has
     /// authenticated, in this transaction: the transaction stays the node's,
     /// checked as the node's principal, while native NAC and DAC check

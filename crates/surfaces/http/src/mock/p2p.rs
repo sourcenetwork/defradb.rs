@@ -41,8 +41,11 @@ impl MockP2POperations {
     /// Create a new mock P2P operations instance.
     pub fn new() -> Self {
         Self {
-            peer_id: "12D3KooWMockPeerId123456789".to_string(),
-            addresses: vec!["/ip4/127.0.0.1/tcp/9000".to_string()],
+            peer_id: "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025".to_string(),
+            addresses: vec![
+                "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025@127.0.0.1:9000"
+                    .to_string(),
+            ],
             peers: Arc::new(Atom::new(vec![])),
             replicators: Arc::new(Atom::new(vec![])),
             collections: Arc::new(Atom::new(vec![])),
@@ -59,7 +62,9 @@ impl MockP2POperations {
     pub fn with_replicator(self, collections: Vec<String>, address: Option<String>) -> Self {
         update_vec(&self.replicators, |replicators| {
             replicators.push(ReplicatorInfo {
-                id: Some("12D3KooWReplicator".to_string()),
+                id: Some(
+                    "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a".to_string(),
+                ),
                 collections: collections.clone(),
                 addresses: address.clone().into_iter().collect(),
                 status: Some(0),
@@ -75,6 +80,11 @@ impl MockP2POperations {
         self.collections.store(collections);
         self
     }
+}
+
+/// The peer id a pinc address names: `<peer id>` or `<peer id>@<ip>:<port>`.
+fn peer_id_of(addr: &str) -> &str {
+    addr.split_once('@').map_or(addr, |(peer_id, _)| peer_id)
 }
 
 #[async_trait]
@@ -108,23 +118,14 @@ impl P2POperations for MockP2POperations {
     }
 
     async fn connect_peer(&self, addr: &str) -> P2PResult<()> {
-        // Extract a mock peer ID from the address
-        let peer_id = if addr.contains("/p2p/") {
-            addr.split("/p2p/").last().unwrap_or("unknown").to_string()
-        } else {
-            format!("peer-{}", addr.len())
-        };
-        update_vec(&self.peers, |peers| peers.push(peer_id.clone()));
+        let peer_id = peer_id_of(addr);
+        update_vec(&self.peers, |peers| peers.push(peer_id.to_string()));
         Ok(())
     }
 
     async fn disconnect_peer(&self, addr: &str) -> P2PResult<()> {
-        let peer_id = if addr.contains("/p2p/") {
-            addr.split("/p2p/").last().unwrap_or("unknown").to_string()
-        } else {
-            format!("peer-{}", addr.len())
-        };
-        update_vec(&self.peers, |peers| peers.retain(|p| p != &peer_id));
+        let peer_id = peer_id_of(addr);
+        update_vec(&self.peers, |peers| peers.retain(|p| p != peer_id));
         Ok(())
     }
 
@@ -146,7 +147,9 @@ impl P2POperations for MockP2POperations {
     ) -> P2PResult<()> {
         update_vec(&self.replicators, |replicators| {
             replicators.push(ReplicatorInfo {
-                id: Some("12D3KooWNewReplicator".to_string()),
+                id: Some(
+                    "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c".to_string(),
+                ),
                 collections: collections.clone(),
                 addresses: addr.map(|s| vec![s.to_string()]).unwrap_or_default(),
                 status: Some(0),

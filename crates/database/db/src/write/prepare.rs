@@ -7,6 +7,10 @@ use storage::corekv::Store;
 use crate::{block::builder::DocRef, database::DB};
 use defra_core::encryption::EncryptionConfig;
 
+mod embedding_batches;
+
+use embedding_batches::resolve_embeddings;
+
 #[derive(serde::Deserialize)]
 struct PreparedProjectionStage(
     String,
@@ -613,44 +617,6 @@ where
             answer.ok_or_else(|| {
                 query::error::QueryError::execution("an external input went unanswered")
             })
-        })
-        .collect()
-}
-
-/// Every embedding of a wave through the database's embedding service:
-/// each text once, from the cache when it holds it, all in flight at once.
-async fn resolve_embeddings<S>(
-    db: &DB<S>,
-    requests: &[&query::prepared::PreparedInputRequest],
-) -> query::error::Result<Vec<Arc<[u8]>>>
-where
-    S: Store + 'static,
-{
-    if requests.is_empty() {
-        return Ok(Vec::new());
-    }
-    let keys = requests
-        .iter()
-        .map(|request| {
-            crate::search::embedding::EmbeddingInput::decode(request.exact_request())
-                .map(crate::remote_inputs::Embedding::new)
-                .map_err(|error| {
-                    query::error::QueryError::execution(format!("embedding error: {error}"))
-                })
-        })
-        .collect::<query::error::Result<Vec<_>>>()?;
-    db.remote_inputs()
-        .embeddings()
-        .get_many(keys)
-        .await
-        .into_iter()
-        .map(|vector| {
-            let vector = vector.map_err(|error| {
-                query::error::QueryError::execution(format!("embedding error: {error}"))
-            })?;
-            serde_json::to_vec(&*vector)
-                .map(Arc::from)
-                .map_err(|error| query::error::QueryError::execution(error.to_string()))
         })
         .collect()
 }

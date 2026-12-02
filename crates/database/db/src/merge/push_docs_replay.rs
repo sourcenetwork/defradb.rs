@@ -55,10 +55,13 @@ pub struct ReplayPushConfig {
     pub send_timeout: Duration,
 }
 
+/// A replay failure that still owns the marker generation it registered.
+/// A live write that supersedes or clears that marker owns the document now.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReplayDocumentFailure {
+pub struct OwnedReplayDocumentFailure {
     pub doc_id: String,
     pub collection_id: String,
+    pub marker_generation: u64,
 }
 
 /// Persist the receiver hint before crossing the legacy string error boundary.
@@ -112,34 +115,35 @@ pub async fn check_retry_admission<S: storage::corekv::Store + 'static>(
     }
 }
 
-/// Persist documents that did not finish their initial replay so the normal
-/// retry sweep owns them after the bounded attempt. Peer existence, the
-/// install's incarnation and each marker write are validated together by
-/// Peerstore transactions: a replay outlived by its install (the peer was
-/// removed or rewritten) leaves its documents to the new install.
-pub async fn persist_replay_failures<S: storage::corekv::Store>(
+/// Persist failures only while each replay still owns its marker generation.
+///
+/// A live write can supersede a replay marker and acknowledge the newer head
+/// before the replay notices that its attempted heads are stale. Refreshing
+/// the replay generation then finds no marker to own and leaves the document
+/// to the live push instead of recreating a delayed retry.
+pub async fn persist_owned_replay_failures<S: storage::corekv::Store>(
     peerstore: &storage::stores::Peerstore<S>,
     peer_id: &PeerId,
     install_incarnation: u64,
-    failures: &[ReplayDocumentFailure],
+    failures: &[OwnedReplayDocumentFailure],
 ) -> Result<(), String> {
     if failures.is_empty() {
         return Ok(());
     }
 
+    let mut persisted = 0usize;
     for failure in failures {
         let retry_info = storage::stores::RetryInfo::new_initial()
             .to_bytes()
             .map_err(|error| format!("failed to serialize replay retry state: {error}"))?;
-        // Initial replay resolves the current document heads again on retry,
-        // so this is deliberately a scope marker without a payload CID.
-        let recorded = peerstore
-            .record_push_failure_for_incarnation(
+        let refreshed = peerstore
+            .refresh_replay_failure_with_generation(
                 peer_id.as_str(),
+                install_incarnation,
                 &failure.doc_id,
                 &failure.collection_id,
+                failure.marker_generation,
                 &retry_info,
-                install_incarnation,
             )
             .await
             .map_err(|error| {
@@ -148,25 +152,22 @@ pub async fn persist_replay_failures<S: storage::corekv::Store>(
                     failure.doc_id
                 )
             })?;
-        // A newer marker already holding this document leaves the install
-        // current: the next failure is still recorded. Only a replaced install
-        // stops the replay's writes.
-        if recorded == storage::stores::peerstore::ReplayMarkerWrite::InstallReplaced {
+        if refreshed.is_some() {
+            persisted += 1;
+        } else {
             tracing::debug!(
                 peer_id = %peer_id,
-                install_incarnation,
-                "Replay outlived its install; leaving its unfinished documents to the current one"
+                doc_id = %failure.doc_id,
+                marker_generation = failure.marker_generation,
+                "Replay marker was superseded or cleared; a live push owns the document"
             );
-            return Ok(());
         }
     }
 
-    // Match the live-push failure recorder's observable state. Retry records
-    // remain authoritative even if legacy/invalid replicator bytes prevent the
-    // status update. The row is read, flipped and written in one peerstore
-    // transaction fenced by the install's incarnation (`ReplicatorIncarnation.tla`
-    // ReplayFlip), so a same-incarnation rewrite that commits first is flipped
-    // on top of rather than skipped.
+    if persisted == 0 {
+        return Ok(());
+    }
+
     let flip = peerstore
         .update_replicator_for_incarnation(
             peer_id.as_str(),
@@ -199,7 +200,7 @@ pub async fn persist_replay_failures<S: storage::corekv::Store>(
 
     tracing::warn!(
         peer_id = %peer_id,
-        failure_count = failures.len(),
+        failure_count = persisted,
         "Initial replay left unfinished documents; deferred them to persisted retry"
     );
     Ok(())

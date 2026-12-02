@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use serde_json::Value;
+use vera_jsonrpc::LocalRpc;
 
 use crate::deadline::bounded;
 use crate::error::{EmbeddedError, Failure};
@@ -22,12 +23,29 @@ pub(crate) async fn call(
     max_bytes: usize,
     deadline: Duration,
 ) -> Result<Value, Failure> {
-    let params = positional(method, params).map_err(Failure::Channel)?;
-    let Some(rpc) = transport.rpc.rpc() else {
-        return Err(Failure::Channel(EmbeddedError::Stopped {
+    let rpc = linked(transport, method)?;
+    call_on(transport, &rpc, method, params, max_bytes, deadline).await
+}
+
+/// The method table the transport's link reaches, unless the link is closed.
+pub(crate) fn linked(transport: &EmbeddedTransport, method: &str) -> Result<LocalRpc, Failure> {
+    transport.rpc.rpc().ok_or_else(|| {
+        Failure::Channel(EmbeddedError::Stopped {
             method: method.to_owned(),
-        }));
-    };
+        })
+    })
+}
+
+/// [`call`] on `rpc`, the method table [`linked`] returned.
+pub(crate) async fn call_on(
+    transport: &EmbeddedTransport,
+    rpc: &LocalRpc,
+    method: &str,
+    params: Value,
+    max_bytes: usize,
+    deadline: Duration,
+) -> Result<Value, Failure> {
+    let params = positional(method, params).map_err(Failure::Channel)?;
     let answer = rpc.request_raw(method, params);
     let result = bounded(&transport.edge, method, deadline, answer)
         .await?

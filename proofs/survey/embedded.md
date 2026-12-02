@@ -2,23 +2,27 @@
 
 ## Purpose
 Node-assembly / wiring layer. `assemble` composes an `Node` from
-components owned by other crates: transport (libp2p / iroh), `SyncCoordinator`,
+components owned by other crates: transport (pinc), `SyncCoordinator`,
 merge handler, document-ACP + NAC, KMS transport, SE query transport, and the
 replicator-retry loops. The crate is the embedded-node equivalent of the CLI's
 `P2PSetup` — it owns no protocol, only the graph of `Arc<dyn Trait>` objects and
 the spawn/shutdown lifecycle.
 
 ## State machines
-- **Node lifecycle / shutdown ordering** (`managed_p2p.rs` `ShutdownHandle`): coordinator
-  shutdown -> abort background tasks -> transport shutdown -> clear identity store.
-  Plain teardown; no concurrency invariant beyond ordering.
-- **Replicator retry pass** (`p2p_runtime.rs` retry pass): per-peer
-  `Active`/`Inactive` status + `RetryInfo` backoff `bump`/`is_due`, driven by a 2s
-  ticker and an on-demand FFI trigger. This is orchestration of state owned by
-  `defra-p2p-adapter` (`set_persisted_replicator_status`) and `storage` (`RetryInfo`).
-- **Event fan-out** (`spawn_*_event_handler`): routes `TransportEvent`s, special-casing
-  SE artifact push / SE query request/reply, else dispatches to the coordinator under a
-  32-permit semaphore with inline-ordering for ordered events. Pure dispatch.
+- **Node lifecycle / shutdown ordering** (`managed_p2p.rs` `ShutdownHandle`, over the
+  adapter's `PincPeerShutdown::shutdown`): retry loop -> coordinator shutdown ->
+  transport shutdown -> the peer's tasks -> failure recorder -> endpoint, then the
+  peer's scope of the network edge is drained. Plain teardown; no concurrency invariant
+  beyond ordering.
+- **Replicator retry pass** (`run_retry_pass` in `defra-p2p-adapter`, wired in
+  `pinc_runtime.rs`): per-peer `Active`/`Inactive` status + `RetryInfo` backoff
+  `bump`/`is_due`, driven by a 2s ticker (`spawn_retry_loop`) and an on-demand FFI
+  trigger. This is orchestration of state owned by `defra-p2p-adapter`
+  (`set_persisted_replicator_status`) and `storage` (`RetryInfo`).
+- **Event fan-out** (`spawn_event_handler` in the adapter's `pinc_peer/events.rs`):
+  routes `TransportEvent`s, publishing peer lifecycle to the event bus and serving SE
+  query and management traffic, else dispatches to the coordinator through its event
+  dispatcher. Pure dispatch.
 - **Recovery** (`crates/surfaces/p2p-adapter/src/restore.rs`): on boot, re-subscribe restored replicators/docs
   from the peerstore. Idempotent replay of persisted state.
 
