@@ -879,6 +879,80 @@ fn branchable_materialized_view_refresh(refuse_write: bool) {
     .unwrap();
 }
 
+/// A view's refresh announces COMPLETED only once its transaction commits:
+/// an attempt that conflicts at commit and is run again announces nothing.
+#[test]
+fn a_view_attempt_that_conflicts_at_commit_announces_completion_once() {
+    use storage::corekv::{Store as _, Writer as _};
+    workers::block_on(async {
+        let fired = Arc::new(AtomicBool::new(false));
+        let cell: Arc<regolith::sync::OnceCell<Arc<FailingWriteStore>>> =
+            Arc::new(regolith::sync::OnceCell::new());
+        let status_prefix = storage::keys::systemstore::ActionStatusKey::prefix();
+        let (trigger, rival_store) = (Arc::clone(&fired), Arc::clone(&cell));
+        let store = Arc::new(FailingWriteStore::in_memory(Arc::new(move |key, value| {
+            let is_status = key
+                .strip_prefix(b"s")
+                .is_some_and(|key| key.starts_with(&status_prefix));
+            // The attempt that holds the lease clears the action record: commit a
+            // rival write to that key first, so this attempt conflicts at commit.
+            if value.is_none() && is_status && !trigger.swap(true, Ordering::SeqCst) {
+                let store = Arc::clone(rival_store.get().unwrap());
+                let key = key.to_vec();
+                std::thread::spawn(move || {
+                    workers::block_on(async move {
+                        let txn = store.new_txn(false).await.unwrap();
+                        txn.set_shared(&key, b"rival").await.unwrap();
+                        txn.commit().await.unwrap();
+                    })
+                    .unwrap();
+                })
+                .join()
+                .unwrap();
+            }
+            Ok(())
+        })));
+        cell.set(Arc::clone(&store)).ok();
+        let bus: Arc<dyn Bus> = Arc::new(ChannelBus::new());
+        let mut db = DB::open_from_arc(store).await.unwrap();
+        db.set_event_bus(Arc::clone(&bus));
+        let db = Arc::new(db);
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type Users { name: String }",
+        )
+        .await
+        .unwrap();
+        let mut events = bus.subscribe(&[EventName::ActionExecution]);
+        let registry = Arc::new(DbTransactionRegistry::new(Arc::clone(&db)));
+        registry
+            .add_view(
+                &defra_core::RequestContext::default(),
+                "Users { name }",
+                "type UserView @materialized(if: true) { name: String }",
+                None,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        assert!(fired.load(Ordering::SeqCst), "the rival write never ran");
+        let mut statuses = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            let execution = event.as_action_execution().unwrap();
+            statuses.push((execution.action, execution.status));
+        }
+        assert_eq!(
+            statuses,
+            vec![
+                (Action::REFRESH_DATASTORE, ActionStatus::IN_PROGRESS),
+                (Action::REFRESH_DATASTORE, ActionStatus::COMPLETED),
+            ],
+            "a conflicting attempt must not announce completion"
+        );
+    })
+    .unwrap();
+}
+
 #[test]
 fn an_upsert_that_updates_a_public_document_never_registers_its_caller() {
     workers::block_on(async {
