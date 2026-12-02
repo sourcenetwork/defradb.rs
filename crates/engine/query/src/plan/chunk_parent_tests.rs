@@ -4,7 +4,6 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chunk_split::hash::text_hash as hash;
 use chunk_split::split::{split, ChunkConfig};
-use cid::Cid;
 use document::{DocID, Document, NormalValue};
 use schema::{
     CType, ChunkSource, ChunkedField, CollectionBuilder, CollectionVersion, FieldDescription,
@@ -14,6 +13,7 @@ use schema::{
 use crate::doc_stream::DocStream;
 use crate::fetcher::{DocFetcher, FetchByIdsResult, IndexScanEntry, IndexScanResult};
 use crate::plan::chunk_gate::ChunkGate;
+use crate::plan::chunk_parent::text_hashes;
 use crate::plan::ChunkCutCache;
 use crate::planner::IndexScanType;
 use crate::test_utils::MockFetcher;
@@ -365,42 +365,92 @@ fn a_gate_without_a_fetcher_or_parent_shows_no_chunk() {
     .unwrap()
 }
 
+fn parent_with(text: &str) -> Document {
+    let mut parent = Document::new(parents(defra_core::DEFAULT_SPLITTER_VERSION));
+    parent
+        .set("body", NormalValue::String(text.into()))
+        .unwrap();
+    parent
+}
+
 #[test]
-fn a_parent_cut_is_reused_by_head_and_settings() {
+fn a_parent_cut_is_reused_by_text_and_settings() {
     let version = defra_core::DEFAULT_SPLITTER_VERSION;
     let cache = ChunkCutCache::new(1024 * 1024);
-    let mut parent = Document::new(parents(version));
-    parent
-        .set("body", NormalValue::String("Some text.".into()))
-        .unwrap();
-    parent.set_head(Cid::default());
 
-    let first = cache.get_or_cut(&parent, &chunked(version)).unwrap();
-    let second = cache.get_or_cut(&parent, &chunked(version)).unwrap();
+    let first = cache
+        .get_or_cut(&parent_with("Some text."), &chunked(version))
+        .unwrap();
+    // Another read of the same text, as another document value, hits.
+    let second = cache
+        .get_or_cut(&parent_with("Some text."), &chunked(version))
+        .unwrap();
     assert!(Arc::ptr_eq(&first, &second));
     assert_eq!(cache.len(), 1);
+    assert_eq!(cache.stats().hits, 1);
 
     let wider = ChunkedField {
         max_chars: 128,
         ..chunked(version)
     };
-    cache.get_or_cut(&parent, &wider).unwrap();
+    cache
+        .get_or_cut(&parent_with("Some text."), &wider)
+        .unwrap();
     assert_eq!(cache.len(), 2);
+    assert_eq!(cache.stats().misses, 2);
+}
+
+#[test]
+fn an_edited_parent_text_is_cut_afresh() {
+    let version = defra_core::DEFAULT_SPLITTER_VERSION;
+    let cache = ChunkCutCache::new(1024 * 1024);
+    let before = cache
+        .get_or_cut(&parent_with("Some text."), &chunked(version))
+        .unwrap();
+    // A transaction's uncommitted edit reads another text, so it never
+    // answers from, or writes over, the committed text's entry.
+    let after = cache
+        .get_or_cut(&parent_with("Other text."), &chunked(version))
+        .unwrap();
+    assert_eq!(
+        *after,
+        text_hashes("Other text.", &chunked(version)).unwrap()
+    );
+    assert_ne!(before, after);
+    assert_eq!(cache.stats().hits, 0);
 }
 
 #[test]
 fn a_cut_larger_than_the_budget_is_not_kept() {
     let version = defra_core::DEFAULT_SPLITTER_VERSION;
     let cache = ChunkCutCache::new(1);
-    let mut parent = Document::new(parents(version));
-    parent
-        .set("body", NormalValue::String("Some text.".into()))
-        .unwrap();
-    parent.set_head(Cid::default());
 
-    assert!(cache.get_or_cut(&parent, &chunked(version)).is_some());
+    assert!(cache
+        .get_or_cut(&parent_with("Some text."), &chunked(version))
+        .is_some());
     assert_eq!(cache.len(), 0);
     assert_eq!(cache.bytes(), 0);
+}
+
+#[test]
+fn a_full_cut_cache_drops_its_oldest_cut_first() {
+    let version = defra_core::DEFAULT_SPLITTER_VERSION;
+    let probe = ChunkCutCache::new(1024 * 1024);
+    probe.get_or_cut(&parent_with("text 0"), &chunked(version));
+    let one = probe.bytes();
+    // Room for two cuts, not three.
+    let budget = one * 2 + one / 2;
+    let cache = ChunkCutCache::new(budget);
+    for index in 0..3 {
+        cache.get_or_cut(&parent_with(&format!("text {index}")), &chunked(version));
+        assert!(cache.bytes() <= budget, "{} > {budget}", cache.bytes());
+    }
+    assert_eq!(cache.len(), 2);
+    cache.get_or_cut(&parent_with("text 2"), &chunked(version));
+    cache.get_or_cut(&parent_with("text 1"), &chunked(version));
+    assert_eq!(cache.stats().hits, 2);
+    cache.get_or_cut(&parent_with("text 0"), &chunked(version));
+    assert_eq!(cache.stats().misses, 4);
 }
 
 #[test]

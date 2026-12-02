@@ -226,7 +226,7 @@ pub struct QueryRunner<F: DocFetcher, R: TransactionRegistry = NoOpTransactionRe
     /// Cache of built introspection schemas, shared by the runners bound to
     /// requests from this one.
     pub(crate) introspection_cache: Arc<introspection::cache::IntrospectionSchemaCache>,
-    /// Cut hashes keyed by immutable parent head and chunk settings.
+    /// Parent cuts keyed by text digest and splitter settings.
     pub(crate) chunk_cuts: Arc<crate::plan::ChunkCutCache>,
     #[cfg(feature = "testing")]
     plan_ready: Option<Arc<PlanReady>>,
@@ -522,6 +522,11 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         }
         self.acp = acp;
         self
+    }
+
+    /// How often this runner's chunk reads found a parent's cut cached.
+    pub fn chunk_cut_stats(&self) -> crate::plan::ChunkCutStats {
+        self.chunk_cuts.stats()
     }
 
     /// Pause a test query after planning and before its plan opens a scan.

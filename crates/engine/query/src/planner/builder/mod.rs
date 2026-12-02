@@ -79,7 +79,7 @@ pub struct Planner {
     /// Optional fetcher for ScanNodes to load data on-demand
     pub(super) fetcher: Option<Arc<dyn DocFetcher>>,
     /// Cut hashes shared by the query runners of this node.
-    pub(super) chunk_cuts: Arc<crate::plan::ChunkCutCache>,
+    pub(super) chunk_cuts: Option<Arc<crate::plan::ChunkCutCache>>,
     /// Optional lens transform store for view queries with transforms
     pub(crate) lens_store: Option<Arc<dyn lens::TransformStore>>,
     /// Optional ACP for permission filtering in plans
@@ -137,7 +137,7 @@ impl Planner {
             collections,
             collections_by_id,
             fetcher: None,
-            chunk_cuts: Default::default(),
+            chunk_cuts: None,
             lens_store: None,
             acp: None,
             acp_registration_projection: None,
@@ -162,7 +162,7 @@ impl Planner {
     }
 
     pub(crate) fn with_chunk_cut_cache(mut self, cuts: Arc<crate::plan::ChunkCutCache>) -> Self {
-        self.chunk_cuts = cuts;
+        self.chunk_cuts = Some(cuts);
         self
     }
 

@@ -1,11 +1,11 @@
 //! Checks whether a parent's current text uses a chunk.
 
 use std::mem::size_of;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use chunk_split::hash::text_hash;
 use chunk_split::split::{split, ChunkConfig, UnknownSplitterVersion};
-use cid::Cid;
 use document::{Document, NormalValue};
 use rapidhash::RapidHashSet;
 use schema::{ChunkedField, CHUNK_HASH_FIELD, CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD};
@@ -54,21 +54,21 @@ pub(crate) fn parent_hashes(
     text_hashes(parent_text, chunked)
 }
 
-/// A parent head is immutable, so its cut is reusable across requests.
+/// What a parent's cut depends on: its text, by digest, and the splitter
+/// settings. Keyed by the text that was read, an entry holds for any
+/// snapshot, transaction, head set or collection version that reads it.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct CutKey {
-    head: Cid,
-    field: String,
+    text: String,
     max_chars: u32,
     overlap: u32,
     splitter_version: u32,
 }
 
 impl CutKey {
-    fn new(head: Cid, chunked: &ChunkedField) -> Self {
+    fn new(text: &str, chunked: &ChunkedField) -> Self {
         Self {
-            head,
-            field: chunked.field_name.clone(),
+            text: text_hash(text),
             max_chars: chunked.max_chars,
             overlap: chunked.overlap,
             splitter_version: chunked.splitter_version,
@@ -76,10 +76,19 @@ impl CutKey {
     }
 }
 
-/// The cut hashes of parent documents, bounded by bytes and shared by the
-/// runners of one node.
+/// How often the cut cache answered and missed, since the node started.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChunkCutStats {
+    pub hits: u64,
+    pub misses: u64,
+}
+
+/// The cut hashes of parent texts, bounded by bytes (oldest out first) and
+/// shared by the runners of one node.
 pub(crate) struct ChunkCutCache {
     cuts: inputs::Cache<CutKey, Arc<RapidHashSet<String>>>,
+    hits: AtomicU64,
+    misses: AtomicU64,
 }
 
 impl Default for ChunkCutCache {
@@ -92,28 +101,44 @@ impl ChunkCutCache {
     pub(crate) fn new(bytes: usize) -> Self {
         Self {
             cuts: inputs::Cache::new(bytes, None),
+            hits: AtomicU64::new(0),
+            misses: AtomicU64::new(0),
         }
     }
 
+    /// The hashes of the chunks a live parent's current text uses, from the
+    /// cache when an earlier read cut the same text with the same settings.
     pub(crate) fn get_or_cut(
         &self,
         parent: &Document,
         chunked: &ChunkedField,
     ) -> Option<Arc<RapidHashSet<String>>> {
-        let Some(head) = parent.head().cloned() else {
-            return parent_hashes(parent, chunked).map(Arc::new);
-        };
-        let key = CutKey::new(head, chunked);
+        if parent.is_deleted() {
+            return None;
+        }
+        let text = parent
+            .get(&chunked.field_name)
+            .and_then(NormalValue::as_str)?;
+        let key = CutKey::new(text, chunked);
         if let Some(hashes) = self.cuts.get(&key, 0) {
+            self.hits.fetch_add(1, Ordering::Relaxed);
             return Some(hashes);
         }
-        let hashes = Arc::new(parent_hashes(parent, chunked)?);
+        self.misses.fetch_add(1, Ordering::Relaxed);
+        let hashes = Arc::new(text_hashes(text, chunked)?);
         let bytes = size_of::<CutKey>()
-            .saturating_add(key.field.len())
+            .saturating_add(key.text.len())
             .saturating_add(hashes.iter().map(|hash| hash.len() + 32).sum::<usize>());
         self.cuts
             .insert(key, Arc::clone(&hashes), bytes, 0, self.cuts.generation());
         Some(hashes)
+    }
+
+    pub(crate) fn stats(&self) -> ChunkCutStats {
+        ChunkCutStats {
+            hits: self.hits.load(Ordering::Relaxed),
+            misses: self.misses.load(Ordering::Relaxed),
+        }
     }
 
     #[cfg(test)]

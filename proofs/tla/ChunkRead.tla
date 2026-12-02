@@ -63,6 +63,7 @@
 \*
 \* Code it models:
 \*   crates/engine/query/src/plan/chunk_parent.rs  parent_hashes (deleted parent, the text cut again), ChunkFields::verified_hash
+\*   crates/engine/query/src/plan/chunk_parent.rs  ChunkCutCache::get_or_cut (the same cut, reused for the same text and settings)
 \*   crates/engine/query/src/plan/chunk_gate.rs    ChunkGate::allows, ChunkGate::decide (one decision per parent per query)
 \*   crates/engine/query/src/plan/permission_filter.rs PermissionFilterNode::permission_check (the chunk's fields
 \*                                          come from its scan row, read at the query's snapshot)
