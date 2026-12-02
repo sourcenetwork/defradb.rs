@@ -7,7 +7,7 @@
 //! more run after it, which reads the newest state; they never start a
 //! second re-drive beside it, and none is lost.
 
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use kovan_map::HopscotchMap;
@@ -23,11 +23,13 @@ const AGAIN: u8 = 2;
 const GONE: u8 = 3;
 
 /// The state of each policy's re-drive: one entry per policy re-driven while
-/// it is routed elsewhere. [`PolicyRedrives::forget`] removes an idle one
-/// when its route goes.
+/// it is routed elsewhere. [`PolicyRedrives::forget`] removes it when its
+/// route goes: at once when idle, or when the running re-drive ends.
+type States = HopscotchMap<String, Arc<PolicyState>, RandomState>;
+
 #[derive(Default)]
 pub(crate) struct PolicyRedrives {
-    states: HopscotchMap<String, Arc<PolicyState>, RandomState>,
+    states: Arc<States>,
 }
 
 /// One policy's re-drive: whether one runs, and how many parked objects its
@@ -36,6 +38,9 @@ pub(crate) struct PolicyRedrives {
 struct PolicyState {
     run: AtomicU8,
     released: AtomicUsize,
+    /// The policy's route went while a re-drive ran: the turn removes the
+    /// entry when it ends.
+    forgotten: AtomicBool,
 }
 
 /// The right to run a policy's re-drive, held by the one task running it.
@@ -43,6 +48,8 @@ struct PolicyState {
 /// early or panicked, ends there, so the policy's next notice starts a
 /// re-drive again; a notice folded into it is left to the sweep.
 pub(crate) struct Turn {
+    states: Arc<States>,
+    key: String,
     state: Arc<PolicyState>,
     ended: bool,
 }
@@ -68,6 +75,8 @@ impl PolicyRedrives {
             {
                 Ok(IDLE) => {
                     return Some(Turn {
+                        states: Arc::clone(&self.states),
+                        key,
                         state,
                         ended: false,
                     })
@@ -78,27 +87,17 @@ impl PolicyRedrives {
         }
     }
 
-    /// Removes `policy`'s entry when no re-drive of it runs, and whether it
-    /// did. A notice racing the removal waits for it and starts on a new
-    /// entry, so no two re-drives of the policy run side by side; an entry
-    /// whose re-drive runs stays.
+    /// Removes `policy`'s entry, and whether it did now. A notice racing the
+    /// removal waits for it and starts on a new entry, so no two re-drives
+    /// of the policy run side by side. An entry whose re-drive runs is
+    /// marked instead, and its turn removes it when it ends.
     pub(crate) fn forget(&self, policy: &str) -> bool {
         let key = policy_key(policy);
         let Some(state) = self.states.get(&key) else {
             return false;
         };
-        if state
-            .run
-            .compare_exchange(IDLE, GONE, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return false;
-        }
-        self.states.compute(key, |held| match held {
-            Some(held) if Arc::ptr_eq(held, &state) => None,
-            held => held.cloned(),
-        });
-        true
+        state.forgotten.store(true, Ordering::SeqCst);
+        reclaim(&self.states, key, &state)
     }
 
     /// How many parked objects of `policy` its re-drives have released.
@@ -129,11 +128,36 @@ impl Turn {
         let again = self
             .state
             .run
-            .compare_exchange(RUNNING, IDLE, Ordering::AcqRel, Ordering::Acquire)
+            .compare_exchange(RUNNING, IDLE, Ordering::SeqCst, Ordering::Acquire)
             .is_err();
         self.ended = !again;
+        if self.ended {
+            self.reclaim_if_forgotten();
+        }
         again
     }
+
+    fn reclaim_if_forgotten(&self) {
+        if self.state.forgotten.load(Ordering::SeqCst) {
+            reclaim(&self.states, self.key.clone(), &self.state);
+        }
+    }
+}
+
+/// Removes `state`, `key`'s entry, if no re-drive of it runs.
+fn reclaim(states: &States, key: String, state: &Arc<PolicyState>) -> bool {
+    if state
+        .run
+        .compare_exchange(IDLE, GONE, Ordering::SeqCst, Ordering::Acquire)
+        .is_err()
+    {
+        return false;
+    }
+    states.compute(key, |held| match held {
+        Some(held) if Arc::ptr_eq(held, state) => None,
+        held => held.cloned(),
+    });
+    true
 }
 
 impl Drop for Turn {
@@ -141,7 +165,8 @@ impl Drop for Turn {
     /// state may already belong to the next turn.
     fn drop(&mut self) {
         if !self.ended {
-            self.state.run.store(IDLE, Ordering::Release);
+            self.state.run.store(IDLE, Ordering::SeqCst);
+            self.reclaim_if_forgotten();
         }
     }
 }
@@ -159,13 +184,12 @@ fn policy_key(policy: &str) -> String {
 mod tests {
     use super::*;
 
-    /// A removed route's idle entry goes, a running one stays, and the next
-    /// notice starts on a new entry.
+    /// A removed route's idle entry goes at once, and the next notice starts
+    /// on a new entry.
     #[test]
     fn a_removed_policys_idle_entry_is_reclaimed() {
         let redrives = PolicyRedrives::default();
         let mut turn = redrives.begin("0xAB").expect("the first notice runs");
-        assert!(!redrives.forget("ab"), "a running re-drive keeps its entry");
         assert!(!turn.again());
         drop(turn);
         assert!(redrives.forget("AB"));
@@ -176,6 +200,24 @@ mod tests {
             .expect("a notice after the removal runs");
         assert!(redrives.begin("ab").is_none());
         drop(turn);
+    }
+
+    /// A route that goes while its re-drive runs leaves no entry behind: the
+    /// turn removes it when it ends, however it ends.
+    #[test]
+    fn a_route_removed_during_its_redrive_is_reclaimed_when_the_turn_ends() {
+        let redrives = PolicyRedrives::default();
+        let mut turn = redrives.begin("0xAB").expect("the first notice runs");
+        assert!(!redrives.forget("ab"), "a running re-drive keeps its entry");
+        assert!(!turn.again());
+        assert!(redrives.states.is_empty(), "the ended turn removed it");
+        drop(turn);
+
+        let turn = redrives.begin("ab").expect("a new entry");
+        assert!(!redrives.forget("ab"));
+        drop(turn);
+        assert!(redrives.states.is_empty(), "a dropped turn removes it too");
+        assert!(redrives.begin("ab").is_some(), "the next notice runs");
     }
 
     /// Notices that arrive while a policy's re-drive runs start no second
