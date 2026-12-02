@@ -21,12 +21,20 @@ fn main() {
         .unwrap_or_else(|| "unknown".into());
     println!("cargo:rustc-env=DEFRA_NODE_GIT_HASH={}", git_hash.trim());
 
-    // Git dirty flag
+    // Git dirty flag. A plain `git status` refreshes `.git/index` and writes it
+    // back, which this script watches below, so the next cargo command would run
+    // the script again and rebuild every crate above this one.
+    // `--no-optional-locks` keeps the refresh in memory.
     let dirty_override = std::env::var("DEFRA_NODE_GIT_DIRTY_OVERRIDE").ok();
     let watch_index = dirty_override.is_none();
     let dirty = dirty_override.unwrap_or_else(|| {
         let dirty = Command::new("git")
-            .args(["status", "--porcelain", "--untracked-files=no"])
+            .args([
+                "--no-optional-locks",
+                "status",
+                "--porcelain",
+                "--untracked-files=no",
+            ])
             .output()
             .ok()
             .map(|o| !o.stdout.is_empty())
