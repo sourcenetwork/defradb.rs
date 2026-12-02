@@ -9,8 +9,8 @@ mod peer;
 mod shutdown;
 
 pub use application_topics::{
-    ApplicationTopicMessage, ApplicationTopicSubscription, ApplicationTopics,
-    APPLICATION_TOPIC_PREFIX, MAX_APPLICATION_TOPIC_PAYLOAD,
+    ApplicationTopicMessage, ApplicationTopicSubscription, ApplicationTopics, TopicPublishers,
+    APPLICATION_TOPIC_PREFIX, MAX_APPLICATION_TOPIC_NAME, SUBSCRIPTION_CAPACITY,
 };
 pub use config::PincPeerConfig;
 pub use peer::{

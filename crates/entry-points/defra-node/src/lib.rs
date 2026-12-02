@@ -135,7 +135,7 @@ pub use db::{CommitGate, CommitWait};
 #[cfg(feature = "p2p")]
 pub use defra_p2p_adapter::{
     ApplicationTopicMessage as P2pTopicMessage,
-    ApplicationTopicSubscription as P2pTopicSubscription,
+    ApplicationTopicSubscription as P2pTopicSubscription, TopicPublishers as P2pTopicPublishers,
 };
 #[cfg(feature = "managed-p2p")]
 pub use defra_p2p_adapter::{
@@ -364,10 +364,6 @@ impl VerifiedClientGraph for db::block::builder::VerifiedClientMutation {
 }
 
 impl Node {
-    /// The largest payload [`Self::publish_p2p_topic`] accepts.
-    #[cfg(feature = "p2p")]
-    pub const MAX_P2P_TOPIC_PAYLOAD: usize = defra_p2p_adapter::MAX_APPLICATION_TOPIC_PAYLOAD;
-
     /// Start building a new node.
     pub fn builder() -> NodeBuilder {
         NodeBuilder::default()
@@ -609,23 +605,36 @@ impl Node {
             .subscribe_collection_changes(collection_ids.into_iter().collect())
     }
 
-    /// The largest application P2P topic payload, in bytes.
     #[cfg(feature = "p2p")]
-    pub fn max_p2p_topic_payload(&self) -> usize {
-        Self::MAX_P2P_TOPIC_PAYLOAD
+    fn application_topics(&self) -> Result<&defra_p2p_adapter::ApplicationTopics> {
+        self.application_topics
+            .as_ref()
+            .ok_or(Error::P2pTopicTransport)
     }
 
-    /// Subscribe to the application P2P topic `topic` over pinc.
+    /// The largest application P2P topic payload, in bytes: one pinc topic
+    /// message.
+    #[cfg(feature = "p2p")]
+    pub fn max_p2p_topic_payload(&self) -> Result<usize> {
+        Ok(self.application_topics()?.max_payload())
+    }
+
+    /// Subscribe to the application P2P topic `topic` over pinc, accepting
+    /// messages only from `publishers`.
     ///
     /// The wire topic is namespaced as `/defra-app/<topic>`, away from every
     /// DefraDB document, collection and KMS topic. Each delivered message
-    /// names the pinc identity that published it.
+    /// names the pinc identity that published it. A message from a peer the
+    /// allow-list does not name is dropped on this node and counted
+    /// ([`P2pTopicSubscription::refused_publishers`]).
     #[cfg(feature = "p2p")]
-    pub async fn subscribe_p2p_topic(&self, topic: &str) -> Result<P2pTopicSubscription> {
-        self.application_topics
-            .as_ref()
-            .ok_or(Error::P2pTopicTransport)?
-            .subscribe(topic)
+    pub async fn subscribe_p2p_topic(
+        &self,
+        topic: &str,
+        publishers: P2pTopicPublishers,
+    ) -> Result<P2pTopicSubscription> {
+        self.application_topics()?
+            .subscribe(topic, publishers)
             .await
             .map_err(Error::from)
     }
@@ -635,9 +644,7 @@ impl Node {
     /// The payload is limited by [`Self::max_p2p_topic_payload`].
     #[cfg(feature = "p2p")]
     pub async fn publish_p2p_topic(&self, topic: &str, payload: Vec<u8>) -> Result<()> {
-        self.application_topics
-            .as_ref()
-            .ok_or(Error::P2pTopicTransport)?
+        self.application_topics()?
             .publish(topic, payload)
             .await
             .map(|_| ())

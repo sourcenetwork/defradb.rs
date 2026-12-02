@@ -50,7 +50,7 @@ where
                 async move {
                     publish_peer_lifecycle(&event, event_bus.as_ref(), &retry_peers).await;
 
-                    let Some(event) = application_topics.route(event).await else {
+                    let Some(event) = application_topics.route(event) else {
                         return;
                     };
 

@@ -3,10 +3,12 @@
 
 The story, in plain words. An embedder names an application topic such as
 `station/up`. The node sends it on the pinc wire under a fixed prefix,
-`/defra-app/`, so it cannot be mistaken for a DefraDB document, collection,
-KMS, or sync topic. This file proves that the prefix always appears, that the
+`/defra-app/`. This file proves that the prefix always appears, that the
 original application name can be recovered from the wire topic, and that two
-different application names never encode to the same wire topic.
+different application names never encode to the same wire topic. That no
+DefraDB topic starts with the prefix is not proved here: the Rust unit test
+`application_topics_are_namespaced_away_from_defradb_topics` checks it for
+the document and KMS topics.
 
 What must never happen:
 * two different application names become the same wire topic (`wire_injective`);
