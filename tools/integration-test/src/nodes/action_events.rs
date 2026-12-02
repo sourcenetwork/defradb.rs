@@ -28,18 +28,14 @@ impl ActionEvents {
 
     /// Wait until an event for `expected` has arrived since recording began,
     /// up to `deadline`.
-    pub async fn arrived(
-        &self,
-        expected: &ExpectedAction,
-        deadline: Duration,
-    ) -> Result<(), String> {
+    pub fn arrived(&self, expected: &ExpectedAction, deadline: Duration) -> Result<(), String> {
         let until = Instant::now() + deadline;
         loop {
             if expected.listed_in(&Value::Array(self.seen.load_clone())) {
                 return Ok(());
             }
             let remaining = until.saturating_duration_since(Instant::now());
-            let message = match workers::timeout(remaining, self.receiver.recv()).await {
+            let message = match workers::block_on_timeout(self.receiver.recv(), remaining) {
                 Ok(Ok(message)) => message,
                 Ok(Err(_)) => return Err("the node's action events closed".into()),
                 Err(_) => return Err(format!("no action event {expected:?} within {deadline:?}")),

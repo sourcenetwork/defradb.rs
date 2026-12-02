@@ -1,6 +1,6 @@
 use integration_test::actions::{
     ActivePeers, AddCollection, AddDoc, AddReplicator, ConnectPeers, DisconnectPeers, NewNode,
-    PeerInfo, Wait,
+    PeerInfo, Wait, WaitForPeersEvents,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common};
@@ -52,10 +52,28 @@ fn net_info_disconnect_sticks_until_explicit_reconnect() {
                 ..Default::default()
             }
             .into(),
+            WaitForPeersEvents {
+                start: true,
+                common: Common {
+                    node: Some("db0".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
             ConnectPeers {
                 target: "db0".into(),
                 common: Common {
                     node: Some("db1".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            WaitForPeersEvents {
+                connected: Some(vec!["db1".into()]),
+                common: Common {
+                    node: Some("db0".into()),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -70,10 +88,10 @@ fn net_info_disconnect_sticks_until_explicit_reconnect() {
                 ..Default::default()
             }
             .into(),
-            Wait {
-                millis: Some(500),
+            WaitForPeersEvents {
+                disconnected: Some(vec!["db1".into()]),
                 common: Common {
-                    node: Some("db1".into()),
+                    node: Some("db0".into()),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -166,6 +184,12 @@ fn a_replicator_retry_does_not_redial_a_disconnected_peer() {
                 ..Default::default()
             }
             .into(),
+            WaitForPeersEvents {
+                start: true,
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
             AddReplicator {
                 target: "db1".into(),
                 collections: vec!["Note".into()],
@@ -173,9 +197,21 @@ fn a_replicator_retry_does_not_redial_a_disconnected_peer() {
                 ..Default::default()
             }
             .into(),
+            WaitForPeersEvents {
+                connected: Some(vec!["db0".into()]),
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
             DisconnectPeers {
                 targets: vec!["db1".into()],
                 common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            WaitForPeersEvents {
+                disconnected: Some(vec!["db0".into()]),
+                common: on("db1"),
                 ..Default::default()
             }
             .into(),
@@ -251,6 +287,18 @@ fn net_info_disconnect_of_several_peers_sticks() {
                 ..Default::default()
             }
             .into(),
+            WaitForPeersEvents {
+                start: true,
+                common: Common { node: Some("db0".into()), ..Default::default() },
+                ..Default::default()
+            }
+            .into(),
+            WaitForPeersEvents {
+                start: true,
+                common: Common { node: Some("db2".into()), ..Default::default() },
+                ..Default::default()
+            }
+            .into(),
             ConnectPeers {
                 target: "db0".into(),
                 common: Common { node: Some("db1".into()), ..Default::default() },
@@ -269,15 +317,33 @@ fn net_info_disconnect_of_several_peers_sticks() {
                 ..Default::default()
             }
             .into(),
+            WaitForPeersEvents {
+                connected: Some(vec!["db1".into()]),
+                common: Common { node: Some("db0".into()), ..Default::default() },
+                ..Default::default()
+            }
+            .into(),
+            WaitForPeersEvents {
+                connected: Some(vec!["db1".into()]),
+                common: Common { node: Some("db2".into()), ..Default::default() },
+                ..Default::default()
+            }
+            .into(),
             DisconnectPeers {
                 targets: vec!["db0".into(), "db2".into()],
                 common: Common { node: Some("db1".into()), ..Default::default() },
                 ..Default::default()
             }
             .into(),
-            Wait {
-                millis: Some(500),
-                common: Common { node: Some("db1".into()), ..Default::default() },
+            WaitForPeersEvents {
+                disconnected: Some(vec!["db1".into()]),
+                common: Common { node: Some("db0".into()), ..Default::default() },
+                ..Default::default()
+            }
+            .into(),
+            WaitForPeersEvents {
+                disconnected: Some(vec!["db1".into()]),
+                common: Common { node: Some("db2".into()), ..Default::default() },
                 ..Default::default()
             }
             .into(),

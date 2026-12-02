@@ -46,8 +46,8 @@ impl Op for WaitForSync {
         let node = state.node(self.common.node())?;
         let events = node.events().map_err(Failure::unsupported)?;
         if let (Some(doc_id), Some(cid)) = (&self.doc_id, &self.cid) {
-            state
-                .block_on(events.merged(doc_id.as_str(), cid.as_str(), MERGE_EVENT))
+            events
+                .merged(doc_id.as_str(), cid.as_str(), MERGE_EVENT)
                 .map_err(Failure::operation)?;
             return Ok(json!({}));
         }
@@ -60,8 +60,8 @@ impl Op for WaitForSync {
                 .map(|id| id.as_str())
                 .collect(),
         };
-        let cids = state
-            .block_on(events.next_updates(&keys, UPDATE_EVENT))
+        let cids = events
+            .next_updates(&keys, UPDATE_EVENT)
             .map_err(Failure::operation)?;
         if let (true, Some(cid)) = (self.updated_fields, cids.first()) {
             return Ok(json!({ "cid": cid, "fieldCIDs": events.field_cids(cid) }));
