@@ -129,6 +129,8 @@ pub struct SyncDiagnostics {
     pending_dag_tie_reorders: AtomicU64,
     doc_sync_continuations_dropped: AtomicU64,
     doc_sync_requests_evicted: AtomicU64,
+    broadcast_announced: AtomicU64,
+    broadcast_failed: AtomicU64,
     dag_fetch_logs: DagFetchLogThrottles,
 }
 
@@ -182,6 +184,12 @@ pub struct SyncDiagnosticsSnapshot {
     pub doc_sync_continuations_dropped: u64,
     /// Live requests displaced when the bounded pending request table filled.
     pub doc_sync_requests_evicted: u64,
+    /// Committed writes' gossip broadcasts that reached their topics, a
+    /// topic no peer subscribes to included.
+    pub broadcast_announced_total: u64,
+    /// Committed writes' gossip broadcasts that failed: the write is stored
+    /// but was not announced.
+    pub broadcast_failed_total: u64,
     /// Process-global; see `record_gossip_decode_failure`.
     pub gossip_decode_failures: u64,
     /// Process-global recent samples captured by
@@ -241,6 +249,8 @@ impl SyncDiagnostics {
                 .doc_sync_continuations_dropped
                 .load(Ordering::Relaxed),
             doc_sync_requests_evicted: self.doc_sync_requests_evicted.load(Ordering::Relaxed),
+            broadcast_announced_total: self.broadcast_announced.load(Ordering::Relaxed),
+            broadcast_failed_total: self.broadcast_failed.load(Ordering::Relaxed),
             gossip_decode_failures: GOSSIP_DECODE_FAILURES.load(Ordering::Relaxed),
             recent_gossip_decode_failures: RECENT_GOSSIP_DECODE_FAILURES
                 .peek(|recent| recent.iter().cloned().collect()),
@@ -423,6 +433,15 @@ impl SyncDiagnostics {
     pub fn record_doc_sync_continuation_dropped(&self) {
         self.doc_sync_continuations_dropped
             .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Counts one committed write's gossip broadcast as announced or failed.
+    pub fn record_broadcast_outcome(&self, failed: bool) {
+        let counter = match failed {
+            true => &self.broadcast_failed,
+            false => &self.broadcast_announced,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
     }
 }
 

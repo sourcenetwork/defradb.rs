@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use blockstore::DefraBlockstore;
 use db::block::builder::BlockResult;
-use db::merge::broadcast_mutator::broadcast::broadcast_with_creator;
+use db::merge::broadcast_mutator::broadcast::{broadcast_with_creator, spawn_gossip_or_report};
 use defra_core::{Block, CompositeDeltaPayload, CrdtDelta};
 use futures::future::{select, Either};
 use p2p::sync::{SyncConfig, SyncCoordinator};
@@ -77,8 +77,9 @@ fn a_write_that_finds_no_subscriber_is_not_published_again() {
 }
 
 /// Announces `block_result` over a coordinator on `publish_fails` and returns
-/// the reported status, panicking if the announce does not finish in time.
-fn announce(publish_fails: PublishFails) -> (BroadcastStatus, usize) {
+/// the reported status, the publishes and the coordinator's announced and
+/// failed broadcast counts, panicking if the announce does not finish in time.
+fn announce(publish_fails: PublishFails) -> (BroadcastStatus, usize, (u64, u64)) {
     workers::block_on(async {
         let transport = ConnectedPeerTransport::new("local", "connected-not-subscribed")
             .with_publish_fails(publish_fails);
@@ -108,7 +109,15 @@ fn announce(publish_fails: PublishFails) -> (BroadcastStatus, usize) {
                 transport.publishes()
             );
         };
-        (status, transport.publishes())
+        let counted = sync.sync_status().await;
+        (
+            status,
+            transport.publishes(),
+            (
+                counted.broadcast_announced_total,
+                counted.broadcast_failed_total,
+            ),
+        )
     })
     .unwrap()
 }
@@ -119,27 +128,92 @@ fn announce(publish_fails: PublishFails) -> (BroadcastStatus, usize) {
 /// no-subscriber cases, not as a partial failure (#3388).
 #[test]
 fn a_write_whose_document_topic_alone_has_no_peer_is_a_success() {
-    let (status, publishes) = announce(PublishFails::DocumentTopic);
+    let (status, publishes, counted) = announce(PublishFails::DocumentTopic);
 
     assert!(matches!(&status, BroadcastStatus::Success), "{status:?}");
     assert_eq!(publishes, 2, "one publish to each topic");
+    assert_eq!(counted, (1, 0), "counted as announced");
 }
 
 /// The inverse: the collection topic has no peer and the document topic does.
 /// The write is announced on the document topic and is a success too.
 #[test]
 fn a_write_whose_collection_topic_alone_has_no_peer_is_a_success() {
-    let (status, publishes) = announce(PublishFails::CollectionTopic);
+    let (status, publishes, counted) = announce(PublishFails::CollectionTopic);
 
     assert!(matches!(&status, BroadcastStatus::Success), "{status:?}");
     assert_eq!(publishes, 2, "one publish to each topic");
+    assert_eq!(counted, (1, 0), "counted as announced");
 }
 
 /// A publish that fails for another reason is still a failure.
 #[test]
 fn a_write_whose_publish_fails_is_reported_as_a_failure() {
-    let (status, publishes) = announce(PublishFails::Transport);
+    let (status, publishes, counted) = announce(PublishFails::Transport);
 
     assert!(matches!(&status, BroadcastStatus::Failed(_)), "{status:?}");
     assert_eq!(publishes, 2, "one publish to each topic");
+    assert_eq!(counted, (0, 1), "counted as failed");
+}
+
+/// A committed write whose gossip finds the pending-gossip budget full past
+/// its wait deadline is dropped, and each root it would have announced is
+/// counted in `broadcast_failed_total`, as a failed publish is.
+#[test]
+#[mantra_macros::req_test("defra.p2p.peerless_broadcast")]
+fn a_write_whose_gossip_is_not_admitted_is_counted_as_failed() {
+    const ROOM: usize = 1_000;
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let (sync, _events) = SyncCoordinator::new(
+            ConnectedPeerTransport::new("local", "connected-not-subscribed"),
+            Arc::new(DefraBlockstore::new(store, true)),
+            p2p::network::Network::on(edge.clone()),
+            SyncConfig {
+                broadcast_wait_deadline: Duration::from_millis(20),
+                broadcast_pending_bytes: ROOM,
+                ..SyncConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+        let (_hold, held) = regolith::sync::unbounded::<()>();
+        sync.spawn_non_authoritative_broadcast_task("filler", ROOM, async move {
+            let _ = held.recv_async().await;
+        })
+        .await
+        .unwrap();
+        let block_result = head();
+        let roots = vec![
+            (
+                block_result.cid,
+                block_result.doc_id.clone(),
+                "collection".to_string(),
+                block_result.block.len(),
+            ),
+            (
+                block_result.cid,
+                String::new(),
+                "collection".to_string(),
+                block_result.block.len(),
+            ),
+        ];
+
+        spawn_gossip_or_report(&sync, None, "late", roots, async {
+            panic!("gossip past its wait deadline must not run");
+        })
+        .await;
+
+        let counted = sync.sync_status().await;
+        assert_eq!(
+            (
+                counted.broadcast_announced_total,
+                counted.broadcast_failed_total
+            ),
+            (0, 2),
+            "both dropped roots are counted as failed"
+        );
+    })
+    .unwrap();
 }

@@ -271,6 +271,12 @@ pub struct SyncStatus {
     pub pending_dag_tie_reorders: u64,
     /// Per source peer: pending entries held now and over recent minutes.
     pub pending_dag_peer_occupancy: Vec<crate::sync::arbitration::PendingPeerOccupancy>,
+    /// Committed writes' gossip broadcasts that reached their topics, a
+    /// topic no peer subscribes to included.
+    pub broadcast_announced_total: u64,
+    /// Committed writes' gossip broadcasts that failed: the write is stored
+    /// but was not announced.
+    pub broadcast_failed_total: u64,
 }
 
 struct SyncShutdownState {
@@ -1252,7 +1258,14 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             pending_dag_no_progress_median_ppm: estimates.no_progress_median_ppm,
             pending_dag_tie_reorders: diagnostics.pending_dag_tie_reorders,
             pending_dag_peer_occupancy: estimates.peer_occupancy,
+            broadcast_announced_total: diagnostics.broadcast_announced_total,
+            broadcast_failed_total: diagnostics.broadcast_failed_total,
         }
+    }
+
+    /// Counts one committed write's gossip broadcast in `sync_status`.
+    pub fn record_broadcast_outcome(&self, failed: bool) {
+        self.manager.diagnostics().record_broadcast_outcome(failed);
     }
 
     /// Install the durable pending-DAG store (#1099). First-call-wins.
