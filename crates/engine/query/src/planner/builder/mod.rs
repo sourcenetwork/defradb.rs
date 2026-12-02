@@ -454,7 +454,11 @@ impl Planner {
         } else {
             None
         };
-        vector_routing::refuse_unrouted_graph_only(select, &route_indexes, vector_route.is_some())?;
+        vector_routing::refuse_unrouted_graph_only(
+            select,
+            &self.similarity_indexes(select, &collection),
+            vector_route.is_some(),
+        )?;
 
         // Check if an index can be used for the filter or ordering.
         // Index selection works for both pre-loaded docs and fetcher-based loading.

@@ -266,7 +266,7 @@ impl Planner {
         };
         crate::planner::vector_routing::refuse_unrouted_graph_only(
             nested_select,
-            &self.similarity_route_indexes(nested_select, &target_collection),
+            &self.similarity_indexes(nested_select, &target_collection),
             vector_route.is_some(),
         )?;
 

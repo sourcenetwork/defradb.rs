@@ -29,7 +29,9 @@ pub(crate) struct ChunkTarget {
     pub vector: Vec<f64>,
     /// The metric the chunk field's index ranks by.
     pub metric: Metric,
-    /// Whether the chunk vector index may score pending maintenance writes.
+    /// Whether the chunk vector index search reads pending maintenance
+    /// writes: the query's choice, which a routed scan replaces with its
+    /// route's, so an index that keeps none searches as the default does.
     pub include_pending: bool,
     /// The chunk collection's own app read check, as a chunk query runs it.
     pub app: Option<AppReadCheck>,
@@ -79,16 +81,7 @@ impl ChunkTarget {
                 similarity.metric,
             )
             .engine_metric(),
-            include_pending: similarity.include_pending
-                || !chunks.indexes.iter().any(|index| {
-                    index
-                        .vector()
-                        .is_some_and(crate::planner::vector_routing::keeps_pending_writes)
-                        && index
-                            .fields
-                            .first()
-                            .is_some_and(|field| field.name == similarity.target_field)
-                }),
+            include_pending: similarity.include_pending,
             app: None,
             splitter: splitter(chunked).ok(),
         })
