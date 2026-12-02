@@ -15,6 +15,14 @@ mod substitute_slop;
 mod validate;
 mod version;
 
+#[cfg(test)]
+#[path = "../../../tests/definition/patch_publication.rs"]
+mod patch_publication;
+
+pub(crate) use self::store::StoredVersion;
+use self::store::VersionWriteOptions;
+use crate::collection::ops::DeletedVersion;
+
 use crate::collection::Collection;
 use crate::error::{Error, Result};
 use crate::txn::DbTxn;
@@ -31,9 +39,14 @@ pub(crate) struct PendingPatch {
     new_schema: CollectionVersion,
     /// The patch writes `IsActive`.
     is_active_explicitly_set: bool,
+    /// The patch adds `Policy`; a replace from no policy is still a mutation.
+    policy_bound: bool,
 }
 
-impl<S: Store> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store + 'static,
+{
     /// Apply a JSON Patch to one or more collection schemas.
     ///
     /// The patch works on a map of every collection version keyed by version
@@ -60,14 +73,30 @@ impl<S: Store> crate::database::DB<S> {
         patch: &str,
         migration: Option<lens::LensConfig>,
     ) -> Result<()> {
-        self.check_node_access_as(context, acp::nac::NodePermission::CollectionPatch)
-            .await?;
-
-        let raw = validate::operations(patch)?;
-        // Every read and write of the patch runs in this one transaction, so
-        // the patch commits whole or not at all.
         let mut txn = self.new_txn(false).await?;
-        let old_versions = self.get_all_collection_versions_with_txn(&mut txn).await?;
+        let (deleted, stored) = self
+            .stage_collection_patch(&mut txn, context, patch, migration)
+            .await?;
+        txn.commit().await?;
+        self.finish_collection_patch(&deleted, stored).await;
+        Ok(())
+    }
+
+    pub(crate) async fn stage_collection_patch(
+        &self,
+        txn: &mut DbTxn<S>,
+        context: &defra_core::RequestContext,
+        patch: &str,
+        migration: Option<lens::LensConfig>,
+    ) -> Result<(Vec<DeletedVersion>, Vec<StoredVersion>)> {
+        self.check_node_access_in_txn(
+            context,
+            txn.acpstore()?,
+            acp::nac::NodePermission::CollectionPatch,
+        )
+        .await?;
+        let raw = validate::operations(patch)?;
+        let old_versions = self.get_all_collection_versions_with_txn(txn).await?;
         let versions: RapidHashMap<String, CollectionVersion> = old_versions
             .iter()
             .map(|version| (version.version_id.clone(), version.clone()))
@@ -90,6 +119,7 @@ impl<S: Store> crate::database::DB<S> {
         }
 
         let explicitly_active = explicitly_activated(&ops);
+        let explicitly_bound = explicitly_bound(&ops);
         let mut new_versions = Vec::with_capacity(patched.len());
         let mut changed = Vec::new();
         let mut added = Vec::new();
@@ -112,6 +142,7 @@ impl<S: Store> crate::database::DB<S> {
                     changed.push(PendingPatch {
                         is_active_explicitly_set: explicitly_active
                             .contains(old_schema.version_id.as_str()),
+                        policy_bound: explicitly_bound.contains(old_schema.version_id.as_str()),
                         old_schema,
                         new_schema,
                     });
@@ -139,15 +170,24 @@ impl<S: Store> crate::database::DB<S> {
             .collect();
         tracing::Span::current().record("collection", names.join(",").as_str());
 
+        if changed.iter().any(|patched| {
+            !patched.policy_bound
+                && patched.old_schema.policy.is_none()
+                && patched.new_schema.policy.is_some()
+        }) {
+            return Err(Error::InvalidPatch(
+                crate::collection::acp::POLICY_IMMUTABLE.to_string(),
+            ));
+        }
         schema::definition_validation::validate_collection_changes(&old_versions, &new_versions)
             .map_err(Error::InvalidPatch)?;
         for version in &added {
-            validate::check_added_ids(&txn, version).await?;
+            validate::check_added_ids(txn, version).await?;
             Collection::validate_default_values(version)?;
             validate_index_fields(version)?;
         }
         for patched in &changed {
-            self.validate_changed(&txn, patched).await?;
+            self.validate_changed(txn, patched).await?;
         }
         if migration.is_some() && changed.len() > 1 {
             return Err(Error::InvalidPatch(
@@ -164,7 +204,7 @@ impl<S: Store> crate::database::DB<S> {
             .map(|version| version.version_id.clone())
             .collect();
         let deleted = self
-            .delete_collection_versions_batch_with_txn(&mut txn, version_ids)
+            .delete_collection_versions_batch_with_txn(txn, version_ids)
             .await?;
         // Collections are stored in the order the patch first names them, so
         // generated IDs are deterministic; a deactivated version releases its
@@ -178,15 +218,19 @@ impl<S: Store> crate::database::DB<S> {
         let mut migration = migration;
         let mut stored = Vec::new();
         for patched in changed {
-            if self.update_version_in_place(&mut txn, &patched).await? {
+            if self.update_version_in_place(txn, &patched).await? {
                 continue;
             }
             stored.push(
                 self.store_new_version(
-                    &mut txn,
+                    txn,
                     patched.new_schema,
                     &patched.old_schema,
-                    patched.is_active_explicitly_set,
+                    context,
+                    VersionWriteOptions {
+                        is_active_explicitly_set: patched.is_active_explicitly_set,
+                        policy_bound: patched.policy_bound,
+                    },
                     migration.take(),
                 )
                 .await?,
@@ -195,25 +239,29 @@ impl<S: Store> crate::database::DB<S> {
         // A new version of an existing collection whose IDs name stored
         // blocks is stored as given, as Go does.
         for version in &added {
-            self.store_added_version(&mut txn, version).await?;
+            self.store_added_version(txn, version).await?;
         }
-        txn.commit().await?;
+        Ok((deleted, stored))
+    }
 
-        if stored.is_empty() {
-            self.settle_owed_reindexes_after_commit().await;
-            for deleted in &deleted {
-                self.after_version_deleted(deleted)?;
-            }
-        } else {
-            for deleted in &deleted {
-                self.after_version_deleted(deleted)?;
-            }
-            for stored in stored {
-                self.after_version_stored(stored).await;
-            }
+    pub(crate) async fn finish_collection_patch(
+        &self,
+        deleted: &[DeletedVersion],
+        stored: Vec<StoredVersion>,
+    ) {
+        let had_stored = !stored.is_empty();
+        if !had_stored {
             self.settle_owed_reindexes_after_commit().await;
         }
-        Ok(())
+        for deleted in deleted {
+            self.after_version_deleted(deleted);
+        }
+        for stored in stored {
+            self.after_version_stored(stored).await;
+        }
+        if had_stored {
+            self.settle_owed_reindexes_after_commit().await;
+        }
     }
 
     /// The checks on a changed version that need the database, read in `txn`.
@@ -223,6 +271,30 @@ impl<S: Store> crate::database::DB<S> {
             new_schema,
             ..
         } = patched;
+        if old_schema.policy.is_none() && new_schema.policy.is_some() {
+            if !old_schema.is_active {
+                return Err(Error::InvalidPatch(format!(
+                    "adding an access control policy to collection '{}' requires its current version to be active",
+                    new_schema.name
+                )));
+            }
+            if !new_schema.is_active {
+                return Err(Error::InvalidPatch(format!(
+                    "adding an access control policy to collection '{}' cannot create an inactive version, so retained documents are not left unprotected",
+                    new_schema.name
+                )));
+            }
+            if let (Some(_), Some(policy)) = (self.dac_policies(), new_schema.policy.as_ref()) {
+                self.validate_resource_interface(&policy.id, &policy.resource_name)
+                    .await
+                    .map_err(|error| {
+                        Error::InvalidPatch(format!(
+                            "invalid access control policy binding for collection '{}': {error}",
+                            new_schema.name
+                        ))
+                    })?;
+            }
+        }
         Collection::validate_default_values(new_schema)?;
         // Matches Go's validateDematerializedViewHasNoData.
         if old_schema.is_materialized
@@ -391,6 +463,16 @@ fn explicitly_activated(ops: &[Value]) -> RapidHashSet<&str> {
         })
         .filter_map(|op| op.get("path").and_then(Value::as_str))
         .filter_map(|path| path.strip_prefix('/')?.strip_suffix("/IsActive"))
+        .filter(|version_id| !version_id.contains('/'))
+        .collect()
+}
+
+/// The version IDs whose `Policy` an `add` operation writes.
+fn explicitly_bound(ops: &[Value]) -> RapidHashSet<&str> {
+    ops.iter()
+        .filter(|op| op.get("op").and_then(Value::as_str) == Some("add"))
+        .filter_map(|op| op.get("path").and_then(Value::as_str))
+        .filter_map(|path| path.strip_prefix('/')?.strip_suffix("/Policy"))
         .filter(|version_id| !version_id.contains('/'))
         .collect()
 }

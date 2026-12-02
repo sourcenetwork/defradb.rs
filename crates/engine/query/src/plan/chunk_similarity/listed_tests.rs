@@ -1,11 +1,15 @@
-//! Reading a chunk's hash from its `[_sourceID, hash]` index entry.
+//! Reading a chunk's hash from its `[_sourceID, hash, sourceCID]` index entry.
 
 use document::NormalValue;
 
 use super::entry_hash;
 
 fn entry(hash: NormalValue) -> Vec<NormalValue> {
-    vec![NormalValue::String("parent".into()), hash]
+    vec![
+        NormalValue::String("parent".into()),
+        hash,
+        NormalValue::String("source".into()),
+    ]
 }
 
 #[test]

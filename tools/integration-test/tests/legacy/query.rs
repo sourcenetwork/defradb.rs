@@ -20,7 +20,6 @@ mod index_fallback_4633;
 mod index_management;
 mod introspection_cache_1855;
 mod join_order_1596;
-mod json_missing_key;
 mod lens_cross_runtime;
 mod lens_persistence;
 mod lens_reindex_secondary_index_979;

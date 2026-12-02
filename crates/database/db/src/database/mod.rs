@@ -291,6 +291,10 @@ pub struct DB<S: Store> {
     /// Go's collection repository forbids these immediately, including for
     /// transactions that started before the deletion committed.
     pub(crate) forbidden_collection_ids: HopscotchMap<String, (), RandomState>,
+    /// Policies activated by a binding whose cache publication is still in
+    /// flight. A committed binding must be visible to read authorization before
+    /// its new collection entry replaces the policy-less cached version.
+    pub(crate) binding_policies: Arc<HopscotchMap<String, schema::PolicyDescription, RandomState>>,
     /// Optional KMS service. When set, the document write path generates
     /// encrypted-field DEKs through the KMS (which persists them in its
     /// KeyStore for cross-peer serving) instead of inline-and-blockstore.
@@ -385,6 +389,7 @@ impl<S: Store> DB<S> {
             pending_migrations: HopscotchMap::with_hasher(RandomState::default()),
             schema_heads: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             forbidden_collection_ids: HopscotchMap::with_hasher(RandomState::default()),
+            binding_policies: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             document_acp: regolith::sync::OnceCell::new(),
             kms: regolith::sync::OnceCell::new(),
             remote_inputs: Default::default(),
@@ -414,9 +419,7 @@ impl<S: Store> DB<S> {
     where
         S: 'static,
     {
-        let db = Self::with_options(store, options)?;
-        db.finish_open().await?;
-        Ok(db)
+        Self::with_options(store, options)?.opened().await
     }
 
     /// Create a new database from an Arc-wrapped store.
@@ -464,6 +467,7 @@ impl<S: Store> DB<S> {
             pending_migrations: HopscotchMap::with_hasher(RandomState::default()),
             schema_heads: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             forbidden_collection_ids: HopscotchMap::with_hasher(RandomState::default()),
+            binding_policies: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             document_acp: regolith::sync::OnceCell::new(),
             kms: regolith::sync::OnceCell::new(),
             remote_inputs: Default::default(),
@@ -501,9 +505,33 @@ impl<S: Store> DB<S> {
     where
         S: 'static,
     {
-        let db = Self::from_arc_with_options(store, options)?;
-        db.finish_open().await?;
-        Ok(db)
+        Self::from_arc_with_options(store, options)?.opened().await
+    }
+
+    /// Runs [`Self::finish_open`] on the database's worker pool, where its
+    /// reads and commits belong, and hands the database back.
+    async fn opened(self) -> Result<Self>
+    where
+        S: 'static,
+    {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let pool = self.options.pool.clone();
+            workers::run_on(
+                pool.as_ref(),
+                workers::Target::LeastLoaded,
+                move || async move { self.finish_open().await.map(|()| self) },
+            )
+            .await
+            .map_err(Error::OpenOffPool)?
+        }
+        // A browser's one worker is the page's thread: the open runs where
+        // it is asked for.
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.finish_open().await?;
+            Ok(self)
+        }
     }
 
     /// The startup sequence every open path runs once the store is attached.
@@ -934,6 +962,15 @@ impl<S: Store> DB<S> {
     /// committed.
     pub fn evict_index_caches(&self, collection_short_id: u32, index_id: u32) {
         self.vector_codes.evict(collection_short_id, index_id);
+        self.deferred_drains
+            .backlogs()
+            .forget(collection_short_id, index_id);
+    }
+
+    /// The drains this database owes, and the pending counts of its deferred
+    /// vector indexes.
+    pub fn deferred_drains(&self) -> &crate::index::deferred::DrainRequests {
+        &self.deferred_drains
     }
 
     /// Execute a function within a transaction.

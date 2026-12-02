@@ -1,4 +1,4 @@
-//! A chunk an edit replaced stays stored and indexed, but never ranks its
+//! An edit deletes the chunk it replaced, so that chunk never ranks its
 //! article, routed or not (`defra.chunk.rank.superseded`).
 
 use integration_test::actions::{AddDoc, UpdateDoc};
@@ -8,6 +8,7 @@ use serde_json::json;
 
 use super::embed_support::{add_embedded_collection, model_embedded};
 use super::rank_support::{add_article_about, body_about, ranked, score};
+use super::support::chunk_texts_are;
 
 #[test]
 #[mantra_macros::req_test("defra.chunk.rank.superseded")]
@@ -25,7 +26,6 @@ fn a_replaced_chunk_does_not_rank_its_article() {
             ..Default::default()
         }
         .into(),
-        // The rivers chunk stays stored and indexed, nearest of all, but unlisted.
         UpdateDoc {
             collection: "Article".into(),
             doc_id: Text::reference("edited"),
@@ -33,6 +33,8 @@ fn a_replaced_chunk_does_not_rank_its_article() {
             ..Default::default()
         }
         .into(),
+        // The rivers chunk, nearest of all, is gone with the edit.
+        chunk_texts_are(&[&body_about(&["music"])], None),
         add_article_about("half", &["rivers and engines"], None),
         ranked(
             ", limit: 1",

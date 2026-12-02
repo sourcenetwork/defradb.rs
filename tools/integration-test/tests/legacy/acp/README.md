@@ -19,24 +19,21 @@ cargo test -p integration-test --test legacy -- acp::
 | `multi_identity.rs` | Multiple identities accessing the same document |
 | `multi_role.rs` | Reader/writer role grants and enforcement |
 | `node_access.rs` | Node-level access control |
-| `p2p.rs` | ACP enforcement across P2P replication topologies |
 | `revoke_lifecycle.rs` | Grant → revoke → re-grant lifecycle |
 | `negative.rs` | Unauthorized access denial, _commits ACP, dump auth, anonymous create, NAC enforcement |
-| `negative_p2p.rs` | P2P merge-denial, policy transition guards |
-| `p2p_lifecycle.rs` | Go parity for DAC P2P add/update/delete/subscribe/replicator lifecycle families, adapted to local ACP receiving-node semantics |
 | `audit.rs` | CID time-travel ACP bypass, policy transition boundary |
 | `transaction_rollback.rs` | ACP visibility rollback on discarded transactions |
 | `xarchive_access_matrix.rs` | Cross-archive access matrix |
 
-The Rust ACP suite now covers the original Go DAC families for `add_policy`, `link_collection`, `register_and_{read,update,delete}`, `count`, `avg`, `relation_objects`, `relationship`, `index`, and the main `dac/p2p` lifecycle cases (`add`, `update`, `delete`, `subscribe`, `replicator`), plus Rust-only regression coverage for audit findings and transactional ACP behavior.
+The Rust ACP suite now covers the original Go DAC families for `add_policy`, `link_collection`, `register_and_{read,update,delete}`, `count`, `avg`, `relation_objects`, `relationship` and `index`, plus Rust-only regression coverage for audit findings and transactional ACP behavior. The `dac/p2p` lifecycle cases (`add`, `update`, `delete`, `subscribe`, `replicator`) and the P2P merge-denial tests ran on libp2p and were deleted with it in #3415; they come back as testo tests on pinc in #3411.
 
 The remaining Go `dac/p2p` relationship-propagation families are not local-ACP parity gaps anymore:
 - `replicator_with_doc_actor_relationship`
 - `subscribe_with_doc_actor_relationship`
 
-Rust already exercises those semantics in the Vera-backed iroh suite at `tools/integration-test/tests/vera/iroh_dac.rs`. Those tests are the Rust parity home for the final Go `dac/p2p` relationship families and require `verad` in the test environment, so they are tracked separately from the local-ACP suite.
+Their Rust home was the Vera-backed iroh DAC suite, which #3415 deleted with the iroh transport. They come back as testo tests on pinc with the rest of the P2P cases in #3411; like the iroh suite, they need `verad` in the test environment, so they are tracked separately from the local-ACP suite.
 
-The corresponding local-ACP product gap is tracked in issue `#772`: local ACP does not currently replicate document-actor relationship tuples across peers. That non-replication remains intentionally asserted in `negative_p2p.rs`.
+The corresponding local-ACP product gap is tracked in issue `#772`: local ACP does not currently replicate document-actor relationship tuples across peers. The P2P negative tests that asserted that non-replication were deleted with libp2p in #3415 and return in #3411.
 
 ### Ignored
 
@@ -44,7 +41,3 @@ The corresponding local-ACP product gap is tracked in issue `#772`: local ACP do
 |------|--------|
 | `go_commits_acp_denied` | Go does not filter `_commits` queries by ACP (upstream bug) |
 | `go_cid_time_travel_acp_bypass` | Go does not have the CID time-travel ACP fix |
-| `go_go_p2p_merge_denial` | Go does not carry owner DID in PushLog Creator field |
-| `go_rust_p2p_merge_denial` | Go does not carry owner DID in PushLog Creator field |
-| `go_go_acp_p2p` | Go does not carry owner DID in PushLog Creator field |
-| `go_rust_acp_p2p` | Go does not carry owner DID in PushLog Creator field |
