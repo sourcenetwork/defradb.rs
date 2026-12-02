@@ -6,6 +6,15 @@ pub(super) const CRATES: &str = "db-index (vector)";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Vector memory budget",
+        name: "INV_ChosenCopy / INV_Budget — reclamation removes only the selected code copy and preserves the budget",
+        axis: Tla,
+        anchor: "crates/database/db/src/index/vector/engine/diskann/cache/reclaim.rs Registry::reclaim, CodeCache::reclaim_codes",
+        model_ref: "MC_VectorCodeReclaim_Green.cfg (GREEN) / MC_VectorCodeReclaim_Red_NoMatch.cfg (RED)",
+        tiers: &[Contract],
+        bound_by: "crates/database/db/tests/vector/diskann_reclaim.rs a_busy_index_reclaims_an_idle_index_without_changing_hits",
+    },
+    Property {
+        family: "Vector memory budget",
         name: "INV_BudgetHolds / INV_Accounted — the vector caches of a node never hold more than its budget, and the budget's counter is exactly what they hold",
         axis: Tla,
         anchor: "crates/database/db/src/index/vector/budget.rs MemoryBudget, Charge::grow, Charge::release; crates/database/db/src/index/vector/engine/diskann/reload.rs Reload::begin, Reload::insert, Reload::finish; crates/database/db/src/index/vector/engine/diskann/cache.rs CodeCache::insert, CodeCache::replace_charged",
@@ -36,7 +45,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "take_within_limit / take_conserves / give_all_restores / replace_within_limit / replace_conserves / cover_reaches / settle_exact — a take or a charge replacement never passes the limit, the counter always adds up to the charges, and a cover or settle holds what it promises",
         axis: Lean,
         anchor: "crates/database/db/src/index/vector/budget.rs MemoryBudget::take, MemoryBudget::give, Charge::cover, Charge::settle, Charge::release",
-        model_ref: "VectorMemoryBudget.take_within_limit / take_conserves / take_refused / give_conserves / give_all_restores / replace_within_limit / replace_conserves / cover_reaches / settle_exact / split_check_overshoots",
+        model_ref: "VectorMemoryBudget.take_within_limit / take_conserves / take_refused / give_conserves / give_all_restores / replace_within_limit / replace_conserves / cover_reaches / settle_exact / split_check_overshoots / reclaim_codes_conserves",
         tiers: &[Contract],
         bound_by: "crates/database/db/tests/vector/diskann_memory_budget.rs a_charge_past_the_limit_is_refused_and_a_dropped_one_given_back, settling_gives_back_the_excess_or_takes_what_is_missing, concurrent_charges_never_pass_the_limit",
     },

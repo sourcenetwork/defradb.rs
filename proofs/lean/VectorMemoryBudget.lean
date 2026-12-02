@@ -111,6 +111,15 @@ theorem give_conserves (used n : Nat) (charges : List Nat)
   simp only [give, held, List.foldr] at *
   omega
 
+-- Promise: releasing both code charges of an evicted snapshot leaves every other charge accounted for.
+theorem reclaim_codes_conserves (used packed misses : Nat) (other : List Nat)
+    -- Before the swap the packed codes and the misses are both charged.
+    (hinv : used = held (packed :: misses :: other)) :
+    -- Giving back both leaves exactly the charges of the surviving caches.
+    give (give used packed) misses = held other := by
+  -- Each release is the same release a refreshed snapshot uses.
+  exact give_conserves _ _ _ (give_conserves _ _ _ hinv)
+
 -- Promise: once every charge is given back, the counter is zero again.
 theorem give_all_restores (used : Nat) (charges : List Nat)
     -- Given the counter adds up with these charges held,

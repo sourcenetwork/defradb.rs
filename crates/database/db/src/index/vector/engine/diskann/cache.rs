@@ -15,7 +15,7 @@
 //! generation: the others read codes from storage until it is done.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use kovan::Atom;
 use kovan_map::HopscotchMap;
@@ -28,6 +28,10 @@ use crate::index::error::{Error, Result};
 use crate::index::vector::budget::{Charge, MemoryBudget};
 use crate::index::vector::quantize::ProductQuantizer;
 use crate::index::vector::store::NodeId;
+
+mod reclaim;
+
+use self::reclaim::Registry;
 
 /// Codes loaded in one pass, back to back in one array with an index of where
 /// each starts. A concurrent map holding each code as its own allocation cost
@@ -114,6 +118,8 @@ pub struct CodeCache {
     pub pending: PendingCache,
     quantizers: Atom<SharedQuantizers>,
     budget: Arc<MemoryBudget>,
+    registry: Option<Weak<Registry>>,
+    last_search: AtomicU64,
     /// The next reload's ticket.
     reloads: AtomicU64,
 }
@@ -165,6 +171,7 @@ pub(super) struct Loaded {
     codes_charge: Charge,
     /// What `misses` holds.
     misses_charge: Charge,
+    refused_miss: AtomicU64,
 }
 
 impl Loaded {
@@ -180,6 +187,7 @@ impl Loaded {
             misses: HopscotchMap::default(),
             codes_charge: Charge::empty(budget),
             misses_charge: Charge::empty(budget),
+            refused_miss: AtomicU64::new(0),
         }
     }
 
@@ -199,6 +207,8 @@ impl CodeCache {
             pending: PendingCache::with_budget(budget.clone()),
             quantizers: Atom::default(),
             budget,
+            registry: None,
+            last_search: AtomicU64::new(0),
             reloads: AtomicU64::new(0),
         }
     }
@@ -270,8 +280,15 @@ impl CodeCache {
             return;
         }
         let bytes = code.len() as u64 + MISS_OVERHEAD;
-        if loaded.misses_charge.grow(bytes) && loaded.misses.insert_if_absent(id, code).is_some() {
-            loaded.misses_charge.shrink(bytes);
+        if loaded.misses_charge.grow(bytes) {
+            if loaded.misses.insert_if_absent(id, code).is_some() {
+                loaded.misses_charge.shrink(bytes);
+            }
+        } else if self.registry.is_some()
+            && bytes <= self.budget.limit()
+            && loaded.refused_miss.load(Ordering::Relaxed) == 0
+        {
+            loaded.refused_miss.store(bytes, Ordering::Relaxed);
         }
     }
 
@@ -355,7 +372,7 @@ impl CodeCache {
 /// to one budget.
 #[derive(Debug)]
 pub struct CodeCaches {
-    by_index: HopscotchMap<(u32, u32), Arc<CodeCache>, RandomState>,
+    registry: Arc<Registry>,
     budget: Arc<MemoryBudget>,
 }
 
@@ -377,7 +394,7 @@ impl CodeCaches {
         #[cfg(test)]
         BUILT.with(|built| built.set(built.get() + 1));
         Self {
-            by_index: HopscotchMap::with_hasher(RandomState::default()),
+            registry: Arc::default(),
             budget,
         }
     }
@@ -390,9 +407,12 @@ impl CodeCaches {
     pub fn get(&self, collection_short_id: u32, index_id: u32) -> Arc<CodeCache> {
         let key = (collection_short_id, index_id);
         // Looked up first so a hit allocates no cache to throw away.
-        self.by_index.get(&key).unwrap_or_else(|| {
-            let cache = Arc::new(CodeCache::with_budget(self.budget.clone()));
-            self.by_index.get_or_insert(key, cache)
+        self.registry.by_index.get(&key).unwrap_or_else(|| {
+            let mut cache = CodeCache::with_budget(self.budget.clone());
+            if !matches!(self.budget.limit(), 0 | u64::MAX) {
+                cache.registry = Some(Arc::downgrade(&self.registry));
+            }
+            self.registry.by_index.get_or_insert(key, Arc::new(cache))
         })
     }
 
@@ -400,24 +420,31 @@ impl CodeCaches {
     /// them, since no search can name a dropped index; a search that began
     /// before the drop and loads a copy afterwards leaves that copy behind.
     pub fn evict(&self, collection_short_id: u32, index_id: u32) {
-        self.by_index.remove(&(collection_short_id, index_id));
+        if let Some(cache) = self
+            .registry
+            .by_index
+            .remove(&(collection_short_id, index_id))
+        {
+            cache.last_search.store(u64::MAX, Ordering::Relaxed);
+        }
     }
 
     /// [`evict`](Self::evict) for every index of a dropped collection.
     pub fn evict_collection(&self, collection_short_id: u32) {
         let dropped: Vec<_> = self
+            .registry
             .by_index
             .keys()
             .filter(|(collection, _)| *collection == collection_short_id)
             .collect();
-        for key in dropped {
-            self.by_index.remove(&key);
+        for (collection, index) in dropped {
+            self.evict(collection, index);
         }
     }
 
     /// How many indexes have caches.
     pub fn len(&self) -> usize {
-        self.by_index.len()
+        self.registry.by_index.len()
     }
 
     pub fn is_empty(&self) -> bool {

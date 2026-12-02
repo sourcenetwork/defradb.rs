@@ -489,6 +489,11 @@ impl<S: VectorNodeStore> DiskAnn<S> {
         let table = pq.distance_table(&prepared);
 
         let graph = self.graph_state().await?;
+        if self.params.resident_codes {
+            if let Some(cache) = &self.codes {
+                cache.on_search(graph.generation);
+            }
+        }
         self.refresh_codes(graph.generation).await?;
         let mut candidates = match graph.entry {
             Some(entry) => self.walk(&pq, entry, &table, l).await?,
