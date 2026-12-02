@@ -28,6 +28,7 @@ mod error;
 #[cfg(feature = "node")]
 mod host;
 mod link;
+mod sent;
 mod submission;
 
 pub use error::EmbeddedError;
