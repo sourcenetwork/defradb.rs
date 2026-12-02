@@ -146,6 +146,22 @@ def resolveDescription (field collection node : Defaults) (signals : Signals) : 
   -- Without them, the field's own choices stand as they are.
   else chosen
 
+-- What a write asks the provider with (`resolve_embedding_config`): the
+-- stored field settings with the node's filling the gaps; a provider is
+-- inferred only when the node sets something, but a known provider always
+-- supplies its endpoint when no URL is set.
+def resolveAtRuntime (field node : Defaults) (signals : Signals) : Defaults :=
+  -- Choose by the field, then the node.
+  let chosen := resolve field unset node
+  -- Infer a missing provider only with node settings.
+  let provider :=
+    if node != unset then providerAfterInference chosen.provider (inferred signals chosen)
+    else chosen.provider
+  -- The provider's endpoint fills a missing URL either way.
+  { provider := provider
+    model := chosen.model
+    url := urlAfterInference chosen.url provider }
+
 -- A field value is not replaced by a shared value.
 theorem field_wins (value : String) (collection node : Setting) :
     choose (some value) collection node = some value := by
@@ -273,5 +289,25 @@ theorem description_inferred_ollama_model_supplies_url (signals : Signals)
   simp [resolveDescription, sharedHasConfig, resolve, choose, inferred, inferProvider,
     providerAfterInference, urlAfterInference, defaultUrl, Provider.name, unset, ollama,
     notOpenAI]
+
+-- A field naming `openai` with no URL and no node settings asks OpenAI's
+-- endpoint at write time.
+theorem runtime_named_provider_supplies_url (model : Setting) (signals : Signals) :
+    (resolveAtRuntime { provider := some "openai", model := model, url := none }
+      unset signals).url = some "https://api.openai.com/v1" := by
+  -- No node settings, so the named provider stands and its endpoint fills the URL.
+  cases model <;> simp [resolveAtRuntime, resolve, choose, urlAfterInference, defaultUrl, unset]
+
+-- With no node settings, a field naming no provider gets none inferred at
+-- write time either.
+theorem runtime_no_node_no_inference (field : Defaults) (signals : Signals)
+    (unnamed : field.provider = none) :
+    (resolveAtRuntime field unset signals).provider = none := by
+  -- The guard is false and the field names no provider.
+  cases field with
+  | mk provider model url =>
+    simp only at unnamed
+    subst unnamed
+    simp [resolveAtRuntime, resolve, choose, unset]
 
 end EmbeddingDefaults
