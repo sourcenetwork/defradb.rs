@@ -553,6 +553,11 @@ build-wasm:
     CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
         wasm-pack build crates/surfaces/wasm --release --target web --out-dir ../../../pkg/wasm
 
+[doc("Build the browser client and serve the local playground.")]
+[group('build')]
+playground: build-wasm
+    node tools/playground/serve.mjs
+
 # Regenerate the C header for the FFI surface.
 [group('build')]
 build-ffi-header:
