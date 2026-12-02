@@ -2,7 +2,7 @@
 
 - **Parents:** []
 
-Embedding settings may be declared once for a collection or node and inherited by embedding fields. The directive arguments and configuration keys use Go's names: `provider`, `model`, and `url`. Inherited settings are resolved when a document is written (and when a query needs the model), in the order field, then collection, then node; they are never stored in a field's description.
+Embedding settings may be declared once for a collection or node and inherited by embedding fields. The directive arguments and configuration keys use Go's names: `provider`, `model`, and `url`. Inherited settings are resolved when a document is written, in the order field, then collection, then node; they are never stored in a field's description. A query embedding has no field or collection: it uses the provider, model and URL it names, else the node's.
 
 # `defra.embedding.defaults.collection`: Collection defaults
 

@@ -381,9 +381,10 @@ fn query_input(
     // The same fallbacks a write takes: a provider named by the model or the
     // endpoint, and a known provider's endpoint when none is configured.
     let configured = embedding_config.url.trim();
-    let provider = match provider {
-        "" => schema::infer_provider(model, configured).unwrap_or_default(),
-        named => named,
+    let provider = match (provider.trim(), embedding_config.provider.trim()) {
+        ("", "") => schema::infer_provider(model, configured).unwrap_or_default(),
+        ("", node) => node,
+        (named, _) => named,
     };
     let url = match configured {
         "" => schema::default_url(provider).ok_or("embedding URL is empty")?,
@@ -503,6 +504,14 @@ mod query_input_tests {
         let input = query_input(&node, "", "rivers", None).unwrap();
         assert_eq!(input.provider, "openai");
         assert_eq!(input.url, "https://api.openai.com/v1");
+    }
+
+    #[test]
+    fn a_query_without_a_provider_takes_the_nodes() {
+        let node = config("ollama", "my-model", "");
+        let input = query_input(&node, "", "rivers", None).unwrap();
+        assert_eq!(input.provider, "ollama");
+        assert_eq!(input.url, "http://localhost:11434/api");
     }
 
     #[test]

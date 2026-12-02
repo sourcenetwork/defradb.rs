@@ -188,6 +188,12 @@ where
             &resolve(&new_versions),
         )
         .map_err(Error::InvalidPatch)?;
+        // What is stored must not change where resolving would hide it.
+        schema::definition_validation::validate_stored_embedding_changes(
+            &old_versions,
+            &new_versions,
+        )
+        .map_err(Error::InvalidPatch)?;
         for version in &added {
             validate::check_added_ids(txn, version).await?;
             Collection::validate_default_values(version)?;

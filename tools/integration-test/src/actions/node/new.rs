@@ -250,6 +250,13 @@ impl Op for NewNode {
                 state.client_type()
             )));
         }
+        if self.embedding.is_some() && state.client_type() == ClientType::GoHttp {
+            return Err(Failure::unsupported(format!(
+                "{} argument embedding under {:?}: Go has no node embedding defaults",
+                Self::name(),
+                state.client_type()
+            )));
+        }
         if self.default_identity_seed.is_some() && state.client_type() == ClientType::GoHttp {
             return Err(Failure::unsupported(format!(
                 "{} argument defaultIdentitySeed under {:?}",

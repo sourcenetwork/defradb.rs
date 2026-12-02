@@ -3,6 +3,7 @@
 use defra_core::DEFAULT_SPLITTER_VERSION;
 use schema::definition_validation::{
     validate_collection_changes, validate_new_collections_with_existing,
+    validate_stored_embedding_changes,
 };
 use schema::{
     CType, ChunkSettingsChange, ChunkSource, ChunkedField, CollectionVersion, Commitments,
@@ -394,6 +395,46 @@ fn a_template_embedding_that_reads_a_chunked_field_on_the_parent_is_refused() {
     let err = check(vec![article(), chunk()], vec![patched, chunk()]).unwrap_err();
     assert!(
         err.contains("an embedding over a chunked field belongs to its chunk collection. Field: Article.body_v"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_stored_chunk_embedding_cannot_change_to_what_a_default_resolves() {
+    let mut embedded = chunk();
+    embedded
+        .vector_embeddings
+        .push(embedding("body_v", "text", "m1"));
+    let mut cleared = embedded.clone();
+    cleared.vector_embeddings[0].model = String::new();
+    // A node whose default model is `m1` resolves both versions alike, so the
+    // resolved check alone does not see the change (this fixture's chunk
+    // collection has no `body_v` field, which that check reports apart).
+    let node = schema::VectorEmbeddingDefaults {
+        model: "m1".into(),
+        ..Default::default()
+    };
+    let resolve = |versions: Vec<CollectionVersion>| -> Vec<CollectionVersion> {
+        versions
+            .iter()
+            .map(|version| schema::with_resolved_embeddings(version, &node))
+            .collect()
+    };
+    let resolved = check(
+        resolve(vec![article(), embedded.clone()]),
+        resolve(vec![article(), cleared.clone()]),
+    );
+    assert!(
+        !resolved
+            .err()
+            .unwrap_or_default()
+            .contains("embeddings cannot be mutated"),
+        "the resolved check sees no change"
+    );
+    let err = validate_stored_embedding_changes(&[article(), embedded], &[article(), cleared])
+        .unwrap_err();
+    assert!(
+        err.contains("a generated chunk collection's embeddings cannot be mutated. Collection: Article__body_chunk"),
         "{err}"
     );
 }
