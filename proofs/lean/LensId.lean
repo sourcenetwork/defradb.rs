@@ -26,6 +26,8 @@ crates/foundation/defra-core/tests/lens_block_id.rs, crates/foundation/defra-cor
 and the testo scenarios
 collection_version::patch_migration_numeric_fidelity and
 collection_version::patch_migration_presence.
+Path-only preparation now retains these exact bytes as its execution config;
+PreparedPathLens.lean proves that source selection separately from this encoding.
 -/
 
 namespace LensId

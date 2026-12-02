@@ -33,7 +33,8 @@ impl NodeCore<'_> {
                 defra_core::RequestContext::default().with_identity(Some(node.to_string()))
             }
             query::owners::DocumentAccessMode::Named { .. }
-            | query::owners::DocumentAccessMode::Document { .. } => {
+            | query::owners::DocumentAccessMode::Document { .. }
+            | query::owners::DocumentAccessMode::AuthoritativeDocument { .. } => {
                 self.node.node_context().with_dac_bypass(false)
             }
         };

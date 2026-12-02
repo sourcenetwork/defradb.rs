@@ -6,6 +6,24 @@ pub(super) const CRATES: &str = "acp, zanzibar, vera, query, db";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "ACP soundness + revocation + dual-path commits",
+        name: "AuthorityOnly and DisclosureOnly scope negative access observations",
+        axis: Tla,
+        anchor: "crates/engine/query/src/runner/owners.rs observe_access",
+        model_ref: "MC_AuthoritativeAbsence_Green.cfg / MC_AuthoritativeAbsence_Red_*.cfg",
+        tiers: &[Contract],
+        bound_by: "tools/integration-test/tests/testo/acp/dac/authoritative_absence.rs local_write_authority_discloses_absence_only_to_entitled_actors, peer_document_is_unknown_until_replication_makes_it_visible",
+    },
+    Property {
+        family: "ACP soundness + revocation + dual-path commits",
+        name: "AuthoritativeAbsence.hidden, replica_missing, authority_distinguishes and public_live_row_visible",
+        axis: Lean,
+        anchor: "crates/engine/query/src/runner/owners.rs observe_access",
+        model_ref: "AuthoritativeAbsence",
+        tiers: &[Contract],
+        bound_by: "crates/entry-points/defra-node/src/owner_observation_tests.rs modeled_authoritative_absence via unified_access_matches_lean_and_validates_authority_at_commit; tools/integration-test/tests/testo/acp/dac/authoritative_absence.rs peer_document_is_unknown_until_replication_makes_it_visible",
+    },
+    Property {
+        family: "ACP soundness + revocation + dual-path commits",
         name: "INV_NoStale / INV_SameHash / INV_AcceptValid: certified assignments honor the caller's position floor",
         axis: Tla,
         anchor: "crates/engine/vera/src/vera_rs/provider/assignments.rs check_position",
@@ -50,12 +68,12 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "ACP soundness + revocation + dual-path commits",
-        name: "Acp.OwnerObservation.accessDecision preserves delegated and named access gates",
+        name: "Acp.OwnerObservation.accessDecision preserves delegated and named gates and masks hidden denials",
         axis: Lean,
         anchor: "crates/engine/query/src/runner/owners.rs",
         model_ref: "Acp.OwnerObservation",
         tiers: &[Contract],
-        bound_by: "crates/engine/query/src/runner/owners_tests.rs unified_access_rejects_or_reports_unavailable_without_bound_acp; crates/database/db/tests/read/owner_observation.rs owner_observation_rejects_a_claim_without_a_bound_transaction_view",
+        bound_by: "crates/entry-points/defra-node/src/owner_observation_tests.rs unified_access_matches_lean_and_validates_authority_at_commit; crates/engine/query/src/runner/owners_tests.rs unified_access_rejects_or_reports_unavailable_without_bound_acp; crates/database/db/tests/read/owner_observation.rs owner_observation_rejects_a_claim_without_a_bound_transaction_view",
     },
     Property {
         family: "ACP soundness + revocation + dual-path commits",
@@ -116,7 +134,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_RevocationConsistent + both User and _commits paths gated",
         axis: Tla,
         anchor: "crates/engine/acp; crates/building-blocks/zanzibar; crates/engine/query dag-scan",
-        model_ref: "MC_Acp_Green.cfg / MC_Commits_Green.cfg",
+        model_ref: "MC_Acp_{Green,StaleStore_Red}.cfg / MC_Commits_{Green,Red_ReplicationUngated,Red_UserOnly}.cfg",
         tiers: &[Behavioral, Contract],
         bound_by: "proofs/tests/behavioral/acp.rs acp_dual_path_gating_and_revocation; proofs/tests/lean_conformance.rs lean_relation_expression_vocab_matches_rust",
     },

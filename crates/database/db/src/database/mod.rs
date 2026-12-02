@@ -272,6 +272,10 @@ pub struct DB<S: Store> {
     /// Go's collection repository forbids these immediately, including for
     /// transactions that started before the deletion committed.
     pub(crate) forbidden_collection_ids: HopscotchMap<String, (), RandomState>,
+    /// Policies activated by a binding whose cache publication is still in
+    /// flight. A committed binding must be visible to read authorization before
+    /// its new collection entry replaces the policy-less cached version.
+    pub(crate) binding_policies: Arc<HopscotchMap<String, schema::PolicyDescription, RandomState>>,
     /// Optional KMS service. When set, the document write path generates
     /// encrypted-field DEKs through the KMS (which persists them in its
     /// KeyStore for cross-peer serving) instead of inline-and-blockstore.
@@ -366,6 +370,7 @@ impl<S: Store> DB<S> {
             pending_migrations: HopscotchMap::with_hasher(RandomState::default()),
             schema_heads: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             forbidden_collection_ids: HopscotchMap::with_hasher(RandomState::default()),
+            binding_policies: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             document_acp: regolith::sync::OnceCell::new(),
             kms: regolith::sync::OnceCell::new(),
             remote_inputs: Default::default(),
@@ -443,6 +448,7 @@ impl<S: Store> DB<S> {
             pending_migrations: HopscotchMap::with_hasher(RandomState::default()),
             schema_heads: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             forbidden_collection_ids: HopscotchMap::with_hasher(RandomState::default()),
+            binding_policies: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             document_acp: regolith::sync::OnceCell::new(),
             kms: regolith::sync::OnceCell::new(),
             remote_inputs: Default::default(),
@@ -937,6 +943,15 @@ impl<S: Store> DB<S> {
     /// committed.
     pub fn evict_index_caches(&self, collection_short_id: u32, index_id: u32) {
         self.vector_codes.evict(collection_short_id, index_id);
+        self.deferred_drains
+            .backlogs()
+            .forget(collection_short_id, index_id);
+    }
+
+    /// The drains this database owes, and the pending counts of its deferred
+    /// vector indexes.
+    pub fn deferred_drains(&self) -> &crate::index::deferred::DrainRequests {
+        &self.deferred_drains
     }
 
     /// Execute a function within a transaction.

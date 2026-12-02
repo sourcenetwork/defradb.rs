@@ -401,7 +401,12 @@ impl<S: Store + 'static> DocFetcher for AutoCommitFetcher<S> {
             .map_err(|e| {
                 query::error::QueryError::execution(format!("failed to create txn: {}", e))
             })?
-            .map_err(|e| query::error::QueryError::execution(e.to_string()))
+            .map_err(|e| match e {
+                crate::error::Error::HistoryPruned { doc_id, cid } => {
+                    query::error::QueryError::HistoryPruned { doc_id, cid }
+                }
+                other => query::error::QueryError::execution(other.to_string()),
+            })
     }
 
     async fn get_document_at_anchor(
@@ -446,7 +451,12 @@ impl<S: Store + 'static> DocFetcher for AutoCommitFetcher<S> {
             .map_err(|e| {
                 query::error::QueryError::execution(format!("failed to create txn: {}", e))
             })?
-            .map_err(|e| query::error::QueryError::execution(e.to_string()))
+            .map_err(|e| match e {
+                crate::error::Error::HistoryPruned { doc_id, cid } => {
+                    query::error::QueryError::HistoryPruned { doc_id, cid }
+                }
+                other => query::error::QueryError::execution(other.to_string()),
+            })
     }
 
     async fn get_view_cache_items(&self, collection_id: u32) -> query::error::Result<Vec<Bytes>> {

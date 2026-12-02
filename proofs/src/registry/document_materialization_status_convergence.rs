@@ -15,8 +15,8 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_DeletedMarkerAbsorbs — active rematerialization never clears a tombstone",
         axis: Tla,
         anchor: "crates/database/db/src/merge/merge_handler/composite_persist.rs handle_deletion / persist_merged_document; crates/foundation/defra-core/src/block_delta.rs CompositeDeltaPayload status",
-        model_ref: "MC_DocumentMaterialization_Green.cfg; DefraConvergence.DocumentMaterialization.delete_active_age_converge",
+        model_ref: "MC_DocumentMaterialization_Green.cfg; DefraConvergence.DocumentMaterialization.delete_active_age_converge / MC_DocumentMaterialization_Red_Overwrite.cfg",
         tiers: &[Behavioral],
-        bound_by: "proofs/tests/behavioral/partition.rs convergence_delete_update_race_preserves_tombstone",
+        bound_by: "tools/integration-test/tests/testo/net/simple/peer/with_delete.rs p2_p_with_single_document_concurrent_delete_and_update",
     },
 ];

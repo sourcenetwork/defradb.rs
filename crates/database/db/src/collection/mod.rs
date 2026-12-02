@@ -188,21 +188,28 @@ fn queryable(built_indexes: &[IndexDescription], reindex_owed: bool) -> &[IndexD
     }
 }
 
-/// `def` with the queryable index set substituted in.
-/// The definition queries see: its queryable indexes, and no field of a
-/// custom CRDT type the node lacks, so a query naming one fails as for any
-/// field the collection does not have.
+/// The definition the query planner sees. BM25 finds full-text indexes
+/// through its fetcher, and fields of unregistered CRDT types are hidden.
 fn query_schema_of(
     def: &Arc<CollectionVersion>,
     queryable_indexes: &[IndexDescription],
     crdts: &crdt::Crdts,
 ) -> Arc<CollectionVersion> {
     let lacks = |field: &schema::FieldDescription| crdts.is_unregistered(field.crdt_type);
-    if def.indexes == queryable_indexes && !def.fields.iter().any(lacks) {
+    if def.indexes == queryable_indexes
+        && queryable_indexes
+            .iter()
+            .all(|index| index.fulltext().is_none())
+        && !def.fields.iter().any(lacks)
+    {
         return Arc::clone(def);
     }
     let mut schema = def.as_ref().clone();
-    schema.indexes = queryable_indexes.to_vec();
+    schema.indexes = queryable_indexes
+        .iter()
+        .filter(|index| index.fulltext().is_none())
+        .cloned()
+        .collect();
     schema.fields.retain(|field| !lacks(field));
     Arc::new(schema)
 }
@@ -508,6 +515,28 @@ impl Collection {
     /// The indexes that answer queries: the built ones, none while a reindex is owed.
     pub(crate) fn queryable_indexes(&self) -> &[IndexDescription] {
         queryable(&self.built_indexes, self.reindex_owed)
+    }
+
+    pub(crate) fn fulltext_index_for_query(
+        &self,
+        field_name: &str,
+    ) -> query::error::Result<String> {
+        let name = crate::index::fulltext_index_name(field_name);
+        if self
+            .get_indexes()
+            .iter()
+            .any(|index| index.name == name && index.fulltext().is_some())
+            && !self
+                .queryable_indexes()
+                .iter()
+                .any(|index| index.name == name)
+        {
+            return Err(query::error::QueryError::FullTextIndexNotReady {
+                field: field_name.to_owned(),
+                collection: self.name().to_owned(),
+            });
+        }
+        Ok(name)
     }
 
     pub(crate) fn schema_for_queries(&self) -> Arc<CollectionVersion> {

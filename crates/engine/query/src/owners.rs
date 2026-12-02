@@ -18,9 +18,16 @@ pub const MAX_OWNER_OBSERVATIONS: usize = 64;
 /// The access decision returned for a caller-supplied document ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DocumentAccessDecision {
-    Allowed,
+    /// The requested permission check succeeded.
+    Visible,
+    /// A live document failed the check, and the actor can inspect existence.
     Denied,
-    Unavailable,
+    /// No live row exists in the transaction snapshot of the local write
+    /// authority. This applies only when the trusted host knows that writes
+    /// for this ID must originate on this database.
+    NotFound,
+    /// Access or existence could not be established for this actor.
+    Unknown,
 }
 
 /// Which independent authorization path the native caller requests.
@@ -31,6 +38,14 @@ pub enum DocumentAccessMode {
     /// Evaluate ordinary document access, including the provider's registration
     /// and pending-revocation gates, plus the actor's active node permission.
     Document {
+        permission: acp::DocumentPermission,
+        node_permission: acp::nac::NodePermission,
+    },
+    /// Use this only when the trusted host knows this database is the write
+    /// authority for every requested ID. The actor must hold the active node
+    /// DAC bypass permission to receive a definitive absence result. The
+    /// requested permission is still checked with DAC enabled.
+    AuthoritativeDocument {
         permission: acp::DocumentPermission,
         node_permission: acp::nac::NodePermission,
     },

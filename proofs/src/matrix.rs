@@ -9,8 +9,8 @@
 //! test behind it fails `every_bound_tier_names_its_tests`. A `.cfg` that is
 //! deleted or renamed while a registry `model_ref` still names it fails
 //! `every_registry_cfg_exists` (run-all.sh discovers its configs, so a stale
-//! name would otherwise stop failing anything); the cfgs no registry entry
-//! names are the remaining gap, tracked by follow-up #3331.
+//! name would otherwise stop failing anything). Conversely,
+//! `every_disk_cfg_is_registered` rejects configs no registry entry names.
 //!
 //! The checks read the tree, not the built binary, so no test here runs TLC.
 
@@ -77,7 +77,12 @@ mod tests {
     fn every_bound_tier_names_its_tests() {
         let root = crate::anchor::repository_root();
         let unbound: Vec<String> = properties()
-            .filter(|p| p.tiers.iter().any(|&t| t != Tier::Boundary) || !p.bound_by.is_empty())
+            .filter(|p| {
+                p.tiers
+                    .iter()
+                    .any(|&t| !matches!(t, Tier::Boundary | Tier::Pending(_)))
+                    || !p.bound_by.is_empty()
+            })
             .filter_map(|p| {
                 let problems = crate::anchor::problems(&root, p.bound_by);
                 if p.bound_by.is_empty() {
@@ -94,6 +99,28 @@ mod tests {
             "Contract or Behavioral properties whose tests are missing:\n{}",
             unbound.join("\n")
         );
+    }
+
+    /// A pending binding names an issue that ports it back, and stays a
+    /// placeholder: once its tests land it becomes Behavioral, not both.
+    #[test]
+    fn every_pending_tier_names_an_open_port_issue() {
+        let wrong: Vec<String> = properties()
+            .flat_map(|p| {
+                p.tiers.iter().filter_map(move |&t| match t {
+                    Tier::Pending(issue)
+                        if !crate::registry::PENDING_PORT_ISSUES.contains(&issue) =>
+                    {
+                        Some(format!("{}: Pending(#{issue}) is not a port issue", p.name))
+                    }
+                    Tier::Pending(_) if p.tiers.contains(&Tier::Behavioral) => {
+                        Some(format!("{}: Pending and Behavioral at once", p.name))
+                    }
+                    _ => None,
+                })
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]
@@ -125,16 +152,86 @@ mod tests {
         let root = crate::anchor::repository_root();
         let cfgs = top_level_cfgs(&root);
         let unmatched: Vec<String> = properties()
-            .flat_map(|p| model_cfgs(p.model_ref).map(move |name| (p, name)))
-            .filter_map(|(p, name)| {
-                (!cfgs.iter().any(|cfg| wildcard_matches(cfg, &name)))
-                    .then(|| format!("{}: {}", p.family, name))
+            .flat_map(|p| {
+                let names: Vec<String> = model_cfgs(p.model_ref).collect();
+                stale_names(&names, &cfgs)
+                    .into_iter()
+                    .map(move |name| format!("{}: {}", p.family, name))
             })
             .collect();
         assert!(
             unmatched.is_empty(),
             "registry cfgs that no file in proofs/tla matches:\n{}",
             unmatched.join("\n")
+        );
+    }
+
+    #[test]
+    fn every_disk_cfg_is_registered() {
+        let root = crate::anchor::repository_root();
+        let names: Vec<String> = properties().flat_map(|p| model_cfgs(p.model_ref)).collect();
+        let unregistered = unregistered_cfgs(&top_level_cfgs(&root), &names);
+        assert!(
+            unregistered.is_empty(),
+            "configs in proofs/tla that no registry model_ref names:\n{}",
+            unregistered.join("\n")
+        );
+    }
+
+    /// The registry names, alternatives expanded, that no config on disk matches.
+    fn stale_names<C>(names: &[String], cfgs: &[C]) -> Vec<String>
+    where
+        C: AsRef<str>,
+    {
+        names
+            .iter()
+            .filter(|name| !cfgs.iter().any(|cfg| wildcard_matches(cfg.as_ref(), name)))
+            .cloned()
+            .collect()
+    }
+
+    fn unregistered_cfgs(cfgs: &[String], names: &[String]) -> Vec<String> {
+        cfgs.iter()
+            .filter(|cfg| !names.iter().any(|name| wildcard_matches(cfg, name)))
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn cfg_coverage_accepts_only_named_configs() {
+        let names: Vec<String> = model_cfgs(
+            "MC_Exact.cfg / MC_Model_{Green,Red_*}.cfg / MC_Other_{Green,Red_Broken}.cfg",
+        )
+        .collect();
+        let cfgs = [
+            "MC_Exact.cfg",
+            "MC_Model_Green.cfg",
+            "MC_Model_Red_Broken.cfg",
+            "MC_Model_Red_Other.cfg",
+            "MC_Other_Green.cfg",
+            "MC_Other_Red_Broken.cfg",
+            "MC_Unregistered.cfg",
+            "MC_Model_Green_Extra.cfg",
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            unregistered_cfgs(&cfgs, &names),
+            ["MC_Unregistered.cfg", "MC_Model_Green_Extra.cfg"]
+        );
+    }
+
+    #[test]
+    fn cfg_coverage_keeps_each_stale_alternative() {
+        let cfgs = ["MC_Model_Green.cfg", "MC_Model_Red_Broken.cfg"];
+        let names: Vec<String> =
+            model_cfgs("MC_Model_{Green,Red_*,Missing,Absent_*}.cfg / MC_Deleted.cfg").collect();
+        assert_eq!(
+            stale_names(&names, &cfgs),
+            [
+                "MC_Model_Missing.cfg",
+                "MC_Model_Absent_*.cfg",
+                "MC_Deleted.cfg"
+            ]
         );
     }
 
@@ -228,9 +325,13 @@ mod tests {
         let entries = std::fs::read_dir(root.join("proofs").join("tla"))
             .expect("proofs/tla is a readable directory");
         let mut cfgs: Vec<String> = entries
-            .flatten()
-            .map(|entry| entry.file_name())
-            .filter_map(|name| name.to_str().map(str::to_owned))
+            .map(|entry| entry.expect("proofs/tla entries are readable"))
+            .map(|entry| {
+                entry
+                    .file_name()
+                    .into_string()
+                    .expect("config names are UTF-8")
+            })
             .filter(|name| name.ends_with(".cfg"))
             .collect();
         cfgs.sort();
