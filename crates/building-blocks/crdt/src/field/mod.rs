@@ -56,6 +56,10 @@ pub enum FieldCrdtError {
     SetOnCounter { crdt: CType },
     #[error("{crdt} fields cannot hold {message}")]
     InvalidInput { crdt: CType, message: String },
+    /// A set field's input or state that does not fit it, in a sentence of
+    /// its own.
+    #[error("{0}")]
+    InvalidSetInput(String),
     #[error("unsupported counter field {0}")]
     UnsupportedKind(String),
     #[error("cannot decode the data of field {field}: {message}")]

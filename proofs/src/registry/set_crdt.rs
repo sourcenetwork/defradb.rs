@@ -12,12 +12,12 @@ pub(super) const PROPERTIES: &[Property] = &[
         // and add/remove/readd, and the testo test drives the same behaviour
         // through GraphQL.
         family: "Set CRDT per-element merge",
-        name: "INV_Converge / INV_PerElement / INV_DisjointKept / INV_RemovalWins: an LWW-element set converges under reordered delivery, changes only named elements, and keeps removals as winning tombstones",
+        name: "INV_Converge / INV_PerElement / INV_DisjointKept / INV_RemovalWins / INV_ReplaceReadsTarget: an LWW-element set converges under reordered delivery, changes only named elements, keeps removals as winning tombstones, and a full replacement reads back as the set it names",
         axis: Tla,
-        anchor: "crates/building-blocks/crdt/src/field/set.rs SetField::write_data, SetField::effect, SetField::merge, SetField::materialize; crates/building-blocks/crdt/src/field/tagged.rs local_write, land, fold_history; crates/database/db/src/merge/merge_handler/field_tagged.rs merge_field_tagged; crates/database/db/src/write/autocommit/helpers.rs prepare_tagged_writes; crates/building-blocks/crdt/tests/field_contract.rs sets_meet_the_contract, set_add_remove_and_readd_follow_their_own_operations; tools/integration-test/tests/testo/mutation/update/crdt/set.rs set_add_remove_replace_and_readd",
-        model_ref: "MC_SetCrdt_{Green,Red_LateWins,Red_NoTieBreak,Red_NoTombstone,Red_RemoveWholeSet}.cfg",
+        anchor: "crates/building-blocks/crdt/src/field/set.rs SetField::operation, SetField::write_data, SetField::effect, SetField::merge, SetField::materialize; crates/building-blocks/crdt/src/field/tagged.rs local_write, land, fold_history; crates/database/db/src/merge/merge_handler/field_tagged.rs merge_field_tagged; crates/database/db/src/write/autocommit/helpers.rs prepare_tagged_writes; crates/building-blocks/crdt/tests/field_contract.rs sets_meet_the_contract, set_add_remove_and_readd_follow_their_own_operations; tools/integration-test/tests/testo/mutation/update/crdt/set.rs set_add_remove_replace_and_readd",
+        model_ref: "MC_SetCrdt_{Green,Red_LateWins,Red_NoTieBreak,Red_NoTombstone,Red_RemoveWholeSet,Red_ReplaceAddsOnly}.cfg",
         tiers: &[Contract],
-        bound_by: "crates/building-blocks/crdt/tests/field_contract.rs set_add_remove_and_readd_follow_their_own_operations; tools/integration-test/tests/testo/mutation/update/crdt/set.rs set_add_remove_replace_and_readd",
+        bound_by: "crates/building-blocks/crdt/tests/field_contract.rs set_add_remove_and_readd_follow_their_own_operations; tools/integration-test/tests/testo/mutation/update/crdt/set.rs set_add_remove_replace_and_readd, set_create_and_replace_sort_and_deduplicate; tools/integration-test/tests/testo/net/simple/replicator/crdt/set.rs concurrent_adds_of_different_elements_both_remain, a_concurrent_add_and_remove_of_one_element_converge",
     },
     Property {
         // The per-element winner is a join: priority first, then operation ID.

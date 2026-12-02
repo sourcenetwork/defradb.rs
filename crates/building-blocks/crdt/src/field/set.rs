@@ -50,13 +50,12 @@ impl SetKind {
             .kind
             .as_scalar_array()
             .and_then(Self::of)
-            .ok_or_else(|| FieldCrdtError::InvalidInput {
-                crdt: CType::Set,
-                message: format!(
+            .ok_or_else(|| {
+                FieldCrdtError::InvalidSetInput(format!(
                     "{} must be a non-null scalar array, got {}",
                     field.name,
                     field.kind.graphql_type_name()
-                ),
+                ))
             })
     }
 
@@ -161,8 +160,33 @@ impl SetState {
             .filter(|winner| winner.present)
             .map(|winner| Ok((winner.element.key()?, winner.element.clone())))
             .collect::<Result<Vec<_>, FieldCrdtError>>()?;
-        elements.sort_by(|left, right| left.0.cmp(&right.0));
+        elements
+            .sort_by(|left, right| by_value(&left.1, &right.1).then_with(|| left.0.cmp(&right.0)));
         Ok(elements.into_iter().map(|(_, element)| element).collect())
+    }
+}
+
+/// The order a set reads in: numbers by value, strings by their text, times
+/// by the instant. The encoded key only breaks a tie between two keys of one
+/// value, such as `0.0` and `-0.0`.
+fn by_value(left: &SetElement, right: &SetElement) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (left, right) {
+        (SetElement::Bool(left), SetElement::Bool(right)) => left.cmp(right),
+        (SetElement::Int(left), SetElement::Int(right)) => left.cmp(right),
+        (SetElement::Float64(left), SetElement::Float64(right)) => left.total_cmp(right),
+        (SetElement::Float32(left), SetElement::Float32(right)) => left.total_cmp(right),
+        (SetElement::String(left), SetElement::String(right)) => left.cmp(right),
+        (SetElement::Time(left), SetElement::Time(right)) => {
+            match (
+                document::rfc3339::parse_rfc3339(left),
+                document::rfc3339::parse_rfc3339(right),
+            ) {
+                (Some(left), Some(right)) => left.cmp(&right),
+                _ => left.cmp(right),
+            }
+        }
+        _ => Ordering::Equal,
     }
 }
 
@@ -193,10 +217,8 @@ fn normal_from_elements(
     kind: SetKind,
     elements: &[SetElement],
 ) -> Result<NormalValue, FieldCrdtError> {
-    let mismatch = || FieldCrdtError::InvalidInput {
-        crdt: CType::Set,
-        message: "set state holds an element of the wrong type".into(),
-    };
+    let mismatch =
+        || FieldCrdtError::InvalidSetInput("set state holds an element of the wrong type".into());
     Ok(match kind {
         SetKind::Bool => NormalValue::BoolArray(
             elements
@@ -269,14 +291,11 @@ fn elements_from_value(
     }
     let kind = set_kind(field)?;
     if SetKind::of_value(value) != Some(kind) {
-        return Err(FieldCrdtError::InvalidInput {
-            crdt: CType::Set,
-            message: format!(
-                "{} takes a list of {} values",
-                field.name,
-                field.kind.graphql_type_name()
-            ),
-        });
+        return Err(FieldCrdtError::InvalidSetInput(format!(
+            "{} takes a list of {} values",
+            field.name,
+            field.kind.graphql_type_name()
+        )));
     }
     let values: Vec<SetElement> = match value {
         NormalValue::BoolArray(values) => values.iter().copied().map(SetElement::Bool).collect(),
@@ -290,36 +309,35 @@ fn elements_from_value(
         NormalValue::StringArray(values) => {
             values.iter().cloned().map(SetElement::String).collect()
         }
+        // An element is the instant, so one written with two offsets is one
+        // element: it is keyed and kept in UTC.
         NormalValue::TimeArray(values) => values
             .iter()
-            .map(format_time_rfc3339_nano)
+            .map(|time| format_time_rfc3339_nano(&time.to_utc().fixed_offset()))
             .map(SetElement::Time)
             .collect(),
         _ => {
-            return Err(FieldCrdtError::InvalidInput {
-                crdt: CType::Set,
-                message: format!(
-                    "{} takes a list of {} values",
-                    field.name,
-                    field.kind.graphql_type_name()
-                ),
-            })
+            return Err(FieldCrdtError::InvalidSetInput(format!(
+                "{} takes a list of {} values",
+                field.name,
+                field.kind.graphql_type_name()
+            )))
         }
     };
     let mut by_key = BTreeMap::new();
     for element in values {
         match element {
             SetElement::Float64(value) if !value.is_finite() => {
-                return Err(FieldCrdtError::InvalidInput {
-                    crdt: CType::Set,
-                    message: format!("{} cannot hold a non-finite number", field.name),
-                })
+                return Err(FieldCrdtError::InvalidSetInput(format!(
+                    "{} cannot hold a non-finite number",
+                    field.name
+                )))
             }
             SetElement::Float32(value) if !value.is_finite() => {
-                return Err(FieldCrdtError::InvalidInput {
-                    crdt: CType::Set,
-                    message: format!("{} cannot hold a non-finite number", field.name),
-                })
+                return Err(FieldCrdtError::InvalidSetInput(format!(
+                    "{} cannot hold a non-finite number",
+                    field.name
+                )))
             }
             element => {
                 by_key.insert(element.key()?, element);
@@ -340,10 +358,10 @@ fn current_elements(
     };
     let decoded = SetState::decode(field, state.value)?;
     if decoded.kind.is_some_and(|state_kind| state_kind != kind) {
-        return Err(FieldCrdtError::InvalidInput {
-            crdt: CType::Set,
-            message: format!("{} set element type changed", field.name),
-        });
+        return Err(FieldCrdtError::InvalidSetInput(format!(
+            "{} set element type changed",
+            field.name
+        )));
     }
     Ok((kind, decoded.elements()?))
 }
@@ -356,19 +374,19 @@ fn operand_from_op(
     priority: u64,
 ) -> Result<StoredField, FieldCrdtError> {
     if op.kind != set_kind(field)? {
-        return Err(FieldCrdtError::InvalidInput {
-            crdt: CType::Set,
-            message: format!("{} set elements have the wrong type", field.name),
-        });
+        return Err(FieldCrdtError::InvalidSetInput(format!(
+            "{} set elements have the wrong type",
+            field.name
+        )));
     }
     let mut winners = match state.filter(|state| !state.value.is_empty()) {
         Some(state) => {
             let state = SetState::decode(field, state.value)?;
             if state.kind.is_some_and(|kind| kind != op.kind) {
-                return Err(FieldCrdtError::InvalidInput {
-                    crdt: CType::Set,
-                    message: format!("{} set element type changed", field.name),
-                });
+                return Err(FieldCrdtError::InvalidSetInput(format!(
+                    "{} set element type changed",
+                    field.name
+                )));
             }
             state.by_element()?
         }
@@ -462,12 +480,13 @@ impl FieldCrdt for SetField {
         true
     }
 
+    /// A list replaces the set; `null` is the empty set, so a create with
+    /// `null` holds no element and an update with `null` removes every one.
     fn op(&self, input: NormalValue, _creating: bool) -> Result<FieldOp, FieldCrdtError> {
-        if !input.is_array() {
-            return Err(FieldCrdtError::InvalidInput {
-                crdt: CType::Set,
-                message: "set fields take a list".into(),
-            });
+        if !input.is_array() && !input.is_nil() {
+            return Err(FieldCrdtError::InvalidSetInput(
+                "a set field takes a list of its element type, or null".into(),
+            ));
         }
         Ok(FieldOp::Set(input))
     }
@@ -570,10 +589,10 @@ impl FieldCrdt for SetField {
     fn decode(&self, field: &FieldDescription, data: &[u8]) -> Result<NormalValue, FieldCrdtError> {
         if let Ok(op) = decode_op(field, data) {
             if op.kind != set_kind(field)? {
-                return Err(FieldCrdtError::InvalidInput {
-                    crdt: CType::Set,
-                    message: format!("{} set elements have the wrong type", field.name),
-                });
+                return Err(FieldCrdtError::InvalidSetInput(format!(
+                    "{} set elements have the wrong type",
+                    field.name
+                )));
             }
             let elements = op
                 .add
@@ -806,10 +825,9 @@ fn value_kind_for_set(value: &NormalValue) -> Result<schema::FieldKind, FieldCrd
         NormalValue::TimeArray(_) => ScalarArrayKind::DateTimeArray,
         NormalValue::Null => ScalarArrayKind::StringArray,
         _ => {
-            return Err(FieldCrdtError::InvalidInput {
-                crdt: CType::Set,
-                message: "set values must be arrays".into(),
-            })
+            return Err(FieldCrdtError::InvalidSetInput(
+                "set values must be arrays".into(),
+            ))
         }
     };
     Ok(schema::FieldKind::ScalarArray(kind))

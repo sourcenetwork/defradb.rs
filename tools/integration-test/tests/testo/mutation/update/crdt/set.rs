@@ -5,6 +5,9 @@ use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
 
+/// Go has no set CRDT, so only the Rust node runs these.
+const RUST_CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
+
 fn query(tags: serde_json::Value) -> Actions {
     Request {
         request: "query { Item { name tags } }".into(),
@@ -116,12 +119,15 @@ fn set_add_remove_replace_and_readd() {
 #[test]
 #[mantra_macros::req_test("defra.set_crdt.errors")]
 fn set_is_refused_on_a_scalar_field() {
-    TestCase::from_actions(vec![AddCollection {
-        sdl: "type Item { tags: String @crdt(type: set) }".into(),
-        expected_error: Some("CRDT type set can't be assigned to field kind String".into()),
-        ..Default::default()
+    TestCase {
+        client_types: Some(RUST_CLIENTS),
+        ..TestCase::from_actions(vec![AddCollection {
+            sdl: "type Item { tags: String @crdt(type: set) }".into(),
+            expected_error: Some("CRDT type set can't be assigned to field kind String".into()),
+            ..Default::default()
+        }
+        .into()])
     }
-    .into()])
     .execute();
 }
 
@@ -160,6 +166,7 @@ fn set_add_and_remove_take_lists() {
     TestCase {
         id: integration_test::scenario_id!(),
         actions: actions.into_iter().map(Into::into).collect(),
+        client_types: Some(RUST_CLIENTS),
         ..Default::default()
     }
     .execute();
@@ -200,7 +207,113 @@ fn non_set_fields_refuse_add_and_remove() {
     TestCase {
         id: integration_test::scenario_id!(),
         actions: actions.into_iter().map(Into::into).collect(),
+        client_types: Some(RUST_CLIENTS),
         ..Default::default()
     }
     .execute();
+}
+
+fn run(id: &'static str, actions: Vec<Actions>) {
+    TestCase {
+        id,
+        actions: actions.into_iter().map(Into::into).collect(),
+        client_types: Some(RUST_CLIENTS),
+        ..Default::default()
+    }
+    .execute();
+}
+
+fn add_item(sdl: &str, doc: serde_json::Value) -> Vec<Actions> {
+    vec![
+        AddCollection {
+            sdl: sdl.into(),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Item".into(),
+            doc_map: Some(doc),
+            ..Default::default()
+        }
+        .into(),
+    ]
+}
+
+fn read(selection: &str, expected: serde_json::Value) -> Actions {
+    Request {
+        request: format!("query {{ Item {{ {selection} }} }}"),
+        expected_data: json!({ "Item": [expected] }),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// `null` is the empty set: a set created as null holds no element, and an
+/// update with null removes every element.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.field")]
+fn a_null_set_holds_nothing_and_a_null_update_empties_it() {
+    let mut actions = add_item(
+        "type Item { name: String nums: [Int!] @crdt(type: set) tags: [String!] @crdt(type: set) }",
+        json!({ "name": "one", "nums": null, "tags": ["a", "b"] }),
+    );
+    actions.extend([
+        read("nums tags", json!({ "nums": [], "tags": ["a", "b"] })),
+        Request {
+            request:
+                r#"mutation { update_Item(filter: {name: {_eq: "one"}}, input: {tags: null}) { _docID } }"#
+                    .into(),
+            ..Default::default()
+        }
+        .into(),
+        read("nums tags", json!({ "nums": [], "tags": [] })),
+    ]);
+    run(integration_test::scenario_id!(), actions);
+}
+
+/// A set reads in the order of its values: numbers by value, strings by their
+/// text, times by the instant.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.field")]
+fn a_set_reads_in_value_order() {
+    let mut actions = add_item(
+        "type Item { ints: [Int!] @crdt(type: set) floats: [Float64!] @crdt(type: set) words: [String!] @crdt(type: set) times: [DateTime!] @crdt(type: set) }",
+        json!({
+            "ints": [10, -1, 3, -20],
+            "floats": [100000.1, 1.5, -2.0],
+            "words": ["b", "aa"],
+            "times": ["2020-01-01T00:00:00Z", "2019-06-01T00:00:00.5Z"],
+        }),
+    );
+    actions.push(read(
+        "ints floats words times",
+        json!({
+            "ints": [-20, -1, 3, 10],
+            "floats": [-2, 1.5, 100000.1],
+            "words": ["aa", "b"],
+            "times": ["2019-06-01T00:00:00.5Z", "2020-01-01T00:00:00Z"],
+        }),
+    ));
+    run(integration_test::scenario_id!(), actions);
+}
+
+/// An element is the instant: one time written with two offsets is one
+/// element, kept in UTC, and removing either spelling removes it.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.field")]
+fn one_instant_written_with_two_offsets_is_one_element() {
+    let mut actions = add_item(
+        "type Item { name: String times: [DateTime!] @crdt(type: set) }",
+        json!({ "name": "one", "times": ["2020-01-01T00:00:00Z", "2020-01-01T01:00:00+01:00"] }),
+    );
+    actions.extend([
+        read("times", json!({ "times": ["2020-01-01T00:00:00Z"] })),
+        Request {
+            request: r#"mutation { update_Item(filter: {name: {_eq: "one"}}, input: {remove: {times: ["2020-01-01T02:00:00+02:00"]}}) { _docID } }"#.into(),
+            ..Default::default()
+        }
+        .into(),
+        read("times", json!({ "times": [] })),
+    ]);
+    run(integration_test::scenario_id!(), actions);
 }

@@ -30,10 +30,13 @@
 \*   Deliver      merge_field_tagged: a received block lands its operand once
 \*   Priority     FieldDelta::priority, the block's height
 \*   Id           SetField::op_id, the derived operation ID
-\*   PresentFlags SetField::Stamp::present; false is a removal tombstone
+\*   PresentFlags SetWinner::present; false is a removal tombstone
+\*   Replace      SetField::operation for FieldOp::Set: a full replacement
+\*                adds the named elements not visible and removes the visible
+\*                elements it omits, against the writer's own state
 \*   Apply        SetField::effect: only named elements change, and the
 \*                per-element winner is max by (priority, id)
-\*   Visible      SetField::materialize: present elements sorted by key
+\*   Visible      SetField::materialize: the present elements
 \*
 \* Each knob is a guard of the design. A RED configuration removes one guard
 \* and names the invariant it breaks.
@@ -47,7 +50,8 @@ CONSTANTS
   ComparePriority,\* TRUE: a higher priority wins an element
   CompareId,      \* TRUE: an equal-priority race is won by the higher ID
   KeepTombstone,  \* TRUE: a winning removal remains as a not-present winner
-  PerElement      \* TRUE: an operation changes only the element it names
+  PerElement,     \* TRUE: an operation changes only the element it names
+  ReplaceRemoves  \* TRUE: a replacement removes the visible elements it omits
 
 ASSUME Peers # {}
 ASSUME Elements # {}
@@ -56,14 +60,19 @@ ASSUME ComparePriority \in BOOLEAN
 ASSUME CompareId \in BOOLEAN
 ASSUME KeepTombstone \in BOOLEAN
 ASSUME PerElement \in BOOLEAN
+ASSUME ReplaceRemoves \in BOOLEAN
 
 VARIABLES
   ops,    \* op id -> its author, element, present flag, priority and id
   nops,   \* how many operation IDs may still be used
   known,  \* peer -> the operation IDs it has applied
-  state   \* peer -> element -> the winning stamp
+  state,  \* peer -> element -> the winning stamp
+  replaced \* peer -> the set its last step replaced the field with, or {"none"}
 
-vars == <<ops, nops, known, state>>
+vars == <<ops, nops, known, state, replaced>>
+
+\* The marker for a peer whose last step was not a replacement.
+NoReplace == {"none"}
 
 \* A stamp for an element that has never had an operation.
 Absent == [priority |-> 0, id |-> 0, present |-> FALSE]
@@ -119,6 +128,52 @@ Write(peer, element, present) ==
         /\ nops' = id
         /\ known' = [known EXCEPT ![peer] = known[peer] \cup {id}]
         /\ state' = [state EXCEPT ![peer] = ApplyOp(state[peer], operation)]
+        /\ replaced' = [replaced EXCEPT ![peer] = NoReplace]
+
+\* The elements a peer reads as present.
+VisibleAt(peerState) == {e \in Elements : peerState[e].present}
+
+\* Apply a sequence of operations to one peer's stamps, first to last.
+RECURSIVE ApplyAll(_, _)
+ApplyAll(peerState, sequence) ==
+  IF sequence = <<>> THEN peerState
+  ELSE ApplyAll(ApplyOp(peerState, Head(sequence)), Tail(sequence))
+
+\* The element changes a replacement with `target` makes on a peer's state:
+\* add each named element not visible, and remove each visible element it
+\* omits (the RED drops the removals).
+Changes(peerState, target) ==
+  {<<e, TRUE>> : e \in target \ VisibleAt(peerState)} \cup
+  (IF ReplaceRemoves
+     THEN {<<e, FALSE>> : e \in VisibleAt(peerState) \ target}
+     ELSE {})
+
+\* Lists a finite set of element changes in some order.
+RECURSIVE AsSeq(_)
+AsSeq(set) ==
+  IF set = {} THEN <<>>
+  ELSE LET c == CHOOSE x \in set : TRUE IN <<c>> \o AsSeq(set \ {c})
+
+\* A peer replaces the whole set with `target`: one block, so every change
+\* takes the block's priority; each gets its own ID, which only ever breaks a
+\* tie on its own element.
+Replace(peer, target) ==
+  LET changes  == AsSeq(Changes(state[peer], target))
+      count    == Len(changes)
+      priority == Cardinality(known[peer]) + 1
+      newOps   == [i \in 1..count |->
+                     [author   |-> peer,
+                      element  |-> changes[i][1],
+                      present  |-> changes[i][2],
+                      priority |-> priority,
+                      id       |-> nops + i]]
+  IN /\ count > 0
+     /\ nops + count <= MaxOps
+     /\ ops' = ops \o newOps
+     /\ nops' = nops + count
+     /\ known' = [known EXCEPT ![peer] = known[peer] \cup {nops + i : i \in 1..count}]
+     /\ state' = [state EXCEPT ![peer] = ApplyAll(state[peer], newOps)]
+     /\ replaced' = [replaced EXCEPT ![peer] = target]
 
 \* A peer receives an operation once.
 Deliver(peer, id) ==
@@ -127,17 +182,20 @@ Deliver(peer, id) ==
   /\ UNCHANGED <<ops, nops>>
   /\ known' = [known EXCEPT ![peer] = known[peer] \cup {id}]
   /\ state' = Apply(peer, id)
+  /\ replaced' = [replaced EXCEPT ![peer] = NoReplace]
 
 Init ==
   /\ ops = <<>>
   /\ nops = 0
   /\ known = [peer \in Peers |-> {}]
   /\ state = [peer \in Peers |-> [element \in Elements |-> Absent]]
+  /\ replaced = [peer \in Peers |-> NoReplace]
 
 Next ==
   \/ \E peer \in Peers, element \in Elements, present \in BOOLEAN :
        Write(peer, element, present)
   \/ \E peer \in Peers, id \in DOMAIN ops : Deliver(peer, id)
+  \/ \E peer \in Peers, target \in SUBSET Elements : Replace(peer, target)
 
 Spec == Init /\ [][Next]_vars
 
@@ -179,6 +237,12 @@ INV_Converge ==
 INV_DisjointKept ==
   \A peer \in Peers, e \in Elements :
     Best(peer, e).present => state[peer][e].present
+
+\* Right after a replacement, the replacing peer reads exactly the set it
+\* asked for.
+INV_ReplaceReadsTarget ==
+  \A peer \in Peers :
+    replaced[peer] # NoReplace => VisibleAt(state[peer]) = replaced[peer]
 
 \* A removal wins only when its stamp is the element's highest.
 INV_RemovalWins ==
