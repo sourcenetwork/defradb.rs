@@ -12,7 +12,9 @@ description changes it again.
 
 Rust anchors: `crates/foundation/schema/src/embedding.rs`
 `VectorEmbeddingDefaults::with_missing_from`, `infer_provider`, `default_url`,
-and `VectorEmbeddingDescription::with_defaults`.
+and `VectorEmbeddingDescription::with_defaults`; the same guard and inference
+for node settings in `crates/database/db/src/search/embedding.rs`
+`resolve_embedding_config` and `query_input`.
 -/
 
 namespace EmbeddingDefaults
@@ -103,22 +105,46 @@ def urlAfterInference (configured : Setting) (provider : Setting) : Setting :=
   -- An unset URL asks the provider for its default.
   | none => defaultUrl provider
 
--- Compose precedence, provider inference, and URL defaults as the Rust resolver does.
-def resolveDescription
-    (field collection node : Defaults)
-    (urlIsOpenAI urlIsOllama modelIsOpenAI modelIsOllama : Bool) : Defaults :=
-  -- First choose each configured setting by field, collection, then node.
-  let chosen := resolve field collection node
-  -- Infer a provider only if the chosen provider is still unset.
-  let provider := providerAfterInference chosen.provider
-    (inferProvider urlIsOpenAI urlIsOllama modelIsOpenAI modelIsOllama)
-  -- Fill the URL from the effective provider only if it is still unset.
-  { provider := provider
-    model := chosen.model
-    url := urlAfterInference chosen.url provider }
-
 -- An empty collection and node leave a resolved description unchanged.
 def unset : Defaults := { provider := none, model := none, url := none }
+
+-- The checks inference makes on the chosen URL and model, as Rust's
+-- `infer_provider` makes them on strings.
+structure Signals where
+  -- The URL names OpenAI.
+  urlIsOpenAI : String → Bool
+  -- The URL names Ollama.
+  urlIsOllama : String → Bool
+  -- The model is an OpenAI model.
+  modelIsOpenAI : String → Bool
+  -- The model is an Ollama model.
+  modelIsOllama : String → Bool
+
+-- The provider the chosen URL and model name, an unset value naming nothing.
+def inferred (signals : Signals) (chosen : Defaults) : Option Provider :=
+  -- Each signal is read from the chosen value itself, never given separately.
+  inferProvider (chosen.url.any signals.urlIsOpenAI) (chosen.url.any signals.urlIsOllama)
+    (chosen.model.any signals.modelIsOpenAI) (chosen.model.any signals.modelIsOllama)
+
+-- Whether a collection or the node sets anything at all (`shared_has_config`).
+def sharedHasConfig (collection node : Defaults) : Bool :=
+  -- Either shared level differs from one that sets nothing.
+  collection != unset || node != unset
+
+-- Compose precedence, provider inference, and URL defaults as the Rust
+-- resolver does: inference and the URL default run only when a collection or
+-- the node sets something, so a field alone keeps Go's missing-setting errors.
+def resolveDescription (field collection node : Defaults) (signals : Signals) : Defaults :=
+  -- First choose each configured setting by field, collection, then node.
+  let chosen := resolve field collection node
+  -- With shared settings, fill an unset provider by inference, then the URL.
+  if sharedHasConfig collection node then
+    let provider := providerAfterInference chosen.provider (inferred signals chosen)
+    { provider := provider
+      model := chosen.model
+      url := urlAfterInference chosen.url provider }
+  -- Without them, the field's own choices stand as they are.
+  else chosen
 
 -- A field value is not replaced by a shared value.
 theorem field_wins (value : String) (collection node : Setting) :
@@ -207,29 +233,45 @@ theorem ollama_model_infers_provider :
   -- The final recognized-model branch answers.
   simp [inferProvider]
 
--- A field provider survives the composed resolver even when a model signal disagrees.
-theorem description_field_provider_wins (value : String) (collection node : Defaults) :
+-- A field provider survives the composed resolver whatever the signals say.
+theorem description_field_provider_wins (value : String) (collection node : Defaults)
+    (signals : Signals) :
     (resolveDescription
       { provider := some value, model := none, url := none }
-      collection node false false false true).provider = some value := by
-  -- The chosen field provider is already set, so inference does not replace it.
-  simp [resolveDescription, resolve, choose, providerAfterInference]
+      collection node signals).provider = some value := by
+  -- The chosen field provider is set, so neither branch replaces it.
+  unfold resolveDescription
+  split <;> simp [resolve, choose, providerAfterInference]
 
 -- A field URL survives the composed resolver even though a provider supplies a default.
-theorem description_field_url_wins (value : String) (collection node : Defaults) :
+theorem description_field_url_wins (value : String) (collection node : Defaults)
+    (signals : Signals) :
     (resolveDescription
       { provider := none, model := none, url := some value }
-      collection node false false true false).url = some value := by
-  -- The chosen field URL is already set, so provider defaults do not replace it.
-  simp [resolveDescription, resolve, choose, providerAfterInference, urlAfterInference,
-    Provider.name]
+      collection node signals).url = some value := by
+  -- The chosen field URL is set, so neither branch replaces it.
+  unfold resolveDescription
+  split <;> simp [resolve, choose, urlAfterInference]
 
--- A shared Ollama model inferred from nothing else also supplies Ollama's URL.
-theorem description_inferred_ollama_model_supplies_url :
-    (resolveDescription unset unset unset false false false true).url =
-      some "http://localhost:11434/api" := by
-  -- Provider inference chooses Ollama, then the URL default follows it.
-  simp [resolveDescription, resolve, choose, inferProvider, providerAfterInference,
-    urlAfterInference, defaultUrl, Provider.name, unset]
+-- With no collection or node setting, nothing is inferred: the field's own
+-- settings are the whole answer (Rust's `shared_has_config` guard).
+theorem no_shared_defaults_no_inference (field : Defaults) (signals : Signals) :
+    resolveDescription field unset unset signals = field := by
+  -- The guard is false, and choosing with empty shared levels keeps the field.
+  cases field with
+  | mk provider model url =>
+    cases provider <;> cases model <;> cases url <;>
+      simp [resolveDescription, sharedHasConfig, resolve, choose, unset]
+
+-- A collection's Ollama model, with nothing stronger, infers `ollama` and its URL.
+theorem description_inferred_ollama_model_supplies_url (signals : Signals)
+    (ollama : signals.modelIsOllama "nomic-embed-text" = true)
+    (notOpenAI : signals.modelIsOpenAI "nomic-embed-text" = false) :
+    (resolveDescription unset { provider := none, model := some "nomic-embed-text", url := none }
+      unset signals).url = some "http://localhost:11434/api" := by
+  -- The collection sets a model, so inference runs and reads it as Ollama's.
+  simp [resolveDescription, sharedHasConfig, resolve, choose, inferred, inferProvider,
+    providerAfterInference, urlAfterInference, defaultUrl, Provider.name, unset, ollama,
+    notOpenAI]
 
 end EmbeddingDefaults
