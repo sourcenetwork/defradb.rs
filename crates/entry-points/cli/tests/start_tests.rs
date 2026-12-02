@@ -153,7 +153,7 @@ fn test_apply_to_config_all_flags() {
         pinc_hubs: Some(vec!["hub1".to_string()]),
         pinc_allowed_peers: Some(vec!["peer1".to_string()]),
         max_txn_retries: Some(10),
-        store: Some("memory".to_string()),
+        store: Some("regolith".to_string()),
         store_profile: Some("embedded".to_string()),
         valuelogfilesize: Some(2 << 30),
         store_memory_budget: Some(64 * 1024 * 1024),
@@ -236,7 +236,7 @@ fn test_apply_to_config_all_flags() {
     assert_eq!(config.api.max_concurrent_requests, 500);
     assert_eq!(config.net.peers, vec!["peer1", "peer2"]);
     assert_eq!(config.datastore.max_txn_retries, 10);
-    assert_eq!(config.datastore.store, DatastoreType::Memory);
+    assert_eq!(config.datastore.store, DatastoreType::Regolith);
     assert_eq!(
         config.datastore.store_profile,
         cli::config::StoreProfile::Embedded

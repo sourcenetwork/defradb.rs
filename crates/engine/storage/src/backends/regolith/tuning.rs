@@ -41,6 +41,24 @@ const MAX_WRITE_BUFFER: u64 = 64 * 1024 * 1024;
 const MIN_SHARD_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_SHARD_BITS: u32 = 6;
 
+/// The write buffers a budgeted store may hold before writes stall,
+/// regolith's `max_write_buffer_number`, which a budget pins.
+pub const BUDGET_WRITE_BUFFERS: u64 = 2;
+
+/// The memory regolith's memtables may take, from its `Options` docs ("Why
+/// the memtable term stays flat"): at most `2 * M` memtables at once, each
+/// arena holding at most `W + c`, and a recycling pool parking at most
+/// `M * W`, for `M` write buffers of `W` bytes and arena chunks of at most
+/// `c` bytes.
+pub fn memtable_bound(write_buffer_bytes: u64, arena_chunk_bytes: u64, write_buffers: u64) -> u128 {
+    let (w, c, m) = (
+        u128::from(write_buffer_bytes),
+        u128::from(arena_chunk_bytes),
+        u128::from(write_buffers),
+    );
+    2 * m * (w + c) + m * w
+}
+
 /// How one store memory budget is divided between its largest residents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryBudget {
@@ -53,11 +71,16 @@ pub struct MemoryBudget {
 }
 
 impl MemoryBudget {
-    /// Divide `bytes` with half for reads and one sixteenth of the total for
-    /// each write buffer. The budget accounting reserves six write buffers.
-    pub fn of(bytes: u64) -> Self {
+    /// Divide `bytes` with half for the block cache and the rest for the
+    /// memtables, whose bound with [`BUDGET_WRITE_BUFFERS`] buffers is
+    /// `6 * W + 4 * c` ([`memtable_bound`]) for arena chunks of at most
+    /// `arena_chunk_bytes`. One write buffer is capped at 64 MiB.
+    pub fn of(bytes: u64, arena_chunk_bytes: u64) -> Self {
         let block_cache_bytes = bytes / 2;
-        let write_buffer_bytes = (bytes / 16).min(MAX_WRITE_BUFFER);
+        let m = BUDGET_WRITE_BUFFERS;
+        let memtables = bytes - block_cache_bytes;
+        let write_buffer_bytes =
+            (memtables.saturating_sub(2 * m * arena_chunk_bytes) / (3 * m)).min(MAX_WRITE_BUFFER);
         Self {
             block_cache_bytes,
             write_buffer_bytes,
@@ -82,7 +105,7 @@ fn shard_bits(block_cache_bytes: u64) -> u32 {
 /// validated against the budget when one is set.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StoreTuning {
-    /// Total bytes for the block cache and six reserved write buffers.
+    /// Total bytes for the block cache and the memtables ([`memtable_bound`]).
     pub memory_budget_bytes: Option<u64>,
     /// An explicit block-cache size in bytes. Zero disables the cache.
     pub block_cache_bytes: Option<u64>,
@@ -151,36 +174,47 @@ impl StoreTuning {
             })?;
         }
 
-        if let Some(budget) = self.memory_budget_bytes {
-            let divided = MemoryBudget::of(budget);
-            let cache = self.block_cache_bytes.unwrap_or(divided.block_cache_bytes);
-            let write = self
-                .write_buffer_bytes
-                .unwrap_or(divided.write_buffer_bytes);
-            let reserved = u128::from(cache) + 6 * u128::from(write);
-            if reserved > u128::from(budget) {
-                return Err(Error::InvalidStoreTuning(format!(
-                    "store memory budget {budget} bytes cannot hold a {cache}-byte block cache \
-                     and six {write}-byte write buffers"
-                )));
-            }
-        }
+        Ok(())
+    }
 
+    /// [`validate`](Self::validate), then reject a budget that cannot hold
+    /// its block cache and the memtable bound regolith documents
+    /// ([`memtable_bound`]) for the arena chunks of `options`.
+    pub fn validate_for(self, options: &RegolithStoreOptions) -> Result<()> {
+        self.validate()?;
+        let Some(budget) = self.memory_budget_bytes else {
+            return Ok(());
+        };
+        let chunk = options.engine.get_arena_profile().max_chunk_size as u64;
+        let divided = MemoryBudget::of(budget, chunk);
+        let cache = self.block_cache_bytes.unwrap_or(divided.block_cache_bytes);
+        let write = self
+            .write_buffer_bytes
+            .unwrap_or(divided.write_buffer_bytes);
+        let memtables = memtable_bound(write, chunk, BUDGET_WRITE_BUFFERS);
+        if u128::from(cache) + memtables > u128::from(budget) {
+            return Err(Error::InvalidStoreTuning(format!(
+                "store memory budget {budget} bytes cannot hold a {cache}-byte block cache \
+                 and the {memtables} bytes of memtables {BUDGET_WRITE_BUFFERS} {write}-byte \
+                 write buffers with {chunk}-byte arena chunks may take"
+            )));
+        }
         Ok(())
     }
 
     /// Apply these settings over `options`.
     pub fn apply_over(self, mut options: RegolithStoreOptions) -> Result<RegolithStoreOptions> {
-        self.validate()?;
+        self.validate_for(&options)?;
 
         if let Some(bytes) = self.memory_budget_bytes {
-            let budget = MemoryBudget::of(bytes);
+            let chunk = options.engine.get_arena_profile().max_chunk_size as u64;
+            let budget = MemoryBudget::of(bytes, chunk);
             options.engine = options
                 .engine
                 .block_cache_size(budget.block_cache_bytes as usize)
                 .block_cache_num_shard_bits(budget.shard_bits)
                 .write_buffer_size(budget.write_buffer_bytes as usize)
-                .max_write_buffer_number(2)
+                .max_write_buffer_number(BUDGET_WRITE_BUFFERS as usize)
                 .cache_index_and_filter_blocks(true);
         }
 
@@ -200,11 +234,19 @@ impl StoreTuning {
 
     /// Build the options for `profile`, then apply these settings.
     pub fn options_for_profile(self, profile: StoreProfile) -> Result<RegolithStoreOptions> {
-        let options = match profile {
+        let server = RegolithStoreOptions::default();
+        let mut options = match profile {
             StoreProfile::Server => RegolithStoreOptions::default(),
             StoreProfile::Embedded => RegolithStoreOptions::embedded(),
             StoreProfile::Wasm => RegolithStoreOptions::wasm(),
         };
+        // A profile sizes the store; it does not change which documents the
+        // node accepts, so the key and value ceilings stay the server's, as
+        // in `RegolithStoreOptions::memory`.
+        options.engine = options
+            .engine
+            .max_key_size(server.engine.get_max_key_size())
+            .max_value_size(server.engine.get_max_value_size());
         self.apply_over(options)
     }
 
@@ -256,7 +298,11 @@ mod tests {
             .unwrap();
 
         assert_eq!(options.engine.get_block_cache_size(), 128 * 1024 * 1024);
-        assert_eq!(options.engine.get_write_buffer_size(), 16 * 1024 * 1024);
+        // The memtable half less four 1 MiB server arena chunks, over six.
+        assert_eq!(
+            options.engine.get_write_buffer_size(),
+            (128 * 1024 * 1024 - 4 * 1024 * 1024) / 6
+        );
         assert_eq!(options.engine.get_max_write_buffer_number(), 2);
         assert!(options.engine.get_cache_index_and_filter_blocks());
     }
@@ -289,12 +335,72 @@ mod tests {
             .with_memory_budget_bytes(MIN_STORE_MEMORY_BUDGET)
             .with_block_cache_bytes(12 * 1024 * 1024)
             .with_write_buffer_bytes(1024 * 1024)
-            .validate()
+            .options_for_profile(StoreProfile::Server)
             .unwrap_err();
         assert_eq!(
             error.to_string(),
-            "store memory budget 16777216 bytes cannot hold a 12582912-byte block cache and six \
-             1048576-byte write buffers"
+            "store memory budget 16777216 bytes cannot hold a 12582912-byte block cache and the \
+             10485760 bytes of memtables 2 1048576-byte write buffers with 1048576-byte arena \
+             chunks may take"
+        );
+    }
+
+    /// Every budget from the minimum up, on every profile, reserves no more
+    /// than itself under regolith's own memtable bound.
+    #[test]
+    fn a_budget_holds_regolith_memtable_bound() {
+        let mib = 1024 * 1024;
+        for profile in [
+            StoreProfile::Server,
+            StoreProfile::Embedded,
+            StoreProfile::Wasm,
+        ] {
+            for budget in (16..=40).map(|n| n * mib).chain([31 * mib + 1, 1024 * mib]) {
+                let options = StoreTuning::default()
+                    .with_memory_budget_bytes(budget)
+                    .options_for_profile(profile)
+                    .unwrap();
+                let engine = &options.engine;
+                let reserved = engine.get_block_cache_size() as u128
+                    + memtable_bound(
+                        engine.get_write_buffer_size() as u64,
+                        engine.get_arena_profile().max_chunk_size as u64,
+                        engine.get_max_write_buffer_number() as u64,
+                    );
+                assert!(
+                    reserved <= u128::from(budget),
+                    "{profile} budget {budget} reserves {reserved}"
+                );
+            }
+        }
+    }
+
+    /// Without tuning a profile is its preset byte for byte, but for the key
+    /// and value ceilings, which stay the server's.
+    #[test]
+    fn untuned_profiles_are_their_presets_with_server_ceilings() {
+        let server = RegolithStoreOptions::default();
+        let ceilings = |mut preset: RegolithStoreOptions| {
+            preset.engine = preset
+                .engine
+                .max_key_size(server.engine.get_max_key_size())
+                .max_value_size(server.engine.get_max_value_size());
+            format!("{:?}", preset.engine)
+        };
+        for (profile, preset) in [
+            (StoreProfile::Server, RegolithStoreOptions::default()),
+            (StoreProfile::Embedded, RegolithStoreOptions::embedded()),
+            (StoreProfile::Wasm, RegolithStoreOptions::wasm()),
+        ] {
+            let tuned = StoreTuning::default().options_for_profile(profile).unwrap();
+            assert_eq!(format!("{:?}", tuned.engine), ceilings(preset), "{profile}");
+        }
+        assert_eq!(
+            format!(
+                "{:?}",
+                StoreTuning::default().memory_options().unwrap().engine
+            ),
+            format!("{:?}", RegolithStoreOptions::memory().engine)
         );
     }
 

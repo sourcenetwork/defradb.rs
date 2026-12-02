@@ -79,10 +79,35 @@ fn resolve_regolith_options(
     durability: storage::backends::DurabilityMode,
 ) -> Result<storage::RegolithStoreOptions> {
     let options = match explicit {
+        Some(_) if !tuning.is_default() || profile != StoreProfile::Server => {
+            return Err(storage::corekv::Error::InvalidStoreTuning(
+                "store tuning and a store profile do not apply over explicit regolith options; \
+                 size the regolith options themselves"
+                    .into(),
+            )
+            .into());
+        }
         Some(options) => options,
         None => tuning.options_for_profile(profile)?,
     };
     Ok(options.with_durability(durability))
+}
+
+/// The memory store's options: the memory preset with `tuning` over it. A
+/// profile sizes an on-disk store only, so one other than the server's is
+/// refused rather than ignored.
+fn memory_store_options(
+    profile: StoreProfile,
+    tuning: storage::StoreTuning,
+) -> Result<storage::RegolithStoreOptions> {
+    if profile != StoreProfile::Server {
+        return Err(storage::corekv::Error::InvalidStoreTuning(format!(
+            "store profile {profile} sizes an on-disk store; a memory store keeps the memory \
+             preset"
+        ))
+        .into());
+    }
+    Ok(tuning.memory_options()?)
 }
 
 /// The builder's at-rest keys, current and previous, installed on `options`.
@@ -199,8 +224,8 @@ impl NodeBuilder {
     }
 
     /// Set the engine-neutral store tuning applied over the selected
-    /// [`StoreProfile`]. Explicit [`NodeBuilder::with_regolith_options`] win
-    /// over this tuning.
+    /// [`StoreProfile`]. Building with both this and
+    /// [`NodeBuilder::with_regolith_options`] fails.
     pub fn with_store_tuning(mut self, tuning: storage::StoreTuning) -> Self {
         self.store_tuning = tuning;
         self
@@ -460,7 +485,9 @@ impl NodeBuilder {
     }
 
     /// Size the store for an embedded host ([`StoreProfile::Embedded`]) rather
-    /// than a server. Explicit [`NodeBuilder::with_regolith_options`] win.
+    /// than a server. Building with both this and
+    /// [`NodeBuilder::with_regolith_options`] fails, as does a profile other
+    /// than the server's without a data path.
     pub fn with_store_profile(mut self, profile: StoreProfile) -> Self {
         self.storage_profile = profile;
         self
@@ -816,8 +843,7 @@ impl NodeBuilder {
             storage::RegolithStore::open_with_options(
                 "memory",
                 with_at_rest_keys(
-                    self.store_tuning
-                        .memory_options()?
+                    memory_store_options(self.storage_profile, self.store_tuning)?
                         .placed_on(pool)
                         .with_crdts(crdts),
                     self.at_rest_encryption_key,
@@ -908,9 +934,59 @@ mod tests {
         )
         .unwrap();
 
+        // Half for the cache; the memtable half less four 64 KiB embedded
+        // arena chunks, over six write buffers.
         assert_eq!(resolved.engine.get_block_cache_size(), 32 * 1024 * 1024);
-        assert_eq!(resolved.engine.get_write_buffer_size(), 4 * 1024 * 1024);
+        assert_eq!(
+            resolved.engine.get_write_buffer_size(),
+            (32 * 1024 * 1024 - 4 * 64 * 1024) / 6
+        );
         assert!(resolved.engine.get_cache_index_and_filter_blocks());
+    }
+
+    #[test]
+    fn store_tuning_over_explicit_regolith_options_is_refused() {
+        let refused = |profile, tuning| {
+            super::resolve_regolith_options(
+                Some(storage::RegolithStoreOptions::embedded()),
+                profile,
+                tuning,
+                storage::backends::DurabilityMode::Immediate,
+            )
+            .unwrap_err()
+            .to_string()
+        };
+        let budget = storage::StoreTuning::default().with_memory_budget_bytes(1);
+        for message in [
+            refused(super::StoreProfile::Server, budget),
+            refused(
+                super::StoreProfile::Embedded,
+                storage::StoreTuning::default(),
+            ),
+        ] {
+            assert!(
+                message.contains(
+                    "store tuning and a store profile do not apply over explicit regolith options"
+                ),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_memory_store_refuses_a_profile_other_than_the_server() {
+        let message = super::memory_store_options(
+            super::StoreProfile::Embedded,
+            storage::StoreTuning::default(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            message.contains("store profile embedded sizes an on-disk store"),
+            "{message}"
+        );
+        super::memory_store_options(super::StoreProfile::Server, storage::StoreTuning::default())
+            .unwrap();
     }
 
     #[test]

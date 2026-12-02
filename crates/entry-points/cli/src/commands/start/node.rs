@@ -321,11 +321,7 @@ impl Node {
                 info!("Using in-memory datastore");
                 let options = Self::encryption_options(
                     &config,
-                    config
-                        .datastore
-                        .store_tuning()
-                        .memory_options()?
-                        .placed_on(&pool),
+                    config.datastore.store_options()?.placed_on(&pool),
                     true,
                 )?;
                 let backend = storage::RegolithStore::open_with_options("memory", options)?;
@@ -484,5 +480,46 @@ mod valuelogfilesize_tests {
             .get_target_file_size();
         let opts = regolith_options(&config_with(DatastoreType::Regolith, None)).unwrap();
         assert_eq!(opts.engine.get_target_file_size(), expected);
+    }
+}
+
+#[cfg(test)]
+mod store_tuning_tests {
+    use super::*;
+
+    /// The tuning a config names reaches the options the store opens with,
+    /// on disk and in memory.
+    #[test]
+    fn configured_tuning_reaches_the_store_options() {
+        let mut config = Config::default();
+        config.datastore.memory_budget = Some(64 * 1024 * 1024);
+        config.datastore.block_cache_size = Some(8 * 1024 * 1024);
+        config.datastore.write_buffer_size = Some(2 * 1024 * 1024);
+
+        let on_disk = regolith_options(&config).unwrap();
+        assert_eq!(on_disk.engine.get_block_cache_size(), 8 * 1024 * 1024);
+        assert_eq!(on_disk.engine.get_write_buffer_size(), 2 * 1024 * 1024);
+        assert_eq!(on_disk.engine.get_max_write_buffer_number(), 2);
+
+        config.datastore.store = DatastoreType::Memory;
+        let in_memory = config.datastore.store_options().unwrap();
+        assert_eq!(in_memory.engine.get_block_cache_size(), 8 * 1024 * 1024);
+        assert_eq!(in_memory.engine.get_write_buffer_size(), 2 * 1024 * 1024);
+    }
+
+    #[test]
+    fn the_profile_reaches_the_on_disk_options() {
+        let mut config = Config::default();
+        config.datastore.store_profile = crate::config::StoreProfile::Embedded;
+        let embedded = storage::RegolithStoreOptions::embedded();
+        let opts = regolith_options(&config).unwrap();
+        assert_eq!(
+            opts.engine.get_write_buffer_size(),
+            embedded.engine.get_write_buffer_size()
+        );
+        assert_eq!(
+            opts.engine.get_block_cache_size(),
+            embedded.engine.get_block_cache_size()
+        );
     }
 }

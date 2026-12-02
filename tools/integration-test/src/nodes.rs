@@ -53,6 +53,9 @@ pub struct NodeSpec {
     /// Go-written `config.yaml` or `defradb start` flags, so it is a Rust
     /// node under every client.
     pub go_config: bool,
+    /// The store sizing the CLI's loader resolved for a node it configured.
+    pub store_tuning: storage::StoreTuning,
+    pub store_profile: storage::StoreProfile,
     /// The node starts on a directory holding Go DefraDB's Badger store,
     /// which only a Rust node's refusal is checked against.
     pub go_datastore: bool,
@@ -466,6 +469,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
     if let Some(retries) = spec.max_txn_retries {
         builder = builder.with_max_txn_retries(retries);
     }
+    builder = builder
+        .with_store_tuning(spec.store_tuning)
+        .with_store_profile(spec.store_profile);
     if let Some(gate) = &spec.index_gate {
         builder = builder.with_index_build_gate(gate.clone());
     }

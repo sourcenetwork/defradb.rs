@@ -1,149 +1,147 @@
-//! Store sizing flags and config keys are the public tuning surface.
+//! A node started with store sizing flags or config keys opens its store with
+//! them and serves requests; a sizing the store cannot hold is refused before
+//! it opens.
 
-use clap::Parser;
-use cli::cli::{Cli, Command};
-use cli::config::{Config, StoreProfile};
+use integration_test::actions::{Actions, AddCollection, AddDoc, NewNode, Request, Restart};
+use integration_test::scenario::Text;
+use integration_test::test_case::TestCase;
+use serde_json::json;
 
-fn load(args: &[&str]) -> Result<Config, String> {
-    let cli = Cli::try_parse_from(args).map_err(|error| error.to_string())?;
-    let mut config = Config::load(&cli).map_err(|error| error.to_string())?;
-    if let Command::Start(start) = &cli.command {
-        start
-            .apply_to_config(&mut config)
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(config)
-}
-
-#[test]
-#[mantra_macros::req_test("defra.storage.tuning.flags")]
-fn store_tuning_flags_reach_the_config() {
-    let root = tempfile::tempdir().expect("root directory");
-    let rootdir = root.path().to_string_lossy().into_owned();
-    let config = load(&[
-        "defradb",
-        "--rootdir",
-        &rootdir,
-        "start",
-        "--store-profile",
-        "embedded",
-        "--store-memory-budget",
-        "67108864",
-        "--store-block-cache-size",
-        "8388608",
-        "--store-write-buffer-size",
-        "2097152",
-    ])
-    .expect("valid store tuning flags");
-
-    assert_eq!(config.datastore.store_profile, StoreProfile::Embedded);
-    assert_eq!(config.datastore.memory_budget, Some(64 * 1024 * 1024));
-    assert_eq!(config.datastore.block_cache_size, Some(8 * 1024 * 1024));
-    assert_eq!(config.datastore.write_buffer_size, Some(2 * 1024 * 1024));
-}
-
-#[test]
-#[mantra_macros::req_test("defra.storage.tuning.flags")]
-fn store_tuning_flags_are_in_start_help() {
-    let help = Cli::try_parse_from(["defradb", "start", "--help"])
-        .expect_err("help exits before parsing a command")
-        .to_string();
-
-    for flag in [
-        "--store-profile",
-        "--store-memory-budget",
-        "--store-block-cache-size",
-        "--store-write-buffer-size",
-    ] {
-        assert!(
-            help.contains(flag),
-            "start help does not name {flag}: {help}"
-        );
+fn node(start_args: &[&str]) -> NewNode {
+    NewNode {
+        start_args: start_args.iter().map(|arg| Text::from(*arg)).collect(),
+        ..Default::default()
     }
 }
 
-#[test]
-#[mantra_macros::req_test("defra.storage.tuning.flags")]
-fn store_tuning_config_keys_are_read_from_yaml() {
-    let root = tempfile::tempdir().expect("root directory");
-    std::fs::write(
-        root.path().join("config.yaml"),
-        "datastore:\n  store_profile: embedded\n  memory_budget: 67108864\n  block_cache_size: 8388608\n  write_buffer_size: 2097152\n",
-    )
-    .expect("write config");
-    let rootdir = root.path().to_string_lossy().into_owned();
-    let config = load(&["defradb", "--rootdir", &rootdir, "version"]).expect("valid config");
+fn refused(start_args: &[&str], error: &str) -> Actions {
+    NewNode {
+        expected_error: Some(error.into()),
+        ..node(start_args)
+    }
+    .into()
+}
 
-    assert_eq!(config.datastore.store_profile, StoreProfile::Embedded);
-    assert_eq!(config.datastore.memory_budget, Some(64 * 1024 * 1024));
-    assert_eq!(config.datastore.block_cache_size, Some(8 * 1024 * 1024));
-    assert_eq!(config.datastore.write_buffer_size, Some(2 * 1024 * 1024));
+/// A write and a read that the tuned store has to serve.
+fn round_trip() -> Vec<Actions> {
+    vec![
+        AddCollection {
+            sdl: "type User { name: String }".into(),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "User".into(),
+            doc_map: Some(json!({ "name": "Shahzad" })),
+            ..Default::default()
+        }
+        .into(),
+        users(),
+    ]
+}
+
+fn users() -> Actions {
+    Request {
+        request: "query { User { name } }".into(),
+        expected_data: json!({ "User": [{ "name": "Shahzad" }] }),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn run(id: &'static str, actions: Vec<Actions>) {
+    TestCase {
+        id,
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
 }
 
 #[test]
-#[mantra_macros::req_test("defra.storage.tuning.validation")]
-fn an_invalid_store_memory_budget_names_the_minimum() {
-    let root = tempfile::tempdir().expect("root directory");
-    let rootdir = root.path().to_string_lossy().into_owned();
-    let error = load(&[
-        "defradb",
-        "--rootdir",
-        &rootdir,
-        "start",
-        "--store-memory-budget",
-        "16777215",
-    ])
-    .expect_err("a budget below 16 MiB is refused");
-
-    assert_eq!(
-        error,
-        "invalid config: store memory budget 16777215 bytes is below the minimum of 16777216 bytes"
-    );
-}
-
-#[test]
-#[mantra_macros::req_test("defra.storage.tuning.validation")]
-fn a_zero_write_buffer_is_refused() {
-    let root = tempfile::tempdir().expect("root directory");
-    let rootdir = root.path().to_string_lossy().into_owned();
-    let error = load(&[
-        "defradb",
-        "--rootdir",
-        &rootdir,
-        "start",
-        "--store-write-buffer-size",
-        "0",
-    ])
-    .expect_err("a zero write buffer is refused");
-
-    assert_eq!(
-        error,
-        "invalid config: store write buffer size must be greater than 0 bytes"
-    );
-}
-
-#[test]
-#[mantra_macros::req_test("defra.storage.tuning.validation")]
-fn overrides_must_fit_the_memory_budget() {
-    let root = tempfile::tempdir().expect("root directory");
-    let rootdir = root.path().to_string_lossy().into_owned();
-    let error = load(&[
-        "defradb",
-        "--rootdir",
-        &rootdir,
-        "start",
+#[mantra_macros::req_test("defra.storage.tuning")]
+fn a_node_started_with_a_memory_budget_serves_requests() {
+    let mut actions = vec![node(&[
         "--store-memory-budget",
         "16777216",
         "--store-block-cache-size",
-        "12582912",
-        "--store-write-buffer-size",
-        "1048576",
+        "0",
     ])
-    .expect_err("the overrides exceed the budget");
+    .into()];
+    actions.extend(round_trip());
+    run(integration_test::scenario_id!(), actions);
+}
 
-    assert_eq!(
-        error,
-        "invalid config: store memory budget 16777216 bytes cannot hold a 12582912-byte block \
-         cache and six 1048576-byte write buffers"
+#[test]
+#[mantra_macros::req_test("defra.storage.tuning")]
+fn an_on_disk_node_with_the_embedded_profile_keeps_its_documents() {
+    let mut actions = vec![NewNode {
+        database_dir: Some("tuned".into()),
+        ..node(&[
+            "--store-profile",
+            "embedded",
+            "--store-memory-budget",
+            "33554432",
+        ])
+    }
+    .into()];
+    actions.extend(round_trip());
+    actions.extend([Restart::default().into(), users()]);
+    run(integration_test::scenario_id!(), actions);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.storage.tuning")]
+fn store_tuning_config_keys_are_read_from_yaml() {
+    let mut actions = vec![NewNode {
+        go_config: Some(
+            "datastore:\n  memory_budget: 67108864\n  block_cache_size: 8388608\n  write_buffer_size: 2097152\n"
+                .into(),
+        ),
+        ..Default::default()
+    }
+    .into()];
+    actions.extend(round_trip());
+    run(integration_test::scenario_id!(), actions);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.storage.tuning.validation")]
+fn a_store_sizing_the_store_cannot_hold_is_refused() {
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            refused(
+                &["--store-memory-budget", "16777215"],
+                "invalid config: store memory budget 16777215 bytes is below the minimum of \
+                 16777216 bytes",
+            ),
+            refused(
+                &["--store-write-buffer-size", "0"],
+                "invalid config: store write buffer size must be greater than 0 bytes",
+            ),
+            refused(
+                &[
+                    "--store-memory-budget",
+                    "16777216",
+                    "--store-block-cache-size",
+                    "12582912",
+                    "--store-write-buffer-size",
+                    "1048576",
+                ],
+                "invalid config: store memory budget 16777216 bytes cannot hold a 12582912-byte \
+                 block cache and the 10485760 bytes of memtables 2 1048576-byte write buffers \
+                 with 1048576-byte arena chunks may take",
+            ),
+            refused(
+                &["--store", "memory", "--store-profile", "embedded"],
+                "invalid config: store profile embedded sizes an on-disk store; a memory store \
+                 keeps the memory preset, so leave datastore.store_profile (--store-profile) at \
+                 server",
+            ),
+            refused(
+                &["--store-profile", "bogus"],
+                "invalid store profile 'bogus': expected 'server', 'embedded', or 'wasm'",
+            ),
+        ],
     );
 }

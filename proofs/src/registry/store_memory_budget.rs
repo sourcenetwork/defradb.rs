@@ -5,15 +5,17 @@ pub(super) const CRATES: &str = "storage";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
-        // The automatic split reserves half the budget for the block cache and
-        // one sixteenth for each of six write buffers, capped at 64 MiB, so it
-        // never asks for more than the operator gave the store.
+        // Half the budget goes to the block cache and the rest to the
+        // memtables, sized against regolith's documented memtable bound
+        // 2 * M * (W + c) + M * W, so the store never asks for more than the
+        // operator gave it; old_split_exceeds_regolith_bound is the planted
+        // bug of counting six bare write buffers.
         family: "Store memory budget",
-        name: "split_fits: a budget of at least 16 MiB reserves no more than the budget itself",
+        name: "split_fits / server_minimum_fits / accepted_fits / old_split_exceeds_regolith_bound: the automatic split and any accepted explicit sizes keep the block cache plus regolith's memtable bound within the budget",
         axis: Lean,
-        anchor: "crates/engine/storage/src/backends/regolith/tuning.rs MemoryBudget::of",
+        anchor: "crates/engine/storage/src/backends/regolith/tuning.rs MemoryBudget::of, memtable_bound, StoreTuning::validate_for",
         model_ref: "StoreMemoryBudget (lake build)",
         tiers: &[Boundary],
-        bound_by: "",
+        bound_by: "crates/engine/storage/src/backends/regolith/tuning.rs tests::a_budget_holds_regolith_memtable_bound; tools/integration-test/tests/testo/node/storage_tuning.rs a_store_sizing_the_store_cannot_hold_is_refused",
     },
 ];
