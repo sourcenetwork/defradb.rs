@@ -200,25 +200,39 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                         .map_err(|error| {
                             self.access_check_failure(error, QueryError::commit_access_check_failed)
                         })?,
-                    Some(collection) => match &collection.policy {
-                        None => true,
-                        Some(policy) => crate::txn::check_commit_read_access_as(
-                            &self.context(),
-                            self.acp.as_ref(),
-                            self.acp_registration_projection.as_deref(),
-                            &identity,
-                            &policy.id,
-                            &policy.resource_name,
-                            &collection.collection_id,
-                            collection.is_branchable,
-                            doc_id,
-                            self.retry_inputs.as_ref(),
-                        )
-                        .await
-                        .map_err(|error| {
-                            self.access_check_failure(error, QueryError::commit_access_check_failed)
-                        })?,
-                    },
+                    Some(collection) => {
+                        let policy = provider
+                            .effective_policy_for_version(collection)
+                            .await
+                            .map_err(|error| {
+                                self.access_check_failure(
+                                    error,
+                                    QueryError::commit_access_check_failed,
+                                )
+                            })?;
+                        match policy {
+                            None => true,
+                            Some(policy) => crate::txn::check_commit_read_access_as(
+                                &self.context(),
+                                self.acp.as_ref(),
+                                self.acp_registration_projection.as_deref(),
+                                &identity,
+                                &policy.id,
+                                &policy.resource_name,
+                                &collection.collection_id,
+                                collection.is_branchable,
+                                doc_id,
+                                self.retry_inputs.as_ref(),
+                            )
+                            .await
+                            .map_err(|error| {
+                                self.access_check_failure(
+                                    error,
+                                    QueryError::commit_access_check_failed,
+                                )
+                            })?,
+                        }
+                    }
                 };
                 // `chunk_readable` already ran the chunk collection's own app check.
                 let allowed = match &collection {

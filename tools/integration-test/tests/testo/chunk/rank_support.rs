@@ -7,8 +7,8 @@ use serde_json::{json, Value};
 
 use super::embed_support::paragraph;
 
-/// The stored fields of a chunk: `_sourceID`, `text`, `hash` and `body_v`.
-pub const CHUNK_FIELDS: u64 = 4;
+/// The stored fields of a chunk: `_sourceID`, `text`, `hash`, `sourceCID` and `body_v`.
+pub const CHUNK_FIELDS: u64 = 5;
 /// The stored fields of an article with a body: `title` and `body`.
 pub const ARTICLE_FIELDS: u64 = 2;
 

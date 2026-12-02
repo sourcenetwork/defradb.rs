@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use p2p::pinc::PincTransport;
+use defra_pinc::PincTransport;
 use p2p::rt::mpsc;
 use p2p::transport::PeerId;
 use p2p::{P2PTransport, TransportEvent};
@@ -16,7 +16,7 @@ use crate::P2PError;
 pub const APPLICATION_TOPIC_PREFIX: &str = "/defra-app/";
 
 /// The largest application topic payload, bounded by pinc's topic message.
-pub const MAX_APPLICATION_TOPIC_PAYLOAD: usize = p2p::pinc::MAX_TOPIC_PAYLOAD;
+pub const MAX_APPLICATION_TOPIC_PAYLOAD: usize = 64 * 1024;
 
 const SUBSCRIPTION_CAPACITY: usize = 64;
 

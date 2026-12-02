@@ -148,6 +148,7 @@ macro_rules! transactional_ops {
                 fields: Vec<schema::IndexedFieldDescription>,
                 unique: bool,
                 vector: Option<schema::VectorIndexDescription>,
+                fulltext: Option<schema::FullTextIndexDescription>,
             ) -> crate::Result<schema::IndexDescription>;
 
             /// Create an index as `create_index` does, returning once it is
@@ -159,6 +160,7 @@ macro_rules! transactional_ops {
                 fields: Vec<schema::IndexedFieldDescription>,
                 unique: bool,
                 vector: Option<schema::VectorIndexDescription>,
+                fulltext: Option<schema::FullTextIndexDescription>,
             ) -> crate::Result<schema::IndexDescription>;
 
             /// The indexes of `collection`, each with the state of the action
@@ -303,7 +305,8 @@ macro_rules! standalone_ops {
             fn nac_status() -> crate::Result<acp::nac::NacStatus>;
 
             /// Every way `subject` (a DID) holds each node permission: owner,
-            /// admin, a direct grant, or the shortest chain of sources.
+            /// admin, a direct grant, or each granting source with its
+            /// shortest chain.
             fn explain_nac_subject(
                 subject: &str,
             ) -> crate::Result<Vec<acp::nac::PermissionProvenance>>;

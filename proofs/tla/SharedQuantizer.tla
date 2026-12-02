@@ -57,7 +57,7 @@
 \*
 \* Correspondence with the Rust code (crates/database/db/src/index/vector/engine/
 \* diskann/):
-\*   committed      the trained record and codebooks a snapshot reads: codec.rs
+\*   committed      the trained record and codebooks a snapshot reads: crates/database/db/src/index/vector/engine/diskann/codec.rs
 \*                  Trained (its `training` field), encode_trained,
 \*                  decode_trained
 \*   Train*         build.rs train_and_build, which draws `training` with
@@ -68,8 +68,9 @@
 \*   PublishOwn     a second DiskAnn in the training's own transaction reading
 \*                  its uncommitted trained record through DiskAnn::quantizer
 \* Rust wiring: index.rs VectorIndex::share_quantizer, manager/mod.rs
-\* IndexManager::with_vector_caches, write/autocommit create.rs, update.rs,
-\* delete.rs, and collection/loader.rs get_collection_with_index_manager for
+\* IndexManager::with_vector_caches, crates/database/db/src/write/autocommit/create.rs,
+\* crates/database/db/src/write/autocommit/update.rs,
+\* crates/database/db/src/write/autocommit/delete.rs, and collection/loader.rs get_collection_with_index_manager for
 \* writes in an explicit transaction.
 \*
 \* Codebooks are abstracted to a number per attempt: two attempts never draw

@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use p2p::pinc::PincTransport;
-use p2p::sync::{DispatchAdmission, PincSyncCoordinator};
+use defra_pinc::{PincSyncCoordinator, PincTransport};
+use p2p::sync::DispatchAdmission;
 use p2p::{P2PTransport, TransportEvent};
 use storage::corekv::Store;
 
@@ -28,7 +28,7 @@ pub(super) fn spawn_event_handler<S, B>(
     transport: PincTransport,
     application_topics: ApplicationTopics,
     manage_hooks: ManageHooksCell,
-    #[cfg(not(target_arch = "wasm32"))] se_correlator: p2p::SeQueryCorrelator,
+    se_correlator: p2p::SeQueryCorrelator,
     edge: &edge::Edge,
 ) -> edge::Service
 where
@@ -46,7 +46,6 @@ where
                 let transport = transport.clone();
                 let application_topics = application_topics.clone();
                 let manage_hooks = manage_hooks.clone();
-                #[cfg(not(target_arch = "wasm32"))]
                 let se_correlator = se_correlator.clone();
                 async move {
                     publish_peer_lifecycle(&event, event_bus.as_ref(), &retry_peers).await;
@@ -81,7 +80,6 @@ where
                             }
                             return;
                         }
-                        #[cfg(not(target_arch = "wasm32"))]
                         TransportEvent::SEQueryRequest {
  peer_id,
  request,
@@ -97,7 +95,6 @@ where
                             .await;
                             return;
                         }
-                        #[cfg(not(target_arch = "wasm32"))]
                         TransportEvent::SEQueryReply { reply, .. } => {
                             se_correlator.deliver(reply);
                             return;
@@ -188,6 +185,11 @@ async fn publish_peer_lifecycle<T, S: Store + 'static>(
         }
         TransportEvent::PeerUnsubscribed { peer_id, topic } => {
             publish_topic_peer(event_bus, peer_id, topic, "LEFT");
+        }
+        TransportEvent::PeersLearned { peer_id } => {
+            event_bus.publish(events::Message::peers_learned(events::PeersLearnedData {
+                peer_id: peer_id.to_string(),
+            }));
         }
         _ => {}
     }

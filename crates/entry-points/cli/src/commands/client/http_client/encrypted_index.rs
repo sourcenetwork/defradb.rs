@@ -28,11 +28,10 @@ impl HttpClient {
         let path = format!("collections/{}/encrypted-indexes", encode(collection));
         let body = serde_json::to_string(&serde_json::json!({ "FieldName": field }))
             .map_err(|e| crate::error::Error::Server(e.to_string()))?;
-        Ok(self
-            .send(Method::POST, &path, &[], Some(body), txn)
+        self.send(Method::POST, &path, &[], Some(body), txn)
             .await?
             .json()
-            .await?)
+            .await
     }
 
     /// List encrypted indexes for a collection, in transaction `txn` when
@@ -43,11 +42,10 @@ impl HttpClient {
         collection: &str,
     ) -> Result<Vec<EncryptedIndexInfo>> {
         let path = format!("collections/{}/encrypted-indexes", encode(collection));
-        Ok(self
-            .send(Method::GET, &path, &[], None, txn)
+        self.send(Method::GET, &path, &[], None, txn)
             .await?
             .json()
-            .await?)
+            .await
     }
 
     /// Every collection's encrypted indexes, by collection name, in
@@ -56,11 +54,10 @@ impl HttpClient {
         &self,
         txn: Option<&str>,
     ) -> Result<std::collections::BTreeMap<String, Vec<EncryptedIndexInfo>>> {
-        Ok(self
-            .send(Method::GET, "encrypted-indexes", &[], None, txn)
+        self.send(Method::GET, "encrypted-indexes", &[], None, txn)
             .await?
             .json()
-            .await?)
+            .await
     }
 
     /// Delete an encrypted index from a collection field, in transaction
