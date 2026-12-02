@@ -17,7 +17,7 @@ What must never happen: the prediction reports more rows than the budget, or
 derives document or field fetches from a different row count.
 
 Rust owner: crates/engine/query/src/runner/explain/predict.rs
-`predict_query_with_vars`, `predict_index_scan`, `predict_collection_scan`.
+`predict_query_with_vars`, `predict_scan`, `predict_index_scan`.
 -/
 namespace ExplainPrediction
 
