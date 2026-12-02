@@ -3,7 +3,7 @@
 \*
 \* A node asks its connected peers for some documents (an explicit document
 \* sync: sync_documents in crates/surfaces/p2p-adapter/src/doc_sync/sync.rs,
-\* which iroh's IrohP2PAdapter::sync_documents and libp2p's fallback path call).
+\* which PincP2PAdapter::sync_documents in crates/surfaces/p2p-adapter/src/pinc.rs calls).
 \* Each peer that holds a head of an asked document the node lacks sends it,
 \* and the node merges it. Every merge is announced on the node's event bus as
 \* a merge report (MergeComplete) naming the document. The sync listens to
@@ -29,8 +29,10 @@
 \* Or a timeout ends it ("timedout"): its idle timeout (3 s without a report)
 \* in each of its rounds, or the caller's overall deadline. Either way the
 \* caller is told Ok, except that a transport whose send confirms a reply
-\* (iroh) says "timeout" when a peer never answered and nothing asked for
-\* merged. So Ok does not mean every document merged: after a timeout it
+\* (pinc: DocSyncDispatch::SEND_CONFIRMS_REPLY in
+\* crates/surfaces/p2p-adapter/src/doc_sync/dispatch.rs) says "timeout" when a
+\* peer never answered and nothing asked for merged. So Ok does not mean
+\* every document merged: after a timeout it
 \* means only that the sync stopped waiting. The fetches the replies start
 \* are best effort and a failed one is not driven again (the "Reply-driven
 \* DAG fetch" family); the caller owns completion and reads back what it
@@ -198,7 +200,7 @@ Finish ==
 Timeout ==
   /\ state = "waiting"                    \* still waiting
   /\ state' = "timedout"                  \* it stops waiting
-  /\ result' \in IF seen \cap asked = {}  \* nothing asked for merged: on iroh, with a peer
+  /\ result' \in IF seen \cap asked = {}  \* nothing asked for merged: on pinc, with a peer
                  THEN {"ok", "error"}     \* that never answered, the timeout error; else Ok
                  ELSE {"ok"}              \* something merged: Ok, with or without the rest
   /\ UNCHANGED <<asked, holds, current, answered, arrived, merged, queue, published, seen, count>>  \* the rest stays

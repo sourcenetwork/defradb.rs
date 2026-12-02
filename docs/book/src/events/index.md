@@ -106,6 +106,25 @@ wakes nobody (`Red_CounterNoWake`).
 | Gap detection | The stream ends, and the end wakes a reader that already drained what it had. | `crates/foundation/events/tests/unit/channel_bus.rs` `overflow_wakes_reader_that_drained_before_loss_was_recorded`; `SseDelivery` `LossEndsStream` |
 | Combination | Supported: on every result and on the end of the stream (subscribing again first), read the update journal from the cursor. | `ChangeDelivery.tla` `MC_ChangeDelivery_Green_Closing.cfg` |
 
+### Skipping a client's own writes
+
+A client that both writes and subscribes can tag its requests with an origin of its
+own choosing: the `x-defradb-origin` header over HTTP (`HttpClient::with_origin` in
+the CLI's client), `Node::with_origin` through the embedded API. The `Update` events a
+tagged request's create, update or delete publishes carry that tag (`Update::origin`);
+an event merged from a peer, or made by an untagged request, carries none. A GraphQL
+subscription sent with the same header skips the events carrying its tag before it
+runs the subscription's query, so it never spends a query on, or sends, a change its
+own client made, even one whose response has not reached the client yet. The tag is
+the client's, not its identity's: several client processes acting as one identity each
+pick their own tag and still see each other's writes. It filters only the event
+stream: the update journal still holds every row, so the supported pattern above
+reads a client's own updates back. Go has no such header and ignores it.
+
+| Question | Answer | Evidence |
+|---|---|---|
+| Which events are skipped | Exactly the events whose tag equals the subscription's; a subscription or event without a tag skips nothing. | `reqs/defra/change-delivery.md` `defra.events.origin.skip-own`; `tools/integration-test/tests/testo/subscription/with_origin.rs`; `SseDelivery` `origin_skips_only_own`; `SubscriptionOrigin.tla` `INV_NoQueryForOwn`, `INV_OthersDelivered` |
+
 ### Document change notifications (`subscribe_document_changes`, `subscribe_collection_changes`)
 
 | Question | Answer | Evidence |

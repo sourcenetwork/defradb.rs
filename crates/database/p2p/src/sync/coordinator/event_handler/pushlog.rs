@@ -185,7 +185,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         let reply = build_pushlog_reply(
             &request.message_id,
             &process_result,
-            request.accepts_retry_after(),
+            request.supports_retry_after,
         );
 
         if let Err(e) = self
@@ -285,7 +285,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         let mut reply = build_pushlog_reply(
             &request.message_id,
             &process_result,
-            request.accepts_retry_after(),
+            request.supports_retry_after,
         );
 
         if let Err(e) = sign_with_transport(&self.runtime.transport, &mut reply) {

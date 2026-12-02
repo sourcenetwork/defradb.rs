@@ -2,7 +2,7 @@
 //! peer nothing to serve, and a handler blocked writing to an opener that
 //! does not read is reset at its deadline.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -219,6 +219,108 @@ impl StreamHandler for Take {
     }
 }
 
+/// Writes `started`, then leaves its receive half unread until `release`.
+struct SlowReader {
+    release: Arc<regolith::sync::Event>,
+}
+
+#[async_trait]
+impl StreamHandler for SlowReader {
+    async fn handle(&self, stream: &mut InboundStream) {
+        stream.request.release();
+        if stream.send.write_all(STARTED).await.is_ok() {
+            self.release.wait().await;
+            let _ = stream.send.finish().await;
+        }
+    }
+}
+
+/// Answers `echo` after reading the request.
+struct Echo;
+
+#[async_trait]
+impl StreamHandler for Echo {
+    async fn handle(&self, stream: &mut InboundStream) {
+        stream.request.release();
+        if stream.send.write_all(b"echo").await.is_ok() {
+            let _ = stream.send.finish().await;
+        }
+    }
+}
+
+/// The receive bridge is bounded: an upload whose handler is not reading
+/// fills it and waits on the stream window, while the endpoint still serves a
+/// different protocol on the same connection.
+#[test]
+fn a_slow_reader_only_stalls_its_own_stream() {
+    run(async {
+        let release = Arc::new(regolith::sync::Event::new());
+        let slow_tag: &'static [u8] = b"/test/slow-reader/1";
+        let echo_tag: &'static [u8] = b"/test/echo/1";
+        let mut config = PincEndpointConfig::new(seed(), loopback());
+        config.max_connections = 8;
+        config.stream_protocols = vec![
+            (
+                protocol(slow_tag, Duration::from_secs(5)),
+                Arc::new(SlowReader {
+                    release: Arc::clone(&release),
+                }) as Arc<dyn StreamHandler>,
+            ),
+            (
+                protocol(echo_tag, Duration::from_secs(5)),
+                Arc::new(Echo) as Arc<dyn StreamHandler>,
+            ),
+        ];
+        let server = TestNode::with_config(config).await;
+        let opener = TestNode::spawn().await;
+        connect(&server.transport, &opener.transport).await;
+        let (mut send, mut recv) = opener
+            .transport
+            .open_stream(
+                &server.id,
+                Vec::new(),
+                &protocol(slow_tag, Duration::from_secs(5)),
+                b"upload".to_vec(),
+            )
+            .await
+            .unwrap();
+        let mut started = vec![0; STARTED.len()];
+        let mut filled = 0;
+        while filled < started.len() {
+            filled += recv.read(&mut started[filled..]).await.unwrap().unwrap();
+        }
+        assert_eq!(started, STARTED);
+
+        let upload = send.write_vec(vec![1; FLOOD]);
+        let echo = async {
+            let (mut send, mut recv) = opener
+                .transport
+                .open_stream(
+                    &server.id,
+                    Vec::new(),
+                    &protocol(echo_tag, Duration::from_secs(5)),
+                    b"ping".to_vec(),
+                )
+                .await
+                .unwrap();
+            send.finish().await.unwrap();
+            recv.read_to_end(16).await.unwrap()
+        };
+        let (upload, echo) = futures::join!(
+            p2p::rt::time::timeout(Duration::from_millis(250), upload),
+            p2p::rt::time::timeout(IO_TIMEOUT, echo),
+        );
+        assert!(
+            upload.is_err(),
+            "the upload did not wait on the slow reader"
+        );
+        assert_eq!(echo.unwrap(), b"echo");
+        release.set();
+        opener.shutdown().await;
+        server.shutdown().await;
+    });
+}
+
 /// Reads `recv` until it ends or fails.
 async fn drain(recv: &mut crate::ProtocolRecvStream) -> Option<p2p::Error> {
     p2p::rt::time::timeout(IO_TIMEOUT, async {
@@ -303,6 +405,109 @@ fn a_finish_after_the_handler_returned_holds() {
         send.finish()
             .await
             .expect("a finish after the handler returned holds");
+        opener.shutdown().await;
+        server.shutdown().await;
+    });
+}
+
+/// Sleeps past the edge runtime's task deadline, well within its own, then
+/// writes `late` and finishes.
+struct Late;
+
+#[async_trait]
+impl StreamHandler for Late {
+    async fn handle(&self, stream: &mut InboundStream) {
+        stream.request.release();
+        p2p::rt::time::sleep(Duration::from_millis(800)).await;
+        if stream.send.write_all(b"late").await.is_ok() {
+            let _ = stream.send.finish().await;
+        }
+    }
+}
+
+/// The serving endpoint's edge cuts its tasks after 200 ms; the protocol
+/// allows 5 s. The handler runs to its reply: only the protocol's deadline
+/// bounds it.
+#[test]
+fn a_handler_runs_past_the_edge_task_deadline_up_to_its_own() {
+    let runtime = edge::EdgeRuntime::start(edge::EdgeConfig {
+        deadline: Duration::from_millis(200),
+        ..Default::default()
+    })
+    .unwrap();
+    let short = runtime.edge().clone();
+    run(async move {
+        let tag: &'static [u8] = b"/test/late/1";
+        let deadline = Duration::from_secs(5);
+        let mut config = PincEndpointConfig::new(seed(), loopback());
+        config.max_connections = 8;
+        config.stream_protocols = vec![(protocol(tag, deadline), Arc::new(Late))];
+        let server = TestNode::with_config_on(config, short).await;
+        let opener = TestNode::spawn().await;
+        let addrs = server.transport.listen_addresses().await.unwrap();
+        let (_send, mut recv) = opener
+            .transport
+            .open_stream(&server.id, addrs, &protocol(tag, deadline), b"go".to_vec())
+            .await
+            .unwrap();
+        let reply = p2p::rt::time::timeout(IO_TIMEOUT, recv.read_to_end(64))
+            .await
+            .expect("the reply never came");
+        assert_eq!(reply.unwrap(), b"late");
+        opener.shutdown().await;
+        server.shutdown().await;
+    });
+    runtime.shutdown().unwrap();
+}
+
+/// Blocks its thread without reading its stream until `released`, as a
+/// handler stuck in synchronous code; fifteen seconds at most, so a failed
+/// run still ends.
+struct Wedged {
+    released: Arc<AtomicBool>,
+}
+
+#[async_trait]
+impl StreamHandler for Wedged {
+    async fn handle(&self, stream: &mut InboundStream) {
+        stream.request.release();
+        let start = std::time::Instant::now();
+        while !self.released.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(15) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// An upload fills the receive queue of a handler stuck in synchronous code.
+/// At the deadline the node stops the stream at once, so the opener's
+/// pending write fails with code 7 while the handler is still stuck.
+#[test]
+fn an_upload_to_a_stuck_handler_is_stopped_at_its_deadline() {
+    run(async {
+        let tag: &'static [u8] = b"/test/wedged/1";
+        let deadline = Duration::from_millis(500);
+        let released = Arc::new(AtomicBool::new(false));
+        let server = serving(
+            protocol(tag, deadline),
+            Arc::new(Wedged {
+                released: Arc::clone(&released),
+            }),
+        )
+        .await;
+        let opener = TestNode::spawn().await;
+        let addrs = server.transport.listen_addresses().await.unwrap();
+        let (mut send, _recv) = opener
+            .transport
+            .open_stream(&server.id, addrs, &protocol(tag, deadline), b"go".to_vec())
+            .await
+            .unwrap();
+        let upload = p2p::rt::time::timeout(IO_TIMEOUT, send.write_vec(vec![1; IN_FLIGHT])).await;
+        released.store(true, Ordering::Release);
+        let upload = upload.expect("the upload waited on the stuck handler");
+        assert!(
+            matches!(upload, Err(p2p::error::Error::StreamReset(RESET_CANCELLED))),
+            "the upload ended with {upload:?}"
+        );
         opener.shutdown().await;
         server.shutdown().await;
     });
