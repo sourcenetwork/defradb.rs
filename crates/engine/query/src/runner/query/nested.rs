@@ -103,7 +103,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         // Execute the plan and collect results
         let outcome = async {
             let plan_init_start = Instant::now();
-            plan.init().await?;
+            self.init_query_plan(plan.as_mut()).await?;
             profile.plan_init_elapsed = plan_init_start.elapsed();
             let plan_start_start = Instant::now();
             plan.start().await?;

@@ -245,8 +245,9 @@ fn a_delegation_issued_at_the_reported_chain_time_is_taken() {
             }
         };
         let early = bound_at(&on, &user, &doc, grant(), 2, clock(MINUTE), LIFETIME).await;
-        match stage(early).await {
-            Err(defra_node::Error::Acp(acp::Error::DelegationOutsideWindow { window, .. })) => {
+        let early = stage(early).await;
+        match super::acp_refusal(&early) {
+            Some(acp::Error::DelegationOutsideWindow { window, .. }) => {
                 // Set back by the allowance, the start proves at least the
                 // lead less the allowance.
                 assert!(
@@ -258,7 +259,7 @@ fn a_delegation_issued_at_the_reported_chain_time_is_taken() {
                     "{window}"
                 );
             }
-            other => panic!("not refused for its window: {other:?}"),
+            _ => panic!("not refused for its window: {early:?}"),
         }
         let granting = bound_at(&on, &user, &doc, grant(), 3, chain_time, LIFETIME).await;
         assert!(matches!(

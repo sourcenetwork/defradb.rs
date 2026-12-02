@@ -4,7 +4,8 @@
 \* responds. Background requests may respond after the definition commits;
 \* synchronous requests wait for backfill. Build mode must not change kind.
 \* Rust: handlers/index/go_api.rs go_create_index; index_adapter.rs
-\* IndexAdapter::create_index; db/src/index/create.rs create_index/start_index.
+\* IndexAdapter::create_index forwards to db/src/index/client.rs DB::create_index_as;
+\* db/src/index/create.rs create_index/start_index own the build.
 EXTENDS Naturals
 \* Background and Vector describe the request. DropVector plants the bug
 \* that discards a vector configuration on a background request; EarlySync

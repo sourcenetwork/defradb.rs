@@ -36,6 +36,7 @@ pub use alldocs::AllDocsNode;
 pub use bm25::BM25Node;
 pub use cached_view_fetcher::CachedViewFetcher;
 pub(crate) use chunk_gate::{get_projected, ChunkGate};
+pub(crate) use chunk_once::source_index as chunk_source_index;
 pub(crate) use chunk_parent::{chunk_fields, parent_fields, parent_hashes, ChunkFields};
 pub(crate) use chunk_read::ChunkReadCheck;
 pub use chunk_similarity::{ChunkPassageScanNode, ChunkSimilarityNode, ChunkSimilarityScanNode};
