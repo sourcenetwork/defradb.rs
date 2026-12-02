@@ -1,18 +1,22 @@
-//! The deferred index drain task settles owed work by itself: after each
-//! commit that asks for it, and on a sweep for work nobody asked for
-//! (`proofs/tla/DeferredDrainTask.tla`).
+//! The owed work task settles a deferred index by itself: after each commit
+//! that asks for it, on a sweep for work nobody asked for, and on a failing
+//! index's backoff, and it says how the work stands (`proofs/tla/OwedWork.tla`).
 
 use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use db::index::deferred::KIND;
+use db::owed::KindStatus;
 use db::{AutoCommitMutator, DbOptions, DB};
 use document::{DocID, Document, FieldOp, NormalValue};
 use query::DocMutator;
 use rapidhash::RapidHashSet;
 use schema::{IndexKind, IndexedFieldDescription, OrderedIndexDescription};
 use storage::corekv::{IterOptions, Iterator as _};
-use storage::keys::{index_pending_log, IndexDataStoreKey, IndexedField};
+use storage::keys::{
+    index_pending_log, index_position_key, index_position_prefix, IndexDataStoreKey, IndexedField,
+};
 use storage::RegolithStore;
 
 const COLLECTION: &str = "Tallies";
@@ -34,6 +38,27 @@ where
 {
     let done = workers::spawn(Some(crate::common::worker_io::pool()), "test", body).unwrap();
     workers::block_on(done).unwrap().unwrap();
+}
+
+/// A clock that never moves.
+#[derive(Debug)]
+struct Stopped;
+
+impl workers::Clock for Stopped {
+    fn now_micros(&self) -> u64 {
+        0
+    }
+}
+
+/// A pool whose timers never fire, so no sweep and no retry runs on it.
+pub(crate) fn timeless_pool() -> workers::Pool {
+    let config = workers::Config {
+        clock: Some(Arc::new(Stopped)),
+        // The spin ends on the clock.
+        idle_spin: Duration::ZERO,
+        ..workers::Config::unplaced(1)
+    };
+    workers::Pool::start(storage::with_worker_io(config)).unwrap()
 }
 
 async fn pause() {
@@ -96,7 +121,7 @@ impl Node {
             .require_collection(COLLECTION)
             .unwrap()
             .resolved_root_id();
-        let task = db.clone().start_deferred_index_task();
+        let task = db.clone().start_owed_work();
         quiet().await;
         Self {
             db,
@@ -185,6 +210,77 @@ impl Node {
             .await
             .unwrap();
         txn.commit().await.unwrap();
+    }
+
+    /// Removes the log entries of `index_id` that hold `entry`.
+    async fn unowe(&self, index_id: u32, entry: &[u8]) {
+        let log = index_pending_log(self.short_id, index_id);
+        let txn = self.db.new_txn(false).await.unwrap();
+        let datastore = txn.datastore().unwrap();
+        let mut iter = datastore
+            .iterator(IterOptions::new().with_prefix(log.entry_prefix().to_vec()))
+            .await
+            .unwrap();
+        let mut positions = Vec::new();
+        while let Some(pair) = iter.next().await.unwrap() {
+            if pair.value.as_ref() == entry {
+                let digits = std::str::from_utf8(&pair.key[pair.key.len() - 20..]).unwrap();
+                positions.push(digits.parse::<u64>().unwrap());
+            }
+        }
+        iter.close().await.unwrap();
+        drop(iter);
+        for at in positions {
+            datastore.truncate_log(&log, at..=at).await.unwrap();
+        }
+        drop(datastore);
+        txn.commit().await.unwrap();
+    }
+
+    /// The short id of the one document `index_id` keeps a position record for.
+    async fn recorded_doc(&self, index_id: u32) -> u64 {
+        let txn = self.db.new_txn(true).await.unwrap();
+        let datastore = txn.datastore().unwrap();
+        let mut iter = datastore
+            .iterator(
+                IterOptions::new()
+                    .with_prefix(index_position_prefix(self.short_id, index_id))
+                    .with_keys_only(true),
+            )
+            .await
+            .unwrap();
+        let key = iter.next().await.unwrap().unwrap().key;
+        iter.close().await.unwrap();
+        let _ = txn.discard();
+        u64::from_be_bytes(key[key.len() - 8..].try_into().unwrap())
+    }
+
+    /// Sets the position record of a document and returns the one it had.
+    async fn swap_record(&self, index_id: u32, doc: u64, record: &[u8]) -> Vec<u8> {
+        let txn = self.db.new_txn(false).await.unwrap();
+        let datastore = txn.datastore().unwrap();
+        let key = index_position_key(self.short_id, index_id, doc);
+        let old = datastore.get(&key).await.unwrap().unwrap().to_vec();
+        datastore.set(&key, record).await.unwrap();
+        drop(datastore);
+        txn.commit().await.unwrap();
+        old
+    }
+
+    fn status(&self) -> KindStatus {
+        self.db.owed_work_status().kind(KIND)
+    }
+
+    /// Waits until the status of the deferred indexes passes `check`.
+    async fn status_until(&self, check: fn(&KindStatus) -> bool) -> KindStatus {
+        let start = Instant::now();
+        loop {
+            let status = self.status();
+            if check(&status) || start.elapsed() >= WAIT {
+                return status;
+            }
+            pause().await;
+        }
     }
 
     /// Waits until the stored entries of `index_id` moved from `from` to `to`.
@@ -298,5 +394,76 @@ fn a_purge_is_drained_with_no_call_to_drain() {
             "the purge's entry was drained"
         );
         assert_eq!(node.owed(node.by_count).await, 0);
+    });
+}
+
+/// A failing index shows in the status with its error, and once the fault
+/// is gone its backoff retries it with no sweep and no further request.
+#[test]
+fn a_failing_index_shows_in_the_status_and_its_retry_drains_it() {
+    on_pool(|| async {
+        let node = Node::open(NO_SWEEP).await;
+        assert_eq!(node.status(), KindStatus::default());
+        let id = node.create(1).await;
+        node.owe_silently(node.by_count, POISON).await;
+        node.increment(&id, &["count"], 4).await;
+
+        let failing = node.status_until(|status| status.failing).await;
+        assert!(failing.failing, "{failing:?}");
+        assert!(failing.waiting >= 1, "{failing:?}");
+        let error = failing.last_error.unwrap_or_default();
+        assert!(
+            error.contains(COLLECTION) && error.contains("not an item id"),
+            "{error}"
+        );
+
+        node.unowe(node.by_count, POISON).await;
+
+        assert!(
+            node.settles(node.by_count, 1, 5).await,
+            "the retry drained the index once the poison was gone"
+        );
+        let calm = node
+            .status_until(|status| *status == KindStatus::default())
+            .await;
+        assert_eq!(calm, KindStatus::default());
+        assert_eq!(node.owed(node.by_count).await, 0);
+    });
+}
+
+/// A document whose drain fails is carried forward without holding back the
+/// index, shows in the status, and is retried on its backoff.
+#[test]
+fn a_failing_document_is_retried_on_its_backoff_without_a_sweep() {
+    on_pool(|| async {
+        let node = Node::open(NO_SWEEP).await;
+        let id = node.create(1).await;
+        let doc = node.recorded_doc(node.by_count).await;
+        let intact = node.swap_record(node.by_count, doc, b"bad").await;
+        node.increment(&id, &["count"], 4).await;
+
+        let failing = node.status_until(|status| status.failing).await;
+        assert!(failing.failing, "{failing:?}");
+        assert_eq!(failing.waiting, 1, "{failing:?}");
+        let error = failing.last_error.unwrap_or_default();
+        assert!(error.contains(&id.to_string()), "{error}");
+        assert_eq!(node.owed(node.by_count).await, 1, "the document stays owed");
+
+        // A record is what finds the old entry, so the repair puts it back.
+        node.swap_record(node.by_count, doc, &intact).await;
+
+        let calm = node
+            .status_until(|status| *status == KindStatus::default())
+            .await;
+        assert_eq!(calm, KindStatus::default());
+        assert_eq!(node.owed(node.by_count).await, 0);
+        assert_eq!(
+            (
+                node.stored_at(node.by_count, 1).await,
+                node.stored_at(node.by_count, 5).await
+            ),
+            (0, 1),
+            "the retry moved the entry"
+        );
     });
 }

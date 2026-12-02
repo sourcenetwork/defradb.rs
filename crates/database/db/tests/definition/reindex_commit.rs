@@ -22,17 +22,17 @@ fn reindex_is_requested_only_after_commit_and_never_after_discard() {
         db.queue_reindex_after_commit(&txn.systemstore().unwrap(), "Users")
             .await
             .unwrap();
-        assert!(db.deferred_drains.take_reindexes().is_empty());
+        assert!(db.owed.requests.take_reindexes().is_empty());
         txn.discard().unwrap();
-        assert!(db.deferred_drains.take_reindexes().is_empty());
+        assert!(db.owed.requests.take_reindexes().is_empty());
 
         let txn = db.new_txn(false).await.unwrap();
         db.queue_reindex_after_commit(&txn.systemstore().unwrap(), "Users")
             .await
             .unwrap();
-        assert!(db.deferred_drains.take_reindexes().is_empty());
+        assert!(db.owed.requests.take_reindexes().is_empty());
         txn.commit().await.unwrap();
-        assert_eq!(db.deferred_drains.take_reindexes(), ["Users"]);
+        assert_eq!(db.owed.requests.take_reindexes(), ["Users"]);
     })
     .unwrap();
 }
@@ -310,7 +310,7 @@ fn maintenance_backs_off_a_unique_clash_reported_by_settlement() {
         .await
         .unwrap();
         txn.commit().await.unwrap();
-        db.deferred_drains.request_reindex(collection_id.clone());
+        db.owed.requests.request_reindex(collection_id.clone());
 
         let mut backoff = ReindexBackoff::default();
         let turns = db.take_reindex_turns(&mut backoff, false).await;

@@ -396,8 +396,7 @@ where
         let remains = reindex_owed(&txn.systemstore()?, collection_id).await?;
         txn.discard()?;
         if remains {
-            self.deferred_drains
-                .request_reindex(collection_id.to_owned());
+            self.owed.requests.request_reindex(collection_id.to_owned());
         }
         Ok(!remains)
     }
