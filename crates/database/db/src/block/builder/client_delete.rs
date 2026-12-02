@@ -132,7 +132,10 @@ impl ClientDeleteSignatures {
     pub fn evidence(&self) -> super::ClientMutationEvidence {
         super::ClientMutationEvidence::from_waves(&self.public_key_hex, &self.doc_id, &self.waves)
     }
-    pub fn respond(&mut self, wave: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, ClientDeleteError> {
+    pub fn respond<B>(&mut self, wave: &[B]) -> Result<Vec<Vec<u8>>, ClientDeleteError>
+    where
+        B: AsRef<[u8]>,
+    {
         self.waves
             .respond(wave)
             .ok_or(ClientDeleteError::UnexpectedWave)

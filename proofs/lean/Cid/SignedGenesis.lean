@@ -40,7 +40,7 @@ Rust owners:
   create replays only the client's signatures).
 * crates/entry-points/defra-node/src/node_core/execute.rs `NodeCore::execute_verified_graph`
   (refuses a committed `_docID` other than `graph.doc_id()`).
-* crates/surfaces/http/src/client_signed_create.rs `conversation_on_socket`
+* crates/database/db/src/stream/signing/client.rs `converse`
   (the Rust client refuses an out-of-graph wave and a different `_docID`).
 * crates/database/db/src/write/prepare.rs `PreparedCreateBlocks` and
   crates/database/db/src/write/create.rs `compute` (an attempt reuses the

@@ -5,7 +5,8 @@
 use std::sync::Arc;
 
 use rapidhash::{HashSetExt, RapidHashSet};
-use serde::Deserialize;
+
+use super::WaveAnswer;
 
 /// Why the server refused a signing wave or an answer to one.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -34,13 +35,6 @@ pub enum SigningWaveError {
     /// The answer is not `{"wave": <n>, "signatures": [<hex>, …]}`.
     #[error("signing answer is malformed: {0}")]
     Malformed(String),
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Answer {
-    wave: u64,
-    signatures: Vec<String>,
 }
 
 /// The waves of one session. A wave is numbered from 1 when the server opens
@@ -85,30 +79,29 @@ impl SigningWaves {
 
     /// Accept the client's answer to the open wave and return its signatures,
     /// each verified over the block it was asked for, in the wave's order.
-    pub(crate) fn answer(
-        &mut self,
-        answer: serde_json::Value,
-    ) -> Result<Vec<Vec<u8>>, SigningWaveError> {
+    pub(crate) fn answer(&mut self, answer: WaveAnswer) -> Result<Vec<Vec<u8>>, SigningWaveError> {
         let checked = self.check(answer);
-        match checked {
-            Ok(signatures) => Ok(signatures),
-            Err(error) => {
-                self.open = None;
-                Err(self.refuse(error))
-            }
-        }
+        checked.map_err(|error| self.close(error))
+    }
+
+    /// Refuse a message that is not an answer: `reason` says why.
+    pub(crate) fn malformed(&mut self, reason: String) -> Result<Vec<Vec<u8>>, SigningWaveError> {
+        Err(self.close(SigningWaveError::Malformed(reason)))
+    }
+
+    fn close(&mut self, error: SigningWaveError) -> SigningWaveError {
+        self.open = None;
+        self.refuse(error)
     }
 
     fn refuse(&mut self, error: SigningWaveError) -> SigningWaveError {
         self.refused.get_or_insert(error).clone()
     }
 
-    fn check(&mut self, answer: serde_json::Value) -> Result<Vec<Vec<u8>>, SigningWaveError> {
+    fn check(&mut self, answer: WaveAnswer) -> Result<Vec<Vec<u8>>, SigningWaveError> {
         if let Some(refused) = &self.refused {
             return Err(refused.clone());
         }
-        let answer: Answer = serde_json::from_value(answer)
-            .map_err(|error| SigningWaveError::Malformed(error.to_string()))?;
         let wave = answer.wave;
         if wave == 0 || wave > self.issued {
             return Err(SigningWaveError::UnknownWave { wave });
@@ -142,5 +135,5 @@ impl SigningWaves {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/client_signing_waves.rs"]
+#[path = "../../../tests/stream/signing_waves.rs"]
 mod tests;

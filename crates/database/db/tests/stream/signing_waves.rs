@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use crypto::PrivateKey;
-use serde_json::json;
 
 use super::{SigningWaveError, SigningWaves};
+use crate::stream::signing::{json, Inbound, WaveAnswer};
 
 struct Session {
     private: Box<dyn PrivateKey>,
@@ -31,12 +31,12 @@ fn blocks(names: &[&str]) -> Vec<Arc<[u8]>> {
 }
 
 impl Session {
-    fn sign(&self, wave: u64, payloads: &[Arc<[u8]>]) -> serde_json::Value {
+    fn sign(&self, wave: u64, payloads: &[Arc<[u8]>]) -> WaveAnswer {
         let signatures = payloads
             .iter()
             .map(|payload| hex::encode(self.private.sign(payload).unwrap()))
             .collect::<Vec<_>>();
-        json!({"wave": wave, "signatures": signatures})
+        WaveAnswer { wave, signatures }
     }
 }
 
@@ -145,10 +145,14 @@ fn an_answer_without_its_wave_number_is_malformed() {
     let mut session = session();
     let children = blocks(&["name"]);
     session.waves.open(&children).unwrap();
-    let mut answer = session.sign(1, &children);
-    answer.as_object_mut().unwrap().remove("wave");
+    let answer = session.sign(1, &children);
+    let Inbound::Malformed(reason) =
+        json::decode_answer(&serde_json::json!({"signatures": answer.signatures}).to_string())
+    else {
+        panic!("an answer without its wave number decodes as malformed");
+    };
     assert!(matches!(
-        session.waves.answer(answer),
+        session.waves.malformed(reason),
         Err(SigningWaveError::Malformed(_))
     ));
 }

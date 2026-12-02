@@ -7,12 +7,14 @@ use axum::{
     extract::{Query, State},
     response::sse::{Event, Sse},
 };
+use db::stream::delivery::{events, EventVisibility};
+use defra_core::thread_bounds::MaybeBoxFuture;
 use query::executor::QueryRequest;
 use query::subscription::response_has_data;
 use serde::Deserialize;
 
 use crate::error::HttpError;
-use crate::handlers::closing::next_unless_closing;
+use crate::handlers::delivery::sse;
 use crate::identity_extractor::ExtractIdentity;
 use crate::nac_guard::require_permission;
 use crate::query_context::{
@@ -199,7 +201,7 @@ pub async fn events_sse(
         .as_ref()
         .ok_or_else(|| HttpError::ServiceUnavailable("event bus is not available".to_string()))?;
 
-    let mut subscription = event_bus.subscribe(&filter.events);
+    let subscription = event_bus.subscribe(&filter.events);
     let access = EventAccessContext {
         executor: state.executor.clone(),
         collections: state.collection_lookup.clone(),
@@ -216,132 +218,26 @@ pub async fn events_sse(
         ),
     };
 
-    let closing = state.edge.closing();
-    let stream = async_stream::stream! {
-        let mut closing = std::pin::pin!(closing);
-        while let Some(message) = next_unless_closing(closing.as_mut(), subscription.recv()).await {
-            let json = if let Some(data) = message.as_topic_peer_event() {
-                serde_json::json!({
-                    "name": "topic-peer-event",
-                    "data": {
-                        "peer_id": data.peer_id,
-                        "topic": data.topic,
-                        "event_type": data.event_type,
-                    }
-                })
-            } else if let Some(update) = message.as_update() {
-                let subject_doc_id = update.subject_doc_id.as_deref().unwrap_or(&update.doc_id);
-                let Ok(can_observe) = access.can_observe_document_event(&update.collection_id, subject_doc_id).await else {
-                    continue;
-                };
-                if !can_observe {
-                    continue;
-                }
+    Ok(sse(events(
+        subscription,
+        state.edge.closing(),
+        access,
+        can_read_replicators,
+    )))
+}
 
-                serde_json::json!({
-                    "name": "update",
-                    "data": {
-                        "doc_id": update.doc_id,
-                        "cid": update.cid.to_string(),
-                        "collection_id": update.collection_id,
-                        "block": hex::encode(&update.block),
-                    }
-                })
-            } else if let Some(data) = message.as_merge_complete() {
-                let subject_doc_id = data.subject_doc_id.as_deref().unwrap_or(&data.doc_id);
-                let Ok(can_observe) = access.can_observe_document_event(&data.collection_id, subject_doc_id).await else {
-                    continue;
-                };
-                if !can_observe {
-                    continue;
-                }
-
-                serde_json::json!({
-                    "name": "merge-complete",
-                    "data": {
-                        "doc_id": data.doc_id,
-                        "cid": data.cid.to_string(),
-                        "collection_id": data.collection_id,
-                        "by_peer": data.by_peer,
-                    }
-                })
-            } else if let Some(data) = message.as_acp_height_advanced() {
-                serde_json::json!({
-                    "name": "acp-height-advanced",
-                    "data": {
-                        "height": data.height,
-                        "module_state_root": data.module_state_root,
-                    }
-                })
-            } else if let Some(data) = message.as_acp_cache_invalidated() {
-                serde_json::json!({
-                    "name": "acp-cache-invalidated",
-                    "data": {
-                        "height": data.height,
-                        "module_state_root": data.module_state_root,
-                        "previous_root": data.previous_root,
-                        "entries_invalidated": data.entries_invalidated,
-                    }
-                })
-            } else if let Some(data) = message.as_acp_takeover_reconciled() {
-                let submission = |item: &events::AcpTakeoverSubmission| {
-                    serde_json::json!({
-                        "kind": item.kind,
-                        "policy_id": item.policy_id,
-                        "resource": item.resource,
-                        "object": item.object,
-                        "relation": item.relation,
-                        "subject": item.subject,
-                        "add": item.add,
-                        "actor": item.actor,
-                    })
-                };
-                serde_json::json!({
-                    "name": "acp-takeover-reconciled",
-                    "data": {
-                        "term": data.term,
-                        "cut_height": data.cut_height,
-                        "cut_block": data.cut_block,
-                        "closed": data.closed,
-                        "applied_again": data.applied_again.iter().map(submission).collect::<Vec<_>>(),
-                        "owed_again": data.owed_again.iter().map(submission).collect::<Vec<_>>(),
-                        "unrestorable": data.unrestorable.iter().map(|item| serde_json::json!({
-                            "kind": item.kind,
-                            "policy_id": item.policy_id,
-                            "resource": item.resource,
-                            "object": item.object,
-                            "actor": item.actor,
-                            "reason": item.reason,
-                        })).collect::<Vec<_>>(),
-                    }
-                })
-            } else if message.name == events::EventName::ReplicatorCompleted {
-                let data = message.as_replicator_completed().filter(|_| can_read_replicators).map_or_else(
-                    || serde_json::json!({}),
-                    |data| serde_json::json!({
-                        "peer_id": data.peer_id,
-                        "collections": data.collections,
-                        "skipped": data.skipped,
-                        "error": data.error,
-                    }),
-                );
-                serde_json::json!({
-                    "name": "replicator-completed",
-                    "data": data
-                })
-            } else {
-                continue;
-            };
-
-            if let Ok(json_str) = serde_json::to_string(&json) {
-                yield Ok(Event::default().event("next").data(json_str));
-            }
-        }
-
-        yield Ok(Event::default().event("complete").data("{}"));
-    };
-
-    Ok(Sse::new(stream))
+impl EventVisibility for EventAccessContext {
+    fn can_observe<'call>(
+        &'call self,
+        collection_id: &'call str,
+        doc_id: &'call str,
+    ) -> MaybeBoxFuture<'call, bool> {
+        Box::pin(async move {
+            self.can_observe_document_event(collection_id, doc_id)
+                .await
+                .unwrap_or(false)
+        })
+    }
 }
 
 #[cfg(test)]

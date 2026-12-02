@@ -409,6 +409,13 @@ An in-process (embedded) write whose request carries the acting client identity'
 
 A client that keeps its own Ed25519 key creates, updates or deletes one document over the `/api/v0/graphql/client-sign` WebSocket: it sends the mutation, the server asks it to sign the blocks the mutation writes, and the server commits them with the client's signatures. The server, not only the client, holds the session to the blocks it asked for.
 
+# `defra.signature.client_session.keepalive`: A transport keep-alive does not end a session
+
+- **Parents:** ["defra.signature.client_session"]
+- **Scenarios:** ["signature::client_session::a_client_that_pings_before_answering_a_wave_still_creates_the_document"]
+
+The WebSocket carries control frames the session has no use for: a ping, a pong, a raw continuation frame. One that arrives before or between waves, or in place of an answer the server is waiting on, is skipped, and the session keeps waiting for the wave's answer. It never ends the session, and it is never taken as an answer: only the answer the server waits for, a malformed message, or the socket closing does.
+
 # `defra.signature.client_session.waves`: Each signing wave is numbered and answered once
 
 - **Parents:** ["defra.signature.client_session"]

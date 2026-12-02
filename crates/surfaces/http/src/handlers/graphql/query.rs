@@ -23,15 +23,15 @@ where
     let opt: Option<String> = Option::deserialize(deserializer)?;
     Ok(opt.filter(|s| !s.is_empty()))
 }
+use db::stream::delivery::{self, DeliveryQuery, SubscriptionRequest};
+use defra_core::thread_bounds::MaybeBoxFuture;
 use query::subscription::{
-    is_subscription_operation_with_limits, response_has_data, subscription_accepts_doc_id,
-    subscription_accepts_origin, subscription_doc_ids_with_limits,
-    subscription_to_scoped_query_with_limits, validate_subscription_with_limits,
+    is_subscription_operation_with_limits, validate_subscription_with_limits,
 };
 use query::{parse_request_with_limits, ParsedOperation, QueryLimits};
 
 use crate::error::{pool_failure, HttpError};
-use crate::handlers::closing::next_unless_closing;
+use crate::handlers::delivery::sse;
 use crate::identity_extractor::ExtractIdentity;
 use crate::nac_guard::require_permission;
 use crate::query_context::{
@@ -478,149 +478,66 @@ async fn graphql_sse(
         HttpError::ServiceUnavailable("event bus is not available for subscriptions".to_string())
     })?;
 
-    let mut subscription = event_bus.subscribe_closing_on_overflow(&[events::EventName::Update]);
-    let query_str = request.query;
-    let operation_name = request.operation_name;
-    let variables = request.variables;
+    let subscription = event_bus.subscribe_closing_on_overflow(&[events::EventName::Update]);
     let did = identity.did().cloned();
-    // Updates the subscriber's own tagged requests made are skipped.
-    let origin = identity.context().origin().map(str::to_owned);
     let acting_did = did.as_ref().map(|d| d.as_str().to_string());
-    // Every per-event query presents the subscriber's bearer.
-    let bearer = defra_core::RequestContext::default().with_bearer(
-        acting_did.clone(),
-        did.as_ref()
-            .and_then(|did| identity.context().bearer_token_for(did.as_str())),
-    );
-
-    // Signing configuration is fixed; authorization is resolved for each event.
-    let signing_config = crate::query_context::resolve_signing_config(&state, &identity);
-
-    let subscription_doc_ids_filter = subscription_doc_ids_with_limits(
-        &query_str,
-        variables.as_ref(),
-        operation_name.as_deref(),
-        state.query_limits,
-    );
-
-    let query_limits = state.query_limits;
-    let executor = state.executor.clone();
-    let closing = state.edge.closing();
-
-    let stream = async_stream::stream! {
-        let mut closing = std::pin::pin!(closing);
-        // Subscribed above; now the request runs once as a plain request,
-        // raced with closing. An invalid request the plain path refuses (a
-        // filter naming an unknown field) is this stream's only result, as
-        // Go's is.
-        let mut open = QueryRequest::new(query_str.clone()).with_context(bearer.clone());
-        if did.is_some() {
-            open = open.with_identity(did.clone());
-        }
-        if let Some(ref op_name) = operation_name {
-            open = open.with_operation_name(op_name.clone());
-        }
-        if let Some(ref vars) = variables {
-            open = open.with_variables(vars.clone());
-        }
-        let check = async {
-            let dac_bypass = crate::query_context::resolve_dac_bypass(&state, &identity).await;
-            Some(execute_with_resolved_context(
-                &state.edge, executor.clone(), open, signing_config.clone(), dac_bypass, acting_did.clone(),
-            ).await)
-        };
-        let refused = match next_unless_closing(closing.as_mut(), check).await {
-            None => true,
-            Some(response) => match query::subscription::open_failure(&response) {
-                None => false,
-                // A check that may pass later does not end the stream, unlike
-                // Go's: the next update runs the query again.
-                Some(query::subscription::OpenFailure::Transient(error)) => {
-                    tracing::warn!(%error, "GraphQL subscription open check failed transiently; keeping the stream");
-                    false
-                }
-                Some(query::subscription::OpenFailure::Invalid(_)) => {
-                    if let Ok(json) = serde_json::to_string(&QueryResponse { data: None, ..response }) {
-                        yield Ok(Event::default().event("next").data(json));
-                    }
-                    true
-                }
-            },
-        };
-        while let Some(message) = match refused {
-            true => None,
-            false => next_unless_closing(closing.as_mut(), subscription.recv()).await,
-        } {
-            let dropped = subscription.check_and_reset_dropped();
-            if dropped != 0 {
-                tracing::warn!(dropped, "GraphQL subscription lost updates; ending stream for resynchronization");
-                break;
-            }
-            if let Some(update) = message.as_update() {
-                if !subscription_accepts_origin(origin.as_deref(), update.origin.as_deref()) {
-                    continue;
-                }
-                let event_doc_id = update.doc_id.clone();
-
-                if !subscription_accepts_doc_id(
-                    subscription_doc_ids_filter.as_deref(),
-                    &event_doc_id,
-                ) {
-                    continue;
-                }
-
-                let cid_str = update.cid.to_string();
-                let query_text = match subscription_to_scoped_query_with_limits(
-                    &query_str,
-                    &event_doc_id,
-                    &cid_str,
-                    operation_name.as_deref(),
-                    query_limits,
-                ) {
-                    Ok(query) => query,
-                    Err(error) => {
-                        tracing::warn!(error = %error, "failed to scope subscription query");
-                        break;
-                    }
-                };
-
-                let mut req = QueryRequest::new(query_text).with_context(bearer.clone());
-                if did.is_some() {
-                    req = req.with_identity(did.clone());
-                }
-                if let Some(ref op_name) = operation_name {
-                    req = req.with_operation_name(op_name.clone());
-                }
-                if let Some(ref vars) = variables {
-                    req = req.with_variables(vars.clone());
-                }
-                let dac_bypass = crate::query_context::resolve_dac_bypass(&state, &identity).await;
-                let response = execute_with_resolved_context(
-                    &state.edge, executor.clone(), req, signing_config.clone(), dac_bypass, acting_did.clone(),
-                ).await;
-
-                // Empty successful results may be filtered by document authorization.
-                if !response.has_errors() && !response_has_data(&response) {
-                    continue;
-                }
-
-                let failed = response.has_errors();
-                match serde_json::to_string(&response) {
-                    Ok(json) => yield Ok(Event::default().event("next").data(json)),
-                    Err(error) => {
-                        tracing::warn!(%error, "failed to serialize subscription response");
-                        break;
-                    }
-                };
-                if failed { break; }
-            }
-        }
-
-        // Stream ended — send complete event
-        yield Ok(Event::default().event("complete").data("{}"));
+    // Every per-event query presents the subscriber's bearer; the delivery
+    // skips the updates the subscriber's own tagged requests made.
+    let context = defra_core::RequestContext::default()
+        .with_bearer(
+            acting_did.clone(),
+            did.as_ref()
+                .and_then(|did| identity.context().bearer_token_for(did.as_str())),
+        )
+        .with_origin(identity.context().origin().map(str::to_owned));
+    let subscriber = SubscriptionRequest {
+        query: request.query,
+        operation_name: request.operation_name,
+        variables: request.variables,
+        identity: did,
+        context,
+        limits: state.query_limits,
     };
+    let closing = state.edge.closing();
+    // Signing configuration is fixed; authorization is resolved for each event.
+    let queries = SubscriberQueries {
+        signing_config: crate::query_context::resolve_signing_config(&state, &identity),
+        acting_did,
+        state,
+        identity,
+    };
+    Ok(sse(delivery::graphql(
+        subscription,
+        subscriber,
+        closing,
+        queries,
+    )))
+}
 
-    Ok(Sse::new(stream))
+/// The queries a GraphQL subscription runs, in its subscriber's context.
+struct SubscriberQueries {
+    state: AppState,
+    identity: ExtractIdentity,
+    signing_config: Option<defra_core::signing::SigningConfig>,
+    acting_did: Option<String>,
+}
+
+impl DeliveryQuery for SubscriberQueries {
+    fn run(&self, request: QueryRequest) -> MaybeBoxFuture<'_, QueryResponse> {
+        Box::pin(async move {
+            let dac_bypass =
+                crate::query_context::resolve_dac_bypass(&self.state, &self.identity).await;
+            execute_with_resolved_context(
+                &self.state.edge,
+                self.state.executor.clone(),
+                request,
+                self.signing_config.clone(),
+                dac_bypass,
+                self.acting_did.clone(),
+            )
+            .await
+        })
+    }
 }
 
 /// GraphQL WebSocket handler for subscriptions.

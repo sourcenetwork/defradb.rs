@@ -10,9 +10,9 @@
 \* would give the document a second ID), a signature accepted for a block the
 \* server did not ask for, an answer accepted for a wave that is not the open
 \* one, or a wave signed after the session refused an answer.
-\* Rust owner: crates/surfaces/http/src/client_signing_waves.rs
+\* Rust owner: crates/database/db/src/stream/signing/waves.rs
 \* SigningWaves::open and SigningWaves::answer, driven by
-\* crates/surfaces/http/src/client_signing.rs run.
+\* crates/database/db/src/stream/signing/serve.rs serve.
 EXTENDS Naturals, FiniteSets, Sequences
 
 \* Each switch is one guard of SigningWaves; a RED configuration turns one off.
