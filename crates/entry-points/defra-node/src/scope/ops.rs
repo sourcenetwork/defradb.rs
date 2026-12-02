@@ -312,7 +312,8 @@ macro_rules! standalone_ops {
             fn nac_status() -> crate::Result<acp::nac::NacStatus>;
 
             /// Every way `subject` (a DID) holds each node permission: owner,
-            /// admin, a direct grant, or the shortest chain of sources.
+            /// admin, a direct grant, or each granting source with its
+            /// shortest chain.
             fn explain_nac_subject(
                 subject: &str,
             ) -> crate::Result<Vec<acp::nac::PermissionProvenance>>;

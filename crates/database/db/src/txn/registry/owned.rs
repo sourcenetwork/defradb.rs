@@ -132,6 +132,22 @@ where
         self.caches.clone()
     }
 
+    pub(crate) fn open_statement(&mut self) -> Result<()> {
+        self.alone()?.set_statement_savepoint()?;
+        self.statement_open = true;
+        Ok(())
+    }
+
+    pub(crate) fn close_statement(&mut self, keep: bool) -> Result<()> {
+        self.statement_open = false;
+        let txn = self.alone()?;
+        if keep {
+            txn.release_statement_savepoint()
+        } else {
+            txn.rollback_statement_savepoint()
+        }
+    }
+
     /// After a request: a statement it opened and never closed (it failed,
     /// it was cancelled, its deadline passed) is undone.
     pub(crate) fn after_request(&mut self) {
@@ -218,24 +234,11 @@ where
     }
 
     fn begin_statement(&mut self) -> std::result::Result<(), TransactionError> {
-        self.alone()
-            .and_then(|txn| txn.set_statement_savepoint())
-            .map_err(Self::turn_error)?;
-        self.statement_open = true;
-        Ok(())
+        self.open_statement().map_err(Self::turn_error)
     }
 
     fn end_statement(&mut self, keep: bool) -> std::result::Result<(), TransactionError> {
-        self.statement_open = false;
-        self.alone()
-            .and_then(|txn| {
-                if keep {
-                    txn.release_statement_savepoint()
-                } else {
-                    txn.rollback_statement_savepoint()
-                }
-            })
-            .map_err(Self::turn_error)
+        self.close_statement(keep).map_err(Self::turn_error)
     }
 
     fn pin_collection(

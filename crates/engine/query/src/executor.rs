@@ -502,6 +502,7 @@ impl QueryResponseError {
             _ => None,
         };
         let invalid_request = error.is_invalid_request();
+        let commit_outcome = error.commit_outcome();
         let document_code = error.code();
         let response_error = Self::new(error.to_string());
         let mut response_error = if let Some(code) = document_code {
@@ -538,6 +539,10 @@ impl QueryResponseError {
         };
         response_error.retry_input = retry_input;
         response_error.invalid_request = invalid_request;
+        response_error = match commit_outcome.and_then(WriteOutcome::of_commit) {
+            Some(outcome) => response_error.with_outcome(outcome),
+            None => response_error,
+        };
         response_error
     }
 
@@ -703,8 +708,9 @@ pub trait QueryExecutor: MaybeSendSync {
 
     /// Privileged authorization observations in the transaction's snapshot.
     /// The caller authenticates the actor and restricts this API to trusted
-    /// native code. Decisions distinguish denial from absence and must not be
-    /// disclosed to untrusted requesters. No document metadata is returned.
+    /// native code. Definitive absence requires the local write-authority
+    /// scope. Negative results that disclose existence require the actor's
+    /// active node DAC bypass permission. No document metadata is returned.
     /// Local ACP and row reads are transaction-bound; application hooks may
     /// consult external state and are not fenced by this transaction.
     async fn observe_document_access_in_txn(

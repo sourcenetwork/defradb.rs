@@ -13,6 +13,8 @@ mod if_missing;
 mod map;
 mod name;
 mod part_ids;
+mod prune_history_pages;
+mod prune_history_writers;
 mod purge;
 mod relation_identity;
 mod retriever;
@@ -22,6 +24,7 @@ mod selector;
 mod snapshot;
 mod stream;
 mod truncate;
+mod truncate_under_writers;
 mod validation;
 
 mod series;
