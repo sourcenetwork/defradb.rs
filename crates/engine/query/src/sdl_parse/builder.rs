@@ -723,17 +723,6 @@ impl<'a> SdlParser<'a> {
                         type_def.name, field_ref
                     )));
                 }
-                // A function field stores nothing, so an index on it would
-                // answer every filter from an empty value.
-                if fields
-                    .iter()
-                    .any(|field| field.name == *field_ref && field.function.is_some())
-                {
-                    return Err(QueryError::parse(format!(
-                        "@function cannot be combined with storage directives. Field: {}.{}",
-                        type_def.name, field_ref
-                    )));
-                }
             }
 
             let idx_name = composite_idx.name.clone().unwrap_or_else(|| {
@@ -764,6 +753,22 @@ impl<'a> SdlParser<'a> {
                 kind: None,
                 auto_generated: false,
             });
+        }
+
+        // A function field stores nothing, so an index naming it, as a field
+        // of a type-level index or in a field-level index's `includes`, would
+        // answer every filter from an empty value.
+        for index in &indexes {
+            if let Some(indexed) = index.fields.iter().find(|indexed| {
+                fields
+                    .iter()
+                    .any(|field| field.name == indexed.name && field.function.is_some())
+            }) {
+                return Err(QueryError::parse(format!(
+                    "@function cannot be combined with storage directives. Field: {}.{}",
+                    type_def.name, indexed.name
+                )));
+            }
         }
 
         // Create auto-indexes for primary FK fields that aren't covered by user indexes.

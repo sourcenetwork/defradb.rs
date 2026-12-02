@@ -33,10 +33,12 @@ fn materialized(name: &str) -> CollectionVersion {
 }
 
 /// A database holding `Orders` and the materialized view `name` over it.
-async fn with_view(name: &str) -> db::DB<storage::backends::RegolithStore> {
-    let db = db::DB::open(storage::backends::RegolithStore::in_memory().unwrap())
-        .await
-        .expect("open");
+async fn with_view(name: &str) -> std::sync::Arc<db::DB<storage::backends::RegolithStore>> {
+    let db = std::sync::Arc::new(
+        db::DB::open(storage::backends::RegolithStore::in_memory().unwrap())
+            .await
+            .expect("open"),
+    );
     db.add_collection(&defra_core::RequestContext::ambient(), ORDERS_SDL)
         .await
         .expect("store the source");
@@ -92,9 +94,11 @@ fn an_embedded_only_view_is_never_refreshed() {
 #[test]
 fn an_unknown_version_id_is_an_error_not_a_silent_success() {
     workers::block_on(async {
-        let db = db::DB::open(storage::backends::RegolithStore::in_memory().unwrap())
-            .await
-            .expect("open");
+        let db = std::sync::Arc::new(
+            db::DB::open(storage::backends::RegolithStore::in_memory().unwrap())
+                .await
+                .expect("open"),
+        );
 
         let error = db
             .refresh_views(CollectionSelector {
@@ -131,9 +135,11 @@ fn a_name_precedes_an_unknown_version_id() {
 #[test]
 fn an_unknown_collection_id_is_an_error() {
     workers::block_on(async {
-        let db = db::DB::open(storage::backends::RegolithStore::in_memory().unwrap())
-            .await
-            .expect("open");
+        let db = std::sync::Arc::new(
+            db::DB::open(storage::backends::RegolithStore::in_memory().unwrap())
+                .await
+                .expect("open"),
+        );
 
         let error = db
             .refresh_views(CollectionSelector {
@@ -151,9 +157,11 @@ fn an_unknown_collection_id_is_an_error() {
 #[test]
 fn get_inactive_is_allowed_when_no_inactive_view_is_selected() {
     workers::block_on(async {
-        let db = db::DB::open(storage::backends::RegolithStore::in_memory().unwrap())
-            .await
-            .expect("open");
+        let db = std::sync::Arc::new(
+            db::DB::open(storage::backends::RegolithStore::in_memory().unwrap())
+                .await
+                .expect("open"),
+        );
 
         db.refresh_views(CollectionSelector {
             get_inactive: true,

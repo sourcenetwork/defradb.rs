@@ -307,7 +307,7 @@ When `SyncCollectionVersions` fetches a view version whose query source names a 
 - **Parents:** ["defra.net.sync"]
 - **Scenarios:** ["issues::t_3516::a_function_transform_synced_with_its_collection_version_answers_on_the_peer"]
 
-When `SyncCollectionVersions` fetches a collection version whose field declares `@function(transform: "<lens-cid>")`, the receiving node fetches that field's Lens transform and registers it before the version can answer queries. A document replicated to that node then returns the same computed field value as on the source node, without the receiver adding the lens separately.
+When `SyncCollectionVersions` fetches a collection version whose field declares `@function(transform: "<lens-cid>")`, the receiving node fetches that field's Lens transform and registers it before the version can answer queries. A document replicated to that node then returns the same computed field value as on the source node, without the receiver adding the lens separately. A version whose transform cannot be fetched is not merged; the other versions of the same call are still synced, and the call then fails with the fetch error.
 
 # `defra.net.migrated_counter_merge`: An old-version counter update merges through a lens once
 

@@ -313,22 +313,15 @@ impl<S: Store> crate::database::DB<S> {
         txn: &crate::txn::DbTxn<S>,
         schemas: &[CollectionVersion],
     ) -> Result<()> {
-        let mut transforms = Vec::new();
-        for schema in schemas {
-            for source in [&schema.query, &schema.downsample_source]
-                .into_iter()
-                .flatten()
-            {
-                if let Some(transform) = &source.transform {
-                    transforms.push(transform);
-                }
-            }
-            for field in &schema.fields {
-                if let Some(function) = &field.function {
-                    transforms.push(&function.transform);
-                }
-            }
-        }
+        self.require_transforms(txn, lens_transforms(schemas)).await
+    }
+
+    /// [`Self::require_lens_transforms`] for the listed transforms.
+    pub(crate) async fn require_transforms(
+        &self,
+        txn: &crate::txn::DbTxn<S>,
+        transforms: Vec<&String>,
+    ) -> Result<()> {
         for transform in transforms {
             let key = storage::keys::systemstore::LensConfigKey::new(transform.as_str());
             if txn
@@ -480,6 +473,28 @@ impl<S: Store> crate::database::DB<S> {
         })))?;
         Ok(finalized_schemas)
     }
+}
+
+/// The lens transforms `schemas` name: view and downsample sources and
+/// function fields.
+pub(crate) fn lens_transforms(schemas: &[CollectionVersion]) -> Vec<&String> {
+    let mut transforms = Vec::new();
+    for schema in schemas {
+        for source in [&schema.query, &schema.downsample_source]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(transform) = &source.transform {
+                transforms.push(transform);
+            }
+        }
+        for field in &schema.fields {
+            if let Some(function) = &field.function {
+                transforms.push(&function.transform);
+            }
+        }
+    }
+    transforms
 }
 
 #[cfg(test)]

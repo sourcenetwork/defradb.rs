@@ -238,16 +238,26 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
         datastore: &NamespaceView,
         has_migrations: bool,
     ) -> query::error::Result<Document> {
+        self.process_document_with(doc, collection, datastore, has_migrations, true)
+            .await
+    }
+
+    /// [`Self::process_document`], computing function fields only when
+    /// `complete`: a document a projected read returns holds only some of
+    /// its fields, and a transform reads the whole document.
+    pub(super) async fn process_document_with(
+        &self,
+        doc: Document,
+        collection: &Collection,
+        datastore: &NamespaceView,
+        has_migrations: bool,
+        complete: bool,
+    ) -> query::error::Result<Document> {
         let target_version_id = &collection.schema().version_id;
 
         // Check if migration is needed
         if !Self::doc_needs_migration(&doc, target_version_id, has_migrations) {
-            return super::super::functions::apply_function_fields(
-                doc,
-                collection,
-                &self.lens_store,
-            )
-            .await;
+            return self.computed(doc, collection, complete).await;
         }
 
         let doc_version = doc.collection_version_id().unwrap_or("unknown").to_string();
@@ -270,12 +280,7 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
                 target_version = %target_version_id,
                 "Document version is unknown locally; returning it unchanged"
             );
-            return super::super::functions::apply_function_fields(
-                doc,
-                collection,
-                &self.lens_store,
-            )
-            .await;
+            return self.computed(doc, collection, complete).await;
         }
 
         // Convert document to LensDoc
@@ -312,7 +317,19 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
         self.update_datastore(datastore, collection, &doc, &migrated_doc)
             .await?;
 
-        super::super::functions::apply_function_fields(migrated_doc, collection, &self.lens_store)
+        self.computed(migrated_doc, collection, complete).await
+    }
+
+    async fn computed(
+        &self,
+        doc: Document,
+        collection: &Collection,
+        complete: bool,
+    ) -> query::error::Result<Document> {
+        if !complete {
+            return Ok(doc);
+        }
+        super::super::functions::apply_function_fields(doc, collection.schema(), &self.lens_store)
             .await
     }
 

@@ -294,6 +294,42 @@ impl UpdateNode {
         &self.not_found_ids
     }
 
+    /// Function fields the response selects, read again from the updated
+    /// document: the document the update applied its input to may carry
+    /// values computed before the update, or only some of its fields, and a
+    /// function field is computed from the whole stored document.
+    async fn refresh_function_fields(&self, result: &UpdateResult, doc: &mut Doc) -> Result<()> {
+        let Some(collection) = self.collection.as_deref() else {
+            return Ok(());
+        };
+        let selected: Vec<(usize, &str)> = collection
+            .fields
+            .iter()
+            .filter(|field| field.function.is_some())
+            .filter_map(|field| {
+                self.document_mapping
+                    .first_index_of_name(&field.name)
+                    .map(|index| (index, field.name.as_str()))
+            })
+            .collect();
+        let Some(id) = result.document.id().filter(|_| !selected.is_empty()) else {
+            return Ok(());
+        };
+        let read = self
+            .fetcher
+            .get_by_ids(&self.collection_name, &[id.to_string()])
+            .await?;
+        let current = read.docs().first();
+        for (index, name) in selected {
+            let value = current
+                .and_then(|current| current.get(name))
+                .map(normal_value_to_json)
+                .unwrap_or(JsonValue::Null);
+            doc.set(index, value);
+        }
+        Ok(())
+    }
+
     /// Convert an UpdateResult to a plan Doc using our document mapping.
     fn update_result_to_doc(&self, result: &UpdateResult) -> Result<Doc> {
         let num_fields = self.document_mapping.next_index();
@@ -568,7 +604,8 @@ impl PlanNode for UpdateNode {
                     };
 
                     // Convert to plan Doc
-                    let plan_doc = self.update_result_to_doc(&result)?;
+                    let mut plan_doc = self.update_result_to_doc(&result)?;
+                    self.refresh_function_fields(&result, &mut plan_doc).await?;
 
                     // Go does NOT re-filter after update: the filter is only used to
                     // find documents to update, and all updated documents are returned

@@ -254,7 +254,11 @@ impl<S: storage::corekv::Store + 'static, B: Blockstore + 'static, T: P2PTranspo
             .db
             .network()
             .map_err(|error| P2PError::internal(error.to_string()))?;
-        for version_id_str in &version_ids {
+        // A version whose transform cannot be fetched is not merged, and the
+        // call fails once it has tried the others: one missing transform does
+        // not hold back versions that do not name it.
+        let mut lens_failure = None;
+        'versions: for version_id_str in &version_ids {
             let version_cid = cid::Cid::try_from(version_id_str.as_str())
                 .map_err(|error| P2PError::invalid_input(format!("invalid cid: {error}")))?;
 
@@ -410,14 +414,24 @@ impl<S: storage::corekv::Store + 'static, B: Blockstore + 'static, T: P2PTranspo
                 let Ok(transform_cid) = cid::Cid::try_from(transform.as_str()) else {
                     continue;
                 };
-                sync_lens(
+                if let Err(error) = sync_lens(
                     &transform_cid,
                     &self.blockstore,
                     &self.transport,
                     &self.db,
                     &connected_peers,
                 )
-                .await?;
+                .await
+                {
+                    tracing::warn!(
+                        cid = %version_cid,
+                        transform = %transform_cid,
+                        error = %error,
+                        "collection version not merged: its lens could not be synced"
+                    );
+                    lens_failure.get_or_insert(error);
+                    continue 'versions;
+                }
             }
 
             crate::schema_history::merge_schema_history(
@@ -428,6 +442,9 @@ impl<S: storage::corekv::Store + 'static, B: Blockstore + 'static, T: P2PTranspo
             .await?;
         }
 
-        Ok(())
+        match lens_failure {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 }

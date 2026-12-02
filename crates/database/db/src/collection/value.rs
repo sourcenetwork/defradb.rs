@@ -128,6 +128,11 @@ impl Collection {
         };
         let mut stored = StoredDocument::default();
         for field in &self.def.fields {
+            // A function field's value is computed at read time; a document
+            // read with it must not store it.
+            if field.function.is_some() {
+                continue;
+            }
             let value = doc.get(&field.name).unwrap_or(&NormalValue::Null);
             let Some(crdt) = self.crdts.field(field.crdt_type) else {
                 continue;

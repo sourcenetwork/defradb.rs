@@ -182,6 +182,7 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
             doc_ids.len(),
             docs,
             missing_ids,
+            false,
         )
         .await
         .map(Some)
@@ -236,6 +237,7 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
             }
         }
 
+        let complete = projection.or(self.projection.as_ref()).is_none();
         self.finish_by_ids(
             collection_name,
             &collection,
@@ -243,11 +245,15 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
             doc_ids.len(),
             docs,
             missing_ids,
+            complete,
         )
         .await
     }
 
     /// Migrate the documents a by-ID read found, and report the IDs it did not.
+    /// Function fields are computed only for `complete` documents, not for
+    /// those a projected read returns.
+    #[allow(clippy::too_many_arguments)]
     async fn finish_by_ids(
         &self,
         collection_name: &str,
@@ -256,6 +262,7 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
         requested: usize,
         docs: Vec<Document>,
         missing_ids: Vec<String>,
+        complete: bool,
     ) -> query::error::Result<FetchByIdsResult> {
         // Check if collection has migrations by loading full version history (matching Go)
         let (_, has_migrations) = self.load_versions_and_check_migrations(collection).await?;
@@ -281,7 +288,7 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
         let mut processed_docs = Vec::with_capacity(docs.len());
         for doc in docs {
             let processed = self
-                .process_document(doc, collection, datastore, has_migrations)
+                .process_document_with(doc, collection, datastore, has_migrations, complete)
                 .await?;
             processed_docs.push(processed);
         }

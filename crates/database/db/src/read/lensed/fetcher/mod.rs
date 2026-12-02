@@ -748,7 +748,7 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
             caller_identity.cloned(),
         )
         .with_prepared_inputs(self.prepared_inputs.clone());
-        versioned_fetcher
+        let document = versioned_fetcher
             .get_document_at_cid(cid, expected_doc_id, collection.clone())
             .await
             .map_err(|error| match error {
@@ -757,7 +757,8 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
                     query::error::QueryError::HistoryPruned { doc_id, cid }
                 }
                 error => query::error::QueryError::execution(error.to_string()),
-            })
+            })?;
+        super::functions::apply_function_fields(document, collection, &self.lens_store).await
     }
 
     async fn get_documents_at_cid(
@@ -775,7 +776,7 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
             caller_identity.cloned(),
         )
         .with_prepared_inputs(self.prepared_inputs.clone());
-        versioned_fetcher
+        let read = versioned_fetcher
             .get_documents_at_cid(
                 cid,
                 expected_doc_id,
@@ -789,7 +790,15 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
                     query::error::QueryError::HistoryPruned { doc_id, cid }
                 }
                 error => query::error::QueryError::execution(error.to_string()),
-            })
+            })?;
+        let mut documents = Vec::with_capacity(read.len());
+        for document in read {
+            documents.push(
+                super::functions::apply_function_fields(document, collection, &self.lens_store)
+                    .await?,
+            );
+        }
+        Ok(documents)
     }
 
     async fn get_view_cache_items(&self, collection_id: u32) -> query::error::Result<Vec<Bytes>> {

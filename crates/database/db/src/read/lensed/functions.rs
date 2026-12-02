@@ -2,22 +2,24 @@
 
 use std::sync::Arc;
 
-use document::Document;
+use document::{Document, NormalValue};
 use lens::{TransformId, TransformStore};
 use query::error::QueryError;
 use rapidhash::{HashSetExt, RapidHashSet};
+use schema::{CollectionVersion, FieldDescription, FieldKind, ScalarKind};
+use serde_json::Value as JsonValue;
 
-use crate::collection::Collection;
 use crate::definition::migration::helpers::json_to_native_value;
 
-/// Apply every `@function` field in `collection` to `doc` without changing
-/// stored state.
+/// Apply every `@function` field of `schema` to `doc` without changing stored
+/// state. `doc` must hold every stored field: a transform reads the whole
+/// document.
 pub(crate) async fn apply_function_fields(
     mut doc: Document,
-    collection: &Collection,
+    schema: &CollectionVersion,
     lens_store: &Arc<dyn TransformStore>,
 ) -> query::error::Result<Document> {
-    let fields = &collection.schema().fields;
+    let fields = &schema.fields;
     if !fields.iter().any(|field| field.function.is_some()) {
         return Ok(doc);
     }
@@ -55,10 +57,44 @@ pub(crate) async fn apply_function_fields(
             let value = output.get(&computed.name).cloned().unwrap_or_default();
             doc.set_virtual(
                 computed.name.clone(),
-                json_to_native_value(&value, &computed.name, collection.schema()),
+                computed_value(&value, computed, schema)?,
             );
         }
     }
 
     Ok(doc)
+}
+
+/// A transform's output for `field` as a value of its declared kind. An output
+/// that does not fit the kind is a query error naming the field, never a
+/// coerced or null value.
+fn computed_value(
+    value: &JsonValue,
+    field: &FieldDescription,
+    schema: &CollectionVersion,
+) -> query::error::Result<NormalValue> {
+    if value.is_null() {
+        return Ok(NormalValue::Null);
+    }
+    let fitted = match &field.kind {
+        FieldKind::Scalar(scalar)
+            if !matches!(
+                scalar.base_kind(),
+                ScalarKind::NillableJson | ScalarKind::None
+            ) =>
+        {
+            document::encoding::json_to_normal_value_for_kind(value, scalar)
+        }
+        FieldKind::ScalarArray(array) => {
+            document::encoding::json_to_normal_value_for_array_kind(value, array)
+        }
+        _ => Some(json_to_native_value(value, &field.name, schema)),
+    };
+    fitted.ok_or_else(|| {
+        QueryError::execution(format!(
+            "function field {} returned {value}, which does not fit its declared type {}",
+            field.name,
+            field.kind.graphql_type_name()
+        ))
+    })
 }

@@ -245,7 +245,7 @@ impl<S: Store> LensedAutoCommitFetcher<S> {
             );
             let document = crate::read::lensed::functions::apply_function_fields(
                 doc,
-                collection,
+                collection.schema(),
                 self.db.lens_store(),
             )
             .await?;
@@ -278,7 +278,7 @@ impl<S: Store> LensedAutoCommitFetcher<S> {
             );
             let document = crate::read::lensed::functions::apply_function_fields(
                 doc,
-                collection,
+                collection.schema(),
                 self.db.lens_store(),
             )
             .await?;
@@ -333,7 +333,7 @@ impl<S: Store> LensedAutoCommitFetcher<S> {
         let migrated_doc = lens_doc_to_document(migrated_lens_doc, &doc, collection);
         let document = crate::read::lensed::functions::apply_function_fields(
             migrated_doc,
-            collection,
+            collection.schema(),
             self.db.lens_store(),
         )
         .await?;

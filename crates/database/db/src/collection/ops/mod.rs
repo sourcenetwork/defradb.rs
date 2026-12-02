@@ -8,7 +8,7 @@
 
 mod add;
 mod chunk_versions;
-mod create;
+pub(crate) mod create;
 mod delete;
 mod lookup;
 mod prune_history;
