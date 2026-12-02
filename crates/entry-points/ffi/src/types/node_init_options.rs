@@ -237,6 +237,12 @@ pub struct NodeInitOptions {
     /// NAT, a forwarded port). The node lists them first. Empty lists only
     /// the addresses it binds.
     pub pinc_public_addrs: *const c_char,
+    /// The most pinc sessions with peers at once, 1 to 65536. 0 keeps the
+    /// default, 64. pinc reserves about 360 KiB per slot when the node
+    /// starts, for the power of two at or above it, and the node's hubs share
+    /// those slots. A peer past the limit is refused; no open session is
+    /// closed for it.
+    pub pinc_max_connections: usize,
 }
 
 impl Default for NodeInitOptions {
@@ -305,6 +311,7 @@ impl Default for NodeInitOptions {
             enable_development: 0,
             _reserved5: 0,
             pinc_public_addrs: ptr::null(),
+            pinc_max_connections: 0,
         }
     }
 }

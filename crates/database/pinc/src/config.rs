@@ -37,9 +37,14 @@ pub struct PincEndpointConfig {
     pub allowlist: PincAllowlistConfig,
     /// The node's DID identity, which answers identity challenges.
     pub node_identity: Option<Arc<identity::RawIdentity>>,
-    /// The most sessions at once. pinc reserves about 360 KiB of tables per
-    /// session slot when it starts, so this is sized to the node, not left at
-    /// pinc's default of 1024.
+    /// The most sessions with peers at once. pinc's session table, which
+    /// hub sessions share, holds the power of two at or above it, so at a
+    /// power of two the hubs count against it. A peer that would go past
+    /// either is refused: one past the table is dropped before its handshake
+    /// (counted in pinc's `NodeStats::dropped_in`), one past this limit is
+    /// closed as busy once its handshake ends. No open session is closed to
+    /// make room. pinc reserves about 360 KiB per table slot when it starts,
+    /// so this is sized to the node, not left at pinc's default of 1024.
     pub max_connections: usize,
     /// The most tasks the endpoint runs at once: its own loops, one per
     /// connection, stream, dial and request. A command that needs one more
@@ -65,6 +70,20 @@ impl PincEndpointConfig {
     pub const DEFAULT_MAX_TASKS: usize = 8192;
     /// The default block sync timeout, Go's `net.p2pblocksynctimeout`.
     pub const DEFAULT_BLOCK_SYNC_TIMEOUT: Duration = Duration::from_secs(30);
+    /// The most sessions an endpoint can hold, pinc's own ceiling.
+    pub const MAX_CONNECTIONS: usize = pinc::MAX_CONNECTIONS;
+
+    /// Whether pinc can run a session table of `count` slots; the error
+    /// names the accepted range.
+    pub fn check_max_connections(count: usize) -> std::result::Result<(), String> {
+        match (1..=Self::MAX_CONNECTIONS).contains(&count) {
+            true => Ok(()),
+            false => Err(format!(
+                "the pinc connection limit must be between 1 and {}, not {count}",
+                Self::MAX_CONNECTIONS
+            )),
+        }
+    }
 
     pub fn new(seed: Zeroizing<[u8; 32]>, bind: SocketAddr) -> Self {
         Self {
