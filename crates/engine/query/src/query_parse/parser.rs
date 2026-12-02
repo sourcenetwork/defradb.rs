@@ -728,6 +728,7 @@ pub(crate) fn parse_request_document(
         for mutation in mutations.iter_mut().chain(left_out) {
             apply_limits_to_mutation(mutation, limits)?;
             validate_requestable_limits_with(&mutation.fields, limits)?;
+            refuse_general_join(&mutation.fields)?;
         }
         Ok(ParsedOperation::Mutation {
             mutations,
@@ -745,6 +746,22 @@ pub(crate) fn parse_request_document(
             exhaustive,
         })
     }
+}
+
+/// A mutation's selection renders its documents without the join a query
+/// plan runs, so a `_join` anywhere in it is refused rather than dropped.
+fn refuse_general_join(fields: &[Requestable]) -> Result<()> {
+    for field in fields {
+        if let Requestable::Select(select) = field {
+            if select.general_join.is_some() {
+                return Err(QueryError::parse(
+                    "a general join is not supported in a mutation's selection",
+                ));
+            }
+            refuse_general_join(&select.fields)?;
+        }
+    }
+    Ok(())
 }
 
 fn apply_limits_to_mutation(mutation: &mut Mutation, limits: QueryLimits) -> Result<()> {

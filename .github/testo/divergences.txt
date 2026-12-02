@@ -187,3 +187,4 @@ testo query::general_join::rejects_an_unknown_join_field
 testo query::general_join::pages_each_parents_matches_once
 testo query::general_join::a_null_join_field_matches_nothing
 testo query::general_join::refuses_joins_it_cannot_render
+testo query::general_join::refuses_a_join_in_a_mutation_selection

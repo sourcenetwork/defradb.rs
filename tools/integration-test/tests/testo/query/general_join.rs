@@ -447,3 +447,28 @@ fn refuses_joins_it_cannot_render() {
     ])
     .execute();
 }
+
+/// A mutation renders its documents without a query plan's join, so a
+/// `_join` in its selection is refused instead of dropped, and nothing is
+/// written.
+#[test]
+#[mantra_macros::req_test("defra.query.general-join")]
+fn refuses_a_join_in_a_mutation_selection() {
+    TestCase::from_actions(vec![
+        sdl(r#"
+            type Book { title: String authorKey: String }
+            type Author { name: String key: String }
+        "#),
+        refused(
+            r#"mutation { create_Book(input: {title: "One", authorKey: "x"}) { title a: _join(collection: "Author", on: {authorKey: "key"}) { name } } }"#,
+            "a general join is not supported in a mutation's selection",
+        ),
+        Request {
+            request: "query { Book { title } }".into(),
+            expected_data: json!({ "Book": [] }),
+            ..Default::default()
+        }
+        .into(),
+    ])
+    .execute();
+}
