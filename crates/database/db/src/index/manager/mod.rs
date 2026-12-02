@@ -364,7 +364,7 @@ impl IndexManager {
                 desc.name
             )));
         }
-        let index = FullTextIndex::new(self.collection_short_id, desc.clone(), fulltext);
+        let index = FullTextIndex::try_new(self.collection_short_id, desc.clone(), fulltext)?;
         self.indexes
             .insert(desc.name.clone(), IndexType::FullText(index));
         Ok(desc)
@@ -442,7 +442,10 @@ impl IndexManager {
         kind: IndexKind,
     ) -> Result<IndexDescription> {
         if let IndexKind::FullText(fulltext) = &kind {
+            #[cfg(not(target_arch = "wasm32"))]
             let errors = fulltext.validation_errors();
+            #[cfg(target_arch = "wasm32")]
+            let errors = fulltext.parameter_errors();
             if !errors.is_empty() {
                 return Err(Error::Other(errors.join("; ")));
             }

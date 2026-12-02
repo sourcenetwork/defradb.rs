@@ -114,6 +114,11 @@ impl<'a> SdlParser<'a> {
                         &type_name,
                         Some(field_name),
                     );
+                    #[cfg(target_arch = "wasm32")]
+                    if let Some(language) = &language {
+                        storage::index::english_fulltext::check_language(language)
+                            .map_err(|error| QueryError::parse(error.to_string()))?;
+                    }
                     let k1 =
                         self.get_float_with_warning(directive, "k1", &type_name, Some(field_name));
                     let b =
