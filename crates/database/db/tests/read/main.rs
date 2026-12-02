@@ -15,6 +15,7 @@ mod lensed_fetcher_suite;
 mod limit_pushdown;
 mod lookup;
 mod plan_close;
+mod probe_budget;
 mod routing;
 mod seek;
 mod vector;

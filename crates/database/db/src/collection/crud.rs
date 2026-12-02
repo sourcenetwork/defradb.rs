@@ -397,7 +397,9 @@ impl Collection {
     }
 
     /// Count the collection's document keys, including deleted document keys
-    /// only when `show_deleted` is set, stopping at `cap`.
+    /// only when `show_deleted` is set, stopping at `cap`. It examines at most
+    /// `PROBE_KEYS_PER_ROW` keys per counted row; when deleted keys use that
+    /// budget up first it returns `cap`, though fewer live documents may exist.
     pub(crate) async fn count_documents_with_datastore(
         &self,
         datastore: &NamespaceView,
