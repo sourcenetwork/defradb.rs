@@ -88,7 +88,8 @@ pub struct ApplicationTopicSubscription {
     topic: String,
     messages: mpsc::Receiver<ApplicationTopicMessage>,
     losses: Arc<Losses>,
-    registration: Registration,
+    /// Held only to be dropped with the subscription.
+    _registration: Registration,
 }
 
 impl ApplicationTopicSubscription {
@@ -248,7 +249,7 @@ impl ApplicationTopics {
             topic: topic.to_owned(),
             messages: receiver,
             losses,
-            registration,
+            _registration: registration,
         })
     }
 

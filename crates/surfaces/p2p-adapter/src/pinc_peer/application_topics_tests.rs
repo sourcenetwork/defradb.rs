@@ -189,7 +189,7 @@ fn dropping_the_handle_leaves_the_registry() {
         topic: "station/up".into(),
         messages,
         losses,
-        registration,
+        _registration: registration,
     };
     assert_eq!(subscribers_of(&registry, &wire), 1);
     drop(subscription);
@@ -217,7 +217,7 @@ fn closing_the_registry_ends_a_subscription_after_what_it_holds() {
         topic: "station/up".into(),
         messages,
         losses,
-        registration,
+        _registration: registration,
     };
     deliver(&registry, &wire, &peer(PUBLISHER), b"m".to_vec());
     clear(&registry);
