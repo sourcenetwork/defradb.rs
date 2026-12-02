@@ -56,6 +56,34 @@ pub(super) async fn pending_versions(store: &NamespaceView, doc: u64) -> Result<
     Ok(store.appended(&log(doc)).await?)
 }
 
+/// Drops `doc`'s history entries, for a purge: nothing reads a purged short
+/// ID's history again. Its once keys stay: regolith writes them only through
+/// `append` and has no way yet to drop them.
+pub(crate) async fn forget(systemstore: &NamespaceView, doc: u64) -> Result<()> {
+    let log = log(doc);
+    let prefix = log.entry_prefix().to_vec();
+    let mut iter = systemstore
+        .iterator(
+            IterOptions::new()
+                .with_prefix(prefix.clone())
+                .with_keys_only(true),
+        )
+        .await?;
+    let mut positions = Vec::new();
+    while let Some(pair) = iter.next().await? {
+        let position = std::str::from_utf8(&pair.key[prefix.len()..])
+            .ok()
+            .and_then(|digits| digits.parse::<u64>().ok())
+            .ok_or_else(|| Error::Serialization("invalid document history entry key".into()))?;
+        positions.push(position);
+    }
+    iter.close().await?;
+    for position in positions {
+        systemstore.truncate_log(&log, position..=position).await?;
+    }
+    Ok(())
+}
+
 pub(super) async fn position(store: &NamespaceView, doc: u64, cid: &Cid) -> Result<Option<u64>> {
     store
         .get(&once_key(doc, cid))

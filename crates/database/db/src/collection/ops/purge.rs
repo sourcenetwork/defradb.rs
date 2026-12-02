@@ -264,6 +264,7 @@ where
                 .await?;
             }
             crate::docid::map::delete_doc_id_mappings(&systemstore, doc_short_id).await?;
+            crate::read::related_history::forget(&systemstore, doc_short_id).await?;
             if acp == AcpObjects::Release {
                 crate::collection::acp::release_purged_doc_objects(
                     self.document_acp(),
