@@ -178,8 +178,28 @@ pub(super) fn parse_field_to_mutation(
             }
 
             (_, "asyncEmbeddings") => {
-                if let Value::Boolean(async_embeddings) = arg_value {
-                    mutation.async_embeddings = *async_embeddings;
+                let value = match arg_value {
+                    Value::Boolean(value) => Some(Some(*value)),
+                    Value::Null => Some(None),
+                    Value::Variable(name) => {
+                        match variables.and_then(|variables| variables.get(name.as_str())) {
+                            Some(JsonValue::Bool(value)) => Some(Some(*value)),
+                            Some(JsonValue::Null) | None => Some(None),
+                            Some(_) => None,
+                        }
+                    }
+                    _ => None,
+                };
+                match value {
+                    Some(Some(value)) => mutation.async_embeddings = value,
+                    Some(None) => {}
+                    None => {
+                        return Err(QueryError::parse(format!(
+                            "Argument 'asyncEmbeddings' of {} mutation on '{}' must be a Boolean",
+                            mutation_type.as_prefix(),
+                            collection_name
+                        )));
+                    }
                 }
             }
 
