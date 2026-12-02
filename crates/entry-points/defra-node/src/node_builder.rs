@@ -231,6 +231,12 @@ impl NodeBuilder {
         self
     }
 
+    /// Set the maintenance sweep interval independently of commit-triggered work.
+    pub fn with_deferred_index_sweep(mut self, every: Duration) -> Self {
+        self.config.deferred_index_sweep = Some(every);
+        self
+    }
+
     /// Set the fallback OpenAI-compatible embedding base URL.
     pub fn with_embedding_url(mut self, url: impl Into<String>) -> Self {
         self.embedding_url = Some(url.into());
