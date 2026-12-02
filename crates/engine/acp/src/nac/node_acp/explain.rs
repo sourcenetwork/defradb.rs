@@ -1,7 +1,5 @@
 //! Why a subject holds each node permission.
 
-use std::collections::VecDeque;
-
 use identity::Did;
 use rapidhash::{HashSetExt, RapidHashSet};
 use zanzibar::{Subject, ZanzibarStore};
@@ -27,11 +25,13 @@ impl<S: ZanzibarStore + ?Sized + 'static> NodeACP<S> {
     /// Every way `subject` holds each node permission in the stored
     /// relationships, for a requester who is `subject`, an admin, or holds
     /// `NacStatus`. The Zanzibar engine's explanation decides whether each
-    /// permission is held; the stored tuples name how. A source path is the
-    /// shortest chain of sources, outermost first. The requester gate reads
-    /// stored relationships, so disabling NAC never discloses other subjects'
-    /// grants; while NAC is not enabled every operation is allowed whatever
-    /// this reports.
+    /// permission is held; the stored tuples name how. Each source that names
+    /// `subject` contributes one `Source` entry: its shortest chain of sources
+    /// from the node, outermost first, the lexicographically smallest when
+    /// several are equally short. A permission's `Source` entries are sorted
+    /// by chain. The requester gate reads stored relationships, so disabling
+    /// NAC never discloses other subjects' grants; while NAC is not enabled
+    /// every operation is allowed whatever this reports.
     pub async fn explain_subject(
         &self,
         requestor: &Did,
@@ -86,7 +86,7 @@ impl<S: ZanzibarStore + ?Sized + 'static> NodeACP<S> {
                     via: PermissionVia::Direct,
                 });
             }
-            if let Some(path) = self.source_path(permission, subject).await? {
+            for path in self.source_paths(permission, subject).await? {
                 provenance.push(PermissionProvenance {
                     permission,
                     via: PermissionVia::Source { path },
@@ -120,46 +120,58 @@ impl<S: ZanzibarStore + ?Sized + 'static> NodeACP<S> {
         Ok(false)
     }
 
-    /// The shortest chain of sources from the node to `subject` for
-    /// `permission`, breadth first; each source is visited once.
-    async fn source_path(
+    /// One chain of sources from the node to each source naming `subject`
+    /// for `permission`, sorted. The breadth-first walk expands each level in
+    /// chain order and visits each source once, so a source's chain is its
+    /// shortest, and the lexicographically smallest among equally short ones:
+    /// two such chains first differ before the source, at an earlier source
+    /// whose own chain is the smallest at its level and so expanded first.
+    async fn source_paths(
         &self,
         permission: NodePermission,
         subject: &Did,
-    ) -> Result<Option<Vec<String>>> {
+    ) -> Result<Vec<Vec<String>>> {
         let relation = permission.as_str();
         let mut visited = RapidHashSet::new();
-        let mut queue = VecDeque::from([(NODE_OBJECT_ID.to_owned(), Vec::new())]);
-        while let Some((object, path)) = queue.pop_front() {
-            for member in self
-                .store
-                .get_relation_subjects(NODE_POLICY_ID, NODE_RESOURCE_NAME, &object, relation)
-                .await?
-            {
-                match member {
-                    Subject::Entity(actor) if !path.is_empty() && actor == *subject => {
-                        return Ok(Some(path));
+        let mut level = vec![(Vec::new(), NODE_OBJECT_ID.to_owned())];
+        let mut paths = Vec::new();
+        while !level.is_empty() {
+            // Distinct sources have distinct names, so no two chains tie.
+            level.sort_unstable();
+            let mut next_level = Vec::new();
+            for (path, object) in level {
+                for member in self
+                    .store
+                    .get_relation_subjects(NODE_POLICY_ID, NODE_RESOURCE_NAME, &object, relation)
+                    .await?
+                {
+                    match member {
+                        Subject::Entity(actor) if !path.is_empty() && actor == *subject => {
+                            paths.push(path.clone());
+                        }
+                        Subject::EntitySet {
+                            resource,
+                            object_id,
+                            relation: member_relation,
+                        } if resource == NODE_RESOURCE_NAME
+                            && member_relation == relation
+                            && visited.insert(object_id.clone()) =>
+                        {
+                            let Some(name) = source_name(&object_id) else {
+                                continue;
+                            };
+                            let mut next = path.clone();
+                            next.push(name);
+                            next_level.push((next, object_id));
+                        }
+                        _ => {}
                     }
-                    Subject::EntitySet {
-                        resource,
-                        object_id,
-                        relation: member_relation,
-                    } if resource == NODE_RESOURCE_NAME
-                        && member_relation == relation
-                        && visited.insert(object_id.clone()) =>
-                    {
-                        let Some(name) = source_name(&object_id) else {
-                            continue;
-                        };
-                        let mut next = path.clone();
-                        next.push(name);
-                        queue.push_back((object_id, next));
-                    }
-                    _ => {}
                 }
             }
+            level = next_level;
         }
-        Ok(None)
+        paths.sort_unstable();
+        Ok(paths)
     }
 }
 

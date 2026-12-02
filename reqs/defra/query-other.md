@@ -130,9 +130,10 @@ Passing `null` for `depth`, `cid`, `docID`, `order`, `limit`, `offset` or `group
 # `go.query.json.in`: JSON membership
 
 - **Parents:** ["go.query.json"]
-- **Scenarios:** ["query.json.with-in-filter-should-filter", "query.json.with-not-in-filter-should-filter"]
+- **Scenarios:** ["query.json.with-in-filter-should-filter", "query.json.with-not-in-filter-should-filter", "query::json::with_in::query_json_with_in_filter_on_missing_key_matches_only_when_null_is_listed"]
 
 `{custom: {_in: [{tree: "oak", age: 450}]}}` matches docs whose JSON equals one of the listed objects and `_nin` returns the others.
+On a path inside a JSON object, `{meta: {score: {_in: [null, 5]}}}` matches documents with no `score` key and documents whose score is `5`. Removing `null` from that list excludes documents with no `score` key.
 
 # `go.query.json.ordering.greater`: Greater-than on JSON numbers
 

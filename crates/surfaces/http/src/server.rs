@@ -113,6 +113,30 @@ fn is_commit_request(request: &axum::extract::Request) -> bool {
     })
 }
 
+/// Whether a request may commit, so that a node stopping while it runs
+/// cannot say what it did: any unsafe method, and a GraphQL GET whose
+/// operation is a mutation, which `graphql_get` runs as a POST would. Only
+/// a GET whose query names `mutation` is parsed.
+fn may_commit(request: &axum::extract::Request, limits: QueryLimits) -> bool {
+    if !request.method().is_safe() {
+        return true;
+    }
+    let graphql = crate::go_paths::API_PREFIXES
+        .iter()
+        .any(|prefix| request.uri().path().strip_prefix(prefix) == Some("/graphql"));
+    graphql
+        && request.method() == Method::GET
+        && axum::extract::Query::<crate::handlers::GraphqlQueryParams>::try_from_uri(request.uri())
+            .is_ok_and(|axum::extract::Query(params)| {
+                params.query.contains("mutation")
+                    && crate::handlers::graphql::graphql_is_write(
+                        &params.query,
+                        params.operation_name.as_deref(),
+                        limits,
+                    )
+            })
+}
+
 /// HTTP server for DefraDB.
 pub struct Server {
     config: ServerConfig,
@@ -561,14 +585,27 @@ impl Server {
         // wait, while the handler, and the pool work it started, run to their
         // end inside the drain. Accepted connections outlive the accept loop.
         let edge = self.edge.clone();
+        let limits = self.config.query_limits;
         let admitted = axum::middleware::from_fn(
             move |request: axum::extract::Request, next: axum::middleware::Next| {
+                // A read commits nothing, so a node that stops while it runs
+                // has no commit to describe.
+                let commits = may_commit(&request, limits);
                 let handled = edge.spawn(next.run(request)).within(Duration::MAX);
                 async move {
                     match handled.await {
                         Ok(response) => response,
+                        // The node stopped while the request was admitted: its
+                        // handler may have committed before it was cut off, so
+                        // the answer to a request that can commit is
+                        // indeterminate and never resent
+                        // (`defra.txn.commit_outcome.no_resend`).
                         Err(edge::EdgeError::Closed) => {
-                            StatusCode::SERVICE_UNAVAILABLE.into_response()
+                            let mut body = serde_json::json!({"error": "node is shutting down"});
+                            if commits {
+                                body["outcome"] = serde_json::json!(WriteOutcome::Indeterminate);
+                            }
+                            (StatusCode::SERVICE_UNAVAILABLE, axum::Json(body)).into_response()
                         }
                         Err(error) => {
                             tracing::error!(%error, "HTTP request task failed");
@@ -603,7 +640,9 @@ impl Server {
                                         "commit outcome unknown after {} milliseconds",
                                         limit.as_millis()
                                     ),
-                                    "outcome": WriteOutcome::Unknown,
+                                    // The commit runs on and may land
+                                    // (`defra.txn.commit_outcome.indeterminate`).
+                                    "outcome": WriteOutcome::Indeterminate,
                                 })),
                             )
                                 .into_response()

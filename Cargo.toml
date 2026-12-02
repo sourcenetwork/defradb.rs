@@ -157,7 +157,7 @@ serde_ipld_dagcbor = "0.7"
 ipld-core = { version = "0.4", features = ["codec", "serde"] }
 
 # Full-text search
-bm25 = "2.3"
+bm25 = { version = "2.3", default-features = false }
 unicode-segmentation = "1.13"
 
 # GraphQL
