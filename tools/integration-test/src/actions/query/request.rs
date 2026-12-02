@@ -41,6 +41,11 @@ pub struct Request {
     /// fails as unsupported against a Go node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_error_code: Option<String>,
+    /// The CLI's exit status for the failed request; see
+    /// [`Op::expected_exit_code`]. Under the CLI the request's failure is
+    /// then what `defra client query` printed to stderr.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_exit_code: Option<i32>,
     #[serde(flatten)]
     pub common: Common,
 }
@@ -66,6 +71,10 @@ impl Op for Request {
 
     fn expected_error_extensions(&self) -> &Value {
         &self.expected_error_extensions
+    }
+
+    fn expected_exit_code(&self) -> Option<i32> {
+        self.expected_exit_code
     }
 
     fn expected_extensions(&self) -> &Value {
@@ -303,6 +312,14 @@ impl CliRun for Request {
             let mut args = vec!["query", action.request.as_str()];
             if let Some(variables) = &variables {
                 args.extend(["--variables", variables.as_str()]);
+            }
+            // An expected exit status is the run's: its failure is what it
+            // printed to stderr, with that status.
+            if action.expected_exit_code.is_some() {
+                return state
+                    .defra_client_status_as(action.common.node(), action.txn, identity, &args)
+                    .map_err(Failure::cli)
+                    .and_then(|response| action.typed(action.printed(response)));
             }
             state
                 .defra_query_as(action.common.node(), action.txn, identity, &args)

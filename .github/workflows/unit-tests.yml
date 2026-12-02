@@ -27,6 +27,9 @@ env:
   # Repeated from ci.yml for the same reason: a per-second build time would
   # change defra-node's compile inputs on every build.
   DEFRA_NODE_BUILD_TIME_OVERRIDE: ci
+  # A clean checkout: without this, defra-node's build script runs `git status`,
+  # which rewrites .git/index, and each later cargo step rebuilds defra-node.
+  DEFRA_NODE_GIT_DIRTY_OVERRIDE: ''
 
 jobs:
   # Linux splits the workspace five ways across RunsOn runners. macOS runs it
@@ -49,18 +52,18 @@ jobs:
         -p replication-filter -p telemetry
       DATA: -p query -p db -p vera -p vera-embedded -p pg-compat
       NETWORK: >-
-        -p p2p -p defra-p2p-adapter -p orbis -p net -p edge -p inputs
+        -p p2p -p defra-pinc -p defra-p2p-adapter -p orbis -p net -p edge -p inputs
         -p workers
       SURFACES: >-
         -p defra-http -p cli -p ffi -p defra-node
         -p lens-host -p defra-wasm -p benches -p ffi-test
-      NODE_P2P: -p defra-node --features p2p,http,libp2p
+      NODE_P2P: -p defra-node --features p2p,http
     steps:
       # macOS builds one feature set for every step: each cargo command with other
-      # features or packages rebuilt a large part of the tree (about 25 of a 63-minute
-      # job). So `all` turns on the node's P2P features and the iroh transport, and
-      # takes conformance's library tests into the same run. Linux still covers the
-      # crates without those features.
+      # features or packages rebuilt a large part of the tree. So `all` turns on the
+      # node's P2P features and takes conformance's library tests into the same run,
+      # and leaves gen_scenarios and the separate node P2P run to Linux. Linux still
+      # covers the crates without those features.
       - name: Pick the packages
         env:
           GROUP: ${{ matrix.group }}
@@ -70,7 +73,7 @@ jobs:
           case "$GROUP" in
             all)
               packages="$CORE $DATA $NETWORK $SURFACES -p conformance"
-              features="--features defra-node/p2p,defra-node/http,defra-node/libp2p,p2p/iroh-transport"
+              features="--features defra-node/p2p,defra-node/http"
               filter="not (package(conformance) & not kind(lib))" ;;
             core) packages="$CORE" ;; data) packages="$DATA" ;;
             network) packages="$NETWORK" ;; surfaces) packages="$SURFACES" ;;
@@ -103,17 +106,11 @@ jobs:
           shared-key: unit
           save-if: ${{ github.ref == 'refs/heads/main' && (matrix.group == 'surfaces' || matrix.group == 'all') }}
       - run: cargo nextest run --cargo-profile super-dev $PACKAGES $FEATURES -E "$FILTER"
-      - if: matrix.group == 'surfaces' || matrix.group == 'all'
+      - if: matrix.group == 'surfaces'
         run: cargo nextest run --cargo-profile super-dev -p integration-test --features generator --bin gen_scenarios
       # The proofs registry anchors and family matrix are static checks the merge
       # queue kept failing on (#3308); they reuse this group's p2p build.
       - if: matrix.group == 'network'
         run: cargo nextest run --cargo-profile super-dev -p conformance --lib
-      # Same packages and features as the run above, so nothing is rebuilt.
-      - name: Check loopback gateway discovery listeners
-        if: runner.os == 'macOS'
-        run: >-
-          cargo nextest run --cargo-profile super-dev $PACKAGES $FEATURES --run-ignored only
-          -E 'package(p2p) & test(=iroh::endpoint_config::bind_tests::loopback_endpoint_does_not_open_wildcard_gateway_discovery_listeners)'
       # nextest does not run doctests.
       - run: cargo test --doc --profile super-dev $PACKAGES $FEATURES

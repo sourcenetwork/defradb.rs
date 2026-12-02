@@ -13,8 +13,7 @@ async fn rust_vera_policy_lifecycle() {
         let hub = helpers::start_hub_cluster().await;
         let hub_rpc_url = hub.node(0).rpc_url();
 
-        let cluster =
-            helpers::build_defra_with_vera(&hub_rpc_url, &alice.private_key_hex, 1, false).await;
+        let cluster = helpers::build_defra_with_vera(&hub_rpc_url, &alice.private_key_hex, 1).await;
         let node = cluster.client(0);
 
         let bob = generate_identity(&binary).expect("Bob identity");

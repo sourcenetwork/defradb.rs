@@ -188,10 +188,8 @@ fn object<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a Map<String, 
 }
 
 fn unwrap_nodes<'a>(mut node: &'a Map<String, Value>, keys: &[&str]) -> &'a Map<String, Value> {
-    for key in keys {
-        if let Some(child) = object(node, key) {
-            node = child;
-        }
+    while let Some(child) = keys.iter().find_map(|key| object(node, key)) {
+        node = child;
     }
     node
 }

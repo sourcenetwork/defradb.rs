@@ -1,7 +1,7 @@
 //! Over pinc a `DisconnectPeers` sticks on both sides (#3510): the node that
 //! ran it refuses the peer whichever side dials, the peer does not dial it
-//! back, and only an explicit connect or a replicator lifts it. pinc only:
-//! libp2p keeps its own gate (`defra.net.peers.sticky_disconnect`).
+//! back, and only an explicit connect or a replicator lifts it. Rust nodes
+//! only: under go-http the nodes are Go's libp2p nodes, which keep no such gate.
 
 use integration_test::actions::{
     Actions, ActivePeers, AddCollection, AddDoc, AddReplicator, ConnectPeers, DisconnectPeers,
@@ -10,20 +10,8 @@ use integration_test::actions::{
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
-use integration_test::transport_choice::TransportChoice;
+use integration_test::ClientType;
 use serde_json::json;
-
-/// Printed where a scenario does not run.
-const LIBP2P_SKIP: &str =
-    "skipped: pinc only; set DEFRA_TRANSPORT=pinc and build with --features pinc";
-
-fn pinc() -> bool {
-    if TransportChoice::from_env().is_pinc() {
-        return true;
-    }
-    eprintln!("{LIBP2P_SKIP}");
-    false
-}
 
 fn on(node: &str) -> Common {
     Common {
@@ -103,11 +91,15 @@ fn peers(name: &str, addresses: &[&str]) -> Actions {
     .into()
 }
 
+/// The clients whose nodes are Rust (pinc) ones.
+const RUST_CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
+
 fn execute(id: &'static str, actions: Vec<Actions>) {
     TestCase {
         id,
         actions: actions.into_iter().map(Into::into).collect(),
         without_db: true,
+        client_types: Some(RUST_CLIENTS),
         ..Default::default()
     }
     .execute();
@@ -121,9 +113,6 @@ fn execute(id: &'static str, actions: Vec<Actions>) {
 #[test]
 #[mantra_macros::req_test("defra.net.peers.sticky_disconnect.pinc_both_sides")]
 fn a_disconnected_peer_is_not_dialed_back_from_either_side() {
-    if !pinc() {
-        return;
-    }
     let mut actions = Vec::new();
     for (name, peer) in [("db0", "peer0"), ("db1", "peer1"), ("db2", "peer2")] {
         actions.extend(node(name, peer));
@@ -169,9 +158,6 @@ fn a_disconnected_peer_is_not_dialed_back_from_either_side() {
 #[test]
 #[mantra_macros::req_test("defra.net.peers.sticky_disconnect.pinc_inbound_refused")]
 fn a_disconnected_peer_cannot_connect_back() {
-    if !pinc() {
-        return;
-    }
     let mut actions = Vec::new();
     actions.extend(node("db0", "peer0"));
     actions.extend(node("db1", "peer1"));
@@ -199,9 +185,6 @@ fn a_disconnected_peer_cannot_connect_back() {
 #[test]
 #[mantra_macros::req_test("defra.net.peers.sticky_disconnect.pinc_lift")]
 fn an_explicit_connect_lifts_a_disconnect() {
-    if !pinc() {
-        return;
-    }
     let mut actions = Vec::new();
     actions.extend(node("db0", "peer0"));
     actions.extend(node("db1", "peer1"));
@@ -221,9 +204,6 @@ fn an_explicit_connect_lifts_a_disconnect() {
 #[test]
 #[mantra_macros::req_test("defra.net.peers.sticky_disconnect.pinc_lift")]
 fn a_replicator_lifts_a_disconnect() {
-    if !pinc() {
-        return;
-    }
     let mut actions = Vec::new();
     actions.extend(node("db0", "peer0"));
     actions.extend(node("db1", "peer1"));
@@ -289,9 +269,6 @@ fn a_replicator_lifts_a_disconnect() {
 #[test]
 #[mantra_macros::req_test("defra.net.peers.sticky_disconnect.pinc_drop_quiets_nothing")]
 fn a_restarted_peer_is_dialed_back() {
-    if !pinc() {
-        return;
-    }
     let mut actions = Vec::new();
     actions.extend(node("db0", "peer0"));
     actions.extend([

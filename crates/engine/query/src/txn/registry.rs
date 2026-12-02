@@ -573,6 +573,9 @@ pub enum TransactionOutcome {
     Committed,
     /// The transaction ended without a commit.
     Aborted,
+    /// The commit failed while the engine made it durable: it may have
+    /// landed. Final: only a read after a restart tells which.
+    Indeterminate,
 }
 
 impl TransactionOutcome {
@@ -583,6 +586,7 @@ impl TransactionOutcome {
             Self::Committing => "committing",
             Self::Committed => "committed",
             Self::Aborted => "aborted",
+            Self::Indeterminate => "indeterminate",
         }
     }
 }
@@ -608,6 +612,29 @@ impl WriteOutcome {
             Self::Indeterminate => "indeterminate",
             Self::Unknown => "unknown",
             Self::TransactionConflictAborted => "transaction_conflict_aborted",
+        }
+    }
+
+    /// The wire outcome a typed commit decision carries; `None` when the
+    /// commit landed, since only a failure reports one. This is the one
+    /// conversion from the engine's class to the wire's
+    /// (`defra.txn.commit_outcome`).
+    pub fn of_commit(outcome: defra_core::CommitOutcome) -> Option<Self> {
+        match outcome {
+            defra_core::CommitOutcome::Committed => None,
+            defra_core::CommitOutcome::NotCommitted => Some(Self::Aborted),
+            defra_core::CommitOutcome::Indeterminate => Some(Self::Indeterminate),
+        }
+    }
+
+    /// The typed class this value names; `None` for the values that are not
+    /// a commit's answer (`unknown`, `transaction_conflict_aborted`). The
+    /// inverse of [`Self::of_commit`].
+    pub fn to_commit_outcome(self) -> Option<defra_core::CommitOutcome> {
+        match self {
+            Self::Aborted => Some(defra_core::CommitOutcome::NotCommitted),
+            Self::Indeterminate => Some(defra_core::CommitOutcome::Indeterminate),
+            Self::Unknown | Self::TransactionConflictAborted => None,
         }
     }
 }

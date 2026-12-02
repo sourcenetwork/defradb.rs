@@ -92,6 +92,7 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                     .set_migration_in_txn_with_store(txn, txn_lens_store.clone(), config.clone())
                     .await?;
                 let transform_id = outcome.transform_id.clone();
+                let config = outcome.config;
                 let updated_destination = outcome.updated_destination.clone();
                 let updated_collection = Collection::load_index_actions(
                     updated_destination.clone(),

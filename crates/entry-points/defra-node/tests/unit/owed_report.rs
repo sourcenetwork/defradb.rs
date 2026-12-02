@@ -84,7 +84,10 @@ fn a_registration_that_fails_after_its_commit_is_reported_and_takes_a_fresh_cred
     workers::block_on(async {
         let _serial = super::tests::SIGNING_STORE_GUARD.lock().await;
         let on = Verified::new().await;
-        let Attempt { doc, txn, response } = on.create("owed", |doc| on.registration(doc)).await;
+        let original = |doc: &str| request_token(&on.user, &format!("register {doc}|original"));
+        let Attempt { doc, txn, response } = on
+            .create("owed", |doc| SignerCredential::RequestBound(original(doc)))
+            .await;
         assert!(!response.has_errors(), "{:?}", response.errors);
         let granting = request_token(&on.user, &format!("set {doc} reader {READER}"));
         assert!(matches!(
@@ -92,9 +95,9 @@ fn a_registration_that_fails_after_its_commit_is_reported_and_takes_a_fresh_cred
             Ok(RelationshipChange::Staged { .. })
         ));
 
-        // Both delegations run out before the commit sends anything. The
-        // commit stands all the same.
-        on.remote.lapsed.store(true, Ordering::SeqCst);
+        // The registration's delegation runs out before commit and stays
+        // expired. The grant's delegation cannot authorize the registration.
+        on.remote.expired_requests.insert(original(&doc), ());
         on.node.with_transaction(txn.parse::<defra_core::TxnId>().unwrap()).commit().await.unwrap();
         assert!(on.remote.owners.get(&doc).is_none());
         assert_eq!(on.records().await, ["owed"]);
@@ -175,8 +178,9 @@ fn a_registration_that_fails_after_its_commit_is_reported_and_takes_a_fresh_cred
                     .await
             }
         };
-        assert!(unavailable(&present(on.registration(&doc)).await));
-        on.remote.lapsed.store(false, Ordering::SeqCst);
+        assert!(unavailable(
+            &present(SignerCredential::RequestBound(original(&doc))).await
+        ));
         for refused in [
             SignerCredential::None,
             SignerCredential::Delegation(format!("delegation:{STRANGER}")),
@@ -192,16 +196,19 @@ fn a_registration_that_fails_after_its_commit_is_reported_and_takes_a_fresh_cred
                 .with_identity(identity::Did::new(STRANGER).unwrap()).reauthorize_owed_acp(&registration, on.registration(&doc))
                 .await
         ));
-        // Nothing was recorded or sent. The recorded delegation counts
-        // again (the stub's expiry is a switch), and the report says a
-        // submission would now move both entries.
-        let unchanged = on.report().await;
-        assert_eq!(unchanged.len(), 2);
-        for (now, before) in unchanged.iter().zip(&owed) {
-            assert_eq!((&now.state, &now.reason), (&before.state, &before.reason));
-            assert!(now.sendable);
-        }
+        assert_eq!(on.report().await, owed);
+        let retried = on
+            .node
+            .document_acp()
+            .redrive_registration(&owed[0].policy_id, &owed[0].resource, &doc)
+            .await;
+        assert!(
+            matches!(retried, Err(acp::Error::OwedAuthorityUnavailable { .. })),
+            "{retried:?}"
+        );
+        assert_eq!(on.report().await, owed);
         assert!(on.remote.owners.get(&doc).is_none());
+        assert!(on.remote.take_writes().is_empty());
 
         // One bound to the registration settles it and answers success. The
         // grant behind it then goes under its own delegation.
@@ -226,6 +233,54 @@ fn a_registration_that_fails_after_its_commit_is_reported_and_takes_a_fresh_cred
             OwedWait::Settled
         );
         assert!(not_found(&present(on.registration(&doc)).await));
+        on.node.shutdown().await.unwrap();
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_parked_registration_and_its_grant_become_sendable_with_the_recorded_credential() {
+    workers::block_on(async {
+        let _serial = super::tests::SIGNING_STORE_GUARD.lock().await;
+        let on = Verified::new().await;
+        // The drainer could settle both entries before the report sees restored authority.
+        on.node.background_tasks().shutdown().await;
+        let original = |doc: &str| request_token(&on.user, &format!("register {doc}|original"));
+        let Attempt { doc, txn, response } = on
+            .create("parked", |doc| {
+                SignerCredential::RequestBound(original(doc))
+            })
+            .await;
+        assert!(!response.has_errors(), "{:?}", response.errors);
+        let granting = request_token(&on.user, &format!("set {doc} reader {READER}"));
+        assert!(matches!(
+            on.grant(&txn, &on.bound(granting), &doc).await,
+            Ok(RelationshipChange::Staged { .. })
+        ));
+        let original = original(&doc);
+        on.remote.expired_requests.insert(original.clone(), ());
+        on.node
+            .with_transaction(txn.parse::<defra_core::TxnId>().unwrap())
+            .commit()
+            .await
+            .unwrap();
+
+        let mut parked = on.report().await;
+        assert_eq!(parked.len(), 2, "{parked:?}");
+        assert_eq!(parked[0].what, OwedWhat::Registration);
+        assert_eq!(parked[0].state, OwedState::AwaitingAuthority);
+        assert!(parked[0].reason.is_some());
+        assert_eq!(parked[1].state, OwedState::Staged);
+        assert_eq!(parked[1].held_by, Some(OwedHold::Registration));
+        for entry in &mut parked {
+            assert!(!entry.sendable, "{entry:?}");
+            entry.sendable = true;
+        }
+
+        on.remote.expired_requests.remove(&original);
+        assert_eq!(on.report().await, parked);
+        assert!(on.remote.owners.get(&doc).is_none());
+        assert!(on.remote.take_writes().is_empty());
         on.node.shutdown().await.unwrap();
     })
     .unwrap();

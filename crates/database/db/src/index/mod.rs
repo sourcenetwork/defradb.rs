@@ -2,6 +2,7 @@
 
 pub mod backfill;
 pub mod build_gate;
+mod client;
 pub mod create;
 pub mod deferred;
 pub mod drop;
@@ -14,6 +15,7 @@ pub(crate) mod pages;
 mod settle;
 pub mod vector;
 
+pub use client::ClientIndexListing;
 pub use error::{Error, Result};
 pub use listing::index_listing;
 pub use manager::{

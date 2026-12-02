@@ -15,6 +15,7 @@ use crate::DB;
 pub(crate) struct SetMigrationInTxnOutcome {
     pub(crate) transform_id: TransformId,
     pub(crate) updated_destination: schema::CollectionVersion,
+    pub(crate) config: LensConfig,
 }
 
 impl<S: Store> DB<S> {
@@ -56,6 +57,7 @@ impl<S: Store> DB<S> {
         let SetMigrationInTxnOutcome {
             transform_id,
             updated_destination: dst_col,
+            ..
         } = self
             .stage_migration(&txn, self.lens_store().as_ref(), lens)
             .await?;
@@ -339,6 +341,7 @@ impl<S: Store> DB<S> {
         Ok(SetMigrationInTxnOutcome {
             transform_id,
             updated_destination: dst_col,
+            config: lens.config,
         })
     }
 }

@@ -82,6 +82,9 @@ chrono = { version = "0.4", features = ["serde"] }
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
 sha2 = { workspace = true, features = ["asm"] }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+bm25 = { workspace = true, features = ["default_tokenizer"] }
+
 [dev-dependencies]
 defra-core = { path = "../../foundation/defra-core", features = ["ambient"] }
 mantra-macros = "0.9"

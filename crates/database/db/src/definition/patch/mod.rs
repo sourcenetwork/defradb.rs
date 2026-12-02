@@ -15,6 +15,10 @@ mod substitute_slop;
 mod validate;
 mod version;
 
+#[cfg(test)]
+#[path = "../../../tests/definition/patch_publication.rs"]
+mod patch_publication;
+
 pub(crate) use self::store::StoredVersion;
 use self::store::VersionWriteOptions;
 use crate::collection::ops::DeletedVersion;

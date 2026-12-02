@@ -159,7 +159,8 @@ fn the_quantum_bounds_a_walk_only_after_the_attempt_fetched() {
     let diagnostics = SyncDiagnostics::default();
     let mut providers = ProviderRotation::new(vec![PeerId::new("provider".to_string())]);
     providers.begin_attempt();
-    let mut state = ProviderFetchState::new(&mut providers, None, &diagnostics);
+    let health = ProviderHealth::default();
+    let mut state = ProviderFetchState::new(&mut providers, &health, &diagnostics);
     let spent = crate::rt::time::Instant::now();
     state.quantum_ends = Some(spent);
     assert_eq!(state.walk_deadline(), None);

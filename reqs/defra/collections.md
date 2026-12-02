@@ -410,6 +410,11 @@ A document re-added after truncate gets the same docID and the same head CID as 
 
 A truncate limited to certain documents removes only those (idempotently on retry), matches large integers exactly (2^53 vs 2^53+1), works through plain and unique secondary indexes, and frees a unique value so a document with it can be created again.
 
+For GraphQL requests on an embedded Rust node, the node-local write validator
+may refuse the operation before removal (`defra.write_validator.truncate`).
+Acceptance leaves the effective selection unchanged, including intersected
+document-ID and filter constraints.
+
 # `defra.collection.truncate.filter_branchable`: A filtered truncate of a branchable collection keeps its history
 
 - **Parents:** ["go.collection.truncate"]
