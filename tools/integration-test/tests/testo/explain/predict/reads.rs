@@ -185,11 +185,46 @@ fn cid_predicts_one_version_read() {
     .execute();
 }
 
-/// A CID of a branchable collection without a DocID returns every document
-/// visible at that state, so it predicts a collection scan.
+/// A collection CID of a branchable collection, read without a DocID,
+/// returns every document visible at that state, so it predicts a
+/// collection scan.
 #[test]
 #[mantra_macros::req_test("defra.explain.predict")]
 fn a_branchable_collection_cid_predicts_a_scan() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(CLIENTS),
+        ..TestCase::from_actions(vec![
+            collection("type User @branchable { name: String }"),
+            add("User", json!({ "name": "A" }), None),
+            add("User", json!({ "name": "B" }), None),
+            Request {
+                request: r#"query { _commits(filter: {fieldName: {_eq: null}}) { cid } }"#.into(),
+                common: Common {
+                    capture: captures([("cid", "/data/_commits/0/cid")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            predicts(
+                Text::concat([
+                    Text::from(r#"query @explain(type: predict) { User(cid: ""#),
+                    Text::reference("cid"),
+                    Text::from(r#"") { name } }"#),
+                ]),
+                rows(2, 1, false),
+            ),
+        ])
+    }
+    .execute();
+}
+
+/// A document's own CID on a branchable collection reads that one document,
+/// so it predicts one point read, not a scan.
+#[test]
+#[mantra_macros::req_test("defra.explain.predict")]
+fn a_branchable_document_cid_predicts_one_read() {
     TestCase {
         id: integration_test::scenario_id!(),
         client_types: Some(CLIENTS),
@@ -210,13 +245,23 @@ fn a_branchable_collection_cid_predicts_a_scan() {
                 ..Default::default()
             }
             .into(),
+            Request {
+                request: Text::concat([
+                    Text::from(r#"query { User(cid: ""#),
+                    Text::reference("cid"),
+                    Text::from(r#"") { name } }"#),
+                ]),
+                expected_data: json!({ "User": [{ "name": "A" }] }),
+                ..Default::default()
+            }
+            .into(),
             predicts(
                 Text::concat([
                     Text::from(r#"query @explain(type: predict) { User(cid: ""#),
                     Text::reference("cid"),
                     Text::from(r#"") { name } }"#),
                 ]),
-                rows(2, 1, false),
+                rows(1, 1, false),
             ),
         ])
     }

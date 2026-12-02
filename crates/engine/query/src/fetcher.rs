@@ -599,6 +599,17 @@ pub trait DocFetcher: MaybeSendSync {
         Ok(None)
     }
 
+    /// Whether `cid` names a state of a branchable collection's own history
+    /// rather than a document's version, or `None` when this fetcher cannot
+    /// tell.
+    ///
+    /// Explain prediction uses this to predict a collection CID as a scan and
+    /// a document CID as one point read.
+    async fn is_collection_cid(&self, cid: &str) -> Result<Option<bool>> {
+        let _ = cid;
+        Ok(None)
+    }
+
     /// Nearest documents to `query_vector` under a vector index, nearest first.
     ///
     /// Returns document short ids, which is what a scan can be narrowed by,

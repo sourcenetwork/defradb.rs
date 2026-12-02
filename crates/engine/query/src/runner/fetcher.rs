@@ -291,6 +291,10 @@ impl DocFetcher for FetcherWrapper {
             .await
     }
 
+    async fn is_collection_cid(&self, cid: &str) -> Result<Option<bool>> {
+        self.get_fetcher().is_collection_cid(cid).await
+    }
+
     async fn index_prefix_entries(
         &self,
         collection_name: &str,

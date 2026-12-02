@@ -162,6 +162,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
     ) -> Result<Prediction> {
         use crate::mapper::MutationType;
 
+        self.validate_mutation_inputs(mutation).await?;
         if mutation.mutation_type == MutationType::Add {
             return Ok(Prediction::default());
         }
@@ -171,6 +172,41 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         select.doc_ids = mutation.doc_ids.clone();
         self.predict_select(&select, collections, caller_identity)
             .await
+    }
+
+    /// Builds a mutation's inputs as its run would, in memory, so an input
+    /// the run refuses (an unknown field, a value of the wrong kind) is the
+    /// prediction's error too. Nothing is written.
+    async fn validate_mutation_inputs(&self, mutation: &Mutation) -> Result<()> {
+        use crate::mapper::MutationType;
+
+        let collection = self
+            .effective_provider()
+            .get_collection(&mutation.collection_name)
+            .await?
+            .ok_or_else(|| {
+                crate::error::QueryError::collection_not_found(&mutation.collection_name)
+            })?;
+        match mutation.mutation_type {
+            MutationType::Add => {
+                for input in self.build_create_inputs(mutation, &collection)? {
+                    input.to_document_with_schema_and_time(&collection, None)?;
+                }
+            }
+            MutationType::Update => {
+                self.build_update_input(mutation, &collection)?;
+            }
+            MutationType::Upsert => {
+                self.build_update_input(mutation, &collection)?;
+                if let Some(input) = mutation.create_input.first() {
+                    self.build_upsert_input_from_map(&collection, input)?
+                        .to_create_input()
+                        .to_document_with_schema_and_time(&collection, None)?;
+                }
+            }
+            MutationType::Delete | MutationType::Truncate => {}
+        }
+        Ok(())
     }
 
     async fn predict_select(
@@ -259,16 +295,13 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         {
             return Ok(Prediction::scan(ESTIMATE_CAP, fields_per_doc, None));
         }
-        // A CID of a branchable collection's own history, without a DocID,
-        // returns every document visible at that state: that is a scan.
-        let collection_cid =
-            collection.is_branchable && select.doc_ids.as_deref().is_none_or(|ids| ids.is_empty());
-        if let Some(ids) = select
-            .cid
-            .as_deref()
-            .filter(|ids| !ids.is_empty() && !collection_cid)
-        {
-            return Ok(point_prediction(ids, fields_per_doc));
+        if let Some(cids) = select.cid.as_deref().filter(|cids| !cids.is_empty()) {
+            if !self
+                .reads_collection_state(select, collection, cids)
+                .await?
+            {
+                return Ok(point_prediction(cids, fields_per_doc));
+            }
         }
         if let Some(ids) = select.doc_ids.as_deref().filter(|ids| !ids.is_empty()) {
             return Ok(point_prediction(ids, fields_per_doc));
@@ -288,6 +321,28 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             .await?
             .unwrap_or(ESTIMATE_CAP);
         Ok(Prediction::scan(count, fields_per_doc, None))
+    }
+
+    /// Whether a CID selection reads a branchable collection's own history:
+    /// a collection block, read without a DocID, returns every document
+    /// visible at that state, which is a scan. A document's block reads that
+    /// document. A fetcher that cannot tell the two apart predicts the scan.
+    async fn reads_collection_state(
+        &self,
+        select: &Select,
+        collection: &CollectionVersion,
+        cids: &[String],
+    ) -> Result<bool> {
+        if !collection.is_branchable || select.doc_ids.as_deref().is_some_and(|ids| !ids.is_empty())
+        {
+            return Ok(false);
+        }
+        for cid in cids {
+            if self.fetcher.is_collection_cid(cid).await? != Some(false) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The index scan the planner would pick for `select`, with the same
@@ -342,13 +397,16 @@ fn relation_target<'a>(
     }
 }
 
+/// One point read per unique ID, stopping at the probe cap like any scan:
+/// `bounded` says the request names more IDs than the cap.
 fn point_prediction(ids: &[String], fields_per_doc: u64) -> Prediction {
     let mut unique = RapidHashSet::new();
     for id in ids {
         unique.insert(id.as_str());
     }
-    let mut prediction = Prediction::scan(unique.len() as u64, fields_per_doc, None);
-    prediction.bounded = false;
+    let count = unique.len() as u64;
+    let mut prediction = Prediction::scan(count.min(ESTIMATE_CAP), fields_per_doc, None);
+    prediction.bounded = count > ESTIMATE_CAP;
     prediction
 }
 
@@ -358,4 +416,26 @@ fn stored_field_count(collection: &CollectionVersion) -> u64 {
         .iter()
         .filter(|field| !field.id.is_empty() && field.name != "_docID")
         .count() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn point_reads_stop_at_the_probe_cap() {
+        let ids: Vec<String> = (0..=ESTIMATE_CAP).map(|n| format!("id-{n}")).collect();
+        let prediction = point_prediction(&ids, 2);
+        assert_eq!(prediction.rows_scanned, ESTIMATE_CAP);
+        assert_eq!(prediction.field_fetches, ESTIMATE_CAP * 2);
+        assert!(prediction.bounded);
+
+        let at_cap = point_prediction(&ids[..ESTIMATE_CAP as usize], 2);
+        assert_eq!(at_cap.rows_scanned, ESTIMATE_CAP);
+        assert!(!at_cap.bounded);
+
+        let one = point_prediction(&["a".to_string(), "a".to_string()], 2);
+        assert_eq!(one.rows_scanned, 1);
+        assert!(!one.bounded);
+    }
 }

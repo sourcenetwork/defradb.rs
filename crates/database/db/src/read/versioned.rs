@@ -95,6 +95,18 @@ impl<S: Store> VersionedFetcher<S> {
         })
     }
 
+    /// Whether `cid_str` names a collection block, a state of a branchable
+    /// collection's own history, rather than a document's block. An absent
+    /// block is not a collection block: a read at it fails.
+    pub async fn is_collection_cid(&self, cid_str: &str) -> Result<bool> {
+        let txn = self.txn.as_deref().ok_or(Error::TxnNotActive)?;
+        let cid = Self::parse_cid(cid_str)?;
+        Ok(self
+            .find_block(txn, &cid)
+            .await?
+            .is_some_and(|block| matches!(block.delta, CrdtDelta::Collection(_))))
+    }
+
     /// Reconstruct documents at the specified CID.
     ///
     /// For document-level CIDs, returns a single document.

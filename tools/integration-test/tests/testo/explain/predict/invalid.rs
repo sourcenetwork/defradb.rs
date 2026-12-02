@@ -28,3 +28,46 @@ fn invalid_request_is_rejected_like_execution() {
     }
     .execute();
 }
+
+/// A mutation input the run refuses is the prediction's error too: the
+/// prediction builds the inputs as the run does and writes nothing.
+#[test]
+#[mantra_macros::req_test("defra.explain.predict")]
+fn invalid_mutation_input_is_rejected_like_execution() {
+    const UNKNOWN: &str = "the given field does not exist. Name: unknownField";
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
+        actions: vec![
+            AddCollection {
+                sdl: "type User { name: String }".into(),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: r#"mutation { add_User(input: {name: "A", unknownField: "x"}) { name } }"#
+                    .into(),
+                expected_error: Some(UNKNOWN.into()),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: r#"mutation @explain(type: predict) {
+                    add_User(input: {name: "A", unknownField: "x"}) { name }
+                }"#
+                .into(),
+                expected_error: Some(UNKNOWN.into()),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: r#"query { User { name } }"#.into(),
+                expected_data: serde_json::json!({ "User": [] }),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}

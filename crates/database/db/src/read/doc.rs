@@ -118,6 +118,14 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
             .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)))
     }
 
+    async fn is_collection_cid(&self, cid: &str) -> query::error::Result<Option<bool>> {
+        VersionedFetcher::new(self.shared_txn()?)
+            .is_collection_cid(cid)
+            .await
+            .map(Some)
+            .map_err(|e| query::error::QueryError::execution(e.to_string()))
+    }
+
     async fn vector_search(
         &self,
         collection_name: &str,

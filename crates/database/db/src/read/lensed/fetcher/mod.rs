@@ -495,6 +495,14 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
             .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)))
     }
 
+    async fn is_collection_cid(&self, cid: &str) -> query::error::Result<Option<bool>> {
+        crate::read::versioned::VersionedFetcher::new(self.shared_txn()?)
+            .is_collection_cid(cid)
+            .await
+            .map(Some)
+            .map_err(|e| query::error::QueryError::execution(e.to_string()))
+    }
+
     async fn stream_all_with_deleted(
         &self,
         collection_name: &str,

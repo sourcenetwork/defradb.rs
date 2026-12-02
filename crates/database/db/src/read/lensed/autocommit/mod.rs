@@ -147,6 +147,21 @@ impl<S: Store + 'static> DocFetcher for LensedAutoCommitFetcher<S> {
         result
     }
 
+    async fn is_collection_cid(&self, cid: &str) -> query::error::Result<Option<bool>> {
+        self.db
+            .read_lent(|txn| async move {
+                crate::read::versioned::VersionedFetcher::new(txn)
+                    .is_collection_cid(cid)
+                    .await
+            })
+            .await
+            .map_err(|e| {
+                query::error::QueryError::execution(format!("failed to create txn: {}", e))
+            })?
+            .map(Some)
+            .map_err(|e| query::error::QueryError::execution(e.to_string()))
+    }
+
     async fn stream_all_with_deleted(
         &self,
         collection_name: &str,

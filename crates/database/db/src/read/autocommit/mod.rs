@@ -195,6 +195,17 @@ impl<S: Store + 'static> DocFetcher for AutoCommitFetcher<S> {
         result
     }
 
+    async fn is_collection_cid(&self, cid: &str) -> query::error::Result<Option<bool>> {
+        self.db
+            .read_lent(|txn| async move { VersionedFetcher::new(txn).is_collection_cid(cid).await })
+            .await
+            .map_err(|e| {
+                query::error::QueryError::execution(format!("failed to create txn: {}", e))
+            })?
+            .map(Some)
+            .map_err(|e| query::error::QueryError::execution(e.to_string()))
+    }
+
     async fn stream_by_doc_short_ids(
         &self,
         collection_name: &str,
