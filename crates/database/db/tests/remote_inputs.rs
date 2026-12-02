@@ -921,3 +921,66 @@ fn a_probe_that_finds_the_provider_down_is_asked_again() {
     })
     .unwrap()
 }
+
+/// An OpenAI-shaped endpoint whose tokens are words: it refuses any request
+/// holding a text of more than 30 words, as OpenAI does, without saying which
+/// text, and embeds a text as `[its length, its first byte]`.
+fn word_limited_openai() -> HttpServer {
+    use serde_json::{json, Value};
+
+    HttpServer::start(&["/embeddings"], move |request| {
+        let texts: Vec<String> = match &request.body["input"] {
+            Value::Array(inputs) => inputs
+                .iter()
+                .map(|input| input.as_str().unwrap().to_string())
+                .collect(),
+            input => vec![input.as_str().unwrap().to_string()],
+        };
+        if texts
+            .iter()
+            .any(|text| text.split_whitespace().count() > 30)
+        {
+            panic!(
+                "{}",
+                json!({ "error": { "message": "This model's maximum context length is 30 tokens" } })
+            );
+        }
+        let data: Vec<Value> = texts
+            .iter()
+            .enumerate()
+            .map(|(index, text)| {
+                json!({ "index": index, "embedding": [text.len() as f64, f64::from(text.as_bytes()[0])] })
+            })
+            .collect();
+        json!({ "data": data })
+    })
+}
+
+#[test]
+fn a_fitting_text_in_a_refused_batch_is_sent_whole() {
+    workers::block_on(async {
+        let server = word_limited_openai();
+        let db = embedded_database(&server.url()).await;
+        // 20 words in 119 bytes fit; 40 words do not.
+        let short = vec!["aaaaa"; 20].join(" ");
+        let long = vec!["bbbbb"; 40].join(" ");
+
+        let created = AutoCommitMutator::new(Arc::clone(&db))
+            .create_many("Texts", vec![text_document(&short), text_document(&long)])
+            .await
+            .unwrap();
+
+        // The short text, and its newline, went whole, where a cut to the
+        // 30 the refusal names would have kept 30 of its 120 bytes; the long
+        // one was cut to 30 bytes.
+        assert_eq!(
+            created[0].document.get("vector"),
+            Some(&NormalValue::Float64Array(vec![120.0, 97.0]))
+        );
+        assert_eq!(
+            created[1].document.get("vector"),
+            Some(&NormalValue::Float64Array(vec![30.0, 98.0]))
+        );
+    })
+    .unwrap()
+}

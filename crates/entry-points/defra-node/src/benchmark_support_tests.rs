@@ -1422,6 +1422,42 @@ content
         .unwrap()
 }
 
+/// A dense search that names no `max_tokens` cuts its query text with the
+/// vector field's `maxTokens`, as the field's documents are cut.
+#[test]
+fn dense_search_takes_the_vector_fields_max_tokens() {
+    edge::testing::edge()
+        .block_on(async {
+            let server = MockEmbeddingServer::start().await;
+            let node = crate::Node::builder()
+                .with_embedding_url(server.base_url.clone())
+                .build()
+                .await
+                .unwrap();
+            node.anonymous()
+                .add_collection(
+                    r#"type Note {
+                        text: String
+                        text_v: [Float32!] @embedding(fields: ["text"], provider: "openai", model: "m", maxTokens: 4)
+                    }"#,
+                )
+                .await
+                .unwrap();
+
+            let request =
+                crate::DenseHybridSearchRequest::new("Note", "question", "text_v", vec!["text"])
+                    .with_embedding_model("m");
+            assert_eq!(request.max_tokens, None);
+            node.hybrid_search_dense(&request).await.unwrap();
+
+            assert_eq!(
+                server.requests().last().map(|request| request.input.as_str()),
+                Some("ques")
+            );
+        })
+        .unwrap()
+}
+
 #[test]
 fn dense_search_v1_supports_production_coding_search_chunks() {
     edge::testing::edge()

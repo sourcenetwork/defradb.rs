@@ -8,7 +8,8 @@ characters, the same unit `@chunk` widths count, so a chunk within its width
 is never cut. Only when the provider refuses a text as too long is the text
 cut, to the model's limit in bytes (a tokenizer never makes more tokens than
 bytes), and sent again; a second refusal halves that cut, and a third refusal
-is the answer. With no limit known for the model nothing is cut: the refusal
+is the answer. A refused request of several texts does not say which one was
+too long, so each of its texts is sent again on its own first. With no limit known for the model nothing is cut: the refusal
 is the answer.
 
 The model below is deliberately small: strings stand for provider and model
@@ -133,6 +134,15 @@ def embed {α : Type} (size : α → Nat) (accepts : List α → Bool) (override
     | none => text
   send size accepts limit maxRetries first
 
+-- A request of several texts that the provider refuses as too long does not
+-- say which text was: each text is sent again on its own, with its retries.
+-- The result for one text is its own answer, with the batch send counted.
+def embedAfterBatchRefusal {α : Type} (size : α → Nat) (accepts : List α → Bool)
+    (limit : Option Nat) (text : List α) : Option (List α) × Nat :=
+  -- The text alone, as `send` sends it, after the one refused batch.
+  let alone := send size accepts limit maxRetries text
+  (alone.1, alone.2 + 1)
+
 -- A chunk is no wider than its configured width or the field's `maxTokens`.
 def chunkWidth (configured : Nat) (override : Option Nat) : Nat :=
   -- Without an override the configured width stands.
@@ -227,6 +237,23 @@ theorem embed_sends_at_most_three {α : Type} (size : α → Nat) (accepts : Lis
   -- Two retries after the first send.
   unfold embed
   exact sends_are_bounded size accepts bound maxRetries _
+
+-- Promise: a text the provider takes, sent in a batch it refused because of
+-- another text, is embedded whole: the batch send and its own.
+theorem fitting_text_in_refused_batch_is_sent_whole {α : Type} (size : α → Nat)
+    (accepts : List α → Bool) (limit : Option Nat) (text : List α) (h : accepts text = true) :
+    embedAfterBatchRefusal size accepts limit text = (some text, 2) := by
+  -- Sent alone it is accepted at once.
+  simp [embedAfterBatchRefusal, fitting_text_is_sent_whole size accepts limit maxRetries text h]
+
+-- Promise: a text first sent in a refused batch is sent at most four times.
+theorem refused_batch_sends_at_most_four {α : Type} (size : α → Nat) (accepts : List α → Bool)
+    (limit : Option Nat) (text : List α) :
+    (embedAfterBatchRefusal size accepts limit text).2 ≤ 4 := by
+  -- The batch send, then at most three sends alone.
+  have alone := sends_are_bounded size accepts limit maxRetries text
+  simp only [embedAfterBatchRefusal, maxRetries] at alone ⊢
+  omega
 
 -- Promise: an explicit `maxTokens` bounds the characters of the first send.
 theorem override_bounds_characters {α : Type} (n : Nat) (text : List α) :

@@ -6,8 +6,10 @@
 //! count, so a chunk within its width is never cut). Only a text the provider
 //! refuses as longer than the model takes is cut, to the model's limit in
 //! UTF-8 bytes, and sent again; a second refusal halves the cut once more,
-//! and a third refusal is the answer. Without a limit to cut to the refusal
-//! is the answer, as the provider gave it.
+//! and a third refusal is the answer. A refused request of several texts
+//! does not say which was too long, so its texts are first sent again one
+//! by one, and only a text refused alone is cut. Without a limit to cut to
+//! the refusal is the answer, as the provider gave it.
 
 use std::future::Future;
 use std::time::Duration;
@@ -16,7 +18,8 @@ use super::{call_embeddings, truncate_embedding_input, Client, EmbeddingCallErro
 
 /// How many times a refused text is cut and sent again before the refusal is
 /// the answer: once at the model's limit, once at half of it, so a text never
-/// loops.
+/// loops. With the resend of a refused batch one text at a time, a text is
+/// sent at most four times.
 pub const MAX_TRUNCATED_RETRIES: u32 = 2;
 
 /// Where the limit a refused text is cut to comes from. It is asked only once
@@ -96,12 +99,25 @@ where
     L: RefusalLimit,
 {
     let mut sent: Vec<String> = texts.iter().map(|text| (*text).to_owned()).collect();
-    let mut answers =
-        match call_embeddings(client, provider, url, model, api_key, texts, timeout).await {
-            Ok(answers) => answers,
-            Err(error) if error.too_long => texts.iter().map(|_| Err(error.clone())).collect(),
-            Err(error) => return Err(error),
-        };
+    let mut answers = match call_embeddings(client, provider, url, model, api_key, texts, timeout)
+        .await
+    {
+        Ok(answers) => answers,
+        Err(error) if error.too_long && texts.len() > 1 => {
+            let mut alone = Vec::with_capacity(texts.len());
+            for text in texts {
+                let answer =
+                    call_embeddings(client, provider, url, model, api_key, &[text], timeout).await;
+                alone.push(match answer {
+                    Ok(mut answer) => answer.pop().unwrap_or_else(|| Err(error.clone())),
+                    Err(error) => Err(error),
+                });
+            }
+            alone
+        }
+        Err(error) if error.too_long => vec![Err(error)],
+        Err(error) => return Err(error),
+    };
     let mut known: Option<Option<u32>> = None;
     for retry in 0..MAX_TRUNCATED_RETRIES {
         let refused: Vec<usize> = answers

@@ -40,7 +40,7 @@ struct Model {
     embedded: Atom<Vec<(String, String)>>,
     /// The texts the model refused as too long, by model name.
     refused: Atom<Vec<(String, String)>>,
-    /// Per model name: the most bytes a text may take, and whether the model
+    /// Per model name: the most characters a text may take, and whether the model
     /// reports that limit (in its metadata and its refusals).
     limits: Atom<Vec<(String, u32, bool)>>,
     /// The model names that answer every request with a server error.
@@ -169,7 +169,7 @@ fn answer(mut stream: TcpStream) {
     if let Some((_, limit, reported)) = limit {
         let over: Vec<String> = texts
             .iter()
-            .filter(|text| text.len() > limit as usize)
+            .filter(|text| text.chars().count() > limit as usize)
             .cloned()
             .collect();
         if !over.is_empty() {
@@ -178,7 +178,11 @@ fn answer(mut stream: TcpStream) {
                 refused.extend(over.iter().map(|text| (name.clone(), text.clone())));
                 refused
             });
-            let longest = over.iter().map(String::len).max().unwrap_or_default();
+            let longest = over
+                .iter()
+                .map(|text| text.chars().count())
+                .max()
+                .unwrap_or_default();
             let (status, body) = match (prompt, reported) {
                 (Some(_), _) => (
                     "500 Internal Server Error",
@@ -231,7 +235,8 @@ fn answer(mut stream: TcpStream) {
 /// embedded for this run since the last call, and `"refused": [...]`, the
 /// texts it refused as too long since the last call, when there are any.
 /// `failing` makes it answer 500. `maxInputTokens` makes it refuse a text of
-/// more bytes, naming the limit, and report the limit in its metadata;
+/// more tokens, a token being a character, naming the limit, and report the
+/// limit in its metadata;
 /// `unreportedLimit` refuses the same way but names no limit anywhere.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -176,6 +176,49 @@ fn a_refused_text_is_sent_again_at_most_twice() {
 
 #[test]
 #[mantra_macros::req_test("defra.chunk.embed.input_limit")]
+fn a_fitting_text_in_a_refused_batch_is_sent_whole() {
+    // One request carries both texts; the model, whose tokens are
+    // characters, refuses it for the long one alone. The short one is six
+    // characters but eleven bytes, so a byte cut to the limit of 8 would cut
+    // it: it must go whole.
+    TestCase::from_actions(vec![
+        EmbeddingModel {
+            expected_data: json!({ "embedded": [] }),
+            ..limited(8)
+        }
+        .into(),
+        AddCollection {
+            sdl: schema_with(EMBEDDING_CAPTURE, None),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Article".into(),
+            docs: Some(vec![
+                json!({ "body": "ééééé" }),
+                json!({ "body": "abcdefghijklmnop" }),
+            ]),
+            ..Default::default()
+        }
+        .into(),
+        EmbeddingModel {
+            expected_data: json!({
+                "embedded": ["ééééé\n", "abcdefgh"],
+                "refused": [SENT, SENT],
+            }),
+            common: Common {
+                unordered: vec!["/embedded".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+    ])
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.embed.input_limit")]
 fn an_explicit_limit_cuts_the_text_before_it_is_sent() {
     let mut actions = add_article(limited(64), EMBEDDING_CAPTURE, Some(7));
     actions.push(model_saw(&["abcdefg"], &[]).into());
