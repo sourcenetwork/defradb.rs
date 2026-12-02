@@ -1,104 +1,324 @@
-//! Embedder application topics over the pinc raw topic layer.
+//! Embedder application topics over pinc (`defra.node.p2p_application_topics`).
+//! They are a Rust embedder API with no HTTP, CLI or Go surface, so these run
+//! under the in-process client; every other client stops at the first topic
+//! action with `unsupported op`.
 
-#[cfg(feature = "pinc")]
-use std::sync::Arc;
-#[cfg(feature = "pinc")]
-use std::time::Duration;
+use integration_test::actions::{
+    Actions, ConnectPeers, DenyStreamPeer, NewNode, PublishP2pTopic, ReceiveP2pTopic,
+    SubscribeP2pTopic,
+};
+use integration_test::m;
+use integration_test::scenario::Common;
+use integration_test::test_case::TestCase;
+use serde_json::{json, Value};
 
-#[cfg(feature = "pinc")]
-use defra_node::{Node, PeerKeySource, PincConfig};
+const TOPIC: &str = "station/up";
 
-#[cfg(feature = "pinc")]
-const IO_TIMEOUT: Duration = Duration::from_secs(30);
-
-#[cfg(feature = "pinc")]
-fn peer_id(address: &str) -> String {
-    address
-        .split_once('@')
-        .map_or(address, |(peer_id, _)| peer_id)
-        .to_owned()
+fn on(node: &str) -> Common {
+    Common {
+        node: Some(node.into()),
+        ..Default::default()
+    }
 }
 
-#[cfg(feature = "pinc")]
-async fn node_on(edge: edge::Edge, hub: &str) -> Arc<Node> {
-    Arc::new(
-        Node::builder()
-            .with_edge(edge)
-            .with_pinc(PincConfig {
-                bind: "127.0.0.1:0".parse().unwrap(),
-                peer_key: PeerKeySource::Store,
-                max_connections: 16,
-                hubs: vec![hub.to_owned()],
-                ..Default::default()
-            })
-            .build()
-            .await
-            .expect("build pinc node"),
-    )
+fn node(name: &str) -> Actions {
+    NewNode {
+        network: true,
+        common: on(name),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn connect(from: &str, to: &str) -> Actions {
+    ConnectPeers {
+        target: to.into(),
+        common: on(from),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// db0, db1 and db2 on pinc, db0 connected to both others.
+fn three_nodes() -> Vec<Actions> {
+    vec![node("db0"), node("db1"), node("db2")]
+}
+
+fn connected() -> Vec<Actions> {
+    vec![connect("db0", "db1"), connect("db0", "db2")]
+}
+
+fn subscribe(name: &str, publishers: &[&str]) -> SubscribeP2pTopic {
+    SubscribeP2pTopic {
+        topic: TOPIC.into(),
+        name: Some(name.into()),
+        publishers: publishers.iter().map(|p| (*p).to_owned()).collect(),
+        common: on("db0"),
+        ..Default::default()
+    }
+}
+
+fn open(name: &str) -> Actions {
+    SubscribeP2pTopic {
+        any_admitted_peer: true,
+        ..subscribe(name, &[])
+    }
+    .into()
+}
+
+fn publish(from: &str, payload: &str) -> Actions {
+    PublishP2pTopic {
+        topic: TOPIC.into(),
+        payload: payload.into(),
+        common: on(from),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// Read `name` on db0 until `count` messages arrived (or for `wait_millis`
+/// with `count` 0), naming publishers by node.
+fn receive(name: &str, count: usize, wait_millis: Option<u64>, expected: Value) -> Actions {
+    ReceiveP2pTopic {
+        name: name.into(),
+        count,
+        wait_millis,
+        nodes: vec!["db1".into(), "db2".into()],
+        expected_data: expected,
+        common: on("db0"),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn message(publisher: &str, payload: &str) -> Value {
+    json!({ "topic": TOPIC, "publisher": publisher, "payload": payload })
+}
+
+fn run(id: &'static str, actions: Vec<Actions>) {
+    TestCase {
+        id,
+        without_db: true,
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
 }
 
 #[test]
-#[cfg(feature = "pinc")]
-#[serial_test::serial]
 #[mantra_macros::req_test("defra.node.p2p_application_topics")]
-fn application_topics_publish_subscribe_attribute_and_bound_payloads() {
-    let edge = edge::testing::edge();
-    let hub_edge = edge.clone();
-    let (hub, hub_task) = workers::block_on(hub_edge.clone().spawn(async move {
-        defra_node::spawn_pinc_hub([0x73; 32], "127.0.0.1:0".parse().unwrap(), hub_edge).await
-    }))
-    .expect("wait for hub")
-    .expect("spawn hub")
-    .expect("bind hub");
+fn a_listed_publisher_reaches_the_subscriber_with_its_identity() {
+    let mut actions = three_nodes();
+    actions.push(subscribe("listed", &["db1"]).into());
+    actions.extend(connected());
+    actions.extend([
+        publish("db1", "here"),
+        receive(
+            "listed",
+            1,
+            Some(30_000),
+            json!({
+                "messages": [message("db1", "here")],
+                "droppedFull": 0,
+                "refusedPublishers": 0,
+            }),
+        ),
+    ]);
+    run(integration_test::scenario_id!(), actions);
+}
 
-    workers::block_on(async {
-        let a = node_on(edge.clone(), &hub).await;
-        let b = node_on(edge.clone(), &hub).await;
-        let a_addresses = a.peer_info().await.expect("a peer info");
-        let b_addresses = b.peer_info().await.expect("b peer info");
-        let a_peer_id = peer_id(&a_addresses[0]);
-        let b_peer_id = peer_id(&b_addresses[0]);
+/// A message from a peer a subscription's allow-list does not name never
+/// reaches it and is counted; an empty list admits no peer, and only a
+/// subscription that chose any admitted peer takes both.
+#[test]
+#[mantra_macros::req_test("defra.node.p2p_application_topics")]
+fn a_peer_off_the_allow_list_is_refused_and_counted() {
+    let mut actions = three_nodes();
+    actions.extend([
+        subscribe("listed", &["db1"]).into(),
+        subscribe("closed", &[]).into(),
+        open("open"),
+    ]);
+    actions.extend(connected());
+    actions.extend([
+        publish("db2", "no"),
+        publish("db1", "yes"),
+        receive(
+            "open",
+            2,
+            Some(30_000),
+            json!({
+                "messages": m::length(2),
+                "droppedFull": 0,
+                "refusedPublishers": 0,
+            }),
+        ),
+        receive(
+            "listed",
+            0,
+            Some(1_000),
+            json!({
+                "messages": [message("db1", "yes")],
+                "droppedFull": 0,
+                "refusedPublishers": 1,
+            }),
+        ),
+        receive(
+            "closed",
+            0,
+            Some(1_000),
+            json!({
+                "messages": [],
+                "droppedFull": 0,
+                "refusedPublishers": 2,
+            }),
+        ),
+    ]);
+    run(integration_test::scenario_id!(), actions);
+}
 
-        let mut messages = a
-            .subscribe_p2p_topic("station/up")
-            .await
-            .expect("subscribe to application topic");
-        b.connect(&a_addresses).await.expect("connect pinc peers");
+/// A subscription nobody reads keeps 64 messages and counts each one after.
+/// pinc does not promise to carry every message of a burst, so 100 are sent
+/// and the read waits, reading nothing, until the subscription has dropped
+/// at least one for being full.
+#[test]
+#[mantra_macros::req_test("defra.node.p2p_application_topics")]
+fn a_full_subscription_keeps_64_messages_and_counts_the_rest() {
+    let mut actions = three_nodes();
+    actions.push(open("open"));
+    actions.extend(connected());
+    actions.extend((0..100).map(|n| publish("db1", &n.to_string())));
+    actions.push(
+        ReceiveP2pTopic {
+            name: "open".into(),
+            until_dropped_full: Some(1),
+            wait_millis: Some(30_000),
+            expected_data: json!({
+                "messages": m::length(64),
+                "droppedFull": m::at_least(1),
+                "refusedPublishers": 0,
+            }),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+    );
+    run(integration_test::scenario_id!(), actions);
+}
 
-        assert_eq!(a.max_p2p_topic_payload(), 64 * 1024);
-        let too_large = b
-            .publish_p2p_topic("station/up", vec![7; a.max_p2p_topic_payload() + 1])
-            .await
-            .expect_err("oversized topic payload");
-        assert_eq!(
-            too_large.to_string(),
-            "invalid request: application topic payload is 65537 bytes, over the 65536 byte limit"
-        );
-        let invalid_topic = match a.subscribe_p2p_topic("station//up").await {
-            Ok(_) => panic!("invalid application topic was accepted"),
-            Err(error) => error,
-        };
-        assert_eq!(
-            invalid_topic.to_string(),
-            "invalid request: application topic name must be non-empty and must not start, end, or repeat '/'"
-        );
+#[test]
+#[mantra_macros::req_test("defra.node.p2p_application_topics")]
+fn names_and_payloads_over_the_limits_are_refused_and_not_sent() {
+    let mut actions = three_nodes();
+    actions.extend([
+        open("open"),
+        SubscribeP2pTopic {
+            topic: "station//up".into(),
+            any_admitted_peer: true,
+            expected_error: Some(
+                "invalid request: application topic name must be non-empty and must not start, end, or repeat '/'"
+                    .into(),
+            ),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        SubscribeP2pTopic {
+            topic: "a".repeat(245),
+            any_admitted_peer: true,
+            expected_error: Some(
+                "invalid request: application topic name is 245 bytes, over the 244 byte limit"
+                    .into(),
+            ),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    actions.extend(connected());
+    actions.extend([
+        PublishP2pTopic {
+            topic: TOPIC.into(),
+            size: Some(65_537),
+            expected_error: Some(
+                "invalid request: application topic payload is 65537 bytes, over the 65536 byte limit"
+                    .into(),
+            ),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        receive(
+            "open",
+            0,
+            Some(2_000),
+            json!({ "messages": [], "droppedFull": 0, "refusedPublishers": 0 }),
+        ),
+    ]);
+    run(integration_test::scenario_id!(), actions);
+}
 
-        b.publish_p2p_topic("station/up", b"here".to_vec())
-            .await
-            .expect("publish application topic");
-        let message = workers::timeout(IO_TIMEOUT, messages.recv())
-            .await
-            .expect("application topic message arrives")
-            .expect("application topic subscription stays open");
-        assert_eq!(message.topic, "station/up");
-        assert_eq!(message.publisher, b_peer_id);
-        assert_ne!(message.publisher, a_peer_id);
-        assert_eq!(message.payload, b"here");
+/// Once db0 revokes db1, db1's later messages never reach db0's subscriber:
+/// pinc refuses a revoked origin's message.
+#[test]
+#[mantra_macros::req_test("defra.node.p2p_application_topics")]
+fn a_revoked_publishers_later_messages_are_not_delivered() {
+    let mut actions = three_nodes();
+    actions.push(open("open"));
+    actions.extend(connected());
+    actions.extend([
+        publish("db1", "before"),
+        receive(
+            "open",
+            1,
+            Some(30_000),
+            json!({
+                "messages": [message("db1", "before")],
+                "droppedFull": 0,
+                "refusedPublishers": 0,
+            }),
+        ),
+        DenyStreamPeer {
+            target: "db1".into(),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        PublishP2pTopic {
+            topic: TOPIC.into(),
+            payload: "after".into(),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        receive(
+            "open",
+            0,
+            Some(3_000),
+            json!({ "messages": [], "droppedFull": 0, "refusedPublishers": 0 }),
+        ),
+    ]);
+    run(integration_test::scenario_id!(), actions);
+}
 
-        a.shutdown().await.expect("shutdown a");
-        b.shutdown().await.expect("shutdown b");
-    })
-    .expect("test worker");
-
-    drop(hub_task);
+#[test]
+#[mantra_macros::req_test("defra.node.p2p_application_topics")]
+fn a_node_without_pinc_refuses_application_topics() {
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            NewNode {
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            SubscribeP2pTopic {
+                topic: TOPIC.into(),
+                any_admitted_peer: true,
+                expected_error: Some("application topics require the pinc transport".into()),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+        ],
+    );
 }

@@ -29,6 +29,8 @@ pub struct State {
     pub subscriptions: crate::actions::Subscriptions,
     /// Stream-protocol streams the test keeps open across actions.
     pub streams: crate::actions::stream::KeptStreams,
+    /// Application topic subscriptions the test keeps across actions.
+    pub topics: crate::actions::topic::KeptTopics,
     /// `defradb hub` processes by name, with the rootdir each keeps across
     /// a stop.
     pub cli_hubs: RapidHashMap<String, Arc<crate::actions::CliHub>>,
