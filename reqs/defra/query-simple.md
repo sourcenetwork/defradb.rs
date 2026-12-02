@@ -516,6 +516,13 @@ An eligible one-to-many child selection ordered by descending similarity can use
 
 `User(filter: {_or: [{status: {_eq: "public"}}, {_alias: {sim: {_gt: 0.9}}}]}) { name sim: SIMILARITY(vector: {...}) }` returns every document that is public or scores above 0.9. The whole filter is decided after the scores exist, so a document the alias branch matches is never dropped. The same holds under `_and` and `_not`.
 
+# `defra.query.simple.similarity.hnsw_small_index`: A small HNSW index ranks every live vector
+
+- **Parents:** ["go.query.simple.similarity"]
+- **Scenarios:** ["query::simple::with_similarity_hnsw_small_index::a_small_hnsw_index_finds_a_vector_added_second_among_duplicates", "query::simple::with_similarity_hnsw_small_index::a_small_hnsw_index_finds_a_vector_added_among_duplicates", "query::simple::with_similarity_hnsw_small_index::a_small_hnsw_index_finds_a_vector_added_after_duplicates"]
+
+When an HNSW index's recorded live nodes and deletion waste fit within its search breadth (`max(ef_search, k)`), a similarity query through it ranks every live, eligible vector by distance, including vectors its graph cannot reach, so repeated vectors cannot hide the nearest one. On `type User { name: String n: Int vector: [Float32!] @index(vector: {dimensions: 3, hnsw: {metric: COSINE}}) }` with 41 documents at `[0, 1, 0]` and one `near` at `[1, 0, 0]`, added second, 21st or last, `User(order: {_alias: {sim: DESC}}, limit: 1) { name sim: SIMILARITY(vector: {vector: [1, 0, 0]}) }` returns `near` with similarity 1. Go's pinned release returns a duplicate, with similarity 0, when `near` is added last.
+
 # `go.query.simple.select.fields`: Plain query returns every document with the selected fields
 
 - **Parents:** ["go.query.simple.select"]
