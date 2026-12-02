@@ -703,3 +703,80 @@ fn a_replicator_with_no_collections_gets_no_push_job() {
     })
     .unwrap();
 }
+
+#[test]
+fn a_filtered_replicator_reads_a_merged_head_its_node_received() {
+    use super::super::access_tests::NoopTransport;
+    use crate::access::{AccessMode, ReplicatorRegistry};
+    use crate::replicator::EqOnlyFilterMatcher;
+    use crate::sync::collection_store::MemoryCollectionStorage;
+    use crate::sync::head_provider::DocumentHeadProvider;
+
+    struct MergedDocument;
+
+    #[async_trait]
+    impl DocumentHeadProvider for MergedDocument {
+        async fn get_document_heads(&self, _doc_id: &str) -> P2PResult<Vec<Cid>> {
+            Ok(Vec::new())
+        }
+
+        async fn get_collection_heads(&self, _collection_id: &str) -> P2PResult<Vec<Cid>> {
+            Ok(Vec::new())
+        }
+
+        async fn get_document_json(
+            &self,
+            collection_id: &str,
+            doc_id: &str,
+        ) -> P2PResult<Option<serde_json::Value>> {
+            assert_eq!(collection_id, "collection1");
+            assert_eq!(doc_id, "doc1");
+            Ok(Some(serde_json::json!({ "status": "keep" })))
+        }
+    }
+
+    workers::block_on(async {
+        let transport = NoopTransport::new();
+        let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(blockstore::DefraBlockstore::new(store, true));
+        let (coordinator, _events) = SyncCoordinator::with_head_provider(
+            transport.clone(),
+            blockstore,
+            crate::network::test_network(),
+            crate::sync::SyncConfig::default(),
+            AccessMode::Open,
+            Arc::new(ReplicatorRegistry::new()),
+            Arc::new(MemoryCollectionStorage::default()),
+            Arc::new(MergedDocument),
+            Arc::new(EqOnlyFilterMatcher),
+        )
+        .await
+        .unwrap();
+        let mut filters = crate::ReplicationFilters::new();
+        filters.insert(
+            "collection1".to_string(),
+            crate::ReplicationFilter::new("status", serde_json::json!("keep")),
+        );
+        let peer = PeerId::new("filtered-relay".to_string());
+        transport.create_filtered_replicator(&peer, vec!["collection1".to_string()], filters);
+
+        let cid = Cid::new_v1(0x71, Code::Sha2_256.digest(b"received-head"));
+        let jobs = coordinator
+            .push_jobs(&PendingPush {
+                cid,
+                block: Bytes::from_static(b"block"),
+                doc_id: "doc1".to_string(),
+                collection_id: "collection1".to_string(),
+                decided_in: "collection1".to_string(),
+                creator: "creator".to_string(),
+                document: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].peer_id, peer);
+
+        coordinator.shutdown().await;
+    })
+    .unwrap();
+}

@@ -460,6 +460,20 @@ A view's items are not indexed, so a unique index a view declares refuses nothin
 
 `AddView`, `RefreshViews` and the downsample GC answer the same through the embedded node, FFI, the CLI, the embedded node's HTTP server and the HTTP server `defradb start` runs. `AddView` checks, in this order, and stops at the first refusal: the caller holds `add-view`; the SDL parses against the known collections, those the transaction created included (`view SDL parse error: <reason>`); the source query parses and selects exactly one source (`view query parse error: <reason>`, `invalid view query: no selections found`, `invalid view query: multiple selections found`); a lens CID, when given, is not blank (`cid too short`); no view field is a chunk; each downsample definition is valid (`invalid downsample definition: <reason>`); on a node with document ACP, each `@policy` names a policy and resource the node holds (`schema policy validation error: policyID specified does not exist with acp` for an unknown policy); and the acting identity is a DID (`malformed acting identity: <reason>`). It then creates every view of the SDL or none (`create view collection error: <reason>`; a lens CID the node holds no lens for fails with `lens CID not found: <cid>`), and builds the materialized views and bootstraps the downsamples once that commit lands (`refresh materialized views error: <reason>`, `bootstrap downsample collections error: <reason>`). `RefreshViews` checks `refresh-view` and fails with `refresh materialized views error: <reason>`; the GC checks `gc-view`.
 
+# `defra.view.refresh.atomic_cache`: Replace a materialized cache atomically
+
+- **Scenarios:** ["view::simple::refresh_atomic::failed_refresh_preserves_previous_rows", "view::simple::refresh_atomic::refresh_replaces_previous_rows"]
+
+A materialized view continues serving its previous rows until a refresh
+publishes the complete replacement. A smaller result removes obsolete rows,
+and a result with no rows empties the cache. If the source
+collection `ReceiptSource` has been removed, refresh fails with `failed to execute view query: collection not found: ReceiptSource`
+and leaves the previous rows visible.
+
+Concurrent refreshes can evaluate different source snapshots. An older
+evaluation can still publish after a newer one, including when its cache write
+retries. Preserving source snapshot order at publication is follow-up work.
+
 # `defra.wasm.collection_objects`: The wasm client returns Go-shaped collection version objects
 
 - **Parents:** ["go.collection_version"]
@@ -467,3 +481,18 @@ A view's items are not indexed, so a unique index a view declares refuses nothin
 - **Scope:** "wasm client only; this requirement is exempt from testo because no testo client runs the published browser client, and the serializer and real JavaScript object are checked by crate tests"
 
 The browser client's `getCollections()` returns data-only `client.CollectionVersion` objects with the JavaScript shape Go produces by `json.Marshal` on the untagged struct. This is deliberately different from Go's `getCollections()`, which returns collection handles with methods. The wasm client returns the same version-object shape Go uses in `addCollection` and `version` responses. Its keys are, in this order: `Name`, `VersionID`, `CollectionID`, `CollectionSet`, `Query`, `PreviousVersion`, `Fields`, `Indexes`, `EncryptedIndexes`, `Policy`, `IsActive`, `IsMaterialized`, `IsBranchable`, `IsEmbeddedOnly`, `IsPlaceholder`, `VectorEmbeddings`, and no others. An unset `CollectionSet`, `Query`, `PreviousVersion` or `Policy` is `null`, never missing or `undefined`. Each entry of `Fields` has the keys `FieldID`, `Name`, `Kind`, `Typ`, `RelationName`, `IsPrimary`, `DefaultValue`, `Size`, in that order. `Kind` is the scalar kind's number (`Int` is `4`, `String` is `11`, `[Float32!]` is `9`) or, for a relation, `{"Array": false, "CollectionID": "<id>"}` or `{"RelativeID": "<id>", "Array": true}`. `Typ` is the CRDT type's number (`0` none, `1` lww, `4` pncounter, `5` pcounter), not its name. `RelationName` and `DefaultValue` are `null` when unset. Integer defaults use JavaScript Number with the same rounding as parsing the Go JSON response, including integers outside the safe-integer range. Each entry of `Indexes` is `{Name, ID, Fields, Kind, KindDescription, Unique}`, with `Kind` `0` and `KindDescription` `{Unique}` for an ordered index, and `Kind` `1` and `KindDescription` `{Fields, Algorithm, Metric, Dimensions}` plus the selected algorithm's `HNSW`, `IVFPQ`, `IVFFLAT`, `SSG` or `DISKANN` block for a vector index. Unselected algorithm blocks are absent, and `Fields` there is the list of field names. `Policy` is `{ID, ResourceName}`, `CollectionSet` `{CollectionSetID, RelativeID}`, `PreviousVersion` `{SourceCollectionID, Transform}`, `Query` `{Query, Transform}`, each `Transform` `null` when unset. A wasm client is not a testo client, so the shape is checked by the crate's native unit tests over the serializer and a browser test over the JavaScript object.
+
+# `go.collection.truncate.actions`: Truncate in the actions list
+
+- **Parents:** ["go.collection.truncate"]
+- **Scenarios:** ["collection.truncate.list_actions.truncate_collection_list_action_does_not_list_completed_truncates", "collection.truncate.list_actions.truncate_collection_list_action_lists_uncompleted_truncates"]
+
+`ListActions` shows a truncate with status 1 and its collection ID after its action record is written and before the truncate completes and no longer lists it once complete.
+
+# `go.collection.refresh_actions`: View refresh in the actions list
+
+- **Parents:** ["go.collection"]
+- **Scenarios:** ["collection.refresh.list_actions.refresh_collection_list_action_does_not_list_completed_refreshes", "collection.refresh.list_actions.refresh_collection_list_action_lists_uncompleted_refresh", "collection.refresh.list_actions.refresh_collection_list_action_records_error_against_refresh_action"]
+- **Scope:** "the uncompleted and failed refresh tests run only with materialized views"
+
+`ListActions` shows a materialized view refresh with status 1 and its collection ID after its action record is written and before the refresh completes, records a failed refresh with its error (`collection not found`) and no longer lists completed refreshes.

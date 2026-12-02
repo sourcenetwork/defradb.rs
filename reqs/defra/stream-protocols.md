@@ -2,7 +2,7 @@
 
 - **Parents:** ["defra"]
 
-An application embedding a node registers stream protocols on `NodeBuilder::with_stream_protocol` and opens them with `Node::open_p2p_stream`. Their streams ride the pinc connection the node already shares with each peer, under the same inbound allowlist, revocations and per-priority budgets as Defra's own protocols. It is an embedder API with no HTTP, CLI or Go surface, so its scenarios run under the in-process client.
+An application embedding a node registers stream protocols on `NodeBuilder::with_stream_protocol` and opens them with `Node::open_p2p_stream`. Their streams ride the pinc connection the node already shares with each peer, under the same inbound allowlist, revocations and per-priority budgets as Defra's own protocols. The pinc pumps and deadline race stay on the endpoint thread; handler tasks run on the edge pool through bounded channels in both directions. It is an embedder API with no HTTP, CLI or Go surface, so its scenarios run under the in-process client.
 
 # `defra.stream_protocols.registration`: Only a protocol the node can serve is registered or opened
 
@@ -17,6 +17,13 @@ A node refuses to start on a protocol whose tag is empty or longer than 64 bytes
 - **Scenarios:** ["net::stream_protocols::a_request_and_its_reply_round_trip_without_connecting_first", "net::stream_protocols::a_handler_answers_from_its_nodes_database"]
 
 A node that never connected to the serving node opens a registered protocol at the server's address. The server's handler gets the opener's authenticated peer ID and the request, and its reply reaches the opener. A handler that runs the request as a GraphQL query through its node's request path (`Node::execute`) answers with that query's data.
+
+# `defra.stream_protocols.handler_thread`: A handler does not run on the pinc endpoint thread
+
+- **Parents:** ["defra.stream_protocols"]
+- **Scenarios:** ["net::stream_protocols::a_blocking_handler_does_not_stop_another_protocol", "tests::protocol_streams::a_slow_reader_only_stalls_its_own_stream", "tests::send_ahead::a_handler_write_returns_once_queued_within_its_byte_bound", "tests::send_ahead::a_handler_half_leaves_at_most_four_ops_unanswered", "tests::send_ahead::an_opener_write_waits_for_its_own_answer", "tests::send_ahead::a_queued_write_that_fails_fails_the_finish_waiting_on_it", "tests::send_ahead::a_finish_after_the_pump_failed_reports_why"]
+
+Each handler runs as an edge-pool task, not on the endpoint thread that carries the pinc socket, connections, keepalives, topics and CAR serving. A handler that blocks synchronously stalls only its own task; another protocol on the same connection still round-trips. The bridge channels are bounded in both directions, by count and by bytes, so a handler that stops reading backpressures only its own stream through the pinc window. A handler's write returns once it is queued for the endpoint thread while at most 256 KiB of its writes are still to land, so a reply costs no wait on that thread per write; a queued write that fails is reported by the handler's next write or by its finish, which never reads as delivered. The edge records each handler poll's synchronous hold time in the `defradb.pinc.stream.handler.hold` histogram, labelled by protocol, and warns the first time a stream's handler holds its thread for 10 ms or longer in one poll.
 
 # `defra.stream_protocols.two_way`: The connection a stream dials serves both nodes
 
@@ -45,6 +52,20 @@ A request's room in the peer's share of its priority's inbound budget is held by
 - **Scenarios:** ["net::stream_protocols::a_handler_past_its_deadline_is_cut_with_code_7"]
 
 A handler still running at its protocol's deadline is dropped, and the opener's read fails with `stream reset by the peer with code 7`. A send half left unfinished, by the node or by a handler that returns, resets the stream the same way rather than finishing it.
+
+# `defra.stream_protocols.deadline.own`: Only the protocol's deadline cuts a handler
+
+- **Parents:** ["defra.stream_protocols.deadline"]
+- **Scenarios:** ["tests::protocol_streams::a_handler_runs_past_the_edge_task_deadline_up_to_its_own"]
+
+A handler runs until its protocol's deadline, however short the edge runtime's own task deadline: a protocol may allow a handler up to a day, and nothing cuts it sooner. testo cannot configure the edge runtime's task deadline, so a pinc test covers it.
+
+# `defra.stream_protocols.deadline.blocked`: A handler stuck in synchronous code is cut at its deadline too
+
+- **Parents:** ["defra.stream_protocols.deadline"]
+- **Scenarios:** ["net::stream_protocols::a_handler_stuck_in_synchronous_code_is_cut_at_its_deadline", "tests::protocol_streams::an_upload_to_a_stuck_handler_is_stopped_at_its_deadline"]
+
+A handler blocked in synchronous code cannot be stopped until it next yields, but its stream does not wait for it: at the deadline the node resets the stream with code 7 from its own side and stops the opener's direction with code 7, even when the handler's receive queue is full. The opener's read fails with `stream reset by the peer with code 7` then, and so does an upload it is still writing. The handler stops at its next `.await`, and the request's room returns when it does.
 
 # `defra.stream_protocols.deadline.unread`: A handler blocked on an opener that does not read is cut too
 

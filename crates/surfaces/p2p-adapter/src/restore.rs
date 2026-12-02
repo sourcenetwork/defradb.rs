@@ -1,5 +1,5 @@
 //! Bringing a node's persisted replicators and document subscriptions back
-//! after a restart, whichever transport the node speaks.
+//! after a restart.
 
 use std::sync::Arc;
 
@@ -11,9 +11,8 @@ use rapidhash::{HashSetExt, RapidHashSet};
 /// Restore persisted replicators into the coordinator and resubscribe persisted
 /// document topics, returning the document ids that were resubscribed.
 ///
-/// One body for every transport: the peerstore's records and the document
-/// subscriptions are the transport's only difference, and both arrive through
-/// `P2PTransport::subscribe`.
+/// The document subscriptions go back through `P2PTransport::subscribe`, so
+/// the body names no transport.
 pub async fn restore_p2p_state<S, B, T>(
     store: Arc<S>,
     pool: Option<&workers::Pool>,

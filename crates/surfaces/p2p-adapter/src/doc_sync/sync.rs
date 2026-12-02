@@ -6,18 +6,19 @@ use rapidhash::RapidHashSet;
 use crate::doc_sync::dispatch::DocSyncDispatch;
 use crate::{P2PError, P2PErrorExt as _};
 
+type DocSyncRequestObserver<P> = dyn Fn(&P, &p2p::message::DocSyncRequest) + Send + Sync;
+
 /// Explicit document sync: ask every connected peer for `doc_ids`, then wait
 /// for the merges those requests trigger.
 ///
 /// `overall_timeout` and `parallelism` are the caller's: pinc waits 10s and
-/// dispatches up to 16 sends at once. Returning `Ok` without any merge is
-/// deliberate on a fire-and-forget send, which cannot tell a quiet peer from a
-/// lost request; where a send confirms a reply, silence with nothing merged is
-/// reported as a timeout instead.
+/// dispatches up to 16 sends at once. A send confirms a reply, so a silent peer
+/// with nothing merged is reported as a timeout.
 ///
 /// `Ok` returned before the timeouts means every asked document merged. `Ok`
 /// after the idle or overall timeout means only that the sync stopped
 /// waiting.
+#[cfg(test)]
 pub(crate) async fn sync_documents<D>(
     dispatch: Arc<D>,
     event_bus: &dyn events::Bus,
@@ -25,6 +26,33 @@ pub(crate) async fn sync_documents<D>(
     doc_ids: Vec<String>,
     overall_timeout: std::time::Duration,
     parallelism: usize,
+) -> P2PResult<()>
+where
+    D: DocSyncDispatch + 'static,
+    D::Peer: Clone + std::fmt::Display + 'static,
+{
+    sync_documents_tracked(
+        dispatch,
+        event_bus,
+        network,
+        doc_ids,
+        overall_timeout,
+        parallelism,
+        Arc::new(|_, _| {}),
+    )
+    .await
+}
+
+/// [`sync_documents`] with a callback for every request immediately before it
+/// is sent, so the coordinator can bind the eventual reply to local state.
+pub(crate) async fn sync_documents_tracked<D>(
+    dispatch: Arc<D>,
+    event_bus: &dyn events::Bus,
+    network: &p2p::network::Network,
+    doc_ids: Vec<String>,
+    overall_timeout: std::time::Duration,
+    parallelism: usize,
+    on_request: Arc<DocSyncRequestObserver<D::Peer>>,
 ) -> P2PResult<()>
 where
     D: DocSyncDispatch + 'static,
@@ -67,7 +95,7 @@ where
             break;
         }
 
-        let mut request = p2p::message::DocSyncRequest::new(doc_ids.clone());
+        let mut request = p2p::message::DocSyncRequest::new(doc_ids.clone()).with_paging();
         if let Err(error) = dispatch.sign_request(&mut request) {
             event_bus.unsubscribe(sub.id());
             return Err(error);
@@ -86,6 +114,7 @@ where
             request,
             parallelism,
             remaining,
+            &on_request,
         )
         .await;
         if !outcome.any_sent {
@@ -126,11 +155,8 @@ where
     event_bus.unsubscribe(sub.id());
 
     // Go errors when a peer it was waiting on never answered and nothing came
-    // back (`sync_doc.go:155-158`). Only a transport whose send confirms a
-    // reply can tell that from a send that merely left the machine, so a
-    // fire-and-forget send keeps returning `Ok` here rather than inventing a
-    // timeout it cannot see.
-    if D::SEND_CONFIRMS_REPLY && last_unanswered > 0 && merged.is_empty() {
+    // back (`sync_doc.go:155-158`).
+    if last_unanswered > 0 && merged.is_empty() {
         return Err(P2PError::transport("timeout while syncing doc"));
     }
     Ok(())
@@ -139,8 +165,7 @@ where
 /// What one dispatch round achieved.
 ///
 /// `unanswered` counts peers whose send failed or was cut off by the caller's
-/// deadline. It only carries reply semantics where `SEND_CONFIRMS_REPLY` is
-/// true; elsewhere it is a send-failure count and nothing more.
+/// deadline: peers that did not reply.
 struct DispatchOutcome {
     any_sent: bool,
     unanswered: usize,
@@ -159,6 +184,7 @@ async fn send_requests<D>(
     request: p2p::message::DocSyncRequest,
     parallelism: usize,
     remaining: std::time::Duration,
+    on_request: &Arc<DocSyncRequestObserver<D::Peer>>,
 ) -> DispatchOutcome
 where
     D: DocSyncDispatch + 'static,
@@ -182,7 +208,9 @@ where
             };
             let dispatch = Arc::clone(dispatch);
             let request = request.clone();
+            let on_request = Arc::clone(on_request);
             tasks.spawn(async move {
+                on_request(&peer, &request);
                 let result = p2p::rt::time::timeout(
                     deadline.saturating_duration_since(p2p::rt::time::Instant::now()),
                     dispatch.send_doc_sync_request(&peer, request),
@@ -320,11 +348,11 @@ mod tests {
     }
 
     /// #1314 review: one peer answered, one stayed silent, nothing merged.
-    /// Where a send confirms a reply that is Go's `pendingPeers` condition
-    /// (`sync_doc.go:155-158`), so it is a timeout, not a success.
+    /// That is Go's `pendingPeers` condition (`sync_doc.go:155-158`), so it is
+    /// a timeout, not a success.
     #[nuclei::test]
-    async fn silent_peer_with_no_merges_is_a_timeout_when_sends_confirm_replies() {
-        let dispatch = Arc::new(MixedDispatch::<true>::new(2, 1));
+    async fn silent_peer_with_no_merges_is_a_timeout() {
+        let dispatch = Arc::new(MixedDispatch::new(2, 1));
         let bus = Arc::new(events::ChannelBus::default());
 
         let error = super::sync_documents(
@@ -342,26 +370,6 @@ mod tests {
             error.to_string().contains("timeout while syncing doc"),
             "expected a timeout, got: {error}"
         );
-    }
-
-    /// The mirror on a fire-and-forget transport, where a failed send says the
-    /// bytes did not leave rather than that the peer declined to answer.
-    /// Reporting a timeout here would be a false positive, so this stays `Ok`.
-    #[nuclei::test]
-    async fn silent_peer_is_not_a_timeout_when_sends_do_not_confirm_replies() {
-        let dispatch = Arc::new(MixedDispatch::<false>::new(2, 1));
-        let bus = Arc::new(events::ChannelBus::default());
-
-        super::sync_documents(
-            Arc::clone(&dispatch),
-            bus.as_ref(),
-            &p2p::network::Network::on(edge::testing::edge()),
-            vec!["bae-does-not-matter".to_string()],
-            Duration::from_millis(200),
-            2,
-        )
-        .await
-        .expect("a fire-and-forget send cannot tell silence from a failed send");
     }
 
     /// #3468: a merge reported twice does not stand for a second document, so
@@ -409,7 +417,7 @@ mod tests {
     /// success.
     #[nuclei::test]
     async fn already_expired_deadline_is_a_timeout() {
-        let dispatch = Arc::new(MixedDispatch::<false>::new(1, 0));
+        let dispatch = Arc::new(MixedDispatch::new(1, 0));
         let bus = Arc::new(events::ChannelBus::default());
 
         let error = super::sync_documents(
@@ -434,7 +442,7 @@ mod tests {
     /// a timeout for having dispatched nothing.
     #[nuclei::test]
     async fn empty_doc_ids_is_not_a_timeout() {
-        let dispatch = Arc::new(MixedDispatch::<false>::new(1, 0));
+        let dispatch = Arc::new(MixedDispatch::new(1, 0));
         let bus = Arc::new(events::ChannelBus::default());
 
         super::sync_documents(
@@ -455,7 +463,7 @@ mod tests {
     /// error.
     #[nuclei::test]
     async fn deadline_after_a_successful_dispatch_is_not_a_timeout() {
-        let dispatch = Arc::new(MixedDispatch::<false>::new(1, 0));
+        let dispatch = Arc::new(MixedDispatch::new(1, 0));
         let bus = Arc::new(events::ChannelBus::default());
 
         super::sync_documents(
