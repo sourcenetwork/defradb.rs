@@ -249,6 +249,8 @@ pub struct DB<S: Store> {
     pub(crate) vector_codes: Arc<crate::index::vector::engine::diskann::CodeCaches>,
     /// Work commits owe, and how it stands (`crate::owed`).
     pub(crate) owed: crate::owed::Owed,
+    /// The same for work that waits on the network.
+    pub(crate) remote_owed: crate::owed::Crowd,
     document_projector: regolith::sync::OnceCell<Arc<dyn datastore::DocumentMutationProjector>>,
     /// The actor and document ACP the installed projector was bound to.
     projection_binding: regolith::sync::OnceCell<ProjectionBinding>,
@@ -319,6 +321,11 @@ pub struct DB<S: Store> {
     /// awaiting what the write created are released.
     local_commit_release:
         regolith::sync::OnceCell<Arc<dyn crate::merge::governance::LocalCommitRelease>>,
+    /// Pushes what background work commits to peers. Weak: the broadcaster's
+    /// coordinator holds this database.
+    txn_broadcaster: regolith::sync::OnceCell<std::sync::Weak<dyn crate::TxnBroadcaster>>,
+    /// The identity this node signs with when no request names one.
+    background_signer: regolith::sync::OnceCell<String>,
     /// Process-local document short-ID range allocator.
     doc_short_id_allocator: crate::docid::map::DocShortIdAllocator<S>,
     /// Process-local claims for collection-wide actions.
@@ -358,6 +365,7 @@ impl<S: Store> DB<S> {
             closing: regolith::sync::Event::new(),
             commit_fences: Arc::default(),
             owed: Default::default(),
+            remote_owed: Default::default(),
             collections: Arc::new(crate::collection::epoch::EpochedCollections::new(
                 crate::collection::CollectionMap::default(),
             )),
@@ -382,6 +390,8 @@ impl<S: Store> DB<S> {
             merge_governance: regolith::sync::OnceCell::new(),
             replica_registration: regolith::sync::OnceCell::new(),
             local_commit_release: regolith::sync::OnceCell::new(),
+            txn_broadcaster: regolith::sync::OnceCell::new(),
+            background_signer: regolith::sync::OnceCell::new(),
             active_actions: Arc::new(crate::database::action::ActionRegistry::default()),
             replication_runtime: Arc::default(),
         })
@@ -436,6 +446,7 @@ impl<S: Store> DB<S> {
             closing: regolith::sync::Event::new(),
             commit_fences: Arc::default(),
             owed: Default::default(),
+            remote_owed: Default::default(),
             collections: Arc::new(crate::collection::epoch::EpochedCollections::new(
                 crate::collection::CollectionMap::default(),
             )),
@@ -460,6 +471,8 @@ impl<S: Store> DB<S> {
             merge_governance: regolith::sync::OnceCell::new(),
             replica_registration: regolith::sync::OnceCell::new(),
             local_commit_release: regolith::sync::OnceCell::new(),
+            txn_broadcaster: regolith::sync::OnceCell::new(),
+            background_signer: regolith::sync::OnceCell::new(),
             active_actions: Arc::new(crate::database::action::ActionRegistry::default()),
             replication_runtime: Arc::default(),
         })
@@ -747,6 +760,39 @@ impl<S: Store> DB<S> {
         release: Arc<dyn crate::merge::governance::LocalCommitRelease>,
     ) {
         let _ = self.local_commit_release.set(release);
+    }
+
+    /// Pushes what background work commits to peers through `broadcaster`
+    /// while something else keeps it alive. First call wins.
+    pub fn set_txn_broadcaster(&self, broadcaster: &Arc<dyn crate::TxnBroadcaster>) {
+        let _ = self.txn_broadcaster.set(Arc::downgrade(broadcaster));
+    }
+
+    pub(crate) fn txn_broadcaster(&self) -> Option<Arc<dyn crate::TxnBroadcaster>> {
+        self.txn_broadcaster.get()?.upgrade()
+    }
+
+    /// Signs what background work writes as `did`, looked up in the process's
+    /// signing registry at each write. First call wins.
+    pub fn set_background_signer(&self, did: String) {
+        let _ = self.background_signer.set(did);
+    }
+
+    /// The context background work writes in: no identity, and the signer the
+    /// node uses for a request that names none.
+    pub(crate) fn background_context(&self) -> Result<defra_core::RequestContext> {
+        let Some(did) = self.background_signer.get() else {
+            return Ok(defra_core::RequestContext::default());
+        };
+        let signer = defra_core::signing::get_identity(did)
+            .ok_or_else(|| Error::Other(format!("the node's signing key is gone. DID: {did}")))?;
+        Ok(defra_core::RequestContext::default().with_signing(Some(signer)))
+    }
+
+    pub(crate) fn document_projector(
+        &self,
+    ) -> Option<&Arc<dyn datastore::DocumentMutationProjector>> {
+        self.document_projector.get()
     }
 
     pub(crate) fn local_commit_release(

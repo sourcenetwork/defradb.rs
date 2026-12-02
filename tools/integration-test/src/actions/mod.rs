@@ -142,6 +142,7 @@ client_actions! {
         DeleteWithFilter,
         DisableNAC,
         DisconnectPeers,
+        EmbeddingStatus,
         ExplainNACSubject,
         ExportBackup,
         GetCollections,

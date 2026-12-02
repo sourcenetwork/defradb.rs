@@ -486,6 +486,10 @@ where
                 .document(&collection, &datastore, record.doc_short_id, &doc_id)
                 .await
                 .map_err(MergeError::Database)?;
+            if let (Some(value), true) = (&result.value, collection.schema().chunk_of.is_some()) {
+                crate::chunk::guard::check_vector_delta(collection.schema(), &field_name, value)
+                    .map_err(|reason| MergeError::ChunkRejected(reason.to_string()))?;
+            }
             if let Some(old) = old {
                 let mut doc = old.clone();
                 if let Some(value) = result.value {

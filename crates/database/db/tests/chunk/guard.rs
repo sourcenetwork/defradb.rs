@@ -138,31 +138,39 @@ fn embedded_chunk(vector: Option<NormalValue>) -> Document {
 }
 
 #[test]
-fn a_readable_chunk_without_its_vector_is_refused() {
-    assert!(check_chunk_merge(
-        None,
-        &embedded_chunk(Some(NormalValue::Float64Array(vec![1.0]))),
-        false
-    )
-    .is_ok());
-    for missing in [None, Some(NormalValue::Null)] {
-        let doc = embedded_chunk(missing);
-        assert!(matches!(
-            check_chunk_merge(None, &doc, false),
-            Err(ChunkMergeError::NoVector(field)) if field == "body_v"
-        ));
-        assert!(check_chunk_merge(None, &doc, true).is_ok());
+fn a_chunk_may_arrive_before_its_vector() {
+    for vector in [None, Some(NormalValue::Null)] {
+        assert!(check_chunk_merge(None, &embedded_chunk(vector), false).is_ok());
     }
 }
 
 #[test]
-fn a_merge_cannot_add_or_change_a_chunk_vector() {
+#[mantra_macros::req_test("defra.chunk.embed.deferred.peer_order")]
+fn a_merged_chunk_takes_a_vector_and_no_other_change() {
     let vector = |v: f64| Some(NormalValue::Float64Array(vec![v]));
-    let cases = [(None, vector(1.0)), (vector(1.0), vector(2.0))];
+    let cases = [
+        (None, vector(1.0)),
+        (Some(NormalValue::Null), vector(1.0)),
+        (vector(1.0), vector(2.0)),
+    ];
     for (old, merged) in cases {
+        let old = embedded_chunk(old);
+        assert!(check_chunk_merge(Some(&old), &embedded_chunk(merged.clone()), false).is_ok());
+        let mut moved = embedded_chunk(merged.clone());
+        moved
+            .set("_sourceID", NormalValue::String("bae-q".into()))
+            .unwrap();
         assert!(matches!(
-            check_chunk_merge(Some(&embedded_chunk(old)), &embedded_chunk(merged), false),
-            Err(ChunkMergeError::Changed(field)) if field == "body_v"
+            check_chunk_merge(Some(&old), &moved, false),
+            Err(ChunkMergeError::Changed(field)) if field == "_sourceID"
+        ));
+        let mut recut = embedded_chunk(merged);
+        recut
+            .set("sourceCID", NormalValue::String("bafy".into()))
+            .unwrap();
+        assert!(matches!(
+            check_chunk_merge(Some(&old), &recut, false),
+            Err(ChunkMergeError::Changed(field)) if field == "sourceCID"
         ));
     }
 }

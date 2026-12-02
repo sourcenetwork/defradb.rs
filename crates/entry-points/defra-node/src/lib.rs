@@ -214,6 +214,19 @@ impl defra_http::router::CollectionOperations for HttpSchemaOps {
                 other => other.to_string().into(),
             })
     }
+
+    async fn embedding_status(
+        &self,
+        name: &str,
+    ) -> Result<db::chunk::embed::EmbeddingStatus, String> {
+        self.schema_ops
+            .embedding_status(
+                &RequestContext::bound_or_ambient(self.context.as_ref()),
+                name,
+            )
+            .await
+            .map_err(|e| e.to_string())
+    }
 }
 
 /// An embedded DefraDB node with query execution and event subscription.

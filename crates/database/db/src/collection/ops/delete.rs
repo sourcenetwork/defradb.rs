@@ -85,6 +85,10 @@ impl<S: Store> crate::database::DB<S> {
             .await
             .map_err(Error::Storage)?;
 
+        if collection.schema().is_generated() {
+            crate::chunk::embed::gone::ask_on_commit(txn, &self.remote_owed.requests)?;
+        }
+
         // Remove from transaction's cache
         txn.uncache_collection(name);
 

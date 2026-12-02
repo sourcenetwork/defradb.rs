@@ -216,9 +216,13 @@ impl Health {
     pub(crate) fn view(&self, draining: Vec<Target>) -> View {
         let mut failing = Vec::new();
         let mut seen = Vec::new();
+        let mut stuck = Vec::new();
         for (target, state) in &self.targets {
             if !state.clean() {
                 failing.push((*target, state.last_error.clone()));
+            }
+            if state.failures == 0 && !state.items.is_empty() {
+                stuck.push((*target, state.items.keys().copied().collect()));
             }
             if !state.items.is_empty() {
                 seen.push((*target, state.items.len() as u64));
@@ -228,6 +232,7 @@ impl Health {
             draining,
             failing,
             seen,
+            stuck,
         }
     }
 }

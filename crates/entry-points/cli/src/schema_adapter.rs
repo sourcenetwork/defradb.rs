@@ -66,6 +66,16 @@ impl<S: Store + 'static> CollectionOperations for SchemaAdapter<S> {
     async fn add_collection(&self, sdl: &str) -> Result<Vec<CollectionVersion>, CollectionRefusal> {
         Ok(self.add_collection_inner(sdl).await?)
     }
+
+    async fn embedding_status(
+        &self,
+        name: &str,
+    ) -> Result<db::chunk::embed::EmbeddingStatus, String> {
+        self.database
+            .embedding_status_as(&self.context(), name)
+            .await
+            .map_err(|e| e.to_string())
+    }
 }
 
 #[cfg(feature = "postgres")]

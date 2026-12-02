@@ -76,6 +76,56 @@ mod tests {
     use storage::corekv::{engine_retry_options, RetryAttemptValue};
     use storage::RegolithStore;
 
+    /// A savepoint of an attempt takes back the writes and callbacks made
+    /// since it, and nothing else, and the attempt goes on.
+    #[test]
+    fn an_attempt_rolls_back_to_its_savepoint_and_commits_the_rest() {
+        workers::block_on(async {
+            let store = RegolithStore::in_memory().unwrap();
+            let ran = Arc::new(regolith::sync::SegQueue::new());
+            let seen = Arc::clone(&ran);
+            let options = engine_retry_options(3);
+            transact::<_, (), _>(&store, options, move |txn| {
+                let ran = Arc::clone(&seen);
+                Box::pin(async move {
+                    for (key, keeps) in [(b"a", true), (b"b", false), (b"c", true)] {
+                        txn.set_savepoint().map_err(storage_error)?;
+                        txn.systemstore().set(key, b"v").await?;
+                        let ran = Arc::clone(&ran);
+                        txn.systemstore()
+                            .on_commit(storage::corekv::OnCommit::Sync(Box::new(move || {
+                                ran.push(key[0])
+                            })))
+                            .await?;
+                        match keeps {
+                            true => txn.release_savepoint().map_err(storage_error)?,
+                            false => txn.rollback_to_savepoint().map_err(storage_error)?,
+                        }
+                    }
+                    Ok(Box::new(()) as RetryAttemptValue)
+                })
+            })
+            .await
+            .unwrap();
+
+            let txn = BasicTxn::new(&store, 0, true).await.unwrap();
+            let mut kept = Vec::new();
+            for key in [b"a", b"b", b"c"] {
+                kept.push(txn.systemstore().has(key).await.unwrap());
+            }
+            assert_eq!(kept, [true, false, true]);
+            assert_eq!(
+                (ran.pop(), ran.pop(), ran.pop()),
+                (Some(b'a'), Some(b'c'), None)
+            );
+        })
+        .unwrap();
+    }
+
+    fn storage_error(error: crate::Error) -> RetryAttemptError {
+        RetryAttemptError::Abort(Box::new(error.to_string()))
+    }
+
     async fn count_marks(txn: &mut BasicTxn, keys: Vec<Vec<u8>>) -> RetryAttemptResult {
         let systemstore = txn.systemstore();
         let mut marked = 0usize;

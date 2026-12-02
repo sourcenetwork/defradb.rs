@@ -521,6 +521,9 @@ impl<S: Store> crate::database::DB<S> {
             }
         }
 
+        if target_schema.is_generated() {
+            crate::chunk::embed::gone::ask_on_commit(txn, &self.remote_owed.requests)?;
+        }
         if target_schema.is_active {
             let cache = std::sync::Arc::clone(&self.collections);
             let name_for_cache = name.clone();

@@ -276,6 +276,18 @@ impl crate::corekv::RetryAttemptIO for NamespacedRetryAttemptIO {
     fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
         self
     }
+
+    fn set_savepoint(&mut self) -> Result<()> {
+        self.inner.set_savepoint()
+    }
+
+    fn rollback_to_savepoint(&mut self) -> Result<()> {
+        self.inner.rollback_to_savepoint()
+    }
+
+    fn release_savepoint(&mut self) -> Result<()> {
+        self.inner.release_savepoint()
+    }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]

@@ -120,7 +120,7 @@ fn holds_db0_copy() -> Actions {
     )
 }
 
-fn disconnect() -> Actions {
+pub(super) fn disconnect() -> Actions {
     DisconnectPeers {
         targets: vec!["db1".into()],
         common: on(Some("db0")),

@@ -86,6 +86,25 @@ pub(crate) fn set_source(doc: &mut Document, source: &Cid) -> Result<()> {
     .map_err(|error| Error::Other(format!("chunk document: {error}")))
 }
 
+/// The memo entry through which a backup import hands a chunk the vector of `field`.
+pub(crate) fn imported_vector_request(
+    chunks_col: u32,
+    field: &str,
+    hash: &str,
+) -> query::prepared::PreparedInputRequest {
+    query::prepared::PreparedInputRequest::new(
+        query::prepared::PreparedInputKind::Allocation,
+        [
+            b"chunk-vector-v1".as_slice(),
+            &chunks_col.to_be_bytes(),
+            field.as_bytes(),
+            b"/",
+            hash.as_bytes(),
+        ]
+        .concat(),
+    )
+}
+
 /// The memo entry through which a backup import hands a chunk its `sourceCID`.
 pub(crate) fn imported_source_request(
     chunks_col: u32,

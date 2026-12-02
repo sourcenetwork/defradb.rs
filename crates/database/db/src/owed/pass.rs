@@ -5,7 +5,7 @@ use storage::corekv::Store;
 
 use super::health::{Arm, Health};
 use super::turn::Progress;
-use super::{Drive, Target};
+use super::{Drive, Owed, Target};
 use crate::database::DB;
 
 /// How many pages a target does in one pass before the others get a turn.
@@ -35,6 +35,7 @@ pub(crate) struct Passed {
 /// stop the others, and one that fails is kept for its retry and the sweep.
 pub(crate) async fn pass<S>(
     db: &DB<S>,
+    owed: &Owed,
     kinds: &[Box<dyn Drive<S>>],
     health: &mut Health,
     scope: Scope,
@@ -42,9 +43,9 @@ pub(crate) async fn pass<S>(
 where
     S: Store + 'static,
 {
-    let requests = &db.owed.requests;
+    let requests = &owed.requests;
     let show = |targets: &RapidHashSet<Target>| {
-        db.owed.board.publish(health.view(sorted(targets)));
+        owed.board.publish(health.view(sorted(targets)));
     };
     let (requested, mut draining) = match scope {
         Scope::Retry(target) => {
@@ -106,10 +107,10 @@ where
             passed.arms.extend(health.arm(target));
             health.tidy(target);
             draining.remove(&target);
-            db.owed.board.publish(health.view(sorted(&draining)));
+            owed.board.publish(health.view(sorted(&draining)));
         }
     }
-    db.owed.board.publish(health.view(Vec::new()));
+    owed.board.publish(health.view(Vec::new()));
     passed
 }
 

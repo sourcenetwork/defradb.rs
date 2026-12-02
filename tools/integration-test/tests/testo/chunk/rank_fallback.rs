@@ -4,7 +4,7 @@
 use integration_test::test_case::TestCase;
 use serde_json::{json, Value};
 
-use super::embed_support::{add_embedded_collection, model_embedded};
+use super::embed_support::{add_embedded_collection, model_embedded, vectors_written};
 use super::rank_support::{
     add_article, add_article_about, explained, ranked, score, ARTICLE_FIELDS, CHUNK_FIELDS,
     CHUNK_VECTOR_INDEX,
@@ -20,6 +20,7 @@ fn an_index_that_cannot_fill_the_page_falls_back_to_every_article() {
         add_article_about("half", &["rivers and engines"], None),
         // No body, so no chunks and nothing in the index.
         add_article(json!({ "title": "empty" }), None, None),
+        vectors_written(None),
         ranked(
             ", limit: 3",
             json!([

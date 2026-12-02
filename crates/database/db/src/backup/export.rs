@@ -317,8 +317,8 @@ async fn chunk_vectors(
         .iter()
         .map(|embedding| embedding.field_name.as_str())
         .collect();
-    // A restore answers each text once, so peers that embedded the same text
-    // differently keep the vector of the lowest `_docID`, the same every export.
+    // A restore answers each text once, so copies of one chunk keep the vector
+    // of the lowest `_docID` that has one, the same every export.
     let query = format!(
         "{{ {}(order: {{_docID: ASC}}) {{ {} {} {} {} }} }}",
         name,
@@ -339,6 +339,7 @@ async fn chunk_vectors(
         .map_err(|e| format!("failed to serialize response: {}", e))?;
     let mut seen = rapidhash::RapidHashSet::default();
     let mut docs = Vec::new();
+    let mut waiting = Vec::new();
     for doc in response_json
         .get(name)
         .and_then(JsonValue::as_array)
@@ -360,7 +361,18 @@ async fn chunk_vectors(
             field(&doc_map, schema::CHUNK_SOURCE_ID_FIELD),
             field(&doc_map, schema::CHUNK_TEXT_FIELD),
         );
-        if has_vector && !key.1.is_empty() && seen.insert(key) {
+        if key.1.is_empty() {
+            continue;
+        }
+        if !has_vector {
+            waiting.push((key, doc_map));
+        } else if seen.insert(key) {
+            docs.push(doc_map);
+        }
+    }
+    // A chunk still owed its vector keeps the commit it names, so its `_docID`.
+    for (key, doc_map) in waiting {
+        if seen.insert(key) {
             docs.push(doc_map);
         }
     }

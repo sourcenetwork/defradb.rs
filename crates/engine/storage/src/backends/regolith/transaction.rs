@@ -235,6 +235,18 @@ impl crate::corekv::RetryAttemptIO for RegolithTxn {
     fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
         self
     }
+
+    fn set_savepoint(&mut self) -> Result<()> {
+        Txn::set_savepoint(self)
+    }
+
+    fn rollback_to_savepoint(&mut self) -> Result<()> {
+        Txn::rollback_to_savepoint(self)
+    }
+
+    fn release_savepoint(&mut self) -> Result<()> {
+        Txn::release_savepoint(self)
+    }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]

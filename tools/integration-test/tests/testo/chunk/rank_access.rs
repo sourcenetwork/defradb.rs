@@ -12,7 +12,7 @@ use integration_test::USER_ACP_POLICY;
 use serde_json::{json, Value};
 
 use super::access_support::{ALICE, BOB};
-use super::embed_support::{embedded_schema, model_embedded};
+use super::embed_support::{embedded_schema, model_embedded, vectors_written};
 use super::rank_support::{add_article, add_article_about, body_about, ranked_as, score};
 
 #[test]
@@ -98,6 +98,7 @@ fn alice_secret_and_public() -> Vec<Actions> {
         ),
         // Created with no identity, so anyone may read it.
         add_article_about("public", &["engines"], None),
+        vectors_written(None),
     ]
 }
 

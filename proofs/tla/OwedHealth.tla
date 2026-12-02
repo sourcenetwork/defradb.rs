@@ -24,7 +24,9 @@
 \* did still counts as failing after a turn saw the log empty; a dropped target
 \* still counts as failing after a pass found it gone; an item that failed and
 \* is still owed is forgotten; the status shows an item the task moved as still
-\* owed, because the turn's last page moved it.
+\* owed, because the turn's last page moved it. Every lane has a memory of its
+\* own and forgets only targets its own kinds no longer list, so no lane forgets
+\* another's (OwedLanes.tla); this model is about one of them.
 \*
 \* Code it models:
 \*   crates/database/db/src/owed/turn.rs    turn, TurnReport (moved, failed, emptied, broke)

@@ -6,7 +6,7 @@ use integration_test::m;
 use integration_test::test_case::TestCase;
 use serde_json::json;
 
-use super::embed_support::{add_embedded_collection, model_embedded};
+use super::embed_support::{add_embedded_collection, model_embedded, vectors_written};
 use integration_test::actions::Request;
 use integration_test::scenario::Text;
 
@@ -22,6 +22,7 @@ fn a_filtered_query_scores_the_matching_articles_without_the_index() {
         actions.push(add_article_about(draft, &["rivers"], None));
     }
     actions.push(add_article_about("kept", &["rivers and engines"], None));
+    actions.push(vectors_written(None));
     let mut kept = ranked(
         KEPT,
         json!([{ "title": "kept", "sim": score([1.0, 1.0, 0.0]) }]),
@@ -49,6 +50,7 @@ fn requested_doc_ids_score_only_those_articles() {
             None,
             Some("asked"),
         ),
+        vectors_written(None),
         Request {
             request: Text::concat([
                 Text::from(r#"query { Article(order: {_alias: {sim: DESC}}, limit: 1, docID: [""#),

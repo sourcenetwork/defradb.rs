@@ -386,6 +386,13 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                 }
                 drop(systemstore);
 
+                if versions
+                    .iter()
+                    .any(|version| version.is_generated() && deleting.contains(&version.version_id))
+                {
+                    crate::chunk::embed::gone::ask_on_commit(txn, &db.remote_owed.requests)?;
+                }
+
                 let blockstore = txn.blockstore()?;
                 for version in versions
                     .iter()
