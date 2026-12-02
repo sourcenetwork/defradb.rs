@@ -6,16 +6,17 @@ use query::error::{QueryError, Result};
 use query::mutator::DerivedWrite;
 use query::prepared::{PreparedInputKind, PreparedInputRequest};
 use rapidhash::RapidHashSet;
-use schema::{CHUNK_HASH_FIELD, CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD};
+use schema::{CHUNK_HASH_FIELD, CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD};
 use storage::corekv::Store;
 
 use storage::keys::doc_id_index::DocRef;
 
-use crate::block::builder::{write_delete_block_with_inputs, write_document_blocks_with_inputs};
+use crate::block::builder::{build_document_blocks, insert_computed_blocks, BuildError};
 use crate::collection::Collection;
 use crate::event::emission::register_update_event_callback;
 use crate::write::autocommit::helpers::{register_created_doc, write_local_create};
 
+use super::remove::{remove, Removed};
 use super::{json, ChunkCollection, ChunkWrites};
 
 /// The chunk of `parent` holding `text`, not yet written.
@@ -45,8 +46,15 @@ where
 {
     // Take the short ID from the memo when there is one, so a retried attempt
     // gives the chunk the same ID, keys and blocks as the first try.
-    // Two chunk fields of one parent can hold the same text, so the key names the collection.
-    pub(super) async fn short_id(&self, chunks_col: u32, parent: &str, hash: &str) -> Result<u64> {
+    // The key names the collection and the commit: two fields can share a text,
+    // and a revert inside one transaction makes a chunk again under a new commit.
+    pub(super) async fn short_id(
+        &self,
+        chunks_col: u32,
+        parent: &str,
+        hash: &str,
+        source: &str,
+    ) -> Result<u64> {
         let draw = || async {
             self.db
                 .next_doc_short_id()
@@ -59,11 +67,13 @@ where
         let request = PreparedInputRequest::new(
             PreparedInputKind::Allocation,
             [
-                b"chunk-short-id-v2".as_slice(),
+                b"chunk-short-id-v3".as_slice(),
                 &chunks_col.to_be_bytes(),
                 parent.as_bytes(),
                 b"/",
                 hash.as_bytes(),
+                b"/",
+                source.as_bytes(),
             ]
             .concat(),
         );
@@ -77,6 +87,32 @@ where
         <[u8; 8]>::try_from(drawn.as_ref())
             .map(u64::from_be_bytes)
             .map_err(|_| QueryError::execution("invalid prepared chunk short ID"))
+    }
+
+    /// The commit a backup being imported names for this chunk, so it keeps its ID.
+    pub(super) fn imported_source(
+        &self,
+        target: &ChunkCollection,
+        parent: &str,
+        hash: &str,
+    ) -> Result<Option<cid::Cid>> {
+        let Some(inputs) = self.prepared_inputs else {
+            return Ok(None);
+        };
+        let request = crate::chunk::source::imported_source_request(
+            target.collection.resolved_root_id(),
+            parent,
+            hash,
+        );
+        inputs
+            .get(&request)
+            .map(|cid| {
+                std::str::from_utf8(&cid)
+                    .ok()
+                    .and_then(|cid| cid.parse().ok())
+                    .ok_or_else(|| QueryError::execution("invalid imported chunk sourceCID"))
+            })
+            .transpose()
     }
 
     /// The chunk of `parent` holding `text`, before its vectors.
@@ -155,8 +191,13 @@ where
         });
         let identity = DocRef::new(
             collection.resolved_root_id(),
-            self.short_id(collection.resolved_root_id(), parent, &hash)
-                .await?,
+            self.short_id(
+                collection.resolved_root_id(),
+                parent,
+                &hash,
+                &source_of(&doc),
+            )
+            .await?,
         );
         let blockstore = self.blockstore()?;
         let headstore = self.headstore()?;
@@ -177,7 +218,13 @@ where
                 .await?
             }
         }
-        let block = write_document_blocks_with_inputs(
+        let failed = |error: BuildError| {
+            error.into_query_error_in(&format!(
+                "failed to write chunk blocks on collection {}",
+                collection.name()
+            ))
+        };
+        let built = build_document_blocks(
             &blockstore,
             &headstore,
             &doc,
@@ -187,18 +234,16 @@ where
             encryption.as_ref(),
             // Unsigned, so every node builds the same blocks and DocID for a chunk.
             None,
-            None,
             self.db.kms().as_ref(),
             self.prepared_inputs,
             None,
         )
         .await
-        .map_err(|error| {
-            error.into_query_error_in(&format!(
-                "failed to write chunk blocks on collection {}",
-                collection.name()
-            ))
-        })?;
+        .map_err(failed)?;
+        insert_computed_blocks(&blockstore, &headstore, &built, None)
+            .await
+            .map_err(|error| failed(BuildError::Message(error)))?;
+        let block = built.block_result;
         let doc_id = register_created_doc(
             None,
             self.context,
@@ -244,59 +289,21 @@ where
         doc_short_id: u64,
     ) -> Result<Option<DerivedWrite>> {
         let collection = &target.collection;
-        let Some(doc_id) = crate::docid::map::get_doc_id(&target.systemstore, doc_short_id)
-            .await
-            .map_err(|e| QueryError::execution(e.to_string()))?
+        let Some(Removed {
+            doc_id,
+            block,
+            before,
+        }) = remove(
+            target,
+            &self.blockstore()?,
+            &self.headstore()?,
+            doc_short_id,
+        )
+        .await?
         else {
-            tracing::warn!(doc_short_id, chunks = %collection.name(), "chunk index names a document with no DocID");
             return Ok(None);
         };
-        let doc_id = DocID::from_string(&doc_id)
-            .map_err(|e| QueryError::execution(format!("invalid chunk DocID: {e}")))?;
-        let before = collection
-            .get_with_datastore(&target.datastore, doc_short_id, &doc_id)
-            .await
-            .map_err(|e| QueryError::execution(format!("chunk read failed: {e}")))?
-            .and_then(|doc| json(&doc));
-        let existed = collection
-            .delete_with_indexes(
-                &target.datastore,
-                &doc_id,
-                doc_short_id,
-                &target.index_manager,
-            )
-            .await
-            .map_err(|e| QueryError::execution(format!("chunk delete error: {e}")))?;
-        if !existed {
-            return Ok(None);
-        }
-        let blockstore = self.blockstore()?;
-        let headstore = self.headstore()?;
-        let block = write_delete_block_with_inputs(
-            &blockstore,
-            &headstore,
-            &doc_id.to_string(),
-            doc_short_id,
-            collection.version_id(),
-            self.context.signing(),
-            self.context.batch_session(),
-            self.prepared_inputs,
-            None,
-        )
-        .await
-        .map_err(|error| {
-            error.into_query_error_in(&format!(
-                "failed to write chunk delete block on collection {}",
-                collection.name()
-            ))
-        })?;
-        crate::docid::map::set_block_doc_id_mapping(
-            &target.systemstore,
-            &block.cid.to_string(),
-            &doc_id.to_string(),
-        )
-        .await
-        .map_err(|e| QueryError::execution(e.to_string()))?;
+        // Published like a create, so the delete follows the parent to its peers.
         self.publish(collection, &doc_id, block.cid, block.block.clone(), before)?;
         Ok(Some(DerivedWrite {
             collection_name: collection.name().to_string(),
@@ -347,4 +354,11 @@ where
             .headstore()
             .map_err(|e| QueryError::execution(format!("failed to get headstore: {e}")))
     }
+}
+
+fn source_of(doc: &Document) -> String {
+    doc.get(CHUNK_SOURCE_CID_FIELD)
+        .and_then(NormalValue::as_str)
+        .unwrap_or_default()
+        .to_string()
 }

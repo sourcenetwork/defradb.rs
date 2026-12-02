@@ -495,12 +495,19 @@ Within `_version`, `links` and `heads` can be selected several times under diffe
 
 On a field with `@index(vector: {dimensions: 3, hnsw: {metric: COSINE}})`, `User(order: {_alias: {sim: DESC}}, limit: k, offset: m)` with `sim: SIMILARITY(vector: {...})` returns the k nearest documents after skipping m, reading only those through the index (`@explain(type: execute)` shows a positive index-fetch count and k doc fetches; Go reports 1, defradb.rs the index entries the search read, see `defra.explain.execute.vector_index_fetches`). Updated vectors are re-ranked, deleted documents are excluded, and similarity ignores magnitude (`[10,0,0]` and `[1,0,0]` both score 1).
 
-# `defra.query.simple.similarity.filtered_vector_warning`: A non-empty filter exhausts a vector query
+# `defra.query.simple.similarity.filtered_vector_warning`: Exact scoring for top-level filtered similarity
 
 - **Parents:** ["go.query.simple.similarity"]
-- **Scenarios:** ["index::vector_fallback_warning::vector_index_warning_and_wrapped_filter_reports_warning"]
+- **Scenarios:** ["index::vector_fallback_warning::vector_index_warning_and_wrapped_filter_reports_warning", "index::vector_filter_scope::top_level_filter_uses_the_scalar_index", "index::vector_filter_scope::empty_filter_keeps_vector_routing", "index::vector_filter_scope::filter_warning_takes_precedence_over_missing_limit"]
 
-A similarity query with a non-empty scalar filter—including one wrapped in `_and`—does not use the vector index. It exhaustively scores the filter's matches and returns the `VECTOR_INDEX_UNUSED` warning with `reason: filter`. An empty filter selects every row and keeps vector routing.
+A top-level similarity query with a non-empty filter, including one wrapped in `_and`, skips the vector index. It scores all eligible matches exactly, using a scalar index for candidate selection when applicable, then applies similarity order and pagination. If a selected similarity field has a vector index, the response includes `VECTOR_INDEX_UNUSED` with that field and reason `filter`, even when the limit is omitted. An explicit `filter: {}` leaves an otherwise eligible query on the vector index.
+
+# `defra.query.simple.similarity.filtered_child_vector`: Filtered vector pages for one-to-many children
+
+- **Parents:** ["go.query.simple.similarity"]
+- **Scenarios:** ["index::vector_filter_scope::scalar_filtered_children_page_per_parent"]
+
+An eligible one-to-many child selection ordered by descending similarity can use the vector index with a scalar filter. The filter and parent relation determine which children count toward that parent's offset and limit. A child filter on a relation or a computed alias uses exact scoring. A child selection that skips the vector index does not emit `VECTOR_INDEX_UNUSED`.
 
 # `defra.query.simple.similarity.alias_under_combinator`: An alias condition under `_or` sees the scores
 
@@ -508,6 +515,13 @@ A similarity query with a non-empty scalar filter—including one wrapped in `_a
 - **Scenarios:** ["query::simple::with_similarity_or_alias::similarity_alias_under_or_keeps_rows_the_alias_matches"]
 
 `User(filter: {_or: [{status: {_eq: "public"}}, {_alias: {sim: {_gt: 0.9}}}]}) { name sim: SIMILARITY(vector: {...}) }` returns every document that is public or scores above 0.9. The whole filter is decided after the scores exist, so a document the alias branch matches is never dropped. The same holds under `_and` and `_not`.
+
+# `defra.query.simple.similarity.hnsw_small_index`: A small HNSW index ranks every live vector
+
+- **Parents:** ["go.query.simple.similarity"]
+- **Scenarios:** ["query::simple::with_similarity_hnsw_small_index::a_small_hnsw_index_finds_a_vector_added_second_among_duplicates", "query::simple::with_similarity_hnsw_small_index::a_small_hnsw_index_finds_a_vector_added_among_duplicates", "query::simple::with_similarity_hnsw_small_index::a_small_hnsw_index_finds_a_vector_added_after_duplicates"]
+
+When an HNSW index's recorded live nodes and deletion waste fit within its search breadth (`max(ef_search, k)`), a similarity query through it ranks every live, eligible vector by distance, including vectors its graph cannot reach, so repeated vectors cannot hide the nearest one. On `type User { name: String n: Int vector: [Float32!] @index(vector: {dimensions: 3, hnsw: {metric: COSINE}}) }` with 41 documents at `[0, 1, 0]` and one `near` at `[1, 0, 0]`, added second, 21st or last, `User(order: {_alias: {sim: DESC}}, limit: 1) { name sim: SIMILARITY(vector: {vector: [1, 0, 0]}) }` returns `near` with similarity 1. Go's pinned release returns a duplicate, with similarity 0, when `near` is added last.
 
 # `go.query.simple.select.fields`: Plain query returns every document with the selected fields
 
@@ -544,3 +558,31 @@ A scalar field declared with `@function(transform: "<lens-cid>")` is virtual: th
 - **Scenarios:** ["issues::t_3516::function_fields_require_registered_transforms_and_are_read_only"]
 
 Adding a collection whose function field names a Lens transform this node has not stored fails with `lens CID not found: <cid>`. Once the transform is registered, adding or updating a document with a function field in its input fails with `cannot write function field. Name: <field>`. Function fields are omitted from generated create and update inputs, but remain selectable in the object type.
+
+# `defra.query.variables.allowed-position`: Variable declarations fit every use
+
+- **Parents:** ["go.query.simple.filter"]
+- **Scenarios:** ["query.variable_positions.mistyped_variables_are_rejected", "query.variable_positions.doc_id_spellings_are_checked_as_doc_id", "query.variable_positions.compatible_variable_wrappers_are_accepted", "query.variable_positions.explicit_transaction_rejects_mistyped_query_variables", "query.variable_positions.explicit_transaction_rejects_mistyped_mutation_variables", "query.variable_positions.syntax_errors_keep_the_graphql_prefix", "query.variable_positions.directives_and_skipped_selections_are_checked"]
+
+Reported in [#3259](https://github.com/sourcenetwork/defradb.rs/issues/3259).
+
+A GraphQL variable's declared type must be compatible with every argument or
+nested input position where it is used, in queries, mutations, subscriptions,
+fragments and directives, even when its value is null or the selection is
+skipped. Validation finishes before any mutation root runs. A scalar
+declaration is not promoted to a list at a variable use. The `docIDs` and
+`_docIDs` spellings Rust accepts for `docID` are checked as `docID`, so
+`query($id: ID) { User(docIDs: $id) { name } }` fails the same way.
+For `subscription($id: ID) { User(docID: $id) { name age } }`, validation fails
+with `Variable "$id" of type "ID" used in position expecting type "[ID!]".`.
+Other mismatches use the same message with the variable name, declared type
+and expected type substituted, including list element nullability. A non-null
+variable may fill a nullable position. The variable-position rule permits a
+nullable variable with a default, including a null default, to fill its
+corresponding non-null position, as Go does. This does not bypass validation
+or coercion of the value itself.
+
+This also applies inside explicit transactions. Malformed GraphQL still reports
+`Syntax Error GraphQL` when the request contains variables. Rust reports the
+first variable-position mismatch; Go may report several. The Go baseline
+does not recognize the executable `@skip` directive.

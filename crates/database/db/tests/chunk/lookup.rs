@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use document::NormalValue;
+use document::{Document, NormalValue};
 use query::mutator::DocMutator;
 
 use super::sync::{article, body_of, book, setup, update_body, CHUNKS};
@@ -45,10 +45,20 @@ fn an_update_creates_a_chunk_another_parent_already_has() {
     .unwrap()
 }
 
+/// The chunk documents `db` stores, read after every commit.
+async fn stored_chunks(db: &db::DB<storage::RegolithStore>) -> Vec<Document> {
+    let read = db.new_txn(true).await.unwrap();
+    let chunks = db.get_collection(CHUNKS).unwrap().unwrap();
+    chunks
+        .get_all_with_datastore(&read.datastore().unwrap(), &read.systemstore().unwrap())
+        .await
+        .unwrap()
+}
+
 #[test]
-fn a_revert_after_many_edits_reuses_the_old_chunk() {
+fn many_edits_leave_only_the_current_chunk_and_a_revert_makes_it_again() {
     workers::block_on(async {
-        let (mutator, _db, _bus) = setup().await;
+        let (mutator, db, _bus) = setup().await;
         let first = "The first text of the article.";
         let created = mutator
             .create("Article", article("t", first))
@@ -56,28 +66,27 @@ fn a_revert_after_many_edits_reuses_the_old_chunk() {
             .unwrap();
         for edit in 0..20 {
             let text = format!("Edit {edit} of the article.");
-            assert_eq!(
-                update_body(&mutator, &created.doc_id, &text)
-                    .await
-                    .derived
-                    .len(),
-                1
-            );
+            let edited = update_body(&mutator, &created.doc_id, &text).await;
+            assert_eq!(edited.derived.len(), 2, "one delete and one create");
         }
 
         let back = update_body(&mutator, &created.doc_id, first).await;
-        let again = update_body(&mutator, &created.doc_id, "Edit 3 of the article.").await;
-        let fresh = update_body(&mutator, &created.doc_id, "A text never written before.").await;
 
-        assert!(back.derived.is_empty());
-        assert!(again.derived.is_empty());
-        assert_eq!(fresh.derived.len(), 1);
+        assert_eq!(back.derived.len(), 2);
+        let made = back.derived.iter().find(|write| write.document.is_some());
+        assert_ne!(made.unwrap().doc_id, created.derived[0].doc_id);
+        let stored = stored_chunks(&db).await;
+        assert_eq!(stored.len(), 1);
+        assert_eq!(
+            stored[0].get("text").and_then(NormalValue::as_str),
+            Some(first)
+        );
     })
     .unwrap()
 }
 
 #[test]
-fn an_explicit_transaction_reuses_an_old_chunk_after_many_edits() {
+fn an_explicit_transaction_sees_its_own_chunk_writes_after_many_edits() {
     workers::block_on(async {
         let (mutator, db, _bus) = setup().await;
         let first = "The first text of the article.";
@@ -99,13 +108,12 @@ fn an_explicit_transaction_reuses_an_old_chunk_after_many_edits() {
             Some(staged)
         );
 
-        let read = db.new_txn(true).await.unwrap();
-        let chunks = db.get_collection(CHUNKS).unwrap().unwrap();
-        let stored = chunks
-            .get_all_with_datastore(&read.datastore().unwrap(), &read.systemstore().unwrap())
-            .await
-            .unwrap();
-        assert_eq!(stored.len(), 22);
+        let stored = stored_chunks(&db).await;
+        assert_eq!(stored.len(), 1);
+        assert_eq!(
+            stored[0].get("text").and_then(NormalValue::as_str),
+            Some(staged)
+        );
     })
     .unwrap()
 }

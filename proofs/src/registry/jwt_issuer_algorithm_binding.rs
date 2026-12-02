@@ -14,7 +14,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_TokenBindsGenuineDid — alg/iss/sig bound to did(pubkey)",
         axis: Tla,
         anchor: "crates/building-blocks/identity token verification",
-        model_ref: "MC_Jwt_Green.cfg",
+        model_ref: "MC_Jwt_{Green,Red_NoAlgBinding,Red_NoIssBinding,Red_NoSig}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
