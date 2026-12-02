@@ -13,6 +13,9 @@ const TRAIN_DOCS: usize = 1_024;
 /// Wider than the graph the training documents build.
 const WIDE_PAGE: usize = 1_100;
 
+/// One wider than the 4096-candidate budget a routed search widens to.
+const WIDER_THAN_THE_BUDGET: usize = 4_097;
+
 const CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
 
 const DISKANN_SDL: &str = r#"
@@ -140,18 +143,41 @@ fn a_graph_only_page_the_graph_cannot_fill_stays_short() {
     run(integration_test::scenario_id!(), actions);
 }
 
-/// Before training every vector is in the exact staging set and nothing is
-/// pending, so a graph-only query finds what the default finds.
+/// A page wider than the candidate budget still searches the graph, at the
+/// budget, rather than handing the page to the collection.
 #[test]
 #[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
-fn a_graph_only_query_on_an_untrained_index_reads_every_vector() {
+fn a_graph_only_page_wider_than_the_budget_searches_the_graph() {
+    let mut actions = trained_with_a_pending_write();
+    actions.push(nearest(
+        ", includePending: false",
+        WIDER_THAN_THE_BUDGET,
+        m::all(json!([m::not(holds("pending-near")), holds("graph-near")])),
+    ));
+    run(integration_test::scenario_id!(), actions);
+}
+
+/// Before training every vector is in the exact staging set and nothing is
+/// pending, so a graph-only query misses nothing the default finds: it reads
+/// every vector, and the collection still tops the page up with a document
+/// that has none.
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+fn a_graph_only_query_on_an_untrained_index_misses_no_document() {
+    let page = json!([
+        graph_near(),
+        { "name": "far", "sim": m::similarity_score("COSINE", json!([0.0, 1.0]), json!([1, 0])) },
+        { "name": "novec", "sim": Value::Null },
+    ]);
     run(
         integration_test::scenario_id!(),
         vec![
             collection(DISKANN_SDL),
             add("graph-near", json!([0.9, 0.1])),
             add("far", json!([0.0, 1.0])),
-            nearest(", includePending: false", 1, json!([graph_near()])),
+            add("novec", Value::Null),
+            nearest("", 3, page.clone()),
+            nearest(", includePending: false", 3, page),
         ],
     );
 }
@@ -192,6 +218,7 @@ fn a_graph_only_query_on_an_index_without_pending_writes_is_unchanged() {
     let both = json!([
         graph_near(),
         { "name": "far", "sim": m::similarity_score("COSINE", json!([0.0, 1.0]), json!([1, 0])) },
+        { "name": "novec", "sim": Value::Null },
     ]);
     run(
         integration_test::scenario_id!(),
@@ -201,6 +228,8 @@ fn a_graph_only_query_on_an_index_without_pending_writes_is_unchanged() {
             ),
             add("graph-near", json!([0.9, 0.1])),
             add("far", json!([0.0, 1.0])),
+            // No vector, so only the collection fallback finds it.
+            add("novec", Value::Null),
             nearest(", includePending: false", 5, both.clone()),
             Request {
                 request: "query { User(order: {_alias: {sim: DESC}}) { name sim: SIMILARITY(vector: {vector: [1, 0], includePending: false}) } }".into(),
