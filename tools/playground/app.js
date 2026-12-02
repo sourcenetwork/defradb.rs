@@ -265,6 +265,7 @@ async function loadWasm() {
     const collections = await collectionsForWasm();
     if (!collections.length && els.schemaEditor.value.trim()) {
       await applyWasmSchema();
+      renderCollections(await collectionsForWasm());
     } else {
       renderCollections(collections);
     }
