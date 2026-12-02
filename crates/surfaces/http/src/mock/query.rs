@@ -25,6 +25,8 @@ pub struct MockQueryExecutor {
     truncated: Arc<Atom<Vec<TruncateCall>>>,
     /// The NAC relationships added, oldest first.
     nac_relationships: Arc<Atom<Vec<NacRelationship>>>,
+    /// The identity each executed request acted as, oldest first.
+    callers: Arc<Atom<Vec<Option<identity::Did>>>>,
 }
 
 /// Mock executor for testing error paths. Schema errors are optional.
@@ -124,6 +126,7 @@ impl MockQueryExecutor {
             schema_sdl: schema.into(),
             truncated: Arc::default(),
             nac_relationships: Arc::default(),
+            callers: Arc::default(),
         }
     }
 
@@ -135,6 +138,11 @@ impl MockQueryExecutor {
     /// The NAC relationships added, oldest first.
     pub fn nac_relationships(&self) -> Vec<NacRelationship> {
         self.nac_relationships.load_clone()
+    }
+
+    /// The identity each executed request acted as, oldest first.
+    pub fn callers(&self) -> Vec<Option<identity::Did>> {
+        self.callers.load_clone()
     }
 }
 
@@ -220,6 +228,9 @@ impl QueryExecutor for MockQueryExecutor {
     }
 
     async fn execute(&self, request: QueryRequest) -> QueryResponse {
+        crate::mock::update_vec(&self.callers, |callers| {
+            callers.push(request.identity.clone())
+        });
         let query = request.query.to_lowercase();
 
         if query.contains("users") {

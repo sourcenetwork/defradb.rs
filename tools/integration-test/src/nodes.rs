@@ -46,8 +46,6 @@ pub struct NodeSpec {
     /// Development mode; `None` turns it on, as Go's harness starts every
     /// node with `EnableDevelopment`.
     pub development: Option<bool>,
-    /// The identity the query runner uses when a request carries none.
-    pub default_identity: Option<u64>,
     /// The node's admission limits, if not the defaults.
     pub admission: Option<crate::actions::AdmissionSpec>,
     /// The node's initial-replay pacing, if not the default.
@@ -571,11 +569,6 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
         };
     }
     builder = builder.with_development(spec.development.unwrap_or(true));
-    if let Some(seed) = spec.default_identity {
-        let did = identity::Did::new(crate::scenario::identity::did(seed))
-            .map_err(|error| crate::Error::operation(error.to_string()))?;
-        builder = builder.with_default_identity(did);
-    }
     let node = workers::block_on(builder.build())
         .expect("run builder")
         .map_err(|error| crate::Error::operation(error.to_string()))?;

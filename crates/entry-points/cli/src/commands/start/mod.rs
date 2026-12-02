@@ -122,11 +122,11 @@ pub struct StartArgs {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub at_rest_encryption: Option<bool>,
 
-    /// Hex formatted private key used to authenticate with ACP.
+    /// Private key used to authenticate with ACP: hex, its type read by its
+    /// length, or `<type>:<hex>` for any type (`secp256r1:<hex>`).
     ///
-    /// The key type is auto-detected from the key length:
-    /// - 64 bytes (128 hex chars) -> Ed25519
-    /// - 32 bytes (64 hex chars) -> secp256k1
+    /// Hex is a bare key (64 bytes -> Ed25519, 32 bytes -> secp256k1) or a
+    /// typed key as `defradb keyring get` prints it.
     #[arg(short = 'i', long)]
     pub identity: Option<String>,
 
@@ -497,27 +497,13 @@ impl StartArgs {
         )))
     }
 
-    /// Build an identity from a hex private key, choosing the key type by
-    /// length: 64 bytes is ed25519 (seed + public key), 32 is secp256k1.
+    /// Build an identity from an `--identity` value
+    /// ([`stored_identity::from_hex`](crate::commands::stored_identity::from_hex)):
+    /// a bare hex key is typed by its length, 64 bytes ed25519 (seed + public
+    /// key) and 32 secp256k1.
     fn identity_from_hex(hex_key: &str) -> Result<identity::RawIdentity> {
-        let hex_str = hex_key.strip_prefix("0x").unwrap_or(hex_key);
-        let key_bytes = hex::decode(hex_str)
-            .map_err(|e| Error::InvalidIdentity(format!("invalid hex in identity key: {}", e)))?;
-
-        let key_type = match key_bytes.len() {
-            64 => identity::IdentityKeyType::Ed25519,
-            32 => identity::IdentityKeyType::Secp256k1,
-            n => {
-                return Err(Error::InvalidIdentity(format!(
-                    "invalid key length {} bytes: expected 64 (ed25519) or 32 (secp256k1)",
-                    n
-                )));
-            }
-        };
-
-        Ok(identity::RawIdentity::from_identity_key_type(
-            key_type, &key_bytes,
-        )?)
+        let key = crate::commands::stored_identity::from_hex(hex_key)?;
+        crate::commands::client::raw_identity_from_key_bytes("--identity", &key)
     }
 
     /// Apply start command flags to config

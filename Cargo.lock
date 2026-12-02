@@ -7082,6 +7082,7 @@ version = "0.5.0"
 dependencies = [
  "async-trait",
  "bytes",
+ "crypto",
  "edge",
  "futures",
  "identity",

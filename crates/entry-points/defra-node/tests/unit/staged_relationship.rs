@@ -334,12 +334,12 @@ impl VeraProvider for Remote {
     fn caller_of_delegation(
         &self,
         token: &str,
-    ) -> Option<Result<acp::AuthenticatedCaller, ProviderError>> {
+    ) -> Option<Result<identity::auth::Caller, ProviderError>> {
         if self.unverifying.load(Ordering::SeqCst) {
             return None;
         }
         let did = token.strip_prefix("delegation:")?;
-        Some(Ok(acp::AuthenticatedCaller {
+        Some(Ok(identity::auth::Caller {
             did: identity::Did::new(did).expect("fixture DID"),
             expires_at: u64::MAX,
         }))

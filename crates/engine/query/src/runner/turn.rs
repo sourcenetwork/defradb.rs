@@ -126,7 +126,7 @@ where
         let inputs = PreparedInputMemo::default();
         // Inputs are fetched as the identity acting in the request, the one
         // its runs act as, not the transaction's.
-        let acting = self.for_caller(self.resolve_identity(request.identity.clone()).as_ref());
+        let acting = self.for_caller(request.identity.as_ref());
         let context = acting.context();
         loop {
             if !request.context.authorization_valid_now() {
@@ -445,7 +445,7 @@ where
         };
         let this = bypassed.as_ref().unwrap_or(self);
 
-        let identity = self.resolve_identity(request.identity);
+        let identity = request.identity;
         let mut warnings: Vec<GqlWarning> = Vec::new();
 
         let scoped_acp =

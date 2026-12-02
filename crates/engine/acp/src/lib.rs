@@ -75,8 +75,8 @@ pub use auth_error::normalize_auth_error;
 pub use commit_registrations::{CommitRegistration, CommitRegistrations};
 pub use create_decision::{authorize_create, authorize_create_through, CreateCheck};
 pub use dac::{
-    bound_to_request, with_request_bearer, ActorRelationshipObservation, AuthenticatedCaller,
-    DocumentACP, DocumentRelationship, ObjectChangeListener, OwedRefusalListener,
+    bound_to_request, with_request_bearer, ActorRelationshipObservation, DocumentACP,
+    DocumentRelationship, ObjectChangeListener, OwedRefusalListener,
 };
 pub use delegation_audience::DelegationAudience;
 pub use delegation_window::{DelegationWindow, WindowRefusal, CLOCK_SKEW_ALLOWANCE};
