@@ -69,6 +69,22 @@ impl PendingDagLease {
         })
     }
 
+    /// The fetch gave its slot back before any network attempt because its
+    /// source peer had no permit free. It did not fail, so the dispatch that
+    /// started it does not count and the root is due again at once: the clock
+    /// dispatches it with the next permit that peer frees. Charging a backoff
+    /// here would leave a root waiting seconds behind permits that free in
+    /// milliseconds, and would bring its rotation closer.
+    pub(crate) fn return_contended(&self) {
+        let now = crate::rt::time::Instant::now();
+        self.pending.update(|pending| {
+            if let Some(dag) = pending.get_mut(&self.root_cid) {
+                dag.dispatches = dag.dispatches.saturating_sub(1);
+                dag.next_retry_at = now;
+            }
+        });
+    }
+
     /// The fetch attempt ended and gave its slot back: the root is due again
     /// one backoff from now, so roots that waited during the attempt go first.
     /// An attempt `preempted` at its quantum while still making progress is
