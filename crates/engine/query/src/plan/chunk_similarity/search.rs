@@ -3,11 +3,11 @@
 use async_trait::async_trait;
 use defra_core::thread_bounds::MaybeSendSync;
 use document::Document;
-use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
+use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use tracing::debug;
 
 use super::best::{best_per_parent, top_with_ties};
-use super::listed::{drain, Held};
+use super::listed::{drain, rest_of, Held, Rest};
 use super::target::{ChunkTarget, Reads};
 use super::widen::{Candidates, GaveUp, Widened, Widening};
 use crate::error::Result;
@@ -26,6 +26,8 @@ pub(crate) enum Searched {
     /// The search gave up before naming `k` parents, keeping what it learned.
     Exhausted {
         gave_up: GaveUp,
+        /// The stored chunks the index did not return, when they are known.
+        rest: Option<Rest>,
         known: RapidHashMap<String, Known>,
     },
 }
@@ -35,6 +37,13 @@ pub(crate) struct Known {
     pub parent: Document,
     pub listed: RapidHashSet<String>,
     pub held: RapidHashMap<String, Held>,
+}
+
+impl Known {
+    /// The best listed chunk the index returned for this parent.
+    pub(crate) fn returned_best(&self) -> Option<f64> {
+        self.held.values().map(|held| held.best).reduce(f64::max)
+    }
 }
 
 /// A finished search, with what it cost.
@@ -72,6 +81,7 @@ impl ChunkSearch<'_> {
             best: Vec::new(),
             held: RapidHashMap::new(),
             reads: Reads::default(),
+            seen: RapidHashSet::new(),
             dropped: Dropped::default(),
         };
         let Widened { searches, gave_up } = Widening {
@@ -83,13 +93,25 @@ impl ChunkSearch<'_> {
         }
         .run(&mut found)
         .await?;
-        let reads = found.reads;
+        let mut reads = std::mem::take(&mut found.reads);
         let searched = match gave_up {
             None => Searched::Ranked(found.ranked()),
-            Some(gave_up) => Searched::Exhausted {
-                gave_up,
-                known: found.known(),
-            },
+            Some(gave_up) => {
+                // An index can miss a chunk or hold no entry for it, so only the collection knows the rest.
+                let mut rest = match gave_up {
+                    GaveUp::Budget => None,
+                    _ => rest_of(self.fetcher, self.target, &found.seen, &mut reads).await?,
+                };
+                let known = found.known();
+                if let Some(rest) = &mut rest {
+                    rest.refused = found.decided.into_keys().collect();
+                }
+                Searched::Exhausted {
+                    gave_up,
+                    rest,
+                    known,
+                }
+            }
         };
         Ok(Search {
             searched,
@@ -118,6 +140,8 @@ struct Found<'a, C> {
     best: Vec<(String, f64)>,
     held: RapidHashMap<String, RapidHashMap<String, Held>>,
     reads: Reads,
+    /// Every chunk the index returned.
+    seen: RapidHashSet<u64>,
     dropped: Dropped,
 }
 
@@ -132,8 +156,8 @@ where
             .collect()
     }
 
-    fn known(mut self) -> RapidHashMap<String, Known> {
-        self.parents
+    fn known(&mut self) -> RapidHashMap<String, Known> {
+        std::mem::take(&mut self.parents)
             .into_iter()
             .filter_map(|(id, parent)| {
                 let listed = self.decided.remove(&id).flatten()?;
@@ -211,6 +235,7 @@ where
 {
     async fn take(&mut self, fresh: &[u64]) -> Result<usize> {
         let target = self.search.target;
+        self.seen.extend(fresh);
         let chunks = self.read_chunks(fresh).await?;
         self.decide_parents(&chunks).await?;
         for chunk in &chunks {

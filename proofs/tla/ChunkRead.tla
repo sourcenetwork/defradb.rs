@@ -22,15 +22,24 @@
 \* article has no read rules, the route reads the nearest chunks first, a few
 \* at a time, and widens until one is honest, of a live article, and used by
 \* its current text. That picks the article, and its score is the best such
-\* chunk the index returned; no other chunk is read. The index here is exact,
-\* nearest first, so that is its best current chunk; what an approximate index
-\* can miss is ChunkSimilarity.lean's job. When the page needs more articles
+\* chunk the index returned; no other chunk is read. An exact index returns the
+\* nearest chunks first, so that is its best current chunk; how an approximate
+\* index ranks is ChunkSimilarity.lean's job. When the page needs more articles
 \* than the index names, the route gives up and the fallback scores the
-\* article from its current chunks, every copy of each hash counted, the
-\* copies the route held included. The route checks no grant, so an article with read rules, or a chunk collection with
-\* an app check of its own, is never routed: like an index that runs out, it
-\* is scored from its current chunks, after its access check. A chunk its own
-\* app check refuses never adds to a score.
+\* article. What the index returned is not every stored chunk. An index can miss
+\* one it holds: it searches only some of its lists, or its graph walk can't
+\* reach it. And it can hold no entry for one that still scores: a cosine index
+\* leaves out a vector with no usable direction. So the fallback asks the chunk
+\* collection itself, not the vector index, which stored chunks the route was
+\* not given. The list of those must fit a bound. When it does, the article
+\* scores the best of the copies the route held and its current chunks on that
+\* list, and no chunk is read twice. When it doesn't, or when the route gave up
+\* at its budget and never asked, the fallback scores the article from its
+\* current chunks, every copy of each hash counted, the copies the route held
+\* included. The route checks no grant, so
+\* an article with read rules, or a chunk collection with an app check of its
+\* own, is never routed: it is scored from its current chunks, after its
+\* access check. A chunk its own app check refuses never adds to a score.
 \*
 \* A peer may also ask this node for a chunk's block. A chunk can arrive before
 \* its article, and an article this node has never seen counts as public under
@@ -92,8 +101,15 @@
 \*   crates/engine/query/src/plan/chunk_similarity/widen.rs Widening::run (nearest first, widening)
 \*   crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::run, Found::take (the checks per
 \*                                          chunk, the score from the chunks the index returned)
-\*   crates/engine/query/src/plan/chunk_similarity/routed.rs ChunkSimilarityScanNode::score_fallback_page (the
-\*                                          exhaustive fallback, keeping the copies the route held)
+\*   crates/engine/query/src/plan/chunk_similarity/routed.rs ChunkSimilarityScanNode::score_fallback_page, scoring (the
+\*                                          fallback: the copies the route held and the chunks on the
+\*                                          list of the rest, or every current chunk without a list)
+\*   crates/engine/query/src/plan/chunk_similarity/search.rs Known::returned_best, Searched::Exhausted (rest)
+\*   crates/engine/query/src/plan/chunk_similarity/listed.rs rest_of (the stored chunks the route was not
+\*                                          given, or no list when they don't fit)
+\*   crates/database/db/src/read/index_entries.rs   entries_outside (the list, read from the chunk collection's index)
+\*   crates/database/db/src/index/vector/index.rs   VectorIndex::vector_of (a vector with no usable direction
+\*                                          gets no entry)
 \*   crates/engine/query/src/plan/chunk_similarity/node.rs ChunkSimilarityNode::score_page (no route)
 \*   crates/engine/query/src/plan/chunk_similarity/listed.rs best_scores, Held (every copy of a hash counts,
 \*                                          for a page of articles at once)
@@ -115,7 +131,13 @@ CONSTANTS
   CheckDelegationScope, \* TRUE: a delegation is checked against the collection of the block (the guard)
   RouteChecksList, \* TRUE: the similarity route ranks only by chunks the current text uses (the guard)
   RouteOnlyUnruled, \* TRUE: an article with read rules is never routed (the guard)
-  HeldKeepsBest  \* TRUE: the fallback keeps every copy of a hash the route held, not the last one read (the guard)
+  HeldKeepsBest, \* TRUE: the fallback keeps every copy of a hash the route held, not the last one read (the guard)
+  RestFrom,      \* what lists the chunks the route was not given: "stored" (the guard: the chunk collection),
+                 \* "index" (the vector index's own entries) or "none" (nothing, a short answer is everything)
+  WholeRest,     \* TRUE: a list that did not fit is not used (the guard)
+  RestCap,       \* how many chunks the list holds, at most
+  MayMiss,       \* TRUE: the index may leave one of its chunks out of a query's answers
+  MayOmit        \* TRUE: the index may hold no entry for one of the stored chunks
 
 \* Writers edit at least once.
 ASSUME MaxEdits \in Nat \ {0}
@@ -132,8 +154,12 @@ ASSUME CheckOwnApp \in BOOLEAN
 ASSUME CheckDelegationScope \in BOOLEAN
 \* And the similarity route's two switches.
 ASSUME RouteChecksList \in BOOLEAN /\ RouteOnlyUnruled \in BOOLEAN
-\* And the fallback's switch.
-ASSUME HeldKeepsBest \in BOOLEAN
+\* And the fallback's switches.
+ASSUME HeldKeepsBest \in BOOLEAN /\ RestFrom \in {"stored", "index", "none"}
+\* And the list's bound, and whether a list that did not fit is dropped.
+ASSUME WholeRest \in BOOLEAN /\ RestCap \in Nat
+\* And whether the index may miss a chunk, or hold no entry for one.
+ASSUME MayMiss \in BOOLEAN /\ MayOmit \in BOOLEAN
 
 \* The collections a block can be in, and a delegation bound to: the article's or its chunk collection.
 Collections == {"parent", "chunk"}
@@ -194,16 +220,18 @@ VARIABLES
   scopeLeaked, \* whether a delegated peer ever got a key its delegation doesn't cover
   kind,     \* what the current query asks: "chunks", or "similar" for a ranking
   width,    \* how many of the nearest chunks the route has read
+  missed,   \* the stored chunks the index leaves out of this query's answers
+  unindexed, \* the stored chunks the index holds no entry for
   ranked,   \* the article's score in the last ranking, 0 when it was not ranked
   ruled     \* whether the article or its chunk collection has read rules; it never changes
 
 \* All the variables, for stuttering steps.
 vars == <<text, merged, deleted, granted, stored, edits, phase, snap, memo, result, leaked, resolved, ownApp, scopeLeaked,
-          kind, width, ranked, ruled>>
+          kind, width, missed, unindexed, ranked, ruled>>
 
 \* What a ranking step leaves alone.
 rankVars == <<text, merged, deleted, granted, stored, edits, snap, memo, result, leaked, resolved, ownApp, scopeLeaked,
-              kind, ruled>>
+              kind, missed, unindexed, ruled>>
 
 \* The chunks an honest write of text t stores.
 HonestChunks(t) == {[hash |-> h, honest |-> TRUE, copy |-> 1] : h \in ChunksOf(t)}
@@ -234,10 +262,32 @@ ServeAllowed ==
   /\ CheckMerged => merged                           \* the guard: the owner is known
   /\ (resolved /\ merged) => granted                 \* a known article's rules apply
 
-\* The nearest `w` chunks in the snapshot's index, nearest first. Chunks that
+\* The chunks the index's answers can hold: those with an entry, less any it misses.
+Reached == snap.stored \ (missed \cup unindexed)
+
+\* The nearest `w` chunks the index answers with, nearest first. Chunks that
 \* tie are read together.
-Prefix(w) == {c \in snap.stored :
-                Cardinality({e \in snap.stored : Score(e) > Score(c)}) < w}
+Prefix(w) == {c \in Reached :
+                Cardinality({e \in Reached : Score(e) > Score(c)}) < w}
+
+\* Whether the index came up short: asked for more, it got fewer.
+RanOut == width >= Cardinality(Reached)
+
+\* The stored chunks the route was not given, as its list is made. The guard
+\* lists them from the chunk collection. Listing the index's own entries can't
+\* see a chunk with no entry, and listing nothing takes a short answer for everything.
+Rest ==
+  CASE RestFrom = "stored" -> snap.stored \ Prefix(width)                   \* every stored chunk but those returned
+    [] RestFrom = "index"  -> (snap.stored \ unindexed) \ Prefix(width)     \* only what the index holds
+    [] RestFrom = "none"   -> {}                                            \* nothing
+
+\* The lists the fallback may score from. With the guard that is the whole rest
+\* when it fits, and none when it doesn't. Without it, whatever part fitted.
+RestLists ==
+  IF WholeRest
+  THEN IF Cardinality(Rest) <= RestCap THEN {Rest} ELSE {}   \* all of it or no list
+  ELSE {l \in SUBSET Rest :                                  \* a part as large as fits
+          Cardinality(l) = IF Cardinality(Rest) <= RestCap THEN Cardinality(Rest) ELSE RestCap}
 
 \* Whether the ranking may use the route: with the guard, only without read rules.
 Routes == RouteOnlyUnruled => ~ruled
@@ -254,13 +304,16 @@ Accepted(S) ==
   IN {c \in S : HashOK(c) /\ live /\ OwnAppOK                \* honest, live, own app check
                 /\ (RouteChecksList => c.hash \in ChunksOf(snap.text))}  \* with the guard, listed
 
-\* The exhaustive answer: the best of the article's current, honest chunks, or 0
-\* when the article may not show or its chunks' own app check refuses them.
-Exhaustive ==
+\* The answer over the stored chunks S: the best of the article's current, honest
+\* ones, or 0 when the article may not show or its chunks' own app check refuses them.
+BestOf(S) ==
   LET d == Decide(snap)                                   \* the same decision
   IN IF d.ok /\ OwnAppOK                                  \* the article and its chunks may show
-     THEN Max({Score(c) : c \in {e \in snap.stored : HashOK(e) /\ e.hash \in d.hashes}})
+     THEN Max({Score(c) : c \in {e \in S : HashOK(e) /\ e.hash \in d.hashes}})
      ELSE 0
+
+\* The exhaustive answer: the best over every stored chunk.
+Exhaustive == BestOf(snap.stored)
 
 \* The type of every variable.
 TypeOK ==
@@ -279,6 +332,8 @@ TypeOK ==
   /\ scopeLeaked \in BOOLEAN                          \* an out of scope key went out
   /\ kind \in {"chunks", "similar"}                   \* a query kind
   /\ width \in Nat                                    \* chunks read so far
+  /\ missed \subseteq Stored                           \* chunks left out
+  /\ unindexed \subseteq Stored                        \* chunks with no entry
   /\ ranked \in 0..7                                  \* a score, or 0
   /\ ruled \in BOOLEAN                                \* read rules or none
 
@@ -301,6 +356,8 @@ Init ==
   /\ scopeLeaked = FALSE                   \* no delegated key went out yet
   /\ kind = "chunks"                       \* any kind before a query
   /\ width = 1                             \* the route starts with one chunk
+  /\ missed = {}                           \* nothing left out
+  /\ unindexed = {}                        \* every chunk has an entry
   /\ ranked = 0                            \* nothing ranked
   /\ ruled \in BOOLEAN                     \* the article has read rules, or not
 
@@ -310,32 +367,32 @@ Edit(t) ==
   /\ ~deleted /\ edits < MaxEdits                   \* live, edits left
   /\ text' = t                                      \* the new text
   /\ edits' = edits + 1                             \* one more edit
-  /\ UNCHANGED <<scopeLeaked, merged, deleted, granted, stored, phase, snap, memo, result, leaked, resolved, ownApp, kind, width, ranked, ruled>>
+  /\ UNCHANGED <<scopeLeaked, merged, deleted, granted, stored, phase, snap, memo, result, leaked, resolved, ownApp, kind, width, missed, unindexed, ranked, ruled>>
 
 \* The chunks of the current text arrive and are stored.
 ChunksArrive ==
   /\ ~(HonestChunks(text) \subseteq stored)         \* some are still missing
   /\ stored' = stored \cup HonestChunks(text)       \* now they are all here
-  /\ UNCHANGED <<scopeLeaked, text, merged, deleted, granted, edits, phase, snap, memo, result, leaked, resolved, ownApp, kind, width, ranked, ruled>>
+  /\ UNCHANGED <<scopeLeaked, text, merged, deleted, granted, edits, phase, snap, memo, result, leaked, resolved, ownApp, kind, width, missed, unindexed, ranked, ruled>>
 
 \* A writer deletes the article. Its chunks stay stored.
 Delete ==
   /\ ~deleted                                       \* not yet deleted
   /\ deleted' = TRUE                                \* now deleted
-  /\ UNCHANGED <<scopeLeaked, merged, text, granted, stored, edits, phase, snap, memo, result, leaked, resolved, ownApp, kind, width, ranked, ruled>>
+  /\ UNCHANGED <<scopeLeaked, merged, text, granted, stored, edits, phase, snap, memo, result, leaked, resolved, ownApp, kind, width, missed, unindexed, ranked, ruled>>
 
 \* The owner revokes the reader's access.
 Revoke ==
   /\ ruled /\ granted                               \* rules to revoke under, still granted
   /\ granted' = FALSE                               \* now revoked
-  /\ UNCHANGED <<scopeLeaked, merged, text, deleted, stored, edits, phase, snap, memo, result, leaked, resolved, ownApp, kind, width, ranked, ruled>>
+  /\ UNCHANGED <<scopeLeaked, merged, text, deleted, stored, edits, phase, snap, memo, result, leaked, resolved, ownApp, kind, width, missed, unindexed, ranked, ruled>>
 
 \* A chunk that claims hash h but holds other text reaches the store by some
 \* route that skipped the write guard.
 Plant(h) ==
   /\ \A c \in stored : c.honest                     \* one forged chunk is enough to show the check
   /\ stored' = stored \cup {[hash |-> h, honest |-> FALSE, copy |-> 1]}  \* the forged chunk
-  /\ UNCHANGED <<scopeLeaked, merged, text, deleted, granted, edits, phase, snap, memo, result, leaked, resolved, ownApp, kind, width, ranked, ruled>>
+  /\ UNCHANGED <<scopeLeaked, merged, text, deleted, granted, edits, phase, snap, memo, result, leaked, resolved, ownApp, kind, width, missed, unindexed, ranked, ruled>>
 
 \* A peer that embeds differently writes the same text, so hash h of the
 \* current text gets a second honest copy with its own vector.
@@ -344,14 +401,14 @@ Reembed(h) ==
   /\ [hash |-> h, honest |-> TRUE, copy |-> 1] \in stored          \* whose first copy is here
   /\ \A c \in stored : c.copy = 1                                  \* one second copy is enough
   /\ stored' = stored \cup {[hash |-> h, honest |-> TRUE, copy |-> 2]}  \* and now a second one
-  /\ UNCHANGED <<scopeLeaked, merged, text, deleted, granted, edits, phase, snap, memo, result, leaked, resolved, ownApp, kind, width, ranked, ruled>>
+  /\ UNCHANGED <<scopeLeaked, merged, text, deleted, granted, edits, phase, snap, memo, result, leaked, resolved, ownApp, kind, width, missed, unindexed, ranked, ruled>>
 
 \* The chunk collection's own app check starts refusing the reader. Such a
 \* check is a read rule, so it exists only where `ruled` holds.
 AppRefuse ==
   /\ ruled /\ ownApp                               \* a rule that still passes
   /\ ownApp' = FALSE                               \* refusing now
-  /\ UNCHANGED <<scopeLeaked, text, merged, deleted, granted, stored, edits, phase, snap, memo, result, leaked, resolved, kind, width, ranked, ruled>>
+  /\ UNCHANGED <<scopeLeaked, text, merged, deleted, granted, stored, edits, phase, snap, memo, result, leaked, resolved, kind, width, missed, unindexed, ranked, ruled>>
 
 \* A query of kind k starts: it takes its snapshot, and with the guard forgets
 \* old decisions.
@@ -363,6 +420,12 @@ Start(k) ==
   /\ memo' = IF MemoPerQuery THEN NoDecision ELSE memo  \* the guard: a fresh gate
   /\ result' = {}                                   \* nothing shown yet
   /\ width' = 1                                     \* the route reads one chunk first
+  /\ missed' \in IF MayMiss /\ k = "similar" /\ stored # {}
+                 THEN {{c} : c \in {e \in stored : e.honest}}   \* the index leaves one honest chunk out,
+                 ELSE {{}}                          \* or none
+  /\ unindexed' \in IF MayOmit /\ k = "similar" /\ stored # {}
+                    THEN {{c} : c \in {e \in stored : e.honest}}  \* one honest chunk has no entry,
+                    ELSE {{}}                       \* or all have one
   /\ ranked' = 0                                    \* nothing ranked yet
   /\ UNCHANGED <<scopeLeaked, text, merged, deleted, granted, stored, edits, leaked, resolved, ownApp, ruled>>
 
@@ -375,7 +438,7 @@ Answer ==
              HashOK(c) /\ d.ok /\ CutOK(c, d)      \* pass every check on the article
              /\ (CheckOwnApp => snap.ownApp)}       \* and, with the guard, the own app check
   /\ phase' = "done"                                \* the query has answered
-  /\ UNCHANGED <<scopeLeaked, text, merged, deleted, granted, stored, edits, snap, leaked, resolved, ownApp, kind, width, ranked, ruled>>
+  /\ UNCHANGED <<scopeLeaked, text, merged, deleted, granted, stored, edits, snap, leaked, resolved, ownApp, kind, width, missed, unindexed, ranked, ruled>>
 
 \* The route finds no chunk it may rank by among the nearest `width`, and the
 \* index holds more, so it reads twice as many.
@@ -383,14 +446,18 @@ Widen ==
   /\ phase = "reading" /\ kind = "similar"          \* a ranking is running
   /\ Routes                                         \* that may use the route
   /\ Accepted(Prefix(width)) = {}                   \* nothing to rank by yet
-  /\ width < Cardinality(snap.stored)                \* the index has more
+  /\ ~RanOut                                        \* the index has not come up short
   /\ width' = width * 2                              \* read twice as many
   /\ UNCHANGED <<rankVars, phase, ranked>>
 
 \* The route found a chunk it may rank by: the article is picked, and its
-\* score is the best chunk it may rank by among those the index returned.
+\* score is the best chunk it may rank by among those the index returned. Such
+\* an answer may lack a chunk the index missed or never held
+\* (`returned_never_above_true`), so only an index that answers with every chunk
+\* is held to the article's best chunk here.
 RankRouted ==
   /\ phase = "reading" /\ kind = "similar"          \* a ranking is running
+  /\ missed = {} /\ unindexed = {}                  \* by an index that left nothing out
   /\ Routes                                         \* that may use the route
   /\ Accepted(Prefix(width)) # {}                   \* something to rank by
   /\ ranked' = Max({Score(c) : c \in Accepted(Prefix(width))})  \* the best chunk returned
@@ -398,10 +465,12 @@ RankRouted ==
   /\ UNCHANGED <<rankVars, width>>
 
 \* The route found the article, but the page needs more articles than the
-\* index names, so it gives up and the fallback scores this one from the
-\* copies the route held and its other current chunks, read again. With the
-\* guard every copy of each hash counts. Without it, the route holds one score
-\* per hash, the last copy it read, and the fallback skips reading a held hash.
+\* index names, so it gives up and the fallback scores this one. With the
+\* guard the route holds every copy of each hash it read. Without it, it holds
+\* one score per hash, the last copy it read, and the fallback skips reading a
+\* held hash. With a list of the rest, the answer is the best of the held copies
+\* and the article's current chunks on the list, and no chunk is read twice.
+\* Without a list the fallback also reads the article's other current chunks.
 RankShort ==
   /\ phase = "reading" /\ kind = "similar"          \* a ranking is running
   /\ Routes                                         \* that may use the route
@@ -412,21 +481,37 @@ RankShort ==
          held == {c.hash : c \in read} \cap ChunksOf(snap.text)    \* the listed hashes it read
      IN \E last \in [held -> read] :                               \* the copy read last, per hash
           /\ \A h \in held : last[h].hash = h                       \* is a copy of that hash
-          /\ ranked' = IF HeldKeepsBest
-                       THEN Max({Score(c) : c \in current})       \* every copy, read again
-                       ELSE Max({Score(last[h]) : h \in held}     \* the last held copy,
-                                \cup {Score(e) : e \in {c \in current : c.hash \notin held}})  \* and the rest
+          /\ LET kept == IF HeldKeepsBest                           \* the scores the route held:
+                         THEN {Score(c) : c \in read}               \* every copy,
+                         ELSE {Score(last[h]) : h \in held}         \* or the last copy of each hash
+             IN \/ \E l \in RestLists :                             \* it asked, and has a list:
+                     ranked' = Max(kept \cup {Score(c) : c \in current \cap l})  \* held, and the listed rest
+                \/ ranked' = IF HeldKeepsBest                       \* it has none, with the guard:
+                             THEN Max({Score(c) : c \in current})   \* every copy, read again
+                             ELSE Max(kept                          \* the last held copies,
+                                  \cup {Score(e) : e \in {c \in current : c.hash \notin held}})  \* and the rest
   /\ phase' = "done"                                \* the ranking has answered
   /\ UNCHANGED <<rankVars, width>>
 
-\* No route, or the index ran out first: the article's current chunks are
-\* scored, after its access check. The code reads them for a page of articles
-\* at once; each article's score is still its own best.
+\* The route gave up before any chunk it may rank by named the article. With a
+\* list of the rest, the article scores its current chunks on the list, or
+\* nothing when the list has none of them. Without a list the fallback scores
+\* it from its current chunks. Either way its access check comes first.
+RankGaveUp ==
+  /\ phase = "reading" /\ kind = "similar"          \* a ranking is running
+  /\ Routes                                         \* that may use the route
+  /\ Accepted(Prefix(width)) = {}                   \* nothing named the article
+  /\ \/ \E l \in RestLists : ranked' = BestOf(l)    \* the listed rest,
+     \/ ranked' = Exhaustive                        \* or every current chunk
+  /\ phase' = "done"                                \* the ranking has answered
+  /\ UNCHANGED <<rankVars, width>>
+
+\* No route: the article's current chunks are scored, after its access check.
+\* The code reads them for a page of articles at once; each article's score
+\* is still its own best.
 RankExhaustive ==
   /\ phase = "reading" /\ kind = "similar"          \* a ranking is running
-  /\ \/ ~Routes                                     \* it may not route,
-     \/ /\ Accepted(Prefix(width)) = {}              \* or nothing to rank by
-        /\ width >= Cardinality(snap.stored)          \* and nothing more to read
+  /\ ~Routes                                        \* it may not route
   /\ ranked' = Exhaustive                           \* the exhaustive answer
   /\ phase' = "done"                                \* the ranking has answered
   /\ UNCHANGED <<rankVars, width>>
@@ -435,13 +520,13 @@ RankExhaustive ==
 Arrive ==
   /\ ~merged                                        \* not here yet
   /\ merged' = TRUE                                 \* here now
-  /\ UNCHANGED <<scopeLeaked, text, deleted, granted, stored, edits, phase, snap, memo, result, leaked, resolved, ownApp, kind, width, ranked, ruled>>
+  /\ UNCHANGED <<scopeLeaked, text, deleted, granted, stored, edits, phase, snap, memo, result, leaked, resolved, ownApp, kind, width, missed, unindexed, ranked, ruled>>
 
 \* The chunk collection and the article collection that chunks it become known here.
 Resolve ==
   /\ ~resolved                                      \* not known yet
   /\ resolved' = TRUE                               \* known now
-  /\ UNCHANGED <<scopeLeaked, text, merged, deleted, granted, stored, edits, phase, snap, memo, result, leaked, ownApp, kind, width, ranked, ruled>>
+  /\ UNCHANGED <<scopeLeaked, text, merged, deleted, granted, stored, edits, phase, snap, memo, result, leaked, ownApp, kind, width, missed, unindexed, ranked, ruled>>
 
 \* A peer that may read only what the reader may asks for a stored chunk's block.
 \* It is served when allowed; a serve the peer may not have is a leak.
@@ -449,7 +534,7 @@ Serve ==
   /\ stored # {}                                    \* there is a block to ask for
   /\ ServeAllowed                                   \* this node hands it over
   /\ leaked' = (leaked \/ ~(merged /\ granted))     \* bad if the article is unknown or unreadable
-  /\ UNCHANGED <<scopeLeaked, text, merged, deleted, granted, stored, edits, phase, snap, memo, result, resolved, ownApp, kind, width, ranked, ruled>>
+  /\ UNCHANGED <<scopeLeaked, text, merged, deleted, granted, stored, edits, phase, snap, memo, result, resolved, ownApp, kind, width, missed, unindexed, ranked, ruled>>
 
 \* A peer replaying for the reader under a delegation on collection d asks for
 \* the key of a block in collection b. The key follows the article's rules, as
@@ -459,7 +544,7 @@ DelegatedKey(d, b) ==
   /\ ServeAllowed                                    \* the article's rules let the key go
   /\ CheckDelegationScope => DelegationCovers(d, b)  \* the guard: the delegation covers the block
   /\ scopeLeaked' = (scopeLeaked \/ ~DelegationCovers(d, b))  \* bad if it doesn't
-  /\ UNCHANGED <<text, merged, deleted, granted, stored, edits, phase, snap, memo, result, leaked, resolved, ownApp, kind, width, ranked, ruled>>
+  /\ UNCHANGED <<text, merged, deleted, granted, stored, edits, phase, snap, memo, result, leaked, resolved, ownApp, kind, width, missed, unindexed, ranked, ruled>>
 
 \* Every step anyone can take.
 Next ==
@@ -479,6 +564,7 @@ Next ==
   \/ Widen                       \* a ranking reads more chunks,
   \/ RankRouted                  \* a ranking answers from the index,
   \/ RankShort                   \* or gives up on a short page,
+  \/ RankGaveUp                  \* or gives up before finding the article,
   \/ RankExhaustive              \* or from every current chunk
 
 \* Start from Init and take any steps.

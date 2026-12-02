@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use document::{CommitRow, Document, NormalValue};
 use identity::Did;
-use rapidhash::{HashMapExt, RapidHashMap};
+use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 use storage::corekv::MaybeSendSync;
 
 use crate::doc_stream::DocStream;
@@ -543,6 +543,19 @@ pub trait DocFetcher: MaybeSendSync {
         prefixes: &[Vec<document::NormalValue>],
     ) -> Result<Option<Vec<Vec<IndexEntryValues>>>> {
         let _ = (collection_name, index_name, prefixes);
+        Ok(None)
+    }
+
+    /// The entries of `index_name` for documents outside `known`, stopping
+    /// after `limit` of them; `None` when this fetcher can't read entries.
+    async fn index_entries_outside(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        known: &RapidHashSet<u64>,
+        limit: usize,
+    ) -> Result<Option<Vec<IndexEntryValues>>> {
+        let _ = (collection_name, index_name, known, limit);
         Ok(None)
     }
 

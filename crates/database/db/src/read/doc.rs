@@ -619,6 +619,28 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
         .await
     }
 
+    async fn index_entries_outside(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        known: &rapidhash::RapidHashSet<u64>,
+        limit: usize,
+    ) -> query::error::Result<Option<Vec<query::fetcher::IndexEntryValues>>> {
+        let (collection, datastore, systemstore, index_manager) =
+            get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
+        crate::read::index_entries::entries_outside(
+            &index_manager,
+            &datastore,
+            &systemstore,
+            None,
+            &collection,
+            index_name,
+            known,
+            limit,
+        )
+        .await
+    }
+
     fn supports_index_queries(&self) -> bool {
         true
     }
