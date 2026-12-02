@@ -524,7 +524,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         self
     }
 
-    /// How often this runner's chunk reads found a parent's cut cached.
+    /// Hits and misses of the chunk cut cache this runner shares with the runners bound from it.
     pub fn chunk_cut_stats(&self) -> crate::plan::ChunkCutStats {
         self.chunk_cuts.stats()
     }
