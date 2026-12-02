@@ -166,3 +166,8 @@ testo explain::execute::vector_index_fetches::ivfflat_search_counts_its_reads
 testo explain::execute::vector_index_fetches::ivfpq_search_counts_its_reads
 testo explain::execute::vector_index_fetches::ssg_search_counts_its_reads
 testo explain::execute::vector_index_fetches::diskann_search_counts_its_reads
+
+# Go can report both concurrent adds as changes; Rust reports exactly one winner.
+testo acp::dac::relationship::doc_actor::add::concurrent_identical::concurrent_identical_adds_report_one_existing_relationship
+# Go can report both concurrent deletes as removals; Rust reports exactly one winner.
+testo acp::dac::relationship::doc_actor::delete::concurrent_identical::concurrent_identical_deletes_report_one_removed_relationship

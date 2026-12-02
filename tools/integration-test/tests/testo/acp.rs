@@ -97,7 +97,9 @@ mod dac {
     mod relationship {
         mod doc_actor {
             mod checks;
+            mod race_fixture;
             mod add {
+                mod concurrent_identical;
                 mod invalid;
                 mod with_delete;
                 mod with_dummy_relation;
@@ -116,6 +118,7 @@ mod dac {
                 mod with_update_gql;
             }
             mod delete {
+                mod concurrent_identical;
                 mod invalid;
                 mod with_delete;
                 mod with_dummy_relation;
