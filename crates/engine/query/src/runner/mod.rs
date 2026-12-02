@@ -668,7 +668,8 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         self
     }
 
-    /// Set query execution timeout in seconds (0 = no timeout).
+    /// Set the limit on preparing a request, and on each attempt at running
+    /// it, in seconds (0 = no limit).
     pub fn with_query_timeout(mut self, timeout_secs: u64) -> Self {
         self.query_timeout = timeout_secs;
         self
