@@ -141,6 +141,19 @@ pub fn truncate_embedding_input(text: &str, tokens: u32) -> &str {
     &text[..end]
 }
 
+/// What a probe for a model's input limit learned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReportedLimit {
+    /// The provider reported this limit.
+    Limit(u32),
+    /// The provider answered, and reports no limit (a 4xx counts: it has no
+    /// metadata endpoint, or not for this model).
+    None,
+    /// The provider could not be asked: a transport error, a 5xx, a body that
+    /// is not JSON, or the probe's deadline. Worth asking again later.
+    Unreachable,
+}
+
 /// The input limit a provider reports for `model`, when it reports one.
 ///
 /// OpenAI-compatible servers may expose it as `max_input_tokens` (or a common
@@ -154,7 +167,7 @@ pub async fn reported_embedding_input_limit(
     model: &str,
     api_key: &str,
     timeout: Duration,
-) -> Option<u32> {
+) -> ReportedLimit {
     let base = normalized_embedding_url(url);
     let candidates = match provider {
         "openai" => vec![
@@ -165,9 +178,10 @@ pub async fn reported_embedding_input_limit(
             format!("{base}/show"),
             Some(serde_json::json!({ "model": model })),
         )],
-        _ => return None,
+        _ => return ReportedLimit::None,
     };
     let exchange = async {
+        let mut unreachable = false;
         for (endpoint, body) in candidates {
             // Ollama serves `/show` only on POST.
             let mut request = match provider {
@@ -185,24 +199,35 @@ pub async fn reported_embedding_input_limit(
                 Ok(response) => response,
                 Err(error) => {
                     tracing::debug!(%endpoint, %error, "embedding input limit probe failed");
+                    unreachable = true;
                     continue;
                 }
             };
-            if !response.status().is_success() {
-                tracing::debug!(%endpoint, status = %response.status(), "embedding input limit probe refused");
+            let status = response.status();
+            if !status.is_success() {
+                tracing::debug!(%endpoint, %status, "embedding input limit probe refused");
+                unreachable |= status.is_server_error();
                 continue;
             }
             let Ok(answer) = response.json::<serde_json::Value>().await else {
                 tracing::debug!(%endpoint, "embedding input limit probe answered no JSON");
+                unreachable = true;
                 continue;
             };
             if let Some(limit) = reported_limit_for_model(&answer, model) {
-                return Some(limit);
+                return ReportedLimit::Limit(limit);
             }
         }
-        None
+        if unreachable {
+            ReportedLimit::Unreachable
+        } else {
+            ReportedLimit::None
+        }
     };
-    with_deadline(timeout, exchange).await.ok().flatten()
+    with_deadline(timeout, exchange).await.unwrap_or_else(|_| {
+        tracing::debug!(%url, "embedding input limit probe ran out of time");
+        ReportedLimit::Unreachable
+    })
 }
 
 fn reported_limit_for_model(answer: &serde_json::Value, model: &str) -> Option<u32> {

@@ -840,3 +840,68 @@ fn signed_create_preparation_uses_async_waves_outside_workers() {
     })
     .unwrap();
 }
+
+/// An Ollama-shaped endpoint whose first `POST /show` fails and whose later
+/// ones report a limit of 8; it counts the probes and keeps the length of the
+/// last prompt it embedded.
+fn flaky_ollama() -> (HttpServer, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    use serde_json::json;
+
+    let probes = Arc::new(AtomicUsize::new(0));
+    let prompt_bytes = Arc::new(AtomicUsize::new(0));
+    let (counted, last) = (Arc::clone(&probes), Arc::clone(&prompt_bytes));
+    let server = HttpServer::start(&["/show", "/embeddings"], move |request| {
+        if request.path == "/show" {
+            // The first probe finds the provider down: the handler panics,
+            // which the server answers with a 500.
+            assert!(counted.fetch_add(1, Ordering::SeqCst) > 0, "down");
+            return json!({ "model_info": { "mock.context_length": 8 } });
+        }
+        let prompt = request.body["prompt"].as_str().unwrap_or_default();
+        last.store(prompt.len(), Ordering::SeqCst);
+        json!({ "embedding": [1.0, prompt.len() as f64] })
+    });
+    (server, probes, prompt_bytes)
+}
+
+#[test]
+fn a_probe_that_finds_the_provider_down_is_asked_again() {
+    workers::block_on(async {
+        let (server, probes, prompt_bytes) = flaky_ollama();
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        let sdl = format!(
+            r#"type Texts {{
+                text: String
+                vector: [Float32!] @embedding(fields: ["text"], provider: "ollama", model: "unlisted", url: "{}")
+                tag: String
+            }}"#,
+            server.url()
+        );
+        db.add_collection(&defra_core::RequestContext::ambient(), &sdl)
+            .await
+            .unwrap();
+        let mutator = AutoCommitMutator::new(Arc::clone(&db));
+
+        mutator
+            .create_many("Texts", vec![text_document("abcdefghijklmnop")])
+            .await
+            .unwrap();
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+        // Down, so the 512 default: the whole 17-byte input goes out.
+        assert_eq!(prompt_bytes.load(Ordering::SeqCst), 17);
+
+        mutator
+            .create_many("Texts", vec![text_document("qrstuvwxyzabcdef")])
+            .await
+            .unwrap();
+        assert_eq!(probes.load(Ordering::SeqCst), 2, "the failed probe is asked again");
+        assert_eq!(prompt_bytes.load(Ordering::SeqCst), 8, "the reported limit cuts the input");
+
+        mutator
+            .create_many("Texts", vec![text_document("zyxwvutsrqponmlk")])
+            .await
+            .unwrap();
+        assert_eq!(probes.load(Ordering::SeqCst), 2, "the answer is kept");
+    })
+    .unwrap()
+}
