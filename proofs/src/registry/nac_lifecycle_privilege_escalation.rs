@@ -9,7 +9,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_NoPrivEsc — no escalation across enable/disable/restart",
         axis: Tla,
         anchor: "crates/database/db (nac) lifecycle",
-        model_ref: "MC_Nac_Green.cfg",
+        model_ref: "MC_Nac_{Green,Red_NoPersist,Red_ReEnableLive,Red_WriteWhileDisabled}.cfg",
         tiers: &[Behavioral],
         bound_by: "proofs/tests/behavioral/nac_lifecycle.rs nac_lifecycle_no_escalation",
     },

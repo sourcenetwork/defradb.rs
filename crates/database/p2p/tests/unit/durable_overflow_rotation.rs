@@ -108,15 +108,7 @@ async fn resync_rotates_past_unfetchable_records() {
             .unwrap();
     }
 
-    let (any_root, any_root_data, ..) = roots[0].clone();
-    let transport = TestTransport::new(
-        blockstore.clone(),
-        any_root,
-        any_root_data,
-        RapidHashMap::new(),
-        leaves,
-    );
-    transport.set_force_rooted_sync();
+    let transport = TestTransport::new(blockstore.clone(), leaves);
     transport.set_connected_peers(connected);
 
     let config = SyncConfig {
@@ -235,14 +227,7 @@ async fn a_push_at_the_in_memory_cap_is_acknowledged_and_merged() {
     let (fresh, fresh_data, fresh_leaf, fresh_leaf_data) = head_missing_its_field("fresh");
     let mut leaves = RapidHashMap::new();
     leaves.insert(fresh_leaf, fresh_leaf_data);
-    let transport = TestTransport::new(
-        blockstore.clone(),
-        fresh,
-        fresh_data.clone(),
-        RapidHashMap::new(),
-        leaves,
-    );
-    transport.set_force_rooted_sync();
+    let transport = TestTransport::new(blockstore.clone(), leaves);
     transport.set_connected_peers(vec![PeerId::new("live".to_string())]);
 
     let config = SyncConfig {
@@ -386,17 +371,9 @@ async fn a_peers_roots_take_its_place_in_turn(unservable_roots: usize, edge: edg
             .unwrap();
     }
 
-    let (any_root, any_root_data, ..) = roots[0].clone();
     let mut leaves = RapidHashMap::new();
     leaves.insert(waiting_leaf, waiting_leaf_data);
-    let transport = TestTransport::new(
-        blockstore.clone(),
-        any_root,
-        any_root_data,
-        RapidHashMap::new(),
-        leaves,
-    );
-    transport.set_force_rooted_sync();
+    let transport = TestTransport::new(blockstore.clone(), leaves);
     transport.set_connected_peers(vec![PeerId::new("quota-peer".to_string())]);
 
     let config = SyncConfig {
@@ -554,17 +531,9 @@ async fn a_peer_held_at_its_quota_does_not_hold_back_other_peers() {
         .await
         .unwrap();
 
-    let (any_root, any_root_data, ..) = roots[0].clone();
     let mut leaves = RapidHashMap::new();
     leaves.insert(servable_leaf, servable_leaf_data);
-    let transport = TestTransport::new(
-        blockstore.clone(),
-        any_root,
-        any_root_data,
-        RapidHashMap::new(),
-        leaves,
-    );
-    transport.set_force_rooted_sync();
+    let transport = TestTransport::new(blockstore.clone(), leaves);
     transport.set_connected_peers(vec![PeerId::new("serving-peer".to_string())]);
 
     let config = SyncConfig {
@@ -706,16 +675,10 @@ async fn a_place_given_up_is_filled_before_the_sweeps_tick() {
             .unwrap();
     }
 
-    let mut leaves = RapidHashMap::new();
-    leaves.insert(waiting_leaf, waiting_leaf_data);
-    let transport = TestTransport::new(
-        blockstore.clone(),
-        roots[0].0,
-        roots[0].1.clone(),
-        RapidHashMap::new(),
-        leaves,
-    );
-    transport.set_force_rooted_sync();
+    let mut blocks = RapidHashMap::new();
+    blocks.insert(roots[0].0, roots[0].1.clone());
+    blocks.insert(waiting_leaf, waiting_leaf_data);
+    let transport = TestTransport::new(blockstore.clone(), blocks);
     transport.set_connected_peers(vec![PeerId::new("live".to_string())]);
 
     let config = SyncConfig {
@@ -816,13 +779,9 @@ async fn an_ending_continuation_wakes_the_sweep_for_a_waiting_root() {
         .await
         .unwrap();
 
-    let transport = TestTransport::new(
-        blockstore.clone(),
-        waiting,
-        waiting_data,
-        RapidHashMap::new(),
-        RapidHashMap::new(),
-    );
+    let mut blocks = RapidHashMap::new();
+    blocks.insert(waiting, waiting_data);
+    let transport = TestTransport::new(blockstore.clone(), blocks);
     let config = SyncConfig {
         max_pending_dags: 1,
         ..SyncConfig::default()
