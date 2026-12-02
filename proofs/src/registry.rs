@@ -31,7 +31,17 @@ pub enum Tier {
     /// substrate): surfaced, never asserted, so a green matrix never reads as
     /// "this was proven against the artifact."
     Boundary,
+    /// Bound by behavioral tests deleted with the transport they ran on
+    /// (libp2p and iroh, #3415); the issue ports them to pinc testo tests.
+    /// Surfaced like a Boundary until then, and
+    /// `matrix::every_pending_tier_names_an_open_port_issue` holds it to an
+    /// issue in [`PENDING_PORT_ISSUES`].
+    Pending(u32),
 }
+
+/// The issues that port deleted behavioral bindings back, each a
+/// [`Tier::Pending`] may name.
+pub const PENDING_PORT_ISSUES: &[u32] = &[3411];
 
 pub struct Property {
     /// Family name — the family's file under `registry/` groups its
@@ -44,6 +54,9 @@ pub struct Property {
     /// resolved against the tree by `anchor::every_registry_anchor_resolves`.
     pub anchor: &'static str,
     /// The TLC config (`*.cfg`) or Lean theorem that establishes it.
+    /// Config names may use `{a,b}` alternatives and `*` wildcards. Every
+    /// expanded pattern must match a config, and every top-level config
+    /// must match a registry reference.
     pub model_ref: &'static str,
     /// How this property is bound to the implementation.
     pub tiers: &'static [Tier],

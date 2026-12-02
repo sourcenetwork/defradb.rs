@@ -5,7 +5,7 @@
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use document::{CommitRow, Document};
+use document::{CommitRow, Document, NormalValue};
 use identity::Did;
 use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 use storage::corekv::MaybeSendSync;
@@ -86,6 +86,13 @@ pub struct IndexScanResult {
     /// Raw number of index entries fetched (before deduplication)
     raw_fetches: u64,
     doc_short_ids: Option<Vec<u64>>,
+}
+
+/// One document named by an index entry, with the indexed values that named it.
+#[derive(Debug, Clone)]
+pub struct IndexScanEntry {
+    pub doc_id: String,
+    pub values: Vec<NormalValue>,
 }
 
 impl IndexScanResult {
@@ -262,6 +269,16 @@ pub trait DocFetcher: MaybeSendSync {
         _provider: std::sync::Arc<dyn acp::DocumentACP>,
     ) -> Result<Option<acp::TransactionOutbox>> {
         Ok(None)
+    }
+
+    /// Read the schema visible to this fetcher's transaction.
+    async fn transaction_collection(
+        &self,
+        _name: &str,
+    ) -> Result<Option<std::sync::Arc<schema::CollectionVersion>>> {
+        Err(crate::error::QueryError::execution(
+            "transaction-bound schema is unavailable",
+        ))
     }
 
     /// Read a DAC policy through the same transaction as its relationships.
@@ -539,6 +556,19 @@ pub trait DocFetcher: MaybeSendSync {
         limit: usize,
     ) -> Result<Option<Vec<IndexEntryValues>>> {
         let _ = (collection_name, index_name, known, limit);
+        Ok(None)
+    }
+
+    /// Read the documents under an index prefix together with their indexed
+    /// values. Callers that need one field from many entries can then avoid a
+    /// separate index seek for every document. String keys can be returned
+    /// as raw UTF-8 bytes by the storage index.
+    async fn get_by_index_prefix_with_values(
+        &self,
+        _collection_name: &str,
+        _index_name: &str,
+        _prefix_values: &[NormalValue],
+    ) -> Result<Option<Vec<IndexScanEntry>>> {
         Ok(None)
     }
 

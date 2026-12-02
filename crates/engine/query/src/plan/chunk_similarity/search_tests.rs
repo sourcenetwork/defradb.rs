@@ -12,13 +12,14 @@ use schema::{CType, ChunkedField, CollectionBuilder, FieldDescription, FieldKind
 
 use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 
-use super::{ChunkSearch, GaveUp, ParentCheck, Searched};
+use super::{ChunkSearch, ParentCheck, Searched};
 use crate::access_hooks::{AppReadCheck, ReadRequest, ReadValidator};
 use crate::doc_stream::{DocStream, VecStream};
 use crate::error::{QueryError, Result};
 use crate::fetcher::{DocFetcher, FetchByIdsResult, IndexEntryValues, VectorCandidates};
 use crate::plan::chunk_similarity::listed::{best_scores, Wanted, REST_CHUNKS};
 use crate::plan::chunk_similarity::target::{ChunkTarget, Reads};
+use crate::plan::chunk_similarity::widen::GaveUp;
 use crate::plan::scan::MAX_VECTOR_CANDIDATES;
 
 const PARENTS: &str = "Article";

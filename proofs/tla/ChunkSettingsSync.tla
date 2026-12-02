@@ -42,7 +42,7 @@
 \*   guard. Modeled by `MergeFirst` and `MergePatch`.
 \* * `crates/database/db/src/chunk/user_writes.rs` `ensure_keeps_first_chunk_settings`,
 \*   called from `crates/database/db/src/collection/ops/version.rs`
-\*   `set_active_collection_version_as` and
+\*   `stage_active_collection_version` and
 \*   `crates/database/db/src/txn/registry/collections.rs`
 \*   `set_collection_active_in_txn_as` (ActivateGuard). Modeled by `Activate`.
 EXTENDS Naturals

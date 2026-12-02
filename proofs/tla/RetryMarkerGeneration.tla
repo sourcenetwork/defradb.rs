@@ -1,7 +1,7 @@
 ---- MODULE RetryMarkerGeneration ----
 \* The story. A sender owes a replicator peer some document scopes. For each
 \* scope it keeps one durable retry marker whose generation changes on every
-\* registration (peerstore.rs RegisterScopeMarkerAttempt). Three kinds of
+\* registration (crates/engine/storage/src/stores/peerstore.rs RegisterScopeMarkerAttempt). Three kinds of
 \* worker touch the markers:
 \*   - a live push records the generation it saw, sends, and on the peer's
 \*     acknowledgement compare-deletes that generation (complete_retry_scope);

@@ -79,11 +79,15 @@
 \*   crates/engine/query/src/plan/chunk_gate.rs    ChunkGate::allows, ChunkGate::decide (one decision per parent per query)
 \*   crates/engine/query/src/plan/permission_filter.rs PermissionFilterNode::permission_check (the chunk's fields
 \*                                          come from its scan row, read at the query's snapshot)
-\*   crates/engine/query/src/planner/builder/mod.rs maybe_wrap_with_acp_filter (a new gate per query)
+\*   crates/engine/query/src/plan/chunk_read.rs    ChunkReadCheck::allows (the article's check, then the chunk
+\*                                          collection's own app check)
+\*   crates/engine/query/src/planner/chunk_passage.rs Planner::chunk_read_check (a new gate per query)
+\*   crates/engine/query/src/planner/builder/mod.rs maybe_wrap_with_acp_filter (the check above a chunk scan)
+\*   crates/engine/query/src/plan/chunk_similarity/passages.rs Passages::verdict (the check inside a routed passage
+\*                                          scan; ChunkPassages.tla models how its page is filled)
 \*   crates/engine/query/src/runner/chunk_access.rs chunk_readable, ChunkReads (commits, arrivals, updates and
 \*                                          version reads; one decision per parent per request, then
 \*                                          the chunk collection's own app check per chunk)
-\*   crates/engine/query/src/planner/builder/mod.rs maybe_wrap_with_acp_filter (the chunk collection's own app check)
 \*   crates/database/db/src/chunk/access.rs         history_parents, read_owners, merged (an unarrived parent owns nothing)
 \*   crates/database/db/src/chunk/access.rs         parent_collection, read_owners (an unknown collection owns nothing)
 \*   crates/database/db/src/chunk/access.rs         read_owners (each owner keeps its block's collection)
@@ -93,7 +97,8 @@
 \*   crates/database/db/src/block/verify.rs          load_authorized_block_signature (the chunk branch)
 \*   crates/surfaces/http/src/handlers/events.rs     can_observe_document_event (an unknown collection's event)
 \*   crates/engine/query/src/planner/builder/mod.rs Planner::plan_with_index_info (rows_rejected_above_the_scan: no route under read rules)
-\*   crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::run (nearest first, widening, the checks per
+\*   crates/engine/query/src/plan/chunk_similarity/widen.rs Widening::run (nearest first, widening)
+\*   crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::run, Found::take (the checks per
 \*                                          chunk, the score from the chunks the index returned)
 \*   crates/engine/query/src/plan/chunk_similarity/routed.rs ChunkSimilarityScanNode::score_fallback_page, scoring (the
 \*                                          fallback: the copies the route held and the chunks on the

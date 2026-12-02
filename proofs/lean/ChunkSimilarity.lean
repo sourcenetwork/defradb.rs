@@ -56,7 +56,8 @@ own entry in the list, so an article's best is the highest over every copy.
 
 Code it models:
   crates/engine/query/src/plan/chunk_similarity/best.rs   best_per_parent
-  crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::run (stops at k accepted articles)
+  crates/engine/query/src/plan/chunk_similarity/widen.rs  Widening::run (stops at k accepted articles)
+  crates/engine/query/src/plan/chunk_similarity/search.rs Found::take (how many articles the chunks read name)
   crates/engine/query/src/plan/chunk_similarity/best.rs   top_with_ties (the articles kept for the page)
   crates/engine/query/src/plan/chunk_similarity/search.rs Known::returned_best, Searched::Exhausted (rest)
   crates/engine/query/src/plan/chunk_similarity/listed.rs rest_of, best_scores (the returned chunks and the rest)

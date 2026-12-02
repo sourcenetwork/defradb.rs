@@ -254,6 +254,17 @@ impl DocFetcher for FetcherWrapper {
             })
     }
 
+    async fn get_by_index_prefix_with_values(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        prefix_values: &[document::NormalValue],
+    ) -> Result<Option<Vec<crate::fetcher::IndexScanEntry>>> {
+        self.get_fetcher()
+            .get_by_index_prefix_with_values(collection_name, index_name, prefix_values)
+            .await
+    }
+
     fn supports_index_queries(&self) -> bool {
         self.indexes && self.get_fetcher().supports_index_queries()
     }
@@ -345,11 +356,12 @@ impl DocFetcher for FetcherWrapper {
         self.get_fetcher()
             .search_fulltext_scored(collection_name, field_name, query)
             .await
-            .map_err(|e| {
-                QueryError::execution(format!(
+            .map_err(|error| match error {
+                QueryError::FullTextIndexNotReady { .. } => error,
+                other => QueryError::execution(format!(
                     "fetcher error during fulltext search for collection '{}' field '{}': {}",
-                    collection_name, field_name, e
-                ))
+                    collection_name, field_name, other
+                )),
             })
     }
 

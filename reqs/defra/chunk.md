@@ -2,7 +2,7 @@
 
 - **Parents:** ["defra"]
 
-A `@chunk` String field is split into a generated read-only chunk collection. The parent gets no generated field: readers cut its text to find the chunks it uses.
+A `@chunk` String field is split into a generated read-only chunk collection. The parent gets no generated field: readers cut its text to find the chunks it uses. A String field may use the default LWW register or the Text CRDT; a Text CRDT field's chunks are rebuilt from the text its merged blocks produce.
 
 # `defra.chunk.declare`: Declaring a chunked field
 
@@ -24,12 +24,19 @@ Adding `type Article { title: String body: String @chunk(maxChars: 64) }` create
 
 Listing the collections named `Article__body_chunk` returns one active, materialized collection whose `ChunkOf` is `{"Collection": "Article", "Field": "body"}`, with the fields `_docID`, `_sourceID`, `hash`, `source`, `sourceCID` and `text` and an index on `_sourceID`, `hash` and `sourceCID`. The CLI cannot list by name, so this is not checked there.
 
-# `defra.chunk.declare.string_only`: `@chunk` is refused off a String field
+# `defra.chunk.declare.string_only`: `@chunk` is refused off a non-text field
 
 - **Parents:** ["defra.chunk.declare"]
 - **Scenarios:** ["chunk::declare_string_only::chunk_is_refused_off_a_string_field"]
 
-Adding `type Counter { n: Int @chunk }` fails with `@chunk is only allowed on a last-writer-wins String field. Field: Counter.n`.
+Adding `type Counter { n: Int @chunk }` fails with `@chunk is only allowed on a String field with the LWW or Text CRDT. Field: Counter.n`.
+
+# `defra.chunk.declare.text_shared`: A Text CRDT chunk field has no writer-owned vector or key
+
+- **Parents:** ["defra.chunk.declare"]
+- **Scenarios:** ["chunk::write_text_crdt::text_chunk_fields_cannot_be_embedded_or_encrypted", "chunk::write_text_crdt::text_chunk_writes_refuse_inherited_document_encryption"]
+
+A Text CRDT field cannot combine `@chunk` with an `@embedding` over that field: adding `body: String @chunk(maxChars: 64) @crdt(type: text)` and an embedding with `fields: ["body"]` fails with `@chunk on a Text CRDT field cannot have an @embedding. Field: Note.body`. Adding or updating a document to that schema with document encryption, inside or outside an explicit transaction, fails with `@chunk on a Text CRDT field cannot be encrypted. Field: Note.body`. The same refusal applies when the update inherits document encryption, and committing a transaction after the refusal leaves the earlier document and chunks unchanged. A writer-owned vector or key cannot build a chunk of a text that no writer produced.
 
 # `defra.chunk.declare.underscore_name`: A field whose name starts with `_` can be chunked
 
@@ -296,12 +303,26 @@ Two unconnected nodes add the same article, a heading and three paragraphs, and 
 
 A third node that added the same article first gets the chunk documents of the node that merged both edits before either edit, then the winning edit alone, then the other edit. After the winning edit, and again after the other, it shows the winning body and the same four chunk `_docID`s as the merging node, none missing. When a node holds two documents of one chunk that both name a commit it has merged, it keeps the one that names the winning commit, since a later merge may need that document and a deleted chunk ID is never made again.
 
+# `defra.chunk.replicate.text_crdt`: A Text CRDT field keeps chunks for its merged text
+
+- **Parents:** ["defra.chunk.replicate"]
+- **Scenarios:** ["chunk::write_text_crdt::concurrent_text_edits_rebuild_the_merged_chunks"]
+
+Two nodes add the same `Note` with `body: String @chunk @crdt(type: text)`, edit different parts of its text apart, and replicate. Both nodes end with the merged text and one `Note__body_chunk` with the same `_docID` and text. A later edit replicates with its new chunk, and deleting the note removes the note and its chunks on both nodes.
+
 # `defra.chunk.replicate.signed`: Signing peers that write the same text show each chunk once
 
 - **Parents:** ["defra.chunk.replicate"]
 - **Scenarios:** ["chunk::replicate_signed::signing_peers_that_write_the_same_text_show_each_chunk_once"]
 
 Two nodes that sign their blocks share an article. While disconnected, both update its body to the same three paragraphs. After they reconnect and the second syncs the article and the first node's chunk documents, the second shows the body and exactly its three chunks, each once.
+
+# `defra.chunk.replicate.encrypted`: Encrypting peers that write the same text show each chunk once
+
+- **Parents:** ["defra.chunk.replicate"]
+- **Scenarios:** ["chunk::replicate_encrypted::encrypting_peers_that_write_the_same_text_show_each_chunk_once"]
+
+Two nodes with KMS share an article whose `body` is encrypted. While disconnected, both update its body to the same three paragraphs, so each encrypts that text's chunks with a key of its own and holds them as documents of its own. After they reconnect and the second syncs the article and the first node's chunk documents, the second holds two documents for each chunk and shows the body and exactly its three chunks, each once: of the documents with one chunk's hash that the reader can decrypt, the reader is shown only the one with the smallest docID. A direct `docID` lookup of any other stored copy returns no document. Because an unreadable copy is ignored, two readers with different keys can be shown different docIDs for the same chunk, and a reader's shown docID can change when a smaller readable copy arrives.
 
 # `defra.chunk.replicate.doc_sync`: A document sync brings the parent's chunks
 
@@ -468,12 +489,104 @@ A second node that syncs a three-paragraph article from the first gets its three
 
 With three articles about engines, rivers and music, `Article__body_chunk(order: {_alias: {sim: DESC}}, limit: 2) { text sim: SIMILARITY(body_v: {vector: [1, 0, 0]}) source { title } }` returns the two chunks of the rivers article, each with similarity 1 and `source { title }` `rivers`.
 
+# `defra.chunk.embed.search_source`: Passage search reads only chunks of matching sources
+
+- **Parents:** ["defra.chunk.embed"]
+- **Scenarios:** ["chunk::embed_source::passage_search_reads_only_chunks_of_matching_sources", "chunk::embed_source::passage_search_keeps_storage_order_for_tied_sources"]
+
+With only a string equality filter on a source field, such as `Book__body_chunk(filter: {source: {title: {_eq: "Moby-Dick"}}}, order: {_alias: {sim: DESC}}, limit: 3)`, the search scores chunks of every matching book, even when books share a title. It applies access checks before scoring and the limit after ranking. Chunks with tied scores keep the same storage order as the unfiltered chunk scan. The chunk scan in `@explain(type: execute)` reports reads only for matching books' chunks and no chunk reads for a missing title, with or without a title index. The exact search still reports `VECTOR_INDEX_UNUSED` with reason `filter` when there is a vector index on the scoring field.
+
 # `defra.chunk.embed.search_access`: Passage search shows only chunks the reader may read
 
 - **Parents:** ["defra.chunk.embed"]
 - **Scenarios:** ["chunk::embed_search::passage_search_shows_only_chunks_of_readable_articles"]
 
-Under a local policy, with Alice's article about rivers and a public article about engines created with no identity, the same search returns Alice's two chunks to Alice, and the public article's two chunks, with similarity 0, to Bob and to a request with no identity.
+Under a local policy, with Alice's article about rivers and a public article about engines created with no identity, the same search returns Alice's two chunks to Alice, and the public article's two chunks, with similarity 0, to Bob and to a request with no identity. A filter selecting only Alice's title still shows her chunks to Alice and returns an empty page to Bob. The filtered execute explain reports zero chunk document, field and index reads to Bob.
+
+# `defra.chunk.passage`: Passage search through the vector index
+
+- **Parents:** ["defra.chunk.embed"]
+
+`Article__body_chunk(order: {_alias: {sim: DESC}}, limit: k, offset: m)` with one `sim: SIMILARITY(body_v: ...)`, no filter and no `docID`, is answered by the vector index on `body_v`. The index returns the nearest chunks, each goes through the same read check as a chunk query without a limit, and the search asks for twice as many while fewer than `k + m` chunks pass. The page holds the best of all the chunks the index returned, a nearer one an approximate index found only in a wider search included. It gives up, as a ranking of articles does (`defra.chunk.rank`), and then checks and scores every chunk: when asking again would take more than 4096 chunks for each row the page needs, when the index returns nothing new, or when it returns fewer chunks than asked for and the page is still short. With an exact index (flat) the page is the one the query without a limit starts with, in the same order, but for chunks the index doesn't hold (`defra.chunk.passage.not_indexed`). An approximate index such as HNSW, the default, can miss a near chunk, but it never leaves a page short while the reader may see more chunks. Equal scores of different vectors can differ in the last digits of the index's 32-bit vectors, and then the index's order decides which of them makes the page.
+
+The index holds no chunk without a vector, and under COSINE none whose vector is zero or too short to have a direction (a squared length below 1e-30). What a page shows of those is in `defra.chunk.passage.not_indexed`.
+
+# `defra.chunk.passage.index_answers`: A page reads only the chunks the index returned
+
+- **Parents:** ["defra.chunk.passage"]
+- **Scenarios:** ["chunk::passage_index_answers::a_page_reads_only_the_chunks_the_index_returned"]
+
+With a flat vector index on `body_v`, an article whose first paragraph is about rivers and whose 40 other paragraphs are about music, and one about rivers and engines, `Article__body_chunk(order: {_alias: {near: DESC}}, limit: 2) { text near: SIMILARITY(body_v: {vector: [1, 0, 0]}) }` returns the rivers chunk with similarity 1 and the rivers and engines chunk with 0.7071, with no warning. Under `@explain(type: execute)` the scan names the chunk collection's vector index in `vectorIndex`, reads it once and fetches two documents.
+
+# `defra.chunk.passage.source`: A passage shows its article
+
+- **Parents:** ["defra.chunk.passage"]
+- **Scenarios:** ["chunk::passage_index_answers::a_passage_shows_its_article"]
+
+With the same articles, the same query with `source { title }` returns each chunk with its article's title, and the scan of the chunks still fetches two documents.
+
+# `defra.chunk.passage.offset`: An offset skips the nearest passages
+
+- **Parents:** ["defra.chunk.passage"]
+- **Scenarios:** ["chunk::passage_index_answers::an_offset_skips_the_nearest_passages"]
+
+With the same articles, `limit: 1, offset: 1` returns the rivers and engines chunk. The scan fetches two documents, the one it skips and the one it shows.
+
+# `defra.chunk.passage.order_ties`: Equal scores keep the order of the unlimited query
+
+- **Parents:** ["defra.chunk.passage"]
+- **Scenarios:** ["chunk::passage_index_answers::equal_scores_keep_the_order_of_the_unlimited_query"]
+
+With two articles of four paragraphs about rivers each, `limit: 5` and `limit: 2, offset: 3` return the same documents, in the same order, as those places of the query with no limit.
+
+# `defra.chunk.passage.access`: A page holds only chunks the reader may read
+
+- **Parents:** ["defra.chunk.passage"]
+- **Scenarios:** ["chunk::passage_access::a_page_holds_only_chunks_the_reader_may_read", "chunk::passage_access::a_deleted_article_and_a_replaced_paragraph_leave_the_page"]
+
+Under a local policy, with Alice's article of 20 paragraphs about rivers and a public article about engines, `limit: 1` returns one of Alice's chunks, with similarity 1, to Alice, and the public chunk, with similarity 0, to Bob and to a request with no identity. Once Alice makes Bob a reader, it returns one of hers to Bob. Once she removes him, it returns the public chunk to Bob again. When Alice edits her article to be about music, `limit: 1` for `[1, 0, 0]` and for `[0, 0, 1]` shows her no chunk about rivers. Once she deletes it, it returns the public chunk to her.
+
+# `defra.chunk.passage.hidden_counts`: Execute explain tells nothing of hidden chunks
+
+- **Parents:** ["defra.chunk.passage"]
+- **Scenarios:** ["chunk::passage_access::execute_explain_counts_only_the_passages_shown"]
+
+Where the article has a policy, or an app read validator governs the article or the chunk collection, `@explain(type: execute)` counts only the rows the scan handed up: `docFetches` and `fieldFetches` count them, `indexFetches` is 1 when there is a row and 0 when there is none, however often the search widened, and there is no `fallback`. With the articles of `defra.chunk.passage.access`, `limit: 1` reports one document and one index fetch to Alice and to Bob alike. With Alice's article alone, Bob gets no rows and the scan reports no documents and no index fetches.
+
+# `defra.chunk.passage.own_app`: A page holds no chunk the app refuses
+
+- **Parents:** ["defra.chunk.passage"]
+- **Scenarios:** ["chunk::passage_own_app::a_page_holds_no_chunk_the_app_refuses"]
+
+With an app read validator that refuses every read of `Article__body_chunk`, or every read of `Article`, `limit: 1` returns `[]`, with no warning, where an open node returns the article's chunk.
+
+# `defra.chunk.passage.copies`: A page shows each chunk once
+
+- **Parents:** ["defra.chunk.passage"]
+- **Scenarios:** ["chunk::passage_copies::a_page_shows_each_chunk_once_with_the_copy_the_listing_shows"]
+
+On a node that holds two copies of each of three chunks, its own and one from a peer that encrypted the same text with a key of its own, `limit: 3` returns three different texts, each with the document and the score the query with no limit shows for it.
+
+# `defra.chunk.passage.fallback`: An index that can't fill the page falls back to every chunk
+
+- **Parents:** ["defra.chunk.passage"]
+- **Scenarios:** ["chunk::passage_fallback::an_index_that_cannot_fill_the_page_falls_back_to_every_chunk"]
+
+With three chunks, `limit: 5` returns all three, best first. Under `@explain(type: execute)` the scan names the chunk vector index, reads it once, then reads every chunk, six documents in all, and reports `fallback: "ranOut"`. `fallback` is `"budget"` or `"nothingNew"` when the search gave up for those reasons.
+
+# `defra.chunk.passage.not_indexed`: A chunk the index doesn't hold fills only a short page
+
+- **Parents:** ["defra.chunk.passage"]
+- **Scenarios:** ["chunk::passage_fallback::a_chunk_the_index_does_not_hold_fills_only_a_short_page", "chunk::passage_fallback::a_single_vector_field_shows_unindexed_documents_the_same_way"]
+
+A limited passage search shows a chunk without a vector, or under COSINE one with a zero vector, only when the index can't fill the page, as a single-vector field does. With a chunk about gardens, whose vector is `[0, 0, 0]`, then one about rivers and one about engines, the query with no limit returns rivers (1), gardens (0) and engines (0), `limit: 2` returns rivers and engines, and `limit: 3` returns all three. Three documents with those vectors in an ordinary collection with a flat COSINE index on the field give the same three sets of rows; only its `limit: 3` lists engines before gardens, since among equal scores a document scan lists the ones its index returned first.
+
+# `defra.chunk.passage.unrouted`: Other passage queries score every chunk and say why
+
+- **Parents:** ["defra.chunk.passage"]
+- **Scenarios:** ["chunk::passage_unrouted::other_passage_queries_score_every_chunk_and_say_why"]
+
+A passage search warns `VECTOR_INDEX_UNUSED` and checks and scores every chunk it asks about when it has a filter or a `docID` (reason `filter`), no limit (`noLimit`), an ascending order (`notOrderedBySimilarityDesc`), or `showDeleted: true` (`showDeleted`).
 
 # `defra.chunk.embed.failure`: A failing model fails the write
 
@@ -641,4 +754,3 @@ With an author's articles about music (`x`), rivers, and rivers and engines (`ha
 - **Scenarios:** ["chunk::rank_nested::a_nested_ranking_takes_a_filter_an_order_and_a_limit"]
 
 With the same articles, `articles(filter: {title: {_ne: "rivers"}}, order: {_alias: {sim: DESC}}, limit: 1)` returns `half`, with similarity 0.7071. Under `@explain`, the nested select shows the filter the query wrote.
-
