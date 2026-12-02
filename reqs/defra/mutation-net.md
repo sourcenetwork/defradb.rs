@@ -261,6 +261,13 @@ Over pinc, after node A runs `DisconnectPeers` for node B, A's `ConnectPeers` to
 
 Over pinc, only `DisconnectPeers` keeps a peer away. When a link ends any other way (the peer restarts, stops or times out), peer exchange dials the peer again as soon as a list names it. A restart forgets every disconnect the restarted node ran.
 
+# `defra.net.peers.pinc_address`: Peer addresses are pinc addresses, not multiaddrs
+
+- **Parents:** ["go.net.peers"]
+- **Scenarios:** ["net::info::pinc_address::peer_info_and_active_peers_list_pinc_addresses"]
+
+A node's peer info lists its addresses as pinc writes them, `<peer id>@<ip>:<port>`, one per address it can be reached at, where the peer ID is the 64 lowercase hex digits of the node's 32-byte Ed25519 public key and `<ip>:<port>` is one socket address (an IPv6 address in brackets, `[::1]:9171`). Its active peers list each connected peer the same way, at the address it was dialed at or the one it connected from (the bare peer ID when neither is known). None of them is a libp2p multiaddr (`/ip4/<ip>/tcp/<port>/p2p/<peer id>`), which a Go node lists. A Go node speaks libp2p and a Rust node speaks pinc, so the two cannot connect and documents do not replicate between them.
+
 # `defra.replicator_filter`: A replicator that pushes only matching documents
 
 - **Parents:** ["defra"]
@@ -356,7 +363,7 @@ A node that holds none of a document with 31 updates, told of its next head, fet
 - **Parents:** ["go.net.sync.documents"]
 - **Scenarios:** ["net::sync::documents_complete::a_document_sync_returns_once_every_asked_document_merged"]
 
-`SyncDocuments` on an iroh node, asking one peer for six documents the node lacks, returns only after all six have merged: a query on the node right after the call returns all six. A merge reported more than once does not stand in for another document, and once every asked document has merged the call does not wait for more reports. A composite terminally refused without being applied is not reported as merged, so it cannot complete the sync early.
+`SyncDocuments` on a node, asking one peer over pinc for six documents the node lacks, returns only after all six have merged: a query on the node right after the call returns all six. A merge reported more than once does not stand in for another document, and once every asked document has merged the call does not wait for more reports. A composite terminally refused without being applied is not reported as merged, so it cannot complete the sync early.
 
 The wait is per document, not per head, and in that it differs from Go. Go's `SyncDocuments` merges every head every peer advertises before it returns. This sync returns once each asked document has merged at least one head, so when two peers hold different heads of one document it can return after the first merges, with the second still on its way. A sync that ends on its timeout returns `Ok` with documents still missing, as before.
 
@@ -365,7 +372,7 @@ The wait is per document, not per head, and in that it differs from Go. Go's `Sy
 - **Parents:** ["defra.net.sync.documents_complete"]
 - **Scenarios:** ["net::sync::documents_complete::a_document_already_held_does_not_hold_up_the_sync"]
 
-A sync on an iroh node that asks for six documents, one of which it already holds and has merged at the head the peer advertises, returns as soon as the other five merge, well before the sync's 3 second idle timeout: a peer's answer whose every head of a document is already merged on the node and belongs to that document counts as that document merged. A head paired with another document's ID does not count, so a peer cannot complete one document with another's head. Go answers the held case at once too, since its merge of a head it holds returns right away.
+A sync that asks one peer over pinc for six documents, one of which the node already holds and has merged at the head the peer advertises, returns as soon as the other five merge, well before the sync's 3 second idle timeout: a peer's answer whose every head of a document is already merged on the node and belongs to that document counts as that document merged. A head paired with another document's ID does not count, so a peer cannot complete one document with another's head. Go answers the held case at once too, since its merge of a head it holds returns right away.
 
 # `defra.net.replicator.list_shape`: Replicator list response shape
 

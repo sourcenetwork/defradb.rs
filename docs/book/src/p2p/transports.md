@@ -2,7 +2,10 @@
 
 defradb.rs speaks one P2P transport, [pinc](https://github.com/sourcenetwork/pinc), in
 its own crate (`crates/database/pinc`). The sync engine it drives lives in
-`crates/database/p2p`.
+`crates/database/p2p`. Go DefraDB nodes speak libp2p instead, which pinc does not, so a
+Go node and a Rust node cannot connect and documents do not replicate between them. Peer
+info and active peers list pinc addresses (`<peer id>@<ip>:<port>`), not Go's
+multiaddrs (`/ip4/<ip>/tcp/<port>/p2p/<peer id>`).
 
 - **Direct connections (QUIC over UDP)**: every Defra protocol, embedder stream
   protocols included, is a tagged stream on one connection per peer. One endpoint task

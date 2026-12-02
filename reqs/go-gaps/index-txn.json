@@ -52,18 +52,18 @@
     "id": "go.index.definition.accumulated-crdt",
     "verdict": "diverges",
     "rust_tests": [
-      "tools/integration-test/tests/index/crdt.rs::index_new_with_lww_field_should_succeed",
-      "tools/integration-test/tests/index/crdt.rs::index_new_with_collection_level_index_on_pn_counter_should_succeed",
-      "tools/integration-test/tests/index/crdt.rs::index_new_with_composite_index_including_pn_counter_should_succeed",
-      "tools/integration-test/tests/index/crdt.rs::index_new_with_p_counter_field_should_succeed",
-      "tools/integration-test/tests/index/crdt.rs::index_new_with_p_counter_field_via_directive_should_succeed",
-      "tools/integration-test/tests/index/crdt.rs::index_new_with_pn_counter_field_should_succeed",
-      "tools/integration-test/tests/index/crdt.rs::index_new_with_pn_counter_field_via_directive_should_succeed",
-      "tools/integration-test/tests/index/crdt.rs::index_new_with_pn_counter_float_field_should_succeed",
-      "tools/integration-test/tests/index/crdt.rs::index_new_with_unique_index_on_pn_counter_should_succeed"
+      "tools/integration-test/tests/testo/index/crdt.rs::index_new_with_lww_field_should_succeed",
+      "tools/integration-test/tests/testo/index/crdt.rs::index_new_with_collection_level_index_on_pn_counter_should_succeed",
+      "tools/integration-test/tests/testo/index/crdt.rs::index_new_with_composite_index_including_pn_counter_should_succeed",
+      "tools/integration-test/tests/testo/index/crdt.rs::index_new_with_p_counter_field_should_succeed",
+      "tools/integration-test/tests/testo/index/crdt.rs::index_new_with_p_counter_field_via_directive_should_succeed",
+      "tools/integration-test/tests/testo/index/crdt.rs::index_new_with_pn_counter_field_should_succeed",
+      "tools/integration-test/tests/testo/index/crdt.rs::index_new_with_pn_counter_field_via_directive_should_succeed",
+      "tools/integration-test/tests/testo/index/crdt.rs::index_new_with_pn_counter_float_field_should_succeed",
+      "tools/integration-test/tests/testo/index/crdt.rs::index_new_with_unique_index_on_pn_counter_should_succeed"
     ],
-    "evidence": "",
-    "note": "Rust indexes counter fields on purpose (defra.index.counter); Go rejects them. The crdt.rs scenarios expect success and are known failures under go-http."
+    "evidence": "testo/index/crdt.rs: each counter index scenario expects the index to be created, and the LWW one too; they pass in-process (#3755). The counter ones are known failures under go-http (#2579).",
+    "note": "Rust indexes counter fields on purpose (defra.index.counter); Go rejects them."
   },
   {
     "id": "go.index.definition.patch-immutable",
@@ -105,14 +105,18 @@
   },
   {
     "id": "go.index.backfill.async",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
       "crates/database/db/tests/index/create.rs::create_index_keeps_pace_with_concurrent_writers",
       "crates/database/db/tests/index/create.rs::index_backfill_resumes_after_a_restart",
-      "crates/database/db/tests/collection/index_actions.rs::recaching_and_activation_preserve_pending_index_restrictions"
+      "tools/integration-test/tests/testo/index/async_backfill.rs::async_backfill_query_while_building_full_scans",
+      "tools/integration-test/tests/testo/index/async_backfill.rs::async_backfill_restart_mid_build_resumes_to_ready",
+      "tools/integration-test/tests/testo/index/async_backfill.rs::async_backfill_while_gated_reports_building_then_ready",
+      "tools/integration-test/tests/testo/index/async_backfill.rs::async_backfill_write_while_building_reflected_in_index",
+      "tools/integration-test/tests/testo/index/resume_after_open.rs::restart_returns_while_the_resumed_build_is_gated"
     ],
-    "evidence": "create.rs:410-446 asserts documents created/updated/deleted during the backfill end up correctly in the index and the action is cleared; create.rs:859-866 asserts a backfill resumed after restart indexes all 300 docs; index_actions.rs:76-93 asserts an IN_PROGRESS index is hidden from the query collection provider",
-    "note": "No test lists the index as 'building' then 'ready' through ListIndexes, and none runs a filtered query while building to assert correct results with 0 index fetches; all tests are at the db crate level."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.index.backfill.migration",
@@ -139,13 +143,19 @@
   },
   {
     "id": "go.index.unique.backfill",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
       "tools/integration-test/tests/legacy/query/index_management.rs::index_management_test",
-      "crates/database/db/tests/collection/index_actions.rs::recaching_and_activation_preserve_pending_index_restrictions"
+      "tools/integration-test/tests/testo/index/new_unique.rs::add_unique_index_if_field_values_are_not_unique_return_error",
+      "tools/integration-test/tests/testo/index/new_unique.rs::unique_index_new_if_field_values_are_unique_succeed",
+      "tools/integration-test/tests/testo/index/backfill_unique.rs::unique_index_backfill_with_duplicate_values_fails_and_persists_definition",
+      "tools/integration-test/tests/testo/index/backfill_unique_txn.rs::unique_index_in_txn_with_duplicate_values_fails_its_backfill_after_commit",
+      "tools/integration-test/tests/testo/index/new_unique_composite.rs::unique_composite_index_new_if_field_values_are_not_unique_return_error",
+      "tools/integration-test/tests/testo/index/new_unique_composite.rs::unique_composite_index_new_if_field_values_are_ordered_succeed",
+      "tools/integration-test/tests/testo/index/new_unique_composite.rs::unique_composite_index_new_if_field_values_are_unique_succeed"
     ],
-    "evidence": "index_management.rs:67-68 creates a unique index on a populated collection and :111-113 asserts it lists as completed; index_actions.rs:76-93 asserts an ERRORED index is hidden from queries",
-    "note": "Creating a unique index over duplicate existing values is not tested: no assertion that NewIndex succeeds while the listing shows an errored status with 'can not index', that it can be deleted, or that a new unique index builds after the duplicate is fixed. Composite unique backfill and directions untested."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.index.unique.write-conflict",
@@ -768,13 +778,12 @@
     "id": "go.index.maintenance.p2p",
     "verdict": "diverges",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/index.rs::peer_created_doc_listener_indexes",
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/index.rs::peer_updated_doc_listener_updates_index",
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/index.rs::peer_deleted_doc_listener_deletes_index",
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/index.rs::unique_conflict_from_peer_converges_instead_of_wedging"
+      "tools/integration-test/tests/testo/encryption/peer_sec_index.rs::doc_encryption_peer_if_doc_doc_has_encrypted_indexed_field_should_index_after_decryption",
+      "tools/integration-test/tests/testo/encryption/peer_sec_index.rs::doc_encryption_peer_if_encrypted_doc_has_indexed_field_should_index_after_decryption",
+      "tools/integration-test/tests/testo/query/commits/branchables/peer_index.rs::query_commits_branchables_syncs_index_across_peer_connection"
     ],
-    "evidence": "index.rs:83-88 replicated create found by indexed filter; :153 and :163 old value gone/new value found after replicated update; :232 replicated delete gone from indexed filter; :308-316 unique conflict merges both docs and the smallest docID wins the unique slot",
-    "note": "Create/update/delete replication into the peer's index is covered. The unique-conflict part diverges: Go keeps the rejected document in the retry queue without blocking others; Rust (#1111) merges both documents and assigns the unique slot to the smallest docID on every replica. Caveat: setup_indexed_cluster only eprintln!s if index_create fails, and no test asserts the filter actually used the index."
+    "evidence": "encryption/peer_sec_index.rs: a document replicated over pinc is found on the receiving node through its index (2 index fetches, explain execute); query/commits/branchables/peer_index.rs: a branchable collection's documents synced across a peer connection are found through the receiver's index. Both pass in-process (#3755).",
+    "note": "Go's index/index_p2p_test.go scenarios have no testo port, so a replicated update or delete reaching the peer's index is unverified since the iroh ports (p2p_iroh/schema/index.rs) were deleted in #3415 (pending #3411). The unique-conflict part diverges: Go keeps the rejected document in the retry queue without blocking others; Rust (#1111) merges both documents and assigns the unique slot to the smallest docID on every replica. That is untested too."
   },
   {
     "id": "go.index.vector.create",
@@ -846,7 +855,7 @@
       "crates/database/db/tests/index/backfill.rs::merged_documents_are_indexed"
     ],
     "evidence": "backfill.rs:223 asserts every document arriving through on_document_create_merge is a live node of the vector index",
-    "note": "IndexManager merge path only. Unverified end to end: a document written on one peer, synced over P2P, and returned by a SIMILARITY query on the replica (searched p2p/p2p_iroh integration tests and defra-node p2p_tests for SIMILARITY; none)."
+    "note": "IndexManager merge path only. Unverified end to end: a document written on one peer, synced over P2P, and returned by a SIMILARITY query on the replica (searched testo net and peer scenarios and defra-node p2p_tests for SIMILARITY; none)."
   },
   {
     "id": "go.txn.docs.commit-visible",

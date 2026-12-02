@@ -371,11 +371,10 @@
     "id": "go.collection_version.patch.add_field.with_index",
     "verdict": "partial",
     "rust_tests": [
-      "crates/database/db/tests/collection/index_actions.rs::recaching_and_activation_preserve_pending_index_restrictions",
       "tools/integration-test/tests/legacy/query/lens_reindex_secondary_index_979.rs::single_field_index_rebuilt_after_lens_migration"
     ],
-    "evidence": "crates/database/db/tests/collection/index_actions.rs:117 asserts the patched definition still carries its index (`patched.indexes.len() == 1`); tools/integration-test/tests/legacy/query/lens_reindex_secondary_index_979.rs:66-73 indexed query returns a pre-patch doc after patch plus lens",
-    "note": "Index presence in ListIndexes after a plain patch and indexed queries returning documents created after the patch are not asserted; the 979 test always adds a lens migration."
+    "evidence": "tools/integration-test/tests/legacy/query/lens_reindex_secondary_index_979.rs:66-73 indexed query returns a pre-patch doc after patch plus lens",
+    "note": "Index presence in ListIndexes after a plain patch and indexed queries returning documents created after the patch are not asserted; the 979 test always adds a lens migration. No testo port: collection_version/updates/add/field/with_index_test.go::TestCollectionVersionUpdatesAddFieldSimple_WithExistingIndexDocsAddedAfterPatch; collection_version/updates/add/field/with_index_test.go::TestCollectionVersionUpdatesAddFieldSimple_WithExistingIndexDocsAddedBeforePatch."
   },
   {
     "id": "go.collection_version.patch.add_field.branchable",
@@ -759,13 +758,16 @@
   },
   {
     "id": "go.collection_version.migrations.lens_registry",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/sync/version.rs::with_view",
-      "crates/entry-points/defra-node/tests/issue_859_schema_migration.rs::set_migration_registers_lens_between_versions"
+      "crates/entry-points/defra-node/tests/issue_859_schema_migration.rs::set_migration_registers_lens_between_versions",
+      "tools/integration-test/tests/testo/collection_version/patch_migration_numeric_fidelity.rs::collection_version_patch_large_integer_lens_arguments_are_not_deduplicated",
+      "tools/integration-test/tests/testo/collection_version/migrations/add_lens.rs::add_lens_with_identical_lenses_returns_same_cid",
+      "tools/integration-test/tests/testo/collection_version/migrations/add_lens.rs::add_lens_with_multiple_lenses_returns_unique_lens_i_ds",
+      "tools/integration-test/tests/testo/collection_version/migrations/add_lens.rs::add_lens_with_simple_lens_can_be_listed_back"
     ],
-    "evidence": "p2p_iroh/sync/version.rs:381-384 expects lens_add to return a lensId (then used for a view); crates/entry-points/defra-node/tests/issue_859_schema_migration.rs:239-241 asserts the transform id is non-empty",
-    "note": "Unverified: ListLenses returning an added lens (query/lens_persistence.rs only lists lenses after a restart), distinct IDs for different lenses, the same CID for identical lenses, and 2^53 vs 2^53+1 arguments staying distinct. Searched lens_add/lens_list/add_lens callers and 'identical|same cid|9007199254740993'."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.collection_version.migrations.patch_transform",
@@ -822,12 +824,17 @@
   },
   {
     "id": "go.collection_version.migrations.query.incremental",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/schema_migration.rs::replicated_doc_much_older_schema_version"
+      "tools/integration-test/tests/testo/collection_version/migrations/query/with_set_default.rs::collection_migration_query_with_set_default_to_original_version_that_doc_was_added_at_clears_migrations",
+      "tools/integration-test/tests/testo/collection_version/migrations/query/with_incremental_migrations.rs::collection_migration_query_intermediate_migration_registered_last_should_produce_fully_migrated_results",
+      "tools/integration-test/tests/testo/collection_version/migrations/query/with_incremental_migrations.rs::collection_migration_query_intermediate_stamp_survives_restart_should_remigrate_after_restart",
+      "tools/integration-test/tests/testo/collection_version/migrations/query/with_incremental_migrations.rs::collection_migration_query_sparse_chain_with_index_and_forward_migration_should_migrate_and_reindex_correctly",
+      "tools/integration-test/tests/testo/collection_version/migrations/query/with_incremental_migrations.rs::collection_migration_query_three_incremental_migrations_should_migrate_across_all_three",
+      "tools/integration-test/tests/testo/collection_version/migrations/query/simple.rs::collection_migration_query_with_migrations_across_multiple_versions_applies_all_migrations"
     ],
-    "evidence": "crates/database/db/tests/definition/migration_suite.rs:642-650 asserts that after registering v2->v3 then the earlier edge v1->v2, a read returns values from both edges (stub transform store); tools/integration-test/tests/legacy/p2p_iroh/schema/schema_migration.rs:524-525 asserts a two-edge chain",
-    "note": "Unverified: sparse chain with an index, three or more incremental steps, the restart variant, and resetting the active version to the document's original version clearing migrations. Go-Bug-Suspect #4736: lens_reindex_secondary_index_979.rs header says Rust has no incremental lens mode, so the stale-stamp bug does not apply; no test exercises the indexed sparse-chain case."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.collection_version.migrations.query.active_version",
@@ -886,14 +893,15 @@
     "id": "go.collection_version.migrations.query.p2p",
     "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/schema_migration.rs::replicated_doc_older_schema_version",
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/schema_migration.rs::replicated_doc_much_older_schema_version",
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/schema_migration.rs::replicated_doc_newer_schema_version",
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/schema_migration.rs::replicated_doc_much_newer_with_history_gap",
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/schema_migration.rs::replicated_doc_other_schema_branch"
+      "tools/integration-test/tests/testo/collection_version/migrations/query/with_p2p_no_write_back.rs::a_query_leaves_a_replicated_old_version_document_at_its_version",
+      "tools/integration-test/tests/testo/collection_version/migrations/query/with_p2p_collection_branch.rs::collection_migration_query_with_p2_p_replicated_doc_on_other_collection_branch",
+      "tools/integration-test/tests/testo/collection_version/migrations/query/with_p2p.rs::collection_migration_query_with_p2_p_replicated_doc_at_much_newer_schema_version_with_schema_history_gap",
+      "tools/integration-test/tests/testo/collection_version/migrations/query/with_p2p.rs::collection_migration_query_with_p2_p_replicated_doc_at_much_older_schema_version",
+      "tools/integration-test/tests/testo/collection_version/migrations/query/with_p2p.rs::collection_migration_query_with_p2_p_replicated_doc_at_newer_schema_version",
+      "tools/integration-test/tests/testo/collection_version/migrations/query/with_p2p.rs::collection_migration_query_with_p2_p_replicated_doc_at_older_schema_version"
     ],
-    "evidence": "tools/integration-test/tests/legacy/p2p_iroh/schema/schema_migration.rs:454-461 (older: sender as written, receiver verified=true), :518-525 (much older chain), :578-590 (newer: inverse clears verified), :648 (history gap still replicates), :710-727 (other branch)",
-    "note": "Ported one-to-one from the five Go tests. The history-gap test asserts only that the doc arrives (name), matching Go's assertion."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.collection_version.migrations.query.restart",
@@ -1092,21 +1100,31 @@
   },
   {
     "id": "go.view.transforms",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/sync/version.rs::with_view_activated_and_queried"
+      "tools/integration-test/tests/testo/view/simple/with_transform.rs::view_simple_with_multiple_transforms",
+      "tools/integration-test/tests/testo/view/simple/with_transform.rs::view_simple_with_transform_returning_fewer_docs_than_input",
+      "tools/integration-test/tests/testo/view/simple/with_transform.rs::view_simple_with_transform_returning_more_docs_than_input",
+      "tools/integration-test/tests/testo/view/simple/with_transform.rs::view_simple_with_transform",
+      "tools/integration-test/tests/testo/view/simple/with_transform_aggregate.rs::view_simple_with_transform_aggregate",
+      "tools/integration-test/tests/testo/view/simple/transform_restart.rs::view_simple_with_transform_and_restart",
+      "tools/integration-test/tests/testo/view/one_to_one/with_transform.rs::view_one_to_one_with_transform_on_outer",
+      "tools/integration-test/tests/testo/view/one_to_many/with_transform.rs::view_one_to_many_with_transform_adding_inner_docs",
+      "tools/integration-test/tests/testo/view/one_to_many/with_transform.rs::view_one_to_many_with_transform_on_outer"
     ],
-    "evidence": "tools/integration-test/tests/legacy/p2p_iroh/sync/version.rs:532-538 querying UserView on node1 returns fullName == 'John', produced by the copy lens transform",
-    "note": "Only a single one-to-one-document copy transform on a synced, activated view. Unverified: several transforms, transforms returning more or fewer documents than input, aggregating across documents, transforms on the outer side of one-to-one/one-to-many views or adding inner documents, and transforms working after restart."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.view.transform_cid",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/sync/version.rs::with_view_activated_and_queried"
+      "tools/integration-test/tests/testo/view/simple/transform_cid_presence.rs::add_view_blank_transform_cid_fails_and_creates_no_view",
+      "tools/integration-test/tests/testo/view/simple/with_transform_cid.rs::view_with_invalid_transform_cid_returns_error",
+      "tools/integration-test/tests/testo/view/simple/with_transform_cid.rs::view_with_transform_cid_can_reuse_existing_lens"
     ],
-    "evidence": "tools/integration-test/tests/legacy/p2p_iroh/sync/version.rs:475 view_add_with_lens passes the CID returned by lens_add; tools/integration-test/tests/legacy/p2p_iroh/sync/version.rs:532-538 the view applies that lens",
-    "note": "Reusing an existing lens by CID is exercised. Unverified: unknown CID failing with 'lens CID not found' and blank CID failing with 'cid too short' without creating a view. query/go_view_paths.rs accepts either success or any 4xx for an unknown CID, so it does not assert Go's error."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.view.materialized",
