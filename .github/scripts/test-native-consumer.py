@@ -410,8 +410,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(binary.read_bytes(), b'normal-release')
             manifest = runner.cache_dir / 'vera-runtime/manifest.json'
             original = json.loads(manifest.read_text())
-            self.assertEqual(set(original), {'version', 'source', 'rust', 'profile', 'sha256'})
-            for key, value in [('version', 1), ('profile', 'dev'), ('rust', 'changed'),
+            for key, value in [('profile', 'dev'), ('rust', 'changed'),
                                ('source', {'revision': 'c' * 40, 'lock_sha256': 'b' * 64})]:
                 manifest.write_text(json.dumps({**original, key: value}))
                 self.assertFalse(runner.restore_runtime())

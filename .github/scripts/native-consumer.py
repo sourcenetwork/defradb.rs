@@ -391,8 +391,8 @@ class Runner:
         self.save()
 
     def runtime_identity(self):
-        return {"version": 2, "source": self.sources["vera"], "rust": "1.99.1",
-                "profile": "release"}
+        return {"version": 1, "source": self.sources["vera"], "rust": "1.99.1",
+                "profile": "release", "driver_sha256": digest(Path(__file__))}
 
     def restore_runtime(self):
         if self.cache_dir is None:
