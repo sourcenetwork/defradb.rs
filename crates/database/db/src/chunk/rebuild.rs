@@ -11,7 +11,7 @@ use storage::keys::doc_id_index::DocRef;
 use storage::merge::head_set::Set;
 use storage::namespace::Namespace;
 
-use crate::block::builder::{compute_document_blocks, write_document_blocks_with_inputs};
+use crate::block::builder::write_document_blocks_with_inputs;
 use crate::chunk::hash::distinct;
 use crate::chunk::source::{field_heads, set_source, winning_commit};
 use crate::chunk::split::{split, Chunk};
@@ -315,7 +315,7 @@ impl Edits<'_> {
             identity.collection_short_id,
             identity.doc_short_id,
         )));
-        let block = write_document_blocks_with_inputs(
+        let mut block = write_document_blocks_with_inputs(
             self.blockstore,
             self.headstore,
             &doc,
@@ -331,6 +331,7 @@ impl Edits<'_> {
         )
         .await
         .map_err(failed)?;
+        block.doc_id = doc_id;
         let doc_id = register_created_doc(
             None,
             &RequestContext::default(),
@@ -365,18 +366,9 @@ impl Edits<'_> {
 }
 
 fn doc_id_of(collection: &Collection, doc: &Document) -> Result<String, MergeError> {
-    let probe = DocRef::new(collection.resolved_root_id(), 0);
-    Ok(compute_document_blocks(
-        collection.crdts(),
-        doc,
-        collection.schema(),
-        probe,
-        None,
-        None,
-    )
-    .map_err(failed)?
-    .block_result
-    .doc_id)
+    Ok(crate::chunk::id::of_document(collection.schema(), doc)
+        .map_err(failed)?
+        .to_string())
 }
 
 async fn remove_all_of(

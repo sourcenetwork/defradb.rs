@@ -123,10 +123,7 @@ impl<S: Store + 'static, B: blockstore::Blockstore + 'static> MergeRetryAttempt<
         while let Some(event) = pending_events.pop() {
             events.push(event.message);
         }
-        let mut actions = Vec::new();
-        while let Some(action) = pending_post_commit_actions.pop() {
-            actions.push(action.action);
-        }
+        let actions = super::drain_post_commit_actions(&txn, &pending_post_commit_actions)?;
         let mut field_cids = Vec::new();
         while let Some(finalization) = pending_field_block_finalizations.pop() {
             field_cids.extend(finalization.cids);
@@ -255,6 +252,7 @@ impl<S: Store + 'static, B: blockstore::Blockstore + 'static> DbMergeHandler<S, 
             .map(str::to_owned)
             .or_else(|| recovered.as_ref().map(|value| value.creator.clone()));
         let mut retry_deks = super::retry_decryption_keys();
+        let retry_inputs = Arc::new(query::prepared::PreparedInputMemo::default());
         let mut history_mode = false;
         let mut prepare_history_keys = false;
         let mut history_rejection = None;
@@ -285,10 +283,12 @@ impl<S: Store + 'static, B: blockstore::Blockstore + 'static> DbMergeHandler<S, 
                 }
                 prepare_history_keys = false;
             }
-            let mut handler = self.with_retry_decryption_context(
-                Arc::clone(&retry_deks),
-                Arc::clone(&prefetch_requested),
-            );
+            let mut handler = self
+                .with_retry_decryption_context(
+                    Arc::clone(&retry_deks),
+                    Arc::clone(&prefetch_requested),
+                )
+                .with_retry_inputs(Arc::clone(&retry_inputs));
             handler.history_mode = history_mode;
             let attempt = MergeRetryAttempt {
                 handler,
@@ -359,6 +359,17 @@ impl<S: Store + 'static, B: blockstore::Blockstore + 'static> DbMergeHandler<S, 
                                 retry_deks.insert(cid, zeroize::Zeroizing::new(key));
                             }
                             Err(error) => break Err(MergeError::Kms(error)),
+                        }
+                    }
+                    Ok(MergeError::NeedsInput(request)) => {
+                        let context = defra_core::RequestContext::default();
+                        if let Err(error) = retry_inputs
+                            .answer_wave(&request, |wave| {
+                                crate::write::prepare::resolve_inputs(&self.db, &context, wave)
+                            })
+                            .await
+                        {
+                            break Err(MergeError::MergeFailed(error.to_string()));
                         }
                     }
                     Ok(error) => break Err(error),

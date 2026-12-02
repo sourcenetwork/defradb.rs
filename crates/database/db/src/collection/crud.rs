@@ -408,6 +408,68 @@ impl Collection {
             .collect())
     }
 
+    /// Reads up to `limit` live documents whose short ID is strictly greater
+    /// than `after`, returning the page and the cursor to resume from (`None`
+    /// once the prefix iterator is exhausted).
+    ///
+    /// When `skip_version_id` is `Some(v)`, documents already stored under
+    /// version `v` are skipped without counting toward `limit`.
+    pub(crate) async fn read_live_page(
+        &self,
+        datastore: &NamespaceView,
+        systemstore: &NamespaceView,
+        after: Option<u64>,
+        limit: usize,
+        validated: bool,
+        skip_version_id: Option<&str>,
+    ) -> Result<(Vec<(u64, Document)>, Option<u64>)> {
+        let prefix = self.collection_key_prefix();
+        let prefix_len = prefix.len();
+        let mut opts = IterOptions::new()
+            .with_prefix(prefix.clone())
+            .with_validation(validated);
+        if let Some(after) = after {
+            let mut start = prefix;
+            start.extend_from_slice(&storage::keys::doc_id_index::encode_doc_short_id(after));
+            start.push(0);
+            opts = opts.with_start(start);
+        }
+
+        let mut iter = datastore.iterator(opts).await.map_err(Error::Storage)?;
+        let mut budget = workers::Budget::new(32);
+        let mut docs = Vec::with_capacity(limit.min(256));
+        let mut last_seen = None;
+        let mut exhausted = true;
+
+        while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
+            budget.spend(1).await;
+            let Ok(doc_short_id) = decode_doc_short_id(&pair.key[prefix_len..]) else {
+                continue;
+            };
+            last_seen = Some(doc_short_id);
+
+            let doc =
+                crdt::stored::document_from_storage(&pair.value, self.schema_arc(), &self.crdts)
+                    .map_err(|e| Error::document_at_key(&pair.key, e))?;
+            let Some((short_id, hydrated, _)) = self
+                .hydrate(datastore, systemstore, doc_short_id, doc, false)
+                .await?
+            else {
+                continue;
+            };
+            if skip_version_id.is_some_and(|v| hydrated.collection_version_id() == Some(v)) {
+                continue;
+            }
+            docs.push((short_id, hydrated));
+            if docs.len() >= limit {
+                exhausted = false;
+                break;
+            }
+        }
+        iter.close().await.map_err(Error::Storage)?;
+        Ok((docs, (!exhausted).then_some(last_seen).flatten()))
+    }
+
     /// Every retained document, deleted or live, validated as one scan.
     /// Policy binding registers deleted history too, because the node keeps
     /// those blocks and their readers still need the policy that governs them.

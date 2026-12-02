@@ -17,7 +17,7 @@ use crate::DB;
 #[test]
 fn reindex_is_requested_only_after_commit_and_never_after_discard() {
     workers::block_on(async {
-        let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         let txn = db.new_txn(false).await.unwrap();
         db.queue_reindex_after_commit(&txn.systemstore().unwrap(), "Users")
             .await
@@ -40,7 +40,7 @@ fn reindex_is_requested_only_after_commit_and_never_after_discard() {
 #[test]
 fn schema_change_waits_for_a_busy_collection_then_settles_its_debt() {
     workers::block_on(async {
-        let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         let context = RequestContext::ambient();
         db.add_collection(&context, "type Users { age: Int @index }")
             .await
@@ -83,7 +83,7 @@ fn stale_completion_and_failure_keep_the_current_token() {
     use super::super::owed::{clear_owed_reindex, owe_full_reindex, owed_failure, record_failure};
 
     workers::block_on(async {
-        let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         let txn = db.new_txn(false).await.unwrap();
         let systemstore = txn.systemstore().unwrap();
         owe_full_reindex(&systemstore, &db.collections, "Users", 2, None, false)

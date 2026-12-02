@@ -49,6 +49,8 @@ pub struct NodeSpec {
     /// The collection whose reads the node's app read validator refuses; the
     /// node runs its transport so it can install the read hooks.
     pub refused_reads: Option<String>,
+    /// Fallback embedding endpoint URL for `@embedding` directives that omit `url`.
+    pub embedding_url: Option<String>,
     pub accept_truncate: Option<bool>,
     pub expected_truncate_filters: Vec<serde_json::Value>,
     /// The node was configured through the Rust CLI's loader, from a
@@ -134,6 +136,7 @@ impl NodeSpec {
             || self.go_config
             || self.go_datastore
             || self.refused_reads.is_some()
+            || self.embedding_url.is_some()
             || self.accept_truncate.is_some()
             || self.write_validator.is_some()
             || self.relay_hub
@@ -482,6 +485,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
             hooks = hooks.with_write_validator(validator);
         }
         builder = builder.with_access_hooks(hooks);
+    }
+    if let Some(url) = &spec.embedding_url {
+        builder = builder.with_embedding_url(url.clone());
     }
     if let Some(retries) = spec.max_txn_retries {
         builder = builder.with_max_txn_retries(retries);

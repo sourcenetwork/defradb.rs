@@ -500,6 +500,7 @@ where
                         before.as_ref().and_then(Option::as_ref),
                         &doc,
                         *encrypted,
+                        false,
                     )
                     .map_err(|reason| MergeError::ChunkRejected(reason.to_string()))?;
                 }

@@ -16,7 +16,7 @@ use crate::collection::Collection;
 use crate::event::emission::register_update_event_callback;
 use crate::write::autocommit::helpers::{register_created_doc, write_local_create};
 
-use super::remove::{remove, Removed};
+use super::remove::{remove, remove_superseded, Removed};
 use super::{json, ChunkCollection, ChunkWrites};
 
 /// The chunk of `parent` holding `text`, not yet written.
@@ -51,6 +51,7 @@ where
     pub(super) async fn short_id(
         &self,
         chunks_col: u32,
+        generation: &str,
         parent: &str,
         hash: &str,
         source: &str,
@@ -67,8 +68,10 @@ where
         let request = PreparedInputRequest::new(
             PreparedInputKind::Allocation,
             [
-                b"chunk-short-id-v3".as_slice(),
+                b"chunk-short-id-v4".as_slice(),
                 &chunks_col.to_be_bytes(),
+                generation.as_bytes(),
+                b"/",
                 parent.as_bytes(),
                 b"/",
                 hash.as_bytes(),
@@ -127,12 +130,12 @@ where
 
     /// Sets the chunk's vectors from the memo, or returns the first request
     /// it lacks. Every miss is noted in the memo, so one wave answers them all.
-    pub(super) fn embed(
+    pub(crate) fn embed(
         &self,
-        target: &ChunkCollection,
+        collection: &Collection,
         doc: &mut Document,
     ) -> Result<Option<PreparedInputRequest>> {
-        let embeddings = &target.collection.schema().vector_embeddings;
+        let embeddings = &collection.schema().vector_embeddings;
         if embeddings.is_empty() {
             return Ok(None);
         }
@@ -141,7 +144,7 @@ where
         let inputs = self.prepared_inputs.ok_or_else(|| {
             QueryError::execution(format!(
                 "{} needs its embeddings prepared before the transaction",
-                target.collection.name()
+                collection.name()
             ))
         })?;
         let config = self.db.options().embedding_config();
@@ -157,7 +160,7 @@ where
                 };
                 return Err(QueryError::execution(format!(
                     "a chunk embedding needs a {missing}: set it on the @embedding or in the node's embedding config. Field: {}.{}",
-                    target.collection.name(),
+                    collection.name(),
                     embedding.field_name
                 )));
             }
@@ -176,7 +179,7 @@ where
         }
     }
 
-    pub(super) async fn create(
+    pub(crate) async fn create(
         &self,
         target: &ChunkCollection,
         parent: &str,
@@ -190,10 +193,16 @@ where
             encrypt_doc: true,
             encrypt_fields: Vec::new(),
         });
+        let generation = collection
+            .schema()
+            .embedding_generation
+            .as_deref()
+            .unwrap_or("");
         let identity = DocRef::new(
             collection.resolved_root_id(),
             self.short_id(
                 collection.resolved_root_id(),
+                generation,
                 parent,
                 &hash,
                 &source_of(&doc),
@@ -225,6 +234,7 @@ where
                 collection.name()
             ))
         };
+        let signing = sign.then(|| self.context.signing()).flatten();
         let built = build_document_blocks(
             &blockstore,
             &headstore,
@@ -235,7 +245,7 @@ where
             encryption.as_ref(),
             // An unprotected parent's chunks are unsigned, so every node builds
             // the same blocks and DocID for a chunk.
-            sign.then(|| self.context.signing()).flatten(),
+            signing,
             self.db.kms().as_ref(),
             self.prepared_inputs,
             None,
@@ -245,7 +255,22 @@ where
         insert_computed_blocks(&blockstore, &headstore, &built, None)
             .await
             .map_err(|error| failed(BuildError::Message(error)))?;
-        let block = built.block_result;
+        let mut block = built.block_result;
+        // Plain (unencrypted, unsigned) chunks derive their DocID from
+        // (collection, generation, parent, sourceCID, hash) without the vector,
+        // so peers converge on one DocID even if their vectors differ. Signed
+        // chunks of a protected parent keep their genesis-CID DocID so distinct
+        // signers produce separate chunk documents (defra.chunk.replicate.signed).
+        let signed = signing.is_some()
+            && defra_core::block::Block::from_dag_cbor(&block.block)
+                .ok()
+                .and_then(|decoded| decoded.signature)
+                .is_some();
+        if !encrypt && !signed {
+            block.doc_id = crate::chunk::id::of_document(collection.schema(), &doc)
+                .map_err(|error| QueryError::execution(error.to_string()))?
+                .to_string();
+        }
         let doc_id = register_created_doc(
             None,
             self.context,
@@ -285,23 +310,51 @@ where
         })
     }
 
-    pub(super) async fn delete(
+    pub(crate) async fn delete(
         &self,
         target: &ChunkCollection,
         doc_short_id: u64,
     ) -> Result<Option<DerivedWrite>> {
+        self.delete_checked(target, doc_short_id, true).await
+    }
+
+    pub(crate) async fn delete_superseded(
+        &self,
+        target: &ChunkCollection,
+        doc_short_id: u64,
+    ) -> Result<Option<DerivedWrite>> {
+        self.delete_checked(target, doc_short_id, false).await
+    }
+
+    async fn delete_checked(
+        &self,
+        target: &ChunkCollection,
+        doc_short_id: u64,
+        require_current: bool,
+    ) -> Result<Option<DerivedWrite>> {
         let collection = &target.collection;
+        let removed = if require_current {
+            remove(
+                target,
+                &self.blockstore()?,
+                &self.headstore()?,
+                doc_short_id,
+            )
+            .await?
+        } else {
+            remove_superseded(
+                target,
+                &self.blockstore()?,
+                &self.headstore()?,
+                doc_short_id,
+            )
+            .await?
+        };
         let Some(Removed {
             doc_id,
             block,
             before,
-        }) = remove(
-            target,
-            &self.blockstore()?,
-            &self.headstore()?,
-            doc_short_id,
-        )
-        .await?
+        }) = removed
         else {
             return Ok(None);
         };

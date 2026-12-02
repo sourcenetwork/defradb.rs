@@ -1,4 +1,7 @@
-use super::batch::{PendingFieldBlockFinalization, PendingMergeEvent, PendingPostCommitAction};
+use super::batch::{
+    drain_post_commit_actions, PendingFieldBlockFinalization, PendingMergeEvent,
+    PendingPostCommitAction,
+};
 use super::frame_source::FrameSource;
 use super::protected_update::Refusal;
 use super::*;
@@ -169,9 +172,34 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         metadata: &BlockMetadata<'_>,
         from_collection: bool,
         depth: usize,
-    ) -> std::result::Result<MergeOutcome, MergeError> {
-        self.process_composite_fast(cid, block, payload, metadata, from_collection, depth)
-            .await
+    ) -> std::result::Result<MergeOutcome, MergeError>
+    where
+        S: 'static,
+    {
+        if self.retry_inputs().is_some() {
+            return self
+                .process_composite_fast(cid, block, payload, metadata, from_collection, depth)
+                .await;
+        }
+        let retry_inputs = Arc::new(query::prepared::PreparedInputMemo::default());
+        let context = defra_core::RequestContext::default();
+        loop {
+            let handler = self.with_retry_inputs(Arc::clone(&retry_inputs));
+            match handler
+                .process_composite_fast(cid, block, payload, metadata, from_collection, depth)
+                .await
+            {
+                Err(MergeError::NeedsInput(request)) => {
+                    retry_inputs
+                        .answer_wave(&request, |wave| {
+                            crate::write::prepare::resolve_inputs(&self.db, &context, wave)
+                        })
+                        .await
+                        .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
+                }
+                other => return other,
+            }
+        }
     }
 
     async fn process_composite_fast(
@@ -565,6 +593,107 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                 .await
                 .map_err(MergeError::Database)?;
         }
+        if let Some(collection) = collection_lookup.as_ref() {
+            if collection.schema().chunk_of.is_some()
+                && payload.collection_version_id != collection.version_id()
+            {
+                let systemstore = match txn.systemstore() {
+                    Ok(systemstore) => systemstore,
+                    Err(e) => {
+                        let _ = txn.force_discard();
+                        return Err(MergeError::Database(e));
+                    }
+                };
+                let relation = crate::chunk::replace_late::classify_chunk_version(
+                    &systemstore,
+                    collection.schema(),
+                    &payload.collection_version_id,
+                )
+                .await
+                .map_err(MergeError::Database)?;
+                match relation {
+                    crate::chunk::replace_late::ChunkVersionRelation::Active => {}
+                    crate::chunk::replace_late::ChunkVersionRelation::FutureOrUnrelated => {
+                        let _ = txn.force_discard();
+                        return Ok(MergeOutcome::retryable_skip(
+                            "chunk belongs to an unactivated embedding generation",
+                        ));
+                    }
+                    crate::chunk::replace_late::ChunkVersionRelation::OlderGeneration
+                        if payload.status != 2 =>
+                    {
+                        let datastore = txn.datastore().map_err(MergeError::Database)?;
+                        let headstore = txn.headstore().map_err(MergeError::Database)?;
+                        let batch_merged = cid_set();
+                        let pending_events = SegQueue::new();
+                        let pending_post_commit_actions = SegQueue::new();
+                        let pending_field_block_finalizations = SegQueue::new();
+                        let outcome = match self
+                            .replace_late_old_gen_chunk(
+                                &datastore,
+                                &headstore,
+                                &systemstore,
+                                cid,
+                                block,
+                                metadata,
+                                collection,
+                                &batch_merged,
+                                &pending_events,
+                                &pending_post_commit_actions,
+                                &pending_field_block_finalizations,
+                            )
+                            .await
+                        {
+                            Ok(outcome) => outcome,
+                            Err(err) => {
+                                let _ = txn.force_discard();
+                                return Err(err);
+                            }
+                        };
+                        drop(datastore);
+                        drop(headstore);
+                        drop(systemstore);
+                        if !outcome.is_merged() {
+                            let _ = txn.force_discard();
+                            return Ok(outcome);
+                        }
+                        let mut events = Vec::new();
+                        while let Some(event) = pending_events.pop() {
+                            events.push(event.message);
+                        }
+                        if !events.is_empty() {
+                            crate::event::emission::register_ordered_events(
+                                &txn,
+                                self.db.event_bus(),
+                                events,
+                            )
+                            .map_err(MergeError::Database)?;
+                        }
+                        let actions =
+                            drain_post_commit_actions(&txn, &pending_post_commit_actions)?;
+                        txn.commit().await.map_err(MergeError::Database)?;
+                        let merged_cids: Vec<_> = batch_merged.keys().collect();
+                        self.merged_composites
+                            .extend(merged_cids.iter().map(|merged| (*merged, ())));
+                        for merged in &merged_cids {
+                            self.release_merged_composite(merged, None).await;
+                        }
+                        for action in actions {
+                            let _ = action.run().await;
+                        }
+                        let mut field_cids = Vec::new();
+                        while let Some(fin) = pending_field_block_finalizations.pop() {
+                            field_cids.extend(fin.cids);
+                        }
+                        self.best_effort_finalize_linked_field_blocks(&field_cids)
+                            .await;
+                        return Ok(outcome);
+                    }
+                    crate::chunk::replace_late::ChunkVersionRelation::OlderGeneration => {}
+                }
+            }
+        }
+
         let doc_short_id = {
             let collection = collection_lookup.as_ref().ok_or_else(|| {
                 MergeError::MissingMetadata(format!(
@@ -1073,6 +1202,48 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         replica: ReplicaStep,
         reads: &mut super::block_reads::BlockReads,
     ) -> std::result::Result<MergeOutcome, MergeError> {
+        if let Some(collection) = collection_lookup.as_ref() {
+            if collection.schema().chunk_of.is_some()
+                && payload.collection_version_id != collection.version_id()
+            {
+                let relation = crate::chunk::replace_late::classify_chunk_version(
+                    systemstore,
+                    collection.schema(),
+                    &payload.collection_version_id,
+                )
+                .await
+                .map_err(MergeError::Database)?;
+                match relation {
+                    crate::chunk::replace_late::ChunkVersionRelation::Active => {}
+                    crate::chunk::replace_late::ChunkVersionRelation::FutureOrUnrelated => {
+                        return Ok(MergeOutcome::retryable_skip(
+                            "chunk belongs to an unactivated embedding generation",
+                        ));
+                    }
+                    crate::chunk::replace_late::ChunkVersionRelation::OlderGeneration
+                        if payload.status != 2 =>
+                    {
+                        return self
+                            .replace_late_old_gen_chunk(
+                                datastore,
+                                headstore,
+                                systemstore,
+                                cid,
+                                block,
+                                metadata,
+                                collection,
+                                batch_merged,
+                                pending_events,
+                                pending_post_commit_actions,
+                                pending_field_block_finalizations,
+                            )
+                            .await;
+                    }
+                    crate::chunk::replace_late::ChunkVersionRelation::OlderGeneration => {}
+                }
+            }
+        }
+
         let doc_short_id = {
             let collection = collection_lookup.as_ref().ok_or_else(|| {
                 MergeError::MissingMetadata(format!(
@@ -1205,7 +1376,8 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                         metadata,
                         relationships,
                     ) {
-                        pending_post_commit_actions.push(PendingPostCommitAction { action });
+                        pending_post_commit_actions
+                            .push(PendingPostCommitAction::async_action(action));
                     }
                 }
 
@@ -1216,7 +1388,8 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                     if let Some(action) =
                         self.se_post_commit_action(doc_id_str, collection.schema())
                     {
-                        pending_post_commit_actions.push(PendingPostCommitAction { action });
+                        pending_post_commit_actions
+                            .push(PendingPostCommitAction::async_action(action));
                     }
                 }
 
