@@ -1062,12 +1062,12 @@ fn a_cut_that_fits_is_not_halved_for_another_text() {
             .unwrap();
         // 31 words of three two-byte characters: 123 characters, which
         // `maxTokens` leaves whole, in 216 bytes, whose first 200 are 29 words.
-        let accented = vec!["ééé"; 31].join(" ");
+        let accented = ["ééé"; 31].join(" ");
         // 50 words in 179 bytes, whose first 100 bytes are 10 words.
         let long = format!(
             "{} {}",
-            vec!["bbbbbbbbb"; 10].join(" "),
-            vec!["b"; 40].join(" ")
+            ["bbbbbbbbb"; 10].join(" "),
+            ["b"; 40].join(" ")
         );
 
         let created = AutoCommitMutator::new(Arc::clone(&db))
