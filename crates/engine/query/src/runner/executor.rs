@@ -599,16 +599,20 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             .as_ref()
             .and_then(|prepared| prepared.parsed.as_deref())
         {
-            Some(parsed) => parsed.clone(),
-            None => match request.operation(variables.as_ref(), self.query_limits) {
-                Ok(p) => p,
-                Err(e) => {
-                    // A request that does not parse is invalid, whatever the error.
-                    return QueryResponse::error(
-                        QueryResponseError::new(e.to_string()).with_invalid_request(true),
-                    );
-                }
-            },
+            Some(parsed) => Ok(parsed.clone()),
+            None if prepared.is_none() => {
+                await_with_timeout(
+                    self.checked_operation(&request, variables.as_ref()),
+                    self.deadline(),
+                    self.deadline_pool.as_ref(),
+                )
+                .await
+            }
+            None => request.operation(variables.as_ref(), self.query_limits),
+        };
+        let parsed = match parsed {
+            Ok(parsed) => parsed,
+            Err(error) => return QueryResponse::error(QueryResponseError::from_query_error(error)),
         };
 
         if matches!(&parsed, ParsedOperation::Query { .. }) {

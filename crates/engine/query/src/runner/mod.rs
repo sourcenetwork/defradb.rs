@@ -58,6 +58,8 @@ mod se_transport;
 mod similarity_validation_tests;
 mod strict_access;
 mod turn;
+#[cfg(test)]
+mod variable_check_provider_tests;
 mod version;
 
 pub use executor::within_deadline;
@@ -779,6 +781,11 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
     /// Introspection queries are executed against a dynamically generated GraphQL
     /// schema based on the current collections, rather than against document storage.
     pub(crate) async fn execute_introspection(&self, query: &str) -> Result<JsonValue> {
+        let schema = self.request_schema().await?;
+        introspection::execute_against(&schema, query).await
+    }
+
+    async fn request_schema(&self) -> Result<async_graphql::dynamic::Schema> {
         let provider = self.effective_provider();
         let cache = &self.introspection_cache;
 
@@ -790,7 +797,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             None
         };
         if let Some(schema) = epoch.and_then(|epoch| cache.head_get(epoch)) {
-            return introspection::execute_against(&schema, query).await;
+            return Ok(schema);
         }
 
         let names = provider.list_collections().await?;
@@ -812,7 +819,45 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         );
 
         self.promote_head(&provider, epoch, &schema);
-        introspection::execute_against(&schema, query).await
+        Ok(schema)
+    }
+
+    pub(super) async fn checked_operation(
+        &self,
+        request: &crate::executor::QueryRequest,
+        variables: Option<&RapidHashMap<String, JsonValue>>,
+    ) -> Result<crate::query_parse::ParsedOperation> {
+        if request.parsed.is_some() || !request.query.contains('$') {
+            return request.operation(variables, self.query_limits);
+        }
+        let document = crate::query_parse::parse_document(&request.query)?;
+        use graphql_parser::query::{Definition, OperationDefinition};
+        if document
+            .definitions
+            .iter()
+            .any(|definition| match definition {
+                Definition::Operation(OperationDefinition::Query(operation)) => {
+                    !operation.variable_definitions.is_empty()
+                }
+                Definition::Operation(OperationDefinition::Mutation(operation)) => {
+                    !operation.variable_definitions.is_empty()
+                }
+                Definition::Operation(OperationDefinition::Subscription(operation)) => {
+                    !operation.variable_definitions.is_empty()
+                }
+                _ => false,
+            })
+        {
+            let schema = self.request_schema().await?;
+            crate::query_parse::variable_positions::check(&document, schema.registry())?;
+        }
+        crate::query_parse::parse_request_document(
+            document,
+            &request.query,
+            variables,
+            request.operation_name.as_deref(),
+            self.query_limits,
+        )
     }
 
     /// Install `schema` in the head slot iff the provider's epoch still equals
