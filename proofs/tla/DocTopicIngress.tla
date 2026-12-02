@@ -10,7 +10,7 @@
 \* (SyncCoordinator::handle_gossip_message in
 \* crates/database/p2p/src/sync/coordinator/event_handler/gossip.rs).
 \*
-\* Then the node unsubscribes (P2PAdapter::remove_documents): it takes the
+\* Then the node unsubscribes (PincP2PAdapter::remove_documents): it takes the
 \* document out of its set of followed documents, asks its transport to leave
 \* the topic, and returns. The transport leaves the topic some time later, so
 \* updates may still reach the queue, and updates already queued are taken
