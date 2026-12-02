@@ -15,11 +15,15 @@
 \* What must never happen: a committed create or delete mark is lost from the
 \* stored bitmap, or a live count includes a document marked deleted.
 \*
+\* Not modelled: the seed an open writes for a collection with no bitmap
+\* (DB::backfill_docid_bitmaps), which runs before the database is handed to
+\* any caller and so races no writer, and the guard that picks the bitmap for
+\* a COUNT (execute_top_level_aggregate), a check of the request alone that
+\* the testo scenarios under defra.docid_bitmap.count cover.
+\*
 \* Rust: crates/engine/storage/src/backends/regolith/merge/docid_bitmap.rs
 \* full, fold, live_documents, mark_live, mark_deleted;
-\* crates/database/db/src/docid/bitmap.rs add, remove, live_count;
-\* crates/engine/query/src/runner/query/aggregate.rs
-\* execute_top_level_aggregate.
+\* crates/database/db/src/docid/bitmap.rs add, remove, live_count.
 EXTENDS Naturals, FiniteSets
 
 \* The documents whose IDs can be marked.
