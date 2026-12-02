@@ -984,3 +984,110 @@ fn a_fitting_text_in_a_refused_batch_is_sent_whole() {
     })
     .unwrap()
 }
+
+/// A transient failure while the texts of a refused batch are sent again one
+/// by one fails the round trip, which the inputs service retries, instead of
+/// becoming that text's answer.
+#[test]
+fn a_transient_failure_after_a_refused_batch_is_retried() {
+    use serde_json::{json, Value};
+
+    workers::block_on(async {
+        let alone = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&alone);
+        let server = HttpServer::start(&["/embeddings"], move |request| {
+            let texts: Vec<String> = match &request.body["input"] {
+                Value::Array(inputs) => inputs
+                    .iter()
+                    .map(|input| input.as_str().unwrap().to_string())
+                    .collect(),
+                input => vec![input.as_str().unwrap().to_string()],
+            };
+            if texts.iter().any(|text| text.split_whitespace().count() > 30) {
+                panic!(
+                    "{}",
+                    json!({ "error": { "message": "This model's maximum context length is 30 tokens" } })
+                );
+            }
+            if request.body["input"].is_string() && counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("upstream overloaded");
+            }
+            let data: Vec<Value> = texts
+                .iter()
+                .enumerate()
+                .map(|(index, text)| {
+                    json!({ "index": index, "embedding": [text.len() as f64, f64::from(text.as_bytes()[0])] })
+                })
+                .collect();
+            json!({ "data": data })
+        });
+        let db = embedded_database(&server.url()).await;
+        let short = vec!["aaaaa"; 20].join(" ");
+        let long = vec!["bbbbb"; 40].join(" ");
+
+        let created = AutoCommitMutator::new(Arc::clone(&db))
+            .create_many("Texts", vec![text_document(&short), text_document(&long)])
+            .await
+            .unwrap();
+
+        assert_eq!(
+            created[0].document.get("vector"),
+            Some(&NormalValue::Float64Array(vec![120.0, 97.0]))
+        );
+        assert!(
+            alone.load(Ordering::SeqCst) >= 2,
+            "the round trip that met the 500 was sent again"
+        );
+    })
+    .unwrap()
+}
+
+/// The cut texts of a refused retry are sent one by one too, so a cut the
+/// provider takes is not halved because another text was still too long.
+#[test]
+fn a_cut_that_fits_is_not_halved_for_another_text() {
+    workers::block_on(async {
+        let server = word_limited_openai();
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        let sdl = format!(
+            r#"type Texts {{
+                text: String
+                vector: [Float32!] @embedding(fields: ["text"], provider: "openai", model: "test-model", url: "{}", maxTokens: 200)
+                tag: String
+            }}"#,
+            server.url()
+        );
+        db.add_collection(&defra_core::RequestContext::ambient(), &sdl)
+            .await
+            .unwrap();
+        // 31 words of three two-byte characters: 123 characters, which
+        // `maxTokens` leaves whole, in 216 bytes, whose first 200 are 29 words.
+        let accented = vec!["ééé"; 31].join(" ");
+        // 50 words in 179 bytes, whose first 100 bytes are 10 words.
+        let long = format!(
+            "{} {}",
+            vec!["bbbbbbbbb"; 10].join(" "),
+            vec!["b"; 40].join(" ")
+        );
+
+        let created = AutoCommitMutator::new(Arc::clone(&db))
+            .create_many(
+                "Texts",
+                vec![text_document(&accented), text_document(&long)],
+            )
+            .await
+            .unwrap();
+
+        // The accented text was taken at the 200 bytes it was cut to; only
+        // the other one, still too long at 200, was halved.
+        assert_eq!(
+            created[0].document.get("vector"),
+            Some(&NormalValue::Float64Array(vec![200.0, 195.0]))
+        );
+        assert_eq!(
+            created[1].document.get("vector"),
+            Some(&NormalValue::Float64Array(vec![100.0, 98.0]))
+        );
+    })
+    .unwrap()
+}

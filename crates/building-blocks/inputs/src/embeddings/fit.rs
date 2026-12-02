@@ -8,13 +8,19 @@
 //! UTF-8 bytes, and sent again; a second refusal halves the cut once more,
 //! and a third refusal is the answer. A refused request of several texts
 //! does not say which was too long, so its texts are first sent again one
-//! by one, and only a text refused alone is cut. Without a limit to cut to
-//! the refusal is the answer, as the provider gave it.
+//! by one, and only a text refused alone is cut; the cut texts of a retry are
+//! sent one by one too, so one still too long never halves another. These
+//! single sends go `SINGLE_TEXT_CONCURRENCY` at a time. A failure other than
+//! a refusal fails the whole round trip, which the inputs service retries.
+//! Without a limit to cut to the refusal is the answer, as the provider gave
+//! it.
 
 use std::future::Future;
 use std::time::Duration;
 
-use super::{call_embeddings, truncate_embedding_input, Client, EmbeddingCallError};
+use super::{
+    call_embeddings, truncate_embedding_input, Client, EmbeddingCallError, SINGLE_TEXT_CONCURRENCY,
+};
 
 /// How many times a refused text is cut and sent again before the refusal is
 /// the answer: once at the model's limit, once at half of it, so a text never
@@ -82,6 +88,55 @@ pub fn limit_in_refusal(message: &str) -> Option<u32> {
     digits.parse().ok().filter(|limit| *limit > 0)
 }
 
+/// Each text's answer to a request: a vector, or a refusal as too long.
+type Answers = Vec<Result<Vec<f64>, EmbeddingCallError>>;
+
+/// `texts` sent one per request, [`SINGLE_TEXT_CONCURRENCY`] at a time, each
+/// answered on its own. A failure other than a refusal is the error, as it
+/// is for the first send, so the round trip is retried as a whole rather than
+/// failing one text for good.
+#[allow(clippy::too_many_arguments)]
+async fn send_each(
+    client: &Client,
+    provider: &str,
+    url: &str,
+    model: &str,
+    api_key: &str,
+    texts: &[&str],
+    timeout: Duration,
+) -> Result<Answers, EmbeddingCallError> {
+    let mut answers = Vec::with_capacity(texts.len());
+    for wave in texts.chunks(SINGLE_TEXT_CONCURRENCY) {
+        let sent = futures::future::join_all(wave.iter().map(|text| {
+            call_embeddings(
+                client,
+                provider,
+                url,
+                model,
+                api_key,
+                std::slice::from_ref(text),
+                timeout,
+            )
+        }))
+        .await;
+        for answer in sent {
+            let answer = match answer {
+                Ok(mut answer) => answer.pop().unwrap_or_else(|| {
+                    Err(EmbeddingCallError::final_error(
+                        "embedding response missing /data/0/embedding",
+                    ))
+                }),
+                Err(error) => Err(error),
+            };
+            match answer {
+                Err(error) if !error.too_long => return Err(error),
+                answer => answers.push(answer),
+            }
+        }
+    }
+    Ok(answers)
+}
+
 /// [`call_embeddings`] for `texts`, sent whole, with each text the provider
 /// refuses as too long cut and sent again as the module says.
 #[allow(clippy::too_many_arguments)]
@@ -99,25 +154,15 @@ where
     L: RefusalLimit,
 {
     let mut sent: Vec<String> = texts.iter().map(|text| (*text).to_owned()).collect();
-    let mut answers = match call_embeddings(client, provider, url, model, api_key, texts, timeout)
-        .await
-    {
-        Ok(answers) => answers,
-        Err(error) if error.too_long && texts.len() > 1 => {
-            let mut alone = Vec::with_capacity(texts.len());
-            for text in texts {
-                let answer =
-                    call_embeddings(client, provider, url, model, api_key, &[text], timeout).await;
-                alone.push(match answer {
-                    Ok(mut answer) => answer.pop().unwrap_or_else(|| Err(error.clone())),
-                    Err(error) => Err(error),
-                });
+    let mut answers =
+        match call_embeddings(client, provider, url, model, api_key, texts, timeout).await {
+            Ok(answers) => answers,
+            Err(error) if error.too_long && texts.len() > 1 => {
+                send_each(client, provider, url, model, api_key, texts, timeout).await?
             }
-            alone
-        }
-        Err(error) if error.too_long => vec![Err(error)],
-        Err(error) => return Err(error),
-    };
+            Err(error) if error.too_long => vec![Err(error)],
+            Err(error) => return Err(error),
+        };
     let mut known: Option<Option<u32>> = None;
     for retry in 0..MAX_TRUNCATED_RETRIES {
         let refused: Vec<usize> = answers
@@ -157,21 +202,9 @@ where
             "the embedding provider refused input as too long; sending it again cut to the model's limit"
         );
         let again: Vec<&str> = refused.iter().map(|&index| sent[index].as_str()).collect();
-        match call_embeddings(client, provider, url, model, api_key, &again, timeout).await {
-            Ok(retried) => {
-                for (index, answer) in refused.iter().zip(retried) {
-                    answers[*index] = answer;
-                }
-            }
-            Err(error) => {
-                let done = !error.too_long;
-                for index in &refused {
-                    answers[*index] = Err(error.clone());
-                }
-                if done {
-                    break;
-                }
-            }
+        let retried = send_each(client, provider, url, model, api_key, &again, timeout).await?;
+        for (index, answer) in refused.iter().zip(retried) {
+            answers[*index] = answer;
         }
     }
     Ok(answers)
