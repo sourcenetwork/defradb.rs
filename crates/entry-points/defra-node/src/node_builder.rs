@@ -521,9 +521,10 @@ impl NodeBuilder {
     }
 
     /// Serve `protocol` on the node's pinc connections: a stream a peer opens
-    /// with its tag is admitted as Defra's own are, then handed to `handler`
-    /// on the endpoint's thread at the network edge. The handler reaches the
-    /// database through the node's request path ([`Node::execute_request`]);
+    /// with its tag is admitted as Defra's own are, then handed to `handler`,
+    /// which runs on the edge runtime's pool, off the endpoint's thread. The
+    /// handler reaches the database through the node's request path
+    /// ([`Node::execute_request`]);
     /// see [`defra_pinc::StreamHandler`]. A handler made before the node holds
     /// a `Weak<Node>` set once `build` returns, and resets streams that arrive
     /// before then by dropping them. `build` fails without a P2P transport,

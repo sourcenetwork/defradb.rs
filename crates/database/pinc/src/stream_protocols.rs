@@ -170,32 +170,30 @@ pub struct InboundStream {
 
 /// Serves the streams peers open for one [`StreamProtocol`].
 ///
-/// Each stream is served on a task of its own on the endpoint's thread at the
-/// network edge. The handler borrows the stream rather than owning it, so
-/// nothing of it (its halves, its request, the request's room) can move to
-/// another task and outlive this one. Only the [`ProtocolRequest`] holds room in the inbound
-/// budget, so a handler that releases the request before waiting holds none.
-/// The node drops the task, resetting both halves of the stream and freeing
-/// the room, at the protocol's deadline, when the peer's connection closes (a
-/// revocation with `deny_peer` closes it), or when the endpoint shuts down. A
-/// peer has at most 64 streams open per connection, Defra's own included.
+/// Each stream's pumps and deadline race stay on the endpoint's thread, while
+/// the handler runs on a task of the edge runtime's pool. They share bounded
+/// channels in both directions: a handler that falls behind stops reading its
+/// own stream when the receive channel fills, and its writes wait when the
+/// send channel fills. The handler borrows the stream rather than owning it,
+/// so the request's room in the inbound budget returns when the handler's task
+/// ends. At the protocol's deadline, when the peer's connection closes (a
+/// revocation with `deny_peer` closes it), or when the endpoint shuts down,
+/// the node resets both halves of the stream at once and stops that task at
+/// its next `.await`; the room is freed when the task ends. A handler stuck in
+/// synchronous code keeps its room until it yields, never its stream. A peer
+/// has at most 64 streams open per connection, Defra's own included.
 ///
-/// # Handlers must yield
-///
-/// The handler runs on the endpoint's own thread, the one thread that
-/// carries every connection, topic, CAR serve and keepalive of the node.
-/// Each `.await` hands that thread back; code between two awaits holds it.
-/// Database work goes through the node's request path
-/// (`defra_node::Node::execute_request`, which runs it on a database
-/// worker), and CPU-heavy or blocking work (hashing a large body, a
-/// synchronous file or lock wait) goes to a worker pool and is awaited,
-/// never run inline. A handler that blocks stalls the whole node's network
-/// until it yields.
+/// Handler futures must be `Send` because they run off the endpoint thread.
+/// The edge pool isolates a slow handler from pinc's socket, connections,
+/// topics, CAR serving and keepalives; the bounded bridge isolates it from
+/// every other stream.
 #[async_trait]
 pub trait StreamHandler: Send + Sync {
     /// Serves one stream. A send half left unfinished when this returns is
     /// reset; a receive half not read to its end is stopped with
-    /// [`STOP_HANDLED`](crate::STOP_HANDLED).
+    /// [`STOP_HANDLED`](crate::STOP_HANDLED). The edge records each poll's
+    /// synchronous hold time per protocol and warns when one runs too long,
+    /// so handlers should still yield at a reasonable cadence.
     async fn handle(&self, stream: &mut InboundStream);
 }
 
