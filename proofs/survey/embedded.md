@@ -12,14 +12,14 @@ the spawn/shutdown lifecycle.
 - **Node lifecycle / shutdown ordering** (`managed_p2p.rs` `ShutdownHandle`): coordinator
   shutdown -> abort background tasks -> transport shutdown -> clear identity store.
   Plain teardown; no concurrency invariant beyond ordering.
-- **Replicator retry pass** (`libp2p_tasks.rs`, `p2p_runtime.rs` retry pass): per-peer
+- **Replicator retry pass** (`p2p_runtime.rs` retry pass): per-peer
   `Active`/`Inactive` status + `RetryInfo` backoff `bump`/`is_due`, driven by a 2s
   ticker and an on-demand FFI trigger. This is orchestration of state owned by
   `defra-p2p-adapter` (`set_persisted_replicator_status`) and `storage` (`RetryInfo`).
 - **Event fan-out** (`spawn_*_event_handler`): routes `TransportEvent`s, special-casing
   SE artifact push / SE query request/reply, else dispatches to the coordinator under a
   32-permit semaphore with inline-ordering for ordered events. Pure dispatch.
-- **Recovery** (`libp2p_recovery.rs`, `restore.rs`): on boot, re-subscribe restored replicators/docs
+- **Recovery** (`crates/surfaces/p2p-adapter/src/restore.rs`): on boot, re-subscribe restored replicators/docs
   from the peerstore. Idempotent replay of persisted state.
 
 ## Candidates
@@ -36,4 +36,4 @@ path, management auth, block integrity, CRDT merge laws) is delegated to crates
 already covered by existing TLA+/Lean slices (Replicator, Convergence, Kms, Commits,
 Auth, Integrity, Acp, CRDT-laws). The crate's own contribution is `Arc`-graph wiring,
 teardown ordering, and idempotent recovery replay — covered by integration tests
-(`tests/shutdown.rs`, `iroh_smoke.rs`, `se_owner.rs`, and the testo `query::bm25` scenarios). No new model.
+(`tests/shutdown.rs`, `se_owner.rs`, and the testo `query::bm25` scenarios). No new model.

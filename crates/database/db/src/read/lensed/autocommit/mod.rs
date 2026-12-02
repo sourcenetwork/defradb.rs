@@ -263,19 +263,11 @@ impl<S: Store + 'static> DocFetcher for LensedAutoCommitFetcher<S> {
         field_name: &str,
         query: &str,
     ) -> query::error::Result<rapidhash::RapidHashMap<String, f64>> {
-        let collection = self
-            .db
-            .get_collection(collection_name)
-            .map_err(|e| query::error::QueryError::execution(format!("db error: {}", e)))?
-            .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
-
         let txn = self.db.new_txn(true).await.map_err(|e| {
             query::error::QueryError::execution(format!("failed to create txn: {}", e))
         })?;
-
-        let datastore = txn.datastore().map_err(|e| {
-            query::error::QueryError::execution(format!("failed to get datastore: {}", e))
-        })?;
+        let (collection, datastore, _) =
+            crate::collection::loader::get_collection_with_lazy_load(&txn, collection_name).await?;
 
         let short_id = collection.resolved_root_id();
         let index_manager = crate::index::IndexManager::from_indexes(
@@ -288,7 +280,7 @@ impl<S: Store + 'static> DocFetcher for LensedAutoCommitFetcher<S> {
             query::error::QueryError::execution(format!("failed to create index manager: {}", e))
         })?;
 
-        let idx_name = crate::index::fulltext_index_name(field_name);
+        let idx_name = collection.fulltext_index_for_query(field_name)?;
         let ft_index = index_manager
             .get_index(&idx_name)
             .and_then(|idx| idx.as_fulltext())
@@ -326,5 +318,22 @@ impl<S: Store + 'static> DocFetcher for LensedAutoCommitFetcher<S> {
 
     async fn get_view_cache_items(&self, collection_id: u32) -> query::error::Result<Vec<Bytes>> {
         self.get_view_cache_items_impl(collection_id).await
+    }
+
+    /// Read at node access control's own snapshot, for a write's preparation
+    /// only: each attempt of the write decides the bypass again in its own
+    /// transaction and checks every document it touches there.
+    async fn dac_bypass(&self, identity: &identity::Did) -> query::error::Result<bool> {
+        // With NAC off every permission reads as held, and Go does not let
+        // that bypass DAC.
+        let Some(nac) = self.db.nac_manager() else {
+            return Ok(false);
+        };
+        if !nac.is_enabled().await {
+            return Ok(false);
+        }
+        nac.check_permission(identity, acp::nac::NodePermission::DacBypass)
+            .await
+            .map_err(|error| query::error::QueryError::execution(error.to_string()))
     }
 }

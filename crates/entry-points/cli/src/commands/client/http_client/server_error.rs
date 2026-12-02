@@ -6,18 +6,11 @@ use super::types::ErrorResponse;
 use crate::error::Error;
 
 /// The server's `{"error": …}` text unchanged, as Go's client returns it,
-/// with the `code` a defradb.rs server adds beside it; or the status and raw
-/// body when the body is not that shape.
+/// with the `code` a defradb.rs server adds beside it and the commit outcome
+/// it reports; or the status and raw body when the body is not that shape.
 pub(super) fn server_error(status: StatusCode, body: &str) -> Error {
     match serde_json::from_str::<ErrorResponse>(body) {
-        Ok(ErrorResponse {
-            error,
-            code: Some(code),
-        }) => Error::ServerRefused {
-            message: error,
-            code,
-        },
-        Ok(ErrorResponse { error, code: None }) => Error::Server(error),
+        Ok(parsed) => parsed.into_error(),
         Err(_) => Error::Server(format!("HTTP {}: {}", status, body.trim())),
     }
 }
@@ -45,6 +38,31 @@ mod tests {
         let error = server_error(StatusCode::CONFLICT, &body.to_string());
         assert!(matches!(&error, Error::Server(message) if message == EXISTS));
         assert_eq!(error.code(), None);
+    }
+
+    #[test]
+    fn an_outcome_does_not_change_the_printed_refusal() {
+        let body = serde_json::json!({"error": EXISTS, "outcome": "aborted"});
+        let error = server_error(StatusCode::SERVICE_UNAVAILABLE, &body.to_string());
+        assert_eq!(
+            error.to_string(),
+            format!("server returned error: {EXISTS}")
+        );
+    }
+
+    #[test]
+    fn a_body_with_an_outcome_keeps_it() {
+        let body = serde_json::json!({"error": EXISTS, "outcome": "aborted"});
+        let error = server_error(StatusCode::CONFLICT, &body.to_string());
+        assert_eq!(error.code(), None);
+        assert_eq!(
+            error.commit_outcome(),
+            Some(defra_core::CommitOutcome::NotCommitted)
+        );
+        assert_eq!(
+            error.to_string(),
+            format!("server returned error: {EXISTS}")
+        );
     }
 
     #[test]

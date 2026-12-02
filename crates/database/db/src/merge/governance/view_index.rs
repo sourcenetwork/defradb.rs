@@ -80,7 +80,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeView<'_, S, B> {
 }
 
 fn serves(index: &IndexDescription, field: &str) -> bool {
-    !index.is_vector()
+    index.is_ordered()
         && !index.resolved_unique()
         && matches!(index.fields.as_slice(), [only] if only.name == field)
 }

@@ -12,10 +12,10 @@ use std::sync::Arc;
 mod outcome;
 
 use async_trait::async_trait;
-use defra_node::{AccessHooks, Node, NodeBuilder, P2PConfig};
+use defra_node::{AccessHooks, Node, NodeBuilder, PincConfig};
 use outcome::Result;
 use query::access_hooks::{WriteRequest, WriteValidator};
-use serde_json::Value as JsonValue;
+use serde_json::{json, Value as JsonValue};
 
 const SDL: &str = "type Note { body: String }";
 
@@ -28,6 +28,22 @@ struct CountingValidator {
 impl WriteValidator for CountingValidator {
     async fn validate_write(&self, request: &WriteRequest<'_>) -> Result<(), String> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        if request.kind == query::mapper::MutationType::Truncate {
+            assert!(!workers::on_worker());
+            assert_eq!(request.collection.name, "Note");
+            assert!(request.doc_ids.is_empty());
+            assert!(request.create_input.is_empty());
+            assert!(request.update_input.is_empty());
+            assert!(request.update_ops.is_empty());
+            if let Some(filter) = request.truncate_filter {
+                assert_eq!(
+                    filter.conditions(),
+                    json!({"body": {"_eq": "missing"}}).as_object().unwrap()
+                );
+            }
+        } else {
+            assert!(request.truncate_filter.is_none());
+        }
         let empty = request
             .create_input
             .iter()
@@ -71,7 +87,7 @@ fn a_write_validator_is_asked_once_per_mutation() -> Result<()> {
         .block_on(async {
             let validator = Arc::new(CountingValidator::default());
             let node = NodeBuilder::default()
-                .with_p2p(iroh_config())
+                .with_pinc(pinc_config())
                 .with_access_hooks(
                     AccessHooks::new(Vec::<String>::new()).with_write_validator(validator.clone()),
                 )
@@ -124,6 +140,15 @@ fn a_write_validator_is_asked_once_per_mutation() -> Result<()> {
             assert!(refused.to_string().contains("a note needs a body"), "{refused}");
             costs.push(("refused add", calls, waves));
 
+            for mutation in [
+                r#"mutation { truncate_Note(filter: {body: {_eq: "missing"}}) }"#,
+                "mutation { truncate_Note }",
+            ] {
+                let (calls, waves, outcome) = cost(&node, &validator, mutation).await;
+                assert!(!outcome.is_string(), "truncate: {outcome}");
+                costs.push(("truncate", calls, waves));
+            }
+
             eprintln!("(mutation, validator calls, input waves): {costs:?}");
             assert!(
                 costs.iter().all(|(_, calls, waves)| (*calls, *waves) == (1, 0)),
@@ -162,13 +187,10 @@ fn a_write_validator_is_asked_once_per_mutation() -> Result<()> {
         .unwrap()
 }
 
-fn iroh_config() -> P2PConfig {
-    P2PConfig {
+fn pinc_config() -> PincConfig {
+    PincConfig {
         peer_key: defra_node::PeerKeySource::Store,
-        bind_addr: Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
-        port: Some(0),
-        relay_mode: p2p::iroh::IrohRelayModeConfig::Disabled,
-        discovery: p2p::iroh::IrohDiscoveryConfig::Disabled,
+        bind: std::net::SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
         ..Default::default()
     }
 }

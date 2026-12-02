@@ -12,7 +12,7 @@ impl HttpClient {
     /// `PeerInfo`.
     pub async fn peer_info(&self) -> Result<Vec<String>> {
         let response = self.send(Method::GET, "p2p/info", &[], None, None).await?;
-        Ok(response.json().await?)
+        response.json().await
     }
 
     /// The addresses of the peers this node is connected to. Go's
@@ -21,7 +21,7 @@ impl HttpClient {
         let response = self
             .send(Method::GET, "p2p/active-peers", &[], None, None)
             .await?;
-        Ok(response.json().await?)
+        response.json().await
     }
 
     /// Connect to the peer at `addresses`. Go's `Connect`.
@@ -62,7 +62,7 @@ impl HttpClient {
         let response = self
             .send(Method::GET, "p2p/replicators", &[], None, None)
             .await?;
-        Ok(response.json().await?)
+        response.json().await
     }
 
     /// Subscribe to the topics of collections `names`. Go's
@@ -88,7 +88,7 @@ impl HttpClient {
         let response = self
             .send(Method::GET, "p2p/collections", &[], None, None)
             .await?;
-        Ok(response.json().await?)
+        response.json().await
     }
 
     /// Subscribe to the topics of documents `doc_ids`. Go's
@@ -114,6 +114,6 @@ impl HttpClient {
         let response = self
             .send(Method::GET, "p2p/documents", &[], None, None)
             .await?;
-        Ok(response.json().await?)
+        response.json().await
     }
 }

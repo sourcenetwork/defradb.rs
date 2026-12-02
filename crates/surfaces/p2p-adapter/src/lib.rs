@@ -1,5 +1,9 @@
 //! The P2P operation surface (`P2POperations` and the `peer` core every edge
-//! calls) and the adapters that implement it over libp2p and iroh.
+//! calls) and the adapter that implements it over pinc.
+//!
+//! Without the `pinc` feature only the surface is built, for a node with no
+//! network; the helpers the pinc adapter shares go unused there.
+#![cfg_attr(not(feature = "pinc"), allow(dead_code, unused_imports))]
 
 #[cfg(feature = "kms")]
 mod key_arrival;
@@ -14,72 +18,45 @@ use rapidhash::RapidHashMap;
 use rapidhash::RapidHashSet;
 use zeroize::Zeroizing;
 
-#[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
+#[cfg(feature = "pinc")]
+mod bootstrap;
 mod doc_sync;
-#[cfg(feature = "iroh")]
-mod iroh;
-#[cfg(feature = "iroh")]
-mod iroh_peer;
-#[cfg(feature = "libp2p")]
-mod libp2p;
 pub mod manage;
 mod operations;
 pub mod peer;
-#[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
 mod peer_details;
-#[cfg(all(feature = "pinc", not(target_arch = "wasm32")))]
+#[cfg(feature = "pinc")]
 mod pinc;
-#[cfg(all(feature = "pinc", not(target_arch = "wasm32")))]
+#[cfg(feature = "pinc")]
 mod pinc_peer;
-#[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
 mod pooled_doc_pusher;
 mod read_gate;
 mod replication_events;
-#[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
 mod replicator_install_store;
-#[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
 mod replicator_installs;
-#[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
 mod replicator_persist;
-#[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
 mod replicator_replay;
 mod replicator_status;
-#[cfg(any(feature = "iroh", all(feature = "pinc", not(target_arch = "wasm32"))))]
+#[cfg(feature = "pinc")]
 mod restore;
-#[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
 mod retry;
-#[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
 mod schema_history;
-#[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
 mod transport_doc_pusher;
-#[cfg(any(feature = "iroh", feature = "pinc"))]
 mod transport_version_syncer;
-#[cfg(feature = "libp2p")]
-mod version_syncer;
 
-#[cfg(feature = "iroh")]
-pub use iroh::IrohP2PAdapter;
-#[cfg(feature = "iroh")]
-pub use iroh_peer::{
-    IrohBlockstore, IrohCoordinator, IrohPeer, IrohPeerConfig, IrohPeerShutdown,
-    IrohReplicationStack, ManageChannel,
-};
-#[cfg(feature = "libp2p")]
-pub use libp2p::{CollectionLookup, P2PAdapter, VersionSyncer};
-#[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
+#[cfg(feature = "pinc")]
+pub use bootstrap::bootstrap_dials;
 pub use peer_details::PeerPushRetries;
-#[cfg(all(feature = "pinc", not(target_arch = "wasm32")))]
+#[cfg(feature = "pinc")]
 pub use pinc::PincP2PAdapter;
-#[cfg(all(feature = "pinc", not(target_arch = "wasm32")))]
+#[cfg(feature = "pinc")]
 pub use pinc_peer::{
     PincBlockstore, PincCoordinator, PincManageChannel, PincPeer, PincPeerConfig, PincPeerShutdown,
     PincReplicationStack,
 };
-#[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
 pub use pooled_doc_pusher::pooled;
 pub use read_gate::{DbBlockClassifier, DbBlockReadGate};
 pub use replication_events::publish_replication_result;
-#[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
 pub use replicator_install_store::{ReplicatorInstall, ReplicatorInstallRequest};
 pub use replicator_status::{
     load_persisted_replicators, set_persisted_replicator_status,
@@ -87,20 +64,15 @@ pub use replicator_status::{
     set_persisted_replicator_status_for_incarnation_with_marker_state,
     set_persisted_replicator_status_for_scope_generation,
 };
-#[cfg(any(feature = "iroh", all(feature = "pinc", not(target_arch = "wasm32"))))]
+#[cfg(feature = "pinc")]
 pub use restore::restore_p2p_state;
-#[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
 pub use retry::{
     activate_retry_peer, run_retry_pass, spawn_failure_recorder, spawn_retry_loop, FailureRecorder,
 };
-#[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
 pub use transport_doc_pusher::{
     DbTransportDocPusher, PersistedReplicatorRemoval, TransportDocPusher,
 };
-#[cfg(any(feature = "iroh", feature = "pinc"))]
 pub use transport_version_syncer::{DbTransportVersionSyncer, TransportVersionSyncer};
-#[cfg(feature = "libp2p")]
-pub use version_syncer::DbVersionSyncer;
 
 pub use operations::{
     ExplicitReplayCapabilityInput, ManageRequester, P2PError, P2POperations, P2PResult,
@@ -131,11 +103,7 @@ where
 
 /// `names` plus their `@chunk` collections, which replicate and subscribe with
 /// their parent. A filtered parent's filter decides its chunks too.
-#[cfg(any(
-    feature = "iroh",
-    feature = "libp2p",
-    all(feature = "pinc", not(target_arch = "wasm32"))
-))]
+#[cfg(feature = "pinc")]
 pub fn with_chunk_collections(
     pusher: Option<&Arc<dyn TransportDocPusher>>,
     names: Vec<String>,
@@ -155,11 +123,7 @@ pub fn with_chunk_collections(
 }
 
 /// Collection names or IDs to remove, each with its `@chunk` collections, as IDs.
-#[cfg(any(
-    feature = "iroh",
-    feature = "libp2p",
-    all(feature = "pinc", not(target_arch = "wasm32"))
-))]
+#[cfg(feature = "pinc")]
 pub fn collections_to_remove(
     pusher: Option<&Arc<dyn TransportDocPusher>>,
     collections: Vec<String>,
@@ -199,7 +163,7 @@ pub fn collections_to_remove(
 ///
 /// Fails when a lookup fails for a filtered parent with no stored pair, since
 /// its chunk collections would then pass unfiltered.
-#[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
+#[cfg(feature = "pinc")]
 pub fn set_chunk_sources(
     pusher: Option<&Arc<dyn TransportDocPusher>>,
     info: &mut p2p::ReplicatorInfo,
@@ -228,7 +192,7 @@ pub fn set_chunk_sources(
 
 /// A persisted replicator record as a restart loads it, paired again with its
 /// chunk collections, or `None` when it can't be read or paired.
-#[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
+#[cfg(feature = "pinc")]
 pub fn restored_replicator(
     pusher: Option<&Arc<dyn TransportDocPusher>>,
     peer_id: &str,
@@ -249,7 +213,7 @@ pub fn restored_replicator(
     Some(replicator)
 }
 
-#[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
+#[cfg(feature = "pinc")]
 fn pair_chunk_sources<F>(info: &mut p2p::ReplicatorInfo, chunk_ids_of: F) -> P2PResult<()>
 where
     F: Fn(&str) -> P2PResult<Option<Vec<String>>>,
@@ -346,10 +310,7 @@ fn collections_with_changed_capabilities(
         .collect()
 }
 
-#[cfg_attr(
-    not(any(feature = "iroh", feature = "libp2p", feature = "pinc")),
-    allow(dead_code)
-)]
+#[cfg_attr(not(feature = "pinc"), allow(dead_code))]
 fn validate_explicit_replay_capabilities(
     capabilities: Vec<ExplicitReplayCapabilityInput>,
     expected_authorizer_did: Option<&str>,
@@ -447,14 +408,7 @@ pub fn merge_live_replicators_with_persisted_metadata(
         .collect()
 }
 
-#[cfg(all(
-    test,
-    any(
-        feature = "iroh",
-        feature = "libp2p",
-        all(feature = "pinc", not(target_arch = "wasm32"))
-    )
-))]
+#[cfg(all(test, feature = "pinc"))]
 #[path = "../tests/unit/chunk_sources.rs"]
 mod chunk_sources_tests;
 
@@ -630,7 +584,7 @@ mod resolve_remove_collections_tests {
         assert_eq!(replay_collections, effective_collections);
     }
 
-    #[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
+    #[cfg(feature = "pinc")]
     #[test]
     fn a_failed_chunk_lookup_keeps_the_stored_pair() {
         let ids = vec!["cid-article".to_string(), "cid-chunks".to_string()];
@@ -654,7 +608,7 @@ mod resolve_remove_collections_tests {
         );
     }
 
-    #[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
+    #[cfg(feature = "pinc")]
     #[test]
     fn a_failed_chunk_lookup_with_no_stored_pair_refuses_the_record() {
         let ids = vec!["cid-article".to_string(), "cid-chunks".to_string()];
@@ -679,7 +633,7 @@ mod resolve_remove_collections_tests {
         );
     }
 
-    #[cfg(any(feature = "iroh", feature = "libp2p", feature = "pinc"))]
+    #[cfg(feature = "pinc")]
     #[test]
     fn a_parent_that_is_not_here_keeps_its_stored_pair() {
         let ids = vec!["cid-article".to_string(), "cid-chunks".to_string()];
@@ -830,10 +784,7 @@ impl ReplicatorPushOptionsState {
     }
 }
 
-#[cfg_attr(
-    not(any(feature = "iroh", feature = "libp2p", feature = "pinc")),
-    allow(dead_code)
-)]
+#[cfg_attr(not(feature = "pinc"), allow(dead_code))]
 pub(crate) trait P2PErrorExt {
     fn invalid_input(message: impl Into<String>) -> Self;
     fn not_found(message: impl Into<String>) -> Self;
@@ -869,10 +820,7 @@ impl P2PErrorExt for P2PError {
     }
 }
 
-#[cfg_attr(
-    not(any(feature = "iroh", feature = "libp2p", feature = "pinc")),
-    allow(dead_code)
-)]
+#[cfg_attr(not(feature = "pinc"), allow(dead_code))]
 fn map_nac_error(error: db::Error) -> P2PError {
     match error {
         db::Error::NotAuthorized { .. } => P2PError::unauthorized(error.to_string()),

@@ -344,11 +344,12 @@ impl DocFetcher for FetcherWrapper {
         self.get_fetcher()
             .search_fulltext_scored(collection_name, field_name, query)
             .await
-            .map_err(|e| {
-                QueryError::execution(format!(
+            .map_err(|error| match error {
+                QueryError::FullTextIndexNotReady { .. } => error,
+                other => QueryError::execution(format!(
                     "fetcher error during fulltext search for collection '{}' field '{}': {}",
-                    collection_name, field_name, e
-                ))
+                    collection_name, field_name, other
+                )),
             })
     }
 

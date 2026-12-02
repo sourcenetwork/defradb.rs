@@ -9,8 +9,8 @@ use std::time::Duration;
 use acp::{OwedOp, OwedState, OwedWait, OwedWhat};
 
 use super::staged_relationship_tests::{
-    create, created, eventually, node_identity, node_on, provision, reads, start, Remote, OWNER,
-    READER,
+    acp_refusal, create, created, eventually, node_identity, node_on, provision, reads, start,
+    Remote, OWNER, READER,
 };
 use super::{Node, RelationshipChange};
 
@@ -55,14 +55,11 @@ async fn owed(node: &Node, actor: &str) -> Vec<acp::OwedEntry> {
 }
 
 fn not_owner<T>(answer: &crate::Result<T>) -> bool {
-    matches!(answer, Err(crate::Error::Acp(acp::Error::NotOwner { .. })))
+    matches!(acp_refusal(answer), Some(acp::Error::NotOwner { .. }))
 }
 
 fn denied<T>(answer: &crate::Result<T>) -> bool {
-    matches!(
-        answer,
-        Err(crate::Error::Acp(acp::Error::PermissionDenied(_)))
-    )
+    matches!(acp_refusal(answer), Some(acp::Error::PermissionDenied(_)))
 }
 
 /// How many commits of `doc` `did` reads in its commit history.
