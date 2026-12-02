@@ -471,7 +471,7 @@ DEFRA_CLIENT=in-process cargo nextest run -p integration-test --test testo -E 't
 DEFRA_CLIENT=in-process cargo nextest run -p integration-test --test testo -- mutation::update::
 
 # A legacy area, module or test
-cargo nextest run -p integration-test --test legacy -E 'test(/^p2p::/)'
+cargo nextest run -p integration-test --test legacy -E 'test(/^nac::/)'
 cargo nextest run -p integration-test --test legacy -- acp::negative::
 cargo nextest run -p integration-test --test legacy -- acp::basic::rust_acp_basic
 ```

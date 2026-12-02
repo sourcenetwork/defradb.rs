@@ -16,6 +16,7 @@ mod mux;
 mod protocol_streams;
 mod redial;
 mod relay;
+mod send_ahead;
 mod sticky_disconnect;
 mod topics;
 mod two_stream;
@@ -96,8 +97,12 @@ impl TestNode {
     }
 
     pub(super) async fn with_config(config: PincEndpointConfig) -> Self {
-        let (transport, events, _replicators, task) =
-            spawn_endpoint(config, edge::testing::edge()).await.unwrap();
+        Self::with_config_on(config, edge::testing::edge()).await
+    }
+
+    /// A node whose endpoint runs on `edge` rather than the shared test edge.
+    pub(super) async fn with_config_on(config: PincEndpointConfig, edge: edge::Edge) -> Self {
+        let (transport, events, _replicators, task) = spawn_endpoint(config, edge).await.unwrap();
         Self {
             id: transport.local_peer_id().clone(),
             transport,

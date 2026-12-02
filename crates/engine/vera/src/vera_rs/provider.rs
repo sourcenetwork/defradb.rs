@@ -50,6 +50,7 @@ mod registration_list;
 #[cfg(test)]
 mod signer_tests;
 mod submission;
+mod term_read;
 mod terms;
 #[cfg(test)]
 mod transport_tests;
@@ -280,14 +281,14 @@ impl VeraRsProvider {
                         acp,
                         trusted_consensus_key,
                         B256::from(id),
-                        10,
+                        ROOT_BOUND_CACHE_STALENESS,
                         FreshnessPolicy::default(),
                     )
                 }
                 None => AcpLightClient::with_transport(
                     acp,
                     trusted_consensus_key,
-                    10,
+                    ROOT_BOUND_CACHE_STALENESS,
                     FreshnessPolicy::default(),
                 ),
             }
@@ -397,18 +398,18 @@ impl VeraRsProvider {
         }
     }
 
-    /// `read`, refused unless the provider is admitted before it and still
-    /// admitted at the same checked term after it: a term certified, or
-    /// checked, while the read was on its way may void the state it was
-    /// answered at.
-    async fn admitted_read<T>(
-        &self,
-        read: impl std::future::Future<Output = Result<T, ProviderError>>,
-    ) -> Result<T, ProviderError> {
-        let epoch = self.admitted().await?;
-        let answer = read.await?;
-        self.follower.still(epoch)?;
-        Ok(answer)
+    /// The answer of `read`, served only when the provider is admitted
+    /// before it and still admitted at the same checked term after it: a
+    /// term certified, or checked, while the read was on its way may void
+    /// the state it was answered at. A read so overtaken is asked again once
+    /// the term is checked ([`term_read::at_one_term`]): the first revision
+    /// of a new term may be the very one the read is answered at.
+    async fn admitted_read<T, R, F>(&self, read: R) -> Result<T, ProviderError>
+    where
+        R: Fn() -> F,
+        F: std::future::Future<Output = Result<T, ProviderError>>,
+    {
+        term_read::at_one_term(|| self.admitted(), |epoch| self.follower.still(epoch), read).await
     }
 
     /// How many waits for a receipt ended at
@@ -469,6 +470,18 @@ async fn learn_genesis(
     }
     Ok(())
 }
+
+/// Maximum block-height delta before `AcpCache` treats an entry at the same
+/// `module_state_root` as stale.
+///
+/// Header recency is already enforced by `FreshnessPolicy` on
+/// `HeaderChain::fresh_state()`, and `AcpCache::get` checks exact
+/// `module_state_root` equality (plus `current_height >= verified_height`),
+/// while `invalidate_stale` evicts entries whenever the root changes. A small
+/// height delta (such as 10 blocks) silently expires cached policies every
+/// ~1.4 s on a 7-block/s cluster whenever empty blocks preserve the committed
+/// state root.
+const ROOT_BOUND_CACHE_STALENESS: u64 = u64::MAX;
 
 /// How long the observer waits for the next height before it asks the
 /// light client for its height again: a term that voids the head lowers the
@@ -882,7 +895,7 @@ impl VeraProvider for VeraRsProvider {
     ) -> Result<Option<ProviderPolicyInfo>, ProviderError> {
         let id = hex::encode(Self::policy_id_to_bytes32(policy_id)?);
         let proof = self
-            .admitted_read(async {
+            .admitted_read(|| async {
                 verified(self.light_client.header_chain(), || {
                     self.light_client.read_policy(&id)
                 })
@@ -919,7 +932,7 @@ impl VeraProvider for VeraRsProvider {
             id: object_id.into(),
         };
         let owner = self
-            .admitted_read(async {
+            .admitted_read(|| async {
                 verified(self.light_client.header_chain(), || {
                     self.light_client.read_object_owner(&policy, &object)
                 })
@@ -937,7 +950,7 @@ impl VeraProvider for VeraRsProvider {
         &self,
         query: AssignmentQuery<'_>,
     ) -> Result<CertifiedAssignments, ProviderError> {
-        self.admitted_read(assignments::read(self, query)).await
+        self.admitted_read(|| assignments::read(self, query)).await
     }
 
     async fn query_actor_relationship(
@@ -946,16 +959,14 @@ impl VeraProvider for VeraRsProvider {
     ) -> Result<bool, ProviderError> {
         // An observation overtaken by a block between its reads is asked
         // again from the policy read, as every overtaken read is.
-        self.admitted_read(async {
-            verified(self.light_client.header_chain(), || async {
+        self.admitted_read(|| async {
+            verified(self.light_client.header_chain(), || {
                 exact_relationship::query(&self.light_client, query)
-                    .await
-                    .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)
             })
             .await
             .map_err(|error| match error.downcast::<ProviderError>() {
                 Ok(error) => *error,
-                Err(error) => ProviderError::Query(error.to_string()),
+                Err(error) => reach::read_error(&self.light_client, "exact relationship", error),
             })
         })
         .await
@@ -965,16 +976,14 @@ impl VeraProvider for VeraRsProvider {
         &self,
         query: &acp::TransportSentinelQuery,
     ) -> Result<bool, ProviderError> {
-        self.admitted_read(async {
-            verified(self.light_client.header_chain(), || async {
+        self.admitted_read(|| async {
+            verified(self.light_client.header_chain(), || {
                 exact_relationship::sentinel(&self.light_client, query)
-                    .await
-                    .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)
             })
             .await
             .map_err(|error| match error.downcast::<ProviderError>() {
                 Ok(error) => *error,
-                Err(error) => ProviderError::Query(error.to_string()),
+                Err(error) => reach::read_error(&self.light_client, "transport sentinel", error),
             })
         })
         .await
@@ -985,7 +994,7 @@ impl VeraProvider for VeraRsProvider {
         group: &acp::ReplicaGroup,
         signer: &identity::Did,
     ) -> Result<bool, ProviderError> {
-        self.admitted_read(assignments::group_member(self, group, signer))
+        self.admitted_read(|| assignments::group_member(self, group, signer))
             .await
     }
 
@@ -998,7 +1007,7 @@ impl VeraProvider for VeraRsProvider {
         actor_did: &str,
     ) -> Result<bool, ProviderError> {
         let request = access_request(resource, object_id, permission, actor_did)?;
-        self.admitted_read(async {
+        self.admitted_read(|| async {
             verified(self.light_client.header_chain(), || {
                 self.light_client.verify_access(policy_id, &request)
             })
@@ -1035,7 +1044,7 @@ impl VeraProvider for VeraRsProvider {
             request,
         };
         let decision = self
-            .admitted_read(async {
+            .admitted_read(|| async {
                 verified(self.light_client.header_chain(), || {
                     self.light_client.verify_access_decision(&expected)
                 })
@@ -1216,10 +1225,8 @@ impl acp::RecoveryVerifier for VeraRsProvider {
             object: object_id,
             relation,
         };
-        let observed = verified(self.light_client.header_chain(), || async {
+        let observed = verified(self.light_client.header_chain(), || {
             exact_relationship::query(&self.light_client, query)
-                .await
-                .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)
         })
         .await;
         self.still_recovering(term)?;
@@ -1231,7 +1238,12 @@ impl acp::RecoveryVerifier for VeraRsProvider {
                     Ok(acp::Observed::Unobservable(error.to_string()))
                 }
                 Ok(error) => Err(error.to_string()),
-                Err(error) => Err(error.to_string()),
+                Err(error) => {
+                    Err(
+                        reach::read_error(&self.light_client, "recovery relationship proof", error)
+                            .to_string(),
+                    )
+                }
             },
         }
     }
@@ -1388,5 +1400,28 @@ mod tests {
         assert_eq!(claims["scope"], "acp:policy");
 
         defra_core::signing::clear_request_bearer_token(&did);
+    }
+
+    #[test]
+    fn root_bound_cache_survives_empty_blocks_and_invalidates_on_root_or_height_regression() {
+        let cache = acp_light_client::AcpCache::new(ROOT_BOUND_CACHE_STALENESS);
+        let root_a = B256::repeat_byte(0xaa);
+        let root_b = B256::repeat_byte(0xbb);
+        let value = Arc::<[u8]>::from(&b"policy-record"[..]);
+
+        cache.insert("0xpolicy", Some(value.clone()), 100, root_a);
+
+        // Unchanged module_state_root across thousands of empty blocks stays hot.
+        let hit = cache
+            .get("0xpolicy", 10_100, root_a)
+            .expect("identical root across empty blocks must hit");
+        assert_eq!(hit.value.as_deref(), Some(value.as_ref()));
+        assert_eq!(hit.module_state_root, root_a);
+
+        // Any module_state_root change is an immediate miss.
+        assert!(cache.get("0xpolicy", 101, root_b).is_none());
+
+        // Height regression (e.g. after a term switch) is still rejected.
+        assert!(cache.get("0xpolicy", 99, root_a).is_none());
     }
 }

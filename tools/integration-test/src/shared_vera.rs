@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tempfile::TempDir;
-use vera_embedded::{Deployment, HostConfig, HostedNode};
+use vera_embedded::{Deployment, HostConfig, HostDevice, HostedNode};
 
 /// The deployment every scenario's Vera node runs.
 const DEPLOYMENT: u64 = 9001;
@@ -65,6 +65,7 @@ impl SharedVera {
                         .as_secs(),
                     policies: Vec::new(),
                 },
+                device: HostDevice::Alone,
                 listen: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
                 start_deadline: Duration::from_secs(60),
                 stop_deadline: Duration::from_secs(30),

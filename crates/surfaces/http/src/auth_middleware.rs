@@ -24,6 +24,21 @@ use crate::nac_guard::require_permissions;
 use crate::route_permissions::{self, route_permission, RoutePermission};
 use crate::router::{AppState, NodePermission};
 
+/// The header a client names itself by: its writes' update events carry the
+/// tag, and a subscription that sends it skips those events. Go has no such
+/// header and ignores it.
+pub const ORIGIN_HEADER_NAME: &str = "x-defradb-origin";
+
+/// The origin `headers` name ([`ORIGIN_HEADER_NAME`]); an empty or non-ASCII
+/// value names none.
+pub(crate) fn origin_from_headers(headers: &axum::http::HeaderMap) -> Option<String> {
+    headers
+        .get(ORIGIN_HEADER_NAME)
+        .and_then(|value| value.to_str().ok())
+        .filter(|origin| !origin.is_empty())
+        .map(str::to_owned)
+}
+
 /// Auth middleware that enforces route-level permissions.
 ///
 /// Applied via `Router::route_layer()` so it runs after routing
@@ -109,10 +124,12 @@ fn bind_caller(
             })
             .map(|token| token.trim().to_owned())
     });
+    let origin = origin_from_headers(request.headers());
     let context = RequestContext::default()
         .with_identity(scoped.clone())
         .with_bearer(scoped, bearer)
-        .with_authorization_expiration(expiration);
+        .with_authorization_expiration(expiration)
+        .with_origin(origin);
     request.extensions_mut().insert(context.clone());
     (acting_did, context)
 }
