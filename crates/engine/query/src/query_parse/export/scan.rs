@@ -58,9 +58,9 @@ pub(super) fn operation_parts_mut<'op>(
 
 pub(super) type Fragments<'doc> = RapidHashMap<String, &'doc FragmentDefinition<'static, String>>;
 
-pub(super) fn reaches_export<'doc>(
-    root: &'doc SelectionSet<'static, String>,
-    fragments: &Fragments<'doc>,
+pub(super) fn reaches_export<'doc, 'source>(
+    root: &'doc SelectionSet<'source, String>,
+    fragments: &RapidHashMap<String, &'doc FragmentDefinition<'source, String>>,
 ) -> bool {
     let mut sets = vec![root];
     let mut seen = RapidHashSet::default();
@@ -97,26 +97,36 @@ pub(super) fn reaches_export<'doc>(
 
 type Root<'doc> = (&'doc Field<'static, String>, Selection<'static, String>);
 
+/// Where `flatten_roots` puts what it finds, and what it has already
+/// flattened.
+pub(super) struct Flattened<'doc> {
+    pub roots: Vec<Root<'doc>>,
+    /// Named fragments a spread without directives already flattened in a
+    /// mutation: the mutation parser runs such a fragment once, so a repeat
+    /// spread adds no roots.
+    pub included: RapidHashSet<String>,
+}
+
 pub(super) fn flatten_roots<'doc>(
     set: &'doc SelectionSet<'static, String>,
     fragments: &Fragments<'doc>,
     walk: &mut FragmentPath,
     wrappers: &mut Vec<InlineFragment<'static, String>>,
-    roots: &mut Vec<Root<'doc>>,
+    out: &mut Flattened<'doc>,
     mutation: bool,
     max_width: usize,
 ) -> Result<()> {
     for selection in &set.items {
         let (set, wrapper, spread) = match selection {
             Selection::Field(field) => {
-                check_width(roots.len() + 1, max_width)?;
+                check_width(out.roots.len() + 1, max_width)?;
                 let mut root = selection.clone();
                 for wrapper in wrappers.iter().rev() {
                     let mut wrapper = wrapper.clone();
                     wrapper.selection_set.items.push(root);
                     root = Selection::InlineFragment(wrapper);
                 }
-                roots.push((field, root));
+                out.roots.push((field, root));
                 continue;
             }
             Selection::InlineFragment(fragment) => (
@@ -137,6 +147,12 @@ pub(super) fn flatten_roots<'doc>(
                     QueryError::parse(format!("Unknown fragment \"{}\".", spread.fragment_name))
                 })?;
                 reject_export(&fragment.directives)?;
+                if mutation
+                    && spread.directives.is_empty()
+                    && !out.included.insert(spread.fragment_name.clone())
+                {
+                    continue;
+                }
                 (
                     &fragment.selection_set,
                     InlineFragment {
@@ -162,7 +178,7 @@ pub(super) fn flatten_roots<'doc>(
             walk.insert(name.clone());
         }
         wrappers.push(wrapper);
-        flatten_roots(set, fragments, walk, wrappers, roots, mutation, max_width)?;
+        flatten_roots(set, fragments, walk, wrappers, out, mutation, max_width)?;
         wrappers.pop();
         if let Some(name) = spread {
             walk.remove(name);
@@ -173,6 +189,9 @@ pub(super) fn flatten_roots<'doc>(
 
 pub(super) struct Scan<'doc, 'fragments> {
     pub fragments: &'fragments Fragments<'doc>,
+    /// The field names (not aliases) of the path, so a field under a cursor's
+    /// `_pageInfo`, which renders under its own name, is keyed by it.
+    pub names: Vec<String>,
     pub walk: FragmentPath,
     pub limits: QueryLimits,
     pub bindings: Vec<(String, Vec<String>)>,
@@ -196,7 +215,13 @@ impl Scan<'_, '_> {
                         self.limits.max_query_depth
                     )));
                 }
-                path.push(field.alias.as_ref().unwrap_or(&field.name).clone());
+                let key = if self.names.last().is_some_and(|name| name == "_pageInfo") {
+                    &field.name
+                } else {
+                    field.alias.as_ref().unwrap_or(&field.name)
+                };
+                path.push(key.clone());
+                self.names.push(field.name.clone());
                 for (_, value) in &field.arguments {
                     self.value(value);
                 }
@@ -247,6 +272,7 @@ impl Scan<'_, '_> {
         }
         if field {
             path.pop();
+            self.names.pop();
         }
         if let Some(name) = spread {
             self.walk.remove(name);

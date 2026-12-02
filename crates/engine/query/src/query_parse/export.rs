@@ -38,6 +38,15 @@ impl ExportOperation {
         self.deletes
     }
 
+    /// The collection of the first `encrypted_<Collection>` root field, if
+    /// the block reads one.
+    pub fn encrypted_collection(&self) -> Option<&str> {
+        self.steps.iter().find_map(|step| match &step.selection {
+            Selection::Field(field) => field.name.strip_prefix("encrypted_"),
+            _ => None,
+        })
+    }
+
     pub(crate) fn variables(&self, provided: Option<Variables>) -> Variables {
         let mut variables = provided.unwrap_or_default();
         variables.retain(|name, _| !self.names.contains(name));
@@ -104,11 +113,46 @@ fn occurrences<'value>(
     }
 }
 
+/// Whether the operation the request runs carries an `@export`, read on the
+/// borrowed document so that a request without one is never copied.
+fn selects_export(doc: &Document<'_, String>, operation_name: Option<&str>) -> bool {
+    let operations: Vec<_> = doc
+        .definitions
+        .iter()
+        .filter_map(|def| match def {
+            Definition::Operation(operation) => Some(operation),
+            _ => None,
+        })
+        .collect();
+    if operation_name.is_none() && operations.len() > 1 {
+        return false;
+    }
+    let Some(operation) = operations
+        .into_iter()
+        .find(|operation| operation_name.is_none_or(|target| name(operation) == Some(target)))
+    else {
+        return false;
+    };
+    let fragments: RapidHashMap<_, _> = doc
+        .definitions
+        .iter()
+        .filter_map(|def| match def {
+            Definition::Fragment(fragment) => Some((fragment.name.clone(), fragment)),
+            _ => None,
+        })
+        .collect();
+    let (set, directives) = operation_parts(operation);
+    directives.iter().any(is_export) || reaches_export(set, &fragments)
+}
+
 pub(super) fn plan(
     doc: &Document<'_, String>,
     operation_name: Option<&str>,
     limits: QueryLimits,
 ) -> Result<Option<ExportOperation>> {
+    if !selects_export(doc, operation_name) {
+        return Ok(None);
+    }
     let doc = doc.clone().into_static();
     let operations: Vec<_> = doc
         .definitions
@@ -140,7 +184,10 @@ pub(super) fn plan(
         return Ok(None);
     }
     let mutation = matches!(operation, OperationDefinition::Mutation(_));
-    let mut roots = Vec::new();
+    let mut flattened = scan::Flattened {
+        roots: Vec::new(),
+        included: RapidHashSet::default(),
+    };
     let mut walk = FragmentPath::new(limits);
     let mut wrappers = Vec::new();
     flatten_roots(
@@ -148,16 +195,18 @@ pub(super) fn plan(
         &fragments,
         &mut walk,
         &mut wrappers,
-        &mut roots,
+        &mut flattened,
         mutation,
         limits.max_query_width,
     )?;
+    let roots = flattened.roots;
     let mut names = RapidHashMap::default();
     let mut steps = Vec::new();
     let mut uses = Vec::new();
     for (root, selection) in roots {
         let mut scan = Scan {
             fragments: &fragments,
+            names: Vec::new(),
             walk: FragmentPath::new(limits),
             limits,
             bindings: Vec::new(),
@@ -171,6 +220,18 @@ pub(super) fn plan(
                 return Err(QueryError::parse(format!(
                     "@export variable \"${name}\" is declared more than once"
                 )));
+            }
+        }
+        if mutation && root.alias.is_none() {
+            // A mutation's result is keyed by its canonical name: an
+            // unaliased `create_Book` answers under `add_Book`.
+            if let Ok((kind, collection)) = parse_mutation_name(&root.name) {
+                let key = format!("{}_{collection}", kind.as_prefix());
+                for (_, path) in &mut scan.bindings {
+                    if let Some(first) = path.first_mut() {
+                        *first = key.clone();
+                    }
+                }
             }
         }
         uses.push(scan.uses);
@@ -213,7 +274,7 @@ pub(super) fn plan(
                 MutationType::Delete => deletes = true,
                 MutationType::Truncate => {
                     return Err(QueryError::parse(
-                        "truncate mutation must be the only field in an operation",
+                        "@export cannot be used with a truncate mutation",
                     ))
                 }
                 _ => {}
