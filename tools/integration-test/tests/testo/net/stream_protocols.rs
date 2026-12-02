@@ -6,7 +6,7 @@
 use integration_test::actions::stream::{Handler, ProtocolSpec, ReadMode, Size, StreamNodeSpec};
 use integration_test::actions::{
     Actions, AddCollection, AddDoc, AllowStreamPeer, Close, DenyStreamPeer, NewStreamNode,
-    OpenStream, ReadKeptStream, Wait,
+    OpenStream, ReadKeptStream, UnblockStreamHandlers, Wait,
 };
 use integration_test::scenario::{Common, Eventually};
 use integration_test::test_case::TestCase;
@@ -29,6 +29,10 @@ fn protocol(tag: &str, handler: Handler) -> ProtocolSpec {
 
 fn echo() -> ProtocolSpec {
     protocol("/test/echo/1", Handler::Echo)
+}
+
+fn blocking() -> ProtocolSpec {
+    protocol("/test/blocking/1", Handler::Blocking)
 }
 
 fn serving(node: &str, protocols: Vec<ProtocolSpec>) -> Actions {
@@ -235,6 +239,30 @@ fn a_handler_answers_from_its_nodes_database() {
     .execute();
 }
 
+/// The ping is served while the blocking handler still holds its thread, and
+/// only then is that handler released: it reads `released`. Were handlers on
+/// the endpoint's thread, the ping would wait out the handler's escape, and
+/// the handler would write `never released`.
+#[test]
+#[mantra_macros::req_test("defra.stream_protocols.handler_thread")]
+fn a_blocking_handler_does_not_stop_another_protocol() {
+    TestCase::from_actions(vec![
+        serving("db0", vec![blocking(), echo()]),
+        serving("db1", Vec::new()),
+        kept("db1", "db0", blocking(), "blocking"),
+        ping("db1", "db0"),
+        UnblockStreamHandlers::default().into(),
+        ReadKeptStream {
+            stream: "blocking".into(),
+            expected_data: json!({ "rest": "released" }),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+    ])
+    .execute();
+}
+
 /// db1 opens to db0 without connecting first; db0 then opens back to db1 by
 /// its peer ID alone, which only the connection db1 dialled can carry.
 #[test]
@@ -392,6 +420,33 @@ fn a_handler_past_its_deadline_is_cut_with_code_7() {
             ..Default::default()
         }
         .into(),
+    ])
+    .execute();
+}
+
+/// A handler stuck in synchronous code cannot be stopped until it yields, but
+/// its stream is reset at its deadline all the same: the opener's read ends
+/// with code 7 well before the handler's 15 s escape, which outlasts the
+/// read's own 10 s timeout.
+#[test]
+#[mantra_macros::req_test("defra.stream_protocols.deadline.blocked")]
+fn a_handler_stuck_in_synchronous_code_is_cut_at_its_deadline() {
+    let short = ProtocolSpec {
+        deadline_millis: Some(300),
+        ..blocking()
+    };
+    TestCase::from_actions(vec![
+        serving("db0", vec![short.clone()]),
+        serving("db1", Vec::new()),
+        kept("db1", "db0", short, "s"),
+        ReadKeptStream {
+            stream: "s".into(),
+            expected_error: Some("stream reset by the peer with code 7".into()),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        UnblockStreamHandlers::default().into(),
     ])
     .execute();
 }

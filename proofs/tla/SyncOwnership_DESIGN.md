@@ -771,9 +771,10 @@ it does not claim a fair old sender is permanently unable to converge. The
 delivery-shape-only worker fence remains separate and is not presented as
 convergence evidence. Storage tests bind
 document and collection marker migration, current-head rederivation, and stale
-ack protection. `p2p_admission_restart` continues to bind durable
-register-then-ack, and the mixed Go/Rust suite plus the Go-emitted PushLog byte
-fixture bind wire compatibility.
+ack protection. `p2p_admission_restart`, which bound durable register-then-ack,
+ran on libp2p and was deleted in #3415; it is `Pending(3411)` until #3411 ports
+it to pinc. The mixed Go/Rust suite plus the Go-emitted PushLog byte fixture
+bind wire compatibility.
 
 Receiver terminal conformance treats the pending store as authoritative over
 its bounded in-memory accounting cache. The resync snapshot shares the same
@@ -800,12 +801,14 @@ hard memory bound for variable-sized head blocks. This is not CID-valued
 delivery state: bytes are counted only while a bounded head-hint job is resident
 and are never persisted or used as a retry identity.
 
-`issue1154_repro` adds the restart/liveness fence that the small A/B cannot: it
-success-acks hundreds of durable receiver obligations, restarts the hub with a
-one-root admission bound, and requires every current document to merge through
-the preserved receiver clock. This catches both dormant reconnect schedules
-and response-completion latency that can otherwise serialize the sender and
-receiver retry ladders into a non-quiescing lockstep.
+`issue1154_repro` added the restart/liveness fence that the small A/B cannot:
+it success-acked hundreds of durable receiver obligations, restarted the hub
+with a one-root admission bound, and required every current document to merge
+through the preserved receiver clock. That caught both dormant reconnect
+schedules and response-completion latency that can otherwise serialize the
+sender and receiver retry ladders into a non-quiescing lockstep. It ran on
+libp2p and was deleted in #3415; it is `Pending(3411)` until #3411 ports it to
+pinc.
 
 Transport completion is ordered behind durable CAR response handling for the
 same query. Every node surface uses one bounded scheduling policy with explicit

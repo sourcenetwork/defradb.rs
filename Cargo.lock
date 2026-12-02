@@ -35,29 +35,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "acp-light-client"
-version = "0.1.0"
-source = "git+https://github.com/sourcenetwork/backbone.git?rev=3421379115d69fd8bed8536943d5397ac6eb5ace#3421379115d69fd8bed8536943d5397ac6eb5ace"
-dependencies = [
- "alloy-primitives",
- "commonware-codec",
- "eyre",
- "futures",
- "hex",
- "parking_lot",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite 0.26.2",
- "tracing",
- "vera-domain",
- "vera-modules",
- "vera-permission",
-]
-
-[[package]]
 name = "addr2line"
 version = "0.26.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1857,7 +1834,7 @@ dependencies = [
  "url",
  "urlencoding",
  "vera",
- "vera-crypto",
+ "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
  "vera-delegation",
  "vera-embedded",
  "workers",
@@ -3294,6 +3271,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "vera",
+ "vera-client 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
  "vera-embedded",
  "workers",
  "zanzibar",
@@ -3385,6 +3363,7 @@ dependencies = [
  "regolith",
  "serde",
  "sha2 0.10.9",
+ "telemetry",
  "tracing",
  "uuid",
  "workers",
@@ -5181,11 +5160,11 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing-subscriber",
  "vera",
- "vera-client",
- "vera-domain",
+ "vera-client 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
  "vera-embedded",
- "vera-harness",
- "vera-modules",
+ "vera-harness 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
  "workers",
 ]
 
@@ -5466,6 +5445,32 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "jsonrpsee-server"
+version = "0.26.1"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba#f51f4de9c459982c704bf0b95640121dbbca5cba"
+dependencies = [
+ "futures-util",
+ "http",
+ "http-body",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "jsonrpsee-core",
+ "jsonrpsee-types",
+ "pin-project",
+ "route-recognizer",
+ "serde",
+ "serde_json",
+ "soketto",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+ "tower",
+ "tracing",
 ]
 
 [[package]]
@@ -10443,7 +10448,6 @@ name = "vera"
 version = "0.5.0"
 dependencies = [
  "acp",
- "acp-light-client",
  "alloy-primitives",
  "alloy-sol-types",
  "async-trait",
@@ -10473,13 +10477,40 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
- "vera-client",
- "vera-crypto",
+ "vera-client 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
  "vera-delegation",
- "vera-domain",
- "vera-modules",
- "vera-permission",
+ "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-light-client",
+ "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-permission 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
  "zanzibar",
+]
+
+[[package]]
+name = "vera-app"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba#f51f4de9c459982c704bf0b95640121dbbca5cba"
+dependencies = [
+ "alloy-primitives",
+ "commonware-codec",
+ "commonware-consensus",
+ "commonware-cryptography",
+ "commonware-glue",
+ "commonware-runtime",
+ "commonware-storage",
+ "commonware-stream",
+ "commonware-utils",
+ "futures",
+ "parking_lot",
+ "thiserror 2.0.21",
+ "tracing",
+ "vera-backend 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-consensus 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-executor 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-genesis 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
 ]
 
 [[package]]
@@ -10500,12 +10531,34 @@ dependencies = [
  "parking_lot",
  "thiserror 2.0.21",
  "tracing",
- "vera-backend",
- "vera-consensus",
- "vera-domain",
- "vera-executor",
- "vera-genesis",
- "vera-modules",
+ "vera-backend 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-consensus 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-executor 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-genesis 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+]
+
+[[package]]
+name = "vera-backend"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba#f51f4de9c459982c704bf0b95640121dbbca5cba"
+dependencies = [
+ "alloy-primitives",
+ "bytes",
+ "commonware-codec",
+ "commonware-cryptography",
+ "commonware-glue",
+ "commonware-parallel",
+ "commonware-runtime",
+ "commonware-storage",
+ "commonware-utils",
+ "futures",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-permission 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
 ]
 
 [[package]]
@@ -10526,8 +10579,16 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
- "vera-modules",
- "vera-permission",
+ "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-permission 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+]
+
+[[package]]
+name = "vera-cli"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba#f51f4de9c459982c704bf0b95640121dbbca5cba"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
@@ -10536,6 +10597,39 @@ version = "0.2.0"
 source = "git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999#faf4a4f094c1b4f5786bce0cbeb6567966e27999"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "vera-client"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba#f51f4de9c459982c704bf0b95640121dbbca5cba"
+dependencies = [
+ "alloy-primitives",
+ "alloy-sol-types",
+ "ark-bls12-381",
+ "ark-ec",
+ "ark-ff 0.4.2",
+ "ark-serialize 0.4.2",
+ "base64 0.22.1",
+ "borsh",
+ "commonware-codec",
+ "ed25519-dalek",
+ "hex",
+ "k256 0.14.0",
+ "rand 0.8.8",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-permission 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "zeroize",
 ]
 
 [[package]]
@@ -10564,11 +10658,26 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
- "vera-crypto",
- "vera-domain",
- "vera-modules",
- "vera-permission",
+ "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-permission 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
  "zeroize",
+]
+
+[[package]]
+name = "vera-config"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba#f51f4de9c459982c704bf0b95640121dbbca5cba"
+dependencies = [
+ "commonware-codec",
+ "commonware-cryptography",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "toml 0.8.23",
+ "vera-cli 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
 ]
 
 [[package]]
@@ -10583,7 +10692,18 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "toml 0.8.23",
- "vera-cli",
+ "vera-cli 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+]
+
+[[package]]
+name = "vera-consensus"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba#f51f4de9c459982c704bf0b95640121dbbca5cba"
+dependencies = [
+ "commonware-codec",
+ "parking_lot",
+ "tokio",
+ "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
 ]
 
 [[package]]
@@ -10594,7 +10714,32 @@ dependencies = [
  "commonware-codec",
  "parking_lot",
  "tokio",
- "vera-domain",
+ "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+]
+
+[[package]]
+name = "vera-crypto"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba#f51f4de9c459982c704bf0b95640121dbbca5cba"
+dependencies = [
+ "ark-bls12-381",
+ "ark-ec",
+ "ark-ff 0.4.2",
+ "ark-serialize 0.4.2",
+ "base64 0.22.1",
+ "blst",
+ "borsh",
+ "bs58",
+ "ed25519-dalek",
+ "group 0.14.0",
+ "jubjub",
+ "k256 0.13.4",
+ "p256 0.13.2",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "unsigned-varint",
 ]
 
 [[package]]
@@ -10645,10 +10790,31 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
- "vera-crypto",
- "vera-identity",
- "vera-modules",
+ "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-identity 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
  "zanzibar",
+]
+
+[[package]]
+name = "vera-domain"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba#f51f4de9c459982c704bf0b95640121dbbca5cba"
+dependencies = [
+ "alloy-primitives",
+ "alloy-rlp",
+ "bytes",
+ "commonware-codec",
+ "commonware-consensus",
+ "commonware-cryptography",
+ "commonware-glue",
+ "commonware-parallel",
+ "commonware-storage",
+ "commonware-utils",
+ "hex",
+ "serde",
+ "thiserror 2.0.21",
+ "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
 ]
 
 [[package]]
@@ -10669,7 +10835,7 @@ dependencies = [
  "hex",
  "serde",
  "thiserror 2.0.21",
- "vera-crypto",
+ "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
 ]
 
 [[package]]
@@ -10677,7 +10843,6 @@ name = "vera-embedded"
 version = "0.5.0"
 dependencies = [
  "acp",
- "acp-light-client",
  "commonware-codec",
  "defra-core",
  "edge",
@@ -10693,11 +10858,34 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "vera",
- "vera-client",
- "vera-domain",
- "vera-jsonrpc",
- "vera-node",
+ "vera-client 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-jsonrpc 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-light-client",
+ "vera-node 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
  "workers",
+]
+
+[[package]]
+name = "vera-executor"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba#f51f4de9c459982c704bf0b95640121dbbca5cba"
+dependencies = [
+ "alloy-primitives",
+ "alloy-sol-types",
+ "commonware-codec",
+ "commonware-parallel",
+ "hex",
+ "serde",
+ "serde_json",
+ "sourcenetwork-acp",
+ "thiserror 2.0.21",
+ "tracing",
+ "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-identity 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-permission 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
 ]
 
 [[package]]
@@ -10715,11 +10903,29 @@ dependencies = [
  "sourcenetwork-acp",
  "thiserror 2.0.21",
  "tracing",
- "vera-crypto",
- "vera-domain",
- "vera-identity",
- "vera-modules",
- "vera-permission",
+ "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-identity 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-permission 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+]
+
+[[package]]
+name = "vera-genesis"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba#f51f4de9c459982c704bf0b95640121dbbca5cba"
+dependencies = [
+ "alloy-primitives",
+ "commonware-codec",
+ "commonware-cryptography",
+ "commonware-glue",
+ "commonware-utils",
+ "hex",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
 ]
 
 [[package]]
@@ -10736,8 +10942,37 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "vera-domain",
- "vera-modules",
+ "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+]
+
+[[package]]
+name = "vera-harness"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba#f51f4de9c459982c704bf0b95640121dbbca5cba"
+dependencies = [
+ "alloy-primitives",
+ "commonware-codec",
+ "commonware-consensus",
+ "commonware-cryptography",
+ "commonware-utils",
+ "eyre",
+ "hex",
+ "parking_lot",
+ "rand 0.8.8",
+ "regex",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "vera-cli 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-config 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-node 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-test-infra 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
 ]
 
 [[package]]
@@ -10761,12 +10996,21 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
- "vera-cli",
- "vera-config",
- "vera-domain",
- "vera-modules",
- "vera-node",
- "vera-test-infra",
+ "vera-cli 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-config 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-node 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-test-infra 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+]
+
+[[package]]
+name = "vera-identity"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba#f51f4de9c459982c704bf0b95640121dbbca5cba"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -10781,13 +11025,49 @@ dependencies = [
 [[package]]
 name = "vera-indexer"
 version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba#f51f4de9c459982c704bf0b95640121dbbca5cba"
+dependencies = [
+ "alloy-primitives",
+ "parking_lot",
+ "thiserror 2.0.21",
+ "tracing",
+ "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+]
+
+[[package]]
+name = "vera-indexer"
+version = "0.2.0"
 source = "git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999#faf4a4f094c1b4f5786bce0cbeb6567966e27999"
 dependencies = [
  "alloy-primitives",
  "parking_lot",
  "thiserror 2.0.21",
  "tracing",
- "vera-domain",
+ "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+]
+
+[[package]]
+name = "vera-jsonrpc"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba#f51f4de9c459982c704bf0b95640121dbbca5cba"
+dependencies = [
+ "alloy-primitives",
+ "async-trait",
+ "commonware-cryptography",
+ "jsonrpsee",
+ "jsonrpsee-server 0.26.1 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "vera-backend 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-executor 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-indexer 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-permission 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
 ]
 
 [[package]]
@@ -10799,19 +11079,66 @@ dependencies = [
  "async-trait",
  "commonware-cryptography",
  "jsonrpsee",
- "jsonrpsee-server",
+ "jsonrpsee-server 0.26.1 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
  "parking_lot",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
- "vera-backend",
- "vera-domain",
- "vera-executor",
- "vera-indexer",
- "vera-modules",
- "vera-permission",
+ "vera-backend 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-executor 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-indexer 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-permission 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+]
+
+[[package]]
+name = "vera-light-client"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba#f51f4de9c459982c704bf0b95640121dbbca5cba"
+dependencies = [
+ "alloy-primitives",
+ "commonware-codec",
+ "eyre",
+ "futures",
+ "hex",
+ "parking_lot",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite 0.26.2",
+ "tracing",
+ "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-permission 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+]
+
+[[package]]
+name = "vera-modules"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba#f51f4de9c459982c704bf0b95640121dbbca5cba"
+dependencies = [
+ "alloy-primitives",
+ "alloy-sol-types",
+ "borsh",
+ "bs58",
+ "bytes",
+ "futures",
+ "hex",
+ "imbl",
+ "orbis-reporting",
+ "prost",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sourcenetwork-acp",
+ "thiserror 2.0.21",
+ "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-identity 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
 ]
 
 [[package]]
@@ -10834,8 +11161,61 @@ dependencies = [
  "sha2 0.10.9",
  "sourcenetwork-acp",
  "thiserror 2.0.21",
- "vera-crypto",
- "vera-identity",
+ "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-identity 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+]
+
+[[package]]
+name = "vera-node"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba#f51f4de9c459982c704bf0b95640121dbbca5cba"
+dependencies = [
+ "alloy-primitives",
+ "alloy-rlp",
+ "anyhow",
+ "borsh",
+ "bytes",
+ "commonware-actor",
+ "commonware-broadcast",
+ "commonware-codec",
+ "commonware-consensus",
+ "commonware-cryptography",
+ "commonware-glue",
+ "commonware-macros",
+ "commonware-p2p",
+ "commonware-parallel",
+ "commonware-resolver",
+ "commonware-runtime",
+ "commonware-storage",
+ "commonware-stream",
+ "commonware-utils",
+ "futures",
+ "hex",
+ "libc",
+ "parking_lot",
+ "rand 0.8.8",
+ "regolith",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "vera-app 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-backend 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-cli 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-config 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-consensus 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-executor 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-genesis 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-identity 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-indexer 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-jsonrpc 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-permission 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "zeroize",
 ]
 
 [[package]]
@@ -10874,21 +11254,39 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
- "vera-app",
- "vera-backend",
- "vera-cli",
- "vera-config",
- "vera-consensus",
- "vera-crypto",
- "vera-domain",
- "vera-executor",
- "vera-genesis",
- "vera-identity",
- "vera-indexer",
- "vera-jsonrpc",
- "vera-modules",
- "vera-permission",
+ "vera-app 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-backend 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-cli 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-config 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-consensus 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-executor 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-genesis 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-identity 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-indexer 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-jsonrpc 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-permission 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
  "zeroize",
+]
+
+[[package]]
+name = "vera-permission"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba#f51f4de9c459982c704bf0b95640121dbbca5cba"
+dependencies = [
+ "alloy-primitives",
+ "bytes",
+ "commonware-codec",
+ "commonware-cryptography",
+ "commonware-storage",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
+ "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba)",
 ]
 
 [[package]]
@@ -10904,9 +11302,9 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "vera-crypto",
- "vera-domain",
- "vera-modules",
+ "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
 ]
 
 [[package]]
@@ -10921,11 +11319,24 @@ dependencies = [
  "rand 0.8.8",
  "serde_json",
  "tokio",
- "vera-client",
- "vera-crypto",
- "vera-domain",
- "vera-harness",
- "vera-modules",
+ "vera-client 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-harness 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+]
+
+[[package]]
+name = "vera-test-infra"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=f51f4de9c459982c704bf0b95640121dbbca5cba#f51f4de9c459982c704bf0b95640121dbbca5cba"
+dependencies = [
+ "eyre",
+ "libc",
+ "rand 0.8.8",
+ "serde",
+ "toml 0.8.23",
+ "tracing",
 ]
 
 [[package]]

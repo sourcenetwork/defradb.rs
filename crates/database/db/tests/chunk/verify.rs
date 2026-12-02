@@ -88,14 +88,14 @@ async fn verify(
 }
 
 #[test]
-fn a_chunk_block_is_unsigned_so_its_id_is_the_same_on_every_node() {
+fn a_protected_parents_chunk_block_is_signed_by_its_writer() {
     workers::block_on(async {
         let (db, created, _) = author().await;
         let blocks = DefraBlockstore::new(db.store().clone(), false);
         for chunk in &created.derived {
             let bytes = blocks.get(&chunk.commit_cid).await.unwrap().unwrap();
             let block = defra_core::Block::from_dag_cbor(&bytes).unwrap();
-            assert!(block.signature.is_none());
+            assert!(block.signature.is_some());
         }
     })
     .unwrap()
