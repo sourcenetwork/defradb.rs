@@ -14,17 +14,8 @@ type ReplicatorPushOptionsCallback =
 type RetryReplicatorsCallback =
     Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
 
-/// Runtime P2P transport kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum TransportKind {
-    #[cfg(feature = "p2p")]
-    Pinc,
-}
-
 /// P2P runtime managed by a node.
 pub struct ManagedP2PSystem {
-    kind: TransportKind,
     ops: Arc<dyn defra_p2p_adapter::P2POperations>,
     replicator_push_options: ReplicatorPushOptionsState,
     on_replicator_push_options: Option<ReplicatorPushOptionsCallback>,
@@ -41,43 +32,25 @@ pub struct ManagedP2PSystem {
 }
 
 impl ManagedP2PSystem {
-    pub fn new(
-        kind: TransportKind,
-        ops: Arc<dyn defra_p2p_adapter::P2POperations>,
-        shutdown: ShutdownHandle,
-    ) -> Self {
-        Self::with_replicator_push_options(
-            kind,
-            ops,
-            shutdown,
-            ReplicatorPushOptionsState::default(),
-        )
+    pub fn new(ops: Arc<dyn defra_p2p_adapter::P2POperations>, shutdown: ShutdownHandle) -> Self {
+        Self::with_replicator_push_options(ops, shutdown, ReplicatorPushOptionsState::default())
     }
 
     pub fn with_replicator_push_options(
-        kind: TransportKind,
         ops: Arc<dyn defra_p2p_adapter::P2POperations>,
         shutdown: ShutdownHandle,
         replicator_push_options: ReplicatorPushOptionsState,
     ) -> Self {
-        Self::with_replicator_push_options_callback(
-            kind,
-            ops,
-            shutdown,
-            replicator_push_options,
-            None,
-        )
+        Self::with_replicator_push_options_callback(ops, shutdown, replicator_push_options, None)
     }
 
     pub fn with_replicator_push_options_callback(
-        kind: TransportKind,
         ops: Arc<dyn defra_p2p_adapter::P2POperations>,
         shutdown: ShutdownHandle,
         replicator_push_options: ReplicatorPushOptionsState,
         on_replicator_push_options: Option<ReplicatorPushOptionsCallback>,
     ) -> Self {
         Self {
-            kind,
             ops,
             replicator_push_options,
             on_replicator_push_options,
@@ -125,10 +98,6 @@ impl ManagedP2PSystem {
             }
             None => Err("retry_replicators trigger not installed".to_string()),
         }
-    }
-
-    pub fn kind(&self) -> TransportKind {
-        self.kind
     }
 
     pub fn ops(&self) -> &Arc<dyn defra_p2p_adapter::P2POperations> {

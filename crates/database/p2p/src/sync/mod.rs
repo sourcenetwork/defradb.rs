@@ -53,7 +53,6 @@ pub use dag_sync::{DagSync, DagSyncConfig, DagSyncState, NeedsFetchData, SyncPla
 pub use dispatch_queue::{
     dispatch_queue, DispatchReceiver, DispatchSender, DispatchSource, Lease, Queued,
 };
-pub(crate) use event_dispatcher::classify_p2p_event;
 pub(crate) use event_dispatcher::DispatchDiagnostics;
 pub use event_dispatcher::{DispatchAdmission, DispatchClass, DispatchEvent, DispatchSnapshot};
 pub use failure_recorder_stats::{
@@ -63,8 +62,8 @@ pub use failure_recorder_stats::{
 pub use head_provider::{DocumentHeadProvider, NoOpHeadProvider};
 pub use manager::{
     default_rate_limit_backoff, record_gossip_decode_failure_sample, DagFetchPeerPermit,
-    GossipDecodeFailureSample, GossipTransport, MissingLinkWalkSnapshot, SyncConfig,
-    SyncDiagnostics, SyncDiagnosticsSnapshot, SyncEvent, SyncEventReceiver, SyncManager,
+    GossipDecodeFailureSample, MissingLinkWalkSnapshot, SyncConfig, SyncDiagnostics,
+    SyncDiagnosticsSnapshot, SyncEvent, SyncEventReceiver, SyncManager,
     DEFAULT_BROADCAST_PENDING_BYTES, DEFAULT_BROADCAST_WAIT_DEADLINE,
     DEFAULT_MAX_ACTIVE_PUSHES_PER_PEER, DEFAULT_MAX_CONCURRENT_DAG_FETCHES,
     DEFAULT_MAX_CONCURRENT_PUSH_TASKS, DEFAULT_MAX_DOC_SYNC_REQUEST_DOC_IDS,

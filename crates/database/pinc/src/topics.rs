@@ -548,7 +548,6 @@ fn record_decode_failure(origin: &PeerId, topic: &str, payload: &[u8], error: &s
     let info = PushLogBroadcast::inspect_gossip_payload(payload);
     let count =
         p2p::sync::record_gossip_decode_failure_sample(p2p::sync::GossipDecodeFailureSample {
-            transport: p2p::sync::GossipTransport::Pinc,
             peer_id: origin.to_string(),
             topic: topic.to_owned(),
             message_size: payload.len(),

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use defra_p2p_adapter::{ReplicatorPushOptions, ReplicatorPushOptionsState};
 
 use crate::error::{Error, Result};
-use crate::managed_p2p::{ManagedP2PSystem, ShutdownHandle, TransportKind};
+use crate::managed_p2p::{ManagedP2PSystem, ShutdownHandle};
 use crate::p2p_runtime::{tee_se_key, P2PSetup};
 
 #[allow(clippy::too_many_arguments)]
@@ -100,7 +100,6 @@ where
         })
     });
     let system = Arc::new(ManagedP2PSystem::with_replicator_push_options_callback(
-        TransportKind::Pinc,
         Arc::clone(&peer.ops),
         ShutdownHandle::pinc(peer.shutdown.clone(), scope),
         replicator_push_options,

@@ -160,7 +160,7 @@ pub use keyring;
 pub use keyring::Keyring;
 pub use lens::{LensConfig, LensModule, TransformId};
 #[cfg(feature = "managed-p2p")]
-pub use managed_p2p::{ManagedP2PSystem, ShutdownHandle, TransportKind};
+pub use managed_p2p::{ManagedP2PSystem, ShutdownHandle};
 pub use node_builder::{NodeBuilder, StorageBackend, StoreProfile};
 pub use peer_keyring::PeerKeyring;
 pub use query::owners::{DocumentAccessDecision, DocumentAccessMode};
