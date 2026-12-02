@@ -6,7 +6,8 @@ use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::planner::{Doc, ExecInfo, PlanNode};
 
-const MAX_CACHE_ENTRIES: usize = 1_000_000;
+/// The most target documents one general join may index.
+pub(crate) const MAX_CACHE_ENTRIES: usize = 1_000_000;
 
 /// The fields and page that define one general join.
 pub(crate) struct GeneralJoinFields {
@@ -15,6 +16,17 @@ pub(crate) struct GeneralJoinFields {
     pub(crate) child_limit: Option<u64>,
     pub(crate) child_offset: u64,
     pub(crate) output_index: usize,
+    /// The most target documents the join indexes before it refuses.
+    pub(crate) max_rows: usize,
+}
+
+/// The error a join whose target selection passes `max_rows` documents ends
+/// with.
+pub(crate) fn join_cap_error(max_rows: usize) -> QueryError {
+    QueryError::execution(format!(
+        "general join scanned more than {max_rows} target documents; \
+         narrow the target selection with a filter"
+    ))
 }
 
 /// Joins each parent document to every target document whose join fields match.
@@ -74,12 +86,13 @@ impl GeneralJoinNode {
         let mut scanned = 0usize;
         while self.child_plan.next().await? {
             scanned += 1;
-            if scanned > MAX_CACHE_ENTRIES {
+            if scanned > self.fields.max_rows {
                 self.child_plan.close().await?;
-                return Err(QueryError::execution(format!(
-                    "general join scanned more than {MAX_CACHE_ENTRIES} target documents; \
-                     add an index covering the target join fields or narrow the selection"
-                )));
+                tracing::warn!(
+                    max_rows = self.fields.max_rows,
+                    "general join refused: its target selection is over the row cap"
+                );
+                return Err(join_cap_error(self.fields.max_rows));
             }
 
             let child = self.child_plan.value();
@@ -98,8 +111,9 @@ impl GeneralJoinNode {
 
     fn attach_children(&self, parent: &mut Doc) {
         let children = Self::join_key(parent, &self.fields.parent_field_indices)
-            .and_then(|key| self.child_cache.get(&key).cloned())
-            .unwrap_or_default();
+            .and_then(|key| self.child_cache.get(&key))
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
         let offset = usize::try_from(self.fields.child_offset).unwrap_or(usize::MAX);
         let limit = self
             .fields
@@ -196,3 +210,7 @@ impl PlanNode for GeneralJoinNode {
         self.exec_info.clone()
     }
 }
+
+#[cfg(test)]
+#[path = "node_tests.rs"]
+mod tests;

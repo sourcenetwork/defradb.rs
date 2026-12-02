@@ -324,3 +324,126 @@ fn rejects_an_unknown_join_field() {
     }
     .execute();
 }
+
+fn add(collection: &str, doc: serde_json::Value) -> integration_test::actions::Actions {
+    AddDoc {
+        collection: collection.into(),
+        doc_map: Some(doc),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn sdl(text: &str) -> integration_test::actions::Actions {
+    AddCollection {
+        sdl: text.into(),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn refused(request: &str, error: &str) -> integration_test::actions::Actions {
+    Request {
+        request: request.into(),
+        expected_error: Some(error.into()),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// `offset` and `limit` page each source document's own matches once.
+#[test]
+#[mantra_macros::req_test("defra.query.general-join")]
+fn pages_each_parents_matches_once() {
+    TestCase::from_actions(vec![
+        sdl("type Book { title: String authorKey: String } type Author { name: String key: String rank: Int }"),
+        add("Book", json!({"title": "One", "authorKey": "x"})),
+        add("Book", json!({"title": "Two", "authorKey": "y"})),
+        add("Author", json!({"name": "A", "key": "x", "rank": 1})),
+        add("Author", json!({"name": "B", "key": "x", "rank": 2})),
+        add("Author", json!({"name": "C", "key": "x", "rank": 3})),
+        add("Author", json!({"name": "D", "key": "y", "rank": 4})),
+        add("Author", json!({"name": "E", "key": "y", "rank": 5})),
+        Request {
+            request: r#"query {
+                Book(order: {title: ASC}) {
+                    title
+                    a: _join(collection: "Author", on: {authorKey: "key"}, order: {rank: ASC}, limit: 1, offset: 1) { name }
+                }
+            }"#
+            .into(),
+            expected_data: json!({
+                "Book": [
+                    {"title": "One", "a": [{"name": "B"}]},
+                    {"title": "Two", "a": [{"name": "E"}]},
+                ],
+            }),
+            ..Default::default()
+        }
+        .into(),
+    ])
+    .execute();
+}
+
+/// A null join field matches nothing, not even a null on the other side.
+#[test]
+#[mantra_macros::req_test("defra.query.general-join")]
+fn a_null_join_field_matches_nothing() {
+    TestCase::from_actions(vec![
+        sdl("type Book { title: String authorKey: String } type Author { name: String key: String }"),
+        add("Book", json!({"title": "NoKey"})),
+        add("Book", json!({"title": "Keyed", "authorKey": "x"})),
+        add("Author", json!({"name": "NoKeyAuthor"})),
+        add("Author", json!({"name": "Keyed", "key": "x"})),
+        Request {
+            request: r#"query {
+                Book(order: {title: ASC}) {
+                    title
+                    a: _join(collection: "Author", on: {authorKey: "key"}) { name }
+                }
+            }"#
+            .into(),
+            expected_data: json!({
+                "Book": [
+                    {"title": "Keyed", "a": [{"name": "Keyed"}]},
+                    {"title": "NoKey", "a": []},
+                ],
+            }),
+            ..Default::default()
+        }
+        .into(),
+    ])
+    .execute();
+}
+
+/// A `_join` is refused where it would be dropped or rendered wrong: below a
+/// relation, inside another `_join`, and around a nested selection.
+#[test]
+#[mantra_macros::req_test("defra.query.general-join")]
+fn refuses_joins_it_cannot_render() {
+    TestCase::from_actions(vec![
+        sdl(r#"
+            type Shelf { name: String books: [Book] }
+            type Book { title: String authorKey: String shelf: Shelf }
+            type Author { name: String key: String cityKey: String }
+            type City { name: String key: String }
+        "#),
+        refused(
+            r#"query { Shelf { name books { title a: _join(collection: "Author", on: {authorKey: "key"}) { name } } } }"#,
+            "a general join is only supported on a top-level selection",
+        ),
+        refused(
+            r#"query { Book { title a: _join(collection: "Author", on: {authorKey: "key"}) { name c: _join(collection: "City", on: {cityKey: "key"}) { name } } } }"#,
+            "general join selections do not support nested selections",
+        ),
+        refused(
+            r#"query { Book { title a: _join(collection: "Book", on: {authorKey: "authorKey"}) { title shelf { name } } } }"#,
+            "general join selections do not support nested selections",
+        ),
+        refused(
+            r#"query { Book { title a: _join(collection: "Author", on: {authorKey: "key"}, filter: {key: {_bogus: 1}}) { name } } }"#,
+            r#"In field "_bogus": Unknown field."#,
+        ),
+    ])
+    .execute();
+}

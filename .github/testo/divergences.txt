@@ -176,3 +176,14 @@ testo explain::execute::vector_index_fetches::ivfflat_search_counts_its_reads
 testo explain::execute::vector_index_fetches::ivfpq_search_counts_its_reads
 testo explain::execute::vector_index_fetches::ssg_search_counts_its_reads
 testo explain::execute::vector_index_fetches::diskann_search_counts_its_reads
+
+# Go has no `_join` selection (defra.query.general-join): it refuses the field as
+# `Cannot query field "_join"`.
+testo query::general_join::joins_two_collections_by_scalar_fields
+testo query::general_join::applies_child_filter_order_and_limit
+testo query::general_join::joins_on_multiple_fields
+testo query::general_join::joins_on_doc_id_on_either_side
+testo query::general_join::rejects_an_unknown_join_field
+testo query::general_join::pages_each_parents_matches_once
+testo query::general_join::a_null_join_field_matches_nothing
+testo query::general_join::refuses_joins_it_cannot_render

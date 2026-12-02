@@ -62,6 +62,11 @@ pub(crate) fn validate_select(select: &Select, collection: &CollectionVersion) -
             if nested.general_join.is_some() {
                 continue;
             }
+            if has_nested_general_join(nested) {
+                return Err(QueryError::parse(
+                    "a general join is only supported on a top-level selection",
+                ));
+            }
             if let Some(field) = collection.field_by_name(&nested.field.name) {
                 if !field.kind.is_relation() {
                     return Err(QueryError::sub_selection_on_leaf(
@@ -304,6 +309,16 @@ fn validate_filter_fields(filter: &Filter, field_exists: &dyn Fn(&str) -> bool) 
         }
     }
     Ok(())
+}
+
+/// Whether a `_join` sits anywhere below this relation selection.
+fn has_nested_general_join(select: &Select) -> bool {
+    select.fields.iter().any(|field| match field {
+        Requestable::Select(nested) => {
+            nested.general_join.is_some() || has_nested_general_join(nested)
+        }
+        _ => false,
+    })
 }
 
 #[cfg(test)]

@@ -40,7 +40,9 @@ pub(crate) use chunk_once::source_index as chunk_source_index;
 pub(crate) use chunk_parent::{chunk_fields, parent_fields, parent_hashes, ChunkFields};
 pub use chunk_similarity::{ChunkSimilarityNode, ChunkSimilarityScanNode};
 pub use cursor::{CursorDirection, CursorNode, CursorPageInfo};
-pub(crate) use general_join::node::GeneralJoinFields;
+pub(crate) use general_join::node::{
+    GeneralJoinFields, MAX_CACHE_ENTRIES as MAX_GENERAL_JOIN_ROWS,
+};
 pub use general_join::GeneralJoinNode;
 pub use groupby::{ChildSelectMeta, DocumentGroup, GroupAlias, GroupByNode, InnerAggregateDef};
 pub use index_scan::IndexScanNode;

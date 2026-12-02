@@ -26,6 +26,15 @@ impl Planner {
                 "general join selections do not support groupBy",
             ));
         }
+        if nested_select
+            .fields
+            .iter()
+            .any(|field| matches!(field, Requestable::Select(_)))
+        {
+            return Err(QueryError::parse(
+                "general join selections do not support nested selections",
+            ));
+        }
 
         let target_collection = self
             .get_collection(&nested_select.collection_name)
@@ -121,6 +130,7 @@ impl Planner {
                 child_limit,
                 child_offset,
                 output_index,
+                max_rows: crate::plan::MAX_GENERAL_JOIN_ROWS,
             },
         )))
     }
