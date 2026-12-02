@@ -15,6 +15,12 @@ mod substitute_slop;
 mod validate;
 mod version;
 
+#[cfg(test)]
+#[path = "../../../tests/definition/patch_publication.rs"]
+mod patch_publication;
+
+use store::VersionWriteOptions;
+
 use crate::collection::Collection;
 use crate::error::{Error, Result};
 use crate::txn::DbTxn;
@@ -31,9 +37,14 @@ pub(crate) struct PendingPatch {
     new_schema: CollectionVersion,
     /// The patch writes `IsActive`.
     is_active_explicitly_set: bool,
+    /// The patch adds `Policy`; a replace from no policy is still a mutation.
+    policy_bound: bool,
 }
 
-impl<S: Store> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store + 'static,
+{
     /// Apply a JSON Patch to one or more collection schemas.
     ///
     /// The patch works on a map of every collection version keyed by version
@@ -90,6 +101,7 @@ impl<S: Store> crate::database::DB<S> {
         }
 
         let explicitly_active = explicitly_activated(&ops);
+        let explicitly_bound = explicitly_bound(&ops);
         let mut new_versions = Vec::with_capacity(patched.len());
         let mut changed = Vec::new();
         let mut added = Vec::new();
@@ -107,6 +119,7 @@ impl<S: Store> crate::database::DB<S> {
                     changed.push(PendingPatch {
                         is_active_explicitly_set: explicitly_active
                             .contains(old_schema.version_id.as_str()),
+                        policy_bound: explicitly_bound.contains(old_schema.version_id.as_str()),
                         old_schema,
                         new_schema,
                     });
@@ -134,6 +147,15 @@ impl<S: Store> crate::database::DB<S> {
             .collect();
         tracing::Span::current().record("collection", names.join(",").as_str());
 
+        if changed.iter().any(|patched| {
+            !patched.policy_bound
+                && patched.old_schema.policy.is_none()
+                && patched.new_schema.policy.is_some()
+        }) {
+            return Err(Error::InvalidPatch(
+                crate::collection::acp::POLICY_IMMUTABLE.to_string(),
+            ));
+        }
         schema::definition_validation::validate_collection_changes(&old_versions, &new_versions)
             .map_err(Error::InvalidPatch)?;
         for version in &added {
@@ -181,7 +203,11 @@ impl<S: Store> crate::database::DB<S> {
                     &mut txn,
                     patched.new_schema,
                     &patched.old_schema,
-                    patched.is_active_explicitly_set,
+                    context,
+                    VersionWriteOptions {
+                        is_active_explicitly_set: patched.is_active_explicitly_set,
+                        policy_bound: patched.policy_bound,
+                    },
                     migration.take(),
                 )
                 .await?,
@@ -218,6 +244,30 @@ impl<S: Store> crate::database::DB<S> {
             new_schema,
             ..
         } = patched;
+        if old_schema.policy.is_none() && new_schema.policy.is_some() {
+            if !old_schema.is_active {
+                return Err(Error::InvalidPatch(format!(
+                    "adding an access control policy to collection '{}' requires its current version to be active",
+                    new_schema.name
+                )));
+            }
+            if !new_schema.is_active {
+                return Err(Error::InvalidPatch(format!(
+                    "adding an access control policy to collection '{}' cannot create an inactive version, so retained documents are not left unprotected",
+                    new_schema.name
+                )));
+            }
+            if let (Some(_), Some(policy)) = (self.dac_policies(), new_schema.policy.as_ref()) {
+                self.validate_resource_interface(&policy.id, &policy.resource_name)
+                    .await
+                    .map_err(|error| {
+                        Error::InvalidPatch(format!(
+                            "invalid access control policy binding for collection '{}': {error}",
+                            new_schema.name
+                        ))
+                    })?;
+            }
+        }
         Collection::validate_default_values(new_schema)?;
         // Matches Go's validateDematerializedViewHasNoData.
         if old_schema.is_materialized
@@ -369,6 +419,16 @@ fn explicitly_activated(ops: &[Value]) -> RapidHashSet<&str> {
         })
         .filter_map(|op| op.get("path").and_then(Value::as_str))
         .filter_map(|path| path.strip_prefix('/')?.strip_suffix("/IsActive"))
+        .filter(|version_id| !version_id.contains('/'))
+        .collect()
+}
+
+/// The version IDs whose `Policy` an `add` operation writes.
+fn explicitly_bound(ops: &[Value]) -> RapidHashSet<&str> {
+    ops.iter()
+        .filter(|op| op.get("op").and_then(Value::as_str) == Some("add"))
+        .filter_map(|op| op.get("path").and_then(Value::as_str))
+        .filter_map(|path| path.strip_prefix('/')?.strip_suffix("/Policy"))
         .filter(|version_id| !version_id.contains('/'))
         .collect()
 }

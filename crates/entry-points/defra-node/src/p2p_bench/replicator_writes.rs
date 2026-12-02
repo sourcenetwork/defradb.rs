@@ -65,7 +65,7 @@ async fn build_sender(dir: &std::path::Path, statistics: &Arc<Statistics>, down:
     let node = Node::builder()
         .data_path(dir)
         .with_regolith_options(options)
-        .with_p2p(config)
+        .with_pinc(config)
         .build()
         .await
         .expect("build the sender");
@@ -77,7 +77,7 @@ async fn build_sender(dir: &std::path::Path, statistics: &Arc<Statistics>, down:
 
 async fn build_receiver() -> Node {
     let node = Node::builder()
-        .with_p2p(bench_p2p_config())
+        .with_pinc(bench_p2p_config())
         .build()
         .await
         .expect("build a receiver");

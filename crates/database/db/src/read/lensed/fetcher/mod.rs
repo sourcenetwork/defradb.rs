@@ -418,6 +418,22 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
         Ok(provider.transaction_outbox(&view, txn.owed_staged()))
     }
 
+    async fn transaction_collection(
+        &self,
+        name: &str,
+    ) -> query::error::Result<Option<Arc<schema::CollectionVersion>>> {
+        let txn = self.shared_txn()?;
+        if let Some(pinned) = txn.pinned_collection(name) {
+            return Ok(Some(pinned.schema_for_queries()));
+        }
+        let systemstore = txn
+            .systemstore()
+            .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+        let collection =
+            crate::collection::loader::load_collection_from_systemstore(&systemstore, name).await?;
+        Ok(collection.map(|collection| collection.schema_for_queries()))
+    }
+
     async fn transaction_dac_policy(&self, id: &str) -> query::error::Result<Option<acp::Policy>> {
         use acp::ZanzibarStore;
         let txn = self.shared_txn()?;
@@ -593,7 +609,7 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
             query::error::QueryError::execution(format!("failed to create index manager: {}", e))
         })?;
 
-        let idx_name = crate::index::fulltext_index_name(field_name);
+        let idx_name = collection.fulltext_index_for_query(field_name)?;
         let ft_index = index_manager
             .get_index(&idx_name)
             .and_then(|idx| idx.as_fulltext())
@@ -737,6 +753,9 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
             .await
             .map_err(|error| match error {
                 crate::error::Error::Query(error) => error,
+                crate::error::Error::HistoryPruned { doc_id, cid } => {
+                    query::error::QueryError::HistoryPruned { doc_id, cid }
+                }
                 error => query::error::QueryError::execution(error.to_string()),
             })
     }
@@ -766,6 +785,9 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
             .await
             .map_err(|error| match error {
                 crate::error::Error::Query(error) => error,
+                crate::error::Error::HistoryPruned { doc_id, cid } => {
+                    query::error::QueryError::HistoryPruned { doc_id, cid }
+                }
                 error => query::error::QueryError::execution(error.to_string()),
             })
     }

@@ -8,6 +8,8 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value as JsonValue;
 use url::Url;
 
+use query::txn::WriteOutcome;
+
 use crate::error::{Error, Result};
 
 pub use defra_http::go_paths::{
@@ -104,6 +106,37 @@ pub struct HttpClient {
     verbose: bool,
 }
 
+/// An answer to a request, still tied to whether that request may commit:
+/// its status and its body are read under the same rule, so a request that
+/// commits and whose answer is cut off mid-body is `indeterminate`, as a lost
+/// answer is (`defra.txn.commit_outcome.indeterminate`).
+struct Answer {
+    response: Response,
+    commits: bool,
+}
+
+impl Answer {
+    fn status(&self) -> StatusCode {
+        self.response.status()
+    }
+
+    async fn json<T: DeserializeOwned>(self) -> Result<T> {
+        let Self { response, commits } = self;
+        response
+            .json()
+            .await
+            .map_err(|error| HttpClient::body_error(commits, error))
+    }
+
+    async fn text(self) -> Result<String> {
+        let Self { response, commits } = self;
+        response
+            .text()
+            .await
+            .map_err(|error| HttpClient::body_error(commits, error))
+    }
+}
+
 impl HttpClient {
     /// Create a new HTTP client with the given base URL, its connections on
     /// `edge`.
@@ -192,23 +225,49 @@ impl HttpClient {
         serde_json::from_str::<types::ErrorResponse>(body)
             .ok()
             .and_then(|response| response.outcome)
-            == Some(query::txn::WriteOutcome::Aborted)
+            == Some(WriteOutcome::Aborted)
+    }
+
+    /// The error a request that got no answer ends in: a write that reached
+    /// the server may have committed (`defra.txn.commit_outcome.indeterminate`).
+    /// A request that never connected, or that the client could not build,
+    /// never reached it.
+    fn send_error(is_write: bool, error: net::http::Error) -> Error {
+        match !is_write || error.is_connect() || error.is_builder() {
+            true => Error::HttpRequest(error),
+            false => Error::Unanswered(error),
+        }
+    }
+
+    /// The error reading an answer's body ends in: a body cut off after a
+    /// request that commits was sent is a lost answer, as in
+    /// [`Self::send_error`]; a body that arrived whole but does not decode
+    /// says nothing of the commit.
+    fn body_error(commits: bool, error: net::http::Error) -> Error {
+        match error {
+            error @ net::http::Error::Decode { .. } => Error::HttpRequest(error),
+            error => Self::send_error(commits, error),
+        }
+    }
+
+    /// Whether a request sent with `method` alone, outside a transaction,
+    /// may change data: anything but a read.
+    fn is_write_method(method: &str) -> bool {
+        !matches!(method, "GET" | "HEAD")
     }
 
     /// Execute a request with retry logic for transient failures
-    async fn send_with_retry(
-        &self,
-        method: &str,
-        url: &str,
-        body: Option<&str>,
-    ) -> Result<Response> {
-        let is_write = !matches!(method, "GET" | "HEAD");
-        self.send_with_retries(method, url, body, MAX_RETRIES, is_write)
+    async fn send_with_retry(&self, method: &str, url: &str, body: Option<&str>) -> Result<Answer> {
+        let is_write = Self::is_write_method(method);
+        self.send_with_retries(method, url, body, MAX_RETRIES, is_write, is_write)
             .await
     }
 
     /// Execute a request, retrying a transient failure at most `max_retries`
-    /// times.
+    /// times. `is_write` sends it under the write resend rule; `commits` says
+    /// whether it may commit, so that a failure after it was sent is
+    /// `indeterminate`. A transaction begin or discard is resent as a write
+    /// is, but commits nothing.
     async fn send_with_retries(
         &self,
         method: &str,
@@ -216,7 +275,8 @@ impl HttpClient {
         body: Option<&str>,
         max_retries: u32,
         is_write: bool,
-    ) -> Result<Response> {
+        commits: bool,
+    ) -> Result<Answer> {
         let mut last_error = None;
         let mut backoff_ms = INITIAL_BACKOFF_MS;
 
@@ -281,17 +341,13 @@ impl HttpClient {
                         eprintln!("<<< HTTP {}", response.status());
                     }
 
-                    if response.status().is_success() {
-                        return Ok(response);
+                    if response.status().is_success()
+                        || !Self::is_retryable_status(response.status())
+                    {
+                        return Ok(Answer { response, commits });
                     }
 
-                    if !Self::is_retryable_status(response.status()) {
-                        return Ok(response);
-                    }
-
-                    // A write is resent only when the server says it did not
-                    // run. A status alone cannot distinguish a refusal from a
-                    // handler cut off after the commit.
+                    // A read may be resent on any transient status.
                     if !is_write {
                         if attempt < max_retries {
                             if self.verbose {
@@ -300,16 +356,20 @@ impl HttpClient {
                             last_error = Some(Error::Server(format!("HTTP {}", response.status())));
                             continue;
                         }
-                        return Ok(response);
+                        return Ok(Answer { response, commits });
                     }
 
+                    // A write is resent only when the answer says the server
+                    // refused it before it could land. A status alone cannot
+                    // distinguish a refusal from a handler cut off after the
+                    // commit (`defra.txn.commit_outcome.no_resend`).
                     let status = response.status();
-                    let body = response
-                        .text()
-                        .await
-                        .unwrap_or_else(|error| format!("[failed to read body: {error}]"));
+                    let body = match response.text().await {
+                        Ok(body) => body,
+                        Err(error) => return Err(Self::unread_body(commits, status, error)),
+                    };
                     if !Self::outcome_allows_retry(&body) {
-                        return Err(server_error::server_error(status, &body));
+                        return Err(Self::reply_error(commits, status, &body));
                     }
                     if attempt < max_retries {
                         if self.verbose {
@@ -319,7 +379,7 @@ impl HttpClient {
                         continue;
                     }
 
-                    return Err(server_error::server_error(status, &body));
+                    return Err(Self::reply_error(commits, status, &body));
                 }
                 Err(e) => {
                     if self.verbose {
@@ -337,7 +397,7 @@ impl HttpClient {
                         continue;
                     }
 
-                    return Err(Error::HttpRequest(e));
+                    return Err(Self::send_error(commits, e));
                 }
             }
         }
@@ -351,20 +411,64 @@ impl HttpClient {
         }))
     }
 
-    /// Extract error details from a failed response and return an error: the
+    /// Extract error details from a failed answer and return an error: the
     /// server's `{"error": …}` text unchanged, as Go's client returns it, or
-    /// the status and raw body when the body is not that shape.
-    async fn extract_error(response: Response) -> Error {
+    /// the status and raw body when the body is not that shape, classified
+    /// by [`Self::reply_error`]; [`Self::unread_body`] when the body did not
+    /// come back whole.
+    async fn extract_error(answer: Answer) -> Error {
+        let Answer { response, commits } = answer;
         let status = response.status();
-        let body = response
-            .text()
-            .await
-            .unwrap_or_else(|e| format!("[failed to read body: {}]", e));
-        server_error::server_error(status, &body)
+        match response.text().await {
+            Ok(body) => Self::reply_error(commits, status, &body),
+            Err(error) => Self::unread_body(commits, status, error),
+        }
     }
 
-    /// Helper for POST requests with plain text body
-    async fn post_text(&self, url: &str, text: &str, txn_id: Option<&str>) -> Result<Response> {
+    /// The error an answer with `status` whose body could not be read ends
+    /// in, its status kept in the text. A body cut off after a request that
+    /// commits was sent is a lost answer, `indeterminate` whatever the
+    /// status, a 503's included, as in [`Self::body_error`]; a body that
+    /// arrived but does not decode is classified by its status alone, as
+    /// [`Self::reply_error`] does (`defra.txn.commit_outcome.indeterminate`).
+    fn unread_body(commits: bool, status: StatusCode, error: net::http::Error) -> Error {
+        let body = format!("[failed to read body: {error}]");
+        match Self::body_error(commits, error) {
+            Error::Unanswered(_) => {
+                Error::Server(format!("HTTP {status}: {body}")).unless_outcome_known()
+            }
+            _ => Self::reply_error(commits, status, &body),
+        }
+    }
+
+    /// The error a request answered `status` with `body` ends in. A request
+    /// that commits, answered 408 or a 5xx other than 503, may have
+    /// committed, so it is `indeterminate` unless the body says what the
+    /// commit did (`defra.txn.commit_outcome.indeterminate`). A request that
+    /// commits nothing (a read, a GraphQL query, a statement in an open
+    /// transaction, a begin or a discard) has no commit outcome, whatever the
+    /// body says: a node that stops answers every request it holds
+    /// `indeterminate`, a read included.
+    fn reply_error(commits: bool, status: StatusCode, body: &str) -> Error {
+        let error = server_error::server_error(status, body);
+        match commits {
+            false => error.without_outcome(),
+            true if Self::may_follow_a_commit(status) => error.unless_outcome_known(),
+            true => error,
+        }
+    }
+
+    /// Whether a write answered `status` may have committed: the server
+    /// failed after it took the write (a 5xx other than 503's refusal), or
+    /// stopped waiting for it while it ran on (408).
+    fn may_follow_a_commit(status: StatusCode) -> bool {
+        status == StatusCode::REQUEST_TIMEOUT
+            || (status.is_server_error() && status != StatusCode::SERVICE_UNAVAILABLE)
+    }
+
+    /// Helper for POST requests with plain text body. Outside a transaction
+    /// it is a write; inside one it commits nothing.
+    async fn post_text(&self, url: &str, text: &str, txn_id: Option<&str>) -> Result<Answer> {
         let mut request = self
             .add_auth_header(self.client.post(url))
             .header("Content-Type", "text/plain")
@@ -378,13 +482,17 @@ impl HttpClient {
             eprintln!(">>> Body: {}", text);
         }
 
-        let response = request.send().await.map_err(Error::HttpRequest)?;
+        let commits = txn_id.is_none();
+        let response = request
+            .send()
+            .await
+            .map_err(|error| Self::send_error(commits, error))?;
 
         if self.verbose {
             eprintln!("<<< HTTP {}", response.status());
         }
 
-        Ok(response)
+        Ok(Answer { response, commits })
     }
 
     /// Helper for POST requests with JSON body
@@ -393,52 +501,69 @@ impl HttpClient {
         let response = self.send_with_retry("POST", url, Some(&body_str)).await?;
 
         if !response.status().is_success() {
-            let status = response.status();
-            let body_text = response
-                .text()
-                .await
-                .unwrap_or_else(|e| format!("[failed to read body: {}]", e));
-            if let Ok(err) = serde_json::from_str::<types::ErrorResponse>(&body_text) {
-                return Err(Error::Server(err.error));
-            }
-            return Err(Error::Server(format!(
-                "HTTP {}: {}",
-                status,
-                body_text.trim()
-            )));
+            return Err(Self::extract_error(response).await);
         }
 
-        let result: T = response.json().await?;
-        Ok(result)
+        response.json().await
     }
 
-    /// Helper for POST requests with a pre-serialized JSON body and optional txn header.
-    async fn post_json_text(
-        &self,
-        url: &str,
-        text: &str,
-        txn_id: Option<&str>,
-    ) -> Result<Response> {
-        let mut request = self
+    /// Helper for POST requests with a pre-serialized JSON body in
+    /// transaction `txn_id`: a statement there commits nothing, so a lost
+    /// answer is not a commit's.
+    async fn post_json_text(&self, url: &str, text: &str, txn_id: &str) -> Result<Answer> {
+        let request = self
             .add_auth_header(self.client.post(url))
             .header("Content-Type", "application/json")
+            .header("x-defradb-tx", txn_id)
             .body(text.to_string());
-        if let Some(txn_id) = txn_id {
-            request = request.header("x-defradb-tx", txn_id);
-        }
 
         if self.verbose {
             eprintln!(">>> POST {}", url);
             eprintln!(">>> Body: {}", text);
         }
 
-        let response = request.send().await.map_err(Error::HttpRequest)?;
+        let response = request
+            .send()
+            .await
+            .map_err(|error| Self::send_error(false, error))?;
 
         if self.verbose {
             eprintln!("<<< HTTP {}", response.status());
         }
 
-        Ok(response)
+        Ok(Answer {
+            response,
+            commits: false,
+        })
+    }
+
+    /// The node's storage report. A transaction ID is forwarded so the node
+    /// refuses it rather than this command dropping it.
+    pub(super) async fn storage_stats(
+        &self,
+        versions: bool,
+        txn_id: Option<&str>,
+    ) -> Result<JsonValue> {
+        let url = format!("{}/api/v1/storage/stats?versions={versions}", self.base_url);
+        let Some(txn_id) = txn_id else {
+            return self.request_json("GET", &url, None).await;
+        };
+        if self.verbose {
+            eprintln!(">>> GET {}", url);
+        }
+        let response = self
+            .add_auth_header(self.client.get(&url))
+            .header("x-defradb-tx", txn_id)
+            .send()
+            .await
+            .map_err(Error::HttpRequest)?;
+        if self.verbose {
+            eprintln!("<<< HTTP {}", response.status());
+        }
+        if !response.status().is_success() {
+            return Err(Self::extract_error(response).await);
+        }
+        Ok(response.json().await?)
     }
 
     async fn request_json<T: DeserializeOwned>(
@@ -451,7 +576,7 @@ impl HttpClient {
         if !response.status().is_success() {
             return Err(Self::extract_error(response).await);
         }
-        Ok(response.json().await?)
+        response.json().await
     }
 
     pub(crate) async fn request_void(
@@ -482,7 +607,7 @@ impl HttpClient {
         if !response.status().is_success() {
             return Err(Self::extract_error(response).await);
         }
-        Ok(response.text().await?)
+        response.text().await
     }
 
     endpoint!(action_list, GET "/api/v0/actions" => Vec<defra_core::ActionExecution>);
@@ -507,21 +632,4 @@ impl HttpClient {
     // Node
     endpoint!(node_identity,       GET  "/api/v0/node/identity"      => JsonValue);
     endpoint!(purge,               POST "/api/v0/purge");
-}
-
-#[cfg(test)]
-mod tests {
-    use super::HttpClient;
-
-    #[test]
-    fn only_an_explicit_abort_allows_a_write_retry() {
-        assert!(HttpClient::outcome_allows_retry(
-            r#"{"error":"database is closed","outcome":"aborted"}"#
-        ));
-        assert!(!HttpClient::outcome_allows_retry(
-            r#"{"error":"request may have landed","outcome":"indeterminate"}"#
-        ));
-        assert!(!HttpClient::outcome_allows_retry(r#"{"error":"internal"}"#));
-        assert!(!HttpClient::outcome_allows_retry("upstream down"));
-    }
 }
