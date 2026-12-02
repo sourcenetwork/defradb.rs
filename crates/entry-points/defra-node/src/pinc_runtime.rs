@@ -61,6 +61,10 @@ where
     peer_config.sync = config.sync.sync_config();
     peer_config.retry_schedule = retry_schedule.clone();
     peer_config.load_persisted_collections = config.load_persisted_collections;
+    peer_config.replicator_change_gate = config
+        .replicator_change_gate
+        .as_ref()
+        .map(|gate| Arc::clone(&gate.0));
     peer_config.rebroadcast_on_merge = config.rebroadcast_on_merge;
     let replicator_push_options = ReplicatorPushOptionsState::default();
     peer_config.replicator_push_options = Some(replicator_push_options.clone());

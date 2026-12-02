@@ -72,6 +72,10 @@ pub struct NewNode {
     /// A Rust node whose explicit commits pass the test's commit gate.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub commit_gate: bool,
+    /// A Rust node whose replicator adds and removals pass the test's
+    /// replicator gate between their durable write and their live apply.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replicator_gate: bool,
     /// A Rust node whose HTTP server bounds its answer on a commit to this
     /// many milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -203,6 +207,7 @@ impl Op for NewNode {
         (probe.ttl_millis, probe.tick_millis, probe.buckets) = (None, None, None);
         probe.index_gate = None;
         probe.commit_gate = false;
+        probe.replicator_gate = false;
         probe.commit_timeout_ms = None;
         probe.max_txn_retries = None;
         probe.own_process = false;
@@ -317,6 +322,10 @@ impl Op for NewNode {
                 .then(crate::commit_gate::TestCommitGate::default)
                 .map(Arc::new),
             commit_timeout: self.commit_timeout_ms.map(Duration::from_millis),
+            replicator_gate: self
+                .replicator_gate
+                .then(crate::replicator_gate::TestReplicatorGate::default)
+                .map(Arc::new),
             max_txn_retries,
             vera: Self::shared_vera(state)?,
             own_process: self.own_process,

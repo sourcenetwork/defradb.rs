@@ -32,6 +32,7 @@ mod pinc_peer;
 mod pooled_doc_pusher;
 mod read_gate;
 mod replication_events;
+mod replicator_change_gate;
 mod replicator_install_store;
 mod replicator_installs;
 mod replicator_persist;
@@ -57,6 +58,7 @@ pub use pinc_peer::{
 pub use pooled_doc_pusher::pooled;
 pub use read_gate::{DbBlockClassifier, DbBlockReadGate};
 pub use replication_events::publish_replication_result;
+pub use replicator_change_gate::{ReplicatorChange, ReplicatorChangeGate, ReplicatorChangeWait};
 pub use replicator_install_store::{ReplicatorInstall, ReplicatorInstallRequest};
 pub use replicator_status::{
     load_persisted_replicators, set_persisted_replicator_status,

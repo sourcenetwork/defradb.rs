@@ -17,6 +17,7 @@ pub mod node_scope;
 pub mod nodes;
 mod purge;
 mod refused_reads;
+pub mod replicator_gate;
 mod reserved_port;
 pub mod scenario;
 pub mod shared_vera;

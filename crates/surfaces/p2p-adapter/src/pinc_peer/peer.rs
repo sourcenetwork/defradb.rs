@@ -82,6 +82,7 @@ impl<S: Store + 'static> PincPeer<S> {
             retry_schedule,
             load_persisted_collections,
             replicator_push_options,
+            replicator_change_gate,
         } = config;
 
         let (transport, events, replicators, endpoint_task) =
@@ -337,6 +338,9 @@ impl<S: Store + 'static> PincPeer<S> {
         );
         if let Some(options) = replicator_push_options {
             adapter = adapter.with_replicator_push_options_state(options);
+        }
+        if let Some(gate) = replicator_change_gate {
+            adapter = adapter.with_replicator_change_gate(gate);
         }
         adapter.set_initial_tracked_documents(restored_doc_ids);
 

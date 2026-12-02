@@ -74,6 +74,7 @@ where
     tracked_documents: Arc<HopscotchMap<String, (), RandomState>>,
     nac_checker: Option<Arc<dyn db::NodeAccessChecker>>,
     network: p2p::network::Network,
+    replicator_change_gate: Option<Arc<dyn crate::ReplicatorChangeGate>>,
 }
 
 impl<B> PincP2PAdapter<B>
@@ -209,6 +210,23 @@ where
             tracked_documents,
             nac_checker: Some(nac_checker),
             network,
+            replicator_change_gate: None,
+        }
+    }
+
+    /// Hold each replicator add and removal at `gate` between its durable
+    /// write and its live apply.
+    pub fn with_replicator_change_gate(
+        mut self,
+        gate: Arc<dyn crate::ReplicatorChangeGate>,
+    ) -> Self {
+        self.replicator_change_gate = Some(gate);
+        self
+    }
+
+    async fn pass_replicator_change_gate(&self, change: crate::ReplicatorChange) {
+        if let Some(gate) = &self.replicator_change_gate {
+            gate.between_disk_and_live(change).await;
         }
     }
 
@@ -348,6 +366,7 @@ impl<B: Blockstore + 'static> P2POperations for PincP2PAdapter<B> {
                 .as_ref()
                 .map(|checker| db::bound_node_access_checker(Arc::clone(checker), context.clone())),
             network: self.network.clone(),
+            replicator_change_gate: self.replicator_change_gate.clone(),
         }))
     }
 
@@ -755,6 +774,8 @@ impl<B: Blockstore + 'static> P2POperations for PincP2PAdapter<B> {
             }
         }
 
+        self.pass_replicator_change_gate(crate::ReplicatorChange::Add)
+            .await;
         if let Some(ref coordinator) = self.sync_coordinator {
             match install_generation {
                 Some(generation) => coordinator
@@ -909,6 +930,8 @@ impl<B: Blockstore + 'static> P2POperations for PincP2PAdapter<B> {
             let removal = pusher
                 .remove_persisted_replicator_collections(&peer_id.to_string(), &collections)
                 .await?;
+            self.pass_replicator_change_gate(crate::ReplicatorChange::Remove)
+                .await;
             if let Some(ref coordinator) = self.sync_coordinator {
                 coordinator
                     .replace_replicator_info_at(

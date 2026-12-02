@@ -188,6 +188,8 @@ client_actions! {
         StorageStats,
         Connect,
         Parallel,
+        HoldReplicatorChange,
+        WhileReplicatorChangeHeld,
         AllowStreamPeer,
         DenyStreamPeer,
         NewStreamNode,
@@ -231,6 +233,12 @@ impl Actions {
                 actions: group.actions.iter().map(|a| a.for_client(client)).collect(),
                 ..group.clone()
             }),
+            Self::WhileReplicatorChangeHeld(held) => {
+                Self::WhileReplicatorChangeHeld(WhileReplicatorChangeHeld {
+                    actions: held.actions.iter().map(|a| a.for_client(client)).collect(),
+                    ..held.clone()
+                })
+            }
             other => other.swap(client).unwrap_or_else(|| other.clone()),
         }
     }
