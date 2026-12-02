@@ -6,8 +6,7 @@
 \* to every node that joined it, and tells each joined node who else joined.
 \* Nodes also hold peer sessions with one another (they dial each other).
 \*
-\* A gossip mesh, which libp2p and iroh run, only carries a message over peer
-\* connections. The hub carries it to every member, connected or not. So the
+\* A gossip mesh only carries a message over peer connections. The hub carries it to every member, connected or not. So the
 \* endpoint hands the engine a message only while it holds a peer session:
 \* a node with no peer is on no mesh, and takes nothing.
 \*
@@ -49,20 +48,20 @@
 \*   6. a node holds a topic it is not on (so it would miss who joins)
 \*      - INV_HeldIsJoined.
 \*
-\* Correspondence with the Rust code (crates/database/p2p/src/pinc/):
+\* Correspondence with the Rust code (crates/database/pinc/src/):
 \*
 \*   | Model              | Rust                                                     |
 \*   |--------------------|----------------------------------------------------------|
-\*   | Subscribe          | Node::subscribe in topics.rs: mark raw, add to the       |
+\*   | Subscribe          | Node::subscribe in crates/database/pinc/src/topics.rs: mark raw, add to the     |
 \*   |                    | subscribed set, then ep.join                             |
 \*   | Unsubscribe        | Node::unsubscribe: out of the set, the hold ends, then   |
 \*   |                    | Node::leave                                              |
 \*   | MarkRaw (RED)      | the raw mark made after the join                         |
 \*   | Hold               | Node::hold_fanout, called by Node::publish: the topic    |
 \*   |                    | into the fanout map, joined if new and not subscribed    |
-\*   | Expire             | Node::expire_fanout from sweep_loop in endpoint.rs: out  |
+\*   | Expire             | Node::expire_fanout from sweep_loop in crates/database/pinc/src/endpoint.rs: out     |
 \*   |                    | of the map, ep.leave unless subscribed                   |
-\*   | Link, Unlink       | Node::connected / Node::disconnected in endpoint.rs      |
+\*   | Link, Unlink       | Node::connected / Node::disconnected in crates/database/pinc/src/endpoint.rs     |
 \*   | Publish            | ep.publish, and pinc's hub pushing to the members        |
 \*   | inflight           | what the hub pushed and pinc queued as events            |
 \*   | Deliver            | Node::topic_events and Node::delivery: the subscribed    |

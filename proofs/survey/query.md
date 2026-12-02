@@ -6,7 +6,7 @@ The GraphQL query engine. Volcano-iterator pipeline:
 mutation execution (`runner/mutation.rs`), `_commits` reads
 (`runner/commits.rs`), REST collection doc-id pagination (`rest/`),
 subscription event→query conversion (`subscription.rs`), and transaction
-guards (`txn/`). The types (`mapper/`, `document/`, `error.rs`), parsing
+guards (`txn/`). The types (`mapper/`, `document/`, `crates/engine/query/src/error.rs`), parsing
 (`query_parse/`, `sdl_parse/`, `schema_gen/`) and plan (`plan/`, `planner/`)
 layers are modules of this crate; see `survey/query-types.md`,
 `survey/query-parse.md`, `survey/query-plan.md` for their surveys. Most

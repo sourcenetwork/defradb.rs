@@ -14,7 +14,7 @@ A *local* write (e.g. `update_User`) pushes `committed` ahead of `view`. If the
 merge then resolves a re-walked ancestor delta against the stale `view`, the
 field can drop BELOW its committed priority — and the two replicas diverge. This
 is the bug found by the conformance harness
-(`proofs/tests/behavioral/partition.rs`) and fixed in
+(its partition suite, deleted with libp2p in #3415) and fixed in
 `crates/database/db/src/merge/merge_handler/field_state.rs` (`reseed_from_document`).
 
 This models the fix: `reconcile` raises `view` to `committed` before merging, and

@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use rapidhash::RapidHashMap;
-use schema::CollectionVersion;
+use schema::{CollectionVersion, PolicyDescription};
 use std::sync::Arc;
 use storage::corekv::MaybeSendSync;
 
@@ -39,6 +39,16 @@ pub trait CollectionProvider: MaybeSendSync {
     ) -> Result<Option<Arc<CollectionVersion>>> {
         let _ = version_id;
         Ok(None)
+    }
+
+    /// The policy that governs `version` through its collection's active
+    /// version. Historical blocks name the version that created them, so a
+    /// binding made later is visible only by resolving the active version.
+    async fn effective_policy_for_version(
+        &self,
+        version: &CollectionVersion,
+    ) -> Result<Option<PolicyDescription>> {
+        Ok(version.policy.clone())
     }
 }
 
@@ -88,5 +98,19 @@ impl CollectionProvider for StaticCollectionProvider {
             .values()
             .find(|c| c.version_id == version_id)
             .cloned())
+    }
+
+    async fn effective_policy_for_version(
+        &self,
+        version: &CollectionVersion,
+    ) -> Result<Option<PolicyDescription>> {
+        Ok(self
+            .collections
+            .values()
+            .find(|collection| {
+                collection.collection_id == version.collection_id && collection.is_active
+            })
+            .and_then(|collection| collection.policy.clone())
+            .or_else(|| version.policy.clone()))
     }
 }

@@ -13,6 +13,7 @@ use axum::{
     Json,
 };
 use query::error::TransactionError;
+use query::txn::WriteOutcome;
 use serde::{Deserialize, Serialize};
 
 use crate::error::HttpError;
@@ -110,18 +111,22 @@ pub async fn tx_commit(
 
 /// A typed registry conflict is decided before the storage commit record.
 /// Text-classified conflicts do not carry this receipt.
+/// Every failure says what the commit did when that is known (`aborted` or
+/// `indeterminate`); `HttpError`'s own classifier reads the carried outcome,
+/// so the receipt here only keeps the conflict's Go text
+/// (`defra.txn.commit_outcome`).
 fn commit_error_response(error: TransactionError) -> Response {
     if commit_has_abort_receipt(Some(&error)) {
         #[derive(Serialize)]
         struct ConfirmedConflict {
             error: &'static str,
-            outcome: &'static str,
+            outcome: WriteOutcome,
         }
         return (
             StatusCode::CONFLICT,
             Json(ConfirmedConflict {
                 error: query::executor::TXN_CONFLICT_MESSAGE,
-                outcome: "transaction_conflict_aborted",
+                outcome: WriteOutcome::Aborted,
             }),
         )
             .into_response();
@@ -193,7 +198,9 @@ pub async fn tx_outcome(
             .into_response()),
         Err(TransactionError::NotFound(_)) => Ok((
             StatusCode::OK,
-            Json(TxOutcomeResponse { outcome: "unknown" }),
+            Json(TxOutcomeResponse {
+                outcome: WriteOutcome::Unknown.as_str(),
+            }),
         )
             .into_response()),
         Err(error) => Err(HttpError::from(error)),
