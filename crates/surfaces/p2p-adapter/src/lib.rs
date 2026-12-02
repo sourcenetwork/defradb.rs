@@ -216,6 +216,23 @@ pub fn restored_replicator(
     Some(replicator)
 }
 
+/// The record a removal left on disk, paired again with its chunk collections
+/// as a restart pairs it, or `None` when it can't be paired, as a restart
+/// skips it. A record from before chunk pairs has none on disk, and applied as
+/// stored it would let every chunk of its filtered parents through.
+#[cfg(feature = "pinc")]
+pub(crate) fn paired_removal_snapshot(
+    pusher: Option<&Arc<dyn TransportDocPusher>>,
+    info: Option<p2p::ReplicatorInfo>,
+) -> Option<p2p::ReplicatorInfo> {
+    let mut info = info?;
+    if let Err(error) = set_chunk_sources(pusher, &mut info) {
+        tracing::error!(peer_id = %info.peer_id_str(), error = %error, "narrowed P2P replicator not applied");
+        return None;
+    }
+    Some(info)
+}
+
 #[cfg(feature = "pinc")]
 fn pair_chunk_sources<F>(info: &mut p2p::ReplicatorInfo, chunk_ids_of: F) -> P2PResult<()>
 where

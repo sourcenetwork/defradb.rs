@@ -929,26 +929,17 @@ impl<B: Blockstore + 'static> P2POperations for PincP2PAdapter<B> {
             let removal = pusher
                 .remove_persisted_replicator_collections(&peer_id.to_string(), &collections)
                 .await?;
+            let info = crate::paired_removal_snapshot(Some(pusher), removal.info);
             self.pass_replicator_change_gate(crate::ReplicatorChange::Remove)
                 .await;
             if let Some(ref coordinator) = self.sync_coordinator {
                 coordinator
-                    .replace_replicator_info_at(
-                        &peer_id,
-                        removal.info,
-                        removal.incarnation,
-                        &collections,
-                    )
+                    .replace_replicator_info_at(&peer_id, info, removal.incarnation, &collections)
                     .await
                     .map_err(|error| P2PError::transport(error.to_string()))?;
             } else {
                 self.transport
-                    .set_replicator_info_at(
-                        &peer_id,
-                        removal.info,
-                        removal.incarnation,
-                        &collections,
-                    )
+                    .set_replicator_info_at(&peer_id, info, removal.incarnation, &collections)
                     .await
                     .map_err(|error| P2PError::transport(error.to_string()))?;
             }
