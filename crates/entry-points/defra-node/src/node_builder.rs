@@ -70,6 +70,25 @@ pub struct NodeBuilder {
     transaction_idle: Option<(Duration, Duration)>,
 }
 
+/// Store tuning and a profile size the options the node builds itself, so
+/// either one beside explicit regolith options is refused, for an on-disk and
+/// a memory store alike, rather than one of them silently ignored.
+fn refuse_tuning_over_explicit_options(
+    explicit: Option<&storage::RegolithStoreOptions>,
+    profile: StoreProfile,
+    tuning: storage::StoreTuning,
+) -> Result<()> {
+    if explicit.is_some() && (!tuning.is_default() || profile != StoreProfile::Server) {
+        return Err(storage::corekv::Error::InvalidStoreTuning(
+            "store tuning and a store profile do not apply over explicit regolith options; \
+             size the regolith options themselves"
+                .into(),
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// Durability is a separate builder setting, so it is applied over the
 /// caller's options rather than being one of the values they replace.
 fn resolve_regolith_options(
@@ -78,15 +97,8 @@ fn resolve_regolith_options(
     tuning: storage::StoreTuning,
     durability: storage::backends::DurabilityMode,
 ) -> Result<storage::RegolithStoreOptions> {
+    refuse_tuning_over_explicit_options(explicit.as_ref(), profile, tuning)?;
     let options = match explicit {
-        Some(_) if !tuning.is_default() || profile != StoreProfile::Server => {
-            return Err(storage::corekv::Error::InvalidStoreTuning(
-                "store tuning and a store profile do not apply over explicit regolith options; \
-                 size the regolith options themselves"
-                    .into(),
-            )
-            .into());
-        }
         Some(options) => options,
         None => tuning.options_for_profile(profile)?,
     };
@@ -829,6 +841,11 @@ impl NodeBuilder {
         pool: &workers::Pool,
         crdts: crdt::Crdts,
     ) -> Result<Arc<storage::RegolithStore>> {
+        refuse_tuning_over_explicit_options(
+            self.regolith_options.as_ref(),
+            self.storage_profile,
+            self.store_tuning,
+        )?;
         let store = if let Some(path) = self.data_path.as_ref() {
             std::fs::create_dir_all(path)?;
             tracing::info!(
@@ -983,6 +1000,30 @@ mod tests {
                     "store tuning and a store profile do not apply over explicit regolith options"
                 ),
                 "{message}"
+            );
+        }
+    }
+
+    /// The refusal holds whichever store the node opens: an on-disk one, and a
+    /// memory one, whose options never read the explicit ones.
+    #[tokio::test]
+    async fn a_node_refuses_tuning_over_explicit_options_on_disk_and_in_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let builder = || {
+            crate::Node::builder()
+                .with_regolith_options(storage::RegolithStoreOptions::embedded())
+                .with_store_memory_budget(64 * 1024 * 1024)
+        };
+        for (store, built) in [
+            ("on disk", builder().data_path(dir.path()).build().await),
+            ("in memory", builder().build().await),
+        ] {
+            let message = built.err().map(|error| error.to_string());
+            assert!(
+                message.as_deref().is_some_and(|message| message.contains(
+                    "store tuning and a store profile do not apply over explicit regolith options"
+                )),
+                "{store}: {message:?}"
             );
         }
     }
