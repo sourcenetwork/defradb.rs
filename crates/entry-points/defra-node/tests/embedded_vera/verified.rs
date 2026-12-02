@@ -102,6 +102,7 @@ impl Deployed {
                     },
                     device: defra_node::EmbeddedVeraDevice::Alone,
                     listen: "127.0.0.1:0".parse().expect("address"),
+                    dialable: None,
                     start_deadline: Duration::from_secs(60),
                     stop_deadline: Duration::from_secs(30),
                     actor: EmbeddedVeraActor::Secp256k1Key(vec![42; 32]),

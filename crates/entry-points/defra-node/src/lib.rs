@@ -735,6 +735,19 @@ impl Node {
         self.embedded_vera_rpc_addr
     }
 
+    /// The address the hosted Vera node's consensus listener is bound to,
+    /// with the port the system chose for port 0
+    /// ([`EmbeddedVeraNode::consensus_addr`]): where the account's other
+    /// devices reach it, unless [`EmbeddedVeraConfig::dialable`] announces
+    /// another address. A switch keeps it. `None` when this node runs no
+    /// Vera node.
+    #[cfg(feature = "embedded-vera")]
+    pub fn embedded_vera_consensus_addr(&self) -> Option<std::net::SocketAddr> {
+        self.embedded_vera
+            .as_ref()
+            .map(vera_embedded::HostedNode::consensus_addr)
+    }
+
     /// The limits queries on this node run under.
     pub fn query_limits(&self) -> QueryLimits {
         self.query_limits

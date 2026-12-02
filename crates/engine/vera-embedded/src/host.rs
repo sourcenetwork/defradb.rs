@@ -108,8 +108,17 @@ pub struct HostConfig {
     /// Which of the account's devices this node is.
     pub device: HostDevice,
     /// Consensus listener. A lone validator dials no peer but still binds
-    /// it; `127.0.0.1:0` keeps it on loopback with a port the system picks.
+    /// it; `127.0.0.1:0` keeps it on loopback with a port the system picks,
+    /// which [`HostedNode::consensus_addr`] reports.
     pub listen: SocketAddr,
+    /// The address the account's other devices reach the consensus listener
+    /// at, when it is not the listener's own, as through a forwarder or
+    /// address translation. The node announces it to the devices it
+    /// connects to, and they dial it again after a connection ends, so it
+    /// must reach this device from every one of them. `None` announces the
+    /// listener's bound address. A changed address takes a restart of this
+    /// device and of every device that dials it.
+    pub dialable: Option<SocketAddr>,
     /// How long [`HostedNode::start`] waits for the node to serve requests.
     /// A directory another node still holds is waited for until then.
     pub start_deadline: Duration,
@@ -195,6 +204,12 @@ impl HostError {
         matches!(self, Self::Start(vera_node::EmbedError::RpcBind { .. }))
     }
 
+    /// Whether the node did not start because its consensus listener's
+    /// address could not be bound: it is in use, or not this machine's.
+    pub const fn is_p2p_bind(&self) -> bool {
+        matches!(self, Self::Start(vera_node::EmbedError::P2pBind { .. }))
+    }
+
     /// Why the node's stored term refused a start or a switch, for a host
     /// that asks again (a backup not yet at its cut) or asks the user.
     /// Whether a refusal before the switch's certificate was accepted
@@ -251,6 +266,7 @@ pub struct HostedNode {
     edge: Edge,
     threads: ThreadBudget,
     rpc_addr: Option<SocketAddr>,
+    consensus_addr: SocketAddr,
     start_deadline: Duration,
     stop_deadline: Duration,
 }
@@ -295,6 +311,7 @@ impl HostedNode {
             consensus_key: hex::encode(node.consensus_key().encode()),
             chain_id: node.genesis().chain_id,
             rpc_addr: node.rpc_addr(),
+            consensus_addr: node.p2p_addr(),
             held: Arc::new(Held::new(node, config.device.clone())),
             stopping: Event::new(),
             edge: edge.clone(),
@@ -345,6 +362,15 @@ impl HostedNode {
     /// switch keeps it.
     pub fn rpc_addr(&self) -> Option<SocketAddr> {
         self.rpc_addr
+    }
+
+    /// The address the node's consensus listener is bound to, with the port
+    /// the system chose when [`HostConfig::listen`] asked for port 0: the
+    /// address the account's other devices dial, unless
+    /// [`HostConfig::dialable`] announces another. A switch and a restart
+    /// bind it again, so it does not change while the host runs.
+    pub fn consensus_addr(&self) -> SocketAddr {
+        self.consensus_addr
     }
 
     /// The threads this node runs.

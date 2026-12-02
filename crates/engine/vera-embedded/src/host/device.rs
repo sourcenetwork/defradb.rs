@@ -149,6 +149,7 @@ pub(super) fn settings(config: &HostConfig) -> Result<EmbeddedConfig, HostError>
             settings
         }
     };
+    settings.p2p_dialable = config.dialable;
     if let Some(pacing) = settings.pacing.as_mut() {
         pacing.batch = std::time::Duration::ZERO;
     }
