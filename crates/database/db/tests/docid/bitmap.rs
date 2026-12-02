@@ -67,3 +67,46 @@ fn missing_bitmap_is_backfilled_after_open_migrations() {
     })
     .unwrap();
 }
+
+#[test]
+fn a_document_created_through_the_datastore_is_counted_live() {
+    workers::block_on(async {
+        let db = Arc::new(
+            DB::open_from_arc(Arc::new(RegolithStore::in_memory().unwrap()))
+                .await
+                .unwrap(),
+        );
+        db.add_collection(&RequestContext::ambient(), USERS_SDL)
+            .await
+            .unwrap();
+        let collection = db.get_collection("Users").unwrap().unwrap();
+        let short_id = collection.resolved_root_id();
+        create_user(&AutoCommitMutator::new(db.clone()), "alice").await;
+
+        let txn = db.new_txn(false).await.unwrap();
+        {
+            let datastore = txn.datastore().unwrap();
+            let systemstore = txn.systemstore().unwrap();
+            let mut doc = Document::new(test_schema());
+            doc.set("name", NormalValue::String("bob".to_owned()))
+                .unwrap();
+            let mh = multihash::Multihash::<64>::wrap(
+                defra_core::SHA2_256_CODE,
+                &<sha2::Sha256 as sha2::Digest>::digest(b"created-through-the-datastore"),
+            )
+            .unwrap();
+            doc.set_id(document::DocID::new_v0(cid::Cid::new_v1(0x55, mh)));
+            let doc_short_id = db::docid::map::next_doc_short_id(&systemstore)
+                .await
+                .unwrap();
+            collection
+                .create_with_datastore(&datastore, &doc, doc_short_id)
+                .await
+                .unwrap();
+        }
+        txn.commit().await.unwrap();
+
+        assert_eq!(live_count(&db, short_id).await, 2);
+    })
+    .unwrap();
+}
