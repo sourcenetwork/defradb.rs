@@ -66,6 +66,8 @@ fn txn_patch_collection_with_commit_succeeds() {
             }
             .into(),
         ],
+        // The secondary-index multiplier indexes every field, and a patch may not remove or replace an indexed field, as Go's: https://github.com/sourcenetwork/defradb/issues/4722
+        multiplier_excludes: &["secondary-index"],
         ..Default::default()
     }
     .execute();
@@ -174,6 +176,8 @@ fn txn_patch_collection_without_commit_patch_not_applied() {
             }
             .into(),
         ],
+        // The secondary-index multiplier indexes every field, and a patch may not remove or replace an indexed field, as Go's: https://github.com/sourcenetwork/defradb/issues/4722
+        multiplier_excludes: &["secondary-index"],
         ..Default::default()
     }
     .execute();
