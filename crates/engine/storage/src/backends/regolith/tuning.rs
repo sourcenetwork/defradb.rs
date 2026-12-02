@@ -191,6 +191,14 @@ impl StoreTuning {
         let write = self
             .write_buffer_bytes
             .unwrap_or(divided.write_buffer_bytes);
+        // Arena chunks can take the whole memtable half, leaving a zero write
+        // buffer the engine refuses when the store opens.
+        if write == 0 {
+            return Err(Error::InvalidStoreTuning(format!(
+                "store memory budget {budget} bytes leaves no room for a write buffer beside \
+                 {BUDGET_WRITE_BUFFERS} write buffers' {chunk}-byte arena chunks"
+            )));
+        }
         let memtables = memtable_bound(write, chunk, BUDGET_WRITE_BUFFERS);
         if u128::from(cache) + memtables > u128::from(budget) {
             return Err(Error::InvalidStoreTuning(format!(
@@ -305,6 +313,32 @@ mod tests {
         );
         assert_eq!(options.engine.get_max_write_buffer_number(), 2);
         assert!(options.engine.get_cache_index_and_filter_blocks());
+    }
+
+    /// Arena chunks of 2 MiB take a 16 MiB budget's whole memtable half, so
+    /// the division leaves no write buffer: refused, not opened with zero.
+    #[test]
+    fn a_budget_that_leaves_no_write_buffer_is_refused() {
+        let mut options = RegolithStoreOptions::default();
+        options.engine = options.engine.arena_profile(regolith::ArenaProfile {
+            initial_chunk_size: 64 * 1024,
+            max_chunk_size: 2 * 1024 * 1024,
+        });
+        let error = StoreTuning::default()
+            .with_memory_budget_bytes(MIN_STORE_MEMORY_BUDGET)
+            .apply_over(options.clone())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("store memory budget 16777216 bytes leaves no room for a write buffer"),
+            "{error}"
+        );
+        // An explicit write buffer the budget holds is kept.
+        StoreTuning::default()
+            .with_memory_budget_bytes(64 * 1024 * 1024)
+            .with_write_buffer_bytes(1024 * 1024)
+            .apply_over(options)
+            .unwrap();
     }
 
     #[test]
