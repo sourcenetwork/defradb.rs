@@ -521,7 +521,7 @@ where
                     collection.crdts(),
                 )
                 .map_err(index_error)?
-                .with_drains(Some(&self.db.deferred_drains))
+                .with_drains(Some(&self.db.owed.requests))
                 .on_document_update_merge(
                     &datastore,
                     &systemstore,

@@ -275,8 +275,8 @@ pub struct DB<S: Store> {
     pub(crate) collections: Arc<crate::collection::epoch::EpochedCollections>,
     /// PQ codes of resident-codes DiskANN indexes, shared by every search.
     pub(crate) vector_codes: Arc<crate::index::vector::engine::diskann::CodeCaches>,
-    /// The deferred indexes a commit owes a drain.
-    pub(crate) deferred_drains: crate::index::deferred::DrainRequests,
+    /// Work commits owe, and how it stands (`crate::owed`).
+    pub(crate) owed: crate::owed::Owed,
     pub(crate) reindex_settlements: crate::definition::migration::Settlements,
     document_projector: regolith::sync::OnceCell<Arc<dyn datastore::DocumentMutationProjector>>,
     /// The actor and document ACP the installed projector was bound to.
@@ -395,7 +395,7 @@ impl<S: Store> DB<S> {
             closed: AtomicBool::new(false),
             closing: regolith::sync::Event::new(),
             commit_fences: Arc::default(),
-            deferred_drains: Default::default(),
+            owed: Default::default(),
             reindex_settlements: Default::default(),
             collections: Arc::new(crate::collection::epoch::EpochedCollections::new(
                 crate::collection::CollectionMap::default(),
@@ -474,7 +474,7 @@ impl<S: Store> DB<S> {
             closed: AtomicBool::new(false),
             closing: regolith::sync::Event::new(),
             commit_fences: Arc::default(),
-            deferred_drains: Default::default(),
+            owed: Default::default(),
             reindex_settlements: Default::default(),
             collections: Arc::new(crate::collection::epoch::EpochedCollections::new(
                 crate::collection::CollectionMap::default(),
@@ -881,7 +881,7 @@ impl<S: Store> DB<S> {
         }
         DbTxn::of_database(basic_txn, self.vector_codes.clone())
             .with_shared_collections(Arc::clone(&self.collections))
-            .with_deferred_drains(self.deferred_drains.clone())
+            .with_owed_requests(self.owed.requests.clone())
     }
 
     /// Install a trusted host projection before the database serves requests.
@@ -994,15 +994,15 @@ impl<S: Store> DB<S> {
     /// committed.
     pub fn evict_index_caches(&self, collection_short_id: u32, index_id: u32) {
         self.vector_codes.evict(collection_short_id, index_id);
-        self.deferred_drains
+        self.owed
+            .requests
             .backlogs()
             .forget(collection_short_id, index_id);
     }
 
-    /// The drains this database owes, and the pending counts of its deferred
-    /// vector indexes.
-    pub fn deferred_drains(&self) -> &crate::index::deferred::DrainRequests {
-        &self.deferred_drains
+    /// The pending counts of this database's deferred vector indexes.
+    pub fn vector_backlogs(&self) -> &crate::index::vector::pending::Backlogs {
+        self.owed.requests.backlogs()
     }
 
     /// Execute a function within a transaction.

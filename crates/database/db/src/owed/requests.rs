@@ -1,4 +1,4 @@
-//! Requests deferred index drains and owed reindexes after their writes commit.
+//! The targets asked to drain once the writes that owe them commit.
 
 use std::sync::Arc;
 
@@ -6,19 +6,17 @@ use rapidhash::fast::RandomState;
 use rapidhash::{HashSetExt, RapidHashSet};
 use regolith::sync::{HopscotchMap, Notify};
 
+use super::Target;
 use crate::index::vector::pending::Backlogs;
-
-/// One deferred index: its collection's short id and its id.
-pub(crate) type IndexRef = (u32, u32);
 
 /// The drains a database owes, shared by every handle of it.
 #[derive(Clone)]
-pub struct DrainRequests(Arc<Inner>);
+pub struct Requests(Arc<Inner>);
 
 struct Inner {
-    /// Keyed by index, so it never holds more entries than there are
-    /// deferred indexes, however many commits ask.
-    asked: HopscotchMap<IndexRef, (), RandomState>,
+    /// Keyed by target, so it never holds more entries than there are
+    /// targets, however many commits ask.
+    asked: HopscotchMap<Target, (), RandomState>,
     /// Keyed by collection, so a merge burst queues at most one entry per collection.
     reindexes: HopscotchMap<String, (), RandomState>,
     wake: Notify,
@@ -26,7 +24,7 @@ struct Inner {
     backlogs: Backlogs,
 }
 
-impl Default for DrainRequests {
+impl Default for Requests {
     fn default() -> Self {
         Self(Arc::new(Inner {
             asked: HopscotchMap::with_hasher(RandomState::default()),
@@ -37,7 +35,7 @@ impl Default for DrainRequests {
     }
 }
 
-impl DrainRequests {
+impl Requests {
     pub(crate) fn request_reindex(&self, collection_id: String) {
         self.0.reindexes.insert(collection_id, ());
         self.0.wake.notify_one();
@@ -53,14 +51,14 @@ impl DrainRequests {
             .collect()
     }
 
-    pub(crate) fn request(&self, index: IndexRef) {
-        self.0.asked.insert(index, ());
+    pub(crate) fn request(&self, target: Target) {
+        self.0.asked.insert(target, ());
         self.0.wake.notify_one();
     }
 
-    /// Keeps `index` for a later pass without waking the drain.
-    pub(crate) fn defer(&self, index: IndexRef) {
-        self.0.asked.insert(index, ());
+    /// Keeps `target` for a later pass without waking the drain.
+    pub(crate) fn defer(&self, target: Target) {
+        self.0.asked.insert(target, ());
     }
 
     /// Waits until a drain is asked for.
@@ -68,15 +66,32 @@ impl DrainRequests {
         self.0.wake.notified().await;
     }
 
-    /// Every index asked for since the last take.
-    pub(crate) fn take(&self) -> RapidHashSet<IndexRef> {
-        let mut indexes = RapidHashSet::new();
-        for index in self.0.asked.keys().collect::<Vec<_>>() {
-            if self.0.asked.remove(&index).is_some() {
-                indexes.insert(index);
-            }
+    /// Every target asked for since the last take. `show` puts them on the
+    /// board before they leave, so a status read never misses them.
+    pub(crate) fn take<F>(&self, show: F) -> RapidHashSet<Target>
+    where
+        F: FnOnce(&RapidHashSet<Target>),
+    {
+        let targets: RapidHashSet<Target> = self.asked().into_iter().collect();
+        show(&targets);
+        for target in &targets {
+            self.0.asked.remove(target);
         }
-        indexes
+        targets
+    }
+
+    /// Takes `target` alone, if it was asked for.
+    pub(crate) fn take_one(&self, target: Target) -> RapidHashSet<Target> {
+        let mut targets = RapidHashSet::new();
+        if self.0.asked.remove(&target).is_some() {
+            targets.insert(target);
+        }
+        targets
+    }
+
+    /// The targets asked for now, left in place.
+    pub(crate) fn asked(&self) -> Vec<Target> {
+        self.0.asked.keys().collect()
     }
 
     /// The pending counts of the deferred vector indexes.
@@ -84,7 +99,7 @@ impl DrainRequests {
         &self.0.backlogs
     }
 
-    /// How many indexes wait for a drain.
+    /// How many targets wait for a drain.
     pub fn len(&self) -> usize {
         self.0.asked.len()
     }
@@ -95,5 +110,5 @@ impl DrainRequests {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/index/reindex_requests.rs"]
+#[path = "../../tests/index/reindex_requests.rs"]
 mod reindex_tests;

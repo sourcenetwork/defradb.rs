@@ -8,9 +8,10 @@ use storage::keys::{index_pending_log, index_position_prefix, IndexDataStoreKey,
 use storage::RegolithStore;
 
 use super::drain::tests::{create, increment, indexed, NAME};
-use super::drain::{drain_index, PlanSize};
+use super::kind::drain_index;
 use crate::database::DB;
 use crate::index::IndexManager;
+use crate::owed::PageSize;
 
 async fn keys(db: &DB<RegolithStore>, prefix: Vec<u8>) -> Vec<Vec<u8>> {
     let txn = BasicTxn::new(db.store().as_ref(), 0, true).await.unwrap();
@@ -47,7 +48,7 @@ async fn drain(db: &DB<RegolithStore>, index_id: u32) {
         NAME,
         index_id,
         &RapidHashSet::new(),
-        PlanSize::default(),
+        PageSize::default(),
     )
     .await
     .unwrap()

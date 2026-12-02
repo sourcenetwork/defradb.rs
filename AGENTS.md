@@ -69,7 +69,8 @@ crates/
 │   │                       #   txn/ (the transaction seam), read/, write/,
 │   │                       #   collection/, block/, definition/, access/,
 │   │                       #   database/, docid/, downsample/, view/,
-│   │                       #   event/, error/, plus the folded former crates:
+│   │                       #   event/, error/, owed/ (work owed after a commit),
+│   │                       #   plus the folded former crates:
 │   │                       #   backup/, block/builder/, index/, merge/, nac/,
 │   │                       #   search/. src/ holds only lib.rs; every test
 │   │                       #   lives in db/tests/.

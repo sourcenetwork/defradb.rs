@@ -15,7 +15,8 @@ pub mod entry;
 mod search;
 
 pub use backlog::{Backlog, Backlogs, PENDING_LIMIT};
-pub(crate) use drain::{drain_vector_turn, VectorTurn};
+pub use drain::KIND;
+pub(crate) use drain::{kind, target};
 pub use entry::{PendingEntry, PendingOp, PENDING};
 pub(crate) use search::merge_pending;
 
