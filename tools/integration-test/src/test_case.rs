@@ -347,6 +347,7 @@ impl State {
             bearer: None,
             signing: None,
             txn: self.context(txn).txn(),
+            origin: None,
         }
     }
 
