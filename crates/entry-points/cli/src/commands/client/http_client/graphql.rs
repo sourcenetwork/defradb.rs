@@ -2,8 +2,10 @@
 
 use serde_json::Value as JsonValue;
 
+use query::{parse_request, ParsedOperation};
+
 use super::types::GraphQLRequest;
-use super::HttpClient;
+use super::{HttpClient, MAX_RETRIES};
 use crate::error::Result;
 
 impl HttpClient {
@@ -23,18 +25,24 @@ impl HttpClient {
 
         let url = format!("{}/api/v0/graphql", self.base_url);
         let body = serde_json::to_string(&request)?;
-        // Go reads the transaction from this header alone.
+        // A statement in a transaction commits nothing; outside one, only a
+        // mutation can. Go reads the transaction from this header alone.
+        let commits = txn_id.is_none() && is_write(query);
         let response = match txn_id {
-            Some(id) => self.post_json_text(&url, &body, Some(&id)).await?,
-            None => self.send_with_retry("POST", &url, Some(&body)).await?,
+            Some(id) => self.post_json_text(&url, &body, &id).await?,
+            None => {
+                self.send_with_retries("POST", &url, Some(&body), MAX_RETRIES, commits, commits)
+                    .await?
+            }
         };
 
         if !response.status().is_success() {
             return Err(Self::extract_error(response).await);
         }
 
-        let result: super::GraphQLResponse = response.json().await?;
-        Ok(result)
+        let mut response: super::GraphQLResponse = response.json().await?;
+        response.commits = commits;
+        Ok(response)
     }
 
     pub async fn schema(&self) -> Result<String> {
@@ -51,7 +59,17 @@ impl HttpClient {
             return Err(Self::extract_error(response).await);
         }
 
-        let result: JsonValue = response.json().await?;
-        Ok(result)
+        response.json().await
+    }
+}
+
+/// Whether a GraphQL request can change data. A malformed mutation is still
+/// treated as a write: if it reached a server, a lost answer may follow a
+/// committed effect.
+fn is_write(query: &str) -> bool {
+    match parse_request(query) {
+        Ok(ParsedOperation::Mutation { .. }) => true,
+        Ok(_) => false,
+        Err(_) => query.trim_start().starts_with("mutation"),
     }
 }

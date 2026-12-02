@@ -77,7 +77,7 @@ pub(crate) async fn best_scores(
         return Ok(best);
     }
     for chunk in page_chunks(fetcher, target, wanted, reads).await? {
-        // Superseded and forged chunks stay stored; only the current list counts.
+        // A forged chunk, or one a peer has yet to delete, can be stored; only the current list counts.
         let (Some(parent), Some(hash)) = (chunk_parent_id(&chunk), verified_hash(&chunk)) else {
             continue;
         };
@@ -118,8 +118,8 @@ async fn page_chunks(
         let mut parents: Vec<&str> = wanted.iter().map(|parent| parent.parent_id).collect();
         parents.sort_unstable();
         parents.dedup();
-        // One prefix per parent: a seek per listed hash costs more than the
-        // superseded entries it skips.
+        // One prefix per parent: its entries are nearly all listed, so a seek
+        // per listed hash would only cost more.
         let prefixes: Vec<Vec<NormalValue>> = parents
             .iter()
             .map(|parent| vec![NormalValue::String(parent.to_string())])
@@ -173,7 +173,7 @@ async fn page_chunks(
     Ok(chunks)
 }
 
-/// The hash an entry of the `[_sourceID, hash]` index holds.
+/// The hash an entry of the `[_sourceID, hash, sourceCID]` index holds.
 fn entry_hash(values: &[NormalValue]) -> Option<&str> {
     // An index key does not record that the hash was a string.
     match values.get(1)? {

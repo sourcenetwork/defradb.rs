@@ -11,7 +11,7 @@ use super::super::SyncCoordinator;
 use crate::error::{Error, Result};
 use crate::message::{DocSyncItem, DocSyncReply};
 use crate::signing::sign_with_transport;
-use crate::sync::doc_sync_ids::{check_doc_id_limit, with_followers};
+use crate::sync::doc_sync_ids::with_followers;
 use crate::transport::{P2PTransport, PeerId};
 
 impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
@@ -23,16 +23,14 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
     ) -> Result<()> {
         sign_with_transport(&self.runtime.transport, &mut reply)?;
 
-        let send_result = if let Some(token) = token {
-            self.runtime
-                .transport
-                .send_doc_sync_response_token(token, reply)
-                .await
-        } else {
-            self.runtime
-                .transport
-                .send_doc_sync_response(peer_id, reply)
-                .await
+        let send_result = match token {
+            Some(token) => {
+                self.runtime
+                    .transport
+                    .send_doc_sync_response_token(token, reply)
+                    .await
+            }
+            None => Err(crate::transport::no_reply_stream("doc sync")),
         };
 
         if let Err(e) = send_result {
@@ -130,17 +128,6 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
     ) -> Result<()> {
         self.check_peer_is_replicator(&peer_id).await?;
 
-        let max_doc_ids = self.runtime.max_doc_sync_request_doc_ids;
-        if let Err(error) = check_doc_id_limit(request.doc_ids.len(), max_doc_ids) {
-            tracing::warn!(
-                peer_id = %peer_id,
-                doc_ids_count = request.doc_ids.len(),
-                max = max_doc_ids,
-                "DocSyncRequest exceeds configured doc ID limit, rejecting"
-            );
-            return Err(error);
-        }
-
         tracing::debug!(
             peer_id = %peer_id,
             doc_ids = ?request.doc_ids,
@@ -148,10 +135,29 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             "Received DocSync request"
         );
 
-        let mut results: Vec<DocSyncItem> = Vec::new();
-        for doc_id in
-            with_followers(self.subscriptions.head_provider.as_ref(), &request.doc_ids).await
+        let max_doc_ids = self.runtime.max_doc_sync_request_doc_ids;
+        let doc_ids = match with_followers(
+            self.subscriptions.head_provider.as_ref(),
+            &request.doc_ids,
+            max_doc_ids,
+        )
+        .await
         {
+            Ok(doc_ids) => doc_ids,
+            Err(refusal) => {
+                tracing::warn!(
+                    peer_id = %peer_id,
+                    doc_ids_count = refusal.count(),
+                    max = max_doc_ids,
+                    error = %refusal,
+                    "DocSyncRequest exceeds configured doc ID limit, rejecting"
+                );
+                return Err(refusal.into());
+            }
+        };
+
+        let mut results: Vec<DocSyncItem> = Vec::new();
+        for doc_id in doc_ids {
             let doc_id = &doc_id;
             tracing::trace!(doc_id = %doc_id, "Looking up heads for document");
             match self
@@ -441,6 +447,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             let event_tx = self.manager.event_sender();
             let limiter = self.runtime.dag_fetch_limiter.clone();
             let diagnostics = self.manager.diagnostics();
+            let completions = self.manager.block_sync_completion_tracker();
             let source_peer = peer_id.clone();
             let explicit_replicator_collections =
                 self.access.replicators.get_collections(peer_id.as_str());
@@ -468,6 +475,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                     let explicit_replicator_collections = explicit_replicator_collections.clone();
                     let limiter = limiter.clone();
                     let diagnostics = diagnostics.clone();
+                    let completions = completions.clone();
 
                     async move {
                         let Some(_claim) =
@@ -496,7 +504,8 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                                 .with_alternate_providers(alternate_providers)
                                 .with_explicit_replicator_collections(
                                     explicit_replicator_collections,
-                                ),
+                                )
+                                .with_block_sync_completions(completions),
                             limiter,
                             diagnostics,
                         )

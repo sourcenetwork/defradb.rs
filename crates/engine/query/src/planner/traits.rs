@@ -62,6 +62,14 @@ pub trait PlanNode: MaybeSend {
         false
     }
 
+    /// Whether a generated chunk scan can seek by source before initialization.
+    fn accepts_chunk_source_ids(&self) -> bool {
+        false
+    }
+
+    /// Supply the matching source DocIDs from the relation join.
+    fn set_chunk_source_ids(&mut self, _ids: Vec<String>) {}
+
     /// Run this plan's joins on a document read outside the plan.
     ///
     /// A join driven by its child's index reads each parent by key instead of

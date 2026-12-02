@@ -25,12 +25,13 @@ mod selector;
 mod source;
 mod validation;
 mod vector_index_defaults;
+mod vector_maintenance;
 
 pub mod definition_validation;
 
 pub use chunk::{
-    chunk_collection_name, ChunkSource, ChunkedField, CHUNK_HASH_FIELD, CHUNK_SOURCE_FIELD,
-    CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD,
+    chunk_collection_name, ChunkSource, ChunkedField, CHUNK_HASH_FIELD, CHUNK_SOURCE_CID_FIELD,
+    CHUNK_SOURCE_FIELD, CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD,
 };
 pub use chunk_rules::{
     chunk_settings_change, chunk_settings_errors, ensure_chunk_max_chars, ensure_chunk_parent,
@@ -70,3 +71,4 @@ pub use source::{
     query_select_json_bytes, CollectionSetDescription, CollectionSource, QuerySource,
 };
 pub use validation::{validate_schema, SchemaValidator};
+pub use vector_maintenance::VectorIndexMaintenance;

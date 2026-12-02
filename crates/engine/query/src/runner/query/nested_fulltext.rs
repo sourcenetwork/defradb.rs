@@ -3,7 +3,9 @@
 //! Handles BM25 score precomputation, scoped relation scoring,
 //! and sorting/top-k selection for nested relation FTS fields.
 
-use bm25::{Document as Bm25Document, Language, SearchEngineBuilder};
+#[cfg(not(target_arch = "wasm32"))]
+use bm25::Language;
+use bm25::{Document as Bm25Document, SearchEngineBuilder};
 use rapidhash::{HashMapExt, RapidHashMap};
 use schema::{CollectionVersion, FieldDescription};
 use serde_json::Value as JsonValue;
@@ -50,12 +52,16 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                             fts,
                             scope_path.len(),
                         ) {
+                            #[cfg(target_arch = "wasm32")]
+                            for target_field in &fts.target_fields {
+                                Self::check_fulltext_analyzer(&current_collection, target_field)?;
+                            }
                             continue;
                         }
 
                         let mut combined_scores: RapidHashMap<String, f64> = RapidHashMap::new();
                         for target_field in &fts.target_fields {
-                            if let Ok(scores) = self
+                            match self
                                 .compute_fulltext_path_scores(
                                     current_collection.clone(),
                                     target_field,
@@ -65,9 +71,19 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                                 )
                                 .await
                             {
-                                for (doc_id, score) in scores {
-                                    *combined_scores.entry(doc_id).or_insert(0.0) += score;
+                                Ok(scores) => {
+                                    for (doc_id, score) in scores {
+                                        *combined_scores.entry(doc_id).or_insert(0.0) += score;
+                                    }
                                 }
+                                Err(error @ QueryError::FullTextIndexNotReady { .. }) => {
+                                    return Err(error);
+                                }
+                                #[cfg(target_arch = "wasm32")]
+                                Err(error @ QueryError::FullTextAnalyzerUnavailable(_)) => {
+                                    return Err(error);
+                                }
+                                Err(_) => {}
                             }
                         }
 
@@ -170,6 +186,8 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         }
 
         let leaf_field = path_segments[path_segments.len() - 1];
+        #[cfg(target_arch = "wasm32")]
+        Self::check_fulltext_analyzer(&current_collection, leaf_field)?;
         let mut scores = fetcher
             .search_fulltext_scored(&current_collection.name, leaf_field, query)
             .await?;
@@ -189,6 +207,25 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         }
 
         Ok(scores)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn check_fulltext_analyzer(collection: &CollectionVersion, field: &str) -> Result<()> {
+        let fulltext = collection
+            .fulltext_indexes
+            .iter()
+            .chain(
+                collection
+                    .indexes
+                    .iter()
+                    .filter_map(schema::IndexDescription::fulltext),
+            )
+            .find(|index| index.field_name == field);
+        if let Some(index) = fulltext {
+            storage::index::english_fulltext::check_language(&index.language)
+                .map_err(QueryError::FullTextAnalyzerUnavailable)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn should_defer_relation_scoped_fulltext(
@@ -668,8 +705,16 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             }
 
             profile.docs_indexed += documents.len();
+            #[cfg(not(target_arch = "wasm32"))]
             let search_engine =
                 SearchEngineBuilder::<String>::with_documents(Language::English, documents).build();
+            #[cfg(target_arch = "wasm32")]
+            let search_engine =
+                SearchEngineBuilder::<String, u32, _>::with_tokenizer_and_documents(
+                    storage::index::english_fulltext::EnglishTokenizer::default(),
+                    documents,
+                )
+                .build();
             for result in search_engine.search(&fts.query, limit) {
                 if let Some(item_index) = doc_positions.get(result.document.id.as_str()).copied() {
                     combined_scores[item_index] += result.score as f64;

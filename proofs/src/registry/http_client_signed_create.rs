@@ -54,7 +54,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "original actor and context, verified waves, live operation, deciding ACP, outside-attempt interaction, and eventual cleanup",
         axis: Tla,
         anchor: "crates/surfaces/http/src/client_signing.rs run; crates/engine/query/src/runner/turn.rs drive; crates/database/db/src/write/create.rs compute",
-        model_ref: "MC_ClientSignedCreate_{Green,Red_*}.cfg",
+        model_ref: "MC_ClientSignedCreate_{Green,Red_*}.cfg / MC_ClientSignedCreate_{ExpiryFinality,ReplayBoundary}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/entry-points/defra-node/src/http_signing_tests.rs http_client_signs_the_complete_agent_create_graph; crates/surfaces/http/tests/unit/client_signer.rs signing_endpoint_requires_an_authenticated_caller, disconnected_and_expired_connections_release_their_slots",
     },
