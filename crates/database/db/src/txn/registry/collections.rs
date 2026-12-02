@@ -86,15 +86,19 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
         version_id: &str,
         is_active: bool,
     ) -> Result<schema::CollectionVersion> {
-        self.db
-            .check_node_access_as(context, acp::nac::NodePermission::CollectionPatch)
-            .await?;
         let db = self.db.clone();
+        let request = context.clone();
         let version_id = version_id.to_owned();
         self.in_txn(context, txn_id, move |owned| {
             Box::pin(async move {
                 let version_id = version_id.as_str();
                 let txn = owned.alone()?;
+                db.check_node_access_in_txn(
+                    &request,
+                    txn.acpstore()?,
+                    acp::nac::NodePermission::CollectionPatch,
+                )
+                .await?;
                 let systemstore = txn.systemstore()?;
                 let key = storage::keys::systemstore::CollectionKey::new(version_id);
                 let data = systemstore
@@ -273,13 +277,17 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                 "collection name required: pass at least one name to delete".into(),
             ));
         }
-        self.db
-            .check_node_access_as(context, acp::nac::NodePermission::CollectionPatch)
-            .await?;
         let db = self.db.clone();
+        let request = context.clone();
         self.in_txn(context, txn_id, move |owned| {
             Box::pin(async move {
                 let txn = owned.alone()?;
+                db.check_node_access_in_txn(
+                    &request,
+                    txn.acpstore()?,
+                    acp::nac::NodePermission::CollectionPatch,
+                )
+                .await?;
                 let systemstore = txn.systemstore()?;
                 let mut iter = systemstore
                     .iterator(

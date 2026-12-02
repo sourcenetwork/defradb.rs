@@ -23,17 +23,19 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "crates/database/db/tests/merge/collection_predecessor.rs",
     },
     Property {
-        // Collection patch, set-active, set-migration, add/list lens and get
-        // collections each have one core function every edge calls: it
-        // checks NAC before any effect, runs in the transaction the context
-        // carries (a patch included) or else autocommits.
+        // Add collection, collection patch, set-active, set-migration,
+        // add/list lens and get collections each have one core function
+        // every edge calls: it checks NAC before any effect, runs in the
+        // transaction the context carries (a patch included) or else
+        // autocommits. In a transaction it reads the grants in it, and the
+        // HTTP edge leaves that check to it.
         family: "Schema-evolution operations in the core",
-        name: "INV_NoEffectWithoutPermission / INV_TxnNeverAutocommits",
+        name: "INV_NoEffectWithoutPermission / INV_TxnNeverAutocommits / INV_TxnDecidesAtItsSnapshot",
         axis: Tla,
-        anchor: "crates/database/db/src/txn/registry/lifecycle.rs get_collections_as, patch_collection_as, set_active_collection_version_as, set_migration_as, add_lens_as, list_lenses_as; crates/entry-points/defra-node/src/node_core/collection.rs; crates/surfaces/http/src/handlers/{collections,lens}.rs",
-        model_ref: "MC_CoreDispatch_{Green,Red_NoNac,Red_IgnoreTxn}.cfg",
+        anchor: "crates/database/db/src/txn/registry/lifecycle.rs add_collection_as, get_collections_as, patch_collection_as, set_active_collection_version_as, set_migration_as, add_lens_as, list_lenses_as; crates/database/db/src/txn/registry/schemas.rs add_collection, set_migration_in_txn_as; crates/database/db/src/txn/registry/collections.rs set_collection_active_in_txn_as, delete_collections_in_txn_as; crates/database/db/src/txn/registry/patches.rs patch_collection_in_txn_as; crates/surfaces/http/src/auth_middleware.rs auth_middleware; crates/surfaces/http/src/route_permissions.rs decided_in_txn; crates/entry-points/defra-node/src/node_core/collection.rs; crates/surfaces/http/src/handlers/{collections,lens}.rs",
+        model_ref: "MC_CoreDispatch_{Green,Red_NoNac,Red_IgnoreTxn,Red_EdgeOutsideTxn,Red_CommittedRead}.cfg",
         tiers: &[Boundary],
-        bound_by: "",
+        bound_by: "tools/integration-test/tests/testo/txn/definition_nac_scope.rs txn_add_collection_after_permission_revocation_conflicts, txn_set_active_collection_version_after_permission_revocation_conflicts, txn_set_migration_after_permission_revocation_conflicts, txn_delete_collection_after_permission_revocation_conflicts; tools/integration-test/tests/testo/txn/patch_collection_scope.rs txn_patch_collection_after_permission_revocation_conflicts; crates/surfaces/http/tests/edge_nac_checks.rs definition_routes_in_a_txn_leave_their_permission_to_the_operation",
     },
     Property {
         // Listing lenses returns every module of every lens, in order, as

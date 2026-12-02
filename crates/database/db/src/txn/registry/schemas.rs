@@ -35,16 +35,20 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
         txn_id: &str,
         config: lens::LensConfig,
     ) -> Result<lens::TransformId> {
-        self.db
-            .check_node_access_as(context, acp::nac::NodePermission::MigrationSet)
-            .await?;
         let db = self.db.clone();
+        let request = context.clone();
         self.in_txn(context, txn_id, move |owned| {
             Box::pin(async move {
                 let txn_lens_store = owned.lens_store();
                 let lens_registrations = owned.lens_registrations();
                 let caches = owned.caches();
                 let txn = owned.alone()?;
+                db.check_node_access_in_txn(
+                    &request,
+                    txn.acpstore()?,
+                    acp::nac::NodePermission::MigrationSet,
+                )
+                .await?;
 
                 let outcome = db
                     .set_migration_in_txn_with_store(txn, txn_lens_store.clone(), config.clone())
@@ -122,9 +126,6 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
         sdl: &str,
     ) -> Result<Vec<schema::CollectionVersion>> {
         let to_error = Error::AddCollection;
-        self.db
-            .check_node_access_as(context, acp::nac::NodePermission::CollectionPatch)
-            .await?;
         let creator = DB::<S>::creator_of(context).map_err(to_error)?;
         let db = self.db.clone();
         let request = context.clone();
@@ -132,6 +133,12 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
         self.in_txn(context, txn_id, move |owned| {
             Box::pin(async move {
                 let txn = owned.alone()?;
+                db.check_node_access_in_txn(
+                    &request,
+                    txn.acpstore()?,
+                    acp::nac::NodePermission::CollectionPatch,
+                )
+                .await?;
 
                 let existing = db.get_all_collection_versions_with_txn(txn).await?;
                 // A name is the collection its active version in this

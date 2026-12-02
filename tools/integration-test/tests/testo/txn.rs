@@ -4,6 +4,7 @@ mod add_lens;
 mod add_view;
 mod commit_outcome;
 mod crash;
+mod definition_nac_scope;
 mod delete_doc;
 mod delete_encrypted_index;
 mod delete_index;
