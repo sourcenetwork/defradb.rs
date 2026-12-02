@@ -10,6 +10,7 @@
 //! the active device beside a stop by proofs/tla/EmbeddedVeraSwitch.tla.
 
 mod device;
+mod devices;
 mod held;
 mod release;
 mod restart;
@@ -176,6 +177,13 @@ pub enum HostError {
         }
     )]
     SwitchElapsed { deadline: Duration, running: bool },
+    #[error("the embedded Vera node refused the devices: {0}")]
+    Devices(#[source] vera_node::DeviceRefusal),
+    #[error(
+        "the embedded Vera node did not take the devices within {0:?}; it runs on, and asking \
+         again sets them"
+    )]
+    DevicesElapsed(Duration),
     #[error("the embedded Vera node is stopped")]
     NotRunning,
     #[error("the embedded Vera node is running; only a stopped node is started again")]
@@ -235,7 +243,8 @@ impl HostError {
     pub const fn node_runs(&self) -> bool {
         match self {
             Self::Switch { running, .. } | Self::SwitchElapsed { running, .. } => *running,
-            Self::Export(_) | Self::Running => true,
+            Self::Export(_) | Self::Running | Self::DevicesElapsed(_) => true,
+            Self::Devices(refusal) => !matches!(refusal, vera_node::DeviceRefusal::Stopped),
             _ => false,
         }
     }

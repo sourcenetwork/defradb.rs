@@ -363,21 +363,28 @@ pub(super) fn settle(slot: &mut Slot, target: HostDevice, switched: bool) -> boo
     running
 }
 
-/// The device a take-over with `keys` makes of `device`.
+/// The device a take-over with `keys` makes of `device`. A backup without
+/// switching is refused the take-over before the node stops, so it stays as
+/// it is.
 fn activated(device: &HostDevice, keys: &SoloKeys) -> HostDevice {
     let (record, switching) = match device {
         HostDevice::Alone => return HostDevice::Alone,
         HostDevice::Active {
             deployment,
             switching,
-        } => (deployment.record().to_vec(), switching),
+        } => (deployment.record().to_vec(), switching.clone()),
         HostDevice::Backup {
-            record, switching, ..
-        } => (record.clone(), switching),
+            record,
+            switching: Some(switching),
+            ..
+        } => (record.clone(), Some(switching.clone())),
+        HostDevice::Backup {
+            switching: None, ..
+        } => return device.clone(),
     };
     HostDevice::Active {
         deployment: Box::new(SoloDeployment::new(record, keys.clone())),
-        switching: switching.clone(),
+        switching,
     }
 }
 
@@ -391,12 +398,12 @@ fn following(device: &HostDevice, holder: &[u8]) -> HostDevice {
         HostDevice::Active {
             deployment,
             switching,
-        } => (deployment.record().to_vec(), switching),
+        } => (deployment.record().to_vec(), switching.as_ref()),
         HostDevice::Backup {
             record, switching, ..
-        } => (record.clone(), switching),
+        } => (record.clone(), switching.as_ref()),
     };
-    let Some(active) = switching.as_ref().and_then(|switching| {
+    let Some(active) = switching.and_then(|switching| {
         switching
             .devices
             .iter()
@@ -408,7 +415,7 @@ fn following(device: &HostDevice, holder: &[u8]) -> HostDevice {
     HostDevice::Backup {
         record,
         active,
-        switching: switching.clone(),
+        switching: switching.cloned(),
     }
 }
 

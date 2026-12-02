@@ -59,6 +59,8 @@ mod embedded_vera;
 #[cfg(feature = "embedded-vera")]
 mod embedded_vera_config;
 #[cfg(feature = "embedded-vera")]
+mod embedded_vera_devices;
+#[cfg(feature = "embedded-vera")]
 mod embedded_vera_switch;
 mod error;
 #[cfg(feature = "managed-p2p")]
