@@ -44,7 +44,10 @@ pub use peer::*;
 pub use query::*;
 pub use replicator::*;
 pub use storage_stats::StorageStats;
-pub use stream::{AllowStreamPeer, DenyStreamPeer, NewStreamNode, OpenStream, ReadKeptStream};
+pub use stream::{
+    AllowStreamPeer, DenyStreamPeer, NewStreamNode, OpenStream, ReadKeptStream,
+    UnblockStreamHandlers,
+};
 pub use topic::{PublishP2pTopic, ReceiveP2pTopic, SubscribeP2pTopic};
 pub use txn::*;
 pub use view::*;
@@ -198,6 +201,7 @@ client_actions! {
         NewStreamNode,
         OpenStream,
         ReadKeptStream,
+        UnblockStreamHandlers,
         Await,
         Benchmark,
         ClientSigningSession,

@@ -5,9 +5,8 @@
 //! can be routed back to the original publish call.
 //!
 //! Mirrors the state machine in
-//! `sourcenetwork/go-libp2p-pubsub-rpc/rpc.go:204-278` minus the direct
-//! gossipsub coupling: the gossipsub integration lives in the host layer
-//! (see `crate::host::p2p_host::protocols`), so this module stays
+//! `sourcenetwork/go-libp2p-pubsub-rpc/rpc.go:204-278` minus Go's direct
+//! gossipsub coupling: topics are the transport's, so this module stays
 //! transport-agnostic for unit testing.
 
 use std::sync::Arc;
@@ -39,9 +38,9 @@ pub struct PubsubResponse {
     /// The request-ID echoed by the responder.
     pub id: Cid,
     /// Responder peer, populated from the verified gossip message source. Held
-    /// as the transport-native peer-id string (libp2p base58 or iroh hex) since
-    /// it is only forwarded to the caller (e.g. for the KMS ECIES AAD), never
-    /// used as a correlation key: that is the request [`Cid`].
+    /// as the transport's peer-id string (pinc: lowercase hex) since it is
+    /// only forwarded to the caller (e.g. for the KMS ECIES AAD), never used
+    /// as a correlation key: that is the request [`Cid`].
     pub from: String,
     /// Raw response payload.
     pub data: Vec<u8>,
@@ -246,7 +245,7 @@ impl Correlator {
             return false;
         };
         // Use try_send: if the caller has fallen behind the buffer, Go also
-        // drops responses rather than blocking the gossipsub loop
+        // drops responses rather than blocking its gossipsub loop
         // (`rpc.go:275` uses a non-blocking select with a default-log).
         match sender.try_send(response) {
             Ok(()) => true,

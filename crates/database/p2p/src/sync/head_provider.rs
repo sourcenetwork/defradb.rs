@@ -5,6 +5,7 @@
 
 use async_trait::async_trait;
 use cid::Cid;
+use serde_json::Value as JsonValue;
 
 use crate::error::Result;
 
@@ -26,6 +27,16 @@ pub trait DocumentHeadProvider: defra_core::thread_bounds::MaybeSendSync {
     /// Returns the CIDs stored at /c/{collection_short_id}/{cid} in the headstore.
     /// Returns an empty vector if the collection has no heads.
     async fn get_collection_heads(&self, collection_id: &str) -> Result<Vec<Cid>>;
+
+    /// The merged form of `doc_id` in `collection_id`, as a replication
+    /// filter sees it, or `None` when this node cannot read that document.
+    async fn get_document_json(
+        &self,
+        _collection_id: &str,
+        _doc_id: &str,
+    ) -> Result<Option<JsonValue>> {
+        Ok(None)
+    }
 
     /// The documents that sync with `doc_id`, such as a parent's `@chunk` chunks.
     async fn following_doc_ids(&self, _doc_id: &str) -> Result<Vec<String>> {

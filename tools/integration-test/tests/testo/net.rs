@@ -7,6 +7,7 @@ mod nac_bootstrap;
 mod pinc_bind;
 mod pinc_relay;
 mod pinc_sticky_disconnect;
+mod replay_overlap;
 mod sticky_disconnect;
 mod stream_protocols;
 mod info {
@@ -86,6 +87,7 @@ mod simple {
         mod with_no_collections;
         mod with_offline_push;
         mod with_shared_field;
+        mod with_symmetric_restart;
         mod with_update;
     }
 }
