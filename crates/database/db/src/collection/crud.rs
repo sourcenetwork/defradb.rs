@@ -3,6 +3,9 @@ use storage::keys::doc_id_index::decode_doc_short_id;
 
 use super::*;
 
+/// How many document keys a capped count may examine per row it counts.
+const PROBE_KEYS_PER_ROW: u64 = 4;
+
 impl Collection {
     /// Read all schema fields used to materialize a document. Until the value
     /// merge operator is installed, whole-value writes still validate the blob.
@@ -407,11 +410,20 @@ impl Collection {
 
         let prefix = self.collection_key_prefix();
         let prefix_len = prefix.len();
-        let opts = IterOptions::new().with_prefix(prefix);
+        let opts = IterOptions::new().with_prefix(prefix).with_keys_only(true);
         let mut iter = datastore.iterator(opts).await.map_err(Error::Storage)?;
         let mut count = 0;
+        // Deleted documents the probe passes count against a budget of their
+        // own, so a collection of mostly deleted documents cannot make it read
+        // without bound; running out reports the cap.
+        let mut examine = cap.saturating_mul(PROBE_KEYS_PER_ROW);
 
         while count < cap {
+            if examine == 0 {
+                count = cap;
+                break;
+            }
+            examine -= 1;
             let Some(pair) = iter.next().await.map_err(Error::Storage)? else {
                 break;
             };
