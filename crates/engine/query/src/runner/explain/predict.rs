@@ -259,7 +259,15 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         {
             return Ok(Prediction::scan(ESTIMATE_CAP, fields_per_doc, None));
         }
-        if let Some(ids) = select.cid.as_deref().filter(|ids| !ids.is_empty()) {
+        // A CID of a branchable collection's own history, without a DocID,
+        // returns every document visible at that state: that is a scan.
+        let collection_cid =
+            collection.is_branchable && select.doc_ids.as_deref().is_none_or(|ids| ids.is_empty());
+        if let Some(ids) = select
+            .cid
+            .as_deref()
+            .filter(|ids| !ids.is_empty() && !collection_cid)
+        {
             return Ok(point_prediction(ids, fields_per_doc));
         }
         if let Some(ids) = select.doc_ids.as_deref().filter(|ids| !ids.is_empty()) {

@@ -176,11 +176,47 @@ fn cid_predicts_one_version_read() {
                 Text::concat([
                     Text::from(r#"query @explain(type: predict) { User(cid: ""#),
                     Text::reference("cid"),
-                    Text::from(r#"", docID: [""#),
-                    Text::reference("doc"),
-                    Text::from(r#""]) { name } }"#),
+                    Text::from(r#"") { name } }"#),
                 ]),
                 rows(1, 2, false),
+            ),
+        ])
+    }
+    .execute();
+}
+
+/// A CID of a branchable collection without a DocID returns every document
+/// visible at that state, so it predicts a collection scan.
+#[test]
+#[mantra_macros::req_test("defra.explain.predict")]
+fn a_branchable_collection_cid_predicts_a_scan() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(CLIENTS),
+        ..TestCase::from_actions(vec![
+            collection("type User @branchable { name: String }"),
+            add("User", json!({ "name": "A" }), Some(("doc", "/docID"))),
+            add("User", json!({ "name": "B" }), None),
+            Request {
+                request: Text::concat([
+                    Text::from(r#"query { User(docID: [""#),
+                    Text::reference("doc"),
+                    Text::from(r#""]) { _version { cid } } }"#),
+                ]),
+                common: Common {
+                    capture: captures([("cid", "/data/User/0/_version/0/cid")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            predicts(
+                Text::concat([
+                    Text::from(r#"query @explain(type: predict) { User(cid: ""#),
+                    Text::reference("cid"),
+                    Text::from(r#"") { name } }"#),
+                ]),
+                rows(2, 1, false),
             ),
         ])
     }
