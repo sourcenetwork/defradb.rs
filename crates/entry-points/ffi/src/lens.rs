@@ -3,7 +3,6 @@
 
 use std::ffi::c_char;
 
-use acp::nac::NodePermission;
 use lens::LensConfig;
 
 use crate::request::Request;
@@ -27,7 +26,7 @@ pub unsafe fn defra_lens_add(
     cfg: *const c_char,
 ) -> DefraResult {
     ffi_entry! {
-        let request = try_ffi!(Request::begin(node_ptr, identity_ptr, NodePermission::LensCreate));
+        let request = try_ffi!(Request::resolve(node_ptr, identity_ptr));
         let cfg = go_string(cfg);
         let context = request.context();
         let runner = try_ffi!(request.runner());
@@ -44,7 +43,7 @@ pub unsafe fn defra_lens_add(
 /// Answers with the node's lenses as JSON, on a node or in a transaction.
 pub fn defra_lens_list(node_ptr: usize, identity_ptr: usize) -> DefraResult {
     ffi_entry! {
-        let request = try_ffi!(Request::begin(node_ptr, identity_ptr, NodePermission::LensList));
+        let request = try_ffi!(Request::resolve(node_ptr, identity_ptr));
         let context = request.context();
         let runner = try_ffi!(request.runner());
         ffi_async!(caller, {
@@ -70,7 +69,7 @@ pub unsafe fn defra_lens_set(
     cfg: *const c_char,
 ) -> DefraResult {
     ffi_entry! {
-        let request = try_ffi!(Request::begin(node_ptr, identity_ptr, NodePermission::MigrationSet));
+        let request = try_ffi!(Request::resolve(node_ptr, identity_ptr));
         let (src, dst, cfg) = (go_string(src), go_string(dst), go_string(cfg));
         let context = request.context();
         let migration = move || {

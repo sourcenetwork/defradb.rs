@@ -69,7 +69,6 @@ mod version;
 pub use executor::within_deadline;
 pub use se_transport::SeQueryTransport;
 
-use acp::nac::NodePermission;
 use acp::{DocumentACP, Identity as AcpIdentity};
 use async_trait::async_trait;
 use defra_core::RequestContext;
@@ -90,23 +89,6 @@ use crate::txn::{AcpRegistrationProjection, NoOpTransactionRegistry, Transaction
 
 // Re-export for backwards compatibility
 pub use crate::fetcher::{DocFetcher, FetchByIdsResult, IndexScanResult};
-
-/// Minimal NAC checker for query-level enforcement.
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-pub trait NacChecker: Send + Sync {
-    async fn check_permission(&self, identity: &Did, permission: NodePermission) -> bool;
-}
-
-struct NoOpNacChecker;
-
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl NacChecker for NoOpNacChecker {
-    async fn check_permission(&self, _identity: &Did, _permission: NodePermission) -> bool {
-        true
-    }
-}
 
 struct NoOpDocumentAcp;
 
@@ -205,10 +187,6 @@ where
     pub(crate) acp_registration_projection: Option<Arc<AcpRegistrationProjection>>,
     /// Optional lens transform store for view queries with transforms
     pub(crate) lens_store: Option<Arc<dyn lens::TransformStore>>,
-    /// NAC checker for query-level enforcement.
-    ///
-    /// Defaults to a no-op checker that allows every request.
-    pub(crate) nac: Arc<dyn NacChecker>,
     /// Query execution timeout in seconds (0 = no timeout). Default: 30.
     pub(crate) query_timeout: u64,
     /// Pool that owns this runner's off-worker deadline timers.
@@ -257,7 +235,6 @@ where
             acp: self.acp.clone(),
             acp_registration_projection: self.acp_registration_projection.clone(),
             lens_store: self.lens_store.clone(),
-            nac: self.nac.clone(),
             query_timeout: self.query_timeout,
             deadline_pool: self.deadline_pool.clone(),
             query_limits: self.query_limits,
@@ -292,7 +269,6 @@ where
             acp: Arc::new(NoOpDocumentAcp),
             acp_registration_projection: None,
             lens_store: None,
-            nac: Arc::new(NoOpNacChecker),
             query_timeout: 30,
             deadline_pool: None,
             query_limits: QueryLimits::default(),
@@ -322,7 +298,6 @@ where
             acp: Arc::new(NoOpDocumentAcp),
             acp_registration_projection: None,
             lens_store: None,
-            nac: Arc::new(NoOpNacChecker),
             query_timeout: 30,
             deadline_pool: None,
             query_limits: QueryLimits::default(),
@@ -358,7 +333,6 @@ where
             acp: Arc::new(NoOpDocumentAcp),
             acp_registration_projection: None,
             lens_store: None,
-            nac: Arc::new(NoOpNacChecker),
             query_timeout: 30,
             deadline_pool: None,
             query_limits: QueryLimits::default(),
@@ -393,7 +367,6 @@ where
             acp: Arc::new(NoOpDocumentAcp),
             acp_registration_projection: None,
             lens_store: None,
-            nac: Arc::new(NoOpNacChecker),
             query_timeout: 30,
             deadline_pool: None,
             query_limits: QueryLimits::default(),
@@ -427,7 +400,6 @@ where
             acp: Arc::new(NoOpDocumentAcp),
             acp_registration_projection: None,
             lens_store: None,
-            nac: Arc::new(NoOpNacChecker),
             query_timeout: 30,
             deadline_pool: None,
             query_limits: QueryLimits::default(),
@@ -644,15 +616,6 @@ where
     /// Set the lens transform store for view queries with transforms.
     pub fn with_lens_store(mut self, store: Arc<dyn lens::TransformStore>) -> Self {
         self.lens_store = Some(store);
-        self
-    }
-
-    /// Set the NAC checker for query-level permission enforcement.
-    ///
-    /// When set, queries will be checked against NAC permissions before execution.
-    /// Denied operations return a GraphQL error (HTTP 200) matching Go behavior.
-    pub fn with_nac(mut self, nac: Arc<dyn NacChecker>) -> Self {
-        self.nac = nac;
         self
     }
 

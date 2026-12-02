@@ -33,22 +33,12 @@ where
         view: datastore::NamespaceView,
         permission: NodePermission,
     ) -> Result<()> {
-        let Some(nac) = self.nac_manager() else {
-            return Ok(());
-        };
         let identity = acting_did(context);
-        if self
-            .node_did()
-            .is_some_and(|owner| identity.as_ref() == Some(&owner))
-        {
-            return Ok(());
-        }
-        let identity = identity.unwrap_or_else(Did::wildcard);
         for permission in permission.go_order() {
-            if !nac
-                .check_permission_in_txn(view.clone(), &identity, permission)
-                .await
-                .map_err(|error| Error::Acp(error.to_string()))?
+            if self
+                .holds_node_permission_in_txn(view.clone(), identity.as_ref(), permission)
+                .await?
+                == Some(false)
             {
                 return Err(Error::NotAuthorized {
                     permission: permission.as_str().to_string(),
@@ -56,6 +46,36 @@ where
             }
         }
         Ok(())
+    }
+
+    /// Whether `identity` (the wildcard when `None`) holds `permission`
+    /// alone, read in the transaction `view` belongs to; `None` when the
+    /// database has no node access control. The node's own identity holds
+    /// every permission (Go's `checkNodeAccess`).
+    pub(crate) async fn holds_node_permission_in_txn(
+        &self,
+        view: datastore::NamespaceView,
+        identity: Option<&Did>,
+        permission: NodePermission,
+    ) -> Result<Option<bool>> {
+        let Some(nac) = self.nac_manager() else {
+            return Ok(None);
+        };
+        if identity.is_some_and(|identity| self.node_did().as_ref() == Some(identity)) {
+            return Ok(Some(true));
+        }
+        let wildcard;
+        let identity = match identity {
+            Some(identity) => identity,
+            None => {
+                wildcard = Did::wildcard();
+                &wildcard
+            }
+        };
+        nac.check_permission_in_txn(view, identity, permission)
+            .await
+            .map(Some)
+            .map_err(|error| Error::Acp(error.to_string()))
     }
 
     /// [`Self::check_node_access_as`] for `identity`, or for the identity

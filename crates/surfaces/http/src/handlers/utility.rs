@@ -14,9 +14,8 @@ use serde_json::{Map, Value};
 
 use crate::error::{http_error_from_operation, HttpError};
 use crate::identity_extractor::ExtractIdentity;
-use crate::nac_guard::require_permission;
 use crate::request_scope::bound;
-use crate::router::{AppState, NodePermission};
+use crate::router::AppState;
 
 /// Response for node identity endpoint (Go-compatible).
 #[derive(Debug, Clone, Serialize)]
@@ -30,11 +29,11 @@ pub struct NodeIdentityResponse {
 }
 
 /// GET /api/v0/node/options
+///
+/// As Go's `GetNodeOptions`, it checks no node permission.
 pub async fn get_node_options(
     State(state): State<AppState>,
-    identity: ExtractIdentity,
 ) -> crate::Result<Json<Map<String, Value>>> {
-    require_permission(&state, &identity, NodePermission::P2pPeerInfo).await?;
     let options = state
         .node_options
         .as_ref()
@@ -44,16 +43,12 @@ pub async fn get_node_options(
 
 /// GET /api/v0/node/identity
 ///
-/// Returns the node's identity information including peer ID.
-///
-/// Requires `P2pPeerConnect` permission when NAC is enabled.
+/// Returns the node's identity information including peer ID. As Go's
+/// `GetNodeIdentity`, it checks no node permission.
 pub async fn get_node_identity(
     State(state): State<AppState>,
-    identity: ExtractIdentity,
 ) -> crate::Result<Json<NodeIdentityResponse>> {
-    require_permission(&state, &identity, NodePermission::P2pPeerConnect).await?;
-
-    let peer_id = if let Some(ref p2p) = state.p2p {
+    let peer_id = if let Some(p2p) = &state.p2p {
         p2p.local_peer_id().await.ok()
     } else {
         None
@@ -67,15 +62,12 @@ pub async fn get_node_identity(
 
 /// GET /api/v0/debug/dump
 ///
-/// Dumps all database key/value pairs for debugging.
-///
-/// Only available in development mode. Requires `DocumentRead` permission when NAC is enabled.
+/// Dumps all database key/value pairs for debugging. Only available in
+/// development mode; the core decides the caller's `read-document` access.
 pub async fn dump(
     State(state): State<AppState>,
     identity: ExtractIdentity,
 ) -> crate::Result<Json<Vec<String>>> {
-    require_permission(&state, &identity, NodePermission::DocumentRead).await?;
-
     if !state.dev_mode {
         return Err(HttpError::Forbidden(
             "dump is only available in development mode".into(),
@@ -95,13 +87,12 @@ pub async fn dump(
 ///
 /// WARNING: This is a destructive operation that cannot be undone.
 ///
-/// Requires `DocumentUpdate` permission when NAC is enabled.
+/// The core decides node access for each collection it deletes
+/// (`patch-collection`).
 pub async fn purge(
     State(state): State<AppState>,
     identity: ExtractIdentity,
 ) -> crate::Result<StatusCode> {
-    require_permission(&state, &identity, NodePermission::DocumentUpdate).await?;
-
     if !state.dev_mode {
         return Err(HttpError::Forbidden(
             "cannot purge database when development mode is disabled".into(),

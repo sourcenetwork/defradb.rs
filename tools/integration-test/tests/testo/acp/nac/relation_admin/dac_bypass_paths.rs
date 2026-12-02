@@ -302,7 +302,6 @@ fn anonymous_write_actions(start: Start, anonymous: Request) -> Vec<Actions> {
         }
         .into(),
         wildcard("get-collection"),
-        wildcard("read-document"),
         wildcard("update-document"),
         anonymous.into(),
         request(
