@@ -14,7 +14,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_NoFilteredLoss / INV_LwwWinner — encrypted delivery remains complete and LWW-convergent",
         axis: Tla,
         anchor: "crates/database/db/src/merge/push_docs.rs; crates/database/p2p/src/sync/coordinator/selective_car_access.rs; crates/building-blocks/crdt/src/field/lww.rs",
-        model_ref: "MC_EncryptedLwwReplay_Green.cfg",
+        model_ref: "MC_EncryptedLwwReplay_{Green,Red_ArrivalWins,Red_FilterDropsField,Red_TerminalUnavailable,Red_VolatilePending}.cfg",
         tiers: &[Pending(3411)],
         bound_by: "",
     },

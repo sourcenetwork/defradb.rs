@@ -82,6 +82,47 @@ fn third_node() -> Vec<Actions> {
     ]
 }
 
+/// Waits until db2 holds the blocks of each chunk db1 moved from start's
+/// commit to north's. db2 holds those texts under start's commit, so they are
+/// the documents it must have before north arrives; north's new chunk db2 cuts
+/// under north's commit itself. A chunk naming a commit db2 has not merged is
+/// not listed there, so its commits are what show it arrived.
+fn moved_chunks_reach_db2() -> Vec<Actions> {
+    let mut sorted = texts(&north());
+    sorted.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+    let started = texts(&start());
+    let moved: Vec<usize> = (0..sorted.len())
+        .filter(|i| started.contains(&sorted[*i]))
+        .collect();
+    let mut common = on(Some("db1"));
+    common.capture = moved
+        .iter()
+        .map(|i| (format!("moved{i}"), format!("/data/{CHUNKS}/{i}/_docID")))
+        .collect();
+    let mut actions: Vec<Actions> = vec![Request {
+        request: format!("query {{ {CHUNKS}(order: {{text: ASC}}) {{ _docID }} }}").into(),
+        common,
+        ..Default::default()
+    }
+    .into()];
+    actions.extend(moved.iter().map(|i| {
+        eventually(
+            Request {
+                request: Text::concat([
+                    Text::from(r#"query { _commits(docID: ""#),
+                    Text::reference(&format!("moved{i}")),
+                    Text::from(r#"") { cid } }"#),
+                ]),
+                expected_data: json!({ "_commits": m::nonempty() }),
+                common: on(Some("db2")),
+                ..Default::default()
+            }
+            .into(),
+        )
+    }));
+    actions
+}
+
 fn replicate(from: &str, collections: &[&str]) -> Actions {
     AddReplicator {
         target: "db2".into(),
@@ -144,6 +185,9 @@ fn a_node_that_gets_the_winners_chunks_before_each_edit_holds_the_same_chunks() 
         same_ids("db1", &north(), "merged"),
         // db2 gets those chunks, then north alone, then south.
         replicate("db1", &[CHUNKS]),
+    ]);
+    actions.extend(moved_chunks_reach_db2());
+    actions.extend([
         replicate("db0", &["Article"]),
         same_ids("db2", &north(), "merged"),
         sync("Article", vec![Text::reference("article")], "db2"),

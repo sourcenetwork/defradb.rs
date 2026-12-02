@@ -112,6 +112,12 @@ impl<S: Store> crate::database::DB<S> {
                 ),
                 false => None,
             };
+            if txn.is_explicit() {
+                match &cached_collection {
+                    Some(collection) => txn.cache_collection(collection.clone()),
+                    None => txn.uncache_collection(actual_name),
+                }
+            }
             let collections = std::sync::Arc::clone(&self.collections);
             let registered_name = actual_name.clone();
             txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
