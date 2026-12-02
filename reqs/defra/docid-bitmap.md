@@ -7,6 +7,6 @@ Each collection keeps an internal bitmap whose positions are document short IDs.
 ## `defra.docid_bitmap.count`: A no-filter top-level count follows live documents
 
 - **Parents:** ["defra.docid_bitmap"]
-- **Scenarios:** ["query::docid_bitmap::count_tracks_live_documents"]
+- **Scenarios:** ["query::docid_bitmap::count_tracks_live_documents", "query::docid_bitmap::count_follows_purge_and_re_add", "query::docid_bitmap::count_in_a_transaction_sees_its_own_creates"]
 
-`COUNT(Users: {})` returns the number of live documents in `Users`. Adding a document raises the count by one; deleting, purging, or truncating live documents lowers it; an update that leaves the document live does not change it; and adding a document after a truncate raises it again. The bitmap answers the count only when no target filter, limit, order, group, document policy, or application read check requires per-document decisions; otherwise the count keeps its ordinary row-by-row behavior.
+`COUNT(Users: {})` returns the number of live documents in `Users`. Adding a document raises the count by one; deleting, purging, or truncating live documents lowers it; an update that leaves the document live does not change it; adding a document after a truncate or a purge raises it again, including one with the same content as a removed document; and a count inside an explicit transaction includes that transaction's uncommitted creates. The bitmap answers the count only when no target filter, limit, order, group, DocID or CID selection, `showDeleted`, view query, document policy, or application read check requires per-document decisions; otherwise the count keeps its ordinary row-by-row behavior.

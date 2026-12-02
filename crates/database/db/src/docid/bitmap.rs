@@ -1,11 +1,13 @@
 //! Per-collection DocID bitmap maintenance.
 
 use datastore::NamespaceView;
-use storage::corekv::Key;
+use storage::corekv::{Key, Store};
 use storage::keys::DocIDBitmapKey;
 use storage::merge::docid_bitmap::{live_documents, mark_deleted, mark_live, operand_from_ids};
 
+use crate::collection::loader::get_collection_with_lazy_load;
 use crate::error::{Error, Result};
+use crate::txn::DbTxn;
 
 fn key(collection_short_id: u32) -> Vec<u8> {
     DocIDBitmapKey::new(collection_short_id).bytes()
@@ -64,4 +66,20 @@ pub(crate) async fn live_count(datastore: &NamespaceView, collection_short_id: u
     live_documents(value.as_deref())
         .map(|bitmap| bitmap.len())
         .ok_or_else(|| Error::Other("invalid DocID bitmap value".into()))
+}
+
+/// Live documents in the named collection, read in `txn` so an explicit
+/// transaction counts its own uncommitted creates and deletes.
+pub(crate) async fn count_in_txn<S>(
+    txn: &DbTxn<S>,
+    collection_name: &str,
+) -> query::error::Result<Option<u64>>
+where
+    S: Store + 'static,
+{
+    let (collection, datastore, _) = get_collection_with_lazy_load(txn, collection_name).await?;
+    live_count(&datastore, collection.resolved_root_id())
+        .await
+        .map(Some)
+        .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)))
 }

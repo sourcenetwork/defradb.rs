@@ -74,7 +74,10 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                     })
         ) && select.filter.is_none()
             && select.limit.is_none()
+            && select.doc_ids.is_none()
+            && select.cid.is_none()
             && !select.show_deleted
+            && collection.query.is_none()
             && collection.policy.is_none()
             && self.app_read_check(identity.clone(), collection).is_none();
         if count_only {

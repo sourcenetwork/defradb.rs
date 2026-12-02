@@ -579,11 +579,10 @@ impl<S: Store> DB<S> {
                         .await
                         .map_err(Error::Storage)?;
                     while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
-                        if let Ok(doc_short_id) =
-                            storage::keys::decode_doc_short_id(&pair.key[doc_prefix_len..])
-                        {
-                            present.push(doc_short_id);
-                        }
+                        present.push(bitmap_seed_short_id(
+                            &collection,
+                            &pair.key[doc_prefix_len..],
+                        )?);
                     }
                     iter.close().await.map_err(Error::Storage)?;
 
@@ -597,11 +596,7 @@ impl<S: Store> DB<S> {
                         .await
                         .map_err(Error::Storage)?;
                     while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
-                        if let Ok(doc_short_id) =
-                            storage::keys::decode_doc_short_id(&pair.key[prefix_len..])
-                        {
-                            deleted.push(doc_short_id);
-                        }
+                        deleted.push(bitmap_seed_short_id(&collection, &pair.key[prefix_len..])?);
                     }
                     iter.close().await.map_err(Error::Storage)?;
 
@@ -1218,6 +1213,18 @@ mod close_tests;
 pub(crate) struct ProjectionBinding {
     pub(crate) node_did: identity::Did,
     pub(crate) document_acp: Arc<dyn acp::DocumentACP>,
+}
+
+/// The short ID a document or deletion-marker key under `collection` ends
+/// with. A key that does not decode would seed a bitmap missing that
+/// document, and the seed is never redone, so it fails the open instead.
+fn bitmap_seed_short_id(collection: &crate::collection::Collection, suffix: &[u8]) -> Result<u64> {
+    storage::keys::decode_doc_short_id(suffix).map_err(|error| {
+        Error::Other(format!(
+            "cannot seed the DocID bitmap of collection '{}': a key under it holds no document short ID: {error}",
+            collection.name()
+        ))
+    })
 }
 
 #[cfg(test)]
