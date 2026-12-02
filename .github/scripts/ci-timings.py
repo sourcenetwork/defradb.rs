@@ -15,7 +15,7 @@ import time
 WORKFLOWS = ("ci.yml", "native-consumer.yml", "ci-macos.yml")
 OPTIONAL_CI = (
     "Feature tests", "Feature checks", "WASM Build Check", "Lean Conformance",
-    "Conformance", "Integration (", "P2P Integration", "Testo (rust-http)",
+    "Conformance", "Integration (", "Testo (rust-http)",
     "Testo (go-http)", "Testo (cli)", "Legacy integration binaries",
 )
 
