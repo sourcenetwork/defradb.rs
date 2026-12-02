@@ -378,9 +378,9 @@ Adding a new replicator records the current time as `LastStatusChange`; updating
 # `defra.net.replicator.remove_add_race`: A later add survives a concurrent removal
 
 - **Parents:** ["defra.net"]
-- **Scenarios:** ["net::simple::replicator::remove_race::an_add_that_returns_after_a_removal_stays_in_the_restored_record"]
+- **Scenarios:** ["net::simple::replicator::remove_race::an_add_committed_after_a_removal_stays_live_and_stored", "net::simple::replicator::remove_race::a_removal_committed_after_an_add_leaves_no_replicator"]
 
-When `AddReplicator` and `DeleteReplicator` for the same peer run together, an add that commits after a removal keeps its collections in the live replicator and in the record restored after a restart. A removal that commits after the add removes those collections from both places. The node never restores a record that omits a collection its live replicator still uses.
+When `AddReplicator` and `DeleteReplicator` for the same peer run together, an add that commits after a removal keeps its collections in the live replicator and in the record restored after a restart, even when the removal's live update runs after the add's. A removal that commits after the add removes those collections from both places, even when the add's live update runs after the removal's, including a removal that took the peer's last collection. The node never restores a record that omits a collection its live replicator still uses, and never keeps a live replicator, or its replay capabilities, that no stored record holds.
 
 # `defra.net.sync.fetch_slots`: A node's P2P status reports what holds its fetch slots
 
