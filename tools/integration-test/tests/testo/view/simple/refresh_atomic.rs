@@ -2,7 +2,6 @@ use integration_test::actions::{
     AddCollection, AddDoc, AddView, DeleteCollection, RefreshViews, Request, Truncate,
 };
 use integration_test::test_case::TestCase;
-use integration_test::ClientType;
 use serde_json::json;
 
 #[test]
@@ -10,7 +9,6 @@ use serde_json::json;
 fn failed_refresh_preserves_previous_rows() {
     TestCase {
         id: integration_test::scenario_id!(),
-        client_types: Some(&[ClientType::InProcess]),
         actions: vec![
             AddCollection {
                 sdl: "type ReceiptSource { value: Int }".into(),
@@ -64,7 +62,6 @@ fn failed_refresh_preserves_previous_rows() {
 fn refresh_replaces_previous_rows() {
     TestCase {
         id: integration_test::scenario_id!(),
-        client_types: Some(&[ClientType::InProcess]),
         actions: vec![
             AddCollection {
                 sdl: "type ReceiptSource { value: Int }".into(),

@@ -1,36 +1,6 @@
--- A cache rewrite deletes every old row, then adds the new rows in order.
--- Rows outside the rewritten view are represented by a separate list.
--- Correspondence: crates/database/db/src/view/cache_replace.rs ReplaceViewCache::run.
-namespace ViewCacheReplacement
-
--- The cached rows of the selected view and of other views.
-structure Cache where
-  -- Rows selected by the prefix for the refreshed view.
-  selected : List Nat
-  -- Rows whose keys have other prefixes.
-  others : List Nat
-
--- Clear the selected prefix and write the new rows into that prefix.
-def replace (before : Cache) (newRows : List Nat) : Cache :=
-  -- Reuse the original rows outside the selected prefix.
-  { selected := newRows, others := before.others }
-
--- A successful replacement contains just the new rows in the selected view.
-theorem selected_rows (before : Cache) (newRows : List Nat) :
-    (replace before newRows).selected = newRows := by
-  -- Reading the selected field yields the supplied replacement rows.
-  rfl
-
--- Replacement keeps every row belonging to another view.
-theorem other_rows (before : Cache) (newRows : List Nat) :
-    (replace before newRows).others = before.others := by
-  -- The operation copied the rows outside the selected view.
-  rfl
-
-end ViewCacheReplacement
-
 -- The namespace store uses a view prefix followed by a row index.
 -- Model each prefix as its own natural number, followed by numbered rows.
+-- Correspondence: crates/database/db/src/view/cache_replace.rs ReplaceViewCache::run.
 namespace ViewCacheKeys
 
 -- A cache entry carries its view prefix and its index and value within that view.

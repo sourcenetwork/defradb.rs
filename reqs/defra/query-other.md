@@ -616,15 +616,3 @@ A secondary relation ID condition (`_publisherID` on `Book` where `Publisher { b
 - **Scenarios:** ["query::relation_order_with_filter::ascending::unindexed", "query::relation_order_with_filter::ascending::indexed", "query::relation_order_with_filter::descending::unindexed", "query::relation_order_with_filter::descending::indexed", "query::relation_order_with_filter::ascending_with_limit::unindexed", "query::relation_order_with_filter::ascending_with_limit::indexed", "query::relation_order_with_filter::descending_with_narrowing_filter::unindexed", "query::relation_order_with_filter::descending_with_narrowing_filter::indexed", "query::relation_order_with_filter::selected_relation::unindexed", "query::relation_order_with_filter::selected_relation::indexed", "query::relation_order_with_filter::same_field_filter::unindexed", "query::relation_order_with_filter::same_field_filter::indexed"]
 
 `Book(filter: {publisher: {rank: {_gt: 0}}}, order: {publisher: {score: ASC|DESC}})` returns the books whose related object passes the filter, ordered by the related `score`, whether or not the relation is selected, for a one-to-one relation and for the single side of a one-to-many one, with or without indexes on those fields. A `limit` takes the first rows of that order, and a selected relation renders only its selected fields.
-
-# `defra.view.refresh.atomic_cache`: Replace a materialized cache atomically
-
-- **Scenarios:** ["view::simple::refresh_atomic::failed_refresh_preserves_previous_rows", "view::simple::refresh_atomic::refresh_replaces_previous_rows"]
-
-A materialized view continues serving its previous rows until a refresh
-publishes the complete replacement. A smaller result removes obsolete rows,
-and a result with no rows empties the cache. A refresh whose response lacks
-the view's row array fails with `invalid view query result: expected rows for ReceiptView`
-(for a view named `ReceiptView`) and keeps the previous cache. If the source
-collection `ReceiptSource` has been removed, refresh fails with `failed to execute view query: collection not found: ReceiptSource`
-and leaves the previous rows visible.

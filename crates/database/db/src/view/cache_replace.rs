@@ -45,3 +45,7 @@ impl RetryAttemptFn for ReplaceViewCache {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/view/cache_replace.rs"]
+mod tests;

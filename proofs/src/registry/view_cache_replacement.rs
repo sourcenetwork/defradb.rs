@@ -14,10 +14,10 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Materialized view cache replacement",
-        name: "selected_rows / other_rows / selected_keys / other_keys",
+        name: "selected_keys / other_keys",
         axis: Lean,
         anchor: "crates/database/db/src/view/cache_replace.rs ReplaceViewCache",
-        model_ref: "ViewCacheReplacement (lake build)",
+        model_ref: "ViewCacheKeys (lake build)",
         tiers: &[Boundary],
         bound_by: "",
     },
