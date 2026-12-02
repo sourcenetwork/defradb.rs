@@ -16,8 +16,10 @@
 \*   - the admin adds the filter; the install writes both records at once;
 \*   - the admin adds a fourth collection, `note`, while a removal runs;
 \*   - the admin removes `user` or `article` from the replicator; the node
-\*     changes the record in memory, then rewrites the one on disk, and the
-\*     add can land between the two steps;
+\*     rewrites the record on disk, then applies the record it wrote in
+\*     memory, paired again as a restart pairs it; the add can land before
+\*     the rewrite or between the two steps, and an add after the rewrite
+\*     takes a newer incarnation, so the removal's apply is refused;
 \*   - the node restarts and loads the record from disk, pairing the chunk
 \*     collection again from the schema; that lookup can fail, and then a
 \*     record with no stored pair is not loaded at all;
@@ -41,8 +43,10 @@
 \* Code it models:
 \*   crates/surfaces/p2p-adapter/src/pinc.rs  add_replicator (pairs the
 \*     chunk collection at install), resolve_collections_for_remove, remove_replicator
+\*     (writes disk first, then applies paired_removal_snapshot under its incarnation)
 \*   crates/surfaces/p2p-adapter/src/lib.rs  set_chunk_sources, pair_chunk_sources (keeps a
-\*     stored pair whose lookup fails, and fails with none), collections_to_remove
+\*     stored pair whose lookup fails, and fails with none), collections_to_remove,
+\*     paired_removal_snapshot (pairs the record a removal wrote, or applies none)
 \*   crates/surfaces/p2p-adapter/src/replicator_persist.rs  removal_rewrite, run by
 \*     crates/engine/storage/src/stores/peerstore.rs  remove_replicator_collections (one
 \*     transaction reads and rewrites the record on disk, only drops what the removal
@@ -54,10 +58,8 @@
 \*     (an unreadable or unpairable record is skipped, a loaded one is paired again)
 \*   crates/database/p2p/src/replicator.rs  ReplicatorInfo::admission, remove_collection,
 \*     retain_chunk_sources
-\* A removal that leaves nothing deletes both records in one step here. The
-\* code writes disk first and applies memory later under the removal's
-\* incarnation, so an add of the same peer in between is kept in both;
-\* ReplicatorRemoveAdd.tla models that ordering.
+\* A removal that leaves nothing deletes both records in one step here.
+\* ReplicatorRemoveAdd.tla models the incarnations that fence the apply.
 \* Finite sets are all this model needs.
 EXTENDS FiniteSets, Naturals
 
@@ -78,7 +80,8 @@ CONSTANTS
   RestartPairs,       \* TRUE: loading a record pairs its chunk collection again (the fix)
   UnpairedFailsClosed, \* TRUE: a failed lookup with no stored pair skips the record (the fix)
   DropOnlyRemoved,    \* TRUE: a removal drops from disk only what it removed (the fix)
-  RetryChecksMembership \* TRUE: a retry of a removed collection sends nothing (the fix)
+  RetryChecksMembership, \* TRUE: a retry of a removed collection sends nothing (the fix)
+  ApplyPairs          \* TRUE: a removal applies the record it wrote paired again (the fix)
 
 \* The filter matches some of the articles.
 ASSUME Matches \subseteq Articles
@@ -96,6 +99,8 @@ ASSUME RetryFailsClosed \in BOOLEAN /\ PersistKeepsBadRecord \in BOOLEAN
 ASSUME OldRecord \in BOOLEAN /\ RestartPairs \in BOOLEAN /\ UnpairedFailsClosed \in BOOLEAN
 \* The switches for removals, each yes-or-no.
 ASSUME DropOnlyRemoved \in BOOLEAN /\ RetryChecksMembership \in BOOLEAN
+\* The switch for a removal's apply, yes-or-no.
+ASSUME ApplyPairs \in BOOLEAN
 
 \* The three replicated collections.
 Cols == {"user", "article", "chunk"}
@@ -126,7 +131,8 @@ NoRecord == Tidy({}, FALSE, FALSE)
 Old == Tidy(Cols, TRUE, FALSE)
 
 \* No removal is in progress.
-Idle == [phase |-> "idle", cols |-> {}, drop |-> {}, snap |-> NoRecord, bad |-> FALSE]
+Idle == [phase |-> "idle", cols |-> {}, drop |-> {}, snap |-> NoRecord, bad |-> FALSE,
+         res |-> NoRecord]
 
 VARIABLES
   live,     \* the record in memory, which decides every push
@@ -148,28 +154,33 @@ TypeOK ==
   /\ stored \in Records                                \* and so is the one on disk
   /\ corrupt \in BOOLEAN                               \* readable or not
   /\ added \in BOOLEAN                                 \* the filter was added or not
-  /\ rm.phase \in {"idle", "persist"}                  \* a removal is idle or rewriting the disk
+  /\ rm.phase \in {"idle", "persist", "apply"}         \* a removal is idle, rewriting the disk or applying
   /\ rm.cols \subseteq AllCols                         \* the collections it keeps
   /\ rm.drop \subseteq Cols                            \* and the ones it removes
   /\ rm.snap \in Records /\ rm.bad \in BOOLEAN         \* and what it read from disk
+  /\ rm.res \in Records                                \* and the record it wrote
   /\ removed \subseteq {"user", "article"}             \* the removals started
   /\ written \subseteq Articles                        \* the articles written
   /\ recv \subseteq Items                              \* what the receiver got
   /\ restarts \in 0..MaxRestarts                       \* the restarts so far
 
-\* The record a load makes of the one on disk, `found` telling whether the
-\* lookup of the chunk collection worked. An unreadable record is skipped. The
-\* bug loads it as it is. A failed lookup keeps the stored pair, and the bug
-\* drops it; with no pair to keep the record is skipped, and the other bug
-\* loads it without one.
+\* The record r as the node pairs it again, `found` telling whether the
+\* lookup of the chunk collection worked. A failed lookup keeps the stored
+\* pair, and the bug drops it; with no pair to keep the record is skipped,
+\* and the other bug keeps it without one.
+Paired(r, found) ==
+  IF found THEN Tidy(r.cols, r.filt, TRUE)                        \* paired again
+  ELSE IF ~KeepStoredPair THEN Tidy(r.cols, r.filt, FALSE)        \* bug: the lookup's nothing
+  ELSE IF r.pair THEN r                                           \* the stored pair kept
+  ELSE IF r.filt /\ UnpairedFailsClosed THEN NoRecord             \* nothing to keep: skipped
+  ELSE Tidy(r.cols, r.filt, FALSE)                                \* bug: kept unpaired
+
+\* The record a load makes of the one on disk. An unreadable record is
+\* skipped. The bug loads it as it is written.
 Loaded(found) ==
   IF corrupt THEN NoRecord                                        \* unreadable: skipped
   ELSE IF ~RestartPairs THEN stored                               \* bug: as it was written
-  ELSE IF found THEN Tidy(stored.cols, stored.filt, TRUE)         \* paired again
-  ELSE IF ~KeepStoredPair THEN Tidy(stored.cols, stored.filt, FALSE) \* bug: the lookup's nothing
-  ELSE IF stored.pair THEN stored                                 \* the stored pair kept
-  ELSE IF stored.filt /\ UnpairedFailsClosed THEN NoRecord        \* nothing to keep: skipped
-  ELSE Tidy(stored.cols, stored.filt, FALSE)                      \* bug: loaded unpaired
+  ELSE Paired(stored, found)                                      \* paired again
 
 \* Whether a load's lookup can fail.
 Lookups == IF LookupCanFail THEN BOOLEAN ELSE {TRUE}
@@ -203,6 +214,11 @@ ForwardSends(r, a) ==
   (IF "article" \in r.cols /\ ~r.filt THEN {<<a, "article">>} ELSE {}) \* the article
   \cup (IF "chunk" \in r.cols /\ ~r.pair THEN {<<a, "chunk">>} ELSE {}) \* its chunk
 
+\* An add takes a newer incarnation than a removal that already wrote the
+\* disk, so that removal's apply is refused; one still to write reads the
+\* add's record when it does.
+Fenced == IF rm.phase = "apply" THEN Idle ELSE rm
+
 \* The admin adds the replicator again with the article filter, naming every
 \* collection. The install transaction writes the record on disk, and the
 \* node then keeps the same record in memory. The bug leaves the pair out.
@@ -212,14 +228,18 @@ AddFilter ==
   /\ live' = Tidy(Cols, TRUE, AddPairs)                \* in memory
   /\ stored' = live'                                   \* and on disk
   /\ corrupt' = FALSE                                  \* a fresh record reads again
-  /\ UNCHANGED <<rm, removed, written, recv, restarts>> \* nothing else moves
+  /\ rm' = Fenced                                      \* a written removal no longer applies
+  /\ UNCHANGED <<removed, written, recv, restarts>>    \* nothing else moves
 
-\* The admin removes collection c. The node changes the record in memory and
-\* reads back the collections it keeps. Without one transaction it reads the
-\* disk now, so an add can land before it writes. A removal that leaves
-\* nothing deletes the replicator in both places at once.
-RemoveLive(c) ==
-  /\ rm.phase = "idle" /\ c \in {"user", "article"}      \* one removal at a time
+\* The admin removes collection c. The node reads the collections it keeps
+\* from memory; without one transaction it also reads the disk now, so an
+\* add can land before it writes. A removal that leaves nothing deletes the
+\* replicator in both places at once. It may start while an earlier removal
+\* has written the disk and not yet applied: memory then still holds what
+\* that removal dropped. The later removal writes at a newer incarnation, so
+\* it takes over the earlier one's apply.
+RemoveStart(c) ==
+  /\ rm.phase # "persist" /\ c \in {"user", "article"}   \* one rewrite of the disk at a time
   /\ c \notin removed /\ c \in live.cols                 \* of a collection it still has
   /\ removed' = removed \cup {c}                         \* started
   /\ LET drop == {c} \cup (IF c = "article" /\ RemoveTakesChunks THEN {"chunk"} ELSE {}) \* the bug keeps the chunk collection
@@ -228,10 +248,9 @@ RemoveLive(c) ==
         THEN /\ live' = NoRecord /\ stored' = NoRecord   \* the whole replicator goes
              /\ corrupt' = FALSE                         \* with its bytes on disk
              /\ UNCHANGED rm                             \* nothing left to rewrite
-        ELSE /\ live' = kept                             \* the record in memory after
-             /\ rm' = [phase |-> "persist", cols |-> kept.cols, drop |-> drop,
-                       snap |-> stored, bad |-> corrupt] \* the disk read now
-             /\ UNCHANGED <<stored, corrupt>>            \* the disk is written next
+        ELSE /\ rm' = [phase |-> "persist", cols |-> kept.cols, drop |-> drop,
+                       snap |-> stored, bad |-> corrupt, res |-> NoRecord] \* the disk read now
+             /\ UNCHANGED <<live, stored, corrupt>>      \* the disk is written next
   /\ UNCHANGED <<added, written, recv, restarts>>         \* nothing else moves
 
 \* The removal rewrites the record on disk without rm.drop, with the filter
@@ -240,22 +259,33 @@ RemoveLive(c) ==
 \* a collection an add wrote since stays; the bug keeps only rm.cols, which
 \* it read from memory before that add. It never writes a collection the disk
 \* does not hold; the other bug writes rm.cols as they are. An unreadable
-\* record is left alone; the bug writes an unfiltered record in its place.
+\* record is left alone and the removal fails with nothing applied; the bug
+\* writes an unfiltered record in its place. The record written is applied next.
 PersistWrite ==
   /\ rm.phase = "persist"                                \* a removal is rewriting the disk
-  /\ rm' = Idle                                          \* and is done after this
   /\ LET base == IF PersistInOneTxn THEN stored ELSE rm.snap   \* the record it decides from
          bad == IF PersistInOneTxn THEN corrupt ELSE rm.bad    \* whether that record reads
          narrowed == IF DropOnlyRemoved THEN base.cols \ rm.drop ELSE base.cols \cap rm.cols \* only drops
          cols == IF PersistOnlyNarrows THEN narrowed ELSE rm.cols \* what it keeps
-     IN IF bad
-        THEN IF PersistKeepsBadRecord
-             THEN UNCHANGED <<stored, corrupt>>                           \* the rewrite is refused
-             ELSE /\ stored' = Tidy(rm.cols, FALSE, FALSE)                \* bug: an unfiltered record
-                  /\ corrupt' = FALSE                                     \* that reads fine
-        ELSE /\ stored' = Tidy(cols, base.filt, base.pair)                \* the read filter and pair, narrowed
+         rec == IF bad THEN Tidy(rm.cols, FALSE, FALSE)                  \* bug: an unfiltered record
+                ELSE Tidy(cols, base.filt, base.pair)                    \* the read filter and pair, narrowed
+     IN IF bad /\ PersistKeepsBadRecord
+        THEN /\ rm' = Idle                                                \* the rewrite is refused
+             /\ UNCHANGED <<stored, corrupt>>                             \* and the disk stays
+        ELSE /\ stored' = rec                                             \* the disk rewritten
              /\ corrupt' = FALSE                                          \* a fresh write reads
+             /\ rm' = [rm EXCEPT !.phase = "apply", !.res = rec]          \* to apply next
   /\ UNCHANGED <<live, added, removed, written, recv, restarts>>          \* nothing else moves
+
+\* The removal applies the record it wrote in memory, paired again as a
+\* restart pairs it; the bug applies it as written, with no pair when an
+\* older node wrote it.
+ApplyLive ==
+  /\ rm.phase = "apply"                                  \* a removal wrote the disk
+  /\ rm' = Idle                                          \* and is done after this
+  /\ \E found \in Lookups :                               \* the lookup may fail
+       live' = IF ApplyPairs THEN Paired(rm.res, found) ELSE rm.res
+  /\ UNCHANGED <<stored, corrupt, added, removed, written, recv, restarts>> \* nothing else moves
 
 \* The sender restarts and loads the record on disk, as Loaded says; a
 \* removal in progress dies with it.
@@ -273,7 +303,8 @@ AddNote ==
   /\ live' = Tidy(live.cols \cup {"note"}, live.filt, AddPairs) \* in memory
   /\ stored' = live'                                     \* and on disk
   /\ corrupt' = FALSE                                    \* a fresh record reads
-  /\ UNCHANGED <<added, rm, removed, written, recv, restarts>> \* nothing else moves
+  /\ rm' = Fenced                                        \* a written removal no longer applies
+  /\ UNCHANGED <<added, removed, written, recv, restarts>> \* nothing else moves
 
 \* The record on disk becomes unreadable.
 Corrupt ==
@@ -314,8 +345,8 @@ RetryRemoved(a, k) ==
 
 \* Every step the system can take.
 Next ==
-  \/ AddFilter \/ AddNote \/ PersistWrite \/ Restart \/ Corrupt \* admin, disk and restarts
-  \/ \E c \in {"user", "article"} : RemoveLive(c)          \* removals
+  \/ AddFilter \/ AddNote \/ PersistWrite \/ ApplyLive \/ Restart \/ Corrupt \* admin, disk and restarts
+  \/ \E c \in {"user", "article"} : RemoveStart(c)         \* removals
   \/ \E a \in Articles : Write(a) \/ Forward(a)            \* pushes
   \/ \E a \in Articles, k \in Kinds : RetryBadRecord(a, k) \* retries of an unreadable record
   \/ \E a \in Articles, k \in Kinds : RetryRemoved(a, k)   \* retries of a removed collection
