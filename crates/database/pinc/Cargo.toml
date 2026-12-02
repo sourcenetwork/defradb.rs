@@ -23,6 +23,8 @@ workers = { path = "../../foundation/workers" }
 telemetry = { path = "../../building-blocks/telemetry" }
 pinc = { workspace = true }
 nuclei = { workspace = true }
+# Tells a session pinc carries through a relay from a direct one.
+pinc-core = { workspace = true }
 kovan = { workspace = true }
 regolith = { workspace = true }
 async-trait = { workspace = true }

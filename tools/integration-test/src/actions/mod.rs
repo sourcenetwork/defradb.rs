@@ -160,6 +160,7 @@ client_actions! {
         ListReplicators,
         NewEncryptedIndex,
         NewIndex,
+        NodeOptions,
         OpenApiDocument,
         PatchCollection,
         PeerInfo,

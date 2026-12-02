@@ -58,10 +58,13 @@ crdt = { path = "../../crates/building-blocks/crdt" }
 db = { path = "../../crates/database/db", default-features = false, features = ["testing"] }
 serde.workspace = true
 tempfile = "3.17"
+# Reads whether a scenario's config.yaml names a store, which the loaded config cannot tell.
+serde_yaml = "0.9"
 thiserror.workspace = true
 workers = { path = "../../crates/foundation/workers" }
 testo = { git = "https://github.com/sourcenetwork/testo.rs", rev = "dc53fa515d5c39511845407dcd42a7650c07f66c" }
 kovan.workspace = true
+kovan-channel.workspace = true
 regolith.workspace = true
 rapidhash.workspace = true
 cid = { workspace = true }

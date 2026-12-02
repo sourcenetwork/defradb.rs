@@ -30,6 +30,19 @@ fn members_of_a_relaying_hub_reach_each_other_by_id_alone() {
             .poll_until_connected(&b.id, IO_TIMEOUT)
             .await
             .unwrap();
+        // Relayed or moved to a direct path by now, the session never
+        // passes the relay's synthetic address off as the peer's.
+        let info = b.transport.peer_connection(&a.id).await.unwrap().unwrap();
+        match info.path {
+            "relay" => assert_eq!(info.remote_address, None),
+            _ => assert!(
+                info.remote_address
+                    .as_deref()
+                    .and_then(|addr| addr.parse().ok())
+                    .is_some_and(|addr| !pinc_core::is_relay_addr(&addr)),
+                "{info:?}"
+            ),
+        }
         a.shutdown().await;
         b.shutdown().await;
     });

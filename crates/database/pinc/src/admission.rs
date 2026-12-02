@@ -56,19 +56,26 @@ pub struct Allowlist {
     only: Rc<RefCell<Option<RapidHashSet<NodeId>>>>,
 }
 
+/// The peer an allowlist entry names, or the message that refuses it: the
+/// one a node's start fails with, so a config check can say it first.
+fn allowed_peer(id: &str) -> std::result::Result<NodeId, String> {
+    pinc::node_from_str(&id.trim().to_ascii_lowercase())
+        .map_err(|error| format!("invalid pinc allowlist entry {id}: {error}"))
+}
+
+/// Whether `id` is a peer id an allowlist (`net.pinc_allowed_peers`) takes;
+/// the error is the message the endpoint's start would fail with.
+pub fn check_allowed_peer(id: &str) -> std::result::Result<(), String> {
+    allowed_peer(id).map(drop)
+}
+
 impl Allowlist {
     pub fn from_config(config: &PincAllowlistConfig) -> Result<Self> {
         let only = match config {
             PincAllowlistConfig::AcceptAll => None,
             PincAllowlistConfig::Explicit(ids) => Some(
                 ids.iter()
-                    .map(|id| {
-                        pinc::node_from_str(&id.trim().to_ascii_lowercase()).map_err(|error| {
-                            Error::InvalidConfig(format!(
-                                "invalid pinc allowlist entry {id}: {error}"
-                            ))
-                        })
-                    })
+                    .map(|id| allowed_peer(id).map_err(Error::InvalidConfig))
                     .collect::<Result<RapidHashSet<_>>>()?,
             ),
         };

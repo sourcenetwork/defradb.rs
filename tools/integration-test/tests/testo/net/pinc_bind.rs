@@ -1,14 +1,19 @@
 //! Where a node's pinc endpoint binds when it names no bind: an embedder on
-//! loopback, `defradb start` on loopback on port 9171.
+//! loopback, `defradb start` on loopback on port 9171. And what `defradb
+//! start` checks and reports of its pinc settings.
 
 use integration_test::actions::{
-    AddCollection, AddDoc, AddReplicator, NewNode, PeerInfo, Request, Restart, WaitForPeersEvents,
-    WaitForSync,
+    AddCollection, AddDoc, AddReplicator, NewNode, NodeOptions, PeerInfo, Request, Restart,
+    WaitForPeersEvents, WaitForSync,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::json;
+
+/// A peer id no node in these tests holds.
+const PEER_ID: &str = "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6";
 
 fn on(node: &str) -> Common {
     Common {
@@ -152,5 +157,140 @@ fn a_node_that_names_no_bind_binds_loopback() {
         }
         .into(),
     ])
+    .execute();
+}
+
+/// `defradb start <args>` refuses its flags with `error`: the node is the
+/// CLI binary's process, so its own config check refuses them before the
+/// node starts. rust-http and cli only.
+fn start_is_refused(id: &'static str, args: Vec<String>, error: &str) {
+    TestCase {
+        id,
+        actions: vec![NewNode {
+            start_args: args.into_iter().map(Text::from).collect(),
+            cli_process: true,
+            expected_error: Some(error.into()),
+            ..Default::default()
+        }
+        .into()],
+        client_types: Some(&[ClientType::RustHttp, ClientType::Cli]),
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.pinc.config_check")]
+fn an_allowlist_entry_that_is_no_peer_id_fails_the_start() {
+    start_is_refused(
+        integration_test::scenario_id!(),
+        vec!["--pinc-allowed-peers".into(), "not-a-peer".into()],
+        "invalid config: invalid pinc allowlist entry not-a-peer: ",
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.pinc.config_check")]
+fn a_fifth_hub_fails_the_start() {
+    let hubs: Vec<String> = (0..5)
+        .map(|i| format!("{PEER_ID}@127.0.0.1:{}", 4000 + i))
+        .collect();
+    start_is_refused(
+        integration_test::scenario_id!(),
+        vec!["--pinc-hubs".into(), hubs.join(",")],
+        "invalid config: a pinc node names at most 4 hubs, not 5",
+    );
+}
+
+/// A node run as the `defradb start` process answers `GET
+/// /api/v0/node/options` with a `P2P` section of pinc's settings, one
+/// `<redacted>` per entry (the hub is the harness's) and none of Go's libp2p
+/// keys, and pinc's block sync timeout. The node is the CLI binary, so the
+/// test reaches its own HTTP server: rust-http and cli only. It logs errors
+/// alone, and is still reached: the harness does not need its INFO lines.
+#[test]
+#[mantra_macros::req_test("defra.cli.pinc.node_options")]
+fn a_cli_node_reports_its_pinc_settings_in_its_options() {
+    let start_args = [
+        "--pinc-bind-addr",
+        "127.0.0.1",
+        "--pinc-public-addrs",
+        "203.0.113.7:9171",
+        "--pinc-allowed-peers",
+        PEER_ID,
+        "--log-level",
+        "error",
+    ];
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            NewNode {
+                start_args: start_args.into_iter().map(Text::from).collect(),
+                cli_process: true,
+                ..Default::default()
+            }
+            .into(),
+            NodeOptions {
+                expected_data: m::object(json!({
+                    "DisableP2P": false,
+                    "DB": m::object(json!({ "P2PBlockSyncTimeout": 30_000_000_000u64 })),
+                    "P2P": {
+                        "BindAddress": "<redacted>",
+                        "PublicAddresses": ["<redacted>"],
+                        "BootstrapPeers": [],
+                        "Hubs": ["<redacted>"],
+                        "AllowedPeers": ["<redacted>"],
+                        "EnableClearBackoffOnRetry": false,
+                        "PrivateKey": "<redacted>",
+                    },
+                })),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        client_types: Some(&[ClientType::RustHttp, ClientType::Cli]),
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// The flags `defradb start` is given replace the file's settings before
+/// they are checked: db0's file names two entries that are no peer id, and
+/// its `--pinc-allowed-peers` the one it admits; db1's file names the same,
+/// and `--no-p2p` turns P2P off. Both start.
+#[test]
+#[mantra_macros::req_test("defra.cli.pinc.config_check")]
+fn a_flag_replaces_an_allowlist_its_file_would_refuse() {
+    let file = "net:\n  pinc_allowed_peers:\n    - not-a-peer\n    - also-not-a-peer\n";
+    let node = |name: &str, args: &[&str]| NewNode {
+        go_config: Some(file.into()),
+        start_args: args.iter().map(|arg| Text::from(*arg)).collect(),
+        cli_process: true,
+        common: on(name),
+        ..Default::default()
+    };
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            node("db0", &["--pinc-allowed-peers", PEER_ID]).into(),
+            NodeOptions {
+                expected_data: m::object(json!({
+                    "P2P": m::object(json!({ "AllowedPeers": ["<redacted>"] })),
+                })),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            node("db1", &["--no-p2p"]).into(),
+            NodeOptions {
+                expected_data: m::object(json!({ "DisableP2P": true })),
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        client_types: Some(&[ClientType::RustHttp, ClientType::Cli]),
+        ..Default::default()
+    }
     .execute();
 }

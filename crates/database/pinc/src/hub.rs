@@ -49,14 +49,20 @@ pub(super) fn limits(connections: usize) -> pinc::Limits {
     }
 }
 
+/// Whether a node may name `count` hubs; the error is the message the
+/// endpoint's start would fail with, so a config check can say it first.
+pub fn check_hub_count(count: usize) -> std::result::Result<(), String> {
+    match count > MAX_HUBS {
+        true => Err(format!(
+            "a pinc node names at most {MAX_HUBS} hubs, not {count}"
+        )),
+        false => Ok(()),
+    }
+}
+
 /// The hubs `tickets` name, each `<peer id>@<udp address>`.
 pub(super) fn hubs(tickets: &[String]) -> Result<Vec<pinc::Relay>> {
-    if tickets.len() > MAX_HUBS {
-        return Err(Error::InvalidConfig(format!(
-            "a pinc node names at most {MAX_HUBS} hubs, not {}",
-            tickets.len()
-        )));
-    }
+    check_hub_count(tickets.len()).map_err(Error::InvalidConfig)?;
     tickets
         .iter()
         .map(|ticket| {

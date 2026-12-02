@@ -42,9 +42,23 @@ A node started with `defradb start` and no `net.pinc_bind_port` (`--pinc-bind-po
 # `defra.cli.pinc.public_addrs`: A node lists the addresses peers can reach
 
 - **Parents:** ["defra.cli.pinc"]
-- **Scenarios:** ["node::go_config::a_configured_public_address_is_listed_first", "addr::tests::a_wildcard_bind_lists_every_interface_but_loopback_and_public_first"]
+- **Scenarios:** ["node::go_config::a_configured_public_address_is_listed_first", "addr::tests::a_wildcard_bind_lists_every_interface_but_loopback_and_public_first", "p2p::tests::pinc::a_public_address_is_listed_first"]
 
-The addresses in `net.pinc_public_addrs` (`--pinc-public-addrs`, each `<ip>:<port>`: a public address in front of a NAT, a forwarded port) come first in the node's peer info, ahead of the addresses it binds. A node bound on a wildcard address lists the address of each of its interfaces, and never a loopback or IPv6 link-local one; only a node bound on loopback lists loopback. Its shareable address is never loopback unless it bound loopback.
+The addresses in `net.pinc_public_addrs` (`--pinc-public-addrs`, each `<ip>:<port>`: a public address in front of a NAT, a forwarded port; the FFI's `pinc_public_addrs`, comma-separated) come first in the node's peer info, ahead of the addresses it binds. A node bound on a wildcard address lists the address of each of its interfaces, and never a loopback or IPv6 link-local one; only a node bound on loopback lists loopback. Its shareable address is never loopback unless it bound loopback. An FFI `pinc_public_addrs` entry that is not an `<ip>:<port>` fails `defra_node_new` with `invalid pinc_public_addrs address '<entry>': …`.
+
+# `defra.cli.pinc.config_check`: `defradb start` refuses pinc settings the endpoint would refuse, before it starts
+
+- **Parents:** ["defra.cli.pinc"]
+- **Scenarios:** ["net::pinc_bind::an_allowlist_entry_that_is_no_peer_id_fails_the_start", "net::pinc_bind::a_fifth_hub_fails_the_start", "net::pinc_bind::a_flag_replaces_an_allowlist_its_file_would_refuse"]
+
+With its config checked, before the node starts: a `net.pinc_allowed_peers` (`--pinc-allowed-peers`) entry that is not a peer id fails with `invalid config: invalid pinc allowlist entry <entry>: …`, and more than four `net.pinc_hubs` (`--pinc-hubs`) fail with `invalid config: a pinc node names at most 4 hubs, not <count>`, the words the pinc endpoint's start would fail with. The check runs on the config the flags leave, so a flag that replaces a setting the file would fail with, or `--no-p2p`, starts the node.
+
+# `defra.cli.pinc.node_options`: A node's options report pinc's settings, in one shape
+
+- **Parents:** ["defra.cli.pinc"]
+- **Scenarios:** ["node::tests::options_report_pinc_settings_in_the_shape_the_cli_reports", "commands::start::server_http::node_options::tests::reports_pinc_settings_without_disclosing_configuration", "net::pinc_bind::a_cli_node_reports_its_pinc_settings_in_its_options"]
+
+`GET /api/v0/node/options` on a `defradb start` node and `defra_node_options` on an FFI node answer the same `P2P` section: `BindAddress` (`<redacted>` when the node runs P2P, null otherwise), `PublicAddresses`, `BootstrapPeers`, `Hubs` and `AllowedPeers` (one `<redacted>` per entry), `EnableClearBackoffOnRetry` (`false`) and `PrivateKey`. `DB.P2PBlockSyncTimeout` gives the block sync timeout in nanoseconds (pinc's 30 s on a CLI node, which has no setting for it), null without P2P. This differs from Go on purpose: Go's `P2P` section holds libp2p's `ListenAddresses`, `EnablePubSub` and `EnableRelay`, which a pinc node has no use for, and no `Hubs`, `AllowedPeers` or `PublicAddresses`. The HTTP route is read under rust-http and cli; the in-process client has no call for it.
 
 # `defra.cli.pinc.bootstrap_nac`: A node dials its bootstrap peers as itself
 
@@ -65,9 +79,9 @@ Each `--public-addr` (`<ip>:<port>`, repeatable) is listed first in the printed 
 # `defra.cli.hub.relay`: A relaying hub's members reach each other by peer id
 
 - **Parents:** ["defra.cli.hub"]
-- **Scenarios:** ["net::pinc_relay::members_of_a_relaying_hub_connect_by_peer_id_alone", "net::pinc_relay::members_of_a_hub_that_does_not_relay_cannot_connect_by_peer_id_alone", "tests::relay::members_of_a_relaying_hub_reach_each_other_by_id_alone"]
+- **Scenarios:** ["net::pinc_relay::members_of_a_relaying_hub_connect_by_peer_id_alone", "net::pinc_relay::members_of_a_hub_that_does_not_relay_cannot_connect_by_peer_id_alone", "tests::relay::members_of_a_relaying_hub_reach_each_other_by_id_alone", "endpoint::route_path_tests::a_path_through_a_relay_reports_relay_and_no_address"]
 
-Two nodes naming a hub that runs the relay role connect by peer id alone, with no address of each other: `ConnectPeers` naming only the peer id succeeds and `ActivePeers` lists the peer. The relay carries the session until a direct path works. Through a hub without the role the same connect fails. The relay runs over UDP only: a node whose UDP is blocked is not reached through it.
+Two nodes naming a hub that runs the relay role connect by peer id alone, with no address of each other: `ConnectPeers` naming only the peer id succeeds and `ActivePeers` lists the peer. The relay carries the session until a direct path works; while it does, the peer's connection details report path `relay` and no remote address, and `direct` with the peer's address once a direct path took over. Through a hub without the role the same connect fails. The relay runs over UDP only: a node whose UDP is blocked is not reached through it.
 
 # `defra.cli.identity.vera_delegation`: `--identity` acts on a vera.rs node under the identity's own Vera delegation
 
