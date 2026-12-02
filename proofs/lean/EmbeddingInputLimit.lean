@@ -7,10 +7,12 @@ and otherwise the database uses one conservative default. Whichever bound is
 chosen, the text sent to the provider is only a prefix no longer than it.
 
 The model below is deliberately small: strings stand for provider and model
-names, a natural number is a token or byte limit, and a list of bytes is text.
+names, a natural number is a token or byte limit, and text is a list of
+characters, each taking some number of bytes.
 The promises are that an explicit non-zero override wins, that known models
 derive their published limits, that unknown models fall back to the default,
-and that truncation never returns more bytes than the chosen limit.
+and that truncation sends whole characters, from the start, never more bytes
+than the chosen limit, and the whole text when it fits.
 -/
 
 namespace EmbeddingInputLimit
@@ -51,10 +53,21 @@ def resolve (provider model : String) (override : Option Nat) : Nat :=
   -- Without an override, use the compiled model value or the default.
   | none => (knownLimit provider model).getD defaultLimit
 
--- Send only the first `limit` bytes of the input.
-def truncate (limit : Nat) (text : List UInt8) : List UInt8 :=
-  -- Taking a prefix cannot add bytes.
-  text.take limit
+-- The bytes a list of characters takes, each character `size` bytes.
+def bytes {α : Type} (size : α → Nat) : List α → Nat
+  -- No characters take no bytes.
+  | [] => 0
+  -- A character's bytes plus the rest's.
+  | c :: cs => size c + bytes size cs
+
+-- Send the longest run of whole characters, from the start, whose bytes fit
+-- in `limit`: a character that would cross the limit, and all after it, stay
+-- behind, so a multibyte character is never split.
+def truncate {α : Type} (size : α → Nat) (limit : Nat) : List α → List α
+  -- Nothing left to send.
+  | [] => []
+  -- Keep the next character if it fits, with the budget it leaves.
+  | c :: cs => if size c ≤ limit then c :: truncate size (limit - size c) cs else []
 
 -- A chunk is no wider than its configured width or the model's limit.
 def chunkWidth (configured limit : Nat) : Nat :=
@@ -87,16 +100,43 @@ theorem unknown_model_uses_default :
   simp [resolve, knownLimit, defaultLimit]
 
 -- Promise: truncation returns no more bytes than the chosen limit.
-theorem truncate_bounded (limit : Nat) (text : List UInt8) :
-    (truncate limit text).length ≤ limit := by
-  -- `List.take` returns at most the requested number of elements.
-  simpa [truncate] using Nat.min_le_left limit text.length
+theorem truncate_bounded {α : Type} (size : α → Nat) :
+    ∀ (limit : Nat) (text : List α), bytes size (truncate size limit text) ≤ limit
+  -- Nothing sent takes no bytes.
+  | limit, [] => by simp [truncate, bytes]
+  -- A kept character spends its bytes; the rest fit in what is left.
+  | limit, c :: cs => by
+    unfold truncate
+    split
+    · have rest := truncate_bounded size (limit - size c) cs
+      simp only [bytes]
+      omega
+    · simp [bytes]
 
--- Promise: truncation returns a prefix of the original text.
-theorem truncate_is_prefix (limit : Nat) (text : List UInt8) :
-    ∃ suffix, truncate limit text ++ suffix = text := by
-  -- `List.take` and `List.drop` split the list at the same point.
-  exact ⟨text.drop limit, List.take_append_drop limit text⟩
+-- Promise: truncation returns a prefix of the original text, in whole characters.
+theorem truncate_is_prefix {α : Type} (size : α → Nat) :
+    ∀ (limit : Nat) (text : List α), ∃ suffix, truncate size limit text ++ suffix = text
+  -- The empty text is its own prefix.
+  | limit, [] => ⟨[], by simp [truncate]⟩
+  -- Either the character is kept and the rest is a prefix, or nothing is kept.
+  | limit, c :: cs => by
+    unfold truncate
+    split
+    · obtain ⟨suffix, h⟩ := truncate_is_prefix size (limit - size c) cs
+      exact ⟨suffix, by simp [h]⟩
+    · exact ⟨c :: cs, by simp⟩
+
+-- Promise: a text that fits is sent whole.
+theorem fitting_text_is_whole {α : Type} (size : α → Nat) :
+    ∀ (limit : Nat) (text : List α), bytes size text ≤ limit → truncate size limit text = text
+  -- The empty text is sent as it is.
+  | limit, [], _ => by simp [truncate]
+  -- Each character fits in what the ones before it left.
+  | limit, c :: cs, h => by
+    simp only [bytes] at h
+    unfold truncate
+    rw [if_pos (by omega)]
+    rw [fitting_text_is_whole size (limit - size c) cs (by omega)]
 
 -- Promise: an accepted chunk width never exceeds the model's limit.
 theorem accepted_chunk_width_respects_limit (configured limit width : Nat)
