@@ -73,25 +73,28 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         // A removal and an add for one peer are ordered by the peerstore
-        // incarnation they commit. An add committed while a removal is still
-        // applying stays on disk; an older live snapshot cannot overwrite it.
+        // incarnation they commit, whichever applies live last. An add
+        // committed while a removal is still applying stays on disk; an older
+        // live snapshot, an add older than a removal that deleted the peer,
+        // and an older removal of an add's capabilities change nothing.
         family: "B3 filtered replication",
-        name: "INV_AddStaysOnDisk / INV_MemoryMatchesDisk: a later replicator add survives a concurrent removal",
+        name: "INV_AddStaysOnDisk / INV_MemoryMatchesDisk / INV_CapsFollowLive: the replicator change committed last decides the live entry, the stored record and the replay capabilities",
         axis: Tla,
-        anchor: "crates/surfaces/p2p-adapter/src/libp2p.rs, iroh.rs, pinc.rs remove_replicator/add_replicator; crates/engine/storage/src/stores/peerstore.rs RemoveReplicatorAttempt; crates/database/p2p/src/bitswap/registry.rs ReplicatorRegistry::set_replicator_info_at, remove_peer_at",
-        model_ref: "MC_ReplicatorRemoveAdd_{Green,Red_MemoryFirst,Red_Unfenced}.cfg",
+        anchor: "crates/surfaces/p2p-adapter/src/pinc.rs remove_replicator, add_replicator; crates/engine/storage/src/stores/peerstore.rs remove_replicator_collections; crates/database/p2p/src/access/registry.rs ReplicatorRegistry::set_replicator_info_at, remove_peer_at; crates/database/p2p/src/explicit_replay.rs ExplicitReplayCapabilityCache::replace_at, clear_at; crates/database/pinc/src/transport.rs set_replicator_info_at",
+        model_ref: "MC_ReplicatorRemoveAdd_{Green,Red_MemoryFirst,Red_Unfenced,Red_NoWatermark,Red_CapsUnfenced}.cfg",
         tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/net/simple/replicator/remove_race.rs an_add_that_returns_after_a_removal_stays_in_the_restored_record",
+        bound_by: "tools/integration-test/tests/testo/net/simple/replicator/remove_race.rs an_add_committed_after_a_removal_stays_live_and_stored, a_removal_committed_after_an_add_leaves_no_replicator; crates/database/p2p/src/explicit_replay.rs a_removal_older_than_an_add_leaves_the_capabilities_it_cached",
     },
     Property {
-        // The registry applies the newest durable generation, and narrowing a
-        // replicator removes only the collections named by the removal.
+        // The registry applies the newest durable generation, remembers a
+        // full removal's, and narrowing a replicator removes only the
+        // collections named by the removal.
         family: "B3 filtered replication",
-        name: "newer_snapshot_wins / stale_snapshot_is_ignored / removed_collection_is_gone / unrequested_collection_survives / add_after_remove_survives_stale_apply",
+        name: "newer_snapshot_wins / stale_snapshot_is_ignored / older_add_after_full_removal_stays_removed / add_after_remove_survives_stale_apply / removed_collection_is_gone / unrequested_collection_survives",
         axis: Lean,
-        anchor: "crates/database/p2p/src/bitswap/registry.rs ReplicatorRegistry::set_replicator_info_at, remove_peer_at; crates/surfaces/p2p-adapter/src/transport_doc_pusher.rs remove_persisted_replicator_collections",
+        anchor: "crates/database/p2p/src/access/registry.rs ReplicatorRegistry::set_replicator_info_at, remove_peer_at; crates/surfaces/p2p-adapter/src/replicator_persist.rs narrowed, removal_rewrite",
         model_ref: "ReplicatorRemoveAdd (lake build)",
         tiers: &[Boundary],
-        bound_by: "crates/database/p2p/src/bitswap/registry.rs a_stale_replicator_snapshot_cannot_overwrite_a_newer_one; crates/engine/storage/src/stores/peerstore_tests.rs replicator_removal_returns_the_record_its_transaction_wrote",
+        bound_by: "crates/database/p2p/src/access/registry.rs a_stale_replicator_snapshot_cannot_overwrite_a_newer_one, an_add_older_than_a_full_removal_does_not_restore_the_peer; crates/engine/storage/src/stores/peerstore_tests.rs replicator_removal_returns_the_record_its_transaction_wrote",
     },
 ];

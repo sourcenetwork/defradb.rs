@@ -40,9 +40,10 @@
 \*     chunk collection at install), resolve_collections_for_remove, remove_replicator
 \*   crates/surfaces/p2p-adapter/src/lib.rs  set_chunk_sources, pair_chunk_sources (keeps a
 \*     stored pair whose lookup fails, and fails with none), collections_to_remove
-\*   crates/surfaces/p2p-adapter/src/replicator_persist.rs  narrow (one transaction reads
-\*     and rewrites the record on disk, only drops what the removal removed, and leaves
-\*     an unreadable record as it is)
+\*   crates/surfaces/p2p-adapter/src/replicator_persist.rs  removal_rewrite, run by
+\*     crates/engine/storage/src/stores/peerstore.rs  remove_replicator_collections (one
+\*     transaction reads and rewrites the record on disk, only drops what the removal
+\*     removed, and leaves an unreadable record as it is)
 \*   crates/surfaces/p2p-adapter/src/transport_doc_pusher.rs  retry_doc (an unreadable
 \*     record sends nothing)
 \*   crates/database/db/src/merge/push_docs.rs  retry_doc (a removed collection sends nothing)
@@ -51,8 +52,9 @@
 \*   crates/database/p2p/src/replicator.rs  ReplicatorInfo::admission, remove_collection,
 \*     retain_chunk_sources
 \* A removal that leaves nothing deletes both records in one step here. The
-\* code changes memory first, and an add of the same peer can land before the
-\* delete on disk; that race is #3599.
+\* code writes disk first and applies memory later under the removal's
+\* incarnation, so an add of the same peer in between is kept in both;
+\* ReplicatorRemoveAdd.tla models that ordering.
 \* Finite sets are all this model needs.
 EXTENDS FiniteSets, Naturals
 
