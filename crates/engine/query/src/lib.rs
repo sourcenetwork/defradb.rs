@@ -61,8 +61,8 @@ pub use executor::{FilterOrigin, QueryExecutor, QueryRequest, QueryResponse, Que
 pub use fetcher::{CollectionProvider, StaticCollectionProvider};
 pub use limits::{
     max_fragment_nesting_for_stack, query_thread_stack_bytes, FragmentNestingError, QueryLimits,
-    DEFAULT_MAX_FILTER_DEPTH, DEFAULT_MAX_FRAGMENT_NESTING, DEFAULT_MAX_QUERY_DEPTH,
-    DEFAULT_MAX_QUERY_WIDTH,
+    DEFAULT_MAX_FILTER_DEPTH, DEFAULT_MAX_FRAGMENT_NESTING, DEFAULT_MAX_JOIN_ROWS,
+    DEFAULT_MAX_QUERY_DEPTH, DEFAULT_MAX_QUERY_WIDTH,
 };
 pub use mapper::{Filter, Mutation, MutationType, Select};
 pub use mutator::{

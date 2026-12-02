@@ -130,7 +130,10 @@ impl Planner {
                 child_limit,
                 child_offset,
                 output_index,
-                max_rows: crate::plan::MAX_GENERAL_JOIN_ROWS,
+                max_rows: match self.query_limits.max_join_rows {
+                    0 => usize::MAX,
+                    rows => rows,
+                },
             },
         )))
     }

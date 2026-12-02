@@ -59,6 +59,7 @@ impl Node {
             max_query_width: config.api.query_max_width,
             max_filter_depth: config.api.query_max_filter_depth,
             max_fragment_nesting: config.api.query_max_fragment_nesting,
+            max_join_rows: config.api.query_max_join_rows,
         };
 
         let server_config = defra_http::ServerConfig {

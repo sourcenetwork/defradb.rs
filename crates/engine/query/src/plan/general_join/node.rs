@@ -6,9 +6,6 @@ use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::planner::{Doc, ExecInfo, PlanNode};
 
-/// The most target documents one general join may index.
-pub(crate) const MAX_CACHE_ENTRIES: usize = 1_000_000;
-
 /// The fields and page that define one general join.
 pub(crate) struct GeneralJoinFields {
     pub(crate) parent_field_indices: Vec<usize>,
