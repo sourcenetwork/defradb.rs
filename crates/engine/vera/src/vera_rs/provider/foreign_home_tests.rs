@@ -213,3 +213,136 @@ async fn a_home_on_the_configured_history_is_read_at_each_new_revision() {
     assert_eq!(fixture.home.evidence.load(Ordering::SeqCst), 2);
     assert_eq!(fixture.spans(), vec![(0, 2), (2, 3)]);
 }
+
+/// The blocks at heights `0..=steps.len()` of one history, each above the
+/// genesis in the term and finalized at the time its step names.
+fn history_of(deployment: &TestDeployment, genesis_root: u8, steps: &[(u64, u64)]) -> Vec<Block> {
+    let mut blocks = vec![deployment.block(0, B256::ZERO, 0, B256::repeat_byte(genesis_root))];
+    for (index, &(term, timestamp)) in steps.iter().enumerate() {
+        let parent = &blocks[blocks.len() - 1];
+        let mut next = deployment.child(parent, term, B256::repeat_byte(0x11 + index as u8));
+        next.timestamp = timestamp;
+        blocks.push(next);
+    }
+    blocks
+}
+
+impl Fixture {
+    /// Runs [`ForeignProvider::read`] with a read answered at `revision`,
+    /// counting how often it was asked.
+    async fn read_at(&self, revision: Revision) -> (Result<u8, ProviderError>, usize) {
+        let asked = AtomicUsize::new(0);
+        let outcome = self
+            .provider
+            .read("probe", || {
+                asked.fetch_add(1, Ordering::SeqCst);
+                async move { Ok::<_, ReadError>((7u8, revision)) }
+            })
+            .await;
+        (outcome, asked.load(Ordering::SeqCst))
+    }
+}
+
+fn revision_of(block: &Block) -> Revision {
+    Revision {
+        height: block.height,
+        root: block.module_state_root,
+    }
+}
+
+/// An answer counts at the revision it was answered at, not at the head: a
+/// read answered at a revision of another history under the same key, while
+/// the head stays on the configured one, never counts.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.foreign_policy")]
+async fn an_answer_at_another_historys_revision_never_counts() {
+    let deployment = TestDeployment::new(7);
+    let fresh = now();
+    let configured = history_of(&deployment, 0x0a, &[(0, fresh); 3]);
+    let other = history_of(&deployment, 0x0b, &[(0, fresh), (0, fresh), (0, fresh)])
+        .into_iter()
+        .map(|mut block| {
+            block.module_state_root = B256::repeat_byte(0x7f);
+            block
+        })
+        .collect::<Vec<_>>();
+    let genesis = configured[0].clone();
+    let fixture = Fixture::new(configured.clone(), None, &genesis).await;
+    fixture.reach(3).await;
+
+    let (head, _) = fixture.read_at(revision_of(&configured[3])).await;
+    assert_eq!(head.expect("the head's own revision counts"), 7);
+    let (outcome, _) = fixture.read_at(revision_of(&other[2])).await;
+    assert!(
+        matches!(
+            outcome,
+            Err(ProviderError::Unavailable(_) | ProviderError::Config(_))
+        ),
+        "{outcome:?}"
+    );
+}
+
+/// An answer at a revision of another term than the one the light client
+/// holds is overtaken: asked again, at most `TERM_ATTEMPTS` times, and never
+/// counted.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.foreign_policy")]
+async fn an_answer_in_another_term_is_asked_again_and_never_counts() {
+    let deployment = TestDeployment::new(7);
+    let fresh = now();
+    let configured = history_of(&deployment, 0x0a, &[(0, fresh), (1, fresh), (1, fresh)]);
+    let genesis = configured[0].clone();
+    let fixture = Fixture::new(configured.clone(), None, &genesis).await;
+    fixture.reach(1).await;
+
+    let (outcome, asked) = fixture.read_at(revision_of(&configured[2])).await;
+    assert!(
+        matches!(outcome, Err(ProviderError::ProofsOvertaken(_))),
+        "{outcome:?}"
+    );
+    assert_eq!(asked, TERM_ATTEMPTS);
+}
+
+/// An answer at a revision older than the freshness bound is unavailable,
+/// even below a fresh head.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.foreign_policy")]
+async fn an_answer_at_a_stale_revision_is_unavailable() {
+    let deployment = TestDeployment::new(7);
+    let fresh = now();
+    let stale = fresh - 3_600;
+    let configured = history_of(&deployment, 0x0a, &[(0, stale), (0, stale), (0, fresh)]);
+    let genesis = configured[0].clone();
+    let fixture = Fixture::new(configured.clone(), None, &genesis).await;
+    fixture.reach(3).await;
+
+    let (outcome, _) = fixture.read_at(revision_of(&configured[2])).await;
+    assert!(
+        matches!(&outcome, Err(ProviderError::Unavailable(message)) if message.contains("freshness")),
+        "{outcome:?}"
+    );
+}
+
+/// The observer proves a head once it is `ANCHOR_STRIDE` above the newest
+/// proven revision, with no read asking for it, so a route nobody reads
+/// from stays within the home's retained history.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.foreign_policy")]
+async fn the_observer_keeps_an_unread_home_provable() {
+    let deployment = TestDeployment::new(7);
+    let height = super::observer::ANCHOR_STRIDE as usize + 1;
+    let configured = history_of(&deployment, 0x0a, &vec![(0, now()); height]);
+    let genesis = configured[0].clone();
+    let fixture = Fixture::new(configured, None, &genesis).await;
+    fixture.reach(height).await;
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while fixture.provider.lineage.newest().await < height as u64 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the observer never proved the head"
+        );
+        nuclei::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(fixture.home.evidence.load(Ordering::SeqCst), 0);
+}

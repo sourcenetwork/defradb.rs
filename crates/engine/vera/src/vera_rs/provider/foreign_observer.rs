@@ -15,7 +15,11 @@ use super::{HomeStateListener, DIFFERS, MATCHES, UNCHECKED};
 /// How far the home's head may move above the newest proven revision before
 /// the observer proves it: well inside the history a home retains and the
 /// span of one ancestry proof, so a home nobody reads from stays provable.
+#[cfg(not(test))]
 const ANCHOR_STRIDE: u64 = 1_024;
+/// Test-sized, so a test drives the observer past it.
+#[cfg(test)]
+pub(super) const ANCHOR_STRIDE: u64 = 4;
 
 /// What the observer of one home follows and keeps.
 pub(super) struct Observed {
