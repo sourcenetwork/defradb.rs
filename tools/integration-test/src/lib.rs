@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+mod action_gate;
 pub mod actions;
 mod cli_command;
 mod client_type;

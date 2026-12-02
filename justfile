@@ -90,7 +90,7 @@ _sha256 file:
 # Install core development tools. Browser tools install best-effort: the
 # browser suites name what they need when it is missing.
 [group('setup')]
-setup: setup-rust setup-jq setup-cargo-tools setup-protoc setup-go setup-go-defradb setup-jdk setup-lean setup-tla setup-browser
+setup: setup-rust setup-jq setup-cargo-tools setup-protoc setup-go setup-go-action-gate setup-go-defradb setup-jdk setup-lean setup-tla setup-browser
     @echo
     @just doctor
 
@@ -422,6 +422,11 @@ setup-go-defradb:
     mv "$tmp/defradb" "$bin"
     "$bin" version --format json
     echo "go defradb: $bin"
+
+[doc("Build the Go fixture for action-listing scenarios at the pinned baseline.")]
+[group('setup')]
+setup-go-action-gate:
+    bash tools/integration-test/go-action-gate/build.sh target/go/defradb-action-gate
 
 # A JDK, required by TLC. proofs/README.md asks for Java 11+; Temurin 21 is LTS.
 [doc("A Temurin JDK, required by TLC.")]

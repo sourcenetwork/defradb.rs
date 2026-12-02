@@ -125,12 +125,14 @@ pub use config::PincConfig;
 #[cfg(feature = "p2p")]
 pub use config::SyncTuning;
 pub use config::{
-    CommitGateHandle, DocumentAcpConfig, IndexBuildGateHandle, NodeConfig, NodeSigning,
-    Persistence, ReplicationFilterHandle, SigningKey, TransportConfig,
+    ActionStartGateHandle, CommitGateHandle, DocumentAcpConfig, IndexBuildGateHandle, NodeConfig,
+    NodeSigning, Persistence, ReplicationFilterHandle, SigningKey, TransportConfig,
 };
 /// The hook [`NodeBuilder::with_index_build_gate`] takes.
 pub use db::index::build_gate::{GateWait, IndexBuildGate};
 pub use db::merge::{ReplicaOwnership, ReplicaRegistration};
+/// The hook [`NodeBuilder::with_action_start_gate`] takes.
+pub use db::{ActionStartGate, ActionStartWait};
 pub use db::{CommitGate, CommitWait};
 #[cfg(feature = "managed-p2p")]
 pub use defra_p2p_adapter::{
