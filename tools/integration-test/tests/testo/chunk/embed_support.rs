@@ -4,6 +4,7 @@
 use integration_test::actions::{
     embedding_of, Actions, AddCollection, EmbeddingModel, Request, EMBEDDING_CAPTURE,
 };
+use integration_test::m;
 use integration_test::scenario::{Common, Text};
 use serde_json::{json, Value};
 
@@ -103,4 +104,28 @@ pub fn chunks_have_vectors(chunks: &[String], node: Option<&str>) -> Actions {
         ..Default::default()
     }
     .into()
+}
+
+/// Matches the chunk scan under an explained similarity query's source join.
+pub fn source_scan(doc_fetches: u64, field_fetches: u64, index_fetches: u64) -> Value {
+    let metrics = m::object(json!({
+        "docFetches": doc_fetches,
+        "fieldFetches": field_fetches,
+        "indexFetches": index_fetches,
+    }));
+    let operation = [
+        "scanNode",
+        "root",
+        "typeJoinOne",
+        "typeIndexJoin",
+        "selectNode",
+        "permissionFilterNode",
+        "similarityNode",
+        "orderNode",
+        "limitNode",
+        "selectTopNode",
+    ]
+    .into_iter()
+    .fold(metrics, |child, key| m::object(json!({key: child})));
+    json!({"explain": m::object(json!({"executionSuccess": true, "operationNode": [operation]}))})
 }

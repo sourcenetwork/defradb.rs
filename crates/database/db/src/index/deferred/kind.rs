@@ -151,11 +151,13 @@ impl<S> DB<S>
 where
     S: Store + 'static,
 {
-    /// Drains every deferred index until nothing is owed but the documents
-    /// that fail, which stay owed. Each index drains on its own, so one that
-    /// fails does not stop the others; the first failure is returned.
+    /// Drains every deferred index, vector indexes included, until nothing is
+    /// owed but what fails, which stays owed. Each index drains on its own, so
+    /// one that fails does not stop the others; the first failure is returned.
     pub async fn drain_deferred_indexes(&self) -> Result<()> {
-        drain_all(self, Arc::new(DeferredIndex)).await
+        let entries = drain_all(self, Arc::new(DeferredIndex)).await;
+        let vectors = self.drain_deferred_vectors().await;
+        entries.and(vectors)
     }
 }
 

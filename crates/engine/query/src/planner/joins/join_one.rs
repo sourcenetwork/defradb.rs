@@ -163,8 +163,10 @@ impl Planner {
         // Check if we should invert the join so the indexed child scan
         // drives iteration. Go uses this both for relation ordering and
         // for one-to-one relation filters on indexed child fields.
-        let should_invert_for_child_index = (parent_order_for_child.is_some()
-            || relation_filter.is_some())
+        let scoped_chunk_scan =
+            relation_field_name == schema::CHUNK_SOURCE_FIELD && plan.accepts_chunk_source_ids();
+        let should_invert_for_child_index = !scoped_chunk_scan
+            && (parent_order_for_child.is_some() || relation_filter.is_some())
             && child_uses_index
             && !((select.exhaustive || ancestor_exhaustive)
                 && depth > 0

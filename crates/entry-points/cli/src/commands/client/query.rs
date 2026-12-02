@@ -42,9 +42,11 @@ impl QueryArgs {
         let response = client.graphql(&query, variables, ctx.tx_id.clone()).await?;
 
         println!("{}", printed(&response)?);
-        match response.has_errors() {
-            true => Err(Error::Server(response.error_message())),
-            false => Ok(()),
+        // A failed mutation's errors carry its commit outcome, which names
+        // the exit status (`defra.txn.commit_outcome.cli_exit`).
+        match response.error() {
+            Some(error) => Err(error),
+            None => Ok(()),
         }
     }
 

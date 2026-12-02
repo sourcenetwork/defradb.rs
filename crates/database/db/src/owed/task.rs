@@ -157,7 +157,10 @@ where
 {
     /// Every kind of owed work this database does.
     pub(crate) fn owed_kinds(&self) -> Vec<Box<dyn Drive<S>>> {
-        vec![crate::index::deferred::kind()]
+        vec![
+            crate::index::deferred::kind(),
+            crate::index::vector::pending::kind(),
+        ]
     }
 
     /// How each kind of owed work stands now.

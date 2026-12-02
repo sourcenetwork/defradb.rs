@@ -118,6 +118,12 @@ pub struct CompositeMergeState {
     pub(crate) active_result: bool,
 }
 
+impl CompositeMergeState {
+    pub(super) fn is_encrypted(&self, block: &Block) -> bool {
+        block.encryption.is_some() || !self.linked_encryption_cids.is_empty()
+    }
+}
+
 pub(super) enum CompositeMergePreparation {
     Ready(Option<Box<Collection>>, ReplicaStep),
     Complete(MergeOutcome),

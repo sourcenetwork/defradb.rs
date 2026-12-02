@@ -943,6 +943,15 @@ impl<S: Store> DB<S> {
     /// committed.
     pub fn evict_index_caches(&self, collection_short_id: u32, index_id: u32) {
         self.vector_codes.evict(collection_short_id, index_id);
+        self.owed
+            .requests
+            .backlogs()
+            .forget(collection_short_id, index_id);
+    }
+
+    /// The pending counts of this database's deferred vector indexes.
+    pub fn vector_backlogs(&self) -> &crate::index::vector::pending::Backlogs {
+        self.owed.requests.backlogs()
     }
 
     /// Execute a function within a transaction.

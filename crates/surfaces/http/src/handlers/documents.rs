@@ -65,7 +65,10 @@ pub async fn get_document(
     }
 }
 
-/// A document write's refusal, with Go's status for it and its text unchanged.
+/// A document write's refusal, with Go's status for it and its text
+/// unchanged. A failure whose commit decided its outcome keeps its kind's
+/// status and code beside that outcome, so a full store at commit answers
+/// 507 `STORAGE_FULL` with `indeterminate` (`defra.txn.commit_outcome`).
 fn refused(error: documents::Error) -> HttpError {
     let message = error.to_string();
     match error {
@@ -79,9 +82,13 @@ fn refused(error: documents::Error) -> HttpError {
         documents::Error::Backend(_) => http_error_from_backend_message(message),
         documents::Error::AlreadyExists(_) => HttpError::DocumentAlreadyExists(message),
         documents::Error::Deleted(_) => HttpError::DocumentDeleted(message),
+        documents::Error::Commit(error, outcome) => refused(*error).with_commit_outcome(outcome),
     }
 }
 
+/// A write refusal: the status its kind names, with the class its commit
+/// carried when the error came from one
+/// (`defra.txn.commit_outcome`).
 fn write_refused(error: documents::Error) -> HttpError {
     let known_aborted = error.is_known_aborted();
     let error = refused(error);
@@ -291,6 +298,7 @@ pub async fn update_documents_with_filter(
 #[cfg(test)]
 mod tests {
     use super::{refused, signing_choice, write_refused, HttpError};
+    use defra_core::CommitOutcome;
     use query::documents;
 
     #[test]
@@ -330,7 +338,59 @@ mod tests {
     #[test]
     fn an_unclassified_backend_failure_has_no_outcome() {
         let error = write_refused(documents::Error::Backend("commit failed".into()));
-        assert!(!matches!(error, HttpError::WriteAborted(_)), "{error:?}");
+        assert!(!matches!(error, HttpError::Commit(_, _)), "{error:?}");
+    }
+
+    #[test]
+    fn a_carried_outcome_decides_the_marked_class() {
+        let aborted = write_refused(documents::Error::Commit(
+            Box::new(documents::Error::Backend("conflict".into())),
+            CommitOutcome::NotCommitted,
+        ));
+        assert!(
+            matches!(aborted, HttpError::Commit(_, CommitOutcome::NotCommitted)),
+            "{aborted:?}"
+        );
+        let unknown = write_refused(documents::Error::Commit(
+            Box::new(documents::Error::Backend("disk failed".into())),
+            CommitOutcome::Indeterminate,
+        ));
+        assert!(
+            matches!(unknown, HttpError::Commit(_, CommitOutcome::Indeterminate)),
+            "{unknown:?}"
+        );
+    }
+
+    /// A full store at commit keeps its 507 and `STORAGE_FULL` beside the
+    /// `indeterminate` its commit carried
+    /// (`defra.txn.commit_outcome.indeterminate`).
+    #[test]
+    fn a_storage_full_commit_keeps_its_status_code_and_outcome() {
+        let error = write_refused(documents::Error::Commit(
+            Box::new(documents::Error::StorageFull(
+                "injected full storage".into(),
+            )),
+            CommitOutcome::Indeterminate,
+        ));
+        let response = axum::response::IntoResponse::into_response(error);
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::INSUFFICIENT_STORAGE
+        );
+        let body = workers::block_on(async {
+            axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap()
+        })
+        .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body["code"],
+            query::executor::STORAGE_FULL_ERROR_CODE,
+            "{body}"
+        );
+        assert_eq!(body["outcome"], "indeterminate", "{body}");
+        assert_eq!(body["error"], "injected full storage", "{body}");
     }
 
     #[test]

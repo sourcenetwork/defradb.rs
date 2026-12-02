@@ -22,6 +22,7 @@ pub mod scenario;
 pub mod shared_vera;
 mod stub_embedder;
 pub mod test_case;
+mod truncate_validator;
 pub mod wasm_lens;
 
 pub use cli_command::cli_command;

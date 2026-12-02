@@ -103,6 +103,20 @@ fn group_by_indexed_fk_with_fk_filter() -> Request {
     }
 }
 
+fn group_with_joined_parent() -> Request {
+    Request {
+        request: Text::concat([
+            Text::from(r#"query { Bar(groupBy: [_fooID], filter: {_fooID: {_eq: ""#),
+            Text::reference("alice"),
+            Text::from(r#""}}) { foo { _docID } SUM(GROUP: {field: points}) } }"#),
+        ]),
+        expected_data: json!({
+            "Bar": [{ "foo": { "_docID": m::r("alice") }, "SUM": 30 }],
+        }),
+        ..Default::default()
+    }
+}
+
 #[test]
 #[mantra_macros::req_test("defra.index.relation.aggregate")]
 fn group_by_indexed_fk_with_fk_filter_sums_the_group() {
@@ -122,18 +136,20 @@ fn group_by_indexed_fk_with_fk_filter_sums_the_group() {
         }
         .into(),
     );
+    test.actions.push(group_with_joined_parent().into());
     test.execute();
 }
 
 #[test]
 #[mantra_macros::req_test("defra.index.relation.aggregate")]
 fn group_by_unindexed_fk_with_fk_filter_sums_the_group() {
-    scenario(
+    let mut test = scenario(
         integration_test::scenario_id!(),
         PLAIN_SDL,
         group_by_indexed_fk_with_fk_filter(),
-    )
-    .execute();
+    );
+    test.actions.push(group_with_joined_parent().into());
+    test.execute();
 }
 
 fn group_by_fk_with_related_filter() -> Request {

@@ -168,3 +168,30 @@ fn only_none_without_index_matches() {
     )
     .execute();
 }
+
+fn first_and_none_with_empty_array(id: &'static str, sdl: &str) {
+    let mut test = scenario(id, sdl, Vec::new());
+    test.actions.push(add_user("Empty", 30, &[]).into());
+    test.actions.push(
+        Request {
+            request: FIRST_AND_NONE.into(),
+            expected_data: json!({ "User": [{ "name": "Shahzad" }, { "name": "Empty" }] }),
+            common: unordered_users(),
+            ..Default::default()
+        }
+        .into(),
+    );
+    test.execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.query.composite-none")]
+fn composite_index_none_includes_the_empty_array() {
+    first_and_none_with_empty_array(integration_test::scenario_id!(), INDEXED_SDL);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.query.composite-none")]
+fn none_without_an_index_includes_the_empty_array() {
+    first_and_none_with_empty_array(integration_test::scenario_id!(), PLAIN_SDL);
+}
