@@ -72,7 +72,8 @@ impl Bitmap {
             end = end.max(*self.ranges[last].end());
             last += 1;
         }
-        self.ranges.splice(first..last, [start..=end]);
+        self.ranges
+            .splice(first..last, std::iter::once(start..=end));
     }
 
     /// Number of IDs in the set.
