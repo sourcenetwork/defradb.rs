@@ -247,8 +247,15 @@ where
         let Some(version_id) = request.context.collection_version() else {
             return Ok(false);
         };
-        let version = self
-            .collection_provider
+        let provider = if turn.is_readonly() {
+            turn.context()
+                .map_err(|error| QueryResponse::error(error.to_string()))?
+                .collection_provider()
+                .unwrap_or_else(|| self.collection_provider.clone())
+        } else {
+            self.collection_provider.clone()
+        };
+        let version = provider
             .get_collection_by_version_id(version_id)
             .await
             .map_err(|error| QueryResponse::error(error.to_string()))?
@@ -455,13 +462,14 @@ where
                     }
                     let fetcher = txn_ctx.doc_fetcher();
                     if let Some(explain_type) = explain {
-                        this.with_collection_provider(txn_provider)
-                            .explain_query_with_identity_and_vars(
+                        scoped_runner
+                            .explain_query_with_fetcher(
                                 &request.query,
                                 identity,
                                 explain_type,
                                 variables.as_ref(),
                                 &mut warnings,
+                                fetcher.as_ref(),
                             )
                             .await
                     } else {
