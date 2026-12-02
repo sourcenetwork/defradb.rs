@@ -17,7 +17,7 @@ mod resolve;
 mod select;
 pub(crate) use select::select;
 mod truncate;
-mod version;
+pub(crate) mod version;
 pub(crate) use version::{
     registered_collection_names, registered_name_for_collection, DeletedVersion,
 };

@@ -4,16 +4,18 @@
 \* The client can also try a patch that rolls back before the second branch.
 \* Rust: definition/patch/store.rs store_new_version and txn/mod.rs
 \* DbTxn::set_statement_savepoint and DbTxn::rollback_statement_savepoint.
-\* A delete and recreation in one transaction publish in statement order.
-\* Rust: collection/ops/version.rs delete_collection_version_with_txn
-\* and txn/registry/schemas.rs add_collection.
+\* A delete and recreation in one transaction remain visible whether deletion
+\* publishes before or after creation. The survivor check keeps a current head
+\* when another version of its collection is still present.
+\* Rust: collection/ops/version.rs delete_collection_version_with_txn and
+\* txn/registry/collections.rs delete_collections_in_txn_as.
 \* Deleting an inactive branch restores the surviving head for the next patch.
 \* Renaming a definition keeps its registered lookup key before and after commit.
 \* Rust: definition/patch/store.rs store_new_version and txn/mod.rs
 \* DbTxn::cache_collection_named.
 EXTENDS Naturals
 \* These switches let the checks simulate reading the wrong head or keeping a failed patch.
-CONSTANTS PreferLocal, RestoreHeads, OrderedDeletion, RefreshLocal, RefreshCommitted, RegisteredLookup
+CONSTANTS PreferLocal, RestoreHeads, OrderedDeletion, RefreshLocal, RefreshCommitted, RegisteredLookup, KeepSurvivingHead, CheckSurvivors, SurvivorAfterCreate
 \* A pair holds the latest head and its priority. Zero is the original head.
 NodeHead == <<0, 1>>
 \* The first patch creates head 1 at priority 2 in either execution.
@@ -50,10 +52,11 @@ DeleteCollection == /\ step = "start" /\ step' = "deleted"
                     /\ UNCHANGED <<localHead, savedHead, secondInputs, forbidden, committedHead, lookupKey>>
 RecreateCollection == /\ step = "deleted" /\ step' = "recreated"
                       /\ UNCHANGED <<localHead, savedHead, secondInputs, forbidden, committedHead, lookupKey>>
-\* Deletion forbids the ID. It can run immediately, or after a creation published early.
+\* Deletion forbids the ID unless the durable version set already holds the recreation.
+DurableRecreated == step = "recreated" \/ (SurvivorAfterCreate /\ step = "create published")
 PublishDelete == /\ step \in {"recreated", "create published"}
                  /\ step' = IF step = "recreated" THEN "delete published" ELSE "published"
-                 /\ forbidden' = TRUE
+                 /\ forbidden' = IF CheckSurvivors /\ DurableRecreated THEN FALSE ELSE TRUE
                  /\ UNCHANGED <<localHead, savedHead, secondInputs, committedHead, lookupKey>>
 \* Creation clears the mark. The order guard makes it wait for deletion.
 PublishCreate == /\ step = "delete published" \/ (~OrderedDeletion /\ step = "recreated")
@@ -70,12 +73,20 @@ DeleteBranch == /\ step \in {"first", "branch committed"} /\ step' = "branch del
                 /\ committedHead' = IF step = "branch committed" /\ RefreshCommitted
                                      THEN NodeHead ELSE committedHead
                 /\ UNCHANGED <<savedHead, secondInputs, forbidden, lookupKey>>
+\* Deleting an older branch leaves the newer current head in place when that head survives.
+DeleteOlderBranch == /\ step = "first" /\ step' = "older branch deleted"
+                     /\ localHead' = IF KeepSurvivingHead THEN <<localHead[1], 1>> ELSE NodeHead
+                     /\ UNCHANGED <<savedHead, secondInputs, forbidden, committedHead, lookupKey>>
 \* Read the cached head for the execution that performed the deletion.
 HeadAfterDelete == IF localHead # <<>> THEN localHead ELSE committedHead
 \* A patch after deletion uses the surviving head and increments its height.
 PatchAfterDelete == /\ step = "branch deleted" /\ step' = "patched after delete"
                     /\ secondInputs' = <<HeadAfterDelete[1], HeadAfterDelete[2] + 1>>
                     /\ UNCHANGED <<localHead, committedHead, savedHead, forbidden, lookupKey>>
+\* A patch after deleting an older branch hashes the surviving newer head.
+PatchAfterOlderDelete == /\ step = "older branch deleted" /\ step' = "patched after older delete"
+                         /\ secondInputs' = <<localHead[1], localHead[2] + 1>>
+                         /\ UNCHANGED <<localHead, committedHead, savedHead, forbidden, lookupKey>>
 \* The renamed definition is staged under the registered key.
 StageRename == /\ step = "start" /\ step' = "rename staged"
                /\ lookupKey' = IF RegisteredLookup THEN "old" ELSE "new"
@@ -87,7 +98,8 @@ PublishRename == /\ step = "rename staged" /\ step' = "rename published"
 \* Pick a branch sequence or the delete-and-recreate sequence.
 Next == FirstPatch \/ TryPatch \/ Rollback \/ SecondPatch
         \/ DeleteCollection \/ RecreateCollection \/ PublishDelete \/ PublishCreate
-        \/ CommitBranch \/ DeleteBranch \/ PatchAfterDelete \/ StageRename \/ PublishRename
+        \/ CommitBranch \/ DeleteBranch \/ DeleteOlderBranch \/ PatchAfterDelete
+        \/ PatchAfterOlderDelete \/ StageRename \/ PublishRename
 \* Start at the original version and allow any of the client steps.
 Spec == Init /\ [][Next]_vars
 \* A rollback leaves the head and priority from the first patch in place.
@@ -100,6 +112,10 @@ INV_RecreatedVisible == step = "published" => ~forbidden
 INV_DeletedBranchHead == step = "branch deleted" => HeadAfterDelete = NodeHead
 \* Either grouping hashes the original head at priority two.
 INV_DeletedBranchInputs == step = "patched after delete" => secondInputs = <<0, 2>>
+\* Deleting an older branch does not replace the newer surviving head.
+INV_DeletedOlderBranchHead == step = "older branch deleted" => localHead = <<FirstHead[1], 1>>
+\* A patch after that deletion hashes the surviving newer head at its next priority.
+INV_DeletedOlderBranchInputs == step = "patched after older delete" => secondInputs = <<1, 2>>
 \* Both staged and published lookups use the registered name.
 INV_RenameLookup == step \in {"rename staged", "rename published"} => lookupKey = "old"
 ====

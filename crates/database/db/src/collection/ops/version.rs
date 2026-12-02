@@ -1,4 +1,5 @@
 use super::*;
+use rapidhash::HashSetExt;
 use storage::corekv::OnCommit;
 
 async fn registered_name_entries(systemstore: &NamespaceView) -> Result<Vec<(String, String)>> {
@@ -512,8 +513,20 @@ impl<S: Store> crate::database::DB<S> {
         crate::chunk::user_writes::ensure_removed_with_parent(&all_versions, |version| {
             deleting_versions.contains(version.version_id.as_str())
         })?;
-        let (is_deleting_last_local_version, remaining_head) =
-            remaining_schema_head(&all_versions, &collection_id, &deleting_versions);
+        let current_head = txn
+            .schema_head(&collection_id)
+            .map(|(heads, _)| heads)
+            .or_else(|| {
+                self.schema_heads
+                    .get(&collection_id)
+                    .map(|(heads, _)| heads.clone())
+            });
+        let (is_deleting_last_local_version, remaining_head) = remaining_schema_head(
+            &all_versions,
+            &collection_id,
+            &deleting_versions,
+            current_head.as_deref(),
+        );
 
         // Validate: no documents exist
         if target_schema.is_active {
@@ -845,14 +858,16 @@ impl<S: Store> crate::database::DB<S> {
     }
 }
 
-fn remaining_schema_head(
+pub(crate) fn remaining_schema_head(
     versions: &[CollectionVersion],
     collection_id: &str,
     deleting_versions: &rapidhash::RapidHashSet<&str>,
+    current_heads: Option<&[cid::Cid]>,
 ) -> (bool, Option<(cid::Cid, u64)>) {
     let mut last_version_deleted = true;
     let mut height = 0;
-    let mut head = None;
+    let mut fallback_head = None;
+    let mut surviving_ids = rapidhash::RapidHashSet::new();
     for version in versions {
         if version.collection_id != collection_id
             || deleting_versions.contains(version.version_id.as_str())
@@ -864,14 +879,30 @@ fn remaining_schema_head(
             continue;
         }
         height += 1;
+        surviving_ids.insert(version.version_id.as_str());
         if let Ok(cid) = cid::Cid::try_from(version.version_id.as_str()) {
-            let rank = (version.is_active, version.version_id.as_str());
-            if head.as_ref().is_none_or(|(current, _)| rank > *current) {
-                head = Some((rank, cid));
+            let rank = (version.is_active, cid);
+            if fallback_head
+                .as_ref()
+                .is_none_or(|(current, _)| rank > *current)
+            {
+                fallback_head = Some((rank, cid));
             }
         }
     }
-    (last_version_deleted, head.map(|(_, cid)| (cid, height)))
+    let current_head = current_heads.and_then(|heads| {
+        heads
+            .iter()
+            .copied()
+            .filter(|cid| surviving_ids.contains(cid.to_string().as_str()))
+            .max()
+    });
+    (
+        last_version_deleted,
+        current_head
+            .or_else(|| fallback_head.map(|(_, cid)| cid))
+            .map(|cid| (cid, height)),
+    )
 }
 
 /// A collection version a transaction deleted, for the in-memory follow-up

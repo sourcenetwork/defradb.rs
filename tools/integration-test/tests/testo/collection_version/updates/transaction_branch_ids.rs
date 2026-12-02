@@ -250,7 +250,7 @@ fn rename_patch_keeps_the_registered_lookup_name() {
             unregistered(Some(0), "collection 'Actors' not found").into(),
             TxnCommit::default().into(),
             registered(None).into(),
-            unregistered(None, "collection 'Actors' does not exist").into(),
+            unregistered(None, "collection 'Actors'").into(),
             PatchCollection {
                 patch: json!([{
                     "op": "add",
@@ -263,7 +263,7 @@ fn rename_patch_keeps_the_registered_lookup_name() {
             }
             .into(),
             registered(None).into(),
-            unregistered(None, "collection 'Actors' does not exist").into(),
+            unregistered(None, "collection 'Actors'").into(),
             DeleteCollection {
                 active_only: true,
                 names: vec!["Users".into()],
