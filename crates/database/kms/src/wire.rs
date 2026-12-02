@@ -58,7 +58,7 @@ mod vec_of_bytes {
     }
 }
 
-/// KMS fetch request published on the `"encryption"` gossipsub topic.
+/// KMS fetch request published on the `"encryption"` topic.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FetchEncryptionKeyRequest {
     /// DID of the requesting node. Retained for Go wire compatibility; Rust

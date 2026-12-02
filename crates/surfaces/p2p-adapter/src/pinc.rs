@@ -1161,13 +1161,19 @@ impl<B: Blockstore + 'static> P2POperations for PincP2PAdapter<B> {
             .as_ref()
             .ok_or_else(|| P2PError::unsupported("no event bus for sync"))?;
 
-        crate::doc_sync::sync::sync_documents(
+        let coordinator = self.sync_coordinator.clone();
+        crate::doc_sync::sync::sync_documents_tracked(
             Arc::new(self.transport.clone()),
             event_bus.as_ref(),
             &self.network,
             doc_ids,
             timeout.unwrap_or(crate::doc_sync::DEFAULT_DOC_SYNC_TIMEOUT),
             DOC_SYNC_DISPATCH_PARALLELISM,
+            Arc::new(move |peer, request| {
+                if let Some(coordinator) = coordinator.as_ref() {
+                    coordinator.track_doc_sync_request(peer, request);
+                }
+            }),
         )
         .await
     }

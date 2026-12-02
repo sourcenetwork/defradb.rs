@@ -1,7 +1,7 @@
 //! `TxnBroadcaster` implementation backed by the `SyncCoordinator`.
 //!
 //! Used by `DbTransactionRegistry::with_broadcaster` so that committed
-//! transactional writes get pushed to replicators and gossipsub topics —
+//! transactional writes get pushed to replicators and pubsub topics —
 //! mirroring what `BroadcastMutator` already does for the single-mutation
 //! auto-commit path.
 
@@ -19,7 +19,7 @@ use crate::merge::broadcast_mutator::broadcast::{
 };
 
 /// `TxnBroadcaster` that fans committed transactional writes out to peers via
-/// `SyncCoordinator::push_to_replicators` and gossipsub.
+/// `SyncCoordinator::push_to_replicators` and topic broadcast.
 ///
 /// Each submitted write becomes its own task on the coordinator's runtime,
 /// which starts only once the task of the write submitted before it

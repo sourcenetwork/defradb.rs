@@ -126,7 +126,7 @@ impl PeerStateTracker {
 
     /// Check if a peer has advertised interest in any data topic.
     ///
-    /// System RPC topics are excluded because every libp2p node joins
+    /// System RPC topics are excluded because every node joins
     /// them at startup; accepting those would collapse Controlled mode back
     /// to "any connected sync peer".
     pub fn peer_has_data_subscription(&self, peer_id: &str) -> bool {

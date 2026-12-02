@@ -1,8 +1,11 @@
 //! A node that merges two peers' edits after the others did holds the same
 //! chunks, ID for ID (`defra.chunk.replicate.late_node`).
 
+use std::ops::Range;
+
 use integration_test::actions::{
-    Actions, AddCollection, AddReplicator, NewNode, Request, WaitForPeersEvents,
+    Actions, AddCollection, AddReplicator, ConnectPeers, NewNode, Request, WaitForPeersEvents,
+    WaitForSync,
 };
 use integration_test::m;
 use integration_test::scenario::Text;
@@ -12,6 +15,9 @@ use super::replicate_concurrent::{connect, sync, two_nodes};
 use super::support::{
     add_article_on, eventually, on, texts, update_article_on, without_default_node, CHUNKS, SCHEMA,
 };
+
+/// How many chunks the winning text has.
+const WINNER_CHUNKS: usize = 4;
 
 fn text(topics: &[&str]) -> String {
     let paragraphs: Vec<String> = topics
@@ -38,12 +44,20 @@ fn south() -> String {
 /// `node` shows `text` and exactly its chunks, in text order, each `_docID`
 /// named `<prefix><i>` so another node's read must match it.
 fn same_ids(node: &str, text: &str, prefix: &str) -> Actions {
+    same_ids_as(node, text, &vec![prefix; texts(text).len()])
+}
+
+/// [`same_ids`] with a prefix for each chunk.
+fn same_ids_as(node: &str, text: &str, prefixes: &[&str]) -> Actions {
     let mut chunks = texts(text);
     chunks.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
     let rows: Vec<Value> = chunks
         .into_iter()
+        .zip(prefixes)
         .enumerate()
-        .map(|(i, chunk)| json!({ "_docID": m::same(&format!("{prefix}{i}")), "text": chunk }))
+        .map(|(i, (chunk, prefix))| {
+            json!({ "_docID": m::same(&format!("{prefix}{i}")), "text": chunk })
+        })
         .collect();
     eventually(
         Request {
@@ -133,6 +147,45 @@ fn replicate(from: &str, collections: &[&str]) -> Actions {
     .into()
 }
 
+/// Names `node`'s chunks, in text order, and the commit each one starts with.
+fn read_winners_chunks(node: &str) -> Actions {
+    let mut common = on(Some(node));
+    common.capture = (0..WINNER_CHUNKS)
+        .flat_map(|i| {
+            let row = format!("/data/{CHUNKS}/{i}");
+            [
+                (format!("chunk{i}"), format!("{row}/_docID")),
+                (format!("commit{i}"), format!("{row}/_version/0/cid")),
+            ]
+        })
+        .collect();
+    Request {
+        request: format!(
+            "query {{ {CHUNKS}(order: {{text: ASC}}) {{ _docID _version {{ cid }} }} }}"
+        )
+        .into(),
+        expected_data: json!({ CHUNKS: m::length(WINNER_CHUNKS as u64) }),
+        common,
+        ..Default::default()
+    }
+    .into()
+}
+
+// A push and a sync can end before the chunks merge, so only the merges give an order.
+fn merged_winners_chunks(node: &str, chunks: Range<usize>) -> Vec<Actions> {
+    chunks
+        .map(|i| {
+            WaitForSync {
+                doc_id: Some(Text::reference(&format!("chunk{i}"))),
+                cid: Some(Text::reference(&format!("commit{i}"))),
+                common: on(Some(node)),
+                ..Default::default()
+            }
+            .into()
+        })
+        .collect()
+}
+
 /// db0 writes north and db1 south, apart from one start.
 fn edits_apart(nodes: &[&str]) -> Vec<Actions> {
     let mut actions = two_nodes(false);
@@ -183,13 +236,51 @@ fn a_node_that_gets_the_winners_chunks_before_each_edit_holds_the_same_chunks() 
         // Only db1 merges, so it alone makes the chunks under north's commit.
         sync("Article", vec![Text::reference("article")], "db1"),
         same_ids("db1", &north(), "merged"),
+        read_winners_chunks("db1"),
         // db2 gets those chunks, then north alone, then south.
         replicate("db1", &[CHUNKS]),
     ]);
     actions.extend(moved_chunks_reach_db2());
+    actions.extend(merged_winners_chunks("db2", 0..WINNER_CHUNKS));
     actions.extend([
         replicate("db0", &["Article"]),
         same_ids("db2", &north(), "merged"),
+        sync("Article", vec![Text::reference("article")], "db2"),
+        same_ids("db2", &north(), "merged"),
+    ]);
+    without_default_node(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.replicate.late_node")]
+fn a_node_that_gets_the_winners_chunks_around_the_winning_edit_ends_with_the_same_chunks() {
+    let chunks = |range: Range<usize>| {
+        range
+            .map(|i| Text::reference(&format!("chunk{i}")))
+            .collect()
+    };
+    let mut actions = edits_apart(&["db0", "db1", "db2"]);
+    actions.extend([
+        sync("Article", vec![Text::reference("article")], "db1"),
+        same_ids("db1", &north(), "merged"),
+        read_winners_chunks("db1"),
+        same_ids("db0", &north(), "north"),
+        ConnectPeers {
+            target: "db1".into(),
+            common: on(Some("db2")),
+            ..Default::default()
+        }
+        .into(),
+        sync(CHUNKS, chunks(0..2), "db2"),
+    ]);
+    actions.extend(merged_winners_chunks("db2", 0..2));
+    // The chunks db2 lacks when north merges stay as db0 holds them, and come too late.
+    let halfway = same_ids_as("db2", &north(), &["merged", "merged", "north", "north"]);
+    actions.extend([
+        replicate("db0", &["Article"]),
+        halfway.clone(),
+        sync(CHUNKS, chunks(2..WINNER_CHUNKS), "db2"),
+        halfway,
         sync("Article", vec![Text::reference("article")], "db2"),
         same_ids("db2", &north(), "merged"),
     ]);

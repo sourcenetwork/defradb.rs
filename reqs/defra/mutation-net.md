@@ -382,6 +382,13 @@ Adding a new replicator records the current time as `LastStatusChange`; updating
 
 When `AddReplicator` and `DeleteReplicator` for the same peer run together, an add that commits after a removal keeps its collections in the live replicator and in the record restored after a restart, even when the removal's live update runs after the add's. A removal that commits after the add removes those collections from both places, even when the add's live update runs after the removal's, including a removal that took the peer's last collection. The node never restores a record that omits a collection its live replicator still uses, and never keeps a live replicator, or its replay capabilities, that no stored record holds.
 
+# `defra.net.push.replay_overlap_ack`: A write overlapping initial replay is acknowledged promptly
+
+- **Parents:** ["defra.net"]
+- **Scenarios:** ["db::merge::push_docs_replay::a_live_write_overlapping_initial_replay_is_not_deferred_after_ack", "net::replay_overlap::a_live_write_to_an_unreplayed_document_is_delivered_before_retry"]
+
+When a replicator is added for a collection that already has documents and a new write to one of those documents overlaps the initial history replay, the write is delivered through either the replay or its live push before the default retry interval. Once the live push has acknowledged the current heads, the replay finishing with the older heads leaves no retry marker behind and keeps the replicator active. If the current heads were not delivered, the replay still leaves a durable retry marker under the configured schedule.
+
 # `defra.net.sync.fetch_slots`: A node's P2P status reports what holds its fetch slots
 
 - **Parents:** ["defra"]
@@ -421,3 +428,25 @@ A node holding none of a document with 11 updates, told of its next head, fetche
 - **Scenarios:** ["net::simple::replicator::with_offline_push::a_push_to_a_stopped_peer_is_parked_until_it_restarts"]
 
 A replicator pushes a document to a stopped target without treating the offline target as a failed job: before the target starts again, the source's `push_backlog.failed_total` is no more than zero and `push_backlog.parked_total` is at least one. When the target restarts with its data, it receives the document.
+
+# `defra.net.upsert_counter_merge`: A peer receives the sums of upserted counters
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["mutation::upsert::counter_replication::a_peer_converges_on_an_upserted_counter_sum"]
+
+The first upsert of a score creates one document using the add input, setting its positive counter and positive-negative counter to five. A second upsert matching the same score adds ten to the positive counter and subtracts three from the positive-negative counter. The writing node and its replica both read the same document with totals fifteen and two.
+
+# `defra.net.branchable_aliased_create`: A collection subscriber receives every aliased create
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["mutation::branchable_batch::a_subscriber_receives_every_aliased_create"]
+
+With a peer subscribed to a branchable collection, a GraphQL mutation with three aliased creates returns the three named results. The writer and subscriber both read all three documents once, with the same document IDs.
+
+# `defra.net.branchable_aliased_create_atomic`: An aliased create that fails publishes none of the request's creates
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["mutation::branchable_batch::a_failed_alias_publishes_none_of_the_creates"]
+
+With a peer subscribed to a branchable collection, a GraphQL mutation whose second aliased create repeats the first document fails with `a document with the given ID already exists`. The writer keeps neither create, and after a later create of another document both the writer and the subscriber read only that later document.
+

@@ -2,8 +2,7 @@
 //! calls) and the adapter that implements it over pinc.
 //!
 //! Without the `pinc` feature only the surface is built, for a node with no
-//! network; the helpers the pinc adapter shares go unused there.
-#![cfg_attr(not(feature = "pinc"), allow(dead_code, unused_imports))]
+//! network.
 
 #[cfg(feature = "kms")]
 mod key_arrival;
@@ -20,6 +19,7 @@ use zeroize::Zeroizing;
 
 #[cfg(feature = "pinc")]
 mod bootstrap;
+#[cfg(feature = "pinc")]
 mod doc_sync;
 pub mod manage;
 mod operations;
@@ -36,6 +36,7 @@ mod replicator_change_gate;
 mod replicator_install_store;
 mod replicator_installs;
 mod replicator_persist;
+#[cfg(feature = "pinc")]
 mod replicator_replay;
 mod replicator_status;
 #[cfg(feature = "pinc")]

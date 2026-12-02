@@ -451,3 +451,54 @@ fn a_chunk_write_without_prepared_inputs_is_refused() {
     })
     .unwrap()
 }
+
+#[test]
+fn a_failed_sibling_starts_no_further_embedding_windows() {
+    use query::prepared::{PreparedInputKind, PreparedInputRequest};
+
+    workers::block_on(async {
+        let texts = Arc::new(AtomicUsize::new(0));
+        let server = HttpServer::start(&["/embeddings"], {
+            let texts = Arc::clone(&texts);
+            move |request| {
+                let inputs: Vec<String> = match &request.body["input"] {
+                    Value::String(text) => vec![text.clone()],
+                    other => serde_json::from_value(other.clone()).unwrap(),
+                };
+                texts.fetch_add(inputs.len(), Ordering::SeqCst);
+                let data: Vec<Value> = (0..inputs.len())
+                    .map(|index| json!({ "index": index, "embedding": [1] }))
+                    .collect();
+                json!({ "data": data })
+            }
+        });
+        let (db, _bus) = make_test_db_with_bus().await;
+        let mutator = AutoCommitMutator::new(db);
+        // The ambient context has no signer, so this input fails at once.
+        let mut wave = vec![PreparedInputRequest::new(
+            PreparedInputKind::Signature,
+            b"unsigned".to_vec(),
+        )];
+        wave.extend((0..2049).map(|index| {
+            PreparedInputRequest::new(
+                PreparedInputKind::Embedding,
+                serde_json::to_vec(&json!({
+                    "provider": "openai", "url": server.url(), "model": "sibling-failure",
+                    "api_key": "", "text": format!("text {index}"),
+                }))
+                .unwrap(),
+            )
+        }));
+        let error = mutator.resolve_prepared_inputs(wave).await.unwrap_err();
+        assert!(
+            error.to_string().contains("no configured signer"),
+            "{error}"
+        );
+        let embedded = texts.load(Ordering::SeqCst);
+        assert!(
+            embedded <= 1024,
+            "{embedded} texts embedded after a sibling input had already failed the wave"
+        );
+    })
+    .unwrap();
+}
