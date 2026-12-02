@@ -342,6 +342,13 @@ impl Document {
                 if self.crdt_type(&field).is_none() {
                     return Err(Error::FieldNotExist(field));
                 }
+                if self
+                    .collection
+                    .field_by_name(&field)
+                    .is_some_and(|definition| definition.function.is_some())
+                {
+                    return Err(Error::FunctionFieldWrite(field));
+                }
                 let op = match self.pending_ops.remove(&field) {
                     Some(pending) => pending.then(op),
                     None => op,
