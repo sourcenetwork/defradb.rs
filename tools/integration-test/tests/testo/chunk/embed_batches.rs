@@ -1,6 +1,7 @@
 use integration_test::actions::{EmbeddingModel, Request};
 use integration_test::scenario::{Common, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::json;
 
 use super::embed_failure::MODEL_FAILED;
@@ -71,5 +72,37 @@ fn a_failed_batch_leaves_the_article_and_chunks_unchanged() {
         .into(),
         chunks_have_vectors(&initial, None),
     ])
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.embed.batches")]
+fn each_window_of_a_slow_edit_gets_its_own_deadline() {
+    // 13 batches of 256: four rounds of the endpoint's four requests at 25 s
+    // each, 100 s in all, past one 75 s deadline but 25 s per window.
+    let initial = chunks_of(1, "music");
+    let edited = chunks_of(3073, "rivers");
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: [
+            model_embedded(&[]),
+            add_embedded_collection(None),
+            add_article(&initial.concat(), "article"),
+            EmbeddingModel {
+                delay_ms: Some(25_000),
+                ..Default::default()
+            }
+            .into(),
+            update_article("article", &edited.concat()),
+            chunks_have_vectors(&edited, None),
+        ]
+        .into_iter()
+        .map(Into::into)
+        .collect(),
+        // The HTTP and CLI clients give up on one request after 30 s, before
+        // the 100 s this write takes.
+        client_types: Some(&[ClientType::InProcess]),
+        ..Default::default()
+    }
     .execute();
 }

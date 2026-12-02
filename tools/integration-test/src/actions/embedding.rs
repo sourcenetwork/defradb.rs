@@ -37,6 +37,8 @@ struct Model {
     reject_text: Atom<Vec<(String, String)>>,
     /// The model names that answer every request with a server error.
     failing: Atom<Vec<String>>,
+    /// The model names that answer each request only after this many ms.
+    delays: Atom<Vec<(String, u64)>>,
     runs: AtomicU64,
 }
 
@@ -56,6 +58,7 @@ fn model() -> &'static Model {
             embedded: Atom::new(Vec::new()),
             reject_text: Atom::new(Vec::new()),
             failing: Atom::new(Vec::new()),
+            delays: Atom::new(Vec::new()),
             runs: AtomicU64::new(0),
         }
     })
@@ -110,6 +113,14 @@ fn answer(mut stream: TcpStream) {
         .enumerate()
         .map(|(index, text)| json!({ "index": index, "embedding": embedding_of(text) }))
         .collect();
+    if let Some((_, ms)) = model()
+        .delays
+        .load_clone()
+        .iter()
+        .find(|(delayed, _)| *delayed == name)
+    {
+        std::thread::sleep(std::time::Duration::from_millis(*ms));
+    }
     let body = json!({ "data": data }).to_string();
     let _ = write!(
         stream,
@@ -127,6 +138,9 @@ pub struct EmbeddingModel {
     pub failing: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reject_text: Option<String>,
+    /// Answer each request of this model only after this many milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_max_batch: Option<usize>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -178,6 +192,13 @@ impl Op for EmbeddingModel {
                     names.push(name.clone());
                 }
                 names
+            });
+        }
+        if let Some(ms) = self.delay_ms {
+            model.delays.rcu(|rules| {
+                let mut rules = rules.clone();
+                rules.push((name.clone(), ms));
+                rules
             });
         }
         if let Some(needle) = &self.reject_text {
