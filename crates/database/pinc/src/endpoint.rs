@@ -982,11 +982,10 @@ where
             (link.connection.clone(), links.len(), link.since)
         };
         let stats = connection.stats().await.ok();
+        let (path, remote_address) = route_path(stats.and_then(|stats| stats.route));
         Some(PeerConnectionInfo {
-            path: "direct",
-            remote_address: stats
-                .and_then(|stats| stats.route)
-                .map(|(_, remote)| remote.to_string()),
+            path,
+            remote_address,
             open_connections: u32::try_from(open).unwrap_or(u32::MAX),
             rtt_micros: stats
                 .map(|stats| stats.rtt)
@@ -1016,5 +1015,36 @@ where
             self.send_record(&connection).await;
         }
         Ok(())
+    }
+}
+
+/// How a connection's active path reaches the peer, and the peer's address
+/// on it. A path through a relay carries pinc's synthetic address for the
+/// (relay, peer) pair, which locates nothing, so it reports no address.
+fn route_path(route: Option<(SocketAddr, SocketAddr)>) -> (&'static str, Option<String>) {
+    match route {
+        Some((_, remote)) if pinc_core::is_relay_addr(&remote) => ("relay", None),
+        Some((_, remote)) => ("direct", Some(remote.to_string())),
+        None => ("direct", None),
+    }
+}
+
+#[cfg(test)]
+mod route_path_tests {
+    use super::*;
+
+    #[test]
+    #[mantra_macros::req_test("defra.cli.hub.relay")]
+    fn a_path_through_a_relay_reports_relay_and_no_address() {
+        let local = SocketAddr::from(([127, 0, 0, 1], 4000));
+        for v6 in [false, true] {
+            let relayed = pinc_core::relay_addr(v6, 1, 7);
+            assert_eq!(route_path(Some((local, relayed))), ("relay", None));
+        }
+        let direct = SocketAddr::from(([127, 0, 0, 1], 4001));
+        assert_eq!(
+            route_path(Some((local, direct))),
+            ("direct", Some("127.0.0.1:4001".to_owned()))
+        );
     }
 }
