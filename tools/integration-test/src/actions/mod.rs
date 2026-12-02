@@ -18,6 +18,7 @@ mod peer;
 mod query;
 mod replicator;
 pub mod shared;
+mod storage_stats;
 pub mod stream;
 mod txn;
 mod view;
@@ -41,6 +42,7 @@ pub use parallel::Parallel;
 pub use peer::*;
 pub use query::*;
 pub use replicator::*;
+pub use storage_stats::StorageStats;
 pub use stream::{AllowStreamPeer, DenyStreamPeer, NewStreamNode, OpenStream, ReadKeptStream};
 pub use txn::*;
 pub use view::*;
@@ -183,6 +185,7 @@ client_actions! {
         StartCliHub,
         StopCliHub,
         ArmCommitFault,
+        StorageStats,
         Connect,
         Parallel,
         AllowStreamPeer,

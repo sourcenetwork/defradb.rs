@@ -152,6 +152,7 @@ registry! {
     Restart => [v("node.stop").all(&["stop"]).implied(&[("stop", "true")]), v("node.restart")],
     SetActiveCollectionVersion => [v("collection.setActiveVersion")],
     Start => [v("node.startNAC")],
+    StorageStats => [v("storage.stats")],
     SubscriptionRequest => [v("subscription.start").all(&["query"]), v("subscription.finish")],
     SyncBranchableCollection => [v("collection.syncBranchable")],
     SyncCollectionVersions => [v("collection.syncVersions")],
