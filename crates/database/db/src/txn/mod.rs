@@ -94,6 +94,19 @@ pub(crate) struct RegisteredAcpObject {
     object_id: String,
 }
 
+impl RegisteredAcpObject {
+    pub(crate) fn object_id(&self) -> &str {
+        &self.object_id
+    }
+}
+
+/// A registration that failed, with the objects the provider registered
+/// before the one that failed, which the caller must undo if it gives up.
+pub(crate) struct PartialRegistration {
+    pub(crate) error: Error,
+    pub(crate) registered: Vec<RegisteredAcpObject>,
+}
+
 impl OwedAcpRegistration {
     fn new(
         context: &defra_core::RequestContext,
@@ -135,6 +148,16 @@ impl OwedAcpRegistration {
     }
 
     async fn run(self) -> Result<Vec<RegisteredAcpObject>> {
+        self.run_keeping_prefix()
+            .await
+            .map_err(|partial| partial.error)
+    }
+
+    /// [`Self::run`], answering on failure which objects the provider
+    /// registered before the one that failed.
+    pub(crate) async fn run_keeping_prefix(
+        self,
+    ) -> std::result::Result<Vec<RegisteredAcpObject>, PartialRegistration> {
         let creator = self.creator;
         let schemas = self.schemas;
         let restoration = self.shared_transport_sentinel;
@@ -157,9 +180,16 @@ impl OwedAcpRegistration {
                             && schema.policy.as_ref().is_some_and(|policy| {
                                 policy.id == query.policy && policy.resource_name == query.resource
                             });
-                        if !matching || !acp.verify_transport_sentinel(query).await? {
-                            return Err(acp::Error::PermissionDenied(
-                                "shared transport sentinel evidence does not match".into(),
+                        let verified = acp
+                            .verify_transport_sentinel(query)
+                            .await
+                            .map_err(|error| (error, Vec::new()))?;
+                        if !matching || !verified {
+                            return Err((
+                                acp::Error::PermissionDenied(
+                                    "shared transport sentinel evidence does not match".into(),
+                                ),
+                                Vec::new(),
                             ));
                         }
                         continue;
@@ -169,7 +199,8 @@ impl OwedAcpRegistration {
                         Some(&creator),
                         schema,
                     )
-                    .await?
+                    .await
+                    .map_err(|error| (error, Vec::new()))?
                     {
                         if !owed.contains(&object) {
                             owed.push(object);
@@ -184,15 +215,21 @@ impl OwedAcpRegistration {
                 if owed.is_empty() {
                     Ok(Vec::new())
                 } else {
-                    acp.register_objects(&creator, &owed)
-                        .await
-                        .map_err(|failure| failure.error)?;
-                    Ok(registered)
+                    match acp.register_objects(&creator, &owed).await {
+                        Ok(()) => Ok(registered),
+                        Err(failure) => {
+                            registered.truncate(failure.index);
+                            Err((failure.error, registered))
+                        }
+                    }
                 }
             },
         )
         .await
-        .map_err(Error::from)
+        .map_err(|(error, registered)| PartialRegistration {
+            error: Error::from(error),
+            registered,
+        })
     }
 
     pub(crate) async fn unregister(

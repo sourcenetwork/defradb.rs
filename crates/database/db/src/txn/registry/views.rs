@@ -61,11 +61,14 @@ where
                         creator.clone(),
                         schemas.clone(),
                     )
-                    .run()
+                    .run_keeping_prefix()
                     .await
                     {
                         Ok(objects) => registered_objects.extend(objects),
-                        Err(error) => break Err(error),
+                        Err(partial) => {
+                            registered_objects.extend(partial.registered);
+                            break Err(partial.error);
+                        }
                     }
                     registered.push(schemas);
                 }
@@ -93,6 +96,13 @@ where
             }
         };
         if let Err(error) = &result {
+            if may_have_committed(error) {
+                // The view may be defined: its ACP objects and refresh
+                // actions are kept, as undoing them could strip a committed
+                // view of the registrations it depends on.
+                tracing::warn!(%error, "AddView commit outcome unknown; keeping its registrations and actions");
+                return result;
+            }
             if let Some(creator) = &creator {
                 self.abandon_view_acp_registrations(context, creator, registered_objects)
                     .await;
@@ -120,6 +130,23 @@ where
         creator: &identity::Did,
         objects: Vec<RegisteredAcpObject>,
     ) {
+        // Another request may have committed the same view meanwhile, taking
+        // the object this one registered as already settled: it is that
+        // view's now and stays.
+        let defined = match self.db.get_all_active_collections_internal() {
+            Ok(collections) => collections
+                .into_iter()
+                .map(|collection| collection.collection_id)
+                .collect::<Vec<_>>(),
+            Err(error) => {
+                tracing::warn!(%error, "kept an incomplete AddView's ACP registration: the catalog could not be read");
+                return;
+            }
+        };
+        let objects: Vec<_> = objects
+            .into_iter()
+            .filter(|object| !defined.iter().any(|id| id == object.object_id()))
+            .collect();
         if objects.is_empty() {
             return;
         }
@@ -349,4 +376,16 @@ where
             Ok(())
         })
     }
+}
+
+/// Whether `error` leaves the attempt's commit possibly landed.
+fn may_have_committed(error: &Error) -> bool {
+    let storage = match error {
+        Error::Storage(error) | Error::Datastore(datastore::Error::Storage(error)) => error,
+        _ => return false,
+    };
+    matches!(
+        storage.commit_outcome(),
+        Some(defra_core::CommitOutcome::Indeterminate)
+    )
 }
