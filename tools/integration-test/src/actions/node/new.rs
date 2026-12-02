@@ -57,7 +57,7 @@ pub struct NewNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_txn_retries: Option<u32>,
     /// A Rust node whose query timeout, the bound on preparing a request and
-    /// on each attempt at running it, is this many seconds.
+    /// on each attempt at running it, is this many seconds; 0 means no limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query_timeout_secs: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
