@@ -67,6 +67,8 @@ pub(crate) struct ChunkGate {
     // None records that the fetcher needs per-hash seeks.
     copies: Arc<CopiesByParent>,
     seen: Arc<HashesSeenByParent>,
+    // A parent's copies are sought hash by hash until this many of its hashes were.
+    hash_seeks: usize,
 }
 
 impl ChunkGate {
@@ -99,6 +101,7 @@ impl ChunkGate {
             shown: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             copies: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             seen: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
+            hash_seeks: 1,
         };
         let missing = match (gate.fetcher.is_none(), gate.parent.is_none()) {
             (true, true) => Some("document fetcher and parent collection"),
@@ -117,6 +120,18 @@ impl ChunkGate {
             );
         }
         gate
+    }
+
+    /// Seek the copies of `hashes` chunks of a parent before reading all of its
+    /// entries, for a query that shows few chunks of each.
+    pub(crate) fn with_hash_seeks(mut self, hashes: usize) -> Self {
+        self.hash_seeks = hashes;
+        self
+    }
+
+    /// Whether a policy or an app read validator decides who reads the parent.
+    pub(crate) fn has_parent_rules(&self) -> bool {
+        self.parent_acp.is_some() || self.parent_app.is_some()
     }
 
     /// Whether the chunk `doc_id` may show. `row` holds its fields when the
@@ -161,7 +176,7 @@ impl ChunkGate {
         }
         let copies = match self.copies.get(&chunk.parent_id) {
             Some(copies) => copies,
-            None if self.seen_hashes(&chunk.parent_id, hash) > 1 => {
+            None if self.seen_hashes(&chunk.parent_id, hash) > self.hash_seeks => {
                 let copies = all_copies(
                     fetcher.as_ref(),
                     &self.chunk_collection,
