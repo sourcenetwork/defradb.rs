@@ -1,11 +1,11 @@
 ---- MODULE NodeDrop ----
 \* The story, in plain words.
 \*
-\* A node runs background tasks on its own worker pool: the vector rebuild,
-\* the downsample refresh, the parked-block replay, the Vera redrive and,
-\* when it serves HTTP, the idle-transaction sweep. Each task holds the
-\* database, and the database holds the pool, so while any task runs the
-\* pool's threads and the store's files stay alive.
+\* A node starts its background tasks on its worker pool during assembly.
+\* The vector rebuild, downsample refresh, Prolly node reclaim, parked-block
+\* replay, Vera redrive and HTTP idle-transaction sweep all use its shutdown
+\* set. Each task holds the database or its store. A task carries that
+\* handle until it ends.
 \*
 \* A caller may end the node two ways:
 \*   * Node::shutdown (crates/entry-points/defra-node/src/lib.rs) aborts and awaits every
@@ -35,6 +35,10 @@
 \*                of its own whose drop left it running. Regression:
 \*                a_dropped_http_node_releases_its_threads_and_descriptors in
 \*                crates/entry-points/defra-node/tests/node_drop.rs;
+\*   Reclaim is always in the set, like the rebuild. The test
+\*   prolly_reclaim_starts_with_the_node_and_stops_on_shutdown in
+\*   crates/entry-points/defra-node/src/background_tasks.rs checks the task
+\*   that assemble actually starts.
 \*   AbortOnDrop  crates/entry-points/defra-node/src/background_tasks.rs BackgroundTasks::drop,
 \*                which aborts every task it holds;
 \*   DropAwaits   FALSE in the code: BackgroundTasks::drop only aborts, it
@@ -45,7 +49,7 @@ CONSTANTS
   AbortOnDrop,  \* TRUE: dropping the shutdown set aborts every task it holds
   DropAwaits    \* TRUE: the drop waits for each aborted task to end
 
-Tasks == {"sweep", "rebuild"}  \* the sweep, and one task always in the set
+Tasks == {"sweep", "rebuild"}  \* the sweep and a stand-in for tasks always in the set
 
 \* Whether the node's shutdown set holds task t. The rebuild always is; the
 \* sweep only with SweepInSet. Either way Node::shutdown stops it.

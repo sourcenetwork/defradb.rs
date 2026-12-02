@@ -559,6 +559,25 @@ where
         database.clone().start_downsample_task(),
         database.clone().start_deferred_index_task(),
     ]));
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    let prolly_reclaim = Arc::new(crate::background_tasks::ReclaimLifecycle::default());
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use storage::stores::prolly_nodes::{reclaim_every, NODES_PER_SWEEP};
+        let store = Arc::clone(database.store());
+        #[cfg(test)]
+        let lifecycle = Arc::clone(&prolly_reclaim);
+        background_tasks.push(workers::spawn_background(
+            database.pool(),
+            "prolly::reclaim",
+            move || async move {
+                #[cfg(test)]
+                let _lifetime = lifecycle.start();
+                let _ =
+                    reclaim_every(store, std::time::Duration::from_secs(60), NODES_PER_SWEEP).await;
+            },
+        ));
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         use storage::stores::prolly_nodes::{reclaim_every, NODES_PER_SWEEP};
@@ -644,6 +663,8 @@ where
         transaction_stats,
         #[cfg(not(target_arch = "wasm32"))]
         background_tasks,
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        prolly_reclaim,
         #[cfg(feature = "managed-p2p")]
         p2p,
         shutdown_started: AtomicBool::new(false),

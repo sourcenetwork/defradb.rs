@@ -44,3 +44,76 @@ impl Drop for BackgroundTasks {
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) use tests::ReclaimLifecycle;
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use regolith::sync::Event;
+
+    #[derive(Default)]
+    pub(crate) struct ReclaimLifecycle {
+        started: Event,
+        stopped: Event,
+    }
+
+    impl ReclaimLifecycle {
+        pub(crate) fn start(&self) -> impl Drop + '_ {
+            self.started.set();
+            ReclaimLifetime(&self.stopped)
+        }
+    }
+
+    struct ReclaimLifetime<'task>(&'task Event);
+
+    impl Drop for ReclaimLifetime<'_> {
+        fn drop(&mut self) {
+            self.0.set();
+        }
+    }
+
+    #[test]
+    fn prolly_reclaim_starts_with_the_node_and_stops_on_shutdown_or_drop() {
+        workers::block_on(async {
+            let node = crate::Node::builder().build().await.unwrap();
+            let lifecycle = Arc::clone(&node.prolly_reclaim);
+            workers::timeout(Duration::from_secs(5), lifecycle.started.wait())
+                .await
+                .expect("the node's reclaim task started");
+            assert!(!lifecycle.stopped.is_set());
+
+            node.shutdown().await.unwrap();
+
+            assert!(
+                lifecycle.stopped.is_set(),
+                "shutdown returned before the node's reclaim task stopped"
+            );
+            drop(node);
+
+            let node = crate::Node::builder().build().await.unwrap();
+            let lifecycle = Arc::clone(&node.prolly_reclaim);
+            // Keep the workers alive so only the node's task set can stop reclaim.
+            let pool = node
+                .database()
+                .pool()
+                .expect("the second node's pool")
+                .clone();
+            workers::timeout(Duration::from_secs(5), lifecycle.started.wait())
+                .await
+                .expect("the second node's reclaim task started");
+            assert!(!lifecycle.stopped.is_set());
+
+            drop(node);
+
+            workers::timeout(Duration::from_secs(5), lifecycle.stopped.wait())
+                .await
+                .expect("dropping the node stopped its reclaim task while the pool was retained");
+            drop(pool);
+        })
+        .unwrap();
+    }
+}

@@ -22,15 +22,15 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         // A node dropped without shutdown aborts every task its shutdown set
-        // holds, the transaction sweep among them, without waiting for any,
-        // so its pool's threads and its store are released.
+        // holds, including the transaction sweep and Prolly reclaim. Drop
+        // returns immediately, and explicit shutdown waits for the tasks.
         family: "Node shutdown order",
         name: "LIVE_DroppedNodeReleasesPool / INV_DropNeverWaits / INV_ShutdownStopsEveryTask: a dropped node releases its pool and store, its drop waits for no task, a shutdown stops every task",
         axis: Tla,
         anchor: "crates/entry-points/defra-node/src/assemble.rs assemble; crates/entry-points/defra-node/src/background_tasks.rs BackgroundTasks; crates/database/db/src/txn/registry/cleanup.rs start_stale_transaction_cleanup; crates/foundation/workers/src/pool/background.rs Background",
         model_ref: "MC_NodeDrop_{Green,Red_SweepOutsideSet,Red_NoAbortOnDrop,Red_DropAwaits}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/entry-points/defra-node/tests/node_drop.rs a_dropped_http_node_releases_its_threads_and_descriptors",
+        bound_by: "crates/entry-points/defra-node/tests/node_drop.rs a_dropped_http_node_releases_its_threads_and_descriptors; crates/entry-points/defra-node/src/background_tasks.rs prolly_reclaim_starts_with_the_node_and_stops_on_shutdown_or_drop",
     },
     Property {
         // A node that runs its own Vera node stops it after the request

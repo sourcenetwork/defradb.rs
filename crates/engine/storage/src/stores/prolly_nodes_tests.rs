@@ -372,36 +372,44 @@ fn bench_build_and_get_at_a_size_that_misses_the_cache() {
     .unwrap()
 }
 
-/// The write path: a build and single-entry edits, each followed by the
-/// publication of its root, in regolith behind the cache. Run with
-/// `--run-ignored only`.
+/// The write path on a 200,000-entry tree. Run with `--ignored --nocapture`.
 #[test]
 #[ignore]
 fn bench_build_and_edit_then_publish() {
     const BUILD: u32 = 200_000;
-    const EDITS: u32 = 2_000;
+    const EDITS: u32 = 500;
     workers::block_on(async {
-        for _ in 0..15 {
-            let store = Arc::new(RegolithStore::in_memory().unwrap());
-            let mut regolith = nodes(&store);
-            let start = web_time::Instant::now();
-            let mut tree = Tree::build(&mut regolith, DEFAULT_TARGET, (0..BUILD).map(entry))
-                .await
-                .unwrap();
-            publish(regolith.inner_mut(), &[tree.root().unwrap()]).await;
-            let build = start.elapsed();
-            let start = web_time::Instant::now();
-            for n in 0..EDITS {
-                let (key, value) = entry(BUILD + n * 7);
-                tree.insert(&mut regolith, key, value).await.unwrap();
+        for batch in [1, 500] {
+            for _ in 0..4 {
+                let store = Arc::new(RegolithStore::in_memory().unwrap());
+                let mut regolith = nodes(&store);
+                let start = web_time::Instant::now();
+                let mut tree = Tree::build(&mut regolith, DEFAULT_TARGET, (0..BUILD).map(entry))
+                    .await
+                    .unwrap();
                 publish(regolith.inner_mut(), &[tree.root().unwrap()]).await;
+                let build = start.elapsed();
+                let start = web_time::Instant::now();
+                let reclaimed = sweep(&store).await;
+                let reclaim = start.elapsed();
+                assert_eq!(reclaimed.deleted, 0);
+                let start = web_time::Instant::now();
+                for n in 0..EDITS {
+                    let (key, value) = entry(BUILD + n * 7);
+                    tree.insert(&mut regolith, key, value).await.unwrap();
+                    if (n + 1).is_multiple_of(batch) {
+                        publish(regolith.inner_mut(), &[tree.root().unwrap()]).await;
+                    }
+                }
+                let edits = start.elapsed();
+                println!(
+                    "BENCH {} live nodes, batch {batch}, build+publish {:.0} ns/entry, edit+publish {:.0} ns/edit, reclaim {:.0} ns/page",
+                    reclaimed.marked,
+                    build.as_nanos() as f64 / f64::from(BUILD),
+                    edits.as_nanos() as f64 / f64::from(EDITS),
+                    reclaim.as_nanos()
+                );
             }
-            let edits = start.elapsed();
-            println!(
-                "BENCH build+publish {:.0} ns/entry, edit+publish {:.0} ns/edit",
-                build.as_nanos() as f64 / f64::from(BUILD),
-                edits.as_nanos() as f64 / f64::from(EDITS)
-            );
         }
     })
     .unwrap()
