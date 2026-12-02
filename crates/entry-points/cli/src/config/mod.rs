@@ -119,14 +119,15 @@ impl Config {
         Ok(config)
     }
 
-    /// Validate the complete configuration
+    /// Validate the complete configuration. Store sizing is checked where a
+    /// command opens the store, after `start` has applied its own flags, so a
+    /// valid flag can replace an invalid value in `config.yaml`.
     pub fn validate(&self) -> Result<()> {
         self.api.validate()?;
         self.net.validate()?;
         self.acp.validate()?;
         self.retry_schedule()?;
         self.workers.validate()?;
-        self.datastore.store_options()?;
         Ok(())
     }
 

@@ -321,7 +321,7 @@ impl Node {
                 info!("Using in-memory datastore");
                 let options = Self::encryption_options(
                     &config,
-                    config.datastore.store_options()?.placed_on(&pool),
+                    store_open_options(&config)?.placed_on(&pool),
                     true,
                 )?;
                 let backend = storage::RegolithStore::open_with_options("memory", options)?;
@@ -355,7 +355,7 @@ impl Node {
                     config.data_path(),
                     Self::encryption_options(
                         &config,
-                        regolith_options(&config)?.placed_on(&pool),
+                        store_open_options(&config)?.placed_on(&pool),
                         true,
                     )?,
                 )?;
@@ -403,6 +403,15 @@ impl Node {
             user_identity,
             edge,
         })
+    }
+}
+
+/// The options `defradb start` opens its store with: the memory preset with
+/// the tuning over it for `store: memory`, [`regolith_options`] on disk.
+pub(crate) fn store_open_options(config: &Config) -> Result<storage::RegolithStoreOptions> {
+    match config.datastore.store {
+        DatastoreType::Memory => config.datastore.store_options(),
+        DatastoreType::Regolith => regolith_options(config),
     }
 }
 
@@ -496,13 +505,13 @@ mod store_tuning_tests {
         config.datastore.block_cache_size = Some(8 * 1024 * 1024);
         config.datastore.write_buffer_size = Some(2 * 1024 * 1024);
 
-        let on_disk = regolith_options(&config).unwrap();
+        let on_disk = store_open_options(&config).unwrap();
         assert_eq!(on_disk.engine.get_block_cache_size(), 8 * 1024 * 1024);
         assert_eq!(on_disk.engine.get_write_buffer_size(), 2 * 1024 * 1024);
         assert_eq!(on_disk.engine.get_max_write_buffer_number(), 2);
 
         config.datastore.store = DatastoreType::Memory;
-        let in_memory = config.datastore.store_options().unwrap();
+        let in_memory = store_open_options(&config).unwrap();
         assert_eq!(in_memory.engine.get_block_cache_size(), 8 * 1024 * 1024);
         assert_eq!(in_memory.engine.get_write_buffer_size(), 2 * 1024 * 1024);
     }

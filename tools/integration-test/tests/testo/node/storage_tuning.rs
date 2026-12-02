@@ -140,8 +140,41 @@ fn a_store_sizing_the_store_cannot_hold_is_refused() {
             ),
             refused(
                 &["--store-profile", "bogus"],
-                "invalid store profile 'bogus': expected 'server', 'embedded', or 'wasm'",
+                "invalid config: invalid store profile 'bogus': expected 'server', 'embedded', or \
+                 'wasm'",
             ),
         ],
+    );
+}
+
+/// Sizing is checked once `start` has applied its flags, so a valid flag
+/// replaces an invalid value in `config.yaml`.
+#[test]
+#[mantra_macros::req_test("defra.storage.tuning.validation")]
+fn a_start_flag_replaces_an_invalid_config_value() {
+    let mut actions = vec![NewNode {
+        go_config: Some("datastore:\n  memory_budget: 1\n".into()),
+        ..node(&["--store-memory-budget", "67108864"])
+    }
+    .into()];
+    actions.extend(round_trip());
+    run(integration_test::scenario_id!(), actions);
+}
+
+/// With no flag over it, the invalid value is refused when the node opens its
+/// store with it.
+#[test]
+#[mantra_macros::req_test("defra.storage.tuning.validation")]
+fn an_invalid_config_value_is_refused_when_the_store_opens() {
+    run(
+        integration_test::scenario_id!(),
+        vec![NewNode {
+            go_config: Some("datastore:\n  memory_budget: 1\n".into()),
+            expected_error: Some(
+                "store memory budget 1 bytes is below the minimum of 16777216 bytes".into(),
+            ),
+            ..Default::default()
+        }
+        .into()],
     );
 }
