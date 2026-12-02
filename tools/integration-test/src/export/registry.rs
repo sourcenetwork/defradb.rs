@@ -99,6 +99,7 @@ registry! {
     AddDoc => [v("document.createManyEncrypted").all(&["documents", "encryptDoc"]), v("document.createMany").all(&["documents"]), v("document.createEncrypted").all(&["encryptDoc"]), v("document.save").all(&["upsert"]).implied(&[("upsert", "true")]), v("document.create")],
     AddDocumentSubscription => [v("peer.documents.add")],
     AddLens => [v("lens.add")],
+    LensFile => [v("lens.file")],
     AddNACActorRelationship => [v("nac.addActorRelationship")],
     AddReplicator => [v("replicator.add")],
     AddView => [v("view.add")],

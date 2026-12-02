@@ -15,6 +15,7 @@ use crate::DB;
 pub(crate) struct SetMigrationInTxnOutcome {
     pub(crate) transform_id: TransformId,
     pub(crate) updated_destination: schema::CollectionVersion,
+    pub(crate) config: LensConfig,
 }
 
 impl<S: Store> DB<S> {
@@ -53,7 +54,7 @@ impl<S: Store> DB<S> {
             .await?;
         let dest_version_id = config.destination_collection_version_id.clone();
         let source_version_id = config.source_collection_version_id.clone();
-        let lens = PreparedLens::new(config.clone(), self.pool()).await?;
+        let lens = PreparedLens::new(config, self.pool()).await?;
 
         let txn = self.new_txn(false).await?;
 
@@ -174,7 +175,7 @@ impl<S: Store> DB<S> {
 
         let transform_id = lens.id.clone();
         self.lens_store()
-            .add_with_id(transform_id.clone(), config)
+            .add_with_id(transform_id.clone(), lens.config.clone())
             .await
             .map_err(|e| Error::Lens(e.to_string()))?;
 
@@ -320,7 +321,7 @@ impl<S: Store> DB<S> {
     ) -> Result<SetMigrationInTxnOutcome> {
         let dest_version_id = config.destination_collection_version_id.clone();
         let source_version_id = config.source_collection_version_id.clone();
-        let lens = PreparedLens::new(config.clone(), self.pool()).await?;
+        let lens = PreparedLens::new(config, self.pool()).await?;
 
         let (source_col, mut dst_col) = {
             let systemstore = txn.systemstore()?;
@@ -439,7 +440,7 @@ impl<S: Store> DB<S> {
 
         let transform_id = lens.id.clone();
         lens_store
-            .add_with_id(transform_id.clone(), config)
+            .add_with_id(transform_id.clone(), lens.config.clone())
             .await
             .map_err(Error::from)?;
 
@@ -506,6 +507,7 @@ impl<S: Store> DB<S> {
         Ok(SetMigrationInTxnOutcome {
             transform_id,
             updated_destination: dst_col,
+            config: lens.config,
         })
     }
 }
