@@ -826,8 +826,15 @@ mod tests {
             peer_id: &PeerId,
             req: DocSyncRequest,
         ) -> P2PResult<()> {
-            self.pulls
-                .push(format!("doc:{peer_id}:{}", req.doc_ids.join(",")));
+            let pull = match req.start_after {
+                Some(start_after) => format!(
+                    "doc:{peer_id}:{}:{start_after}:{}",
+                    req.doc_ids.join(","),
+                    req.signature.is_some()
+                ),
+                None => format!("doc:{peer_id}:{}", req.doc_ids.join(",")),
+            };
+            self.pulls.push(pull);
             Ok(())
         }
 
@@ -1641,6 +1648,183 @@ mod tests {
 
         let seen_by = seen.load().map(|peer| (*peer).clone());
         assert_eq!(seen_by.as_deref(), Some("asker-peer"));
+    }
+
+    #[test]
+    fn doc_sync_continuation_is_signed_and_sent_to_the_reply_peer() {
+        workers::block_on(async {
+            let transport = TestTransport::new();
+            let pulls = Arc::clone(&transport.pulls);
+            let store = Arc::new(RegolithStore::in_memory().unwrap());
+            let blockstore = Arc::new(DefraBlockstore::new(store, true));
+            let (coordinator, _events) = SyncCoordinator::new(
+                transport,
+                blockstore,
+                crate::network::test_network(),
+                SyncConfig::default(),
+            )
+            .await
+            .expect("coordinator");
+            let peer = PeerId::new("source-peer".to_string());
+            let mut request = DocSyncRequest::new(vec!["parent".to_string()]);
+            request.message_id = "doc-sync".to_string();
+            request.paging = true;
+            request.followers_only = true;
+            request.start_after = Some("parent:chunk-7".to_string());
+            request.page = 1;
+            request.snapshot = Some("sha256:first".to_string());
+            coordinator.track_doc_sync_request(&peer, &request);
+            let mut reply = DocSyncReply::success("doc-sync", Vec::new());
+            reply.next_after = Some("parent:chunk-8".to_string());
+            reply.next_doc_ids = vec!["parent".to_string()];
+            reply.current_after = Some("parent:chunk-7".to_string());
+            reply.page = 1;
+            reply.snapshot = Some("sha256:first".to_string());
+
+            coordinator
+                .handle_transport_event(TransportEvent::DocSyncReply {
+                    peer_id: peer,
+                    reply,
+                })
+                .await
+                .expect("continuation handled");
+
+            assert_eq!(
+                pulls.pop(),
+                Some("doc:source-peer:parent:parent:chunk-8:true".to_string())
+            );
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn doc_sync_continuation_must_advance_its_cursor() {
+        workers::block_on(async {
+            let transport = TestTransport::new();
+            let pulls = Arc::clone(&transport.pulls);
+            let store = Arc::new(RegolithStore::in_memory().unwrap());
+            let blockstore = Arc::new(DefraBlockstore::new(store, true));
+            let (coordinator, _events) = SyncCoordinator::new(
+                transport,
+                blockstore,
+                crate::network::test_network(),
+                SyncConfig::default(),
+            )
+            .await
+            .expect("coordinator");
+            let peer = PeerId::new("source-peer".to_string());
+            let mut request = DocSyncRequest::new(vec!["parent".to_string()]);
+            request.message_id = "doc-sync".to_string();
+            request.paging = true;
+            request.followers_only = true;
+            request.start_after = Some("parent:chunk-8".to_string());
+            request.page = 2;
+            request.snapshot = Some("sha256:first".to_string());
+            coordinator.track_doc_sync_request(&peer, &request);
+            let mut reply = DocSyncReply::success("doc-sync", Vec::new());
+            reply.next_after = Some("parent:chunk-8".to_string());
+            reply.current_after = Some("parent:chunk-8".to_string());
+            reply.next_doc_ids = vec!["parent".to_string()];
+            reply.page = 2;
+            reply.snapshot = Some("sha256:first".to_string());
+
+            coordinator
+                .handle_transport_event(TransportEvent::DocSyncReply {
+                    peer_id: peer,
+                    reply,
+                })
+                .await
+                .expect("non-advancing continuation is dropped");
+
+            assert_eq!(pulls.pop(), None);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn doc_sync_continuation_stops_at_the_page_bound() {
+        workers::block_on(async {
+            let transport = TestTransport::new();
+            let pulls = Arc::clone(&transport.pulls);
+            let store = Arc::new(RegolithStore::in_memory().unwrap());
+            let blockstore = Arc::new(DefraBlockstore::new(store, true));
+            let (coordinator, _events) = SyncCoordinator::new(
+                transport,
+                blockstore,
+                crate::network::test_network(),
+                SyncConfig::default(),
+            )
+            .await
+            .expect("coordinator");
+            let peer = PeerId::new("source-peer".to_string());
+            let mut request = DocSyncRequest::new(vec!["parent".to_string()]);
+            request.message_id = "doc-sync".to_string();
+            request.paging = true;
+            request.followers_only = true;
+            request.start_after = Some("parent:chunk-8".to_string());
+            request.page = crate::sync::doc_sync_continuation::MAX_DOC_SYNC_CONTINUATION_PAGES;
+            request.snapshot = Some("sha256:first".to_string());
+            coordinator.track_doc_sync_request(&peer, &request);
+            let mut reply = DocSyncReply::success("doc-sync", Vec::new());
+            reply.next_after = Some("parent:chunk-9".to_string());
+            reply.current_after = Some("parent:chunk-8".to_string());
+            reply.next_doc_ids = vec!["parent".to_string()];
+            reply.page = crate::sync::doc_sync_continuation::MAX_DOC_SYNC_CONTINUATION_PAGES;
+            reply.snapshot = Some("sha256:first".to_string());
+
+            coordinator
+                .handle_transport_event(TransportEvent::DocSyncReply {
+                    peer_id: peer,
+                    reply,
+                })
+                .await
+                .expect("bounded continuation is dropped");
+
+            assert_eq!(pulls.pop(), None);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn doc_sync_request_eviction_is_counted() {
+        workers::block_on(async {
+            let store = Arc::new(RegolithStore::in_memory().unwrap());
+            let blockstore = Arc::new(DefraBlockstore::new(store, true));
+            let (coordinator, _events) = SyncCoordinator::new(
+                TestTransport::new(),
+                blockstore,
+                crate::network::test_network(),
+                SyncConfig::default(),
+            )
+            .await
+            .expect("coordinator");
+            let peer = PeerId::new("source-peer".to_string());
+            let track = |index: usize| {
+                let mut request = DocSyncRequest::new(vec!["parent".to_string()]);
+                request.message_id = format!("doc-sync-{index}");
+                coordinator.track_doc_sync_request(&peer, &request);
+            };
+            let bound = crate::sync::doc_sync_continuation::MAX_TRACKED_DOC_SYNC_REQUESTS;
+
+            (0..bound).for_each(track);
+            assert_eq!(
+                coordinator
+                    .sync_status()
+                    .await
+                    .doc_sync_requests_evicted_total,
+                0
+            );
+
+            track(bound);
+            assert_eq!(
+                coordinator
+                    .sync_status()
+                    .await
+                    .doc_sync_requests_evicted_total,
+                1
+            );
+        })
+        .unwrap();
     }
 }
 
