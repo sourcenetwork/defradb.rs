@@ -558,6 +558,13 @@ A node with a replication filter also asks it in the P2P receive path. On arriva
 
 Gossip has no reply and no retry, so a gossip head a node refuses for its per-peer rate limit or its pending-DAG capacity is kept as a durable pending record that takes no slot, and is fetched once a slot frees: a burst over both limits loses no document. These records are bounded by bytes, per source peer (`gossip_deferral_peer_bytes`) and in all (`gossip_deferral_total_bytes`). Past a budget the head is dropped, and the node reports a `p2p-gossip-head-dropped` event naming the peer and the root, so the application can resync it.
 
+# `defra.p2p.car_reply_budget`: A rooted CAR above one reply budget completes over later requests
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["net::multipart_car::a_document_above_one_car_reply_budget_replicates"]
+
+A document whose rooted DAG carries more than the 60 MiB single-reply budget replicates to a fresh peer. The responder sends a CAR bounded by the reply budget, and the requester's missing-frontier loop asks for the remainder until the document is complete. In the scenario, seven 9 MiB String fields push one document above the budget, and the receiver reads every field after two fetches. The HTTP and CLI clients are not exercised because their mutation body limits are below this document size; the test runs in-process so the pinc receiver still serves and fetches the full payload.
+
 # `defra.p2p.large_update`: An update too large for gossip still replicates
 
 - **Parents:** ["defra"]
