@@ -10,6 +10,7 @@ mod chunk_parent;
 pub(crate) mod chunk_similarity;
 mod cursor;
 pub mod groupby;
+pub(crate) mod grouped_similarity;
 mod index_scan;
 pub mod lens_node;
 mod limit;
