@@ -7,17 +7,24 @@
 \* write left have not changed. A provider failure keeps the queue record for
 \* another sweep. A restart keeps the record too.
 \*
-\* Who acts: one writer, the provider, the drain, and a restart. Another
-\* caller may explicitly set the vector while the record waits.
+\* Who acts: one writer (who may write the source twice, so two records are
+\* owed for one document), the provider, the drain, and a restart. Another
+\* caller may explicitly set the vector while a record waits. The drain reads
+\* the source in one step and writes the vector in a later one, with the
+\* provider asked in between, outside any transaction, so other writes can
+\* land between the two.
 \*
-\* What must never happen: a generated vector belongs to an old source; a
+\* What must never happen: a generated vector belongs to an old source
+\* (a write landed between the drain's read and its write); a
 \* committed async write owes no queue record; a provider failure drops the
 \* record; a restart drops the record; or the drain overwrites a vector a
 \* caller set explicitly. Once the provider is available and the drain is
 \* fair, the owed record is finally drained.
 \*
 \* Code it models:
-\*   crates/database/db/src/write/create.rs persist and
+\*   crates/database/db/src/write/create.rs persist,
+\*     crates/database/db/src/write/doc.rs DbDocMutator::create_as (no
+\*     embedding before an explicit transaction's async add) and
 \*     crates/database/db/src/write/update.rs write_local (append owe_pending)
 \*   crates/database/db/src/search/async_embedding/mod.rs owe_pending,
 \*     replay_context
@@ -32,23 +39,27 @@ EXTENDS Naturals
 \* Append: a committed async write appends the queue record.
 \* Requeue: a provider failure appends the record again instead of dropping it.
 \* CheckVector: the drain compares the current vector with the one the write left.
+\* CheckSource: the drain's write compares the source with the one it read.
 \* Persist: a restart keeps the queue record.
-CONSTANTS Append, Requeue, CheckVector, Persist
+CONSTANTS Append, Requeue, CheckVector, CheckSource, Persist
 
 \* Each switch is on or off.
 ASSUME Append \in BOOLEAN
 ASSUME Requeue \in BOOLEAN
 ASSUME CheckVector \in BOOLEAN
+ASSUME CheckSource \in BOOLEAN
 ASSUME Persist \in BOOLEAN
 
-\* The source value the document holds, the vector it holds, and the vector the
-\* waiting queue record expects to find.
-VARIABLES source, vector, expected, pending, provider
+\* The source value the document holds, the vector it holds, the vector the
+\* waiting records expect to find, how many records are owed, the provider's
+\* state, the source the drain read for the answer it is about to write
+\* ("idle" between drains), and whether the one restart happened.
+VARIABLES source, vector, expected, pending, provider, read, restarted
 \* History flags for each bug the RED configurations plant.
 VARIABLES unwritten, lost, overwroteExplicit, lostOnRestart
 
 \* Every variable, for stuttering and fairness.
-vars == <<source, vector, expected, pending, provider,
+vars == <<source, vector, expected, pending, provider, read, restarted,
           unwritten, lost, overwroteExplicit, lostOnRestart>>
 
 \* The document starts at "old" with its old vector, and no async write is owed.
@@ -56,81 +67,106 @@ Init ==
   /\ source = "old"
   /\ vector = "old"
   /\ expected = "old"
-  /\ pending = FALSE
+  /\ pending = 0
   /\ provider = "fail"
+  /\ read = "idle"
+  /\ restarted = FALSE
   /\ unwritten = FALSE
   /\ lost = FALSE
   /\ overwroteExplicit = FALSE
   /\ lostOnRestart = FALSE
 
-\* An async write commits the new source before any vector exists. The queue
-\* record is appended in the write's own transaction; the bug omits it.
+\* The source after the next write: "old" becomes "new", then "newer".
+Next_source(s) == IF s = "old" THEN "new" ELSE "newer"
+
+\* An async write commits a new source before any vector exists. Its queue
+\* record is appended in the write's own transaction; the bug omits it. A
+\* second write leaves two records owed for the one document.
 AsyncWrite ==
-  /\ source = "old"
-  /\ source' = "new"
+  /\ source \in {"old", "new"}
+  /\ source' = Next_source(source)
   /\ vector' = "none"
   /\ expected' = "none"
-  /\ pending' = Append
+  /\ pending' = IF Append THEN pending + 1 ELSE pending
   /\ unwritten' = (unwritten \/ ~Append)
-  /\ UNCHANGED <<provider, lost, overwroteExplicit, lostOnRestart>>
+  /\ UNCHANGED <<provider, read, restarted, lost, overwroteExplicit, lostOnRestart>>
 
-\* The caller explicitly sets a vector while the record still waits. The drain
+\* The caller explicitly sets a vector while a record still waits. The drain
 \* must not later overwrite it with a generated vector.
 ExplicitVector ==
-  /\ source = "new"
+  /\ source # "old"
   /\ vector' = "explicit"
-  /\ UNCHANGED <<source, expected, pending, provider, unwritten, lost,
-                 overwroteExplicit, lostOnRestart>>
+  /\ UNCHANGED <<source, expected, pending, provider, read, restarted, unwritten,
+                 lost, overwroteExplicit, lostOnRestart>>
 
-\* The provider is unavailable to the drain.
+\* The provider is unavailable to the drain: the record is requeued, or (the
+\* bug) dropped.
 ProviderFails ==
-  /\ pending
+  /\ pending > 0
+  /\ read = "idle"
   /\ provider = "fail"
-  /\ provider' = "fail"
-  /\ pending' = IF Requeue THEN TRUE ELSE FALSE
-  /\ lost' = IF Requeue THEN lost ELSE TRUE
-  /\ UNCHANGED <<source, vector, expected, unwritten, overwroteExplicit,
-                 lostOnRestart>>
+  /\ pending' = IF Requeue THEN pending ELSE pending - 1
+  /\ lost' = (lost \/ ~Requeue)
+  /\ UNCHANGED <<source, vector, expected, provider, read, restarted, unwritten,
+                 overwroteExplicit, lostOnRestart>>
 
 \* The provider becomes available.
 ProviderRecovers ==
-  /\ pending
+  /\ pending > 0
   /\ provider' = "ok"
-  /\ UNCHANGED <<source, vector, expected, pending, unwritten, lost,
-                 overwroteExplicit, lostOnRestart>>
+  /\ UNCHANGED <<source, vector, expected, pending, read, restarted, unwritten,
+                 lost, overwroteExplicit, lostOnRestart>>
 
-\* The drain runs with an answer available. With the check, it writes only if
-\* the current vector is still the one the record expected. Without it, an
-\* explicit vector is overwritten by the stale answer.
-Drain ==
-  /\ pending
+\* The drain reads the current source (`prepare`) and asks the provider for
+\* it, outside any transaction.
+DrainRead ==
+  /\ pending > 0
   /\ provider = "ok"
-  /\ pending' = FALSE
-  /\ IF CheckVector /\ vector # expected
+  /\ read = "idle"
+  /\ read' = source
+  /\ UNCHANGED <<source, vector, expected, pending, provider, restarted, unwritten,
+                 lost, overwroteExplicit, lostOnRestart>>
+
+\* The drain writes the answer for the source it read (`write_vector`), in its
+\* own transaction, and the record is done. With the checks, it writes only
+\* if the source is still the one it read and the vector is still the one the
+\* write left; otherwise it writes nothing (a newer write owes its own record).
+DrainWrite ==
+  /\ read # "idle"
+  /\ pending' = pending - 1
+  /\ read' = "idle"
+  /\ IF (CheckSource /\ source # read) \/ (CheckVector /\ vector # expected)
      THEN /\ vector' = vector
           /\ UNCHANGED overwroteExplicit
-     ELSE /\ vector' = source
-          /\ overwroteExplicit' = (overwroteExplicit \/ (vector = "explicit" /\ ~CheckVector))
-  /\ UNCHANGED <<source, expected, provider, unwritten, lost, lostOnRestart>>
+     ELSE /\ vector' = read
+          /\ overwroteExplicit' = (overwroteExplicit \/ vector = "explicit")
+  /\ UNCHANGED <<source, expected, provider, restarted, unwritten, lost,
+                 lostOnRestart>>
 
-\* A restart keeps the record, unless the bug drops it.
+\* One restart: an answer in flight is lost, and the records stay, unless the
+\* bug drops them.
 Restart ==
-  /\ pending' = IF Persist THEN pending ELSE FALSE
-  /\ lostOnRestart' = IF Persist THEN lostOnRestart ELSE (lostOnRestart \/ pending)
+  /\ ~restarted
+  /\ restarted' = TRUE
+  /\ read' = "idle"
+  /\ pending' = IF Persist THEN pending ELSE 0
+  /\ lostOnRestart' = (lostOnRestart \/ (~Persist /\ pending > 0))
   /\ UNCHANGED <<source, vector, expected, provider, unwritten, lost,
                  overwroteExplicit>>
 
-\* The writer, the caller, the provider, the drain, or a restart.
+\* The writer, the caller, the provider, the drain's two steps, or a restart.
 Next == AsyncWrite \/ ExplicitVector \/ ProviderFails \/ ProviderRecovers \/
-        Drain \/ Restart
+        DrainRead \/ DrainWrite \/ Restart
 
 \* Promise: every variable keeps to its small range.
 TypeOK ==
-  /\ source \in {"old", "new"}
-  /\ vector \in {"old", "new", "none", "explicit"}
-  /\ expected \in {"old", "new", "none"}
-  /\ pending \in BOOLEAN
+  /\ source \in {"old", "new", "newer"}
+  /\ vector \in {"old", "new", "newer", "none", "explicit"}
+  /\ expected \in {"old", "none"}
+  /\ pending \in 0..2
   /\ provider \in {"fail", "ok"}
+  /\ read \in {"idle", "old", "new", "newer"}
+  /\ restarted \in BOOLEAN
   /\ unwritten \in BOOLEAN
   /\ lost \in BOOLEAN
   /\ overwroteExplicit \in BOOLEAN
@@ -140,7 +176,7 @@ TypeOK ==
 INV_NoStaleGenerated == vector \in {"none", "explicit"} \/ vector = source
 
 \* Promise: an async write that committed with an empty vector owes a record.
-INV_CommittedOwed == source = "new" /\ vector = "none" => pending
+INV_CommittedOwed == source # "old" /\ vector = "none" => pending > 0
 
 \* Promise: provider failure never drops the queue record.
 INV_NoLostOwed == ~lost
@@ -151,10 +187,10 @@ INV_NoExplicitOverwrite == ~overwroteExplicit
 \* Promise: a restart never drops the queue record.
 INV_RestartKeepsOwed == ~lostOnRestart
 
-\* Promise: while the provider is available, an owed record is eventually drained.
-LIVE_Drains == (pending /\ provider = "ok") ~> ~pending
+\* Promise: while the provider is available, every owed record is eventually drained.
+LIVE_Drains == (pending > 0 /\ provider = "ok") ~> pending = 0
 
-\* The only steps that change the state, with weak fairness for the drain.
-Spec == Init /\ [][Next]_vars /\ WF_vars(Drain)
+\* The only steps that change the state, with weak fairness for both drain steps.
+Spec == Init /\ [][Next]_vars /\ WF_vars(DrainRead) /\ WF_vars(DrainWrite)
 
 ====
