@@ -15,14 +15,6 @@
 //! aggregate and render. Parameterized by result-set size, because a query
 //! shape that is fine over ten documents is not automatically fine over ten
 //! thousand.
-//!
-//! Top-level aggregates are absent, and deliberately so rather than by
-//! oversight: `_count(User: {})` does not parse. `AggregateType::parse` in
-//! `crates/engine/query/src/mapper/types.rs` matches `COUNT` and `AVG`, so the
-//! dispatch in `crates/engine/query/src/query_parse/parser.rs` that would route a
-//! top-level aggregate never fires for `_count`, and the field falls through to
-//! the collection path where the collection name is rejected as an argument.
-//! Benchmarking a shape the engine rejects would measure its error path.
 
 use std::hint::black_box;
 use std::sync::Arc;
@@ -85,8 +77,9 @@ async fn fixture_of(count: usize, sdl: &str) -> impl QueryExecutor {
 }
 
 /// Every shape a read-heavy application actually issues.
-const SHAPES: [(&str, &str); 6] = [
+const SHAPES: [(&str, &str); 7] = [
     ("scan_all", "query { User { name city age } }"),
+    ("count_all", "query { COUNT(User: {}) }"),
     (
         "filter_eq",
         r#"query { User(filter: {city: {_eq: "city-3"}}) { name age } }"#,
@@ -117,6 +110,23 @@ fn shapes(c: &mut Criterion) {
     for count in CORPUS {
         let runner = rt.block_on(fixture(count));
         for (name, query) in SHAPES {
+            if name == "count_all" {
+                let response = rt.block_on(runner.execute(QueryRequest::new(query)));
+                assert!(
+                    response.errors.is_empty(),
+                    "{name} failed: {:?}",
+                    response.errors
+                );
+                assert_eq!(
+                    response
+                        .data
+                        .as_ref()
+                        .and_then(|data| data.get("COUNT"))
+                        .and_then(|value| value.as_u64()),
+                    Some(count as u64),
+                    "count_all must count every seeded document"
+                );
+            }
             group.throughput(Throughput::Elements(count as u64));
             group.bench_with_input(BenchmarkId::new(name, count), &query, |b, query| {
                 b.iter(|| {
