@@ -122,7 +122,7 @@ async fn a_stored_record_drops_the_filter_and_chunk_pairs_of_removed_collections
     node.pusher.persist_replicator_info(&info).await.unwrap();
 
     node.pusher
-        .remove_persisted_collections(PEER, std::slice::from_ref(&node.article))
+        .remove_persisted_replicator_collections(PEER, std::slice::from_ref(&node.article))
         .await
         .unwrap();
 

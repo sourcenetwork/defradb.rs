@@ -151,63 +151,20 @@ pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
     }
 
     /// Drops `removed` from `peer_id`'s stored record, never adding a collection or a record.
-    async fn remove_persisted_collections(
-        &self,
-        peer_id: &str,
-        removed: &[String],
-    ) -> P2PResult<()>;
-
     async fn persist_replicator_info(&self, _info: &p2p::ReplicatorInfo) -> P2PResult<()> {
         Ok(())
     }
 
     async fn delete_persisted_replicator(&self, peer_id: &str) -> P2PResult<()>;
 
+    /// Remove `collections` from `peer_id`'s stored record (all of it when
+    /// `collections` is empty) in the transaction that reads it, and return the
+    /// record left and the incarnation that owns it, for the live apply.
     async fn remove_persisted_replicator_collections(
         &self,
         peer_id: &str,
         collections: &[String],
-    ) -> P2PResult<PersistedReplicatorRemoval> {
-        if collections.is_empty() {
-            self.delete_persisted_replicator(peer_id).await?;
-            return Ok(PersistedReplicatorRemoval {
-                incarnation: 0,
-                info: None,
-            });
-        }
-
-        let existing = self
-            .load_persisted_replicators()
-            .await?
-            .and_then(|replicators| {
-                replicators
-                    .into_iter()
-                    .find(|info| info.peer_id_str() == peer_id)
-            });
-        let Some(mut info) = existing else {
-            return Ok(PersistedReplicatorRemoval {
-                incarnation: 0,
-                info: None,
-            });
-        };
-        info.collections
-            .retain(|collection| !collections.contains(collection));
-        info.filters
-            .retain(|collection, _| !collections.contains(collection));
-        if info.collections.is_empty() {
-            self.delete_persisted_replicator(peer_id).await?;
-            Ok(PersistedReplicatorRemoval {
-                incarnation: 0,
-                info: None,
-            })
-        } else {
-            self.persist_replicator_info(&info).await?;
-            Ok(PersistedReplicatorRemoval {
-                incarnation: 0,
-                info: Some(info),
-            })
-        }
-    }
+    ) -> P2PResult<PersistedReplicatorRemoval>;
 
     async fn load_persisted_replicators(&self) -> P2PResult<Option<Vec<p2p::ReplicatorInfo>>> {
         Ok(None)
@@ -624,20 +581,6 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
         Ok(())
     }
 
-    async fn remove_persisted_collections(
-        &self,
-        peer_id: &str,
-        removed: &[String],
-    ) -> P2PResult<()> {
-        crate::replicator_persist::narrow(
-            &self.db.peerstore(),
-            self.db.options().retry_options(),
-            peer_id,
-            removed,
-        )
-        .await
-    }
-
     async fn persist_replicator_info(&self, info: &p2p::ReplicatorInfo) -> P2PResult<()> {
         let peer_id = info.peer_id_str();
         let peerstore = self.db.peerstore();
@@ -672,29 +615,7 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
             .remove_replicator_collections(
                 peer_id,
                 removed.is_empty(),
-                Box::new(move |bytes| {
-                    let mut info = p2p::ReplicatorInfo::from_bytes(bytes).map_err(|error| {
-                        storage::corekv::Error::Serialization(error.to_string())
-                    })?;
-                    let before = info.clone();
-                    info.collections
-                        .retain(|collection| !removed.contains(collection));
-                    info.filters
-                        .retain(|collection, _| !removed.contains(collection));
-                    if info == before {
-                        return Ok(
-                            storage::stores::peerstore::ReplicatorRemoveRewriteOutcome::Unchanged,
-                        );
-                    }
-                    if info.collections.is_empty() {
-                        return Ok(
-                            storage::stores::peerstore::ReplicatorRemoveRewriteOutcome::Delete,
-                        );
-                    }
-                    info.to_bytes()
-                        .map(storage::stores::peerstore::ReplicatorRemoveRewriteOutcome::Replace)
-                        .map_err(|error| storage::corekv::Error::Serialization(error.to_string()))
-                }),
+                crate::replicator_persist::removal_rewrite(removed),
             )
             .await
             .map_err(|error| {

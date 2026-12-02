@@ -259,18 +259,6 @@ impl TransportDocPusher for PooledDocPusher {
         self.inner.validate_replication_filters(filters)
     }
 
-    async fn remove_persisted_collections(
-        &self,
-        peer_id: &str,
-        removed: &[String],
-    ) -> P2PResult<()> {
-        let (peer_id, removed) = (peer_id.to_owned(), removed.to_vec());
-        self.on_pool(move |inner| async move {
-            inner.remove_persisted_collections(&peer_id, &removed).await
-        })
-        .await
-    }
-
     async fn persist_replicator_info(&self, info: &p2p::ReplicatorInfo) -> P2PResult<()> {
         let info = info.clone();
         self.on_pool(move |inner| async move { inner.persist_replicator_info(&info).await })
@@ -379,8 +367,15 @@ mod tests {
         fn list_collections(&self) -> P2PResult<Vec<String>> {
             Ok(Vec::new())
         }
-        async fn remove_persisted_collections(&self, _: &str, _: &[String]) -> P2PResult<()> {
-            self.note()
+        async fn remove_persisted_replicator_collections(
+            &self,
+            _: &str,
+            _: &[String],
+        ) -> P2PResult<crate::PersistedReplicatorRemoval> {
+            self.note().map(|()| crate::PersistedReplicatorRemoval {
+                incarnation: 0,
+                info: None,
+            })
         }
         async fn delete_persisted_replicator(&self, _: &str) -> P2PResult<()> {
             self.note()
