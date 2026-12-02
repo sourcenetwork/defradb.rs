@@ -56,11 +56,11 @@ ASSUME Persist \in BOOLEAN
 \* ("idle" between drains), and whether the one restart happened.
 VARIABLES source, vector, expected, pending, provider, read, restarted
 \* History flags for each bug the RED configurations plant.
-VARIABLES unwritten, lost, overwroteExplicit, lostOnRestart
+VARIABLES lost, overwroteExplicit, lostOnRestart
 
 \* Every variable, for stuttering and fairness.
 vars == <<source, vector, expected, pending, provider, read, restarted,
-          unwritten, lost, overwroteExplicit, lostOnRestart>>
+          lost, overwroteExplicit, lostOnRestart>>
 
 \* The document starts at "old" with its old vector, and no async write is owed.
 Init ==
@@ -71,7 +71,6 @@ Init ==
   /\ provider = "fail"
   /\ read = "idle"
   /\ restarted = FALSE
-  /\ unwritten = FALSE
   /\ lost = FALSE
   /\ overwroteExplicit = FALSE
   /\ lostOnRestart = FALSE
@@ -88,7 +87,6 @@ AsyncWrite ==
   /\ vector' = "none"
   /\ expected' = "none"
   /\ pending' = IF Append THEN pending + 1 ELSE pending
-  /\ unwritten' = (unwritten \/ ~Append)
   /\ UNCHANGED <<provider, read, restarted, lost, overwroteExplicit, lostOnRestart>>
 
 \* The caller explicitly sets a vector while a record still waits. The drain
@@ -96,8 +94,8 @@ AsyncWrite ==
 ExplicitVector ==
   /\ source # "old"
   /\ vector' = "explicit"
-  /\ UNCHANGED <<source, expected, pending, provider, read, restarted, unwritten,
-                 lost, overwroteExplicit, lostOnRestart>>
+  /\ UNCHANGED <<source, expected, pending, provider, read, restarted, lost,
+                 overwroteExplicit, lostOnRestart>>
 
 \* The provider is unavailable to the drain: the record is requeued, or (the
 \* bug) dropped.
@@ -107,15 +105,15 @@ ProviderFails ==
   /\ provider = "fail"
   /\ pending' = IF Requeue THEN pending ELSE pending - 1
   /\ lost' = (lost \/ ~Requeue)
-  /\ UNCHANGED <<source, vector, expected, provider, read, restarted, unwritten,
+  /\ UNCHANGED <<source, vector, expected, provider, read, restarted,
                  overwroteExplicit, lostOnRestart>>
 
 \* The provider becomes available.
 ProviderRecovers ==
   /\ pending > 0
   /\ provider' = "ok"
-  /\ UNCHANGED <<source, vector, expected, pending, read, restarted, unwritten,
-                 lost, overwroteExplicit, lostOnRestart>>
+  /\ UNCHANGED <<source, vector, expected, pending, read, restarted, lost,
+                 overwroteExplicit, lostOnRestart>>
 
 \* The drain reads the current source (`prepare`) and asks the provider for
 \* it, outside any transaction.
@@ -124,8 +122,8 @@ DrainRead ==
   /\ provider = "ok"
   /\ read = "idle"
   /\ read' = source
-  /\ UNCHANGED <<source, vector, expected, pending, provider, restarted, unwritten,
-                 lost, overwroteExplicit, lostOnRestart>>
+  /\ UNCHANGED <<source, vector, expected, pending, provider, restarted, lost,
+                 overwroteExplicit, lostOnRestart>>
 
 \* The drain writes the answer for the source it read (`write_vector`), in its
 \* own transaction, and the record is done. With the checks, it writes only
@@ -140,7 +138,7 @@ DrainWrite ==
           /\ UNCHANGED overwroteExplicit
      ELSE /\ vector' = read
           /\ overwroteExplicit' = (overwroteExplicit \/ vector = "explicit")
-  /\ UNCHANGED <<source, expected, provider, restarted, unwritten, lost,
+  /\ UNCHANGED <<source, expected, provider, restarted, lost,
                  lostOnRestart>>
 
 \* One restart: an answer in flight is lost, and the records stay, unless the
@@ -151,7 +149,7 @@ Restart ==
   /\ read' = "idle"
   /\ pending' = IF Persist THEN pending ELSE 0
   /\ lostOnRestart' = (lostOnRestart \/ (~Persist /\ pending > 0))
-  /\ UNCHANGED <<source, vector, expected, provider, unwritten, lost,
+  /\ UNCHANGED <<source, vector, expected, provider, lost,
                  overwroteExplicit>>
 
 \* The writer, the caller, the provider, the drain's two steps, or a restart.
@@ -167,7 +165,6 @@ TypeOK ==
   /\ provider \in {"fail", "ok"}
   /\ read \in {"idle", "old", "new", "newer"}
   /\ restarted \in BOOLEAN
-  /\ unwritten \in BOOLEAN
   /\ lost \in BOOLEAN
   /\ overwroteExplicit \in BOOLEAN
   /\ lostOnRestart \in BOOLEAN
