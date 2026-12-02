@@ -101,10 +101,29 @@ type Root<'doc> = (&'doc Field<'static, String>, Selection<'static, String>);
 /// flattened.
 pub(super) struct Flattened<'doc> {
     pub roots: Vec<Root<'doc>>,
-    /// Named fragments a spread without directives already flattened in a
-    /// mutation: the mutation parser runs such a fragment once, so a repeat
-    /// spread adds no roots.
+    /// Named fragments a spread without directives, under no directive,
+    /// already flattened in a mutation: the mutation parser runs such a
+    /// fragment once, so a repeat spread adds no roots.
     pub included: RapidHashSet<String>,
+    /// Named fragments spread in a mutation under `@skip` or `@include`, on
+    /// the spread or around it. Whether such a spread runs is known only
+    /// when the step runs, so a fragment spread there may not be spread
+    /// again (`repeated_conditional_spread`).
+    pub conditional: RapidHashSet<String>,
+    /// Named fragments spread more than once in a mutation.
+    pub repeated: RapidHashSet<String>,
+}
+
+impl Flattened<'_> {
+    /// A named fragment spread more than once in a mutation, at least once
+    /// under `@skip` or `@include`: the mutation parser runs it at its first
+    /// spread that is kept, which flattening cannot tell before the steps run.
+    pub fn repeated_conditional_spread(&self) -> Option<&str> {
+        self.repeated
+            .iter()
+            .find(|name| self.conditional.contains(*name))
+            .map(String::as_str)
+    }
 }
 
 pub(super) fn flatten_roots<'doc>(
@@ -147,11 +166,21 @@ pub(super) fn flatten_roots<'doc>(
                     QueryError::parse(format!("Unknown fragment \"{}\".", spread.fragment_name))
                 })?;
                 reject_export(&fragment.directives)?;
-                if mutation
-                    && spread.directives.is_empty()
-                    && !out.included.insert(spread.fragment_name.clone())
-                {
-                    continue;
+                if mutation {
+                    let name = &spread.fragment_name;
+                    let seen = out.included.contains(name) || out.conditional.contains(name);
+                    if seen {
+                        out.repeated.insert(name.clone());
+                    }
+                    let conditional = !spread.directives.is_empty()
+                        || wrappers
+                            .iter()
+                            .any(|wrapper| !wrapper.directives.is_empty());
+                    if conditional {
+                        out.conditional.insert(name.clone());
+                    } else if !out.included.insert(name.clone()) {
+                        continue;
+                    }
                 }
                 (
                     &fragment.selection_set,
@@ -189,8 +218,9 @@ pub(super) fn flatten_roots<'doc>(
 
 pub(super) struct Scan<'doc, 'fragments> {
     pub fragments: &'fragments Fragments<'doc>,
-    /// The field names (not aliases) of the path, so a field under a cursor's
-    /// `_pageInfo`, which renders under its own name, is keyed by it.
+    /// The field names (not aliases) of the path, so a cursor's `_pageInfo`
+    /// and the fields under it, which render under their own names whatever
+    /// their aliases, are keyed by them.
     pub names: Vec<String>,
     pub walk: FragmentPath,
     pub limits: QueryLimits,
@@ -215,7 +245,9 @@ impl Scan<'_, '_> {
                         self.limits.max_query_depth
                     )));
                 }
-                let key = if self.names.last().is_some_and(|name| name == "_pageInfo") {
+                let key = if field.name == "_pageInfo"
+                    || self.names.last().is_some_and(|name| name == "_pageInfo")
+                {
                     &field.name
                 } else {
                     field.alias.as_ref().unwrap_or(&field.name)

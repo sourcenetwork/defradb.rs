@@ -316,8 +316,8 @@ fn an_export_block_reading_an_encrypted_root_is_refused_without_p2p() {
 
 /// An unaliased `create_` field answers under its `add_` name, and the
 /// export reads it there; a named fragment spread twice in a mutation runs
-/// once; a field under a cursor's `_pageInfo` is read under its own name;
-/// a truncate cannot be exported.
+/// once; a cursor's `_pageInfo` and a field under it are read under their
+/// own names, aliased or not; a truncate cannot be exported.
 #[test]
 #[mantra_macros::req_test("defra.request.export")]
 fn exports_read_the_keys_the_response_uses() {
@@ -351,10 +351,138 @@ fn exports_read_the_keys_the_response_uses() {
             json!({"_cursor": {"Book": integration_test::m::length(1), "_pageInfo": {"hasNext": true}}}),
         )
         .into(),
+        request(
+            r#"query {
+                _cursor { Book(first: 1) { title } page: _pageInfo { hasNext @export(as: "more") } }
+            }"#,
+            json!({"_cursor": {"Book": integration_test::m::length(1), "_pageInfo": {"hasNext": true}}}),
+        )
+        .into(),
         failure(
             r#"mutation { truncate_Book @export(as: "done") }"#,
             "@export cannot be used with a truncate mutation",
         )
         .into(),
     ]);
+}
+
+/// A named fragment spread under `@skip` or `@include` in a mutation cannot
+/// be spread again: whether the conditional spread runs is known only when
+/// its step runs, and the mutation parser runs a fragment at its first kept
+/// spread. A fragment spread once under `@skip` writes nothing, and one
+/// spread under no directive still runs once.
+#[test]
+#[mantra_macros::req_test("defra.request.export")]
+fn a_conditional_fragment_spread_is_not_repeated() {
+    run(integration_test::scenario_id!(), vec![
+        failure(
+            r#"mutation {
+                ... @skip(if: true) { ...Write }
+                ...Write
+            }
+            fragment Write on Mutation { add_Book(input: {title: "w"}) { title @export(as: "t") } }"#,
+            r#"@export: fragment "Write" is spread more than once in a mutation, at least once under @skip or @include"#,
+        )
+        .into(),
+        failure(
+            r#"mutation {
+                ...Write @include(if: true)
+                ...Write
+            }
+            fragment Write on Mutation { add_Book(input: {title: "w"}) { title @export(as: "t") } }"#,
+            r#"@export: fragment "Write" is spread more than once in a mutation, at least once under @skip or @include"#,
+        )
+        .into(),
+        request(
+            r#"mutation ($t: String) {
+                ... @skip(if: true) { ...Skipped }
+                add_Book(input: {title: "kept"}) { title @export(as: "t") }
+                update_Book(filter: {title: {_eq: $t}}, input: {edition: 2}) { title edition }
+            }
+            fragment Skipped on Mutation { add_Book(input: {title: "skipped"}) { title } }"#,
+            json!({
+                "add_Book": [{"title": "kept"}],
+                "update_Book": [{"title": "kept", "edition": 2}]
+            }),
+        )
+        .into(),
+        request(
+            r#"query { Book { title edition } }"#,
+            json!({"Book": [{"title": "kept", "edition": 2}]}),
+        )
+        .into(),
+    ]);
+}
+
+/// In an explicit transaction, a write the node's write validator must
+/// approve asks it on the transaction's input path, for an `@export` block
+/// as for a plain mutation: a refused write fails with the validator's
+/// message and leaves nothing, an approved one commits.
+#[test]
+#[mantra_macros::req_test("defra.request.export")]
+fn a_transaction_asks_the_write_validator_for_an_export_block() {
+    use integration_test::actions::shared::RefuseWrites;
+    use integration_test::actions::NewNode;
+
+    const REFUSED: &str = "a book may not be titled forbidden";
+    let in_txn = |query: &str, data: Value, error: Option<&str>| -> Actions {
+        Request {
+            request: query.into(),
+            expected_data: data,
+            expected_error: error.map(Into::into),
+            txn: Some(0),
+            ..Default::default()
+        }
+        .into()
+    };
+    let mut scenario = TestCase::from_actions(vec![
+        NewNode {
+            write_validator: Some(RefuseWrites {
+                field: "title".into(),
+                value: json!("forbidden"),
+                message: REFUSED.into(),
+            }),
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: "type Book { title: String edition: Int }".into(),
+            ..Default::default()
+        }
+        .into(),
+        TxnBegin::default().into(),
+        in_txn(
+            r#"mutation ($t: String) {
+                add_Book(input: {title: "allowed"}) { title @export(as: "t") }
+                update_Book(filter: {title: {_eq: $t}}, input: {title: "forbidden"}) { title }
+            }"#,
+            Value::Null,
+            Some(REFUSED),
+        ),
+        in_txn(
+            r#"mutation { add_Book(input: {title: "forbidden"}) { title } }"#,
+            Value::Null,
+            Some(REFUSED),
+        ),
+        in_txn(
+            r#"mutation ($t: String) {
+                add_Book(input: {title: "allowed"}) { title @export(as: "t") }
+                update_Book(filter: {title: {_eq: $t}}, input: {edition: 2}) { title edition }
+            }"#,
+            json!({
+                "add_Book": [{"title": "allowed"}],
+                "update_Book": [{"title": "allowed", "edition": 2}]
+            }),
+            None,
+        ),
+        TxnCommit::default().into(),
+        request(
+            r#"query { Book { title edition } }"#,
+            json!({"Book": [{"title": "allowed", "edition": 2}]}),
+        )
+        .into(),
+    ]);
+    scenario.id = integration_test::scenario_id!();
+    scenario.client_types = Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]);
+    scenario.execute();
 }

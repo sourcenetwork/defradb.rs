@@ -685,6 +685,27 @@ mod tests {
         }
     }
 
+    /// A node without P2P refuses an `@export` block that reads an
+    /// `encrypted_` root here, with a bad request, also when a fragment
+    /// reaches the root.
+    #[test]
+    fn an_export_block_reading_an_encrypted_root_is_a_bad_request() {
+        let state = state_with_limits(QueryLimits::default());
+        for query in [
+            r#"query { encrypted_Book { docIDs @export(as: "ids") } }"#,
+            r#"query { ... on Query { encrypted_Book { docIDs @export(as: "ids") } } }"#,
+            r#"query { ...Read } fragment Read on Query { encrypted_Book { docIDs @export(as: "ids") } }"#,
+        ] {
+            match check_encrypted_fields(&state, query) {
+                Err(HttpError::BadRequest(message)) => assert_eq!(
+                    message, "Cannot query field \"encrypted_Book\" on type \"Query\".",
+                    "{query}"
+                ),
+                other => panic!("expected a bad request for {query}, got {other:?}"),
+            }
+        }
+    }
+
     #[test]
     fn response_metrics_count_only_typed_conflicts() {
         assert_eq!(

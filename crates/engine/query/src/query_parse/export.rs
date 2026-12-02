@@ -39,12 +39,20 @@ impl ExportOperation {
     }
 
     /// The collection of the first `encrypted_<Collection>` root field, if
-    /// the block reads one.
+    /// the block reads one, including a root reached through a fragment.
     pub fn encrypted_collection(&self) -> Option<&str> {
-        self.steps.iter().find_map(|step| match &step.selection {
-            Selection::Field(field) => field.name.strip_prefix("encrypted_"),
-            _ => None,
-        })
+        fn encrypted<'a>(selection: &'a Selection<'static, String>) -> Option<&'a str> {
+            match selection {
+                Selection::Field(field) => field.name.strip_prefix("encrypted_"),
+                Selection::InlineFragment(fragment) => {
+                    fragment.selection_set.items.iter().find_map(encrypted)
+                }
+                Selection::FragmentSpread(_) => None,
+            }
+        }
+        self.steps
+            .iter()
+            .find_map(|step| encrypted(&step.selection))
     }
 
     pub(crate) fn variables(&self, provided: Option<Variables>) -> Variables {
@@ -187,6 +195,8 @@ pub(super) fn plan(
     let mut flattened = scan::Flattened {
         roots: Vec::new(),
         included: RapidHashSet::default(),
+        conditional: RapidHashSet::default(),
+        repeated: RapidHashSet::default(),
     };
     let mut walk = FragmentPath::new(limits);
     let mut wrappers = Vec::new();
@@ -199,6 +209,11 @@ pub(super) fn plan(
         mutation,
         limits.max_query_width,
     )?;
+    if let Some(name) = flattened.repeated_conditional_spread() {
+        return Err(QueryError::parse(format!(
+            "@export: fragment \"{name}\" is spread more than once in a mutation, at least once under @skip or @include"
+        )));
+    }
     let roots = flattened.roots;
     let mut names = RapidHashMap::default();
     let mut steps = Vec::new();
