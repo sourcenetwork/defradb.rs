@@ -422,7 +422,7 @@ impl PartialEq for IndexBuildGateHandle {
     }
 }
 
-/// An embedder's [`ActionStartGate`], compared by identity.
+/// An embedder's [`ActionStartGate`](crate::ActionStartGate), compared by identity.
 #[derive(Clone)]
 pub struct ActionStartGateHandle(pub Arc<dyn crate::ActionStartGate>);
 
