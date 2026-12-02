@@ -7,7 +7,9 @@
 use crate::collection::{populate_collection_root_id, Collection};
 use crate::error::{Error, Result};
 use catalog::Catalog;
+use cid::Cid;
 use datastore::{BasicTxn, NamespaceView, RootView};
+use rapidhash::RapidHashMap;
 use schema::CollectionVersion;
 use std::sync::Arc;
 
@@ -186,6 +188,7 @@ pub struct DbTxn<S: Store> {
     /// storage commit, otherwise a protected collection could be persisted
     /// without its collection-level ACP object.
     catalog: Catalog,
+    schema_heads: regolith::sync::Atom<RapidHashMap<String, (Vec<Cid>, u64)>>,
     /// The database's resident DiskANN codes, for searches in this transaction.
     vector_codes: Arc<CodeCaches>,
     /// The database's committed collections, so a collection this transaction
@@ -221,6 +224,7 @@ pub struct DbTxn<S: Store> {
 /// What a statement's rollback puts back beside the engine's own savepoint.
 struct StatementSavepoint {
     catalog: catalog::Snapshot,
+    schema_heads: RapidHashMap<String, (Vec<Cid>, u64)>,
     /// The owed changes staged before the statement.
     owed_staged: u32,
 }
@@ -274,6 +278,7 @@ impl<S: Store> DbTxn<S> {
             explicit,
             handle_id: None,
             catalog: Catalog::new(),
+            schema_heads: regolith::sync::Atom::new(RapidHashMap::default()),
             vector_codes,
             shared_collections: None,
             owed_requests: None,
@@ -393,6 +398,27 @@ impl<S: Store> DbTxn<S> {
         self.handle_id
     }
 
+    pub(crate) fn schema_head(&self, collection_id: &str) -> Option<(Vec<Cid>, u64)> {
+        self.schema_heads
+            .peek(|heads| heads.get(collection_id).cloned())
+    }
+
+    pub(crate) fn stage_schema_head(&self, collection_id: &str, cid: Cid, priority: u64) {
+        self.schema_heads.rcu(|heads| {
+            let mut next = heads.clone();
+            next.insert(collection_id.to_owned(), (vec![cid], priority));
+            next
+        });
+    }
+
+    pub(crate) fn clear_schema_head(&self, collection_id: &str) {
+        self.schema_heads.rcu(|heads| {
+            let mut next = heads.clone();
+            next.remove(collection_id);
+            next
+        });
+    }
+
     pub(crate) fn set_statement_savepoint(&mut self) -> Result<()> {
         if !self.explicit || self.statement_savepoint.is_some() {
             return Err(Error::Other(
@@ -406,6 +432,7 @@ impl<S: Store> DbTxn<S> {
             .set_savepoint()?;
         self.statement_savepoint = Some(StatementSavepoint {
             catalog: self.catalog.snapshot(),
+            schema_heads: self.schema_heads.peek(|heads| heads.clone()),
             owed_staged: self.owed_staged.get().map_or(0, acp::StagedCount::get),
         });
         Ok(())
@@ -425,6 +452,7 @@ impl<S: Store> DbTxn<S> {
             return Err(error);
         }
         self.catalog.restore(savepoint.catalog);
+        self.schema_heads.store(savepoint.schema_heads);
         if let Some(staged) = self.owed_staged.get() {
             staged.restore(savepoint.owed_staged);
         }
@@ -707,7 +735,7 @@ impl<S: Store> DbTxn<S> {
                             })?;
                         populate_collection_root_id(&systemstore, &mut schema).await?;
                         let collection = Collection::new(schema, self.crdts.clone());
-                        self.catalog.add(collection.clone());
+                        self.catalog.add_named(name, collection.clone());
                         return Ok(Some(collection));
                     }
                 }
@@ -738,7 +766,7 @@ impl<S: Store> DbTxn<S> {
             })?;
             populate_collection_root_id(&systemstore, &mut schema).await?;
             let collection = Collection::new(schema, self.crdts.clone());
-            self.catalog.add(collection.clone());
+            self.catalog.add_named(name, collection.clone());
             return Ok(Some(collection));
         }
 
@@ -832,7 +860,7 @@ impl<S: Store> DbTxn<S> {
             let mut schema = schema;
             populate_collection_root_id(&systemstore, &mut schema).await?;
 
-            collections.push(Collection::new(schema, self.crdts.clone()));
+            collections.push((name, Collection::new(schema, self.crdts.clone())));
         }
 
         iter.close().await.map_err(|e| {
@@ -859,7 +887,7 @@ impl<S: Store> DbTxn<S> {
                     })?;
                     let mut schema = schema;
                     populate_collection_root_id(&systemstore, &mut schema).await?;
-                    collections.push(Collection::new(schema, self.crdts.clone()));
+                    collections.push((name, Collection::new(schema, self.crdts.clone())));
                 }
                 Ok(None) => {
                     tracing::warn!(
@@ -883,6 +911,10 @@ impl<S: Store> DbTxn<S> {
     /// The key is derived from the collection's name to prevent key-name mismatches.
     pub fn cache_collection(&self, collection: Collection) {
         self.catalog.add(collection);
+    }
+
+    pub(crate) fn cache_collection_named(&self, name: &str, collection: Collection) {
+        self.catalog.add_named(name, collection);
     }
 
     /// Remove a collection from the transaction-scoped cache.

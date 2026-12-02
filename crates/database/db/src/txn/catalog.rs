@@ -133,6 +133,10 @@ impl Catalog {
         self.update(|collections| collections.cache.add(collection.clone()));
     }
 
+    pub(super) fn add_named(&self, name: &str, collection: Collection) {
+        self.update(|collections| collections.cache.add_named(name, collection.clone()));
+    }
+
     pub(super) fn remove(&self, name: &str) {
         self.update(|collections| {
             collections.cache.remove(name);
@@ -140,8 +144,13 @@ impl Catalog {
     }
 
     /// Replaces every cached collection with `all`, the full set.
-    pub(super) fn populate(&self, all: Vec<Collection>) {
-        self.update(|collections| collections.cache.populate(all.iter().cloned()));
+    pub(super) fn populate(&self, all: Vec<(String, Collection)>) {
+        self.update(|collections| {
+            collections.cache.populate_named(
+                all.iter()
+                    .map(|(name, collection)| (name.as_str(), collection.clone())),
+            );
+        });
     }
 
     pub(super) fn is_fully_populated(&self) -> bool {
@@ -230,7 +239,7 @@ mod tests {
         let changes: [&dyn Fn(&Catalog); 7] = [
             &|catalog| catalog.add(collection("users")),
             &|catalog| catalog.remove("users"),
-            &|catalog| catalog.populate(vec![collection("books")]),
+            &|catalog| catalog.populate(vec![("books".into(), collection("books"))]),
             &|catalog| catalog.mark_created("books".into()),
             &|catalog| catalog.pin(collection("books")),
             &|catalog| catalog.unpin(),
@@ -270,7 +279,10 @@ mod tests {
     fn a_full_load_replaces_the_cache_and_a_removal_ends_its_completeness() {
         let catalog = Catalog::new();
         catalog.add(collection("stale"));
-        catalog.populate(vec![collection("a"), collection("b")]);
+        catalog.populate(vec![
+            ("a".into(), collection("a")),
+            ("b".into(), collection("b")),
+        ]);
         assert!(catalog.is_fully_populated());
         let mut names = catalog.names();
         names.sort();

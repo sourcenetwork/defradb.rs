@@ -294,13 +294,13 @@ pub struct DB<S: Store> {
     pub(crate) pending_migrations: HopscotchMap<String, (String, String), RandomState>,
     /// Schema definition headstore: tracks latest CID and height per collection.
     /// Emulates Go's persistent headstore for CID computation during patching.
-    /// Key: collection name, Value: (sorted heads as CIDs, max height)
+    /// Key: collection ID, Value: (sorted heads as CIDs, max height)
     pub(crate) schema_heads: Arc<HopscotchMap<String, (Vec<Cid>, u64), RandomState>>,
     /// Collection IDs whose last local version has been deleted.
     ///
     /// Go's collection repository forbids these immediately, including for
     /// transactions that started before the deletion committed.
-    pub(crate) forbidden_collection_ids: HopscotchMap<String, (), RandomState>,
+    pub(crate) forbidden_collection_ids: Arc<HopscotchMap<String, (), RandomState>>,
     /// Policies activated by a binding whose cache publication is still in
     /// flight. A committed binding must be visible to read authorization before
     /// its new collection entry replaces the policy-less cached version.
@@ -407,7 +407,7 @@ impl<S: Store> DB<S> {
             committed_lenses,
             pending_migrations: HopscotchMap::with_hasher(RandomState::default()),
             schema_heads: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
-            forbidden_collection_ids: HopscotchMap::with_hasher(RandomState::default()),
+            forbidden_collection_ids: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             binding_policies: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             document_acp: regolith::sync::OnceCell::new(),
             kms: regolith::sync::OnceCell::new(),
@@ -486,7 +486,7 @@ impl<S: Store> DB<S> {
             committed_lenses,
             pending_migrations: HopscotchMap::with_hasher(RandomState::default()),
             schema_heads: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
-            forbidden_collection_ids: HopscotchMap::with_hasher(RandomState::default()),
+            forbidden_collection_ids: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             binding_policies: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             document_acp: regolith::sync::OnceCell::new(),
             kms: regolith::sync::OnceCell::new(),

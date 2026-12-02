@@ -262,12 +262,12 @@ impl<S: Store> crate::database::DB<S> {
             .await
             .map_err(Error::Storage)?;
 
-        // Publish the process-wide head only after this transaction commits.
         if let Ok(cid) = cid::Cid::try_from(version_id.as_str()) {
+            txn.stage_schema_head(&collection_id, cid, 1);
             let schema_heads = std::sync::Arc::clone(&self.schema_heads);
-            let head_name = name.clone();
+            let head_collection_id = collection_id.clone();
             txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
-                schema_heads.insert(head_name.clone(), (vec![cid], 1));
+                schema_heads.insert(head_collection_id, (vec![cid], 1));
             })))?;
         }
 
@@ -497,12 +497,11 @@ mod tests {
                 .remove(0);
 
             let txn = db.new_txn(false).await.unwrap();
-            db.create_collection_with_txn(&txn, schema.clone())
-                .await
-                .unwrap();
-            assert!(db.schema_heads.get("HeadPublicationProbe").is_none());
+            let created = db.create_collection_with_txn(&txn, schema).await.unwrap();
+            let id = &created.collection_id;
+            assert!(db.schema_heads.get(id).is_none());
             txn.discard().unwrap();
-            assert!(db.schema_heads.get("HeadPublicationProbe").is_none());
+            assert!(db.schema_heads.get(id).is_none());
 
             db.add_collection(
                 &defra_core::RequestContext::ambient(),
@@ -510,7 +509,7 @@ mod tests {
             )
             .await
             .unwrap();
-            assert!(db.schema_heads.get("HeadPublicationProbe").is_some());
+            assert!(db.schema_heads.get(id).is_some());
         })
         .unwrap()
     }

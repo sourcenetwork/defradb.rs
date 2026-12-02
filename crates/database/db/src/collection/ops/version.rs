@@ -1,6 +1,67 @@
 use super::*;
 use storage::corekv::OnCommit;
 
+async fn registered_name_entries(systemstore: &NamespaceView) -> Result<Vec<(String, String)>> {
+    let prefix = CollectionNameKey::name_prefix();
+    let mut iter = systemstore
+        .iterator(IterOptions::new().with_prefix(prefix.clone()))
+        .await
+        .map_err(Error::Storage)?;
+    let mut names = Vec::new();
+    while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
+        let name = pair
+            .key
+            .strip_prefix(prefix.as_slice())
+            .unwrap_or(pair.key.as_slice());
+        let name = String::from_utf8(name.to_vec())
+            .map_err(|error| Error::text_decode("collection key contains invalid UTF-8", error))?;
+        let version_id = String::from_utf8(pair.value.to_vec())
+            .map_err(|error| Error::text_decode("collection name version is not UTF-8", error))?;
+        names.push((name, version_id));
+    }
+    iter.close().await.map_err(Error::Storage)?;
+    Ok(names)
+}
+
+/// The registered lookup names and their active version IDs.
+pub(crate) async fn registered_collection_names(
+    systemstore: &NamespaceView,
+) -> Result<rapidhash::RapidHashMap<String, String>> {
+    Ok(registered_name_entries(systemstore)
+        .await?
+        .into_iter()
+        .collect())
+}
+
+/// The registered lookup name of the active version in `collection_id`.
+pub(crate) async fn registered_name_for_collection(
+    systemstore: &NamespaceView,
+    collection_id: &str,
+) -> Result<Option<String>> {
+    let names = registered_name_entries(systemstore).await?;
+
+    for (name, version_id) in names {
+        let version_key = CollectionKey::new(&version_id);
+        let Some(version) = systemstore
+            .get(&version_key.bytes())
+            .await
+            .map_err(Error::Storage)?
+        else {
+            continue;
+        };
+        let version: CollectionVersion = serde_json::from_slice(&version).map_err(|error| {
+            Error::collection_schema_json(
+                format!("failed to deserialize schema for version_id '{version_id}'"),
+                error,
+            )
+        })?;
+        if version.collection_id == collection_id && version.is_active {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
+}
+
 impl<S: Store> crate::database::DB<S> {
     /// [`Self::set_active_collection_version_as`] in [`defra_core::RequestContext::ambient`].
     pub async fn set_active_collection_version(&self, version_id: &str) -> Result<()> {
@@ -92,8 +153,10 @@ impl<S: Store> crate::database::DB<S> {
                 });
             }
 
-            let name = target_schema.name.clone();
             let collection_id = target_schema.collection_id.clone();
+            let name = registered_name_for_collection(&systemstore, &collection_id)
+                .await?
+                .unwrap_or_else(|| target_schema.name.clone());
 
             // Binding is an activation step, not a temporary patch. Moving
             // back to a version with another policy would silently change who
@@ -397,10 +460,8 @@ impl<S: Store> crate::database::DB<S> {
         Ok(())
     }
 
-    /// [`Self::delete_collection_version_as`]'s reads and writes, in `txn`.
-    /// The caller has checked node access, commits `txn`, and then passes the
-    /// result to [`Self::after_version_deleted`].
-    pub(crate) async fn delete_collection_version_with_txn(
+    /// Deletes a version and stages its in-memory publication for commit.
+    async fn delete_collection_version_with_txn(
         &self,
         txn: &mut DbTxn<S>,
         version_id: &str,
@@ -428,7 +489,9 @@ impl<S: Store> crate::database::DB<S> {
         };
 
         let collection_id = target_schema.collection_id.clone();
-        let name = target_schema.name.clone();
+        let name = registered_name_for_collection(&txn.systemstore()?, &collection_id)
+            .await?
+            .unwrap_or_else(|| target_schema.name.clone());
 
         // Validate: no child versions reference this (excluding batch siblings)
         let all_versions = self.get_all_collection_versions_with_txn(txn).await?;
@@ -449,10 +512,8 @@ impl<S: Store> crate::database::DB<S> {
         crate::chunk::user_writes::ensure_removed_with_parent(&all_versions, |version| {
             deleting_versions.contains(version.version_id.as_str())
         })?;
-        let is_deleting_last_local_version = all_versions.iter().all(|version| {
-            version.collection_id != collection_id
-                || deleting_versions.contains(version.version_id.as_str())
-        });
+        let (is_deleting_last_local_version, remaining_head) =
+            remaining_schema_head(&all_versions, &collection_id, &deleting_versions);
 
         // Validate: no documents exist
         if target_schema.is_active {
@@ -521,34 +582,54 @@ impl<S: Store> crate::database::DB<S> {
             }
         }
 
-        if target_schema.is_active {
-            let cache = std::sync::Arc::clone(&self.collections);
-            let name_for_cache = name.clone();
-            txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
+        let active = target_schema.is_active;
+        if active {
+            txn.uncache_collection(&name);
+        }
+        if let Some((cid, height)) = remaining_head {
+            txn.stage_schema_head(&collection_id, cid, height);
+        } else {
+            txn.clear_schema_head(&collection_id);
+        }
+        let cache = self.collections.clone();
+        let forbidden = self.forbidden_collection_ids.clone();
+        let schema_heads = self.schema_heads.clone();
+        let vector_codes = self.vector_codes.clone();
+        let root_id = target_schema.resolved_root_id();
+        let deleted = DeletedVersion {
+            version_id: version_id.to_owned(),
+            name: name.clone(),
+        };
+        let callback_name = name;
+        let callback_version_id = version_id.to_owned();
+        txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
+            if active {
                 cache.rcu(|old| {
                     let mut cache = old.clone();
-                    cache.remove(&name_for_cache);
+                    cache.remove(&callback_name);
                     cache
                 });
-            })))?;
-        }
-        Ok(DeletedVersion {
-            version_id: version_id.to_string(),
-            name,
-            collection_id,
-            root_id: target_schema.resolved_root_id(),
-            is_last_local_version: is_deleting_last_local_version,
-        })
+            }
+            if let Some((cid, height)) = remaining_head {
+                schema_heads.insert(collection_id.clone(), (vec![cid], height));
+            } else {
+                schema_heads.remove(&collection_id);
+            }
+            // A later creation of the same collection clears this mark in
+            // the same ordered stream, even if both share a commit receipt.
+            if is_deleting_last_local_version {
+                forbidden.insert(collection_id, ());
+                vector_codes.evict_collection(root_id);
+            }
+            tracing::info!(version_id = %callback_version_id, collection_name = %callback_name, "Deleted collection version");
+        })))?;
+        Ok(deleted)
     }
 
-    /// The in-memory follow-up to a committed version deletion: a collection
-    /// with no version left is forbidden and its vector codes evicted. The
-    /// cache entry is removed by the deletion's commit callback.
+    /// The post-commit reporting for a deletion. Cache removal, forbidden IDs
+    /// and vector-code eviction are ordered commit callbacks, so a collection
+    /// recreated in the same transaction wins regardless of callback order.
     pub(crate) fn after_version_deleted(&self, deleted: &DeletedVersion) {
-        if deleted.is_last_local_version {
-            self.forbid_collection_id(&deleted.collection_id);
-            self.vector_codes.evict_collection(deleted.root_id);
-        }
         tracing::info!(
             version_id = %deleted.version_id,
             collection_name = %deleted.name,
@@ -591,9 +672,7 @@ impl<S: Store> crate::database::DB<S> {
         Ok(())
     }
 
-    /// [`Self::delete_collection_versions_batch_as`]'s reads and writes, in
-    /// `txn`. The caller has checked node access, commits `txn`, and then
-    /// passes each result to [`Self::after_version_deleted`].
+    /// Deletes a batch of versions and stages their in-memory publication.
     pub(crate) async fn delete_collection_versions_batch_with_txn(
         &self,
         txn: &mut DbTxn<S>,
@@ -766,13 +845,38 @@ impl<S: Store> crate::database::DB<S> {
     }
 }
 
+fn remaining_schema_head(
+    versions: &[CollectionVersion],
+    collection_id: &str,
+    deleting_versions: &rapidhash::RapidHashSet<&str>,
+) -> (bool, Option<(cid::Cid, u64)>) {
+    let mut last_version_deleted = true;
+    let mut height = 0;
+    let mut head = None;
+    for version in versions {
+        if version.collection_id != collection_id
+            || deleting_versions.contains(version.version_id.as_str())
+        {
+            continue;
+        }
+        last_version_deleted = false;
+        if version.is_placeholder {
+            continue;
+        }
+        height += 1;
+        if let Ok(cid) = cid::Cid::try_from(version.version_id.as_str()) {
+            let rank = (version.is_active, version.version_id.as_str());
+            if head.as_ref().is_none_or(|(current, _)| rank > *current) {
+                head = Some((rank, cid));
+            }
+        }
+    }
+    (last_version_deleted, head.map(|(_, cid)| (cid, height)))
+}
+
 /// A collection version a transaction deleted, for the in-memory follow-up
 /// once that transaction commits ([`crate::database::DB::after_version_deleted`]).
 pub(crate) struct DeletedVersion {
     version_id: String,
     name: String,
-    collection_id: String,
-    root_id: u32,
-    /// No version of the collection is left.
-    is_last_local_version: bool,
 }

@@ -18,7 +18,9 @@ mod select;
 pub(crate) use select::select;
 mod truncate;
 mod version;
-pub(crate) use version::DeletedVersion;
+pub(crate) use version::{
+    registered_collection_names, registered_name_for_collection, DeletedVersion,
+};
 
 use crate::collection::name::CollectionName;
 use crate::collection::snapshot::CollectionSnapshot;
@@ -267,7 +269,7 @@ impl<S: Store> crate::database::DB<S> {
                 if let Some(active) = versions.iter().find(|v| v.is_active) {
                     if let Ok(cid) = cid::Cid::try_from(active.version_id.as_str()) {
                         self.schema_heads
-                            .insert(active.name.clone(), (vec![cid], height));
+                            .insert(active.collection_id.clone(), (vec![cid], height));
                     }
                 }
             }
