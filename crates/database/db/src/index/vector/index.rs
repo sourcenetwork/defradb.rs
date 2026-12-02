@@ -182,7 +182,10 @@ impl VectorIndex {
 
     /// [`search`](Self::search), also answering how many index entries it
     /// read from the transaction, which an execute explain reports as
-    /// `indexFetches`.
+    /// `indexFetches`, and whether it left out writes the index keeps apart
+    /// from its graph: a graph-only search of a deferred index or a trained
+    /// DISKANN one. An untrained DISKANN index keeps nothing apart, so a
+    /// graph-only search of it leaves nothing out.
     pub async fn search_counted<T, E>(
         &self,
         txn: &mut T,
@@ -190,7 +193,7 @@ impl VectorIndex {
         k: usize,
         effort: Option<usize>,
         include_pending: bool,
-    ) -> Result<(Vec<Neighbor>, u64)>
+    ) -> Result<(Vec<Neighbor>, u64, bool)>
     where
         T: Reader + Writer + MaybeSend,
         E: Element,
@@ -206,6 +209,8 @@ impl VectorIndex {
         let store = self.store(txn).counting_reads(&reads);
         let engine = self.engine_over(store)?;
         let admit = &super::engine::ann::AdmitAll;
+        let left_out =
+            !include_pending && (self.is_deferred() || engine.keeps_writes_apart().await?);
         let hits = if pending.is_empty() {
             engine
                 .search_where_with_pending(query, k, effort, admit, include_pending)
@@ -214,7 +219,7 @@ impl VectorIndex {
             pending::merge_pending(&engine, &pending, self.metric, query, k, effort, admit).await?
         };
         drop(engine);
-        Ok((hits, reads.into_inner()))
+        Ok((hits, reads.into_inner(), left_out))
     }
 
     /// [`search`](Self::search) restricted to the documents `admit` accepts.

@@ -53,9 +53,12 @@ pub(crate) async fn search_vector_index(
             params.include_pending,
         )
         .await
-        .map(|(hits, index_reads)| query::fetcher::VectorCandidates {
-            short_ids: hits.into_iter().map(|hit| hit.id.0).collect(),
-            index_reads,
-        })
+        .map(
+            |(hits, index_reads, left_out_pending)| query::fetcher::VectorCandidates {
+                short_ids: hits.into_iter().map(|hit| hit.id.0).collect(),
+                index_reads,
+                left_out_pending,
+            },
+        )
         .map_err(|e| execution(format!("vector search: {e}")))
 }

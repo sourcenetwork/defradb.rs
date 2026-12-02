@@ -316,4 +316,10 @@ impl<S: VectorNodeStore> VectorIndexEngine for DiskAnn<S> {
             }
         }
     }
+
+    /// Only a trained index keeps a pending set; before training every vector
+    /// is in the exact staging set.
+    async fn keeps_writes_apart(&self) -> Result<bool> {
+        Ok(self.trained().await?.is_some())
+    }
 }

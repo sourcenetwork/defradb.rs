@@ -66,6 +66,8 @@ pub(crate) struct Search {
     pub searched: Searched,
     pub searches: u64,
     pub reads: Reads,
+    /// Whether a search left out writes the index keeps apart from its graph.
+    pub left_out_pending: bool,
 }
 
 /// One routed search over a chunk collection's vector index.
@@ -99,11 +101,12 @@ impl ChunkSearch<'_> {
         let mut parents: RapidHashMap<String, Document> = RapidHashMap::new();
         let mut hits: Vec<(String, f64)> = Vec::new();
         let mut held: RapidHashMap<String, RapidHashMap<String, Held>> = RapidHashMap::new();
+        let mut left_out_pending = false;
         let gave_up = loop {
             if width > budget {
                 break GaveUp::Budget;
             }
-            let ids = self
+            let candidates = self
                 .fetcher
                 .vector_search(
                     &self.target.chunks,
@@ -113,8 +116,9 @@ impl ChunkSearch<'_> {
                     None,
                     self.target.include_pending,
                 )
-                .await?
-                .short_ids;
+                .await?;
+            left_out_pending |= candidates.left_out_pending;
+            let ids = candidates.short_ids;
             searches += 1;
             let ran_out = ids.len() < width;
             let fresh: Vec<u64> = ids.into_iter().filter(|id| seen.insert(*id)).collect();
@@ -172,6 +176,7 @@ impl ChunkSearch<'_> {
                     searched: Searched::Ranked(ranked),
                     searches,
                     reads,
+                    left_out_pending,
                 });
             }
             if ran_out {
@@ -207,6 +212,7 @@ impl ChunkSearch<'_> {
             searched: Searched::Exhausted { gave_up, known },
             searches,
             reads,
+            left_out_pending,
         })
     }
 

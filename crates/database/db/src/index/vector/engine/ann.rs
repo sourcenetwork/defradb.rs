@@ -134,6 +134,13 @@ pub trait VectorIndexEngine: MaybeSendSync {
     ) -> Result<Vec<Neighbor>> {
         self.search_where(query, k, effort, admit).await
     }
+
+    /// Whether the kind holds writes apart from its graph now, which a
+    /// graph-only search leaves out. Kinds without a separate pending set
+    /// hold none.
+    async fn keeps_writes_apart(&self) -> Result<bool> {
+        Ok(false)
+    }
 }
 
 /// Distinct from `schema::IndexKind`, which says whether an index is ordered or

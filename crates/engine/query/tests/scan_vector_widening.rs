@@ -149,13 +149,14 @@ impl DocFetcher for WideningFetcher {
         _query_vector: &[f64],
         k: usize,
         _effort: Option<usize>,
-        _include_pending: bool,
+        include_pending: bool,
     ) -> Result<query::fetcher::VectorCandidates> {
         self.max_requested.fetch_max(k, Ordering::Relaxed);
         self.searches.fetch_add(1, Ordering::Relaxed);
         Ok(query::fetcher::VectorCandidates {
             short_ids: (1..=self.indexed.min(k as u64)).collect(),
             index_reads: k as u64,
+            left_out_pending: !include_pending,
         })
     }
 }

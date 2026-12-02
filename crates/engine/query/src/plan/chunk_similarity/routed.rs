@@ -234,7 +234,7 @@ impl PlanNode for ChunkSimilarityScanNode {
                 self.gave_up = Some(gave_up);
                 self.ranked = VecDeque::new();
                 self.known = known;
-                if self.target.include_pending {
+                if !search.left_out_pending {
                     self.fallback = Some(
                         self.fetcher
                             .stream_all_with_deleted(&self.collection.name, false)

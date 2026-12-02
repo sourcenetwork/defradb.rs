@@ -89,4 +89,8 @@ impl<S: VectorNodeStore> VectorIndexEngine for Engine<S> {
     ) -> Result<Vec<Neighbor>> {
         dispatch!(self, e => e.search_where_with_pending(query, k, effort, admit, include_pending).await)
     }
+
+    async fn keeps_writes_apart(&self) -> Result<bool> {
+        dispatch!(self, e => e.keeps_writes_apart().await)
+    }
 }

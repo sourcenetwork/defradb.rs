@@ -321,7 +321,7 @@ impl DocFetcher for Index {
         _query: &[f64],
         k: usize,
         _effort: Option<usize>,
-        _include_pending: bool,
+        include_pending: bool,
     ) -> Result<VectorCandidates> {
         assert_eq!(collection, CHUNKS);
         self.searches.fetch_add(1, Ordering::Relaxed);
@@ -333,6 +333,7 @@ impl DocFetcher for Index {
         Ok(VectorCandidates {
             index_reads: short_ids.len() as u64,
             short_ids,
+            left_out_pending: !include_pending,
         })
     }
 }
@@ -553,7 +554,8 @@ fn a_routed_parent_reads_only_the_chunks_the_index_returned() {
 }
 
 /// The chunk the index missed stands for one still pending: a graph-only
-/// search keeps the score the index gave rather than read it.
+/// search scores a parent by the chunks the index returned, as every routed
+/// search does, and never reads the missed one.
 #[test]
 fn a_graph_only_search_keeps_the_scores_the_index_gave() {
     let index = Index::new(vec![chunk("B", 0.6), chunk("A", 0.5), missed("A", 0.95)]);
