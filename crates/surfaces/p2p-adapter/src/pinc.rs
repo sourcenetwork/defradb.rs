@@ -757,7 +757,6 @@ impl<B: Blockstore + 'static> P2POperations for PincP2PAdapter<B> {
                 self.transport
                     .replace_explicit_replay_capabilities_at(
                         &peer_id,
-                        &collection_cids,
                         &validated_capabilities,
                         generation,
                     )

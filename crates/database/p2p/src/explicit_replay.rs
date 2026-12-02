@@ -123,15 +123,16 @@ impl ExplicitReplayCapabilityCache {
         Ok(())
     }
 
-    /// Replace `collections`' capabilities with `capabilities`, as the add that
+    /// Replace this peer's capabilities with `capabilities`, as the add that
     /// committed at `generation` wrote them, unless a newer add or removal
-    /// already changed this peer. Every capability is verified first, so a
-    /// refused one changes nothing. Returns whether it applied.
+    /// already changed this peer. The add's record holds exactly the
+    /// collections it names, so a capability of any other collection goes too:
+    /// an older removal of it can no longer clear it. Every capability is verified
+    /// first, so a refused one changes nothing. Returns whether it applied.
     pub fn replace_at(
         &self,
         source_peer_id: &str,
         target_peer_id: &str,
-        collections: &[String],
         capabilities: &[(String, String)],
         generation: u64,
     ) -> Result<bool> {
@@ -149,9 +150,7 @@ impl ExplicitReplayCapabilityCache {
                 return current.clone();
             }
             let mut next = current.clone();
-            for collection_id in collections {
-                next.by_collection.remove(collection_id);
-            }
+            next.by_collection.clear();
             next.by_collection.extend(verified.iter().cloned());
             next.generation = generation;
             next
@@ -608,13 +607,11 @@ mod tests {
         )
         .unwrap();
         let cache = ExplicitReplayCapabilityCache::default();
-        let collections = vec!["collection-a".to_string()];
 
         assert!(cache
             .replace_at(
                 "peer-source",
                 "peer-target",
-                &collections,
                 &[("collection-a".to_string(), capability.clone())],
                 9,
             )
@@ -622,12 +619,53 @@ mod tests {
         assert!(!cache.clear_at("peer-target", &[], 8));
         assert!(cache.matches("peer-target", "collection-a", Some(&capability)));
         assert!(!cache
-            .replace_at("peer-source", "peer-target", &collections, &[], 7)
+            .replace_at("peer-source", "peer-target", &[], 7)
             .unwrap());
         assert!(cache.matches("peer-target", "collection-a", Some(&capability)));
 
         assert!(cache.clear_at("peer-target", &[], 10));
         assert!(cache.matches("peer-target", "collection-a", None));
+    }
+
+    #[test]
+    fn an_add_drops_the_capabilities_of_collections_its_record_leaves_out() {
+        let authorizer = authorizer();
+        let capability_for = |collection_id: &str| {
+            generate_capability(
+                &authorizer,
+                "peer-source",
+                "peer-target",
+                collection_id,
+                Duration::from_secs(60),
+            )
+            .unwrap()
+        };
+        let (capability_a, capability_b) = (
+            capability_for("collection-a"),
+            capability_for("collection-b"),
+        );
+        let cache = ExplicitReplayCapabilityCache::default();
+        assert!(cache
+            .replace_at(
+                "peer-source",
+                "peer-target",
+                &[("collection-a".to_string(), capability_a.clone())],
+                8,
+            )
+            .unwrap());
+
+        assert!(cache
+            .replace_at(
+                "peer-source",
+                "peer-target",
+                &[("collection-b".to_string(), capability_b.clone())],
+                10,
+            )
+            .unwrap());
+        assert!(!cache.clear_at("peer-target", &["collection-a".to_string()], 9));
+
+        assert!(cache.matches("peer-target", "collection-a", None));
+        assert!(cache.matches("peer-target", "collection-b", Some(&capability_b)));
     }
 
     #[test]

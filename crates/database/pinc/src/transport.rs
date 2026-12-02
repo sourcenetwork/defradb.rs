@@ -168,20 +168,18 @@ impl PincTransport {
         )
     }
 
-    /// Replace `collections`' capabilities with `capabilities`, as the add
+    /// Replace the peer's capabilities with `capabilities`, as the add
     /// committed at `generation` wrote them, unless a newer add or removal for
     /// the peer already changed them. Returns whether they applied.
     pub fn replace_explicit_replay_capabilities_at(
         &self,
         peer_id: &PeerId,
-        collections: &[String],
         capabilities: &[(String, String)],
         generation: u64,
     ) -> Result<bool> {
         self.explicit_replay_capabilities.replace_at(
             self.local_peer_id.as_str(),
             peer_id.as_str(),
-            collections,
             capabilities,
             generation,
         )
