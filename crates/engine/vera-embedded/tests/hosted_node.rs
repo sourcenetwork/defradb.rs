@@ -210,3 +210,97 @@ async fn a_dropped_provider_lets_go_of_its_worker_at_once() {
     assert_eq!(worker.next_sequence(), 1);
     node.stop().await.expect("stop");
 }
+
+/// A node asked for port 0 reports the port the system chose, which no
+/// other node can then bind; a lone validator, started without switching,
+/// admits no device.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_embedded_devices")]
+async fn a_node_on_port_zero_reports_the_port_it_bound() {
+    let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let edge = edge::testing::edge();
+    let node = HostedNode::start(config(directories[0].path()), &edge)
+        .await
+        .expect("hosted node");
+    let address = node.consensus_addr();
+    assert_ne!(address.port(), 0, "the port the system chose");
+
+    let mut taken = config(directories[1].path());
+    taken.listen = address;
+    let refused = HostedNode::start(taken, &edge)
+        .await
+        .expect_err("the address is the first node's");
+    assert!(refused.is_p2p_bind(), "{refused}");
+
+    node.set_devices(Vec::new())
+        .await
+        .expect("an empty list changes nothing");
+    let device = vera_embedded::Device {
+        key: vera_embedded::DeviceKey::generate()
+            .expect("transport key")
+            .public_key(),
+        address: "127.0.0.1:1".parse().expect("address"),
+    };
+    let refused = node
+        .set_devices(vec![device])
+        .await
+        .expect_err("a lone validator does not switch");
+    assert!(
+        matches!(
+            refused,
+            vera_embedded::HostError::Devices(vera_embedded::DeviceRefusal::NotSwitching)
+        ),
+        "{refused}"
+    );
+    assert!(refused.node_runs());
+    assert_eq!(node.consensus_addr(), address);
+    node.stop().await.expect("stop");
+    assert!(matches!(
+        node.set_devices(Vec::new()).await,
+        Err(vera_embedded::HostError::NotRunning)
+    ));
+}
+
+/// An active device whose host holds the key material and passes no
+/// switching is a lone validator: it refuses any device listed at runtime
+/// and goes on serving, under the same consensus key.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_embedded_devices")]
+async fn a_host_held_lone_validator_refuses_devices_and_runs_on() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let mut config = config(directory.path());
+    let deployment = config.deployment.deal(config.listen).expect("deployment");
+    config.device = vera_embedded::HostDevice::Active {
+        deployment: Box::new(deployment),
+        switching: None,
+    };
+    let node = HostedNode::start(config, &edge).await.expect("hosted node");
+    let key = node.consensus_key().to_owned();
+
+    let device = vera_embedded::Device {
+        key: vera_embedded::DeviceKey::generate()
+            .expect("transport key")
+            .public_key(),
+        address: "127.0.0.1:1".parse().expect("address"),
+    };
+    let refused = node
+        .set_devices(vec![device])
+        .await
+        .expect_err("a lone validator does not switch");
+    assert!(
+        matches!(
+            refused,
+            vera_embedded::HostError::Devices(vera_embedded::DeviceRefusal::NotSwitching)
+        ),
+        "{refused}"
+    );
+    assert!(refused.node_runs());
+
+    let transport = node.transport(Duration::from_secs(5));
+    vera::vera_rs::RpcTransport::call(&transport, "vera_nodeStatus", serde_json::json!([]), 4096)
+        .await
+        .expect("the node serves on");
+    assert_eq!(node.consensus_key(), key);
+    node.stop().await.expect("stop");
+}

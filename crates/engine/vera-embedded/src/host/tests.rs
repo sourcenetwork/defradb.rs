@@ -3,7 +3,9 @@
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::{release, Deployment, HostConfig, HostDevice, HostedNode};
+use vera_node::{Device, DeviceKey, Switching};
+
+use super::{device, release, Deployment, HostConfig, HostDevice, HostedNode};
 
 fn config(directory: &Path) -> HostConfig {
     HostConfig {
@@ -60,4 +62,59 @@ async fn a_stop_dropped_while_a_call_reads_the_node_still_stops_it() {
     host.stop()
         .await
         .expect("stopping again finds nothing running");
+}
+
+/// The announced address and the account's devices reach the node's
+/// settings as the host configured them. An active device of a shared
+/// deployment switches even while it lists no device, so one can be added
+/// later; a host-held lone validator starts without switching, as a node
+/// with no peers.
+#[test]
+#[mantra_macros::req_test("defra.acp.vera_embedded_devices")]
+fn the_announced_address_and_the_devices_reach_the_node() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = config(directory.path());
+    config.dialable = Some("192.0.2.7:7400".parse().expect("address"));
+    let alone = device::settings(&config).expect("settings");
+    assert_eq!(alone.p2p_dialable, config.dialable);
+    assert!(alone.switching.is_none(), "a lone device does not switch");
+
+    let deployment = config
+        .deployment
+        .deal("127.0.0.1:0".parse().expect("address"))
+        .expect("deployment");
+    config.device = HostDevice::Active {
+        deployment: Box::new(deployment.clone()),
+        switching: None,
+    };
+    let held = device::settings(&config).expect("settings");
+    assert_eq!(held.p2p_dialable, config.dialable);
+    assert!(
+        held.switching.is_none(),
+        "a host-held lone validator does not switch"
+    );
+
+    let key = DeviceKey::generate().expect("transport key");
+    config.device = HostDevice::Active {
+        deployment: Box::new(deployment.clone()),
+        switching: Some(Switching::new(key.clone(), Vec::new())),
+    };
+    let active = device::settings(&config).expect("settings");
+    assert_eq!(active.p2p_dialable, config.dialable);
+    let switching = active.switching.expect("a shared device switches");
+    assert!(switching.devices.is_empty());
+    assert_eq!(switching.device_key.public_key(), key.public_key());
+
+    let other = Device {
+        key: DeviceKey::generate().expect("transport key").public_key(),
+        address: "192.0.2.8:7400".parse().expect("address"),
+    };
+    config.device = HostDevice::Backup {
+        record: deployment.record().to_vec(),
+        active: "192.0.2.8:7400".parse().expect("address"),
+        switching: Some(Switching::new(key, vec![other.clone()])),
+    };
+    let backup = device::settings(&config).expect("settings");
+    assert_eq!(backup.p2p_dialable, config.dialable);
+    assert_eq!(backup.switching.expect("switching").devices, vec![other]);
 }
