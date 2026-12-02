@@ -106,6 +106,8 @@ pub struct NodeSpec {
     pub commit_gate: Option<Arc<crate::commit_gate::TestCommitGate>>,
     /// The HTTP server's bound on answering a commit; `None` leaves it off.
     pub commit_timeout: Option<Duration>,
+    /// The node's bound on each step of a request; `None` keeps the default.
+    pub query_timeout: Option<Duration>,
     /// An in-process node serving these stream protocols, in place of the
     /// one `network` starts.
     pub stream: Option<crate::actions::stream::StreamNodeSpec>,
@@ -491,6 +493,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
     }
     if let Some(bytes) = spec.vector_memory_budget {
         builder = builder.with_vector_memory_budget(bytes);
+    }
+    if let Some(timeout) = spec.query_timeout {
+        builder = builder.with_query_timeout(timeout);
     }
     if let Some(gate) = &spec.action_gate {
         builder = builder.with_action_start_gate(gate.clone());

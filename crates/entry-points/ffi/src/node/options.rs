@@ -84,6 +84,7 @@ pub(crate) unsafe fn read(options: &NodeInitOptions) -> Result<NodeSetup, String
         node_acp_enabled: options.enable_node_acp != 0,
         replication_filter: crate::replication_filter::from_options(options),
         peer_keyring: crate::peer_keyring::from_options(options)?,
+        query_timeout: query_timeout(options.query_timeout_secs),
         ..Default::default()
     };
 
@@ -117,6 +118,15 @@ pub(crate) unsafe fn read(options: &NodeInitOptions) -> Result<NodeSetup, String
             "p2p_private_key",
         )?,
     })
+}
+
+/// `None` keeps the engine default; a zero duration turns the limit off.
+fn query_timeout(secs: i64) -> Option<std::time::Duration> {
+    match secs {
+        0 => None,
+        secs if secs < 0 => Some(std::time::Duration::ZERO),
+        secs => Some(std::time::Duration::from_secs(secs as u64)),
+    }
 }
 
 /// Go options this implementation does not support yet: set, they fail the

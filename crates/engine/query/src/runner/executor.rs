@@ -40,16 +40,26 @@ async fn within_deadline_on<F: Future>(
         return workers::timeout_on(deadline_pool, limit, future)
             .await
             .map_err(|error| match error {
-                workers::Error::TimedOut => format!(
-                    "query execution timed out after {} seconds",
-                    limit.as_secs()
-                ),
+                workers::Error::TimedOut => timed_out(limit),
                 error => format!("the query's deadline could not be kept: {error}"),
             });
     }
     #[cfg(target_arch = "wasm32")]
     let _ = (limit, deadline_pool);
     Ok(future.await)
+}
+
+/// Names every place the limit is set, since the runner cannot tell which
+/// surface configured it.
+#[cfg(not(target_arch = "wasm32"))]
+fn timed_out(limit: std::time::Duration) -> String {
+    let seconds = limit.as_secs();
+    let unit = if seconds == 1 { "second" } else { "seconds" };
+    format!(
+        "query execution timed out after {seconds} {unit}; raise or turn off the node's query \
+         timeout: api.query_timeout in its config, with_query_timeout on its NodeBuilder, or \
+         query_timeout_secs in its C options"
+    )
 }
 
 /// [`within_deadline`] for a query's own result.
