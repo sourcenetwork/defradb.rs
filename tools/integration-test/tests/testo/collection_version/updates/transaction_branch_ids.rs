@@ -1,5 +1,6 @@
 use integration_test::actions::{
-    AddCollection, GetCollections, PatchCollection, Request, TxnBegin, TxnCommit, TxnDiscard,
+    AddCollection, DeleteCollection, GetCollections, PatchCollection, Request, TxnBegin, TxnCommit,
+    TxnDiscard,
 };
 use integration_test::test_case::TestCase;
 use integration_test::{m, ClientType};
@@ -9,6 +10,8 @@ const BASE: &str = "bafyreiciz2hrrmt7ritk5gf5fyruw46v2tfhq5dc7qto4wgpzluben2smu"
 // The same two branches committed separately in with_version_branch.
 const EMAIL: &str = "bafyreigvzkfdc4y2ppvvpmmdw3t7kv4nd5dgfh5jfytef3kbzem6po55zu";
 const PHONE: &str = "bafyreifwalt5gom7ldime4phszmbxymn5jrtkx33ujw7ovvjmdzpat5yzm";
+const STALE_EMAIL: &str = "bafyreihnxagyvpuaplfljqjhf4sbx6wr3vnkhq2r7aiklczcwhwj6453iu";
+const REFRESHED_PHONE: &str = "bafyreihd7xrrwjknriompb6itz7fjiwfdge3ntmdehgpyxnbimpjtkmlhu";
 
 fn add_field(name: &str) -> Value {
     json!({
@@ -24,6 +27,13 @@ fn set_active(collection: &str, active: bool) -> Value {
 fn patch(ops: Value) -> PatchCollection {
     PatchCollection {
         txn: Some(0),
+        patch: ops.to_string().into(),
+        ..Default::default()
+    }
+}
+
+fn autocommit_patch(ops: Value) -> PatchCollection {
+    PatchCollection {
         patch: ops.to_string().into(),
         ..Default::default()
     }
@@ -151,7 +161,7 @@ fn a_collection_recreated_in_the_same_transaction_stays_visible() {
 fn deleting_an_inactive_branch_restores_patch_inputs() {
     TestCase {
         id: integration_test::scenario_id!(),
-        client_types: Some(&[ClientType::InProcess]),
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
         actions: vec![
             AddCollection {
                 sdl: "type Users { name: String }".into(),
@@ -159,11 +169,36 @@ fn deleting_an_inactive_branch_restores_patch_inputs() {
             }
             .into(),
             TxnBegin::default().into(),
+            patch(json!([add_field("age")])).into(),
             patch(json!([add_field("email"), set_active(BASE, false)])).into(),
-            patch(json!([{ "op": "remove", "path": format!("/{EMAIL}") }])).into(),
-            patch(json!([add_field("email"), set_active(BASE, false)])).into(),
+            patch(json!([{ "op": "remove", "path": format!("/{STALE_EMAIL}") }])).into(),
+            patch(json!([add_field("phone"), set_active(BASE, false)])).into(),
             TxnCommit::default().into(),
-            branch(EMAIL, false).into(),
+            branch(REFRESHED_PHONE, false).into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.collection_version.transaction_branch_ids")]
+fn autocommit_deleting_an_inactive_branch_restores_patch_inputs() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        // Go gives this autocommit sequence a different version ID.
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
+        actions: vec![
+            AddCollection {
+                sdl: "type Users { name: String }".into(),
+                ..Default::default()
+            }
+            .into(),
+            autocommit_patch(json!([add_field("age")])).into(),
+            autocommit_patch(json!([add_field("email"), set_active(BASE, false)])).into(),
+            autocommit_patch(json!([{ "op": "remove", "path": format!("/{STALE_EMAIL}") }])).into(),
+            autocommit_patch(json!([add_field("phone"), set_active(BASE, false)])).into(),
+            branch(REFRESHED_PHONE, false).into(),
         ],
         ..Default::default()
     }
@@ -187,9 +222,16 @@ fn rename_patch_keeps_the_registered_lookup_name() {
         expected_error: Some(error.into()),
         ..Default::default()
     };
+    let missing = |name: &str| ListIndexes {
+        collection: name.into(),
+        expected_error: Some(format!("collection '{name}'")),
+        ..Default::default()
+    };
     TestCase {
         id: integration_test::scenario_id!(),
-        client_types: Some(&[ClientType::InProcess]),
+        // Go resolves the renamed collection by its new name, so only the
+        // clients with Rust's registered-name lookup share this expectation.
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
         actions: vec![
             AddCollection {
                 sdl: "type Users { name: String }".into(),
@@ -222,6 +264,14 @@ fn rename_patch_keeps_the_registered_lookup_name() {
             .into(),
             registered(None).into(),
             unregistered(None, "collection 'Actors' does not exist").into(),
+            DeleteCollection {
+                active_only: true,
+                names: vec!["Users".into()],
+                ..Default::default()
+            }
+            .into(),
+            missing("Users").into(),
+            missing("Actors").into(),
         ],
         ..Default::default()
     }
