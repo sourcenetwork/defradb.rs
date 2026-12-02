@@ -115,11 +115,15 @@ pub struct AddParams {
     async_embeddings: Option<String>,
 }
 
-/// Go's `enableSigning` query parameter: the write's own signing choice.
+/// Go's `enableSigning` query parameter, the write's own signing choice, and
+/// `asyncEmbeddings`, which defers the update's generated embeddings until
+/// after it commits.
 #[derive(Debug, Default, Deserialize)]
 pub struct SigningParams {
     #[serde(default, rename = "enableSigning")]
     enable_signing: Option<String>,
+    #[serde(default, rename = "asyncEmbeddings")]
+    async_embeddings: Option<String>,
 }
 
 /// A boolean query parameter parsed as Go's `strconv.ParseBool`; absent
@@ -191,6 +195,9 @@ pub async fn update_document(
 ) -> Result<StatusCode, HttpError> {
     let enable_signing =
         signing_choice(params.enable_signing.as_deref()).map_err(HttpError::write_aborted)?;
+    let async_embeddings = signing_choice(params.async_embeddings.as_deref())
+        .map_err(HttpError::write_aborted)?
+        .unwrap_or_default();
     let patch = json_body(&body).map_err(HttpError::write_aborted)?;
     let server = Server::new(state, identity, &headers).map_err(HttpError::write_aborted)?;
     let run = |mutation| {
@@ -198,7 +205,7 @@ pub async fn update_document(
         request.context = request.context.with_signing_override(enable_signing);
         server.run_request(request)
     };
-    documents::update(run, &collection, &doc_id, &patch)
+    documents::update_with_embeddings(run, &collection, &doc_id, &patch, async_embeddings)
         .await
         .map(|()| StatusCode::OK)
         .map_err(write_refused)

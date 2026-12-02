@@ -84,9 +84,19 @@ pub(super) fn add(collection: &str, docs: &[Value], options: &AddOptions) -> Res
     ))
 }
 
-pub(super) fn update(collection: &str, doc_id: &str, patch: &Value) -> Result<String> {
+pub(super) fn update(
+    collection: &str,
+    doc_id: &str,
+    patch: &Value,
+    async_embeddings: bool,
+) -> Result<String> {
+    let embeddings = if async_embeddings {
+        ", asyncEmbeddings: true"
+    } else {
+        ""
+    };
     Ok(format!(
-        "mutation {{ update_{}(docIDs: [{}], input: {}) {SELECTION} }}",
+        "mutation {{ update_{}(docIDs: [{}], input: {}{embeddings}) {SELECTION} }}",
         name(collection)?,
         string(doc_id),
         input(patch)?

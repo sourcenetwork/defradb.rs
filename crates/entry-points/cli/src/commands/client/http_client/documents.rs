@@ -229,11 +229,10 @@ impl HttpClient {
         let shown = [("show_deleted", "true".to_owned())];
         match self.send(Method::GET, &path, &shown, None, Some(txn)).await {
             Ok(_) => {
-                let signing: Vec<_> = signing_param(options).into_iter().collect();
                 self.send(
                     Method::PATCH,
                     &path,
-                    &signing,
+                    &patch_params(options),
                     Some(doc.to_string()),
                     Some(txn),
                 )
@@ -264,6 +263,16 @@ fn add_params(options: &AddOptions) -> Vec<(&'static str, String)> {
     if !options.encrypted_fields.is_empty() {
         query.push(("encryptFields", options.encrypted_fields.join(",")));
     }
+    if options.async_embeddings {
+        query.push(("asyncEmbeddings", "true".to_owned()));
+    }
+    query
+}
+
+/// Go's `enableSigning` on a document PATCH, and `asyncEmbeddings`, which
+/// the Rust node reads there too and Go's ignores.
+fn patch_params(options: &AddOptions) -> Vec<(&'static str, String)> {
+    let mut query: Vec<_> = signing_param(options).into_iter().collect();
     if options.async_embeddings {
         query.push(("asyncEmbeddings", "true".to_owned()));
     }
