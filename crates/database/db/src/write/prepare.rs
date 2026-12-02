@@ -9,7 +9,7 @@ use defra_core::encryption::EncryptionConfig;
 
 mod embedding_batches;
 
-use embedding_batches::{resolve_embedding_batch, resolve_embeddings};
+use embedding_batches::resolve_embeddings;
 
 #[derive(serde::Deserialize)]
 struct PreparedProjectionStage(
@@ -131,16 +131,17 @@ pub(crate) async fn prepare_keys_with_stores<S: Store + 'static>(
                 })
         })
         .collect();
-    if modified_fields.is_some() {
-        let all_fields: Vec<_> = doc.values().keys().cloned().collect();
-        let policy = if let Some(prior) = prior {
-            (prior.encrypt_doc, prior.encrypted_fields.clone())
-        } else if let Some((blockstore, headstore)) = stores {
-            crate::block::builder::inherited_encryption_policy(
-                blockstore,
-                headstore,
-                identity,
-                &all_fields,
+    // An update's fields with no heads may take a fresh document key
+    // (`field_encryption_source`), decided on the committed heads plus what
+    // the request's earlier writes prepared; a create has no heads, so only
+    // its explicit config encrypts it.
+    let pending = prior
+        .map(|prior| prior.written_fields.clone())
+        .unwrap_or_default();
+    let (scoped, written) = if modified_fields.is_some() {
+        if let Some((blockstore, headstore)) = stores {
+            crate::block::builder::doc_scope_fields(
+                blockstore, headstore, identity, &fields, config, &pending,
             )
             .await
             .map_err(query::error::QueryError::execution)?
@@ -149,35 +150,43 @@ pub(crate) async fn prepare_keys_with_stores<S: Store + 'static>(
                 .new_txn(true)
                 .await
                 .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
-            let policy = {
+            let decided = {
                 let blockstore = txn
                     .blockstore()
                     .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
                 let headstore = txn
                     .headstore()
                     .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
-                crate::block::builder::inherited_encryption_policy(
+                crate::block::builder::doc_scope_fields(
                     &blockstore,
                     &headstore,
                     identity,
-                    &all_fields,
+                    &fields,
+                    config,
+                    &pending,
                 )
                 .await
                 .map_err(query::error::QueryError::execution)?
             };
             txn.discard()
                 .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
-            policy
-        };
-        prepared.encrypt_doc = policy.0;
-        prepared.encrypted_fields = policy.1;
-    }
-    prepared.encrypt_doc |= config.is_some_and(|config| config.encrypt_doc);
+            decided
+        }
+    } else {
+        let written = fields
+            .iter()
+            .map(|field| {
+                let explicit = config.is_some_and(|config| config.should_encrypt_field(field));
+                (field.clone(), explicit)
+            })
+            .collect();
+        (RapidHashSet::default(), written)
+    };
+    prepared.doc_scope_fields = scoped;
+    prepared.written_fields = pending;
+    prepared.written_fields.extend(written);
     for field in fields {
-        if prepared.encrypt_doc
-            && !prepared.encrypted_fields.contains(&field)
-            && !scopes.iter().any(|(explicit, _)| explicit == &field)
-        {
+        if prepared.doc_scope_fields.contains(&field) {
             scopes.push((field, None));
         }
     }
@@ -220,14 +229,12 @@ where
     S: Store + 'static,
 {
     match request.kind() {
-        query::prepared::PreparedInputKind::Embedding => {
-            resolve_embedding_batch(db, None, &[request])
-                .await?
-                .pop()
-                .ok_or_else(|| {
-                    query::error::QueryError::execution("embedding service returned nothing")
-                })
-        }
+        query::prepared::PreparedInputKind::Embedding => resolve_embeddings(db, &[request])
+            .await?
+            .pop()
+            .ok_or_else(|| {
+                query::error::QueryError::execution("embedding service returned nothing")
+            }),
         query::prepared::PreparedInputKind::Signature => {
             resolve_signatures(db, context, &[request])
                 .await?
@@ -536,7 +543,7 @@ where
         memo.insert_projection_authority(request, Arc::new(authority));
         answers[index] = Some(Arc::from(b"true".as_slice()));
     }
-    let ordinary_answers = resolve_inputs(db, context, Some(memo), ordinary).await?;
+    let ordinary_answers = resolve_inputs(db, context, ordinary).await?;
     for (index, answer) in ordinary_indices.into_iter().zip(ordinary_answers) {
         answers[index] = Some(answer);
     }
@@ -556,7 +563,6 @@ where
 pub(crate) async fn resolve_inputs<S>(
     db: &DB<S>,
     context: &defra_core::RequestContext,
-    memo: Option<&query::prepared::PreparedInputMemo>,
     requests: Vec<query::prepared::PreparedInputRequest>,
 ) -> query::error::Result<Vec<Arc<[u8]>>>
 where
@@ -586,18 +592,16 @@ where
         indices.iter().map(|index| &requests[*index]).collect()
     };
     let (signature_requests, embedding_requests) = (picked(&signatures), picked(&embeddings));
-    let other_inputs = others
-        .iter()
-        .map(|index| resolve_input(db, context, &requests[*index]));
-    let (other_answers, embedded) = futures::join!(
-        futures::future::try_join(
-            resolve_signatures(db, context, &signature_requests),
-            futures::future::try_join_all(other_inputs),
+    let (signed, embedded, fetched) = futures::future::try_join3(
+        resolve_signatures(db, context, &signature_requests),
+        resolve_embeddings(db, &embedding_requests),
+        futures::future::try_join_all(
+            others
+                .iter()
+                .map(|index| resolve_input(db, context, &requests[*index])),
         ),
-        resolve_embeddings(db, memo, &embedding_requests),
-    );
-    let (signed, fetched) = other_answers?;
-    let embedded = embedded?;
+    )
+    .await?;
     let mut answers: Vec<Option<Arc<[u8]>>> = vec![None; requests.len()];
     for (index, answer) in signatures
         .into_iter()
@@ -817,7 +821,7 @@ impl<S: Store + 'static> crate::AutoCommitMutator<S> {
                             Err(crate::block::builder::BuildError::NeedsInput(request)) => {
                                 inputs
                                     .answer_wave(&request, |wave| {
-                                        resolve_inputs(&self.db, context, Some(&inputs), wave)
+                                        resolve_inputs(&self.db, context, wave)
                                     })
                                     .await?;
                             }

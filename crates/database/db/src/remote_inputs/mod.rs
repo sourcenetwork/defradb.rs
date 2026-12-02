@@ -13,6 +13,8 @@
 mod embeddings;
 mod signatures;
 
+#[cfg(test)]
+pub(crate) use embeddings::with_deadline as embeddings_with_deadline;
 pub(crate) use embeddings::{
     embedding_error, shared as shared_embeddings, Embedding, Embeddings,
     FLIGHTS_PER_GROUP as EMBEDDING_FLIGHTS, MAX_BATCH as EMBEDDING_BATCH_SIZE,

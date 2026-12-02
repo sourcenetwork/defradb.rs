@@ -14,8 +14,8 @@
 \* commit from another request got in first, in which case it runs again. If
 \* some vector is missing the attempt ends without writing, the request asks
 \* for every missing vector in one wave outside any transaction, and the
-\* attempt runs again. ChunkEmbeddingBatches separately checks the deadlines
-\* and answers within that wave. A request that creates its
+\* attempt runs again. ChunkEmbeddingBatches separately checks the windows,
+\* deadlines and failure stop within that wave. A request that creates its
 \* articles may ask the model for all their chunks before its first attempt,
 \* also outside any transaction, so it needs no wave at all.
 \*

@@ -543,7 +543,7 @@ An `upsert_Article` that finds no article creates one, asks the model for each o
 - **Parents:** ["defra.chunk.embed"]
 - **Scenarios:** ["chunk::embed_batches::a_large_edit_embeds_all_its_chunks_in_bounded_batches", "chunk::embed_batches::a_failed_batch_leaves_the_article_and_chunks_unchanged"]
 
-A write with more than 256 different chunk texts sends at most 256 texts in each OpenAI-compatible request. Each batch has its own 75-second service deadline, so earlier batches do not consume later batches' time. Successful answers are kept for the write by exact request, including when another answer fails or the shared cache cannot hold them. If any batch fails, the write leaves the parent and its chunks as they were. A provider response of 500 is reported as `embedding error: embedding provider returned 500 Internal Server Error`.
+A write with more than 256 different chunk texts sends at most 256 texts in each OpenAI-compatible request. It asks for them in windows of at most 1,024 texts, the four requests one model's endpoint sends at once, one window after another. Each window has its own 75-second service deadline, counted from when its requests are queued, so earlier windows of the same write do not use a later window's time; another write to the same model shares the endpoint's four requests, and time a window waits behind it counts against that window's deadline. Once any input of the write fails (a batch, a signature or another remote input) no further window starts, and the write fails. If any batch fails, the write leaves the parent and its chunks as they were. A provider response of 500 is reported as `embedding error: embedding provider returned 500 Internal Server Error`.
 
 # `defra.chunk.rank`: Ranking articles by their best chunk
 

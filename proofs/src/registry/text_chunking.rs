@@ -1,7 +1,7 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "chunk-split, schema, db, query, p2p, p2p-adapter";
+pub(super) const CRATES: &str = "chunk-split, schema, db, query, inputs, p2p, p2p-adapter";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
@@ -181,20 +181,11 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Text chunking",
-        name: "INV_Bounded / INV_Fresh / INV_Retained",
+        name: "INV_Bounded / INV_InTime / INV_StopsOnFailure",
         axis: Tla,
-        anchor: "crates/database/db/src/write/prepare/embedding_batches.rs resolve_embeddings, resolve_embedding_batch; crates/building-blocks/inputs/src/service.rs Service::get_many",
-        model_ref: "MC_ChunkEmbeddingBatches_Green.cfg / MC_ChunkEmbeddingBatches_Red_Unbounded.cfg / MC_ChunkEmbeddingBatches_Red_SharedDeadline.cfg / MC_ChunkEmbeddingBatches_Red_DropAnswers.cfg",
+        anchor: "crates/database/db/src/write/prepare/embedding_batches.rs resolve_in_windows; crates/database/db/src/write/prepare.rs resolve_inputs; crates/building-blocks/inputs/src/service.rs Service::get_many",
+        model_ref: "MC_ChunkEmbeddingBatches_Green.cfg / MC_ChunkEmbeddingBatches_Red_Unbounded.cfg / MC_ChunkEmbeddingBatches_Red_SharedDeadline.cfg / MC_ChunkEmbeddingBatches_Red_KeepsGoing.cfg",
         tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/chunk/embed_batches.rs a_large_edit_embeds_all_its_chunks_in_bounded_batches, a_failed_batch_leaves_the_article_and_chunks_unchanged",
-    },
-    Property {
-        family: "Text chunking",
-        name: "keeps_first / stores_answer / failure_keeps_memo / preserves_other",
-        axis: Lean,
-        anchor: "crates/database/db/src/write/prepare/embedding_batches.rs resolve_embedding_batch; crates/engine/query/src/prepared.rs PreparedInputMemo::insert",
-        model_ref: "ChunkEmbeddingBatches (lake build)",
-        tiers: &[Boundary],
-        bound_by: "crates/database/db/tests/chunk/embedding.rs a_failed_wave_keeps_an_answer_larger_than_the_cache",
+        bound_by: "crates/database/db/src/write/prepare/embedding_batches/tests.rs every_window_of_a_wave_gets_its_own_deadline; crates/database/db/tests/chunk/embedding.rs a_failed_sibling_starts_no_further_embedding_windows; tools/integration-test/tests/testo/chunk/embed_batches.rs a_large_edit_embeds_all_its_chunks_in_bounded_batches, a_failed_batch_leaves_the_article_and_chunks_unchanged",
     },
 ];

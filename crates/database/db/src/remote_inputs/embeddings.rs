@@ -238,6 +238,19 @@ fn on_demand() -> inputs::Service<Embeddings> {
     )
 }
 
+/// A service like the shared one whose callers wait at most `deadline`.
+#[cfg(test)]
+pub(crate) fn with_deadline(deadline: Duration) -> inputs::Service<Embeddings> {
+    inputs::Service::new(
+        Embeddings::on_demand(),
+        inputs::Config {
+            deadline,
+            ..config()
+        },
+        inputs::Runtime::on_demand(),
+    )
+}
+
 /// Why a service could not embed a text, as the embedding call reports it.
 pub(crate) fn embedding_error(error: inputs::Error<EmbeddingCallError>) -> EmbeddingCallError {
     match error {
