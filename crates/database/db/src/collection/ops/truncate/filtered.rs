@@ -68,7 +68,7 @@ impl<S: Store> crate::database::DB<S> {
                         crate::collection::ops::purge::AcpObjects::Keep,
                     )
                     .await?;
-                Ok(purged)
+                Ok::<_, crate::Error>(purged)
             })
         })
         .await

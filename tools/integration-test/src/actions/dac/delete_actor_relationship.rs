@@ -18,6 +18,9 @@ pub struct DeleteDACActorRelationship {
     pub target_actor: Option<Text>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_identity_seed: Option<u64>,
+    /// Submit two identical requests concurrently and return both replies.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub race: bool,
     /// The transaction by the order it began, from the test's transaction list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub txn: Option<usize>,
@@ -43,7 +46,7 @@ impl Op for DeleteDACActorRelationship {
     }
 
     fn run(&self, state: &State) -> Result<Value, Failure> {
-        self.relationship(state)?.in_process(state)
+        self.relationship(state)?.in_process(state, self.race)
     }
 }
 
@@ -80,7 +83,7 @@ impl Action for DeleteDACActorRelationship {
 impl HttpRun for DeleteDACActorRelationship {
     fn execute_http(&self, state: &mut State) {
         crate::scenario::execute_with(self, state, |action, state| {
-            action.relationship(state)?.http(state)
+            action.relationship(state)?.http(state, action.race)
         });
     }
 }
@@ -88,6 +91,12 @@ impl HttpRun for DeleteDACActorRelationship {
 impl CliRun for DeleteDACActorRelationship {
     fn execute_cli(&self, state: &mut State) {
         crate::scenario::execute_with(self, state, |action, state| {
+            if action.race {
+                return Err(Failure::unsupported(format!(
+                    "{} argument race is unsupported by the CLI client",
+                    Self::name()
+                )));
+            }
             action.relationship(state)?.cli(state)
         });
     }
