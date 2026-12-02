@@ -124,6 +124,124 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         Ok(result)
     }
 
+    /// Set a replicator from the exact record a peerstore transaction wrote at
+    /// `generation`, so an older mutation finishing later cannot undo it.
+    pub async fn create_replicator_info_at(
+        &self,
+        peer_id: &PeerId,
+        mut info: ReplicatorInfo,
+        auto_subscribe: bool,
+        generation: u64,
+    ) -> Result<CreateReplicatorResult> {
+        info.id = peer_id.to_string();
+        let collections = info.collections.clone();
+        self.runtime
+            .transport
+            .set_replicator_info_at(peer_id, Some(info.clone()), generation, &[])
+            .await?;
+
+        let filtered_collections: Vec<String> = info.filters.keys().cloned().collect();
+        if !self
+            .access
+            .replicators
+            .set_replicator_info_at(info, generation)
+        {
+            return Ok(CreateReplicatorResult {
+                subscribed: Vec::new(),
+                failed_subscriptions: Vec::new(),
+            });
+        }
+
+        if !filtered_collections.is_empty() {
+            if let Ok(subscribed) = self.get_subscribed_collections().await {
+                let bypassed: Vec<&String> = filtered_collections
+                    .iter()
+                    .filter(|collection_id| subscribed.contains(collection_id))
+                    .collect();
+                if !bypassed.is_empty() {
+                    tracing::warn!(
+                        peer_id = %peer_id,
+                        collections = ?bypassed,
+                        "filtered replicator added for collection(s) this node also gossip-subscribes; \
+                         filtered replication is push-path selectivity, not an access boundary \
+                         (subscribed peers receive all documents) — use ACP/encryption for confidentiality"
+                    );
+                }
+            }
+        }
+
+        let mut result = CreateReplicatorResult {
+            subscribed: Vec::new(),
+            failed_subscriptions: Vec::new(),
+        };
+        if auto_subscribe {
+            for collection_id in &collections {
+                if self
+                    .access
+                    .replicators
+                    .is_filtered_replicator(collection_id, peer_id.as_str())
+                {
+                    continue;
+                }
+                match self.subscribe_collection(collection_id).await {
+                    Ok(_) => result.subscribed.push(collection_id.clone()),
+                    Err(error) => {
+                        tracing::warn!(
+                            collection_id = %collection_id,
+                            error = %error,
+                            "Failed to auto-subscribe to collection for replicator"
+                        );
+                        result
+                            .failed_subscriptions
+                            .push((collection_id.clone(), error.to_string()));
+                    }
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    /// Apply the exact disk record left by a removal committed at `generation`.
+    pub async fn replace_replicator_info_at(
+        &self,
+        peer_id: &PeerId,
+        info: Option<ReplicatorInfo>,
+        generation: u64,
+        removed_collections: &[String],
+    ) -> Result<()> {
+        let old_collections = if removed_collections.is_empty() {
+            self.access
+                .replicators
+                .get_replicator_info(peer_id.as_str())
+                .map(|info| info.collections)
+                .unwrap_or_default()
+        } else {
+            removed_collections.to_vec()
+        };
+
+        self.runtime
+            .transport
+            .set_replicator_info_at(peer_id, info.clone(), generation, removed_collections)
+            .await?;
+        let applied = match info {
+            Some(info) => self
+                .access
+                .replicators
+                .set_replicator_info_at(info, generation),
+            None => self
+                .access
+                .replicators
+                .remove_peer_at(peer_id.as_str(), generation),
+        };
+        if !applied {
+            return Ok(());
+        }
+
+        self.unsubscribe_orphaned_collections(&old_collections)
+            .await;
+        Ok(())
+    }
+
     /// Delete a replicator.
     pub async fn delete_replicator(&self, peer_id: &PeerId) -> Result<()> {
         let removed_collections = match self.runtime.transport.get_replicator(peer_id).await? {

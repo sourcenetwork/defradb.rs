@@ -11,6 +11,7 @@
 //! call [`revoke_capability`], or use [`ExplicitReplayRevocationRegistry`] with
 //! [`verify_capability_with_revocations`] for a custom synced deny-list.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,6 +20,7 @@ use web_time::{SystemTime, UNIX_EPOCH};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use crypto::{did::parse_did_key, public_key_from_bytes, sha256, Sha256Hash};
 use identity::FullIdentity;
+use kovan::Atom;
 use kovan_map::HopscotchMap;
 use rapidhash::fast::RandomState;
 use regolith::sync::Lazy;
@@ -42,20 +44,68 @@ struct CachedExplicitReplayCapability {
     authorizer_did: String,
 }
 
+/// One target peer's capabilities by collection, and the newest replicator
+/// incarnation that changed them.
+#[derive(Debug, Clone, Default)]
+struct PeerCapabilities {
+    generation: u64,
+    by_collection: BTreeMap<String, CachedExplicitReplayCapability>,
+}
+
+/// Each target peer's capabilities live in one value swapped as a whole, so a
+/// change fenced by a replicator incarnation is checked and applied in one
+/// step: an older add or removal finishing later cannot undo a newer one.
 #[derive(Clone)]
 pub struct ExplicitReplayCapabilityCache {
-    capabilities: Arc<HopscotchMap<(String, String), CachedExplicitReplayCapability, RandomState>>,
+    peers: Arc<HopscotchMap<String, Arc<Atom<PeerCapabilities>>, RandomState>>,
 }
 
 impl Default for ExplicitReplayCapabilityCache {
     fn default() -> Self {
         Self {
-            capabilities: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
+            peers: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
         }
     }
 }
 
 impl ExplicitReplayCapabilityCache {
+    fn peer(&self, target_peer_id: &str) -> Arc<Atom<PeerCapabilities>> {
+        if let Some(peer) = self.peers.get(target_peer_id) {
+            return peer;
+        }
+        self.peers.get_or_insert(
+            target_peer_id.to_string(),
+            Arc::new(Atom::new(PeerCapabilities::default())),
+        )
+    }
+
+    fn cached(
+        &self,
+        target_peer_id: &str,
+        collection_id: &str,
+    ) -> Option<CachedExplicitReplayCapability> {
+        self.peers
+            .get(target_peer_id)?
+            .load()
+            .by_collection
+            .get(collection_id)
+            .cloned()
+    }
+
+    fn verified(
+        source_peer_id: &str,
+        target_peer_id: &str,
+        collection_id: &str,
+        capability: &str,
+    ) -> Result<CachedExplicitReplayCapability> {
+        let authorization =
+            verify_capability(capability, source_peer_id, target_peer_id, collection_id)?;
+        Ok(CachedExplicitReplayCapability {
+            capability: capability.to_string(),
+            authorizer_did: authorization.authorizer_did,
+        })
+    }
+
     pub fn set(
         &self,
         source_peer_id: &str,
@@ -63,34 +113,96 @@ impl ExplicitReplayCapabilityCache {
         collection_id: &str,
         capability: &str,
     ) -> Result<()> {
-        let authorization =
-            verify_capability(capability, source_peer_id, target_peer_id, collection_id)?;
-        self.capabilities.insert(
-            (target_peer_id.to_string(), collection_id.to_string()),
-            CachedExplicitReplayCapability {
-                capability: capability.to_string(),
-                authorizer_did: authorization.authorizer_did,
-            },
-        );
+        let cached = Self::verified(source_peer_id, target_peer_id, collection_id, capability)?;
+        self.peer(target_peer_id).rcu(|current| {
+            let mut next = current.clone();
+            next.by_collection
+                .insert(collection_id.to_string(), cached.clone());
+            next
+        });
         Ok(())
     }
 
+    /// Replace this peer's capabilities with `capabilities`, as the add that
+    /// committed at `generation` wrote them, unless a newer add or removal
+    /// already changed this peer. The add's record holds exactly the
+    /// collections it names, so a capability of any other collection goes too:
+    /// an older removal of it can no longer clear it. Every capability is verified
+    /// first, so a refused one changes nothing. Returns whether it applied.
+    pub fn replace_at(
+        &self,
+        source_peer_id: &str,
+        target_peer_id: &str,
+        capabilities: &[(String, String)],
+        generation: u64,
+    ) -> Result<bool> {
+        let verified = capabilities
+            .iter()
+            .map(|(collection_id, capability)| {
+                Self::verified(source_peer_id, target_peer_id, collection_id, capability)
+                    .map(|cached| (collection_id.clone(), cached))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut applied = false;
+        self.peer(target_peer_id).rcu(|current| {
+            applied = current.generation <= generation;
+            if !applied {
+                return current.clone();
+            }
+            let mut next = current.clone();
+            next.by_collection.clear();
+            next.by_collection.extend(verified.iter().cloned());
+            next.generation = generation;
+            next
+        });
+        Ok(applied)
+    }
+
+    /// Drop `collections`' capabilities (every one when `collections` is empty)
+    /// for the removal that committed at `generation`, unless a newer add or
+    /// removal already changed this peer. Returns whether it applied.
+    pub fn clear_at(&self, target_peer_id: &str, collections: &[String], generation: u64) -> bool {
+        let mut applied = false;
+        self.peer(target_peer_id).rcu(|current| {
+            applied = current.generation <= generation;
+            if !applied {
+                return current.clone();
+            }
+            let mut next = current.clone();
+            if collections.is_empty() {
+                next.by_collection.clear();
+            } else {
+                for collection_id in collections {
+                    next.by_collection.remove(collection_id);
+                }
+            }
+            next.generation = generation;
+            next
+        });
+        applied
+    }
+
     pub fn clear(&self, target_peer_id: &str, collections: &[String]) {
-        for collection_id in collections {
-            self.capabilities
-                .remove(&(target_peer_id.to_string(), collection_id.clone()));
-        }
+        let Some(peer) = self.peers.get(target_peer_id) else {
+            return;
+        };
+        peer.rcu(|current| {
+            let mut next = current.clone();
+            for collection_id in collections {
+                next.by_collection.remove(collection_id);
+            }
+            next
+        });
     }
 
     pub fn clear_all(&self, target_peer_id: &str) {
-        let stale: Vec<(String, String)> = self
-            .capabilities
-            .keys()
-            .filter(|(stored_peer_id, _)| stored_peer_id == target_peer_id)
-            .collect();
-        for key in stale {
-            self.capabilities.remove(&key);
-        }
+        let Some(peer) = self.peers.get(target_peer_id) else {
+            return;
+        };
+        peer.rcu(|current| PeerCapabilities {
+            generation: current.generation,
+            by_collection: BTreeMap::new(),
+        });
     }
 
     pub fn matches(
@@ -99,10 +211,7 @@ impl ExplicitReplayCapabilityCache {
         collection_id: &str,
         capability: Option<&str>,
     ) -> bool {
-        let existing = self
-            .capabilities
-            .get(&(target_peer_id.to_string(), collection_id.to_string()));
-        existing
+        self.cached(target_peer_id, collection_id)
             .as_ref()
             .map(|existing| existing.capability.as_str())
             == capability
@@ -113,9 +222,7 @@ impl ExplicitReplayCapabilityCache {
             return;
         }
 
-        let cached = self
-            .capabilities
-            .get(&(target_peer_id.to_string(), request.collection_id.clone()));
+        let cached = self.cached(target_peer_id, &request.collection_id);
         if let Some(cached) = cached.filter(|cached| request.creator == cached.authorizer_did) {
             request.explicit_replay_capability = Some(cached.capability);
         }
@@ -486,6 +593,79 @@ mod tests {
         let signature = authorizer.sign(&claims_bytes).unwrap();
         let envelope = ExplicitReplayCapabilityEnvelope { claims, signature };
         URL_SAFE_NO_PAD.encode(defra_core::cbor::to_vec(&envelope).unwrap())
+    }
+
+    #[test]
+    fn a_removal_older_than_an_add_leaves_the_capabilities_it_cached() {
+        let authorizer = authorizer();
+        let capability = generate_capability(
+            &authorizer,
+            "peer-source",
+            "peer-target",
+            "collection-a",
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        let cache = ExplicitReplayCapabilityCache::default();
+
+        assert!(cache
+            .replace_at(
+                "peer-source",
+                "peer-target",
+                &[("collection-a".to_string(), capability.clone())],
+                9,
+            )
+            .unwrap());
+        assert!(!cache.clear_at("peer-target", &[], 8));
+        assert!(cache.matches("peer-target", "collection-a", Some(&capability)));
+        assert!(!cache
+            .replace_at("peer-source", "peer-target", &[], 7)
+            .unwrap());
+        assert!(cache.matches("peer-target", "collection-a", Some(&capability)));
+
+        assert!(cache.clear_at("peer-target", &[], 10));
+        assert!(cache.matches("peer-target", "collection-a", None));
+    }
+
+    #[test]
+    fn an_add_drops_the_capabilities_of_collections_its_record_leaves_out() {
+        let authorizer = authorizer();
+        let capability_for = |collection_id: &str| {
+            generate_capability(
+                &authorizer,
+                "peer-source",
+                "peer-target",
+                collection_id,
+                Duration::from_secs(60),
+            )
+            .unwrap()
+        };
+        let (capability_a, capability_b) = (
+            capability_for("collection-a"),
+            capability_for("collection-b"),
+        );
+        let cache = ExplicitReplayCapabilityCache::default();
+        assert!(cache
+            .replace_at(
+                "peer-source",
+                "peer-target",
+                &[("collection-a".to_string(), capability_a.clone())],
+                8,
+            )
+            .unwrap());
+
+        assert!(cache
+            .replace_at(
+                "peer-source",
+                "peer-target",
+                &[("collection-b".to_string(), capability_b.clone())],
+                10,
+            )
+            .unwrap());
+        assert!(!cache.clear_at("peer-target", &["collection-a".to_string()], 9));
+
+        assert!(cache.matches("peer-target", "collection-a", None));
+        assert!(cache.matches("peer-target", "collection-b", Some(&capability_b)));
     }
 
     #[test]

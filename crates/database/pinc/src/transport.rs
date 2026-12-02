@@ -168,6 +168,23 @@ impl PincTransport {
         )
     }
 
+    /// Replace the peer's capabilities with `capabilities`, as the add
+    /// committed at `generation` wrote them, unless a newer add or removal for
+    /// the peer already changed them. Returns whether they applied.
+    pub fn replace_explicit_replay_capabilities_at(
+        &self,
+        peer_id: &PeerId,
+        capabilities: &[(String, String)],
+        generation: u64,
+    ) -> Result<bool> {
+        self.explicit_replay_capabilities.replace_at(
+            self.local_peer_id.as_str(),
+            peer_id.as_str(),
+            capabilities,
+            generation,
+        )
+    }
+
     pub fn clear_explicit_replay_capabilities(&self, peer_id: &PeerId, collections: &[String]) {
         self.explicit_replay_capabilities
             .clear(peer_id.as_str(), collections);
@@ -706,6 +723,39 @@ impl P2PTransport for PincTransport {
     ) -> Result<()> {
         info.id = peer_id.to_string();
         self.replicators.set_replicator_info(info);
+        Ok(())
+    }
+
+    async fn set_replicator_info_at(
+        &self,
+        peer_id: &PeerId,
+        info: Option<ReplicatorInfo>,
+        generation: u64,
+        removed_collections: &[String],
+    ) -> Result<()> {
+        // A peer the removal took out loses every capability; a narrowed one
+        // only the removed collections'.
+        let cleared: Option<&[String]> = match &info {
+            None => Some(&[]),
+            Some(_) if !removed_collections.is_empty() => Some(removed_collections),
+            Some(_) => None,
+        };
+        let applied = match info {
+            Some(mut info) => {
+                info.id = peer_id.to_string();
+                self.replicators.set_replicator_info_at(info, generation)
+            }
+            None => self
+                .replicators
+                .remove_peer_at(peer_id.as_str(), generation),
+        };
+        // The capabilities follow the same incarnations as the registry, on
+        // their own: an add caches its capabilities before its snapshot
+        // applies, so a removal older than that add leaves them.
+        if let (true, Some(collections)) = (applied, cleared) {
+            self.explicit_replay_capabilities
+                .clear_at(peer_id.as_str(), collections, generation);
+        }
         Ok(())
     }
 

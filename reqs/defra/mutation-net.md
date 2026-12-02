@@ -375,6 +375,13 @@ A sync on an iroh node that asks for six documents, one of which it already hold
 Listing replicators returns each entry as `{ID, Addresses, CollectionIDs, Status, LastStatusChange}`, with `Addresses` as an array and `Status` as Go's numeric status.
 Adding a new replicator records the current time as `LastStatusChange`; updating its collections retains its existing status and timestamp.
 
+# `defra.net.replicator.remove_add_race`: A later add survives a concurrent removal
+
+- **Parents:** ["defra.net"]
+- **Scenarios:** ["net::simple::replicator::remove_race::an_add_committed_after_a_removal_stays_live_and_stored", "net::simple::replicator::remove_race::a_removal_committed_after_an_add_leaves_no_replicator"]
+
+When `AddReplicator` and `DeleteReplicator` for the same peer run together, an add that commits after a removal keeps its collections in the live replicator and in the record restored after a restart, even when the removal's live update runs after the add's. A removal that commits after the add removes those collections from both places, even when the add's live update runs after the removal's, including a removal that took the peer's last collection. The node never restores a record that omits a collection its live replicator still uses, and never keeps a live replicator, or its replay capabilities, that no stored record holds.
+
 # `defra.net.push.replay_overlap_ack`: A write overlapping initial replay is acknowledged promptly
 
 - **Parents:** ["defra.net"]

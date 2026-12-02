@@ -77,6 +77,7 @@ mod simple {
         }
         mod cross_version;
         mod list_shape;
+        mod remove_race;
         mod with_add;
         mod with_add_add_field;
         mod with_add_restart;

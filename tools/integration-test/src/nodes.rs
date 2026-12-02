@@ -102,6 +102,9 @@ pub struct NodeSpec {
     pub commit_gate: Option<Arc<crate::commit_gate::TestCommitGate>>,
     /// The HTTP server's bound on answering a commit; `None` leaves it off.
     pub commit_timeout: Option<Duration>,
+    /// The gate the node's replicator adds and removals pass between their
+    /// durable write and their live apply; it lives across a restart.
+    pub replicator_gate: Option<Arc<crate::replicator_gate::TestReplicatorGate>>,
     /// An in-process node serving these stream protocols, in place of the
     /// one `network` starts.
     pub stream: Option<crate::actions::stream::StreamNodeSpec>,
@@ -120,12 +123,13 @@ pub struct NodeSpec {
 }
 
 impl NodeSpec {
-    /// Admission limits, replay pacing, a loaded Go config, a refused-reads hook, a write
+    /// Admission limits, a replicator gate, replay pacing, a loaded Go config, a refused-reads hook, a write
     /// validator, a Badger datastore, a relaying hub, a pinc bind and
     /// bootstrap peers are a Rust node's options: under go-http such a node
     /// is a Rust node reached over HTTP, as rust-http does.
     pub fn needs_rust_node(&self) -> bool {
         self.admission.is_some()
+            || self.replicator_gate.is_some()
             || self.replay_pacing.is_some()
             || self.go_config
             || self.go_datastore
@@ -574,6 +578,9 @@ fn pinc_transport(
         if let Some(max) = limits.max_doc_sync_request_doc_ids {
             config.sync.max_doc_sync_request_doc_ids = max;
         }
+    }
+    if let Some(gate) = &spec.replicator_gate {
+        config.replicator_change_gate = Some(defra_node::ReplicatorChangeGateHandle(gate.clone()));
     }
     if let Some(pacing) = &spec.replay_pacing {
         config.sync.replay_rate_limit_burst = pacing.burst;
