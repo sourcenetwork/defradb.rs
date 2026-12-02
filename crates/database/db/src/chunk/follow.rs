@@ -10,7 +10,8 @@ use crate::database::DB;
 use crate::error::Result;
 use crate::txn::DbTxn;
 
-/// The DocIDs of the current chunks of `doc_id` a peer can't make: with vectors or encrypted.
+/// The DocIDs of the current chunks of `doc_id` a peer can't make: with
+/// vectors, encrypted, or of a protected parent, whose writer signs them.
 pub(crate) async fn current_chunk_ids<S>(
     db: &DB<S>,
     txn: &DbTxn<S>,
@@ -46,7 +47,8 @@ where
         };
         let target = ChunkCollection::open(txn, &chunked.collection(parent.name())).await?;
         // A peer's merge makes the others itself, under the same IDs.
-        if target.collection.schema().vector_embeddings.is_empty()
+        if parent.schema().policy.is_none()
+            && target.collection.schema().vector_embeddings.is_empty()
             && !encrypts(txn, doc_ref, &chunked.field_name).await?
         {
             continue;

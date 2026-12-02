@@ -295,6 +295,8 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                     collections,
                     head_provider,
                 },
+                doc_sync_requests: crate::sync::doc_sync_continuation::DocSyncRequestTable::default(
+                ),
                 authorizer,
                 classifier,
                 serve_acp,

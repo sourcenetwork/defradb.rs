@@ -183,7 +183,7 @@ impl BlockSyncCompletionTracker {
     }
 
     pub(crate) fn complete_with(&self, query_id: QueryId, completion: FetchCompletion) -> bool {
-        // Iroh allocates and dispatches the transport query before
+        // pinc allocates and dispatches the transport query before
         // sync_blocks returns its ID. A fast failure can therefore arrive
         // before the poll owner installs its waiter. Latch the terminal
         // result so registration observes state, not a lossy edge.

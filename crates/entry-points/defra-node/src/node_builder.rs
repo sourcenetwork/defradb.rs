@@ -70,6 +70,8 @@ pub struct NodeBuilder {
     txn_ownership: db::TxnOwnership,
     document_projector: Option<Arc<dyn db::DocumentMutationProjector>>,
     replica_registration: Option<db::merge::ReplicaRegistration>,
+    /// The identity the query runner uses when a request names none.
+    default_identity: Option<identity::Did>,
     #[cfg(all(test, feature = "p2p"))]
     kms_transport_wrapper: Option<crate::assemble::TestKmsTransportWrapper>,
     /// How long an idle explicit transaction lives, and how often the sweep
@@ -108,6 +110,15 @@ fn with_at_rest_keys(
 }
 
 impl NodeBuilder {
+    /// Set the identity the query runner uses when a request carries none.
+    ///
+    /// An explicit request identity takes precedence. This is the embedded
+    /// equivalent of the CLI's `--identity` query identity.
+    pub fn with_default_identity(mut self, identity: identity::Did) -> Self {
+        self.default_identity = Some(identity);
+        self
+    }
+
     #[cfg(all(test, feature = "p2p"))]
     pub(crate) fn with_test_kms_transport_wrapper(
         mut self,
@@ -337,6 +348,12 @@ impl NodeBuilder {
         self
     }
 
+    /// Pause a collection action once its in-progress record is visible.
+    pub fn with_action_start_gate(mut self, gate: Arc<dyn crate::ActionStartGate>) -> Self {
+        self.config.action_start_gate = Some(crate::ActionStartGateHandle(gate));
+        self
+    }
+
     /// Hold every index backfill at `gate` before each of its batches, so a
     /// test can watch a build half done. Go's `db.IndexBuildGate`.
     pub fn with_index_build_gate(
@@ -415,9 +432,16 @@ impl NodeBuilder {
     /// The type belongs to this node alone: another node in the process has
     /// only the types its own builder registers. A node without the type
     /// keeps and replicates definitions naming it, leaves the field out of
-    /// its queries, and parks the field's replicated blocks; a later build
-    /// with the type merges them. Registering two types under one name fails
-    /// [`build`](Self::build).
+    /// its queries, and parks the field's blocks it receives; a later build
+    /// with the type merges them. Parking covers received blocks only: once
+    /// a write on this store has stored a value of the type, the store
+    /// records it, and [`build`](Self::build) without the type fails with
+    /// [`Error::DatabaseOpen`](crate::Error::DatabaseOpen) holding
+    /// [`db::Error::UnregisteredStoredCrdt`] (checked by
+    /// `DB::check_stored_crdts`), because the node could neither merge two
+    /// such values nor rewrite the document without dropping the field's
+    /// part. Building again with the type opens the store unchanged.
+    /// Registering two types under one name fails [`build`](Self::build).
     pub fn with_crdt<T>(mut self, crdt: T) -> Self
     where
         T: crdt::FieldCrdt + 'static,
@@ -516,9 +540,10 @@ impl NodeBuilder {
     }
 
     /// Serve `protocol` on the node's pinc connections: a stream a peer opens
-    /// with its tag is admitted as Defra's own are, then handed to `handler`
-    /// on the endpoint's thread at the network edge. The handler reaches the
-    /// database through the node's request path ([`Node::execute_request`]);
+    /// with its tag is admitted as Defra's own are, then handed to `handler`,
+    /// which runs on the edge runtime's pool, off the endpoint's thread. The
+    /// handler reaches the database through the node's request path
+    /// ([`Node::execute_request`]);
     /// see [`defra_pinc::StreamHandler`]. A handler made before the node holds
     /// a `Weak<Node>` set once `build` returns, and resets streams that arrive
     /// before then by dropping them. `build` fails without a P2P transport,
@@ -603,6 +628,7 @@ impl NodeBuilder {
             txn_ownership: self.txn_ownership,
             document_projector: self.document_projector.take(),
             replica_registration: self.replica_registration.take(),
+            default_identity: self.default_identity.take(),
             #[cfg(all(test, feature = "p2p"))]
             kms_transport_wrapper: self.kms_transport_wrapper.take(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -651,6 +677,7 @@ impl NodeBuilder {
             )
             .with_event_bus_arc(node.event_bus.clone())
             .with_rest_arc(node.rest.clone())
+            .with_storage_stats(Arc::clone(node.database()))
             .with_pool(node.pool.clone())
             .with_dev_mode(http_cfg.dev_mode)
             .with_schema_arc(Arc::new(crate::HttpSchemaOps {

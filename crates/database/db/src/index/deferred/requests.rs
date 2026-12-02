@@ -6,6 +6,8 @@ use rapidhash::fast::RandomState;
 use rapidhash::{HashSetExt, RapidHashSet};
 use regolith::sync::{HopscotchMap, Notify};
 
+use crate::index::vector::pending::Backlogs;
+
 /// One deferred index: its collection's short id and its id.
 pub(crate) type IndexRef = (u32, u32);
 
@@ -20,6 +22,8 @@ struct Inner {
     /// Keyed by collection, so a merge burst queues at most one entry per collection.
     reindexes: HopscotchMap<String, (), RandomState>,
     wake: Notify,
+    /// How many writes each deferred vector index holds pending.
+    backlogs: Backlogs,
 }
 
 impl Default for DrainRequests {
@@ -28,6 +32,7 @@ impl Default for DrainRequests {
             asked: HopscotchMap::with_hasher(RandomState::default()),
             reindexes: HopscotchMap::with_hasher(RandomState::default()),
             wake: Notify::default(),
+            backlogs: Backlogs::default(),
         }))
     }
 }
@@ -72,6 +77,11 @@ impl DrainRequests {
             }
         }
         indexes
+    }
+
+    /// The pending counts of the deferred vector indexes.
+    pub fn backlogs(&self) -> &Backlogs {
+        &self.0.backlogs
     }
 
     /// How many indexes wait for a drain.

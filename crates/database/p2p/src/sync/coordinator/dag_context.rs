@@ -151,8 +151,15 @@ impl DagFetchContext {
         end: super::dag_fetcher::FetchTaskEnd,
         sample: crate::sync::arbitration::AttemptSample,
     ) {
-        if let Some(lease) = &self.pending_lease {
-            lease.finish_attempt(end == super::dag_fetcher::FetchTaskEnd::Preempted, sample);
+        use super::dag_fetcher::FetchTaskEnd;
+        let Some(lease) = &self.pending_lease else {
+            return;
+        };
+        match end {
+            FetchTaskEnd::Contended => lease.return_contended(),
+            FetchTaskEnd::Settled | FetchTaskEnd::Preempted => {
+                lease.finish_attempt(end == FetchTaskEnd::Preempted, sample);
+            }
         }
     }
 

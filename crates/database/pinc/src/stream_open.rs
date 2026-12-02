@@ -51,7 +51,7 @@ impl<H: Hosted + 'static> Node<H> {
         send.set_urgency(protocol.priority.urgency())
             .await
             .map_err(|e| pinc_error("stream urgency", e))?;
-        let (mut send, recv, pump_send, pump_recv) = bridge(send, recv);
+        let (mut send, recv, pump_send, pump_recv, _) = bridge(send, recv, 0);
         let pumps = async move {
             futures::join!(pump_send, pump_recv);
         };

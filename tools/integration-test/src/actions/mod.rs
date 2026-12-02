@@ -18,6 +18,7 @@ mod peer;
 mod query;
 mod replicator;
 pub mod shared;
+mod storage_stats;
 pub mod stream;
 mod txn;
 mod view;
@@ -41,7 +42,11 @@ pub use parallel::Parallel;
 pub use peer::*;
 pub use query::*;
 pub use replicator::*;
-pub use stream::{AllowStreamPeer, DenyStreamPeer, NewStreamNode, OpenStream, ReadKeptStream};
+pub use storage_stats::StorageStats;
+pub use stream::{
+    AllowStreamPeer, DenyStreamPeer, NewStreamNode, OpenStream, ReadKeptStream,
+    UnblockStreamHandlers,
+};
 pub use txn::*;
 pub use view::*;
 pub use wait::Wait;
@@ -125,6 +130,7 @@ client_actions! {
         AddNACActorRelationship,
         AddReplicator,
         AddView,
+        ChangeNACSourcePermission,
         ConfigureMigration,
         ConnectPeers,
         DeleteCollection,
@@ -139,6 +145,7 @@ client_actions! {
         DeleteWithFilter,
         DisableNAC,
         DisconnectPeers,
+        ExplainNACSubject,
         ExportBackup,
         GetCollections,
         GetNACStatus,
@@ -157,6 +164,7 @@ client_actions! {
         PatchCollection,
         PeerInfo,
         PrintDump,
+        PruneHistory,
         PurgeDocs,
         ReEnableNAC,
         RefreshViews,
@@ -175,8 +183,12 @@ client_actions! {
         VerifyBlockSignature,
     ],
     shared: [
+        ParkedChunkReplay,
+        LensFile,
         StartCliHub,
         StopCliHub,
+        ArmCommitFault,
+        StorageStats,
         Connect,
         Parallel,
         AllowStreamPeer,
@@ -184,6 +196,7 @@ client_actions! {
         NewStreamNode,
         OpenStream,
         ReadKeptStream,
+        UnblockStreamHandlers,
         Await,
         Benchmark,
         ClientSigningSession,
@@ -194,6 +207,7 @@ client_actions! {
         ListAllEncryptedIndexes,
         NewNode,
         NodeVersion,
+        ObserveDocumentAccess,
         HoldCommit,
         Kill,
         ReleaseCommit,

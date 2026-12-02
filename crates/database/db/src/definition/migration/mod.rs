@@ -11,6 +11,9 @@ pub mod format;
 mod head_sets;
 pub mod helpers;
 mod lenses;
+mod prepared_path;
+#[cfg(test)]
+mod prepared_path_tests;
 mod reindex;
 mod set;
 mod shortid;

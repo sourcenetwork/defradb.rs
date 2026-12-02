@@ -382,21 +382,6 @@ Truncating a DAC-protected collection removes the documents but keeps their ACP 
 
 Truncating a materialized view empties its cache until the next `RefreshViews` rebuilds it from the source; truncating the source collection leaves the view's cached documents in place.
 
-# `go.collection.truncate.actions`: Truncate in the actions list
-
-- **Parents:** ["go.collection.truncate"]
-- **Go-Tests:** ["collection/truncate/list_actions_test.go::TestTruncateCollectionListAction_ListsUncompletedTruncates", "collection/truncate/list_actions_test.go::TestTruncateCollectionListAction_DoesNotListCompletedTruncates"]
-
-`ListActions` shows a truncate while it is running and no longer lists it once complete.
-
-# `go.collection.refresh_actions`: View refresh in the actions list
-
-- **Parents:** ["go.collection"]
-- **Go-Tests:** ["collection/refresh/list_actions_test.go::TestRefreshCollectionListAction_ListsUncompletedRefresh", "collection/refresh/list_actions_test.go::TestRefreshCollectionListAction_RecordsErrorAgainstRefreshAction", "collection/refresh/list_actions_test.go::TestRefreshCollectionListAction_DoesNotListCompletedRefreshes"]
-- **Scope:** "the uncompleted and failed refresh tests run only with materialized views"
-
-`ListActions` shows an uncompleted view refresh, records a failed refresh with its error (`collection not found`) and no longer lists completed refreshes.
-
 # `go.view`: Views
 
 - **Parents:** ["go"]

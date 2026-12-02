@@ -20,6 +20,7 @@ crypto = { path = "../../foundation/crypto" }
 identity = { path = "../../building-blocks/identity" }
 edge = { path = "../../foundation/edge" }
 workers = { path = "../../foundation/workers" }
+telemetry = { path = "../../building-blocks/telemetry" }
 pinc = { workspace = true }
 nuclei = { workspace = true }
 kovan = { workspace = true }

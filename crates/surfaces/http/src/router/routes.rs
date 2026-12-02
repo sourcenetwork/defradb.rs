@@ -123,6 +123,10 @@ pub(crate) fn create_router_with_state_and_body_limits(
         .route("/{name}/exists", get(handlers::collection_exists))
         .route("/{name}/truncate", delete(handlers::truncate_collection))
         .route("/{name}/documents/purge", delete(handlers::purge_documents))
+        .route(
+            "/{name}/history/prune",
+            post(handlers::prune_history::prune_history),
+        )
         .route("/{name}/document/{docID}", get(handlers::get_document))
         .route("/{name}/document/{docID}", patch(handlers::update_document))
         .route(
@@ -311,6 +315,7 @@ pub(crate) fn create_router_with_state_and_body_limits(
         .route("/debug/dump", get(handlers::utility::dump))
         // Utility endpoints (Go-compatible)
         .route("/purge", post(handlers::utility::purge))
+        .route("/storage/stats", get(handlers::storage_stats::get))
         .route("/node/options", get(handlers::utility::get_node_options))
         .route("/node/identity", get(handlers::utility::get_node_identity))
         .with_state(state);
@@ -528,8 +533,10 @@ mod tests {
     #[nuclei::test]
     async fn p2p_peer_details_route_returns_one_peer() {
         let executor = Arc::new(MockQueryExecutor::new()) as Arc<dyn QueryExecutor>;
-        let p2p =
-            Arc::new(MockP2POperations::new().with_peer("12D3KooWPeer")) as Arc<dyn P2POperations>;
+        let p2p = Arc::new(
+            MockP2POperations::new()
+                .with_peer("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"),
+        ) as Arc<dyn P2POperations>;
         let router = create_router_with_state(
             AppStateBuilder::new(executor, edge::testing::edge())
                 .with_p2p(p2p)
@@ -544,15 +551,26 @@ mod tests {
             )
         };
 
-        let response = get("/api/v1/p2p/peers/12D3KooWPeer").await.unwrap();
+        let response = get(
+            "/api/v1/p2p/peers/d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        )
+        .await
+        .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let body: serde_json::Value =
             serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
                 .unwrap();
-        assert_eq!(body["peer_id"], "12D3KooWPeer");
+        assert_eq!(
+            body["peer_id"],
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+        );
         assert_eq!(body["connected"], true);
 
-        let response = get("/api/v0/p2p/peers/%2012D3KooWPeer").await.unwrap();
+        let response = get(
+            "/api/v0/p2p/peers/%20d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        )
+        .await
+        .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
@@ -567,7 +585,10 @@ mod tests {
     #[nuclei::test]
     async fn p2p_disconnect_removes_connected_peer() {
         let executor = Arc::new(MockQueryExecutor::new()) as Arc<dyn QueryExecutor>;
-        let p2p = Arc::new(MockP2POperations::new().with_peer("12D3KooWtest"));
+        let p2p = Arc::new(
+            MockP2POperations::new()
+                .with_peer("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"),
+        );
         let state = AppStateBuilder::new(executor, edge::testing::edge())
             .with_p2p(p2p.clone())
             .build();
@@ -580,7 +601,7 @@ mod tests {
                     .uri("/api/v0/p2p/disconnect")
                     .header("content-type", "application/json")
                     .body(Body::from(
-                        r#"["/ip4/127.0.0.1/tcp/9000/p2p/12D3KooWtest"]"#,
+                        r#"["d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a@127.0.0.1:9000"]"#,
                     ))
                     .expect("request should build"),
             )

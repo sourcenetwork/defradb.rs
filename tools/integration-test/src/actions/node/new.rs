@@ -1,4 +1,4 @@
-use crate::actions::shared::{IndexGate, KeyType, NodeClient};
+use crate::actions::shared::{IndexGate, KeyType, NodeClient, RefuseWrites};
 use crate::client_type::ClientType;
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,6 +31,16 @@ pub struct AdmissionSpec {
     pub max_doc_sync_request_doc_ids: Option<usize>,
 }
 
+/// How a Rust node paces the initial replay it sends a newly added
+/// replicator: a per-peer bucket of `burst` documents refilled at `rate` per
+/// second. Live pushes and what the node receives keep their own limits.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayPacing {
+    pub burst: u32,
+    pub rate: f64,
+}
+
 /// Starts a node. Without options it is a plain in-process node; every option below is one of the corpus's ways to start one.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,6 +52,9 @@ pub struct NewNode {
     pub network: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_identity_seed: Option<u64>,
+    /// The identity the query runner uses when a request carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_identity_seed: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub enable_signing: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -91,10 +104,20 @@ pub struct NewNode {
     /// A Rust node with the given admission limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admission: Option<AdmissionSpec>,
+    /// A Rust node that paces its initial replays as given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_pacing: Option<ReplayPacing>,
     /// A Rust node whose app read validator refuses every read of this
     /// collection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refuse_reads: Option<String>,
+    /// Install an in-process validator that accepts (`true`) or refuses (`false`)
+    /// truncate requests. `None` leaves truncate without a validator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept_truncate: Option<bool>,
+    /// Expected truncate filter conditions, in callback order; `null` means no filter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected_truncate_filters: Vec<Value>,
     /// A Rust node that takes its node identity from the process's signing
     /// registry, where the test registers it first as an FFI host does,
     /// rather than loading it from a key it is given.
@@ -129,6 +152,16 @@ pub struct NewNode {
     /// with those flags would be.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub start_args: Vec<Text>,
+    /// A Rust node on a directory of its own whose store opens its files
+    /// through a fault env, so `ArmCommitFault` can make its next commits
+    /// fail. A restart starts it again with the fault disarmed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commit_fault: bool,
+    /// A Rust node whose embedder's write validator refuses the writes this
+    /// describes. Access hooks need a transport, so it runs pinc even when
+    /// it is not networked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_validator: Option<RefuseWrites>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -162,7 +195,10 @@ impl Op for NewNode {
         probe.network = false;
         probe.database_dir = None;
         probe.admission = None;
+        probe.replay_pacing = None;
         probe.refuse_reads = None;
+        probe.accept_truncate = None;
+        probe.expected_truncate_filters.clear();
         probe.registered_identity = false;
         probe.without_node_identity = false;
         probe.go_config = None;
@@ -170,7 +206,9 @@ impl Op for NewNode {
         probe.relay_hub = false;
         probe.default_pinc_bind = false;
         probe.start_args = Vec::new();
+        probe.commit_fault = false;
         probe.node_identity_seed = None;
+        probe.default_identity_seed = None;
         probe.enable_signing = false;
         probe.key_type = None;
         probe.with_identity = false;
@@ -186,6 +224,7 @@ impl Op for NewNode {
         probe.max_txn_retries = None;
         probe.deferred_index_sweep_ms = None;
         probe.own_process = false;
+        probe.write_validator = None;
         if probe != Self::default() {
             let options = serde_json::to_string(&probe).unwrap_or_default();
             return Err(Failure::unsupported(format!("{} {options}", Self::name())));
@@ -213,8 +252,22 @@ impl Op for NewNode {
                 state.client_type()
             )));
         }
+        if self.default_identity_seed.is_some() && state.client_type() == ClientType::GoHttp {
+            return Err(Failure::unsupported(format!(
+                "{} argument defaultIdentitySeed under {:?}",
+                Self::name(),
+                state.client_type()
+            )));
+        }
         self.check_own_process(state.client_type())?;
         self.check_refuse_reads(state.client_type())?;
+        let client = state.client_type();
+        if self.accept_truncate.is_some() && client != ClientType::InProcess {
+            return Err(Failure::unsupported(format!(
+                "{} argument acceptTruncate under {client:?}",
+                Self::name()
+            )));
+        }
         let max_txn_retries = self.max_txn_retries(state.client_type())?;
         if self.deferred_index_sweep_ms.is_some()
             && (self.own_process || state.client_type() == ClientType::GoHttp)
@@ -224,11 +277,12 @@ impl Op for NewNode {
             ));
         }
         let registered_identity = self.registered_identity(state.client_type())?;
-        let dir = match self.database_dir.is_some() || self.go_datastore {
-            true => Some(Arc::new(tempfile::tempdir().map_err(|e| {
+        let fault = self.commit_fault(state.client_type())?;
+        let dir = match (self.database_dir.is_some() || self.go_datastore, &fault) {
+            (false, None) => None,
+            _ => Some(Arc::new(tempfile::tempdir().map_err(|e| {
                 Failure::operation(format!("could not make the node's directory: {e}"))
             })?)),
-            false => None,
         };
         if let (true, Some(dir)) = (self.go_datastore, &dir) {
             std::fs::write(dir.path().join("MANIFEST"), GO_BADGER_MANIFEST).map_err(|e| {
@@ -270,8 +324,12 @@ impl Op for NewNode {
             relay_hub: self.relay_hub,
             go_datastore: self.go_datastore,
             admission: self.admission.clone(),
+            replay_pacing: self.replay_pacing.clone(),
             refused_reads: self.refuse_reads.clone(),
+            accept_truncate: self.accept_truncate,
+            expected_truncate_filters: self.expected_truncate_filters.clone(),
             node_identity,
+            default_identity: self.default_identity_seed,
             registered_identity,
             go_index: Some(go_index),
             signing,
@@ -289,8 +347,13 @@ impl Op for NewNode {
             deferred_index_sweep: self.deferred_index_sweep_ms.map(Duration::from_millis),
             vera: Self::shared_vera(state)?,
             own_process: self.own_process,
+            fault,
+            write_validator: self.write_validator.clone().map(|validator| {
+                Arc::new(validator) as Arc<dyn query::access_hooks::WriteValidator>
+            }),
             ..Default::default()
         };
+        Self::check_own_process_node(state.client_type(), &spec)?;
         state.check_p2p_peers(self.common.node(), &spec)?;
         state.try_start_node(self.common.node(), spec)?;
         Ok(json!({}))
@@ -402,6 +465,24 @@ impl NewNode {
             Failure::operation(format!("could not make the Vera worker's directory: {e}"))
         })?;
         Ok(Some((vera.clone(), Arc::new(home))))
+    }
+
+    /// The fault env `commitFault` asks for. It is an env in the node's
+    /// process, so a Go node cannot take one.
+    fn commit_fault(
+        &self,
+        client: ClientType,
+    ) -> Result<Option<Arc<storage::testing::FaultEnv>>, Failure> {
+        if !self.commit_fault {
+            return Ok(None);
+        }
+        if client == ClientType::GoHttp {
+            return Err(Failure::unsupported(format!(
+                "{} argument commitFault under {client:?}: the fault is an env in the node's process",
+                Self::name()
+            )));
+        }
+        Ok(Some(Arc::default()))
     }
 
     /// A key of the node's own when the scenario turns searchable encryption
@@ -525,6 +606,20 @@ impl NewNode {
         Ok(())
     }
 
+    /// Under go-http a node with a Rust node's options is a Rust node in this
+    /// process ([`NodeSpec::needs_rust_node`]), which a test cannot kill, so
+    /// it cannot also ask for a process of its own.
+    fn check_own_process_node(client: ClientType, spec: &NodeSpec) -> Result<(), Failure> {
+        if spec.own_process && client == ClientType::GoHttp && spec.needs_rust_node() {
+            return Err(Failure::unsupported(format!(
+                "{} argument ownProcess with a Rust node's options under {client:?}: the node \
+                 runs as a Rust node in this process",
+                Self::name()
+            )));
+        }
+        Ok(())
+    }
+
     /// How many times the node re-runs a transaction that lost a race. Go's
     /// harness has no such option, so a Go node cannot take it.
     fn max_txn_retries(&self, client: ClientType) -> Result<Option<u32>, Failure> {
@@ -583,5 +678,32 @@ impl Action for NewNode {
 
     fn execute(&self, state: &mut State) {
         crate::scenario::execute(self, state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenario::FailureKind;
+
+    #[test]
+    fn go_http_refuses_own_process_on_a_node_it_runs_as_rust() {
+        let validator = RefuseWrites {
+            field: "name".into(),
+            value: json!("Fred"),
+            message: "refused".into(),
+        };
+        let rust = NodeSpec {
+            own_process: true,
+            write_validator: Some(Arc::new(validator)),
+            ..Default::default()
+        };
+        let failure = NewNode::check_own_process_node(ClientType::GoHttp, &rust).unwrap_err();
+        assert_eq!(failure.kind, FailureKind::Unsupported);
+        let go = NodeSpec {
+            own_process: true,
+            ..Default::default()
+        };
+        assert!(NewNode::check_own_process_node(ClientType::GoHttp, &go).is_ok());
     }
 }
