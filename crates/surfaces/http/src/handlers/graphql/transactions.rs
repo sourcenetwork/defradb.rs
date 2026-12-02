@@ -111,6 +111,10 @@ pub async fn tx_commit(
 
 /// A typed registry conflict is decided before the storage commit record.
 /// Text-classified conflicts do not carry this receipt.
+/// Every failure says what the commit did when that is known (`aborted` or
+/// `indeterminate`); `HttpError`'s own classifier reads the carried outcome,
+/// so the receipt here only keeps the conflict's Go text
+/// (`defra.txn.commit_outcome`).
 fn commit_error_response(error: TransactionError) -> Response {
     if commit_has_abort_receipt(Some(&error)) {
         #[derive(Serialize)]
@@ -122,7 +126,7 @@ fn commit_error_response(error: TransactionError) -> Response {
             StatusCode::CONFLICT,
             Json(ConfirmedConflict {
                 error: query::executor::TXN_CONFLICT_MESSAGE,
-                outcome: WriteOutcome::TransactionConflictAborted,
+                outcome: WriteOutcome::Aborted,
             }),
         )
             .into_response();

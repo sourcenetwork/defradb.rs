@@ -22,4 +22,13 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "",
     },
+    Property {
+        family: "HTTP router composition",
+        name: "CallerPreserved / BearerPreserved / NoUnauthorizedChange",
+        axis: Tla,
+        anchor: "crates/entry-points/defra-node/src/acp_ops.rs",
+        model_ref: "MC_EmbeddedHttpAcp_{Green,Red_Actor,Red_Bearer,Red_Bypass}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
 ];

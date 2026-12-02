@@ -6,9 +6,9 @@
 //! denial belongs to the request: a transaction begun with it does not deny
 //! a later request in that transaction.
 //!
-//! In-process, the identity-based bypass reaches queries, writes and explained
-//! writes. An administrator without the denial can therefore read and change
-//! the hidden document, while the same administrator with the denial cannot.
+//! The bypass reaches every path: a query, a commits query, an aggregate, a
+//! subscription's scoped query and a mutation, so on each the denied 0
+//! contrasts with what an administrator without the denial gets.
 
 use defra_core::RequestContext;
 use query::QueryRequest;
@@ -147,8 +147,6 @@ fn an_administrator_denied_the_bypass_reads_and_writes_nothing_dac_hides() {
     workers::block_on(async {
         let (node, doc, cid) = fixture().await;
 
-        // Only the query and the commits query contrast with an administrator
-        // without the denial; the other paths give 0 to both.
         assert_eq!(reads(&node, &denied(ADMIN), &doc, &cid).await, [0; 4]);
         assert_eq!(writes(&node, &denied(ADMIN), &doc).await, (0, 0));
         let kept = run(&node, &actor(NAC_OWNER), "{ Record { pending } }").await;
@@ -178,9 +176,7 @@ fn an_administrator_without_the_denial_keeps_the_bypass() {
         let [query, commits, count, subscribed] = reads(&node, &actor(ADMIN), &doc, &cid).await;
         assert_eq!(query, 1);
         assert!(commits >= 1);
-        // The identity-based bypass reaches writes. An administrator without
-        // the denial can therefore update and delete the protected document.
-        assert_eq!((count, subscribed), (0, 0));
+        assert_eq!((count, subscribed), (1, 1));
         assert_eq!(writes(&node, &actor(ADMIN), &doc).await, (1, 1));
         node.shutdown().await.unwrap();
 
