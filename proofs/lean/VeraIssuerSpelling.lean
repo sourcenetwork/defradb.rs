@@ -27,7 +27,7 @@ Rust owner: `ActorKey::names` in
 `crates/engine/vera-delegation/src/signer/admission.rs`, and `defra` and
 `wire` in `crates/engine/vera-delegation/src/did_spelling.rs`; `names` is called by
 `create_scoped_bearer_token_at` in `crates/engine/vera-delegation/src/bearer.rs`.
-The function it asks is `canonical_actor` in vera.rs `vera-crypto`.
+The function it asks is in `vera-crypto:src/jwt.rs`, `canonical_actor`.
 
 The model is over an abstract key. Two string-level facts are assumed here:
 different keys never share a spelling (the encoding's injectivity), and

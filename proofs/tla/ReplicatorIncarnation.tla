@@ -19,8 +19,8 @@
 \* Rust: crates/database/db/src/merge/push_docs_replay.rs persist_owned_replay_failures, which flips
 \* status through crates/engine/storage/src/stores/peerstore.rs update_replicator_for_incarnation
 \* (UpdateReplicatorAttempt: one transaction, the bytes rewritten by
-\* crates/database/p2p/src/replicator.rs ReplicatorInfo::rewrite_status; the status helpers in
-\* crates/surfaces/p2p-adapter/src/replicator_status.rs use the same method), and records markers
+\* `ReplicatorInfo::rewrite_status` in `crates/database/p2p/src/replicator.rs`; the status helpers in
+\* `crates/surfaces/p2p-adapter/src/replicator_status.rs` use the same method), and records markers
 \* through refresh_replay_failure_with_generation; crates/database/db/src/merge/push_docs.rs
 \* push_existing_docs_with_config_and_allowlist, which registers each document's marker
 \* through observe_push_head_for_incarnation. Both marker writes check the incarnation

@@ -6,7 +6,9 @@ use defra_core::{Block, CrdtDelta, DAGLink, LwwDeltaPayload};
 use multihash_codetable::{Code, MultihashDigest};
 use storage::RegolithStore;
 
-use super::{collect_dag_blocks_from_roots, collect_exact_blocks, CAR_MAX_BLOCKS, CAR_MAX_BYTES};
+use super::{
+    collect_dag_blocks_from_roots, collect_exact_blocks, CAR_MAX_BLOCKS, CAR_MAX_REPLY_BYTES,
+};
 
 fn blockstore() -> DefraBlockstore<RegolithStore> {
     DefraBlockstore::new(Arc::new(RegolithStore::in_memory().unwrap()), true)
@@ -21,7 +23,7 @@ async fn put(store: &impl Blockstore, data: &[u8]) -> Cid {
 #[nuclei::test]
 async fn oversized_block_does_not_hide_later_requested_blocks() {
     let store = blockstore();
-    let oversized = put(&store, &vec![0; CAR_MAX_BYTES + 1]).await;
+    let oversized = put(&store, &vec![0; CAR_MAX_REPLY_BYTES + 1]).await;
     let small = put(&store, b"small").await;
 
     for recursive in [false, true] {
@@ -37,7 +39,7 @@ async fn oversized_block_does_not_hide_later_requested_blocks() {
         assert!(outcome.truncated_by_bytes);
         assert_eq!(
             outcome.oversized_blocks,
-            vec![(oversized, CAR_MAX_BYTES + 1)]
+            vec![(oversized, CAR_MAX_REPLY_BYTES + 1)]
         );
         assert_eq!(outcome.blockstore_hits, 2);
         assert_eq!(outcome.blockstore_misses, 0);
@@ -47,7 +49,7 @@ async fn oversized_block_does_not_hide_later_requested_blocks() {
 #[nuclei::test]
 async fn aggregate_byte_limit_does_not_hide_smaller_blocks() {
     let store = blockstore();
-    let large = put(&store, &vec![0; CAR_MAX_BYTES - 5]).await;
+    let large = put(&store, &vec![0; CAR_MAX_REPLY_BYTES - 5]).await;
     let deferred = put(&store, b"deferred").await;
     let small = put(&store, b"small").await;
 
@@ -66,7 +68,7 @@ async fn aggregate_byte_limit_does_not_hide_smaller_blocks() {
                 .iter()
                 .map(|(_, data)| data.len())
                 .sum::<usize>(),
-            CAR_MAX_BYTES
+            CAR_MAX_REPLY_BYTES
         );
         assert!(outcome.truncated_by_bytes);
         assert!(outcome.oversized_blocks.is_empty());
@@ -80,7 +82,7 @@ async fn aggregate_byte_limit_does_not_hide_smaller_blocks() {
 #[nuclei::test]
 async fn single_block_at_byte_limit_is_served() {
     let store = blockstore();
-    for size in [CAR_MAX_BYTES - 1, CAR_MAX_BYTES] {
+    for size in [CAR_MAX_REPLY_BYTES - 1, CAR_MAX_REPLY_BYTES] {
         let cid = put(&store, &vec![0; size]).await;
         for recursive in [false, true] {
             let outcome = if recursive {
@@ -132,7 +134,7 @@ async fn missing_blocks_count_toward_work_limit_but_duplicates_do_not() {
 #[nuclei::test]
 async fn recursive_collection_keeps_sibling_and_its_descendants() {
     let store = blockstore();
-    let oversized = put(&store, &vec![0; CAR_MAX_BYTES + 1]).await;
+    let oversized = put(&store, &vec![0; CAR_MAX_REPLY_BYTES + 1]).await;
     let leaf = put(&store, b"leaf").await;
     let child = linked_block(vec![DAGLink::new("leaf", leaf)]);
     let child = put(&store, &child).await;

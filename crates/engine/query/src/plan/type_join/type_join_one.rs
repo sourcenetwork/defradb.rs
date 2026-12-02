@@ -1046,6 +1046,31 @@ impl TypeJoinOne {
         serde_json::Value::Object(obj)
     }
 
+    fn scope_chunk_scan(&mut self) -> Result<()> {
+        let Some(filter) = self
+            .relation_filter
+            .as_ref()
+            .filter(|filter| filter.relation_field == schema::CHUNK_SOURCE_FIELD)
+        else {
+            return Ok(());
+        };
+        if !self.parent_plan.accepts_chunk_source_ids() {
+            return Ok(());
+        }
+
+        // The index only narrows candidates. The join uses these same cached
+        // source rows to evaluate the relation filter again on fetched chunks.
+        let mapping = self.child_plan.document_map();
+        let mut ids = Vec::new();
+        for (id, child) in &self.child_cache {
+            if filter.conditions.matches(child.fields(), mapping)? {
+                ids.push(id.clone());
+            }
+        }
+        self.parent_plan.set_chunk_source_ids(ids);
+        Ok(())
+    }
+
     /// Whether the relation filter rejects every parent before any is read:
     /// a primary join whose child cache is empty finds no child for any
     /// parent, and a parent with no child never passes a relation filter
@@ -1131,6 +1156,7 @@ impl PlanNode for TypeJoinOne {
             // reads its documents when it starts.
             self.build_child_cache().await?;
             if !self.no_child_can_pass() {
+                self.scope_chunk_scan()?;
                 self.parent_plan.init().await?;
                 self.parent_open = true;
             }

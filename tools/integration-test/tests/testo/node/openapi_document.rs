@@ -33,6 +33,16 @@ fn served_document() -> Value {
                             "tags": ["graphql"],
                         })),
                     })),
+                    "/storage/stats": m::object(json!({
+                        "get": m::object(json!({
+                            "x-defra-permission": "DocumentRead",
+                            "parameters": [m::object(json!({
+                                "name": "versions",
+                                "in": "query",
+                                "schema": {"type": "boolean", "default": false},
+                            }))],
+                        })),
+                    })),
                     "/health-check": exempt_root_route(),
                     "/openapi.json": exempt_root_route(),
                     "/openapi.rs.json": exempt_root_route(),

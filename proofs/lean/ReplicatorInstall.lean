@@ -1,7 +1,8 @@
 /-!
 An install has one identity and one pending outcome. A finish changes only its
 own pending record. Repeating it, or finishing an older identity, changes nothing.
-Rust: replicator_install_store.rs. ReplicatorInstall.tla models concurrent steps.
+Rust: crates/surfaces/p2p-adapter/src/replicator_install_store.rs.
+ReplicatorInstall.tla models concurrent steps.
 -/
 namespace ReplicatorInstall
 
