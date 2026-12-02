@@ -650,7 +650,7 @@ build-lenses:
 integration: build-lenses
     cargo nextest run -p integration-test --cargo-profile {{ profile }}
 
-# One integration area: `just integration-suite acp`, `just integration-suite p2p`.
+# One integration area: `just integration-suite acp`, `just integration-suite net`.
 [group('test')]
 integration-suite suite *args: build-lenses
     cargo nextest run -p integration-test -E 'test(/^{{ suite }}::/) | binary({{ suite }})' --cargo-profile {{ profile }} {{ args }}

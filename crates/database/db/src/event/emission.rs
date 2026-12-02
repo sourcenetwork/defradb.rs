@@ -40,7 +40,7 @@ pub struct FollowedParent {
 ///
 /// `DbDocMutator` (the explicit-tx path) and `BatchMutator` (the auto-commit
 /// path) hand every committed write here, so a transaction gets the same
-/// push-to-replicators and gossipsub broadcast a single mutation does.
+/// push-to-replicators and topic broadcast a single mutation does.
 ///
 /// Without a `TxnBroadcaster`, transactional writes commit locally
 /// and publish to the local bus only — P2P peers never see them.

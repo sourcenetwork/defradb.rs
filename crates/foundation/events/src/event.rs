@@ -18,7 +18,7 @@ pub enum EventName {
     MergeComplete,
     /// Replicator configuration completed (initial docs pushed).
     ReplicatorCompleted,
-    /// GossipSub peer joined/left a topic.
+    /// A peer joined or left a topic this node holds.
     TopicPeerEvent,
     /// A transport connection to a peer opened or closed.
     PeerConnection,
@@ -104,7 +104,7 @@ pub struct MergeCompleteData {
     pub by_peer: String,
 }
 
-/// GossipSub topic peer event data.
+/// A peer joining or leaving a topic this node holds.
 #[derive(Debug, Clone)]
 pub struct TopicPeerEventData {
     /// The peer ID that joined or left.
@@ -424,7 +424,7 @@ pub enum MessageData {
     ReplicatorCompleted,
     /// Completion of a particular replicator installation.
     ReplicatorCompletedWithData(ReplicatorCompletedData),
-    /// GossipSub topic peer event.
+    /// A peer joined or left a topic this node holds.
     TopicPeerEvent(TopicPeerEventData),
     /// Peer connection opened or closed.
     PeerConnection(PeerConnectionData),

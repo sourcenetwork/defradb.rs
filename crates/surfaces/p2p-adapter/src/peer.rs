@@ -324,7 +324,11 @@ mod tests {
             addresses_given(&[" ".to_owned()]).unwrap_err().to_string(),
             ADDRESSES_EMPTY
         );
-        assert!(addresses_given(&["/ip4/127.0.0.1/tcp/1".to_owned()]).is_ok());
+        assert!(addresses_given(&[
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a@127.0.0.1:1"
+                .to_owned()
+        ])
+        .is_ok());
     }
 
     #[test]

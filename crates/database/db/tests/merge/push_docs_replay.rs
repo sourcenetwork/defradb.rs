@@ -1209,9 +1209,10 @@ fn a_same_incarnation_rewrite_does_not_skip_the_inactive_flip() {
             Vec::new(),
         );
         let mut rewritten = info.clone();
-        rewritten
-            .addresses
-            .push("/ip4/127.0.0.1/tcp/9171".to_string());
+        rewritten.addresses.push(
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a@127.0.0.1:9171"
+                .to_string(),
+        );
         let store = Arc::new(RewriteBeforeSecondTransact {
             inner: Arc::new(storage::RegolithStore::in_memory().unwrap()),
             transactions: AtomicUsize::new(0),

@@ -19,7 +19,7 @@ pub struct ReplicatorRequest {
     /// List of collection names to replicate.
     #[serde(rename = "Collections")]
     pub collections: Vec<String>,
-    /// List of peer multiaddrs to replicate to.
+    /// Addresses of the peer to replicate to, each `<peer id>@<ip>:<port>`.
     #[serde(rename = "Addresses", default)]
     pub addresses: Vec<String>,
     #[serde(rename = "ExplicitReplayCapabilities", default)]
@@ -105,8 +105,7 @@ mod tests {
     #[test]
     fn test_replicator_request_deserialize() {
         // Go-compatible format with PascalCase field names
-        let json =
-            r#"{"Collections": ["Users", "Posts"], "Addresses": ["/ip4/127.0.0.1/tcp/9000"]}"#;
+        let json = r#"{"Collections": ["Users", "Posts"], "Addresses": ["d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a@127.0.0.1:9000"]}"#;
         let request: ReplicatorRequest = serde_json::from_str(json).unwrap();
         assert_eq!(request.collections.len(), 2);
         assert_eq!(request.addresses.len(), 1);
@@ -132,7 +131,10 @@ mod tests {
     fn replicator_serializes_with_go_field_names() {
         let json = serde_json::to_string(&Replicator {
             id: "replicator-123".to_string(),
-            addresses: vec!["/ip4/127.0.0.1/tcp/9000".to_string()],
+            addresses: vec![
+                "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a@127.0.0.1:9000"
+                    .to_string(),
+            ],
             collection_ids: vec!["Users".to_string()],
             status: 0,
             last_status_change: "0001-01-01T00:00:00Z".to_string(),
@@ -141,7 +143,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             json,
-            r#"{"ID":"replicator-123","Addresses":["/ip4/127.0.0.1/tcp/9000"],"CollectionIDs":["Users"],"Status":0,"LastStatusChange":"0001-01-01T00:00:00Z"}"#
+            r#"{"ID":"replicator-123","Addresses":["d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a@127.0.0.1:9000"],"CollectionIDs":["Users"],"Status":0,"LastStatusChange":"0001-01-01T00:00:00Z"}"#
         );
     }
 
@@ -149,7 +151,10 @@ mod tests {
     async fn list_replicators_serves_go_field_names() {
         let p2p = MockP2POperations::new().with_replicator(
             vec!["Users".to_string()],
-            Some("/ip4/127.0.0.1/tcp/9000".to_string()),
+            Some(
+                "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a@127.0.0.1:9000"
+                    .to_string(),
+            ),
         );
         let state = AppStateBuilder::new(
             Arc::new(MockQueryExecutor::new()) as Arc<dyn QueryExecutor>,
@@ -167,8 +172,8 @@ mod tests {
         assert_eq!(
             replicators,
             serde_json::json!([{
-                "ID": "12D3KooWReplicator",
-                "Addresses": ["/ip4/127.0.0.1/tcp/9000"],
+                "ID": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+                "Addresses": ["d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a@127.0.0.1:9000"],
                 "CollectionIDs": ["Users"],
                 "Status": 0,
                 "LastStatusChange": "0001-01-01T00:00:00Z"

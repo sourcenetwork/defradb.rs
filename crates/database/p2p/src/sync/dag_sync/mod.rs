@@ -19,13 +19,14 @@
 //! ```ignore
 //! use p2p::sync::DagSync;
 //!
-//! let dag_sync = DagSync::new(blockstore, peer_state);
+//! let dag_sync = DagSync::new(peer_state);
 //!
 //! // When receiving a PushLog message with a block:
-//! let missing = dag_sync.get_missing_links(&block).await?;
-//! if !missing.is_empty() {
+//! let plan = dag_sync.prepare_sync(block_cid, &links, |cid| local.has(cid)).await?;
+//! if let SyncPlan::NeedsFetch(fetch) = plan {
 //!     // Start block sync for missing blocks
-//!     let query_id = behaviour.bitswap_sync(block_cid, peers, missing.iter().cloned());
+//!     let providers = fetch.providers().iter().cloned().map(PeerId::new).collect();
+//!     let query_id = transport.sync_blocks(fetch.root(), providers, fetch.missing().to_vec()).await?;
 //! }
 //! ```
 
