@@ -22,16 +22,4 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "",
     },
-    Property {
-        // libp2p CAR bodies have one fixed total read deadline. A response
-        // slower than CAR_MAX_BYTES over that deadline fails, and the fetch
-        // falls back to Bitswap.
-        family: "Depth-cut DAG fetch",
-        name: "LIVE_Completes on libp2p assumes a CAR body arrives within the stream read deadline",
-        axis: Tla,
-        anchor: "crates/database/p2p/src/two_stream/handler/car.rs read_stream; crates/database/p2p/src/two_stream/runner.rs TwoStreamRunner::new",
-        model_ref: "MC_DepthCutFetch_Green.cfg",
-        tiers: &[Boundary],
-        bound_by: "",
-    },
 ];

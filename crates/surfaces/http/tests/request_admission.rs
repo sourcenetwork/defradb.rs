@@ -208,3 +208,69 @@ fn a_route_added_by_router_transform_stays_admitted_until_it_ends() {
         "a route added by the transform was not counted"
     );
 }
+
+/// A request the stopped edge no longer runs is answered 503 with
+/// `indeterminate`, so a client never resends a write that may have
+/// committed (`defra.txn.commit_outcome.no_resend`). A GraphQL mutation sent
+/// as a GET runs as one sent as a POST does, so it is a write too. A read
+/// commits nothing, so its 503 carries no outcome.
+#[test]
+fn a_request_on_a_stopped_edge_is_answered_indeterminate() {
+    let write = || {
+        Request::post("/api/v0/graphql")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"query": "mutation { add_User(input: {}) { _docID } }"}"#,
+            ))
+            .unwrap()
+    };
+    let get = |uri: &str| Request::get(uri).body(Body::empty()).unwrap();
+    for (label, request, outcome) in [
+        ("a write", write(), serde_json::json!("indeterminate")),
+        (
+            "a GraphQL GET mutation",
+            get("/api/v0/graphql?query=mutation%20%7B%20add_User(input%3A%20%7B%7D)%20%7B%20_docID%20%7D%20%7D"),
+            serde_json::json!("indeterminate"),
+        ),
+        (
+            "a GraphQL GET selecting a mutation by operationName",
+            get("/api/v0/graphql?query=query%20Read%20%7B%20User%20%7B%20name%20%7D%20%7D%20mutation%20Write%20%7B%20add_User(input%3A%20%7B%7D)%20%7B%20_docID%20%7D%20%7D&operationName=Write"),
+            serde_json::json!("indeterminate"),
+        ),
+        (
+            "a GraphQL GET query",
+            get("/api/v0/graphql?query=%7B%20User%20%7B%20name%20%7D%20%7D"),
+            serde_json::Value::Null,
+        ),
+        ("a read", get("/api/v0/collections"), serde_json::Value::Null),
+    ] {
+        let edge = edge::testing::edge();
+        let scope = edge.scope();
+        let router = Server::with_config(
+            HeldExecutor(Arc::new(Held::default())),
+            ServerConfig::default(),
+            scope.edge().clone(),
+        )
+        .router()
+        .unwrap();
+        let (status, body) = edge
+            .block_on(async {
+                assert!(scope.drain(Duration::from_secs(3)).await.is_complete());
+                let response = router.oneshot(request).await.unwrap();
+                let status = response.status();
+                let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                (status, body)
+            })
+            .unwrap();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{label}");
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body.get("outcome").cloned().unwrap_or_default(),
+            outcome,
+            "{label}"
+        );
+        assert_eq!(body["error"], "node is shutting down", "{label}");
+    }
+}

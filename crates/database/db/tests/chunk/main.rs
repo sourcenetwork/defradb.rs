@@ -19,6 +19,7 @@ mod schema;
 mod signed;
 mod sync;
 mod truncate;
+mod unchanged_text;
 mod user_writes;
 mod verify;
 mod window;

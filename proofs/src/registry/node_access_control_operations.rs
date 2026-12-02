@@ -83,7 +83,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Node access control operations",
         name: "goOrder_collection_write / goOrder_alone / firstMissing_none_iff / firstMissing_some / allowed_needs_both / refused_get_collection_first / no_bypass_when_off / no_bypass_anonymous / no_bypass_when_denied / bypass_iff_held",
         axis: Lean,
-        anchor: "crates/engine/acp/src/nac/permission.rs NodePermission::go_order; crates/database/db/src/access/nac.rs check_node_access_as, check_node_access_in_txn; crates/engine/query/src/runner/turn.rs lent, lent_node_permission; crates/database/db/src/read/lensed/fetcher/mod.rs dac_bypass; crates/foundation/defra-core/src/request_context.rs RequestContext::with_dac_bypass_denied; crates/surfaces/p2p-adapter/src/libp2p.rs P2PAdapter::check_nac; crates/surfaces/p2p-adapter/src/iroh.rs IrohP2PAdapter::check_nac",
+        anchor: "crates/engine/acp/src/nac/permission.rs NodePermission::go_order; crates/database/db/src/access/nac.rs check_node_access_as, check_node_access_in_txn; crates/engine/query/src/runner/turn.rs lent, lent_node_permission; crates/database/db/src/read/lensed/fetcher/mod.rs dac_bypass; crates/foundation/defra-core/src/request_context.rs RequestContext::with_dac_bypass_denied; crates/surfaces/p2p-adapter/src/pinc.rs PincP2PAdapter::check_nac",
         model_ref: "NacOrder (lake build)",
         tiers: &[Boundary],
         bound_by: "",
@@ -94,12 +94,17 @@ pub(super) const PROPERTIES: &[Property] = &[
         // caller `bypass-dac`, decided at the read's own snapshot, and its
         // caller did not deny it the bypass. A bypass the caller set on the
         // request (`RequestContext::with_dac_bypass`) is honoured as set,
-        // without the engine consulting node access control.
+        // without the engine consulting node access control. Every path
+        // honours the decided bypass: queries, commits, aggregates, version
+        // and subscription reads, explain and writes. A write decides it for
+        // the request's own caller, never the default identity, and an
+        // attempt that decides another bypass than its documents were
+        // prepared under ends and is prepared again under its decision.
         family: "Node access control operations",
         name: "INV_BypassOnlyWhenGranted / INV_BypassWhenGranted / INV_DeniedNeverBypasses",
         axis: Tla,
-        anchor: "crates/engine/query/src/runner/turn.rs lent; crates/database/db/src/read/lensed/fetcher/mod.rs dac_bypass; crates/database/db/src/collection/acp.rs check_doc_permission_as; crates/foundation/defra-core/src/request_context.rs RequestContext::with_dac_bypass_denied, RequestContext::with_dac_bypass",
-        model_ref: "MC_NacDacBypass_{Green,Red_NacOff,Red_Never,Red_Live,Red_IgnoreDenial}.cfg",
+        anchor: "crates/engine/query/src/runner/turn.rs lent; crates/database/db/src/read/lensed/fetcher/mod.rs dac_bypass; crates/database/db/src/collection/acp.rs check_doc_permission_as; crates/foundation/defra-core/src/request_context.rs RequestContext::with_dac_bypass_denied, RequestContext::with_dac_bypass; crates/engine/query/src/runner/dac_bypass.rs QueryRunner::dac_bypassed, QueryRunner::with_decided_dac_bypass, QueryRunner::with_attempt_dac_bypass; crates/engine/query/src/runner/prepare.rs QueryRunner::prepare_mutations, QueryRunner::prepare_mutations_again; crates/engine/query/src/prepared.rs PreparedDacBypass, PreparedDacBypass::stale; crates/engine/query/src/runner/executor.rs QueryRunner::resolve_retry_input; crates/database/db/src/read/lensed/autocommit/mod.rs LensedAutoCommitFetcher::dac_bypass; crates/engine/query/src/runner/mutation.rs QueryRunner::execute_parsed_mutations, QueryRunner::check_doc_access_for_read, QueryRunner::check_doc_access_prepared; crates/engine/query/src/runner/explain/mutation.rs QueryRunner::execute_mutations_explain; crates/engine/query/src/plan/permission_filter.rs AcpReadCheck::allows",
+        model_ref: "MC_NacDacBypass_{Green,Red_NacOff,Red_Never,Red_Live,Red_IgnoreDenial,Red_SomePaths,Red_StalePrep,Red_DefaultIdentity}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },

@@ -25,6 +25,8 @@
 \* What must never happen: a request that sees the version finds no
 \* transform for it; a failed commit leaves its lens behind.
 \*
+\* Path-only registrations use PreparedLens.config, the same frozen bytes the
+\* blocks name; PreparedPathLens.tla covers this source-selection boundary.
 \* The fix: just before the commit is attempted, the transaction holds its
 \* compiled copy in flight, under a ticket of its own. The ordered publication
 \* owes the lens and only then lets go of that ticket. A failed commit lets go

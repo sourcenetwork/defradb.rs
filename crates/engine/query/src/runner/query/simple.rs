@@ -140,7 +140,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         )?;
 
         let outcome = async {
-            plan.init().await?;
+            self.init_query_plan(plan.as_mut()).await?;
             plan.start().await?;
 
             let mut results = Vec::new();

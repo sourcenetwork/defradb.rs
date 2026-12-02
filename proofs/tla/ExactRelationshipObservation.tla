@@ -6,7 +6,7 @@
 \* What must never happen: an answer assembled from proofs of different roots,
 \* or an observation that fails while it could still be asked again: a root
 \* certified between two reads is a late answer, not a failure.
-\* The code: exact_relationship::query in
+\* The code: `query` in
 \* crates/engine/vera/src/vera_rs/provider/exact_relationship.rs, which compares
 \* every proof's module_state_root with the policy's (at_policy_root): a
 \* mismatch is ExactRelationshipError::Overtaken, and the provider asks the
