@@ -69,6 +69,20 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "crates/entry-points/defra-node/tests/embedded_vera/switching.rs two_devices_switch_the_active_role_and_settle_what_the_backup_owed; crates/entry-points/defra-node/tests/embedded_vera/switch_recovery.rs a_stop_during_a_switch_starts_no_node, a_stop_during_a_switch_waits_for_the_node, a_failed_take_over_is_completed_in_place, a_failed_follow_report_leaves_the_started_backup_running, a_dropped_switch_leaves_a_recoverable_slot; crates/engine/vera-embedded/src/host/tests.rs a_stop_dropped_while_a_call_reads_the_node_still_stops_it; crates/engine/vera-embedded/src/host/switch/tests.rs a_refused_certificate_of_an_earlier_term_is_no_commit",
     },
     Property {
+        // The host changes the hosted Vera node's devices beside switches,
+        // restarts and the stop: the slot records a list only once Vera
+        // took it, a switch heads to a device built from the slot's, a
+        // change ends at the start deadline or when a stop begins, and a
+        // restart listens where the first node bound.
+        family: "Node shutdown order",
+        name: "INV_ListMatches / INV_AddressStable / LIVE_DevicesEnd / LIVE_StopReturns: an unwritten slot records the list of devices its node holds, including after a refused or cut-short change and across a switch and a restart, a node started again in place listens on the consensus address the first bound, a change of the list returns, and the stop returns",
+        axis: Tla,
+        anchor: "crates/engine/vera-embedded/src/host/devices.rs HostedNode::set_devices, with_devices; crates/engine/vera-embedded/src/host/switch.rs HostedNode::switch, activated, following; crates/engine/vera-embedded/src/host/restart.rs HostedNode::start_again; crates/engine/vera-embedded/src/host.rs HostedNode::unless_stopped, HostedNode::consensus_addr; crates/entry-points/defra-node/src/embedded_vera_devices.rs Node::set_embedded_vera_devices",
+        model_ref: "MC_EmbeddedVeraDevices_{Green,Red_RecordsEarly,Red_HeadsFromConfig,Red_Unbounded,Red_PicksAgain}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/entry-points/defra-node/tests/embedded_vera/devices.rs a_backup_added_at_runtime_catches_up_and_a_removed_one_is_cut_off, a_device_list_set_at_runtime_outlives_a_handover_and_its_return, a_host_held_lone_validator_refuses_devices_and_runs_on; crates/engine/vera-embedded/tests/hosted_node.rs a_node_on_port_zero_reports_the_port_it_bound, a_host_held_lone_validator_refuses_devices_and_runs_on; crates/engine/vera-embedded/src/host/tests.rs the_announced_address_and_the_devices_reach_the_node",
+    },
+    Property {
         // A signed query or transformed route keeps a request-scope permit
         // while its started worker writes, so P2P cannot stop first.
         family: "Node shutdown order",

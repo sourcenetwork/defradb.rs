@@ -56,6 +56,9 @@ mod switch_recovery;
 #[path = "embedded_vera/switch_gated.rs"]
 mod switch_gated;
 
+#[path = "embedded_vera/devices.rs"]
+mod devices;
+
 #[cfg(feature = "http")]
 #[path = "embedded_vera/verified_edit.rs"]
 mod verified_edit;
