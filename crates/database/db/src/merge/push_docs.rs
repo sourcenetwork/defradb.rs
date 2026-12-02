@@ -459,8 +459,9 @@ where
                     .systemstore()
                     .map_err(|error| format!("failed to get replay systemstore: {error}"))?;
                 // The filter decides again at the snapshot the heads are read
-                // from, so a document that stopped matching is not sent.
-                if let Some(replicator) = replicator {
+                // from, so a document that stopped matching is not sent. A
+                // chunk keeps its parent's decision, made once per replay.
+                if let (Some(replicator), None) = (replicator, &deciding.parent) {
                     let decision =
                         follow::ReplicaFilter::new(&doc_datastore, &doc_systemstore, matcher, replicator)
                             .decide(&collection, &deciding, *doc_short_id)
