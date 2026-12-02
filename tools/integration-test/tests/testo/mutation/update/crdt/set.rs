@@ -241,15 +241,15 @@ fn add_item(sdl: &str, doc: serde_json::Value) -> Vec<Actions> {
 
 fn read(selection: &str, expected: serde_json::Value) -> Actions {
     Request {
-        request: format!("query {{ Item {{ {selection} }} }}"),
+        request: format!("query {{ Item {{ {selection} }} }}").into(),
         expected_data: json!({ "Item": [expected] }),
         ..Default::default()
     }
     .into()
 }
 
-/// `null` is the empty set: a set created as null holds no element, and an
-/// update with null removes every element.
+/// A set created as null holds nothing and reads `null`, as an unwritten field
+/// does; an update with null removes every element.
 #[test]
 #[mantra_macros::req_test("defra.set_crdt.field")]
 fn a_null_set_holds_nothing_and_a_null_update_empties_it() {
@@ -258,7 +258,7 @@ fn a_null_set_holds_nothing_and_a_null_update_empties_it() {
         json!({ "name": "one", "nums": null, "tags": ["a", "b"] }),
     );
     actions.extend([
-        read("nums tags", json!({ "nums": [], "tags": ["a", "b"] })),
+        read("nums tags", json!({ "nums": null, "tags": ["a", "b"] })),
         Request {
             request:
                 r#"mutation { update_Item(filter: {name: {_eq: "one"}}, input: {tags: null}) { _docID } }"#
@@ -266,7 +266,7 @@ fn a_null_set_holds_nothing_and_a_null_update_empties_it() {
             ..Default::default()
         }
         .into(),
-        read("nums tags", json!({ "nums": [], "tags": [] })),
+        read("nums tags", json!({ "nums": null, "tags": [] })),
     ]);
     run(integration_test::scenario_id!(), actions);
 }
@@ -315,5 +315,18 @@ fn one_instant_written_with_two_offsets_is_one_element() {
         .into(),
         read("times", json!({ "times": [] })),
     ]);
+    run(integration_test::scenario_id!(), actions);
+}
+
+/// A set field the create leaves out reads `null`, as one created as null
+/// does, while one created with `[]` reads `[]`.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.field")]
+fn a_set_left_out_of_the_create_reads_null() {
+    let mut actions = add_item(
+        "type Item { name: String nums: [Int!] @crdt(type: set) tags: [String!] @crdt(type: set) }",
+        json!({ "name": "one", "tags": [] }),
+    );
+    actions.push(read("nums tags", json!({ "nums": null, "tags": [] })));
     run(integration_test::scenario_id!(), actions);
 }
