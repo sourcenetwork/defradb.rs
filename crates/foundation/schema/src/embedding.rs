@@ -230,12 +230,17 @@ pub fn with_resolved_embeddings(
 
 /// A provider named by a model or endpoint that is unambiguous.
 pub fn infer_provider(model: &str, url: &str) -> Option<&'static str> {
-    if url.contains("openai.com") {
+    let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
+    // Only the host names OpenAI: `openai.com` or a subdomain of it, not a
+    // host that merely contains the words.
+    let authority = after_scheme.split('/').next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    let host = host.split(':').next().unwrap_or_default();
+    if host == "openai.com" || host.ends_with(".openai.com") {
         return Some("openai");
     }
     // A path names the request form before the host does: Ollama also
     // serves the OpenAI-compatible form under `/v1`.
-    let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
     let path = after_scheme
         .find('/')
         .map_or("", |at| &after_scheme[at..])
@@ -311,6 +316,15 @@ mod tests {
             Some("ollama")
         );
         assert_eq!(infer_provider("any", "http://ollama:8080"), Some("ollama"));
+        // A host that only contains `openai.com` is not OpenAI's.
+        assert_eq!(
+            infer_provider("nomic-embed-text", "http://ollama-openai.com:11434/api"),
+            Some("ollama")
+        );
+        assert_eq!(
+            infer_provider("m", "https://api.openai.com/v1/embeddings"),
+            Some("openai")
+        );
         // Only the path counts: a host named `v1` says nothing.
         assert_eq!(
             infer_provider("nomic-embed-text", "http://v1/api"),
