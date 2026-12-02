@@ -71,8 +71,8 @@ fn an_update_clears_the_old_vector_and_embeds_after_commit() {
             }
             .into(),
             Request {
-                request: "query { User { name } }".into(),
-                expected_data: json!({ "User": [{ "name": "music" }] }),
+                request: "query { User { name name_v } }".into(),
+                expected_data: json!({ "User": [{ "name": "music", "name_v": null }] }),
                 ..Default::default()
             }
             .into(),

@@ -42,9 +42,9 @@ An add without `asyncEmbeddings` still asks the provider before committing; when
 # `defra.mutation.embeddings.async.deferred`: A deferred embedding lands after the write
 
 - **Parents:** ["defra.mutation.embeddings.async"]
-- **Scenarios:** ["mutation.add.embeddings.asynchronous.a_document_written_with_async_embeddings_becomes_searchable"]
+- **Scenarios:** ["mutation.add.embeddings.asynchronous.a_document_written_with_async_embeddings_becomes_searchable", "mutation.add.embeddings.asynchronous.an_async_add_in_an_explicit_transaction_commits_without_the_provider", "mutation.add.embeddings.asynchronous.async_embeddings_can_come_from_a_variable", "mutation.add.embeddings.asynchronous.a_later_explicit_vector_is_not_overwritten_by_the_deferred_answer"]
 
-With `asyncEmbeddings: true`, the document write commits without calling the embedding provider and the add returns its `_docID`; selecting the embedding field before the provider answers can see it absent. Once the provider answers, the node writes the vector in a later transaction and the document's similarity query returns it. The vector is written only if the source fields and the vector the write left in place are still the current ones, so a later explicit vector or update is never overwritten by an older embedding answer.
+With `asyncEmbeddings: true`, the document write commits without calling the embedding provider and the add returns its `_docID`; selecting the embedding field before the provider answers can see it absent. Once the provider answers, the node writes the vector in a later transaction and the document's similarity query returns it. The vector is written only if the source fields and the vector the write left in place are still the current ones, so a later explicit vector or update is never overwritten by an older embedding answer. The same holds for an add inside an explicit transaction, whose embeddings are owed when the transaction commits. `asyncEmbeddings` may be a variable; a value that is not a Boolean fails with `Argument 'asyncEmbeddings' of add mutation on 'User' must be a Boolean` (for an add on `User`).
 
 # `defra.mutation.embeddings.async.retry`: A provider failure does not fail the committed write
 
