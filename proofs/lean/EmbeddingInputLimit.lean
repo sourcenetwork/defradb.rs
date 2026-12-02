@@ -9,8 +9,11 @@ is never cut. Only when the provider refuses a text as too long is the text
 cut, to the model's limit in bytes (a tokenizer never makes more tokens than
 bytes), and sent again; a second refusal halves that cut, and a third refusal
 is the answer. A refused request of several texts does not say which one was
-too long, so each of its texts is sent again on its own first. With no limit known for the model nothing is cut: the refusal
-is the answer.
+too long, so each of its texts is sent again on its own first, and so is a
+retry of several cut texts that is refused again. When no limit is known for
+the model, the limit the refusal itself names (OpenAI's "maximum context
+length is 8192 tokens") is the cut; with neither, nothing is cut and the
+refusal is the answer.
 
 The model below is deliberately small: strings stand for provider and model
 names, a natural number is a token, byte or character limit, and text is a list
@@ -18,7 +21,8 @@ of characters, each taking some number of bytes. A provider is a predicate on
 the text it is sent: it accepts or refuses.
 
 The promises: a known limit comes from the override, else the provider, else
-the published table, and an unknown model has none; a text that fits goes
+the published table, else the refusal's own words, and an unknown model whose
+refusal names nothing has none; a text that fits goes
 whole; a model with no known limit is never cut; a refused text is sent at
 most three times in all; a cut keeps whole characters from the start, never
 more bytes than its limit; an explicit `maxTokens` bounds the characters sent;
@@ -26,7 +30,7 @@ and a chunk width capped by `maxTokens` never needs a cut.
 
 Rust anchors:
   crates/building-blocks/inputs/src/embeddings/fit.rs call_embeddings_fitting,
-  cut_to_chars, MAX_TRUNCATED_RETRIES;
+  send_each, limit_in_refusal, cut_to_chars, MAX_TRUNCATED_RETRIES;
   crates/building-blocks/inputs/src/embeddings/limit.rs
   known_embedding_input_tokens, truncate_embedding_input;
   crates/database/db/src/remote_inputs/embeddings.rs Embeddings::fetch,
@@ -71,14 +75,16 @@ def knownLimit (provider name : String) : Option Nat :=
     none
 
 -- The limit a refused text is cut to: a positive override, else what the
--- provider reports, else the published table, else none at all.
-def refusalLimit (provider model : String) (override reported : Option Nat) : Option Nat :=
+-- provider reports, else the published table, else the limit the refusal
+-- names (`named`), else none at all.
+def refusalLimit (provider model : String) (override reported named : Option Nat) :
+    Option Nat :=
   -- Look at the explicit override first.
   match override with
   -- A non-zero override is the answer.
-  | some n => if n > 0 then some n else reported.or (knownLimit provider model)
-  -- Without an override, the provider's word, then the table.
-  | none => reported.or (knownLimit provider model)
+  | some n => if n > 0 then some n else (reported.or (knownLimit provider model)).or named
+  -- Without an override, the provider's word, then the table, then the refusal's.
+  | none => (reported.or (knownLimit provider model)).or named
 
 -- The bytes a list of characters takes, each character `size` bytes.
 def bytes {α : Type} (size : α → Nat) : List α → Nat
@@ -158,20 +164,20 @@ def checkedChunkWidth (configured : Nat) (override : Option Nat) : Option Nat :=
   if width < minChunkWidth then none else some width
 
 -- Promise: a positive explicit override is the limit a refused text is cut to.
-theorem override_takes_precedence {provider model : String} {n : Nat} (reported : Option Nat)
-    (hn : 0 < n) : refusalLimit provider model (some n) reported = some n := by
+theorem override_takes_precedence {provider model : String} {n : Nat} (reported named : Option Nat)
+    (hn : 0 < n) : refusalLimit provider model (some n) reported named = some n := by
   -- Open the resolver and use the positive override branch.
   simp [refusalLimit, hn]
 
 -- Promise: without an override, a limit the provider reports wins over the table.
-theorem reported_limit_comes_next {provider model : String} {n : Nat} :
-    refusalLimit provider model none (some n) = some n := by
+theorem reported_limit_comes_next {provider model : String} {n : Nat} (named : Option Nat) :
+    refusalLimit provider model none (some n) named = some n := by
   -- `Option.or` keeps the reported value.
   simp [refusalLimit]
 
 -- Promise: a supported OpenAI model derives its published limit.
 theorem known_model_is_derived :
-    refusalLimit "openai" "text-embedding-3-small" none none = some 8191 := by
+    refusalLimit "openai" "text-embedding-3-small" none none none = some 8191 := by
   -- Evaluate the compiled provider/model table.
   simp [refusalLimit, knownLimit, baseName]
 
@@ -180,7 +186,7 @@ theorem known_model_is_derived :
 -- string cutting is stated as the hypothesis, the kernel does not run it).
 theorem tagged_ollama_model_is_derived (name : String)
     (cut : name.takeWhile (· ≠ ':') = "nomic-embed-text") :
-    refusalLimit "ollama" name none none = some 8192 := by
+    refusalLimit "ollama" name none none none = some 8192 := by
   -- The base name is the known model, so the table answers.
   have base : baseName "ollama" name = "nomic-embed-text" := by
     simp only [baseName, if_pos rfl]
@@ -188,10 +194,18 @@ theorem tagged_ollama_model_is_derived (name : String)
   simp only [refusalLimit, knownLimit, base]
   decide
 
--- Promise: an unknown model that reports nothing has no limit at all.
+-- Promise: an unknown model that reports nothing, refused with no limit
+-- named, has no limit at all.
 theorem unknown_model_has_no_limit :
-    refusalLimit "other" "other" none none = none := by
-  -- The compiled table has no entry and nothing was reported.
+    refusalLimit "other" "other" none none none = none := by
+  -- The compiled table has no entry and nothing was reported or named.
+  simp [refusalLimit, knownLimit, baseName]
+
+-- Promise: an unknown model that reports nothing is cut to the limit its
+-- refusal names.
+theorem unknown_model_takes_the_named_limit (n : Nat) :
+    refusalLimit "other" "other" none none (some n) = some n := by
+  -- The table and the provider are silent, so the refusal's limit stands.
   simp [refusalLimit, knownLimit, baseName]
 
 -- Promise: a text the provider accepts is sent once, whole.
