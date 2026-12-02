@@ -556,14 +556,18 @@ impl HttpClient {
             .header("x-defradb-tx", txn_id)
             .send()
             .await
-            .map_err(Error::HttpRequest)?;
+            .map_err(|error| Self::send_error(false, error))?;
         if self.verbose {
             eprintln!("<<< HTTP {}", response.status());
         }
-        if !response.status().is_success() {
-            return Err(Self::extract_error(response).await);
+        let answer = Answer {
+            response,
+            commits: false,
+        };
+        if !answer.status().is_success() {
+            return Err(Self::extract_error(answer).await);
         }
-        Ok(response.json().await?)
+        answer.json().await
     }
 
     async fn request_json<T: DeserializeOwned>(
