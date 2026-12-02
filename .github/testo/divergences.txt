@@ -9,6 +9,9 @@
 # Go refuses indexes on accumulated counter fields, so it cannot create the
 # schema for the indexed truncate case. The unindexed case still runs on Go.
 testo collection::truncate::under_writers::truncate_finishes_while_writers_update_the_collection
+# Go's HNSW search returns a duplicate instead of the one vector its graph cannot
+# reach, added after 41 identical ones; Rust ranks every live vector of an index this small.
+testo query::simple::with_similarity_hnsw_small_index::a_small_hnsw_index_finds_a_vector_added_after_duplicates
 # Go accepts removing this indexed field; Rust refuses it. Go's indexed-field
 # patch behavior is tracked at https://github.com/sourcenetwork/defradb/issues/4722.
 testo index::remove_indexed_field::removing_an_indexed_field_names_the_index_and_keeps_the_collection_usable
