@@ -86,11 +86,13 @@ fn many_near_chunks_do_not_hide_the_next_article() {
             ", limit: 2",
             json!({
                 "iterations": 3,
-                // The second search also reads one far chunk and its article,
-                // which proves no unread chunk ties with "next".
-                "docFetches": NEAR + 5,
-                "fieldFetches": (NEAR as u64 + 2) * CHUNK_FIELDS + 3 * ARTICLE_FIELDS,
-                "indexFetches": 4,
+                // The first search reads two of the near chunks and their
+                // article; the scoped second search reads "next" and one far
+                // chunk, which proves no unread chunk ties with "next", and
+                // their articles. None of the other near chunks is read.
+                "docFetches": 7,
+                "fieldFetches": 4 * CHUNK_FIELDS + 3 * ARTICLE_FIELDS,
+                "indexFetches": 3,
                 "vectorIndex": CHUNK_VECTOR_INDEX,
             }),
         )
