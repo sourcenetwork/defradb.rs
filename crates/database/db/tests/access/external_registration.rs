@@ -886,7 +886,9 @@ fn a_view_attempt_that_conflicts_at_commit_announces_completion_once() {
     use storage::corekv::{Store as _, Writer as _};
     workers::block_on(async {
         let fired = Arc::new(AtomicBool::new(false));
-        let cell: Arc<regolith::sync::OnceCell<Arc<FailingWriteStore>>> =
+        // Weak, as the store owns this callback: a strong reference would keep
+        // the store alive past the test.
+        let cell: Arc<regolith::sync::OnceCell<std::sync::Weak<FailingWriteStore>>> =
             Arc::new(regolith::sync::OnceCell::new());
         let status_prefix = storage::keys::systemstore::ActionStatusKey::prefix();
         let (trigger, rival_store) = (Arc::clone(&fired), Arc::clone(&cell));
@@ -897,7 +899,7 @@ fn a_view_attempt_that_conflicts_at_commit_announces_completion_once() {
             // The attempt that holds the lease clears the action record: commit a
             // rival write to that key first, so this attempt conflicts at commit.
             if value.is_none() && is_status && !trigger.swap(true, Ordering::SeqCst) {
-                let store = Arc::clone(rival_store.get().unwrap());
+                let store = rival_store.get().unwrap().upgrade().unwrap();
                 let key = key.to_vec();
                 std::thread::spawn(move || {
                     workers::block_on(async move {
@@ -912,7 +914,7 @@ fn a_view_attempt_that_conflicts_at_commit_announces_completion_once() {
             }
             Ok(())
         })));
-        cell.set(Arc::clone(&store)).ok();
+        cell.set(Arc::downgrade(&store)).ok();
         let bus: Arc<dyn Bus> = Arc::new(ChannelBus::new());
         let mut db = DB::open_from_arc(store).await.unwrap();
         db.set_event_bus(Arc::clone(&bus));
