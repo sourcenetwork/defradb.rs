@@ -139,9 +139,9 @@ pub enum Error {
         limit: usize,
     },
 
-    /// GossipSub publish error.
-    #[error("gossipsub publish error: {0}")]
-    GossipSubPublish(String),
+    /// A topic publish failed.
+    #[error("topic publish error: {0}")]
+    TopicPublish(String),
 
     /// Invalid CID.
     #[error("invalid CID: {0}")]
@@ -355,10 +355,10 @@ impl Error {
     }
 
     /// Returns true if a publish found no peer subscribed to its topic, which
-    /// gossipsub refuses as `InsufficientPeers`. Go publishes such a message to
+    /// the transport refuses as `InsufficientPeers`. Go publishes such a message to
     /// no one, without an error.
     pub fn is_no_topic_peer(&self) -> bool {
-        matches!(self, Error::GossipSubPublish(message) if message == "InsufficientPeers")
+        matches!(self, Error::TopicPublish(message) if message == "InsufficientPeers")
     }
 
     /// Best-effort classifier for common disconnect / teardown reasons surfaced
@@ -588,8 +588,8 @@ mod tests {
 
     #[test]
     fn no_topic_peer_is_only_gossipsubs_insufficient_peers() {
-        assert!(Error::GossipSubPublish("InsufficientPeers".into()).is_no_topic_peer());
-        assert!(!Error::GossipSubPublish("MessageTooLarge".into()).is_no_topic_peer());
+        assert!(Error::TopicPublish("InsufficientPeers".into()).is_no_topic_peer());
+        assert!(!Error::TopicPublish("MessageTooLarge".into()).is_no_topic_peer());
         assert!(!Error::Transport("InsufficientPeers".into()).is_no_topic_peer());
         assert!(!Error::ChannelSend.is_no_topic_peer());
     }

@@ -45,4 +45,26 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "crates/surfaces/http/tests/graphql_sse_recovery.rs a_subscription_the_plain_path_refuses_sends_its_error_then_completes, a_transient_failure_at_open_keeps_the_stream; crates/engine/query/src/subscription.rs only_an_invalid_request_refuses_an_update",
     },
+    Property {
+        // A write's event carries its request's origin tag from the moment
+        // it registers, so a subscription with the same tag skips it before
+        // any query, whether the write's response reaches the client first
+        // or last, and a client sharing the writer's identity still gets it.
+        family: "SSE loss and error delivery",
+        name: "INV_NoQueryForOwn / INV_OthersDelivered: a subscription never runs a query for an update its own origin made, however the write's response races the event, and another client acting as the same identity still receives it",
+        axis: Tla,
+        anchor: "crates/database/db/src/event/emission.rs register_update_event_callback; crates/surfaces/http/src/auth_middleware.rs origin_from_headers; crates/surfaces/http/src/handlers/graphql/query.rs graphql_sse; crates/engine/query/src/subscription.rs subscription_accepts_origin",
+        model_ref: "MC_SubscriptionOrigin_{Green,Red_ByIdentity,Red_ByDocId,Red_Untagged}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/subscription/with_origin.rs a_subscription_skips_the_updates_its_own_origin_made",
+    },
+    Property {
+        family: "SSE loss and error delivery",
+        name: "origin_skips_only_own / untagged_subscription_skips_nothing / untagged_update_reaches_all / own_update_skipped / origin_never_hides_loss / others_unchanged: a subscription skips exactly the updates carrying its own tag, whatever their query would answer, never hides a loss, and answers every other update as without a tag",
+        axis: Lean,
+        anchor: "crates/engine/query/src/subscription.rs subscription_accepts_origin; crates/surfaces/http/src/handlers/graphql/query.rs graphql_sse",
+        model_ref: "SseDelivery (lake build)",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/subscription/with_origin.rs a_subscription_skips_the_updates_its_own_origin_made",
+    },
 ];

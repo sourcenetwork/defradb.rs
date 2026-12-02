@@ -1,11 +1,12 @@
 # p2p — formal-modelability survey
 
 ## Purpose
-Peer-to-peer networking for DefraDB: transport-agnostic (`P2PTransport`) layer over
-libp2p and Iroh that synchronizes CRDT blocks between nodes. Responsibilities: swarm/host
-management, gossipsub pubsub, two-stream request/response protocols (pushlog, doc-sync,
-identity, SE-query, branchable), Bitswap block fetch, replicator config, the DAG sync
-coordinator, KMS pubsub key transport, and the explicit-replay capability gate.
+Peer-to-peer networking for DefraDB: the transport-agnostic (`P2PTransport`) layer that
+synchronizes CRDT blocks between nodes. Its one transport is pinc (`crates/database/pinc`,
+surveyed in `pinc.md`). Responsibilities: topic pubsub messages (gossip head hints, raw KMS
+topics), request/response protocols (pushlog, doc-sync, identity, SE-query, branchable),
+CAR DAG fetch, replicator config, the DAG sync coordinator, KMS pubsub key transport, and
+the explicit-replay capability gate.
 
 ## State machines
 - **Sync coordinator / DAG fetcher** — ancestry-walk-before-merge replication. (modeled)
@@ -16,7 +17,8 @@ coordinator, KMS pubsub key transport, and the explicit-replay capability gate.
 - **Request correlators** (`se_correlator.rs`, `pubsub_rpc/correlator.rs`) — Arc<Mutex<HashMap>>
   + Drop-cleanup guards. Plumbing; unit-tested.
 - **Per-peer token-bucket rate limiter** (`sync/rate_limiter.rs`) — standard algorithm, plumbing.
-- **Two-stream runner / host swarm** — libp2p stream mux + connection mgmt. Plumbing/IO.
+- **Connections and streams** — owned by the transport (`defra-pinc`, see `pinc.md`); this
+  crate sees them only through `P2PTransport` and its events. Plumbing/IO.
 
 ## Candidates
 
@@ -33,4 +35,4 @@ the **explicit-replay capability** lifecycle: a signed, peer/collection-bound, T
 revocable token on the encrypted-replay path. The Auth slice models the HTTP management gate, not
 this token's adversary properties (forgery, cross-target replay, TTL escalation, post-issue
 revocation), so an explicit-replay slice is the high-priority addition. Everything else
-(correlators, rate limiter, swarm/stream plumbing) is glue covered by integration/unit tests.
+(correlators, rate limiter, transport plumbing) is glue covered by integration/unit tests.

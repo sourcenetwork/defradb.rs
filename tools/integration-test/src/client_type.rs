@@ -23,6 +23,11 @@ pub(crate) enum GoBinaryError {
     #[error("DEFRA_GO_BINARY={path} did not run `version`: {reason}")]
     Configured { path: String, reason: String },
     #[error(
+        "Go action gate executable {path} did not run: {reason}. Run \
+         `just setup-go-action-gate`"
+    )]
+    ActionGate { path: String, reason: String },
+    #[error(
         "no runnable Go defradb binary found (tried {tried}). Set DEFRA_GO_BINARY, or run \
          `just setup-go-defradb` for the pinned baseline"
     )]
@@ -106,6 +111,19 @@ pub(crate) fn go_binary() -> Result<PathBuf, GoBinaryError> {
     Err(GoBinaryError::NotFound {
         tried: tried.join(", "),
     })
+}
+
+pub(crate) fn go_action_gate_binary() -> Result<PathBuf, GoBinaryError> {
+    let path = std::env::var_os("DEFRA_GO_ACTION_GATE_BINARY")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/go/defradb-action-gate")
+        });
+    let line = version(&path).map_err(|reason| GoBinaryError::ActionGate {
+        path: path.display().to_string(),
+        reason,
+    })?;
+    Ok(announce(path, line))
 }
 
 fn announce(path: PathBuf, line: String) -> PathBuf {

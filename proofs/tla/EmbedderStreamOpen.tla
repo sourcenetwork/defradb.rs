@@ -3,10 +3,12 @@
 \* and retries when the open fails as busy. Opening a stream takes tasks on
 \* the opener's endpoint: the opener task, then a pump for each half. The
 \* endpoint has room for only so many tasks, so an attempt may find room for
-\* its opener task and none for its pumps, and is refused busy.
+\* its opener task and none for its pumps, and is refused busy. This model is
+\* the opener's side only; where the serving handler runs, and what happens
+\* when it cannot start, is the serving side's, in EmbedderStream.
 \*
 \* What can happen: the application makes attempts, each finding room for its
-\* pumps or not; the peer serves every request that reached it.
+\* pumps or not, until one opens or the attempts run out.
 \*
 \* What must never happen: an attempt refused busy delivers its request, so
 \* the peer runs a handler for a request whose opener heard "busy" and
