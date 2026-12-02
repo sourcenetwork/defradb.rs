@@ -91,6 +91,7 @@ where
         document_acp: document_acp_config,
         query_limits,
         max_txn_retries,
+        deferred_index_sweep,
         chunk_size,
         node_acp_enabled,
         node_acp_owner,
@@ -172,6 +173,9 @@ where
     }
     if let Some(retries) = max_txn_retries {
         db_options = db_options.with_max_txn_retries(retries);
+    }
+    if let Some(every) = deferred_index_sweep {
+        db_options = db_options.with_deferred_index_sweep(every);
     }
     if let Some(size) = chunk_size {
         db_options = db_options.with_chunk_size(size);
