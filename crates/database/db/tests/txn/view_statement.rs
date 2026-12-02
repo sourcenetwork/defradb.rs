@@ -217,3 +217,65 @@ fn a_refresh_in_a_read_only_transaction_is_refused() {
     })
     .unwrap();
 }
+
+/// An explicit refresh's source reads are validated: a source document
+/// deleted outside the transaction before it commits makes the commit
+/// conflict instead of writing the deleted document's row, even when the
+/// refresh that follows the delete finds no row to remove.
+#[test]
+fn a_source_delete_before_commit_conflicts_an_explicit_refresh() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        let context = RequestContext::ambient();
+        let registry = DbTransactionRegistry::new(db.clone());
+        let schema = db
+            .add_collection(&context, "type Source { name: String }")
+            .await
+            .unwrap()
+            .remove(0);
+        let view = registry
+            .add_view(
+                &context,
+                "Source { name }",
+                "type Cached @materialized(if: true) { name: String }",
+                None,
+                Default::default(),
+            )
+            .await
+            .unwrap()
+            .remove(0);
+        // Created after the view was built, so the cache range holds no row
+        // until a refresh writes one.
+        let mutator = db::AutoCommitMutator::new(db.clone());
+        let mut only = document::Document::new(schema);
+        only.set("name", document::NormalValue::String("only".into()))
+            .unwrap();
+        let created = mutator.create_as(&context, "Source", only).await.unwrap();
+
+        let stale = registry.begin_as(&context, false).await.unwrap();
+        registry
+            .refresh_views_in_txn(&context, stale.as_str(), CollectionSelector::all())
+            .await
+            .unwrap();
+        mutator
+            .delete_as(&context, "Source", &created.doc_id)
+            .await
+            .unwrap();
+        db.refresh_views(CollectionSelector::all()).await.unwrap();
+        let conflict = registry.commit(&stale).await.unwrap_err();
+        assert!(
+            conflict.to_string().contains("transaction conflict"),
+            "{conflict}"
+        );
+        let fetcher = db::DbDocFetcher::new(db.new_txn(true).await.unwrap());
+        assert!(
+            fetcher
+                .get_view_cache_items(view.root_id)
+                .await
+                .unwrap()
+                .is_empty(),
+            "the deleted document's row came back"
+        );
+    })
+    .unwrap();
+}
