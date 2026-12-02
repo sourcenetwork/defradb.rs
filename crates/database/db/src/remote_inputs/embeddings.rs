@@ -6,7 +6,8 @@
 //! A wave's texts for one (provider, URL, model) share one request where the
 //! API takes an array (OpenAI-compatible), up to the batch cap; where it does
 //! not (Ollama's `prompt` form) they go one request each, concurrently. A
-//! batch has its own deadline.
+//! service call (`get_many`) has its own deadline, shared by the batches it
+//! sends.
 //!
 //! A model replaced under the same name keeps serving the old vectors from
 //! the cache until their time to live ends.

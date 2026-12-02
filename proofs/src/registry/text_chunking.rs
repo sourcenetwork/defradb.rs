@@ -24,6 +24,15 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Text chunking",
+        name: "join_windows / window_bounded / answers_in_order",
+        axis: Lean,
+        anchor: "crates/database/db/src/write/prepare/embedding_batches.rs resolve_in_windows",
+        model_ref: "ChunkEmbeddingWindows (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/src/write/prepare/embedding_batches/tests.rs every_window_of_a_wave_gets_its_own_deadline; tools/integration-test/tests/testo/chunk/embed_batches.rs a_large_edit_embeds_all_its_chunks_in_bounded_batches, each_window_of_a_slow_edit_gets_its_own_deadline",
+    },
+    Property {
+        family: "Text chunking",
         name: "INV_TextChunksExist / INV_NoChunkOfDeletedParent / INV_ValidWritesSucceed / INV_OnlyTextChunks",
         axis: Tla,
         anchor: "crates/database/db/src/chunk/sync/mod.rs plan_chunks, keep_written, ChunkWrites::sync_chunks, ChunkWrites::delete_all; crates/database/db/src/chunk/sync/lookup.rs ChunkCollection::stored_of, ChunkCollection::settle; crates/database/db/src/write/autocommit/one_op.rs AutoCommitMutator::in_batch; crates/database/db/src/write/autocommit/batch.rs BatchMutator::update_as, delete_as; crates/database/db/src/write/doc.rs DbDocMutator",
@@ -186,6 +195,6 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/database/db/src/write/prepare/embedding_batches.rs resolve_in_windows; crates/database/db/src/write/prepare.rs resolve_inputs; crates/building-blocks/inputs/src/service.rs Service::get_many",
         model_ref: "MC_ChunkEmbeddingBatches_Green.cfg / MC_ChunkEmbeddingBatches_Red_Unbounded.cfg / MC_ChunkEmbeddingBatches_Red_SharedDeadline.cfg / MC_ChunkEmbeddingBatches_Red_KeepsGoing.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/database/db/src/write/prepare/embedding_batches/tests.rs every_window_of_a_wave_gets_its_own_deadline; crates/database/db/tests/chunk/embedding.rs a_failed_sibling_starts_no_further_embedding_windows; tools/integration-test/tests/testo/chunk/embed_batches.rs a_large_edit_embeds_all_its_chunks_in_bounded_batches, a_failed_batch_leaves_the_article_and_chunks_unchanged",
+        bound_by: "crates/database/db/src/write/prepare/embedding_batches/tests.rs every_window_of_a_wave_gets_its_own_deadline; crates/database/db/tests/chunk/embedding.rs a_failed_sibling_starts_no_further_embedding_windows; tools/integration-test/tests/testo/chunk/embed_batches.rs a_large_edit_embeds_all_its_chunks_in_bounded_batches, a_failed_batch_leaves_the_article_and_chunks_unchanged, each_window_of_a_slow_edit_gets_its_own_deadline",
     },
 ];
