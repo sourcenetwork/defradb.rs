@@ -23,6 +23,9 @@ mod ordering;
 mod parser;
 mod validation;
 mod values;
+#[cfg(test)]
+mod variable_position_tests;
+pub(crate) mod variable_positions;
 mod variables;
 
 pub use export::ExportOperation;
@@ -31,6 +34,7 @@ pub use export::ExportOperation;
 pub use filters::parse_filter_string;
 pub(crate) use limits::fragment_nesting_error;
 pub use limits::{MAX_FRAGMENT_NESTING, MAX_QUERY_DEPTH, MAX_QUERY_WIDTH};
+pub(crate) use parser::{parse_document, parse_request_document};
 pub use parser::{
     parse_mutations, parse_mutations_with_limits, parse_mutations_with_variables, parse_query,
     parse_query_with_limits, parse_query_with_variables, parse_request, parse_request_with_limits,

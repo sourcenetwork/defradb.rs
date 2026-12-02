@@ -61,7 +61,7 @@ impl RunningNode {
                 .args(common::LOG_FLAGS)
                 .arg("--no-log-color")
                 .args(["start", "--store", "memory", "--no-keyring"])
-                .args(["--p2paddr", "/ip4/127.0.0.1/tcp/0"])
+                .args(["--pinc-bind-addr", "127.0.0.1"])
                 .env("RUST_LOG", "info")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())

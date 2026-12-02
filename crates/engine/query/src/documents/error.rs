@@ -37,6 +37,12 @@ pub enum Error {
     /// A backend refusal whose commit state the server cannot classify.
     #[error("{0}")]
     Backend(String),
+    /// A write failure whose commit decided its outcome: the refusal's own
+    /// kind, which keeps its status and code, and what the commit did,
+    /// `aborted` (`defra.txn.commit_outcome.not_committed`) or
+    /// `indeterminate` (`defra.txn.commit_outcome.indeterminate`).
+    #[error("{0}")]
+    Commit(Box<Error>, defra_core::CommitOutcome),
 }
 
 impl Error {
@@ -49,6 +55,7 @@ impl Error {
             Self::Deleted(_) => Some(DOCUMENT_DELETED_ERROR_CODE),
             Self::UniqueViolation(_) => Some(UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE),
             Self::StorageFull(_) => Some(STORAGE_FULL_ERROR_CODE),
+            Self::Commit(error, _) => error.code(),
             Self::DocumentNotFound
             | Self::Request(_)
             | Self::Conflict
@@ -60,7 +67,11 @@ impl Error {
 
     /// Whether this failure is known to have happened before any commit.
     pub fn is_known_aborted(&self) -> bool {
-        !matches!(self, Self::StorageFull(_) | Self::Backend(_))
+        match self {
+            Self::Commit(_, outcome) => *outcome == defra_core::CommitOutcome::NotCommitted,
+            Self::StorageFull(_) | Self::Backend(_) => false,
+            _ => true,
+        }
     }
 }
 

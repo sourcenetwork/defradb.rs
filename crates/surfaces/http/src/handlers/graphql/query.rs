@@ -114,7 +114,27 @@ fn wants_sse(headers: &HeaderMap) -> bool {
 /// - Other mutations → `DocumentUpdate`
 /// - Subscriptions → `DocumentRead`
 /// - Introspection → `DocumentRead`
-pub(crate) fn graphql_operation(
+pub(crate) fn graphql_required_permission(
+    query: &str,
+    operation_name: Option<&str>,
+    limits: QueryLimits,
+) -> NodePermission {
+    graphql_operation(query, operation_name, limits).0
+}
+
+/// Whether the operation a GraphQL request selects is a mutation, which may
+/// commit; a malformed one that starts as a mutation counts as one.
+pub(crate) fn graphql_is_write(
+    query: &str,
+    operation_name: Option<&str>,
+    limits: QueryLimits,
+) -> bool {
+    graphql_operation(query, operation_name, limits).1
+}
+
+/// The permission and write flag of the operation the request selects: a
+/// document holding several operations runs the one `operationName` names.
+fn graphql_operation(
     query: &str,
     operation_name: Option<&str>,
     limits: QueryLimits,
@@ -739,6 +759,20 @@ mod tests {
         assert_eq!(
             graphql_operation("mutation { add_User(", None, QueryLimits::default()),
             (NodePermission::DocumentRead, true)
+        );
+    }
+
+    #[test]
+    fn the_operation_a_request_names_decides_its_permission() {
+        let document =
+            "query Read { User { name } } mutation Write { add_User(input: {}) { _docID } }";
+        assert_eq!(
+            graphql_operation(document, Some("Write"), QueryLimits::default()),
+            (NodePermission::DocumentUpdate, true)
+        );
+        assert_eq!(
+            graphql_operation(document, Some("Read"), QueryLimits::default()),
+            (NodePermission::DocumentRead, false)
         );
     }
 }

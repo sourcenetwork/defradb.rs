@@ -11,12 +11,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::HttpError;
 use crate::handlers::graphql::{
-    check_encrypted_fields, graphql_operation, mark_write_error_outcome,
+    check_encrypted_fields, graphql_required_permission, mark_write_error_outcome,
 };
 use crate::identity_extractor::ExtractIdentity;
 use crate::nac_guard::require_permission;
 use crate::query_context::execute_with_context;
-use crate::router::AppState;
+use crate::router::{AppState, NodePermission};
 
 #[derive(Debug, Deserialize)]
 struct CcipRequest {
@@ -77,11 +77,12 @@ async fn execute(
     }
 
     check_encrypted_fields(&state, &request.query)?;
-    let (permission, is_write) = graphql_operation(
+    let permission = graphql_required_permission(
         &request.query,
         request.operation_name.as_deref(),
         state.query_limits,
     );
+    let is_write = permission != NodePermission::DocumentRead;
     require_permission(&state, &identity, permission)
         .await
         .map_err(|error| match is_write {

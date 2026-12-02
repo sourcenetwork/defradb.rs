@@ -113,6 +113,30 @@ fn is_commit_request(request: &axum::extract::Request) -> bool {
     })
 }
 
+/// Whether a request may commit, so that a node stopping while it runs
+/// cannot say what it did: any unsafe method, and a GraphQL GET whose
+/// operation is a mutation, which `graphql_get` runs as a POST would. Only
+/// a GET whose query names `mutation` is parsed.
+fn may_commit(request: &axum::extract::Request, limits: QueryLimits) -> bool {
+    if !request.method().is_safe() {
+        return true;
+    }
+    let graphql = crate::go_paths::API_PREFIXES
+        .iter()
+        .any(|prefix| request.uri().path().strip_prefix(prefix) == Some("/graphql"));
+    graphql
+        && request.method() == Method::GET
+        && axum::extract::Query::<crate::handlers::GraphqlQueryParams>::try_from_uri(request.uri())
+            .is_ok_and(|axum::extract::Query(params)| {
+                params.query.contains("mutation")
+                    && crate::handlers::graphql::graphql_is_write(
+                        &params.query,
+                        params.operation_name.as_deref(),
+                        limits,
+                    )
+            })
+}
+
 /// HTTP server for DefraDB.
 pub struct Server {
     config: ServerConfig,
@@ -130,6 +154,7 @@ pub struct Server {
     index: Option<Arc<dyn IndexOperations>>,
     encrypted_index: Option<Arc<dyn EncryptedIndexOperations>>,
     backup: Option<Arc<dyn BackupOperations>>,
+    storage_stats: Option<Arc<crate::handlers::storage_stats::StorageStatsScans>>,
     block: Option<Arc<dyn BlockOperations>>,
     schema: Option<Arc<dyn CollectionOperations>>,
     nac: Option<Arc<dyn NodeAcpOperations>>,
@@ -198,6 +223,7 @@ impl Server {
             index: None,
             encrypted_index: None,
             backup: None,
+            storage_stats: None,
             block: None,
             schema: None,
             nac: None,
@@ -303,6 +329,17 @@ impl Server {
         encrypted_index: Arc<dyn EncryptedIndexOperations>,
     ) -> Self {
         self.encrypted_index = Some(encrypted_index);
+        self
+    }
+
+    /// Serve storage statistics from the node's open database.
+    pub fn with_storage_stats<S>(mut self, database: Arc<db::DB<S>>) -> Self
+    where
+        S: storage::corekv::Store + 'static,
+    {
+        self.storage_stats = Some(Arc::new(
+            crate::handlers::storage_stats::StorageStatsScans::new(database),
+        ));
         self
     }
 
@@ -448,6 +485,9 @@ impl Server {
         if let Some(ref encrypted_index) = self.encrypted_index {
             builder = builder.with_encrypted_index(Arc::clone(encrypted_index));
         }
+        if let Some(ref source) = self.storage_stats {
+            builder = builder.with_storage_stats(Arc::clone(source));
+        }
         if let Some(ref backup) = self.backup {
             builder = builder.with_backup(Arc::clone(backup));
         }
@@ -545,14 +585,27 @@ impl Server {
         // wait, while the handler, and the pool work it started, run to their
         // end inside the drain. Accepted connections outlive the accept loop.
         let edge = self.edge.clone();
+        let limits = self.config.query_limits;
         let admitted = axum::middleware::from_fn(
             move |request: axum::extract::Request, next: axum::middleware::Next| {
+                // A read commits nothing, so a node that stops while it runs
+                // has no commit to describe.
+                let commits = may_commit(&request, limits);
                 let handled = edge.spawn(next.run(request)).within(Duration::MAX);
                 async move {
                     match handled.await {
                         Ok(response) => response,
+                        // The node stopped while the request was admitted: its
+                        // handler may have committed before it was cut off, so
+                        // the answer to a request that can commit is
+                        // indeterminate and never resent
+                        // (`defra.txn.commit_outcome.no_resend`).
                         Err(edge::EdgeError::Closed) => {
-                            StatusCode::SERVICE_UNAVAILABLE.into_response()
+                            let mut body = serde_json::json!({"error": "node is shutting down"});
+                            if commits {
+                                body["outcome"] = serde_json::json!(WriteOutcome::Indeterminate);
+                            }
+                            (StatusCode::SERVICE_UNAVAILABLE, axum::Json(body)).into_response()
                         }
                         Err(error) => {
                             tracing::error!(%error, "HTTP request task failed");
@@ -587,7 +640,9 @@ impl Server {
                                         "commit outcome unknown after {} milliseconds",
                                         limit.as_millis()
                                     ),
-                                    "outcome": WriteOutcome::Unknown,
+                                    // The commit runs on and may land
+                                    // (`defra.txn.commit_outcome.indeterminate`).
+                                    "outcome": WriteOutcome::Indeterminate,
                                 })),
                             )
                                 .into_response()

@@ -18,20 +18,20 @@ use super::values::{parse_int_value, resolve_string_value};
 ///
 /// Expects exactly one inner collection field (e.g., `User(...)`) and optionally
 /// a `_pageInfo { ... }` sibling. Returns the inner `Select` populated with cursor metadata.
-pub(super) fn parse_cursor_wrapper<'ast, 'source>(
-    field: &'ast Field<'source, String>,
+pub(super) fn parse_cursor_wrapper<'source>(
+    field: &Field<'source, String>,
     variables: Option<&RapidHashMap<String, JsonValue>>,
-    fragments: &FragmentMap<'ast, 'source>,
+    fragments: &FragmentMap<'_, 'source>,
     visiting: &mut FragmentPath,
 ) -> Result<Select> {
-    let mut inner_field: Option<&'ast Field<'source, String>> = None;
+    let mut inner_field = None;
     let mut page_info_fields = CursorPageInfoFields::default();
     let mut page_info_seen = false;
     let mut inner_count = 0usize;
 
     // Flatten the wrapper selection set, expanding fragments transparently
     // (mirrors Go's gql.CollectFields, which never errors on fragments).
-    let mut flattened: Vec<&'ast Field<'source, String>> = Vec::new();
+    let mut flattened = Vec::new();
     collect_fields(&field.selection_set.items, fragments, &mut flattened)?;
 
     for child in flattened {
@@ -148,12 +148,12 @@ fn extract_cursor_params(
 /// Parse `_pageInfo { hasNext hasPrev startCursor endCursor }` — returns which fields were
 /// selected. The output key is always the field's canonical name, regardless of any GraphQL
 /// alias (mirrors Go's planner, which keys `PageInfo()` by `request.HasNextFieldName` etc.).
-fn parse_page_info_selection<'ast, 'source>(
-    field: &'ast Field<'source, String>,
-    fragments: &FragmentMap<'ast, 'source>,
+fn parse_page_info_selection<'source>(
+    field: &Field<'source, String>,
+    fragments: &FragmentMap<'_, 'source>,
 ) -> Result<CursorPageInfoFields> {
     let mut fields = CursorPageInfoFields::default();
-    let mut flattened: Vec<&'ast Field<'source, String>> = Vec::new();
+    let mut flattened = Vec::new();
     collect_fields(&field.selection_set.items, fragments, &mut flattened)?;
     for child in flattened {
         // Output key: the field's canonical name (aliases are discarded, matching Go).
@@ -176,10 +176,10 @@ fn parse_page_info_selection<'ast, 'source>(
 /// and `InlineFragment` selections (mirrors Go's `gql.CollectFields`).
 ///
 /// Unknown fragment names error (Go would fail resolution too); valid fragments expand.
-fn collect_fields<'ast, 'source>(
-    selections: &'ast [Selection<'source, String>],
-    fragments: &FragmentMap<'ast, 'source>,
-    out: &mut Vec<&'ast Field<'source, String>>,
+fn collect_fields<'document, 'source>(
+    selections: &'document [Selection<'source, String>],
+    fragments: &FragmentMap<'document, 'source>,
+    out: &mut Vec<&'document Field<'source, String>>,
 ) -> Result<()> {
     for selection in selections {
         match selection {

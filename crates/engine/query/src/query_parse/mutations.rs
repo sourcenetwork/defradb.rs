@@ -39,10 +39,10 @@ fn is_null_argument(
 ///
 /// Mutation field names follow the format: `operation_collection`
 /// Examples: `create_Users`, `update_Posts`, `delete_Comments`
-pub(super) fn parse_field_to_mutation(
-    field: &Field<'_, String>,
+pub(super) fn parse_field_to_mutation<'source>(
+    field: &Field<'source, String>,
     variables: Option<&RapidHashMap<String, JsonValue>>,
-    fragments: &FragmentMap<'_, '_>,
+    fragments: &FragmentMap<'_, 'source>,
     visiting: &mut FragmentPath,
 ) -> Result<Mutation> {
     let field_name = &field.name;

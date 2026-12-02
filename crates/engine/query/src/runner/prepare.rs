@@ -18,6 +18,28 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         &self,
         request: &QueryRequest,
     ) -> Result<Option<Arc<PreparedMutations>>> {
+        self.prepare_mutations_under(request, None).await
+    }
+
+    /// `request` prepared again under the DAC bypass an attempt of `stale`
+    /// decided in its own transaction, keeping the request time and every
+    /// input `stale` already holds, so its creates, signatures and short IDs
+    /// stay the ones its attempts used.
+    pub(super) async fn prepare_mutations_again(
+        &self,
+        request: &QueryRequest,
+        stale: &PreparedMutations,
+        bypassed: bool,
+    ) -> Result<Option<Arc<PreparedMutations>>> {
+        self.prepare_mutations_under(request, Some((stale, bypassed)))
+            .await
+    }
+
+    async fn prepare_mutations_under(
+        &self,
+        request: &QueryRequest,
+        again: Option<(&PreparedMutations, bool)>,
+    ) -> Result<Option<Arc<PreparedMutations>>> {
         let Some(mutator) = self.mutator.as_ref() else {
             return Ok(None);
         };
@@ -28,7 +50,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             return Ok(None);
         }
         let variables = super::executor::convert_variables(&request.variables);
-        let parsed = request.operation(variables.as_ref(), self.query_limits)?;
+        let parsed = self.checked_operation(request, variables.as_ref()).await?;
         if let ParsedOperation::Export(plan) = &parsed {
             return Ok(plan.is_mutation().then(|| {
                 Arc::new(PreparedMutations {
@@ -42,6 +64,10 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                     },
                     engine_managed_retry: mutator.engine_retries_batches(),
                     parsed: Some(Arc::new(parsed.clone())),
+                    dac_bypass: crate::prepared::PreparedDacBypass {
+                        caller: request.identity.clone(),
+                        bypassed: false,
+                    },
                 })
             }));
         }
@@ -83,6 +109,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         if !mutator.requires_write_preparation_as(&self.context())
             && !schema_has_embeddings
             && !request_batch
+            && self.write_validator.is_none()
         {
             return Ok(None);
         }
@@ -101,21 +128,29 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             return Ok(None);
         }
         let identity = self.resolve_identity(request.identity.clone());
-        let request_time = Utc::now().with_timezone(&FixedOffset::east_opt(0).unwrap());
+        let request_time = match again {
+            Some((stale, _)) => stale.request_time,
+            None => Utc::now().with_timezone(&FixedOffset::east_opt(0).unwrap()),
+        };
         let mut prepared = PreparedMutations {
             request_time,
             mutations: RapidHashMap::new(),
-            inputs: match &request.known_inputs {
-                Some(known) => {
+            inputs: match (again, &request.known_inputs) {
+                (Some((stale, _)), _) => stale.inputs.clone(),
+                (None, Some(known)) => {
                     crate::prepared::PreparedInputMemo::default().with_known(Arc::clone(known))
                 }
-                None => crate::prepared::PreparedInputMemo::default(),
+                (None, None) => crate::prepared::PreparedInputMemo::default(),
             },
             engine_managed_retry: !mutations
                 .iter()
                 .any(|mutation| mutation.mutation_type == MutationType::Truncate)
                 && mutator.engine_retries_batches(),
             parsed: None,
+            dac_bypass: crate::prepared::PreparedDacBypass {
+                caller: request.identity.clone(),
+                bypassed: false,
+            },
         };
         if prepared.engine_managed_retry {
             // The identity the mutation's attempts act as.
@@ -157,7 +192,39 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                 prepared.inputs.insert(request, Arc::<[u8]>::from(response));
             }
         }
+        // The documents a write may target, chosen under the bypass node
+        // access control grants the request's caller now, or under the one
+        // an attempt decided in its own transaction. Each attempt decides
+        // it again there and ends when it differs, so no attempt works on
+        // documents chosen under another bypass.
+        let bypassed = match again {
+            Some((_, bypassed)) => self.with_dac_bypass_as_decided(bypassed),
+            None => {
+                self.with_decided_dac_bypass(self.fetcher.as_ref(), request.identity.as_ref())
+                    .await?
+            }
+        };
+        let this = bypassed.as_ref().unwrap_or(self);
+        prepared.dac_bypass.bypassed = this.context().dac_bypass();
         let mut documents = Vec::new();
+        if contains_truncate && self.write_validator.is_some() {
+            if mutations.len() != 1 {
+                return Err(QueryError::parse(
+                    "truncate mutation must be the only field in an operation",
+                ));
+            }
+            if explain.is_none() {
+                let filter = mutations[0].truncate_filter();
+                self.authorize_truncate(
+                    &mutations[0],
+                    &identity,
+                    filter.as_ref(),
+                    Some(&prepared.inputs),
+                    false,
+                )
+                .await?;
+            }
+        }
         let mut projected_ids = rapidhash::RapidHashSet::default();
         for mutation in mutations {
             if !matches!(
@@ -173,7 +240,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                 base: self.fetcher.as_ref(),
                 documents: &documents,
             };
-            let authorized = self
+            let authorized = this
                 .authorize_mutation(
                     mutation,
                     &identity,

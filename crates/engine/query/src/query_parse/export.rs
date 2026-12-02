@@ -56,7 +56,7 @@ impl ExportOperation {
         let mut definitions = Vec::with_capacity(1 + self.fragments.len());
         definitions.push(Definition::Operation(operation));
         definitions.extend(self.fragments.iter().cloned());
-        super::parser::parse_document(
+        super::parser::parse_operation_document(
             Document { definitions },
             "",
             Some(variables),

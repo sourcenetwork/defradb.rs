@@ -203,7 +203,7 @@ fn verified_update_and_delete_use_exact_actor_and_transaction_state() {
         assert!(!result.has_errors(), "{:?}", result.errors);
         node.with_transaction(txn).commit().await.unwrap();
         let doc_id = create.doc_id().to_owned();
-        let history_request = || query::QueryRequest::new("query($docID:[String!]!) { _commits(docID:$docID) { cid docID fieldName height delta collectionVersionId links { cid fieldName } heads { cid } signature { type identity value } } }")
+        let history_request = || query::QueryRequest::new("query($docID:[ID!]!) { _commits(docID:$docID) { cid docID fieldName height delta collectionVersionId links { cid fieldName } heads { cid } signature { type identity value } } }")
             .with_variables(json!({"docID":[doc_id]})).with_identity(Some(user.did().unwrap()));
         let history = node.execute_request(history_request()).await;
         assert!(!history.has_errors(), "{:?}", history.errors);
@@ -216,7 +216,7 @@ fn verified_update_and_delete_use_exact_actor_and_transaction_state() {
         let update = VerifiedClientMutation::verify_update(&crdts, &schema, &doc_id, &patch, &snapshot, prepared.evidence()).unwrap();
         let stale_delete = ClientDeleteSignatures::from_snapshot(&schema, &doc_id, &snapshot, &signing).unwrap();
         let stale_delete = VerifiedClientMutation::verify_delete(&schema, &doc_id, &snapshot, stale_delete.evidence()).unwrap();
-        let update_request = |did: &str| query::QueryRequest::new("mutation($id:ID!, $input:VerifiedRecordMutationInputArg!) { update_VerifiedRecord(docID:$id,input:$input) {_docID} }")
+        let update_request = |did: &str| query::QueryRequest::new("mutation($id:ID!, $input:VerifiedRecordMutationInputArg!) { update_VerifiedRecord(docID:[$id],input:$input) {_docID} }")
             .with_variables(json!({"id":doc_id,"input":patch})).with_identity(Some(identity::Did::new(did).unwrap()));
         node.with_identity(identity::Did::new(user_did.clone()).unwrap()).add_dac_actor_relationship("VerifiedRecord", &doc_id, "reader", &other_did).await.unwrap();
         node.with_identity(identity::Did::new(user_did.clone()).unwrap()).add_dac_actor_relationship("VerifiedRecord", &doc_id, "editor", &other_did).await.unwrap();
