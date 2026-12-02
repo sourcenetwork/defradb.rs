@@ -17,7 +17,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "NoMistypedExecution: an incompatible declaration is rejected before execution",
         axis: Tla,
         anchor: "crates/engine/query/src/runner/executor.rs run_prepared; prepare.rs prepare_mutations; turn.rs run_turn_with_delegation",
-        model_ref: "VariablePosition.tla",
+        model_ref: "MC_VariablePosition_{Green,Red,Red_Prepare,Red_Turn}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
