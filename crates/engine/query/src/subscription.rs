@@ -74,6 +74,17 @@ pub fn subscription_accepts_doc_id(doc_ids: Option<&[String]>, event_doc_id: &st
         .unwrap_or(true)
 }
 
+/// Return whether a live update reaches a subscription the client tagged
+/// `subscriber_origin` opened: an update that client's own requests made
+/// (`event_origin` is the same tag) is skipped before its query runs. A
+/// subscription without a tag, or an update without one, is never skipped.
+pub fn subscription_accepts_origin(
+    subscriber_origin: Option<&str>,
+    event_origin: Option<&str>,
+) -> bool {
+    subscriber_origin.is_none() || subscriber_origin != event_origin
+}
+
 /// Convert a subscription operation into a query scoped to the live update's docID and CID.
 ///
 /// Normal collection subscriptions are narrowed by both `docID` and `cid`, matching Go's

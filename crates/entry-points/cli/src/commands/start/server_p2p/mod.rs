@@ -8,15 +8,12 @@ use crate::error::Result;
 
 mod pinc;
 
-type WireDocumentAcp = Option<Box<dyn FnOnce(Arc<dyn acp::DocumentACP>)>>;
 type WireKms = Option<Box<dyn FnOnce(Arc<dyn kms::KmsService>) + Send>>;
 
 pub(super) struct P2PSetup {
     pub(super) p2p_tasks: Option<P2PTasks>,
     pub(super) mutator: Arc<dyn query::mutator::DocMutator>,
     pub(super) http_adapter: Option<Arc<dyn defra_p2p_adapter::P2POperations>>,
-    pub(super) wire_merge_acp: WireDocumentAcp,
-    pub(super) wire_doc_pusher_acp: WireDocumentAcp,
     /// Hook for forwarding committed `/tx` writes to P2P peers. `Some` when the
     /// P2P stack is up; `None` for the non-P2P fallback path.
     pub(super) txn_broadcaster: Option<Arc<dyn db::event::emission::TxnBroadcaster>>,
@@ -94,8 +91,6 @@ impl Node {
             p2p_tasks: None,
             mutator: Arc::new(db::AutoCommitMutator::new(database)),
             http_adapter: None,
-            wire_merge_acp: None,
-            wire_doc_pusher_acp: None,
             txn_broadcaster: None,
             kms_transport: None,
             wire_kms: None,

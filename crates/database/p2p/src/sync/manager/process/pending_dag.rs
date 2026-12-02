@@ -609,7 +609,7 @@ impl<B: Blockstore + 'static> SyncManager<B> {
         });
     }
 
-    /// A block just arrived (PushLog store or Bitswap fetch). Update every
+    /// A block just arrived (PushLog store or block sync fetch). Update every
     /// pending root waiting on it: drop it from `missing`, add the block's
     /// own absent links to the frontier, and run the full verification walk
     /// (`retry_pending_dag`) ONLY for roots whose frontier emptied. The full
@@ -619,7 +619,7 @@ impl<B: Blockstore + 'static> SyncManager<B> {
     ///
     /// This covers the explicit replay path where a composite can be registered
     /// as pending before its linked field blocks arrive via later PushLog
-    /// requests rather than Bitswap.
+    /// requests rather than block sync.
     pub async fn retry_pending_dags_waiting_on(&self, cid: &Cid) -> Result<Vec<Cid>> {
         if !self.pending_dags.read(|pending| pending.has_waiters(cid)) {
             return Ok(Vec::new());

@@ -44,18 +44,17 @@ use crate::topics::{DefraTopic, ENCRYPTION_TOPIC};
 use crate::transport::{P2PTransport, PeerId};
 
 /// Upper bound on how long `send_request` waits for at least one peer to be
-/// known as an encryption-topic subscriber before publishing. gossipsub
-/// propagates SUBSCRIBE control messages on its heartbeat (default 1s), so a
-/// fetch issued immediately on a key-miss can race subscription propagation.
-/// Without this wait, `flood_publish` has zero targets and the publish fails
-/// with `InsufficientPeers` — the request never reaches the wire (#976).
+/// known as an encryption-topic subscriber before publishing. A peer's join
+/// of the topic reaches this node some time after the peer connects, so a
+/// fetch issued immediately on a key-miss can race it. Without this wait the
+/// publish finds no topic peer and the request never reaches the wire (Go's
+/// gossipsub refuses it with `InsufficientPeers`) (#976).
 const SUBSCRIBER_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Gossipsub's heartbeat: it grafts the mesh on this beat, and no event
-/// marks a graft. A wait for a subscriber wakes on the transport's
-/// subscription event, and re-checks at most once a beat for a transport that
-/// surfaces none.
-const GOSSIP_HEARTBEAT: Duration = Duration::from_secs(1);
+/// How often a wait for a subscriber re-checks the topic's peers. The wait
+/// wakes on the transport's subscription event, and re-checks at most this
+/// often for a transport that surfaces none.
+const SUBSCRIBER_RECHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Upper bound on the total wait for a key-holding peer's reply. Mirrors Go's
 /// `fetchEncryptionKeyResponseTimeout` (internal/kms/pubsub.go). Without this
@@ -67,8 +66,8 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// republished. Mirrors Go's `fetchEncryptionKeyRetryInterval`: pubsub topic
 /// membership can lag behind direct peer connections (especially right after
 /// a connect), so the first publish can be silently lost even when the
-/// subscriber is already known locally. Republishing (fresh gossipsub seqno ⇒
-/// fresh message id, so no duplicate suppression) re-solicits the reply.
+/// subscriber is already known locally. Republishing (a fresh message id, so
+/// no duplicate suppression) re-solicits the reply.
 const REPUBLISH_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Upper bound on requests buffered before a handler is installed. Also the
@@ -86,7 +85,7 @@ pub struct PubsubKeyTransport<T: P2PTransport> {
     identity_resolver: Arc<dyn PeerIdentityResolver>,
     handler: AtomOption<Arc<dyn IncomingHandler>>,
     correlator: Correlator,
-    /// This node's libp2p peer id (gossip source string form).
+    /// This node's peer id, as the transport names it.
     local_peer_id: String,
     /// Pre-formatted `encryption/<self>/_response` topic this node subscribes
     /// to in order to receive replies addressed to it.
@@ -118,10 +117,8 @@ impl<T: P2PTransport> PubsubKeyTransport<T> {
         edge: Edge,
     ) -> KmsResult<Arc<Self>> {
         let local_peer_id = transport.local_peer_id().to_string();
-        // Canonicalize through `libp2p::PeerId` when that dep is compiled in
-        // (Go wire-compat guarantee); otherwise -- and for peer ids that do
-        // not parse as libp2p ids, e.g. iroh hex -- join the transport-native
-        // string. For a base58 libp2p id both spellings are identical.
+        // The transport's own peer id string: a pinc id is lowercase hex, and
+        // requesters address the reply topic with the same spelling.
         let self_response_topic = format!("{ENCRYPTION_TOPIC}/{local_peer_id}/_response");
 
         transport
@@ -179,10 +176,10 @@ impl<T: P2PTransport> PubsubKeyTransport<T> {
     /// - `topic == encryption/<self>/_response`: decode the `internalResponse`
     ///   envelope and route it to the correlator for the waiting `send_request`.
     pub async fn dispatch_incoming(&self, from_peer: String, topic: String, payload: Vec<u8>) {
-        // `from_peer` is the verified gossip source in transport-native form
-        // (libp2p base58 over libp2p, iroh hex over iroh). It is forwarded
-        // through correlation/AAD as an opaque string and never parsed, so the
-        // KMS pubsub path is transport-agnostic (#976).
+        // `from_peer` is the verified gossip source as the transport names it
+        // (pinc: lowercase hex). It is forwarded through correlation/AAD as an
+        // opaque string and never parsed, so the KMS pubsub path is
+        // transport-agnostic (#976).
 
         // Reply path: our own `_response` sub-topic.
         if topic == self.self_response_topic {
@@ -355,7 +352,7 @@ impl<T: P2PTransport> PubsubKeyTransport<T> {
     }
 
     /// Waits for a peer to subscribe to the encryption topic, or for the next
-    /// gossip heartbeat, whichever comes first: `false` once `deadline`
+    /// subscriber recheck, whichever comes first: `false` once `deadline`
     /// passes before either.
     async fn next_chance<D>(subscribed: regolith::sync::Notified<'_>, deadline: Pin<&mut D>) -> bool
     where
@@ -364,7 +361,7 @@ impl<T: P2PTransport> PubsubKeyTransport<T> {
         use futures_lite::FutureExt;
         async {
             subscribed
-                .or(crate::rt::time::sleep(GOSSIP_HEARTBEAT))
+                .or(crate::rt::time::sleep(SUBSCRIBER_RECHECK_INTERVAL))
                 .await;
             true
         }
@@ -585,8 +582,8 @@ mod tests {
         hex::encode(uuid::Uuid::new_v4().as_bytes().repeat(2))
     }
 
-    /// Mock transport that records raw publishes and mimics the gossipsub
-    /// subscription-propagation race for `topic_peers`/`publish_raw`.
+    /// Mock transport that records raw publishes and mimics the race between
+    /// a peer's topic join and `topic_peers`/`publish_raw`.
     #[derive(Clone)]
     #[allow(clippy::type_complexity)]
     struct RacyTransport {
@@ -688,7 +685,7 @@ mod tests {
                 });
                 Ok(MessageId::new("ok".to_string()))
             } else {
-                Err(Error::GossipSubPublish("InsufficientPeers".to_string()))
+                Err(Error::TopicPublish("InsufficientPeers".to_string()))
             }
         }
         async fn subscribe_raw(&self, _t: String) -> Result<bool> {
@@ -809,9 +806,9 @@ mod tests {
     }
 
     /// A subscription event wakes a request waiting for a subscriber at once,
-    /// not at the next gossip heartbeat.
+    /// not at the next subscriber recheck.
     #[nuclei::test(start_paused = true)]
-    async fn a_subscription_event_wakes_a_waiting_request_before_the_heartbeat() {
+    async fn a_subscription_event_wakes_a_waiting_request_before_the_recheck() {
         let transport = RacyTransport::new(2);
         let published = transport.published.clone();
         let kt = PubsubKeyTransport::new(
@@ -834,7 +831,7 @@ mod tests {
         sent.expect("send_request must succeed");
         assert_eq!(published.load().len(), 1);
         assert!(
-            started.elapsed() < GOSSIP_HEARTBEAT,
+            started.elapsed() < SUBSCRIBER_RECHECK_INTERVAL,
             "woken by the event: {:?}",
             started.elapsed()
         );
