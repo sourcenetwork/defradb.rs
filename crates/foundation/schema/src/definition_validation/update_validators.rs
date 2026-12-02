@@ -207,14 +207,17 @@ pub(super) fn validate_field_not_mutated(
 ) -> Vec<String> {
     let mut errs = Vec::new();
     for new_col in &new_state.collections {
-        let old_col = match old_state.collections_by_id.get(&new_col.version_id) {
-            Some(c) => c,
+        // A version the patch adds under a new ID is compared with its
+        // collection's active version. It carries no lens, so the changes a
+        // lens migration allows are refused there too.
+        let (old_col, added) = match old_state.collections_by_id.get(&new_col.version_id) {
+            Some(c) => (c, false),
             None => {
                 match old_state
                     .active_by_collection_id
                     .get(&new_col.collection_id)
                 {
-                    Some(c) => c,
+                    Some(c) => (c, true),
                     None => continue,
                 }
             }
@@ -223,7 +226,11 @@ pub(super) fn validate_field_not_mutated(
         errs.extend(
             existing_field_mutations(old_col, new_col)
                 .into_iter()
-                .filter_map(|mutation| mutation.refusal().map(|refusal| refusal.to_string())),
+                .filter_map(|mutation| match added {
+                    true => Some(mutation.unsupported()),
+                    false => mutation.refusal(),
+                })
+                .map(|refusal| refusal.to_string()),
         );
     }
     errs

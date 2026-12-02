@@ -1,46 +1,87 @@
 ---- MODULE SchemaFieldMigration ----
 \* A client patches one existing field. The patch may change only the field's
 \* name, kind or CRDT type, and only by creating a new collection version whose
-\* edge carries a lens migration. Every unsupported property change is refused.
-\* The model checks that a field change never lands in place and never becomes
-\* visible to documents without the lens gate.
+\* edge carries a lens migration. A kind change needs a lens that converts the
+\* values, so an empty lens does not carry it. A patch that adds a version
+\* under a new version ID carries no lens at all, so a field change there is
+\* refused. Every unsupported property change is refused.
+\* The model checks that a field change never lands in place, never becomes
+\* visible to documents without the lens gate, and never changes a kind
+\* through an empty lens.
 \* Rust: crates/foundation/schema/src/definition_validation/field_mutation.rs
-\* and crates/database/db/src/definition/patch/store.rs.
+\* (ExistingFieldMutation::requires_lens, changes_kind, unsupported),
+\* crates/foundation/schema/src/definition_validation/update_validators.rs
+\* (validate_field_not_mutated) and crates/database/db/src/definition/patch/store.rs
+\* (DB::store_new_version).
 EXTENDS Naturals
 
-\* `RequireLens` is the lens gate; `CreateVersion` is the new-version gate.
-CONSTANTS RequireLens, CreateVersion
+\* `RequireLens` is the lens gate; `CreateVersion` is the new-version gate;
+\* `RequireConvertingLens` refuses a kind change through an empty lens;
+\* `RefuseAddedChange` refuses a field change on the added-version route.
+\* Each is TRUE in the code; a RED configuration sets one FALSE.
+CONSTANTS RequireLens, CreateVersion, RequireConvertingLens, RefuseAddedChange
+
 \* `oldVersion` is the source version; `activeVersion` is the visible version.
-\* `fieldChanged` says this patch changes the field. `hasLens` says the patch
-\* edge carries a migration. `docProjected` says old documents are projected
-\* through that edge. `done` marks the one patch step finished.
-VARIABLES oldVersion, activeVersion, fieldChanged, hasLens, docProjected, done
+\* `fieldChanged` says this patch changes the field, `kindChanged` that the
+\* change includes its kind. `added` says the patch adds the version under a
+\* new version ID. `hasLens` says the patch edge carries a migration and
+\* `lensEmpty` that the migration has no lens module. `docProjected` says old
+\* documents are projected through that edge. `done` marks the one patch
+\* step finished.
+VARIABLES oldVersion, activeVersion, fieldChanged, kindChanged, added, hasLens,
+          lensEmpty, docProjected, done
 
-vars == <<oldVersion, activeVersion, fieldChanged, hasLens, docProjected, done>>
+\* Every variable, for stuttering.
+vars == <<oldVersion, activeVersion, fieldChanged, kindChanged, added, hasLens,
+          lensEmpty, docProjected, done>>
 
-\* Start with one source version and any allowed patch request.
+\* Start with one source version and any patch request.
 Init ==
+    \* One source version, visible.
     /\ oldVersion = 1
     /\ activeVersion = 1
+    \* Any change, kind or not.
     /\ fieldChanged \in BOOLEAN
+    /\ kindChanged \in BOOLEAN
+    /\ kindChanged => fieldChanged
+    \* Either route; an added version carries no lens.
+    /\ added \in BOOLEAN
     /\ hasLens \in BOOLEAN
+    /\ added => ~hasLens
+    \* An empty lens is still a lens.
+    /\ lensEmpty \in BOOLEAN
+    /\ lensEmpty => hasLens
+    \* Nothing projected, nothing done.
     /\ docProjected = FALSE
     /\ done = FALSE
 
-\* The patch either refuses a change without its required lens, or creates a
-\* new visible version and projects old documents through the lens edge.
+\* Whether the code lets the field change through.
+Accepted ==
+    \* A field change at all...
+    /\ fieldChanged
+    \* ...on the added route only without its refusal...
+    /\ IF added
+       THEN ~RefuseAddedChange
+       \* ...and otherwise past the lens gate and the converting-lens gate.
+       ELSE /\ (~RequireLens \/ hasLens)
+            /\ ~(RequireConvertingLens /\ kindChanged /\ lensEmpty)
+
+\* The patch either refuses the change, or makes a new visible version (in
+\* place without the version gate) and projects old documents through the edge.
 Patch ==
+    \* One step.
     /\ ~done
     /\ done' = TRUE
+    \* A new version when accepted (an added version is one by definition),
+    \* in place without the version gate.
     /\ activeVersion' =
-        IF fieldChanged /\ (~RequireLens \/ hasLens) /\ CreateVersion
+        IF Accepted /\ (CreateVersion \/ added)
         THEN oldVersion + 1
         ELSE activeVersion
-    /\ docProjected' =
-        IF fieldChanged /\ (~RequireLens \/ hasLens)
-        THEN TRUE
-        ELSE docProjected
-    /\ UNCHANGED <<oldVersion, fieldChanged, hasLens>>
+    \* Old documents are read through the change once it is accepted.
+    /\ docProjected' = IF Accepted THEN TRUE ELSE docProjected
+    \* The request does not change.
+    /\ UNCHANGED <<oldVersion, fieldChanged, kindChanged, added, hasLens, lensEmpty>>
 
 \* One patch step, followed by stuttering.
 Next == Patch
@@ -49,15 +90,22 @@ Spec == Init /\ [][Next]_vars
 
 \* A lensed field change is never visible on the old version in place.
 INV_NoInPlace ==
-    done /\ fieldChanged /\ hasLens => activeVersion # oldVersion
+    \* Accepted with a lens means a new version.
+    done /\ fieldChanged /\ hasLens /\ docProjected => activeVersion # oldVersion
 
 \* A changed field is never visible without a lens edge for old documents.
 INV_NoUnmigratedChange ==
-    done /\ fieldChanged /\ (~RequireLens \/ hasLens) /\ CreateVersion =>
-        hasLens /\ docProjected
+    \* Whatever was projected came through a lens.
+    done /\ fieldChanged /\ docProjected => hasLens
+
+\* A kind change is never carried by an empty lens.
+INV_KindConverted ==
+    \* A projected kind change had a converting lens.
+    done /\ kindChanged /\ docProjected => ~lensEmpty
 
 \* A refused change leaves the version and its documents untouched.
 INV_RefusalStable ==
+    \* No lens, nothing changed.
     done /\ fieldChanged /\ ~hasLens =>
         activeVersion = oldVersion /\ docProjected = FALSE
 

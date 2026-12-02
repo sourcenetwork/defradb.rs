@@ -29,6 +29,12 @@ pub enum ExistingFieldMutationRefusal {
 
     #[error("existing field changes require a lens migration. Field: {field}")]
     LensRequired { field: String },
+
+    #[error("changing an existing field's kind requires a lens that converts its values; this lens is empty. Field: {field}")]
+    KindLensEmpty { field: String },
+
+    #[error("making an existing nillable field non-nillable is not supported, since documents without a value would read null from it. Field: {field}")]
+    DropsNillability { field: String },
 }
 
 /// The changes a patch made to one existing field.
@@ -41,20 +47,40 @@ pub struct ExistingFieldMutation {
     relation: bool,
     new_kind_is_none: bool,
     new_crdt_is_none: bool,
+    /// A nillable kind becomes a non-nillable one, which stored documents
+    /// without a value would contradict, as `validate_new_field_nillable`
+    /// refuses for an added field.
+    drops_nillability: bool,
 }
 
 impl ExistingFieldMutation {
     /// The refusal for changes outside the supported name, kind and CRDT path.
     pub fn refusal(&self) -> Option<ExistingFieldMutationRefusal> {
-        (!self.is_supported_migration()).then(|| ExistingFieldMutationRefusal::Unsupported {
+        if !self.is_supported_migration() {
+            return Some(self.unsupported());
+        }
+        self.drops_nillability
+            .then(|| ExistingFieldMutationRefusal::DropsNillability {
+                field: self.proposed_name.clone(),
+            })
+    }
+
+    /// Whether the change gives the field another kind.
+    pub fn changes_kind(&self) -> bool {
+        self.properties.contains(&FieldMutationProperty::Kind)
+    }
+
+    /// The refusal for any change where no lens migration can carry it.
+    pub fn unsupported(&self) -> ExistingFieldMutationRefusal {
+        ExistingFieldMutationRefusal::Unsupported {
             proposed_name: self.proposed_name.clone(),
             properties: self.properties.clone(),
-        })
+        }
     }
 
     /// Whether the change is supported only with a lens migration.
     pub fn requires_lens(&self) -> bool {
-        !self.properties.is_empty() && self.is_supported_migration()
+        !self.properties.is_empty() && self.is_supported_migration() && !self.drops_nillability
     }
 
     /// The field name used in a missing-migration refusal.
@@ -163,6 +189,7 @@ fn mutation_between(
             || new.relation_name.is_some(),
         new_kind_is_none: matches!(new.kind, FieldKind::Scalar(crate::ScalarKind::None)),
         new_crdt_is_none: matches!(new.crdt_type, CType::None),
+        drops_nillability: old.kind.is_nillable() && !new.kind.is_nillable(),
     })
 }
 
@@ -187,6 +214,46 @@ mod tests {
 
         assert_eq!(mutation.field_id(), "field-id");
         assert_eq!(mutation.field_name(), "years");
+    }
+
+    #[test]
+    fn a_nillable_field_cannot_become_non_nillable() {
+        let old_field =
+            FieldDescription::new("field-id", "age", FieldKind::int(), CType::LwwRegister);
+        let new_field = FieldDescription::new(
+            "field-id",
+            "age",
+            FieldKind::Scalar(ScalarKind::Int),
+            CType::LwwRegister,
+        );
+        let mutation = existing_field_mutations(&collection(old_field), &collection(new_field))
+            .pop()
+            .expect("the kind changed");
+
+        assert!(!mutation.requires_lens());
+        assert_eq!(
+            mutation.refusal(),
+            Some(ExistingFieldMutationRefusal::DropsNillability {
+                field: "age".into()
+            })
+        );
+    }
+
+    #[test]
+    fn an_added_version_refuses_even_a_lensed_change() {
+        let old_field =
+            FieldDescription::new("field-id", "name", FieldKind::string(), CType::LwwRegister);
+        let mut new_field = old_field.clone();
+        new_field.name = "fullName".into();
+        let mutation = existing_field_mutations(&collection(old_field), &collection(new_field))
+            .pop()
+            .expect("the name changed");
+
+        assert!(mutation.requires_lens());
+        assert_eq!(
+            mutation.unsupported().to_string(),
+            "mutating an existing field is not supported. ProposedName: fullName"
+        );
     }
 
     #[test]

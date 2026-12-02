@@ -6,6 +6,7 @@ use integration_test::actions::{
     NewNode, PatchCollection, Request, SetActiveCollectionVersion, SyncCollectionVersions,
     WaitForPeersEvents, WaitForSync,
 };
+use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
@@ -54,6 +55,14 @@ fn a_synced_renamed_field_replaces_the_old_field_definition() {
             .into(),
             GetCollections {
                 filtered: true,
+                expected_data: json!({
+                    "collections": [m::object(json!({
+                        "Fields": [
+                            m::object(json!({ "Name": "_docID" })),
+                            m::object(json!({ "Name": "name", "FieldID": m::same("nameField") })),
+                        ],
+                    }))],
+                }),
                 common: Common {
                     capture: captures([("version1", "/collections/0/VersionID")]),
                     ..on("db0")
@@ -114,6 +123,22 @@ fn a_synced_renamed_field_replaces_the_old_field_definition() {
             .into(),
             SetActiveCollectionVersion {
                 version_id: Text::reference("version2"),
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+            // The synced version replaced `name` with `fullName` by its
+            // FieldID: two fields, not `name` with `fullName` appended.
+            GetCollections {
+                expected_data: json!({
+                    "collections": [m::object(json!({
+                        "Name": "Users",
+                        "Fields": [
+                            m::object(json!({ "Name": "_docID" })),
+                            m::object(json!({ "Name": "fullName", "FieldID": m::same("nameField") })),
+                        ],
+                    }))],
+                }),
                 common: on("db1"),
                 ..Default::default()
             }

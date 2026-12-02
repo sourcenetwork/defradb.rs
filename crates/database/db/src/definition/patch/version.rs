@@ -5,7 +5,8 @@ impl<S: Store> crate::database::DB<S> {
     ///
     /// New fields get a definition block with no head. A changed field keeps
     /// its stable FieldID and gets a new definition block whose head is the
-    /// old field block, so a replica can replace it by identity.
+    /// field's original definition block, the one its FieldID names, so a
+    /// replica can replace it by identity whatever versions it skipped.
     ///
     /// A field or collection CID that cannot be generated is an error.
     pub(crate) fn generate_patch_version_id_with_heads(

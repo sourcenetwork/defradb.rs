@@ -255,22 +255,33 @@ impl<S: Store> crate::database::DB<S> {
             }
         }
 
-        if let Some(mutation) =
-            schema::definition_validation::field_mutation_requiring_lens(old_schema, &new_schema)
         {
-            let has_migration = migration.is_some()
-                || new_schema
-                    .previous_version
-                    .as_ref()
-                    .and_then(|previous| previous.transform.as_ref())
-                    .is_some();
-            if !has_migration {
-                return Err(Error::InvalidPatch(
-                    schema::definition_validation::ExistingFieldMutationRefusal::LensRequired {
-                        field: mutation.field_name().to_string(),
-                    }
-                    .to_string(),
-                ));
+            use schema::definition_validation::{
+                existing_field_mutations, ExistingFieldMutationRefusal,
+            };
+            let linked = new_schema
+                .previous_version
+                .as_ref()
+                .and_then(|previous| previous.transform.as_ref())
+                .is_some();
+            // An empty lens converts nothing, so it carries a rename or a
+            // CRDT change but not a value of one kind into another.
+            let empty_lens = !linked && migration.as_ref().is_some_and(|m| m.lenses.is_empty());
+            for mutation in existing_field_mutations(old_schema, &new_schema)
+                .iter()
+                .filter(|mutation| mutation.requires_lens())
+            {
+                let field = mutation.field_name().to_string();
+                if migration.is_none() && !linked {
+                    return Err(Error::InvalidPatch(
+                        ExistingFieldMutationRefusal::LensRequired { field }.to_string(),
+                    ));
+                }
+                if empty_lens && mutation.changes_kind() {
+                    return Err(Error::InvalidPatch(
+                        ExistingFieldMutationRefusal::KindLensEmpty { field }.to_string(),
+                    ));
+                }
             }
         }
 

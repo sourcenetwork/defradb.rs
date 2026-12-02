@@ -1,7 +1,7 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "client, db, lens, query, http, cli, ffi, defra-node, defra-wasm";
+pub(super) const CRATES: &str = "client, db, lens, query, http, cli, ffi, defra-node, defra-wasm, schema";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
@@ -9,23 +9,23 @@ pub(super) const PROPERTIES: &[Property] = &[
         // unsupported field properties stay refused, and no changed field is
         // visible in place or without the migration edge.
         family: "Schema-evolution operations in the core",
-        name: "INV_NoInPlace / INV_NoUnmigratedChange / INV_RefusalStable",
+        name: "INV_NoInPlace / INV_NoUnmigratedChange / INV_KindConverted / INV_RefusalStable",
         axis: Tla,
-        anchor: "crates/foundation/schema/src/definition_validation/field_mutation.rs existing_field_mutations, field_mutation_requiring_lens; crates/database/db/src/definition/patch/store.rs DB::store_new_version",
-        model_ref: "MC_SchemaFieldMigration_{Green,Red_NoLens,Red_NoVersion}.cfg",
+        anchor: "crates/foundation/schema/src/definition_validation/field_mutation.rs existing_field_mutations, ExistingFieldMutation::changes_kind; crates/foundation/schema/src/definition_validation/update_validators.rs validate_field_not_mutated; crates/database/db/src/definition/patch/store.rs DB::store_new_version",
+        model_ref: "MC_SchemaFieldMigration_{Green,Red_NoLens,Red_NoVersion,Red_EmptyLensKind,Red_AddedRoute}.cfg",
         tiers: &[Contract],
-        bound_by: "tools/integration-test/tests/testo/collection_version/updates/replace/field/mutation.rs collection_version_update_rename_field_with_lens, collection_version_update_kind_and_crdt_with_lens, collection_version_update_existing_field_change_requires_lens; tools/integration-test/tests/testo/net/sync/collection_version/field_mutation.rs a_synced_renamed_field_replaces_the_old_field_definition",
+        bound_by: "tools/integration-test/tests/testo/collection_version/updates/replace/field/mutation.rs collection_version_update_rename_field_with_lens, collection_version_update_crdt_with_an_empty_lens, collection_version_update_kind_with_an_empty_lens_is_refused, collection_version_update_making_a_field_non_nillable_is_refused, collection_version_update_existing_field_change_requires_lens; tools/integration-test/tests/testo/net/sync/collection_version/field_mutation.rs a_synced_renamed_field_replaces_the_old_field_definition",
     },
     Property {
         // The functional classifier keeps the supported set to name, kind and
         // CRDT changes, and refuses the other existing-field properties.
         family: "Schema-evolution operations in the core",
-        name: "SchemaFieldMutation.name_kind_crdt_requires_lens / default_value_refused / relation_refused / empty_name_refused / missing_kind_refused / unchanged_not_required_or_refused",
+        name: "SchemaFieldMutation.requires_lens_is_narrow / classified / other_property_refused / docid_refused / drops_nillability_refused / unchanged_not_required_or_refused",
         axis: Lean,
-        anchor: "crates/foundation/schema/src/definition_validation/field_mutation.rs existing_field_mutations, field_mutation_requiring_lens; crates/database/db/src/definition/patch/store.rs DB::store_new_version",
+        anchor: "crates/foundation/schema/src/definition_validation/field_mutation.rs ExistingFieldMutation::requires_lens, ExistingFieldMutation::refusal",
         model_ref: "SchemaFieldMutation (lake build)",
         tiers: &[Contract],
-        bound_by: "tools/integration-test/tests/testo/collection_version/updates/replace/field/mutation.rs collection_version_update_rename_field_with_lens, collection_version_update_kind_and_crdt_with_lens, collection_version_update_existing_field_change_requires_lens; tools/integration-test/tests/testo/net/sync/collection_version/field_mutation.rs a_synced_renamed_field_replaces_the_old_field_definition",
+        bound_by: "tools/integration-test/tests/testo/collection_version/updates/replace/field/mutation.rs collection_version_update_rename_field_with_lens, collection_version_update_crdt_with_an_empty_lens, collection_version_update_kind_with_an_empty_lens_is_refused, collection_version_update_making_a_field_non_nillable_is_refused, collection_version_update_existing_field_change_requires_lens; tools/integration-test/tests/testo/net/sync/collection_version/field_mutation.rs a_synced_renamed_field_replaces_the_old_field_definition",
     },
     Property {
         family: "Schema-evolution operations in the core",

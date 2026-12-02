@@ -1,8 +1,12 @@
 /-! A schema patch may change an existing field's name, kind, or CRDT type
-only on a new collection version with a lens migration. Other field properties
-stay refused. This models the classifier in
-`crates/foundation/schema/src/definition_validation/field_mutation.rs` and the
-version gate in `crates/database/db/src/definition/patch/store.rs`. -/
+only on a new collection version with a lens migration. Other field
+properties, a relation field, the `_docID` field, a change that leaves a field
+with no name, kind or CRDT type, and a change that makes a nillable field
+non-nillable stay refused. This models the classifier
+(`ExistingFieldMutation::requires_lens` and `refusal`) in
+`crates/foundation/schema/src/definition_validation/field_mutation.rs`;
+`SchemaFieldMigration.tla` models the version and lens gate in
+`crates/database/db/src/definition/patch/store.rs`. -/
 namespace SchemaFieldMutation
 
 -- A property the patch changed on one existing field.
@@ -24,12 +28,16 @@ structure Change where
   properties : List Property
   -- Whether either the old or new field is a relation.
   relation : Bool
+  -- Whether the field was `_docID`.
+  docId : Bool
   -- Whether the new field name is empty.
   emptyName : Bool
   -- Whether the new kind is the missing `None` kind.
   kindNone : Bool
   -- Whether the new CRDT type is missing `None`.
   crdtNone : Bool
+  -- Whether a nillable kind became a non-nillable one.
+  dropsNillability : Bool
   deriving DecidableEq, Repr
 
 -- Only these properties have a supported migration path.
@@ -39,54 +47,86 @@ def supportedProperty : Property -> Bool
   | .crdtType => true
   | _ => false
 
--- A change is supported exactly when it changes at least one property, is not
--- relational, keeps a nonempty name, keeps a kind and CRDT type, and touches
--- only the three supported properties.
+-- A change is a supported migration exactly when it changes at least one
+-- property, is not relational, is not `_docID`, keeps a nonempty name, keeps a
+-- kind and CRDT type, and touches only the three supported properties.
 def supported (change : Change) : Bool :=
   change.properties ≠ [] &&
     !change.relation &&
+    !change.docId &&
     !change.emptyName &&
     !change.kindNone &&
     !change.crdtNone &&
     change.properties.all supportedProperty
 
--- A supported change requires a lens migration on the version edge.
+-- A supported change that keeps the field nillable requires a lens migration.
 def requiresLens (change : Change) : Bool :=
-  supported change
+  supported change && !change.dropsNillability
 
--- Every other nonempty change keeps the existing refusal.
+-- Every other nonempty change is refused.
 def refused (change : Change) : Bool :=
   !requiresLens change && change.properties ≠ []
 
--- A name, kind and CRDT change is the supported migration path.
-theorem name_kind_crdt_requires_lens :
-    requiresLens ⟨[.name, .kind, .crdtType], false, false, false, false⟩ = true := by
-  decide
+-- Promise: a change that requires a lens touches only the name, kind and CRDT
+-- type, on a non-relation field other than `_docID`, and keeps it nillable.
+theorem requires_lens_is_narrow (c : Change) (h : requiresLens c = true) :
+    -- Only supported properties, and none of the refused shapes.
+    c.properties.all supportedProperty = true ∧ c.relation = false ∧ c.docId = false ∧
+      c.dropsNillability = false := by
+  -- Unfold to the conjunction of the guards.
+  simp only [requiresLens, supported, Bool.and_eq_true, Bool.not_eq_true'] at h
+  -- Read each guard off its place in the conjunction.
+  obtain ⟨⟨⟨⟨⟨⟨⟨_, hr⟩, hd⟩, _⟩, _⟩, _⟩, hall⟩, hn⟩ := h
+  -- They are the promise.
+  exact ⟨hall, hr, hd, hn⟩
 
--- A default-value change is refused even if it is the only change.
-theorem default_value_refused :
-    refused ⟨[.defaultValue], false, false, false, false⟩ = true := by
-  decide
+-- Promise: every nonempty change either requires a lens or is refused, never
+-- both and never neither.
+theorem classified (c : Change) (h : c.properties ≠ []) :
+    -- Exactly one of the two.
+    (requiresLens c = true ∧ refused c = false) ∨ (requiresLens c = false ∧ refused c = true) := by
+  -- Split on the lens answer; the refusal is its negation for a nonempty change.
+  cases hl : requiresLens c <;> simp [refused, hl, h]
 
--- A change to a relation field is refused.
-theorem relation_refused :
-    refused ⟨[.name], true, false, false, false⟩ = true := by
-  decide
+-- Promise: a change outside the three properties is refused.
+theorem other_property_refused (c : Change) (p : Property) (hp : p ∈ c.properties)
+    -- The property has no migration path.
+    (hs : supportedProperty p = false) :
+    -- The change is refused.
+    refused c = true := by
+  -- The change is nonempty because it holds `p`.
+  have hne : c.properties ≠ [] := List.ne_nil_of_mem hp
+  -- Not every property is supported, so no lens is required.
+  have hall : c.properties.all supportedProperty = false := by
+    -- `p` is a counterexample to `all`.
+    rw [Bool.eq_false_iff]
+    intro hall
+    have := List.all_eq_true.mp hall p hp
+    simp [hs] at this
+  -- So the change falls to the refusal.
+  simp [refused, requiresLens, supported, hall, hne]
 
--- An empty replacement name is refused.
-theorem empty_name_refused :
-    refused ⟨[.name], false, true, false, false⟩ = true := by
-  decide
+-- Promise: renaming `_docID` is refused.
+theorem docid_refused (c : Change) (hne : c.properties ≠ []) (hd : c.docId = true) :
+    -- Refused whatever else it changes.
+    refused c = true := by
+  -- The `_docID` guard fails the lens path.
+  simp [refused, requiresLens, supported, hd, hne]
 
--- Removing the existing kind cannot use the migration path.
-theorem missing_kind_refused :
-    refused ⟨[.kind], false, false, true, false⟩ = true := by
-  decide
+-- Promise: making a nillable field non-nillable is refused.
+theorem drops_nillability_refused (c : Change) (hne : c.properties ≠ [])
+    -- The kind change drops nillability.
+    (hd : c.dropsNillability = true) :
+    -- Refused even with a lens.
+    refused c = true := by
+  -- The nillability guard fails the lens path.
+  simp [refused, requiresLens, hd, hne]
 
--- A change with no changed properties is neither migrated nor refused.
-theorem unchanged_not_required_or_refused :
-    requiresLens ⟨[], false, false, false, false⟩ = false ∧
-      refused ⟨[], false, false, false, false⟩ = false := by
-  decide
+-- Promise: a change with no changed properties is neither migrated nor refused.
+theorem unchanged_not_required_or_refused (c : Change) (h : c.properties = []) :
+    -- Neither answer.
+    requiresLens c = false ∧ refused c = false := by
+  -- An empty property list fails both.
+  simp [requiresLens, supported, refused, h]
 
 end SchemaFieldMutation

@@ -122,17 +122,19 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             }
         }
 
-        // Overlay changed fields by stable identity, then append genuinely new fields.
+        // Overlay changed fields by stable identity, then append genuinely
+        // new fields. A changed field's block carries only its name, kind and
+        // CRDT type, the properties a lensed change may touch, so the others
+        // (default value, size, ...) are kept from the field it replaces, as
+        // the author's patch kept them. A new field whose name an existing
+        // field already has is dropped, as before field changes existed.
         let mut fields = prev_fields;
         for field in changed_fields {
-            if let Some(index) = fields.iter().position(|existing| existing.id == field.id) {
-                fields[index] = field;
-            } else if let Some(index) = fields
-                .iter()
-                .position(|existing| existing.name == field.name)
-            {
-                fields[index] = field;
-            } else {
+            if let Some(existing) = fields.iter_mut().find(|existing| existing.id == field.id) {
+                existing.name = field.name;
+                existing.kind = field.kind;
+                existing.crdt_type = field.crdt_type;
+            } else if !fields.iter().any(|existing| existing.name == field.name) {
                 fields.push(field);
             }
         }
