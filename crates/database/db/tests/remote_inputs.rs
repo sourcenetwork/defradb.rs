@@ -841,9 +841,10 @@ fn signed_create_preparation_uses_async_waves_outside_workers() {
     .unwrap();
 }
 
-/// An Ollama-shaped endpoint whose first `POST /show` fails and whose later
-/// ones report a limit of 8; it counts the probes and keeps the length of the
-/// last prompt it embedded.
+/// An Ollama-shaped endpoint that refuses a prompt of more than 8 bytes as
+/// Ollama does (a 500 naming the context length), whose first `POST /show`
+/// fails and whose later ones report the limit of 8; it counts the probes and
+/// keeps the length of the last prompt it embedded.
 fn flaky_ollama() -> (HttpServer, Arc<AtomicUsize>, Arc<AtomicUsize>) {
     use serde_json::json;
 
@@ -858,6 +859,12 @@ fn flaky_ollama() -> (HttpServer, Arc<AtomicUsize>, Arc<AtomicUsize>) {
             return json!({ "model_info": { "mock.context_length": 8 } });
         }
         let prompt = request.body["prompt"].as_str().unwrap_or_default();
+        if prompt.len() > 8 {
+            panic!(
+                "{}",
+                json!({ "error": "the input length exceeds the context length" })
+            );
+        }
         last.store(prompt.len(), Ordering::SeqCst);
         json!({ "embedding": [1.0, prompt.len() as f64] })
     });
@@ -882,13 +889,22 @@ fn a_probe_that_finds_the_provider_down_is_asked_again() {
             .unwrap();
         let mutator = AutoCommitMutator::new(Arc::clone(&db));
 
+        // A text that fits goes whole, and nothing is probed.
         mutator
-            .create_many("Texts", vec![text_document("abcdefghijklmnop")])
+            .create_many("Texts", vec![text_document("abc")])
             .await
             .unwrap();
+        assert_eq!(probes.load(Ordering::SeqCst), 0, "no probe before a refusal");
+        assert_eq!(prompt_bytes.load(Ordering::SeqCst), 4);
+
+        // Refused, and the probe finds the provider down: no limit is known,
+        // so the refusal is the answer.
+        let refused = mutator
+            .create_many("Texts", vec![text_document("abcdefghijklmnop")])
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("context length"), "{refused}");
         assert_eq!(probes.load(Ordering::SeqCst), 1);
-        // Down, so the 512 default: the whole 17-byte input goes out.
-        assert_eq!(prompt_bytes.load(Ordering::SeqCst), 17);
 
         mutator
             .create_many("Texts", vec![text_document("qrstuvwxyzabcdef")])

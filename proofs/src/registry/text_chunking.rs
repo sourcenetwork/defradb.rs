@@ -87,9 +87,9 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Text chunking",
-        name: "override_takes_precedence / known_model_is_derived / tagged_ollama_model_is_derived / unknown_model_uses_default / truncate_bounded / truncate_is_prefix / fitting_text_is_whole / accepted_chunk_width_respects_limit / accepted_chunk_width_respects_configured / below_minimum_is_refused / minimum_width_is_accepted: an explicit input limit wins, supported models derive their published limit, unknown models use the conservative default, provider-bound text is a bounded prefix, and chunk width is capped by the model while still meeting the chunk minimum",
+        name: "override_takes_precedence / reported_limit_comes_next / known_model_is_derived / tagged_ollama_model_is_derived / unknown_model_has_no_limit / fitting_text_is_sent_whole / no_limit_is_never_cut / sends_are_bounded / embed_sends_at_most_three / override_bounds_characters / one_refusal_then_cut / truncate_bounded / truncate_is_prefix / fitting_text_is_whole / accepted_chunk_width_respects_override / no_override_keeps_the_width / a_chunk_within_its_width_is_not_cut / below_minimum_is_refused / minimum_width_is_accepted: a text goes whole and is cut only after a refusal, to the override, else the reported, else the published limit; a model with no known limit is never cut; a text is sent at most three times; an explicit maxTokens bounds the characters sent and caps the chunk width, so a chunk within it is never cut",
         axis: Lean,
-        anchor: "crates/building-blocks/inputs/src/embeddings.rs embedding_input_tokens, known_embedding_input_tokens, truncate_embedding_input; crates/engine/query/src/sdl_parse/chunk.rs synthesize_chunk_types; crates/database/db/src/remote_inputs/embeddings.rs Embeddings::fetch",
+        anchor: "crates/building-blocks/inputs/src/embeddings/fit.rs call_embeddings_fitting, cut_to_chars, MAX_TRUNCATED_RETRIES; crates/building-blocks/inputs/src/embeddings/limit.rs known_embedding_input_tokens, truncate_embedding_input; crates/engine/query/src/sdl_parse/chunk.rs synthesize_chunk_types; crates/database/db/src/remote_inputs/embeddings.rs Embeddings::fetch, ProbedLimit",
         model_ref: "EmbeddingInputLimit (lake build)",
         tiers: &[Boundary],
         bound_by: "",

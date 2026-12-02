@@ -17,8 +17,8 @@ use std::time::Duration;
 
 use defra_core::thread_bounds::MaybeBoxFuture;
 use inputs::embeddings::{
-    call_embeddings, embedding_input_tokens, normalized_embedding_url,
-    reported_embedding_input_limit, truncate_embedding_input, Client, EmbeddingCallError,
+    call_embeddings_fitting, cut_to_chars, known_embedding_input_tokens, normalized_embedding_url,
+    reported_embedding_input_limit, Client, EmbeddingCallError, RefusalLimit,
     EMBEDDING_LIMIT_PROBE_TIMEOUT, EMBEDDING_TIMEOUT,
 };
 use sha2::{Digest, Sha256};
@@ -184,32 +184,21 @@ impl inputs::Source for Embeddings {
     ) -> MaybeBoxFuture<'a, inputs::Answers<Arc<[f64]>, EmbeddingCallError>> {
         Box::pin(async move {
             let client = self.client()?;
-            let max_tokens = match endpoint.max_tokens {
-                Some(tokens) => tokens,
-                None => self
-                    .limits
-                    .reported(
-                        endpoint,
-                        reported_embedding_input_limit(
-                            client,
-                            &endpoint.provider,
-                            &endpoint.url,
-                            &endpoint.model,
-                            &endpoint.api_key,
-                            EMBEDDING_LIMIT_PROBE_TIMEOUT,
-                        ),
-                    )
-                    .await
-                    .unwrap_or_else(|| {
-                        embedding_input_tokens(&endpoint.provider, &endpoint.model, None)
-                    }),
-            };
-            let texts: Vec<String> = keys
+            // A field's `maxTokens` cuts its text first, in characters; any
+            // other text goes whole, and is cut only if the provider refuses it.
+            let texts: Vec<&str> = keys
                 .iter()
-                .map(|key| truncate_embedding_input(&key.input.text, max_tokens).to_owned())
+                .map(|key| match endpoint.max_tokens {
+                    Some(chars) => cut_to_chars(&key.input.text, chars),
+                    None => key.input.text.as_str(),
+                })
                 .collect();
-            let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
-            let vectors = call_embeddings(
+            let limit = ProbedLimit {
+                limits: &self.limits,
+                client,
+                endpoint,
+            };
+            let vectors = call_embeddings_fitting(
                 client,
                 &endpoint.provider,
                 &endpoint.url,
@@ -217,6 +206,7 @@ impl inputs::Source for Embeddings {
                 &endpoint.api_key,
                 &texts,
                 EMBEDDING_TIMEOUT,
+                &limit,
             )
             .await?;
             Ok(vectors
@@ -238,6 +228,39 @@ impl inputs::Source for Embeddings {
                 + key.endpoint.model.len()
                 + 32
         })
+    }
+}
+
+/// The limit a refused text of `endpoint` is cut to: the field's `maxTokens`,
+/// else the limit the provider reports (probed once per endpoint), else a
+/// supported model's published limit.
+struct ProbedLimit<'a> {
+    limits: &'a limits::ModelLimits,
+    client: &'a Client,
+    endpoint: &'a Endpoint,
+}
+
+impl RefusalLimit for ProbedLimit<'_> {
+    async fn limit(&self) -> Option<u32> {
+        let endpoint = self.endpoint;
+        if let Some(tokens) = endpoint.max_tokens {
+            return Some(tokens);
+        }
+        let reported = self
+            .limits
+            .reported(
+                endpoint,
+                reported_embedding_input_limit(
+                    self.client,
+                    &endpoint.provider,
+                    &endpoint.url,
+                    &endpoint.model,
+                    &endpoint.api_key,
+                    EMBEDDING_LIMIT_PROBE_TIMEOUT,
+                ),
+            )
+            .await;
+        reported.or_else(|| known_embedding_input_tokens(&endpoint.provider, &endpoint.model))
     }
 }
 
@@ -277,6 +300,7 @@ pub(crate) fn embedding_error(error: inputs::Error<EmbeddingCallError>) -> Embed
         other => EmbeddingCallError {
             message: other.to_string(),
             retryable: false,
+            too_long: false,
         },
     }
 }

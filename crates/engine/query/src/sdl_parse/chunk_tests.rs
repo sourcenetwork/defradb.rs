@@ -95,15 +95,22 @@ fn an_explicit_chunk_width_is_capped_by_the_model_limit() {
 }
 
 #[test]
-fn an_embedded_chunk_with_an_unknown_model_uses_the_conservative_default() {
-    let collections = parse_sdl(
-        r#"type Note {
-            body: String @chunk
-            body_v: [Float32!] @embedding(fields: ["body"], provider: "openai", model: "m")
-        }"#,
-    )
-    .unwrap();
-    assert_eq!(collections[0].chunked_field("body").unwrap().max_chars, 512);
+fn only_an_explicit_max_tokens_narrows_an_embedded_chunk() {
+    let bare = parse_sdl(r#"type Note { body: String @chunk }"#).unwrap();
+    for model in ["m", "text-embedding-3-small"] {
+        let collections = parse_sdl(&format!(
+            r#"type Note {{
+                body: String @chunk
+                body_v: [Float32!] @embedding(fields: ["body"], provider: "openai", model: "{model}")
+            }}"#
+        ))
+        .unwrap();
+        assert_eq!(
+            collections[0].chunked_field("body").unwrap().max_chars,
+            bare[0].chunked_field("body").unwrap().max_chars,
+            "{model}"
+        );
+    }
 }
 
 #[test]

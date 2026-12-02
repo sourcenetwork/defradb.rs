@@ -22,6 +22,7 @@ const MODEL_CAPTURE: &str = "embeddingModel";
 /// `provider: "ollama", model: "...", url: "..."`.
 pub const OLLAMA_CAPTURE: &str = "ollamaEmbedding";
 const SEEN_CAPTURE: &str = "embeddingSeen";
+const REFUSED_CAPTURE: &str = "embeddingRefused";
 
 /// What the model answers for `text`: how often each of [`EMBEDDING_WORDS`]
 /// occurs in it.
@@ -37,7 +38,11 @@ pub fn embedding_of(text: &str) -> Vec<f64> {
 struct Model {
     url: String,
     embedded: Atom<Vec<(String, String)>>,
-    limits: Atom<Vec<(String, u32)>>,
+    /// The texts the model refused as too long, by model name.
+    refused: Atom<Vec<(String, String)>>,
+    /// Per model name: the most bytes a text may take, and whether the model
+    /// reports that limit (in its metadata and its refusals).
+    limits: Atom<Vec<(String, u32, bool)>>,
     /// The model names that answer every request with a server error.
     failing: Atom<Vec<String>>,
     runs: AtomicU64,
@@ -57,6 +62,7 @@ fn model() -> &'static Model {
         Model {
             url,
             embedded: Atom::new(Vec::new()),
+            refused: Atom::new(Vec::new()),
             limits: Atom::new(Vec::new()),
             failing: Atom::new(Vec::new()),
             runs: AtomicU64::new(0),
@@ -91,11 +97,11 @@ fn answer(mut stream: TcpStream) {
     let path = request_parts.next().unwrap_or_default();
     if method == "GET" {
         if let Some(name) = path.strip_prefix("/models/") {
-            if let Some((_, limit)) = model()
+            if let Some((_, limit, _)) = model()
                 .limits
                 .load_clone()
                 .into_iter()
-                .find(|(model, _)| model == name)
+                .find(|(model, _, reported)| model == name && *reported)
             {
                 let body = json!({ "max_input_tokens": limit }).to_string();
                 let _ = write!(
@@ -119,9 +125,9 @@ fn answer(mut stream: TcpStream) {
             .limits
             .load_clone()
             .into_iter()
-            .find(|(model, _)| model == name)
+            .find(|(model, _, reported)| model == name && *reported)
         {
-            Some((_, limit)) => json!({ "model_info": { "mock.context_length": limit } }),
+            Some((_, limit, _)) => json!({ "model_info": { "mock.context_length": limit } }),
             None => json!({ "model_info": {} }),
         }
         .to_string();
@@ -155,6 +161,49 @@ fn answer(mut stream: TcpStream) {
         );
         return;
     }
+    let limit = model()
+        .limits
+        .load_clone()
+        .into_iter()
+        .find(|(model, _, _)| *model == name);
+    if let Some((_, limit, reported)) = limit {
+        let over: Vec<String> = texts
+            .iter()
+            .filter(|text| text.len() > limit as usize)
+            .cloned()
+            .collect();
+        if !over.is_empty() {
+            model().refused.rcu(|refused| {
+                let mut refused = refused.clone();
+                refused.extend(over.iter().map(|text| (name.clone(), text.clone())));
+                refused
+            });
+            let longest = over.iter().map(String::len).max().unwrap_or_default();
+            let (status, body) = match (prompt, reported) {
+                (Some(_), _) => (
+                    "500 Internal Server Error",
+                    json!({ "error": "the input length exceeds the context length" }),
+                ),
+                (None, true) => (
+                    "400 Bad Request",
+                    json!({ "error": { "message": format!(
+                        "This model's maximum context length is {limit} tokens, however you requested {longest} tokens"
+                    ) } }),
+                ),
+                (None, false) => (
+                    "400 Bad Request",
+                    json!({ "error": { "message": "input too long" } }),
+                ),
+            };
+            let body = body.to_string();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            return;
+        }
+    }
     model().embedded.rcu(|embedded| {
         let mut embedded = embedded.clone();
         embedded.extend(texts.iter().map(|text| (name.clone(), text.clone())));
@@ -179,7 +228,11 @@ fn answer(mut stream: TcpStream) {
 }
 
 /// The test's embedding model. Returns `{"embedded": [...]}`, the texts it
-/// embedded for this run since the last call. `failing` makes it answer 500.
+/// embedded for this run since the last call, and `"refused": [...]`, the
+/// texts it refused as too long since the last call, when there are any.
+/// `failing` makes it answer 500. `maxInputTokens` makes it refuse a text of
+/// more bytes, naming the limit, and report the limit in its metadata;
+/// `unreportedLimit` refuses the same way but names no limit anywhere.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EmbeddingModel {
@@ -187,6 +240,8 @@ pub struct EmbeddingModel {
     pub failing: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_input_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreported_limit: Option<u32>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -245,14 +300,19 @@ impl Op for EmbeddingModel {
                 names
             });
         }
-        if let Some(limit) = self.max_input_tokens {
+        let limit = match (self.max_input_tokens, self.unreported_limit) {
+            (Some(limit), _) => Some((limit, true)),
+            (None, Some(limit)) => Some((limit, false)),
+            (None, None) => None,
+        };
+        if let Some((limit, reported)) = limit {
             model.limits.rcu(|limits| {
-                let mut limits: Vec<(String, u32)> = limits
+                let mut limits: Vec<(String, u32, bool)> = limits
                     .iter()
-                    .filter(|(seen, _)| *seen != name)
+                    .filter(|(seen, _, _)| *seen != name)
                     .cloned()
                     .collect();
-                limits.push((name.clone(), limit));
+                limits.push((name.clone(), limit, reported));
                 limits
             });
         }
@@ -267,7 +327,26 @@ impl Op for EmbeddingModel {
         state
             .captures
             .insert(SEEN_CAPTURE.to_owned(), json!(texts.len()));
-        Ok(json!({ "embedded": texts[seen.min(texts.len())..] }))
+        let refused: Vec<String> = model
+            .refused
+            .load_clone()
+            .into_iter()
+            .filter(|(model, _)| *model == name)
+            .map(|(_, text)| text)
+            .collect();
+        let refused_seen = state
+            .captures
+            .get(REFUSED_CAPTURE)
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize;
+        state
+            .captures
+            .insert(REFUSED_CAPTURE.to_owned(), json!(refused.len()));
+        let refused = &refused[refused_seen.min(refused.len())..];
+        Ok(match refused {
+            [] => json!({ "embedded": texts[seen.min(texts.len())..] }),
+            refused => json!({ "embedded": texts[seen.min(texts.len())..], "refused": refused }),
+        })
     }
 }
 

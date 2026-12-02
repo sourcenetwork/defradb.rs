@@ -6,7 +6,6 @@
 //! relations are resolved, so it is built like any other type.
 
 use graphql_parser::schema::Directive;
-use inputs::embeddings::embedding_input_tokens;
 use schema::{
     chunk_collection_name, template_reads, CType, ChunkSource, ChunkedField, CHUNK_HASH_FIELD,
     CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_FIELD, CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD,
@@ -170,13 +169,7 @@ impl SdlParser<'_> {
                         embedding.fields.iter().any(|source| source == &f.name)
                             || template_reads(&embedding.template, &f.name)
                     })
-                    .map(|embedding| {
-                        embedding_input_tokens(
-                            &embedding.provider,
-                            &embedding.model,
-                            embedding.max_tokens,
-                        )
-                    })
+                    .filter_map(|embedding| embedding.max_tokens.filter(|tokens| *tokens > 0))
                     .min();
                 let config = ChunkDirective {
                     max_chars: model_limit

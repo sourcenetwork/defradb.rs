@@ -2,8 +2,7 @@ use crate::error::{Error, Result as DbResult};
 use crate::search::EmbeddingClientConfig;
 use document::{Document, NormalValue};
 use inputs::embeddings::{
-    call_embedding, embedding_input_tokens, truncate_embedding_input, EmbeddingCallError,
-    EMBEDDING_TIMEOUT,
+    call_embedding_fitting, known_embedding_input_tokens, EmbeddingCallError, EMBEDDING_TIMEOUT,
 };
 use rapidhash::RapidHashSet;
 use schema::VectorEmbeddingDescription;
@@ -282,15 +281,22 @@ pub(crate) fn prepared_embedding_request(
 pub(crate) async fn resolve_prepared_embedding_request(request: &[u8]) -> Result<Vec<u8>, String> {
     let request = EmbeddingInput::decode(request)?;
     let client = inputs::embeddings::client(&edge::testing::edge());
-    let limit = embedding_input_tokens(&request.provider, &request.model, request.max_tokens);
-    let embedding = call_embedding(
+    let text = match request.max_tokens {
+        Some(chars) => inputs::embeddings::cut_to_chars(&request.text, chars),
+        None => &request.text,
+    };
+    let limit = request
+        .max_tokens
+        .or_else(|| known_embedding_input_tokens(&request.provider, &request.model));
+    let embedding = call_embedding_fitting(
         &client,
         &request.provider,
         &request.url,
         &request.model,
         &request.api_key,
-        truncate_embedding_input(&request.text, limit),
+        text,
         EMBEDDING_TIMEOUT,
+        &limit,
     )
     .await
     .map_err(|error| error.to_string())?;
@@ -343,31 +349,34 @@ pub async fn embed_text_with_provider(
     text: &str,
     model: Option<&str>,
 ) -> DbResult<Vec<f64>> {
-    let input = query_input(embedding_config, provider, text, model).map_err(Error::other)?;
+    let input = query_input(embedding_config, provider, text, model, None).map_err(Error::other)?;
     let client = inputs::embeddings::shared_client()?;
-    let limit = embedding_input_tokens(&input.provider, &input.model, input.max_tokens);
-    call_embedding(
+    let limit = known_embedding_input_tokens(&input.provider, &input.model);
+    call_embedding_fitting(
         &client,
         &input.provider,
         &input.url,
         &input.model,
         &input.api_key,
-        truncate_embedding_input(&input.text, limit),
+        &input.text,
         embedding_config.timeout.unwrap_or(EMBEDDING_TIMEOUT),
+        &limit,
     )
     .await
     .map_err(Error::from)
 }
 
 /// A query text's embedding, through the process's embedding service on
-/// its network runtime: never cached, so each query asks its provider.
+/// its network runtime: never cached, so each query asks its provider. A
+/// field's `maxTokens` cuts the query text as it cuts the field's documents.
 pub(crate) async fn embed_query(
     embedding_config: &EmbeddingClientConfig,
     provider: &str,
     text: &str,
     model: Option<&str>,
+    max_tokens: Option<u32>,
 ) -> Result<Vec<f64>, EmbeddingCallError> {
-    let input = query_input(embedding_config, provider, text, model)
+    let input = query_input(embedding_config, provider, text, model, max_tokens)
         .map_err(EmbeddingCallError::final_error)?;
     crate::remote_inputs::shared_embeddings()
         .get(crate::remote_inputs::Embedding::query(input))
@@ -383,6 +392,7 @@ fn query_input(
     provider: &str,
     text: &str,
     model: Option<&str>,
+    max_tokens: Option<u32>,
 ) -> Result<EmbeddingInput, &'static str> {
     let url = embedding_config.url.trim();
     if url.is_empty() {
@@ -401,7 +411,7 @@ fn query_input(
         url: url.to_string(),
         model: model.to_string(),
         api_key: embedding_config.api_key.clone(),
-        max_tokens: None,
+        max_tokens: max_tokens.filter(|tokens| *tokens > 0),
         text: text.to_string(),
     })
 }

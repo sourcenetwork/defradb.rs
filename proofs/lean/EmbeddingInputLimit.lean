@@ -1,24 +1,39 @@
 /-!
-# EmbeddingInputLimit: a model limit is chosen once and respected
+# EmbeddingInputLimit: a text goes whole, and is cut only when it is refused
 
 The story, in plain words. An embedding model accepts only a bounded amount of
-text. A user may state that bound, a supported model may have a known bound,
-and otherwise the database uses one conservative default. Whichever bound is
-chosen, the text sent to the provider is only a prefix no longer than it.
+text, but the database cannot count a provider's tokens. So it sends every
+text whole. If a field states `maxTokens`, the text is first cut to that many
+characters, the same unit `@chunk` widths count, so a chunk within its width
+is never cut. Only when the provider refuses a text as too long is the text
+cut, to the model's limit in bytes (a tokenizer never makes more tokens than
+bytes), and sent again; a second refusal halves that cut, and a third refusal
+is the answer. With no limit known for the model nothing is cut: the refusal
+is the answer.
 
 The model below is deliberately small: strings stand for provider and model
-names, a natural number is a token or byte limit, and text is a list of
-characters, each taking some number of bytes.
-The promises are that an explicit non-zero override wins, that known models
-derive their published limits, that unknown models fall back to the default,
-and that truncation sends whole characters, from the start, never more bytes
-than the chosen limit, and the whole text when it fits.
+names, a natural number is a token, byte or character limit, and text is a list
+of characters, each taking some number of bytes. A provider is a predicate on
+the text it is sent: it accepts or refuses.
+
+The promises: a known limit comes from the override, else the provider, else
+the published table, and an unknown model has none; a text that fits goes
+whole; a model with no known limit is never cut; a refused text is sent at
+most three times in all; a cut keeps whole characters from the start, never
+more bytes than its limit; an explicit `maxTokens` bounds the characters sent;
+and a chunk width capped by `maxTokens` never needs a cut.
+
+Rust anchors:
+  crates/building-blocks/inputs/src/embeddings/fit.rs call_embeddings_fitting,
+  cut_to_chars, MAX_TRUNCATED_RETRIES;
+  crates/building-blocks/inputs/src/embeddings/limit.rs
+  known_embedding_input_tokens, truncate_embedding_input;
+  crates/database/db/src/remote_inputs/embeddings.rs Embeddings::fetch,
+  ProbedLimit;
+  crates/engine/query/src/sdl_parse/chunk.rs synthesize_chunk_types.
 -/
 
 namespace EmbeddingInputLimit
-
--- The conservative limit used when no provider or model value is known.
-def defaultLimit : Nat := 512
 
 -- The smallest chunk the schema accepts, in characters.
 def minChunkWidth : Nat := 64
@@ -54,14 +69,15 @@ def knownLimit (provider name : String) : Option Nat :=
   else
     none
 
--- A positive explicit override wins; otherwise use the known or default limit.
-def resolve (provider model : String) (override : Option Nat) : Nat :=
+-- The limit a refused text is cut to: a positive override, else what the
+-- provider reports, else the published table, else none at all.
+def refusalLimit (provider model : String) (override reported : Option Nat) : Option Nat :=
   -- Look at the explicit override first.
   match override with
   -- A non-zero override is the answer.
-  | some n => if n > 0 then n else (knownLimit provider model).getD defaultLimit
-  -- Without an override, use the compiled model value or the default.
-  | none => (knownLimit provider model).getD defaultLimit
+  | some n => if n > 0 then some n else reported.or (knownLimit provider model)
+  -- Without an override, the provider's word, then the table.
+  | none => reported.or (knownLimit provider model)
 
 -- The bytes a list of characters takes, each character `size` bytes.
 def bytes {α : Type} (size : α → Nat) : List α → Nat
@@ -79,48 +95,154 @@ def truncate {α : Type} (size : α → Nat) (limit : Nat) : List α → List α
   -- Keep the next character if it fits, with the budget it leaves.
   | c :: cs => if size c ≤ limit then c :: truncate size (limit - size c) cs else []
 
--- A chunk is no wider than its configured width or the model's limit.
-def chunkWidth (configured limit : Nat) : Nat :=
-  -- The narrower of the two user-facing bounds wins.
-  min configured limit
+-- The first `n` characters of a text: the cut an explicit `maxTokens` makes.
+def cutChars {α : Type} (n : Nat) (text : List α) : List α :=
+  -- Characters are whole elements, so taking n keeps n of them.
+  text.take n
+
+-- How many times a refused text is cut and sent again.
+def maxRetries : Nat := 2
+
+-- One send and its retries. `accepts` is the provider's answer to a text, and
+-- the first argument is the number of retries left. The text is sent; if it
+-- is refused, a limit is known and a retry remains, it is cut to the limit
+-- halved once per earlier retry and sent again. The result is the text the
+-- provider accepted, or none, with the number of sends made.
+def send {α : Type} (size : α → Nat) (accepts : List α → Bool) (limit : Option Nat) :
+    Nat → List α → Option (List α) × Nat
+  -- No retry left: the provider's answer to this text is the answer.
+  | 0, text => (if accepts text then some text else none, 1)
+  -- A retry left: send, and on a refusal cut and send again.
+  | k + 1, text =>
+    if accepts text then (some text, 1)
+    else match limit with
+      -- No limit to cut to: the refusal is the answer.
+      | none => (none, 1)
+      -- Cut to the limit, halved once per retry already made, and send again.
+      | some l =>
+        let again := send size accepts limit k (truncate size (l / 2 ^ (maxRetries - (k + 1))) text)
+        (again.1, again.2 + 1)
+
+-- The whole procedure: an explicit `maxTokens` cuts characters first, then the
+-- text is sent with up to `maxRetries` retries.
+def embed {α : Type} (size : α → Nat) (accepts : List α → Bool) (override : Option Nat)
+    (limit : Option Nat) (text : List α) : Option (List α) × Nat :=
+  -- The user's bound, in characters, before anything is sent.
+  let first := match override with
+    | some n => cutChars n text
+    | none => text
+  send size accepts limit maxRetries first
+
+-- A chunk is no wider than its configured width or the field's `maxTokens`.
+def chunkWidth (configured : Nat) (override : Option Nat) : Nat :=
+  -- Without an override the configured width stands.
+  match override with
+  | some n => min configured n
+  | none => configured
 
 -- A chunk width is accepted only when it still meets the schema minimum.
-def checkedChunkWidth (configured limit : Nat) : Option Nat :=
+def checkedChunkWidth (configured : Nat) (override : Option Nat) : Option Nat :=
   -- Derive the effective width first.
-  let width := chunkWidth configured limit
+  let width := chunkWidth configured override
   -- Refuse widths the chunk schema would not accept.
   if width < minChunkWidth then none else some width
 
--- Promise: a positive explicit override is exactly the resolved limit.
-theorem override_takes_precedence {provider model : String} {n : Nat} (hn : 0 < n) :
-    resolve provider model (some n) = n := by
+-- Promise: a positive explicit override is the limit a refused text is cut to.
+theorem override_takes_precedence {provider model : String} {n : Nat} (reported : Option Nat)
+    (hn : 0 < n) : refusalLimit provider model (some n) reported = some n := by
   -- Open the resolver and use the positive override branch.
-  simp [resolve, hn]
+  simp [refusalLimit, hn]
 
--- Promise: a supported OpenAI model derives its published limit without an override.
+-- Promise: without an override, a limit the provider reports wins over the table.
+theorem reported_limit_comes_next {provider model : String} {n : Nat} :
+    refusalLimit provider model none (some n) = some n := by
+  -- `Option.or` keeps the reported value.
+  simp [refusalLimit]
+
+-- Promise: a supported OpenAI model derives its published limit.
 theorem known_model_is_derived :
-    resolve "openai" "text-embedding-3-small" none = 8191 := by
+    refusalLimit "openai" "text-embedding-3-small" none none = some 8191 := by
   -- Evaluate the compiled provider/model table.
-  simp [resolve, knownLimit, baseName]
+  simp [refusalLimit, knownLimit, baseName]
 
 -- Promise: an Ollama name whose part before the tag is a known model takes
 -- that model's limit (`nomic-embed-text:latest` cuts to `nomic-embed-text`;
 -- string cutting is stated as the hypothesis, the kernel does not run it).
 theorem tagged_ollama_model_is_derived (name : String)
     (cut : name.takeWhile (· ≠ ':') = "nomic-embed-text") :
-    resolve "ollama" name none = 8192 := by
+    refusalLimit "ollama" name none none = some 8192 := by
   -- The base name is the known model, so the table answers.
   have base : baseName "ollama" name = "nomic-embed-text" := by
     simp only [baseName, if_pos rfl]
     exact cut
-  simp only [resolve, knownLimit, base]
+  simp only [refusalLimit, knownLimit, base]
   decide
 
--- Promise: an unknown model falls back to the conservative default.
-theorem unknown_model_uses_default :
-    resolve "other" "other" none = defaultLimit := by
-  -- The compiled table has no entry, so `getD` takes the default.
-  simp [resolve, knownLimit, baseName, defaultLimit]
+-- Promise: an unknown model that reports nothing has no limit at all.
+theorem unknown_model_has_no_limit :
+    refusalLimit "other" "other" none none = none := by
+  -- The compiled table has no entry and nothing was reported.
+  simp [refusalLimit, knownLimit, baseName]
+
+-- Promise: a text the provider accepts is sent once, whole.
+theorem fitting_text_is_sent_whole {α : Type} (size : α → Nat) (accepts : List α → Bool)
+    (limit : Option Nat) (fuel : Nat) (text : List α) (h : accepts text = true) :
+    send size accepts limit fuel text = (some text, 1) := by
+  -- Both branches answer at once.
+  cases fuel <;> simp [send, h]
+
+-- Promise: with no limit known, the only text ever sent is the text itself,
+-- and a refusal is the answer.
+theorem no_limit_is_never_cut {α : Type} (size : α → Nat) (accepts : List α → Bool)
+    (fuel : Nat) (text : List α) :
+    send size accepts none fuel text = (if accepts text then some text else none, 1) := by
+  -- Either the provider accepts it, or there is nothing to cut to.
+  cases fuel <;> by_cases h : accepts text <;> simp [send, h]
+
+-- Promise: a text is sent at most once plus once per retry.
+theorem sends_are_bounded {α : Type} (size : α → Nat) (accepts : List α → Bool)
+    (bound : Option Nat) (fuel : Nat) :
+    ∀ (text : List α), (send size accepts bound fuel text).2 ≤ fuel + 1 := by
+  -- By the number of retries left.
+  induction fuel with
+  -- No retries: one send.
+  | zero => intro text; simp [send]
+  -- One more retry adds at most one send.
+  | succ k ih =>
+    intro text
+    by_cases h : accepts text
+    · simp [send, h]
+    · cases bound with
+      | none => simp [send, h]
+      | some l =>
+        have step := ih (truncate size (l / 2 ^ (maxRetries - (k + 1))) text)
+        simp only [send, h]
+        simp only [Bool.false_eq_true, if_false]
+        omega
+
+-- Promise: the whole procedure sends a text at most three times.
+theorem embed_sends_at_most_three {α : Type} (size : α → Nat) (accepts : List α → Bool)
+    (override bound : Option Nat) (text : List α) :
+    (embed size accepts override bound text).2 ≤ 3 := by
+  -- Two retries after the first send.
+  unfold embed
+  exact sends_are_bounded size accepts bound maxRetries _
+
+-- Promise: an explicit `maxTokens` bounds the characters of the first send.
+theorem override_bounds_characters {α : Type} (n : Nat) (text : List α) :
+    (cutChars n text).length ≤ n := by
+  -- Taking n elements yields at most n.
+  simp only [cutChars, List.length_take]
+  exact Nat.min_le_left _ _
+
+-- Promise: one refusal, then a cut that the provider accepts, succeeds with
+-- the cut text: the provider sees the text whole first, then the cut.
+theorem one_refusal_then_cut {α : Type} (size : α → Nat) (accepts : List α → Bool)
+    (l : Nat) (text : List α) (refused : accepts text = false)
+    (fits : accepts (truncate size l text) = true) :
+    send size accepts (some l) maxRetries text = (some (truncate size l text), 2) := by
+  -- The first retry divides by 2 ^ 0 = 1, so it cuts to the limit itself.
+  simp [send, refused, maxRetries, fits]
 
 -- Promise: truncation returns no more bytes than the chosen limit.
 theorem truncate_bounded {α : Type} (size : α → Nat) :
@@ -161,37 +283,38 @@ theorem fitting_text_is_whole {α : Type} (size : α → Nat) :
     rw [if_pos (by omega)]
     rw [fitting_text_is_whole size (limit - size c) cs (by omega)]
 
--- Promise: an accepted chunk width never exceeds the model's limit.
-theorem accepted_chunk_width_respects_limit (configured limit width : Nat)
-    (h : checkedChunkWidth configured limit = some width) : width ≤ limit := by
-  -- The checked width is the minimum of the configured width and the model limit.
-  simp only [checkedChunkWidth] at h
+-- Promise: an accepted chunk width never exceeds the field's `maxTokens`.
+theorem accepted_chunk_width_respects_override (configured n width : Nat)
+    (h : checkedChunkWidth configured (some n) = some width) : width ≤ n := by
+  -- The checked width is the minimum of the configured width and the override.
+  simp only [checkedChunkWidth, chunkWidth] at h
   split at h
   · contradiction
   · simp only [Option.some.injEq] at h
     subst h
-    simp only [chunkWidth]
-    exact Nat.min_le_right configured limit
+    exact Nat.min_le_right configured n
 
--- Promise: an accepted chunk width also never exceeds the configured width.
-theorem accepted_chunk_width_respects_configured (configured limit width : Nat)
-    (h : checkedChunkWidth configured limit = some width) : width ≤ configured := by
-  -- The checked width is the minimum of the configured width and the model limit.
-  simp only [checkedChunkWidth] at h
-  split at h
-  · contradiction
-  · simp only [Option.some.injEq] at h
-    subst h
-    simp only [chunkWidth]
-    exact Nat.min_le_left configured limit
+-- Promise: without `maxTokens` the configured width stands: no model limit
+-- narrows a chunk.
+theorem no_override_keeps_the_width (configured : Nat) :
+    chunkWidth configured none = configured := by
+  -- The none branch returns the configured width.
+  rfl
+
+-- Promise: a chunk no wider than `maxTokens` characters is sent whole: the
+-- character cut keeps it as it is.
+theorem a_chunk_within_its_width_is_not_cut {α : Type} (n : Nat) (chunk : List α)
+    (h : chunk.length ≤ n) : cutChars n chunk = chunk := by
+  -- Taking at least as many elements as there are keeps them all.
+  simp [cutChars, List.take_of_length_le h]
 
 -- Promise: a derived width below the schema minimum is refused.
-theorem below_minimum_is_refused : checkedChunkWidth 200 10 = none := by
+theorem below_minimum_is_refused : checkedChunkWidth 200 (some 10) = none := by
   -- The smaller of 200 and 10 is below the chunk schema's minimum.
   decide
 
 -- Promise: a derived width at the schema minimum is accepted.
-theorem minimum_width_is_accepted : checkedChunkWidth 200 64 = some 64 := by
+theorem minimum_width_is_accepted : checkedChunkWidth 200 (some 64) = some 64 := by
   -- At the boundary the minimum is not refused, so the `some` branch applies.
   decide
 
