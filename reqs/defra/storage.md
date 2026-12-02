@@ -605,6 +605,22 @@ The `@immutable` fields of a document share one block. `_commits(cid: <that bloc
 
 `BM25(query:, fields:)` scores each document on its `@fulltext` fields. defradb.rs only; Go has no full-text search.
 
+# `defra.bm25.english_analysis`: English stemming and stop-word filtering
+
+- **Parents:** ["defra.bm25"]
+- **Scenarios:** ["query::bm25::simple::english_stems_inflections_and_filters_stop_words"]
+
+Native and browser BM25 match `running` with `runs` on an English full-text field, and a query containing only `the` scores zero. English is the default when `@fulltext` omits `language`.
+
+# `defra.bm25.browser_language`: Full-text language support by target
+
+- **Parents:** ["defra.bm25"]
+- **Scenarios:** ["query::bm25::simple::native_fulltext_retains_spanish_analysis", "query::bm25::simple::english_fallback_names_use_english_analysis"]
+
+Browser full-text indexes accept every name that native resolves to English, including `en` and unrecognized names. Creating a browser full-text index with a recognized non-English language fails with `unsupported browser full-text language '<language>'; use 'english'`. Native full-text indexes retain their multilingual support.
+
+Existing non-English indexes do not prevent ordinary browser reads, writes, replication, or index removal. The browser does not maintain their postings. BM25 queries targeting those indexed fields fail with `fulltext search error: unsupported browser full-text language '<language>'; use 'english'`. Rebuild those indexes before using their postings on a build with the corresponding analyzer.
+
 # `defra.bm25.score`: Matching documents score above zero
 
 - **Parents:** ["defra.bm25"]
