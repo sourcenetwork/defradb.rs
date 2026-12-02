@@ -1,0 +1,32 @@
+use integration_test::actions::ParkedChunkReplay;
+use integration_test::test_case::TestCase;
+use integration_test::ClientType;
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.replicate.parked_guard")]
+fn a_parked_custom_chunk_cannot_change_after_registration() {
+    run(
+        integration_test::scenario_id!(),
+        [ParkedChunkReplay::Vector, ParkedChunkReplay::PeerChanged],
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.replicate.parked_guard")]
+fn an_encrypted_partial_chunk_replays_when_checked_fields_agree() {
+    run(
+        integration_test::scenario_id!(),
+        [
+            ParkedChunkReplay::PeerComposite,
+            ParkedChunkReplay::PeerLinked,
+        ],
+    );
+}
+
+fn run(id: &'static str, actions: [ParkedChunkReplay; 2]) {
+    let mut case = TestCase::from_actions(actions.into_iter().map(Into::into).collect());
+    case.client_types = Some(&[ClientType::InProcess]);
+    case.without_db = true;
+    case.id = id;
+    case.execute();
+}

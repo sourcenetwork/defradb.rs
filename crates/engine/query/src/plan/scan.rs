@@ -1,5 +1,9 @@
 //! ScanNode for scanning collection documents
 
+mod chunk_scope;
+
+use chunk_scope::open_chunk_scope;
+
 use async_trait::async_trait;
 use rapidhash::{HashSetExt, RapidHashSet};
 use std::sync::Arc;
@@ -53,6 +57,8 @@ pub struct ScanNode {
     /// narrowed by a vector index, costs what it asked for rather than the
     /// size of the collection.
     doc_short_ids: Option<Vec<u64>>,
+    chunk_source_index: Option<String>,
+    chunk_source_ids: Option<Vec<String>>,
     /// Whether the restriction came from a vector index search.
     vector_indexed: bool,
     /// The vector index this scan draws its candidates from, when routed.
@@ -117,6 +123,8 @@ impl ScanNode {
             filter: None,
             doc_ids: None,
             doc_short_ids: None,
+            chunk_source_index: None,
+            chunk_source_ids: None,
             vector_indexed: false,
             vector_route: None,
             parent_vector_route: None,
@@ -188,8 +196,8 @@ impl ScanNode {
     /// parent scope or one the child select's scalar filter rejects. So the
     /// nearest `k` overall can hold fewer than `k` rows. Asking for a wider `k`
     /// and continuing is what returns a full page instead of whatever survived
-    /// the first `k`. Widening
-    /// stops at a fixed candidate budget, or when the index has nothing new.
+    /// the first `k`. Widening stops at a fixed candidate budget or when the
+    /// index has nothing new.
     /// A short page then falls back to one exhaustive scan. This bounds graph
     /// search effort and deduplication state independently of collection size.
     async fn open_vector_stream(&mut self) -> Result<bool> {
@@ -394,6 +402,11 @@ impl ScanNode {
             .as_str()
     }
 
+    pub(crate) fn with_chunk_source_index(mut self, index_name: String) -> Self {
+        self.chunk_source_index = Some(index_name);
+        self
+    }
+
     /// Get the collection
     pub fn collection(&self) -> &CollectionVersion {
         &self.collection
@@ -420,6 +433,14 @@ impl PlanNode for ScanNode {
         self.vector_route = Some(route.clone());
         self.vector_parent = Some((field_index, doc_id.to_string()));
         true
+    }
+
+    fn accepts_chunk_source_ids(&self) -> bool {
+        self.chunk_source_index.is_some()
+    }
+
+    fn set_chunk_source_ids(&mut self, ids: Vec<String>) {
+        self.chunk_source_ids = Some(ids);
     }
 
     async fn init(&mut self) -> Result<()> {
@@ -457,6 +478,23 @@ impl PlanNode for ScanNode {
                         self.stream = Some(Box::new(crate::doc_stream::VecStream::new(
                             docs.into_iter().map(|doc| (doc, false)).collect(),
                         )));
+                        self.initialized = true;
+                        return Ok(());
+                    }
+                }
+                if let (Some(index), Some(ids)) =
+                    (&self.chunk_source_index, self.chunk_source_ids.take())
+                {
+                    if let Some(stream) = open_chunk_scope(
+                        fetcher.as_ref(),
+                        &self.collection.name,
+                        index,
+                        ids,
+                        &mut self.exec_info.indexes_fetched,
+                    )
+                    .await?
+                    {
+                        self.stream = Some(stream);
                         self.initialized = true;
                         return Ok(());
                     }

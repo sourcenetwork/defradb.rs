@@ -266,13 +266,6 @@ Setting `_authorID` or `author` on a `Book` links it, visible as `Author { publi
 
 Disconnecting from one or several connected peers leaves the active peer list empty; disconnecting an empty list fails with `addresses cannot be empty`.
 
-# `defra.net.peers.connection_manager_settles`: A trim's pruned peers stay disconnected
-
-- **Parents:** ["go.net.peers"]
-- **Scenarios:** ["net::connection_manager::net_connection_manager_pruned_peers_stay_disconnected", "p2p::connection_manager::rust_connection_manager_pruned_peers_stay_disconnected"]
-
-A node started with `--connection-manager-low-water`, `--connection-manager-high-water` and `--connection-manager-grace-period-ms` that gets more connections than its high-water mark closes its oldest peers outside the grace period until it is back at low water. For the 10 seconds after that trim (go-libp2p connmgr's silence period) the node runs no other trim. For the 10 seconds after any peer's last connection closes, by a trim, a restart, a network blip or `client p2p disconnect`, neither end's Kademlia dials the other: the far end of a trim sees only a remote close, so it holds on every close. With nothing else asking for a connection, the pruned peers stay out of `client p2p active-peers` and the peers it kept stay in it, so a node at high water settles instead of pruning and reconnecting. Only Kademlia's dials are held: an explicit `client p2p connect`, a replicator push or a Bitswap fetch that needs a pruned peer still reconnects to it, and a Kademlia dial that finds such a dial already in flight waits for it.
-
 # `go.net.subscribe.collection_list`: Listing collection subscriptions
 
 - **Parents:** ["go.net.subscribe"]
@@ -287,6 +280,34 @@ Listing P2P collections returns nothing until some are added, then exactly the a
 
 After an explicit disconnect, background retries and incoming connections do not reconnect that peer until an explicit local dial clears the disconnect marker.
 A refused connection that was never announced does not emit a peer-disconnected event.
+
+# `defra.net.peers.sticky_disconnect.pinc_both_sides`: Over pinc, neither side dials back
+
+- **Parents:** ["defra.net.peers.sticky_disconnect"]
+- **Scenarios:** ["net::pinc_sticky_disconnect::a_disconnected_peer_is_not_dialed_back_from_either_side"]
+
+Over pinc, after node A runs `DisconnectPeers` for node B, neither node dials the other again through peer exchange: when a third node hands A a peer list naming B, or B a list naming A, the two stay disconnected. A dial decided before the disconnect that lands after it does not reconnect them either. Each node keeps at most 4096 peers it disconnected and 4096 peers that disconnected it; past that the oldest leaves its set, is dialed and admitted again, and the node's sync status counts it.
+
+# `defra.net.peers.sticky_disconnect.pinc_inbound_refused`: Over pinc, the disconnected peer cannot connect back
+
+- **Parents:** ["defra.net.peers.sticky_disconnect"]
+- **Scenarios:** ["net::pinc_sticky_disconnect::a_disconnected_peer_cannot_connect_back"]
+
+Over pinc, after node A runs `DisconnectPeers` for node B, A refuses every connection from B, B's `ConnectPeers` to A included, which fails with `failed to connect: transport error: dial: connection closed: the peer closed during the handshake`, until A itself lifts the disconnect or, past 4096 later disconnects, B leaves A's set. A's active peers do not list B meanwhile.
+
+# `defra.net.peers.sticky_disconnect.pinc_lift`: Over pinc, an explicit connect or a replicator lifts the disconnect
+
+- **Parents:** ["defra.net.peers.sticky_disconnect"]
+- **Scenarios:** ["net::pinc_sticky_disconnect::an_explicit_connect_lifts_a_disconnect", "net::pinc_sticky_disconnect::a_replicator_lifts_a_disconnect"]
+
+Over pinc, after node A runs `DisconnectPeers` for node B, A's `ConnectPeers` to B, or A's `AddReplicator` naming B, connects the two again and lifts the disconnect on both sides: each lists the other as an active peer, and a document A creates afterwards reaches B through the replicator. The end of the link A hung up on, seen by B only after A connected again, does not keep A away from B. A replicator retry, a management request and peer exchange do not lift it.
+
+# `defra.net.peers.sticky_disconnect.pinc_drop_quiets_nothing`: Over pinc, a dropped link is dialed again
+
+- **Parents:** ["defra.net.peers.sticky_disconnect"]
+- **Scenarios:** ["net::pinc_sticky_disconnect::a_restarted_peer_is_dialed_back"]
+
+Over pinc, only `DisconnectPeers` keeps a peer away. When a link ends any other way (the peer restarts, stops or times out), peer exchange dials the peer again as soon as a list names it. A restart forgets every disconnect the restarted node ran.
 
 # `defra.replicator_filter`: A replicator that pushes only matching documents
 
