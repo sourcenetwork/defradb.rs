@@ -151,3 +151,22 @@ fn a_concurrent_add_and_remove_of_one_element_converge() {
     actions.extend(both_read(json!(["a"])));
     run(integration_test::scenario_id!(), actions);
 }
+
+/// A replacement stamps every element it names, one already present too, so
+/// it wins against an older concurrent remove of that element: db1's
+/// replacement sits a block above db0's remove. One that names exactly the
+/// set it reads still writes.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.merge")]
+fn a_replacement_wins_against_an_older_remove_of_an_element_it_keeps() {
+    let mut actions = shared_document();
+    actions.extend([
+        update("db0", r#"remove: {tags: ["a"]}"#),
+        update("db1", r#"add: {tags: ["b"]}"#),
+        update("db1", r#"tags: ["a", "b"]"#),
+        replicate("db0", "db1"),
+        replicate("db1", "db0"),
+    ]);
+    actions.extend(both_read(json!(["a", "b"])));
+    run(integration_test::scenario_id!(), actions);
+}

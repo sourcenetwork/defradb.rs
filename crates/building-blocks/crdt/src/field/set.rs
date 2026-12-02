@@ -430,6 +430,8 @@ impl SetField {
         let mut add = Vec::new();
         let mut remove = Vec::new();
         match op {
+            // A replacement stamps every element it names, present ones too,
+            // so it wins against an older concurrent remove of one of them.
             FieldOp::Set(value) => {
                 let next = elements_from_value(field, value)?;
                 let current_keys: BTreeMap<_, _> = current
@@ -440,12 +442,7 @@ impl SetField {
                     .iter()
                     .map(|element| Ok((element.key()?, element.clone())))
                     .collect::<Result<_, FieldCrdtError>>()?;
-                add.extend(
-                    next_keys
-                        .iter()
-                        .filter(|(key, _)| !current_keys.contains_key(*key))
-                        .map(|(_, element)| element.clone()),
-                );
+                add.extend(next_keys.values().cloned());
                 remove.extend(
                     current_keys
                         .iter()

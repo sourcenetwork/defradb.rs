@@ -11,8 +11,10 @@ operation's winner.
 
 This file proves the algebra of that join and the one-element update:
 commutativity, associativity, idempotence, and that another element is left
-alone. The temporal story, including add/remove tombstones and delivery order,
-is `proofs/tla/SetCrdt.tla`.
+alone. The temporal story, including add/remove tombstones, delivery order and
+a full replacement (one operation that adds every element it names and removes
+the visible ones it omits), is `proofs/tla/SetCrdt.tla`; this file does not
+model a replacement.
 
 Rust anchors: `crates/building-blocks/crdt/src/field/set.rs`
 `SetField::merge`, `SetField::effect`, `SetField::materialize`.

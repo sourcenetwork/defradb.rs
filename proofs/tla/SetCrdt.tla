@@ -13,6 +13,7 @@
 \*   * an operation on one element changes another element;
 \*   * the losing operation of a same-element race decides the value;
 \*   * deleting the removal record lets an older add reappear.
+\*   * a replacement loses an element it names to an older remove.
 \*
 \* Code this models (defradb.rs):
 \*   crates/building-blocks/crdt/src/field/set.rs SetField::write_data,
@@ -32,8 +33,9 @@
 \*   Id           SetField::op_id, the derived operation ID
 \*   PresentFlags SetWinner::present; false is a removal tombstone
 \*   Replace      SetField::operation for FieldOp::Set: a full replacement
-\*                adds the named elements not visible and removes the visible
-\*                elements it omits, against the writer's own state
+\*                is one operation that adds every element it names, present
+\*                ones too, and removes the visible elements it omits, against
+\*                the writer's own state
 \*   Apply        SetField::effect: only named elements change, and the
 \*                per-element winner is max by (priority, id)
 \*   Visible      SetField::materialize: the present elements
@@ -50,8 +52,10 @@ CONSTANTS
   ComparePriority,\* TRUE: a higher priority wins an element
   CompareId,      \* TRUE: an equal-priority race is won by the higher ID
   KeepTombstone,  \* TRUE: a winning removal remains as a not-present winner
-  PerElement,     \* TRUE: an operation changes only the element it names
-  ReplaceRemoves  \* TRUE: a replacement removes the visible elements it omits
+  PerElement,     \* TRUE: an operation changes only the elements it names
+  ReplaceRemoves, \* TRUE: a replacement removes the visible elements it omits
+  ReplaceStamps   \* TRUE: a replacement adds every element it names, visible
+                  \* ones too; FALSE adds only the ones not visible
 
 ASSUME Peers # {}
 ASSUME Elements # {}
@@ -61,15 +65,17 @@ ASSUME CompareId \in BOOLEAN
 ASSUME KeepTombstone \in BOOLEAN
 ASSUME PerElement \in BOOLEAN
 ASSUME ReplaceRemoves \in BOOLEAN
+ASSUME ReplaceStamps \in BOOLEAN
 
 VARIABLES
-  ops,    \* op id -> its author, element, present flag, priority and id
-  nops,   \* how many operation IDs may still be used
-  known,  \* peer -> the operation IDs it has applied
-  state,  \* peer -> element -> the winning stamp
-  replaced \* peer -> the set its last step replaced the field with, or {"none"}
+  ops,     \* op id -> its author, element changes, priority and id
+  nops,    \* how many operation IDs have been used
+  known,   \* peer -> the operation IDs it has applied
+  state,   \* peer -> element -> the winning stamp
+  replaced,\* peer -> the set its last step replaced the field with, or {"none"}
+  replacements \* every replacement written: its target, priority and id
 
-vars == <<ops, nops, known, state, replaced>>
+vars == <<ops, nops, known, state, replaced, replacements>>
 
 \* The marker for a peer whose last step was not a replacement.
 NoReplace == {"none"}
@@ -90,96 +96,79 @@ Wins(a, b) ==
 \* Pick the winning stamp for one element.
 Pick(a, b) == IF Wins(a, b) THEN a ELSE b
 
-\* The stamp an operation carries.
-StampOf(operation) ==
+\* The elements an operation names.
+Named(operation) == {c[1] : c \in operation.changes}
+
+\* The stamp an operation carries for an element it names.
+StampOf(operation, e) ==
   [priority |-> operation.priority,
    id       |-> operation.id,
-   present  |-> operation.present]
+   present  |-> (CHOOSE c \in operation.changes : c[1] = e)[2]]
 
 \* Apply one operation to one peer's element stamps.
 ApplyOp(peerState, operation) ==
-  LET incoming  == StampOf(operation)
-      old       == peerState[operation.element]
-      winner    == Pick(incoming, old)
-      kept      == IF KeepTombstone \/ winner.present THEN winner ELSE Absent
-  IN  IF PerElement
-        THEN [peerState EXCEPT ![operation.element] = kept]
-        ELSE [e \in Elements |->
-                IF e = operation.element THEN kept ELSE Absent]
+  [e \in Elements |->
+     IF e \in Named(operation)
+       THEN LET winner == Pick(StampOf(operation, e), peerState[e])
+            IN IF KeepTombstone \/ winner.present THEN winner ELSE Absent
+       ELSE IF PerElement THEN peerState[e] ELSE Absent]
 
 \* Apply an existing operation to one peer.
 Apply(peer, opId) == [state EXCEPT ![peer] = ApplyOp(state[peer], ops[opId])]
 
-\* An operation about to be written by a peer.
-NewOperation(peer, element, present) ==
-  LET id == nops + 1
-  IN [author   |-> peer,
-      element  |-> element,
-      present  |-> present,
-      priority |-> Cardinality(known[peer]) + 1,
-      id       |-> id]
+\* The priority of a peer's next block: above every operation it has, as a
+\* block's height is above its parents'.
+NextPriority(peer) ==
+  1 + (IF known[peer] = {} THEN 0
+       ELSE CHOOSE p \in {ops[i].priority : i \in known[peer]} :
+              \A i \in known[peer] : ops[i].priority <= p)
 
-\* A peer writes an add or remove and applies it to itself.
+\* A peer writes one operation with the given element changes and applies it.
+Commit(peer, changes) ==
+  LET id == nops + 1
+      operation == [author   |-> peer,
+                    changes  |-> changes,
+                    priority |-> NextPriority(peer),
+                    id       |-> id]
+  IN /\ ops' = Append(ops, operation)
+     /\ nops' = id
+     /\ known' = [known EXCEPT ![peer] = known[peer] \cup {id}]
+     /\ state' = [state EXCEPT ![peer] = ApplyOp(state[peer], operation)]
+
+\* A peer adds or removes one element.
 Write(peer, element, present) ==
   /\ nops < MaxOps
-  /\ LET operation == NewOperation(peer, element, present)
-         id == operation.id
-     IN /\ ops' = Append(ops, operation)
-        /\ nops' = id
-        /\ known' = [known EXCEPT ![peer] = known[peer] \cup {id}]
-        /\ state' = [state EXCEPT ![peer] = ApplyOp(state[peer], operation)]
-        /\ replaced' = [replaced EXCEPT ![peer] = NoReplace]
+  /\ Commit(peer, {<<element, present>>})
+  /\ replaced' = [replaced EXCEPT ![peer] = NoReplace]
+  /\ UNCHANGED replacements
 
 \* The elements a peer reads as present.
 VisibleAt(peerState) == {e \in Elements : peerState[e].present}
 
-\* Apply a sequence of operations to one peer's stamps, first to last.
-RECURSIVE ApplyAll(_, _)
-ApplyAll(peerState, sequence) ==
-  IF sequence = <<>> THEN peerState
-  ELSE ApplyAll(ApplyOp(peerState, Head(sequence)), Tail(sequence))
-
 \* The element changes a replacement with `target` makes on a peer's state:
-\* add each named element not visible, and remove each visible element it
-\* omits (the RED drops the removals).
+\* add each named element (the RED skips the visible ones), and remove each
+\* visible element it omits (the RED drops the removals).
 Changes(peerState, target) ==
-  {<<e, TRUE>> : e \in target \ VisibleAt(peerState)} \cup
+  {<<e, TRUE>> : e \in (IF ReplaceStamps THEN target
+                        ELSE target \ VisibleAt(peerState))} \cup
   (IF ReplaceRemoves
      THEN {<<e, FALSE>> : e \in VisibleAt(peerState) \ target}
      ELSE {})
 
-\* Lists a finite set of element changes in some order.
-RECURSIVE AsSeq(_)
-AsSeq(set) ==
-  IF set = {} THEN <<>>
-  ELSE LET c == CHOOSE x \in set : TRUE IN <<c>> \o AsSeq(set \ {c})
-
 \* A peer replaces the whole set with `target`: one block, so every change
-\* takes the block's priority; each gets its own ID, which only ever breaks a
-\* tie on its own element.
+\* takes the block's priority and operation ID.
 Replace(peer, target) ==
-  LET changes  == AsSeq(Changes(state[peer], target))
-      count    == Len(changes)
-      priority == Cardinality(known[peer]) + 1
-      newOps   == [i \in 1..count |->
-                     [author   |-> peer,
-                      element  |-> changes[i][1],
-                      present  |-> changes[i][2],
-                      priority |-> priority,
-                      id       |-> nops + i]]
-  IN /\ count > 0
-     /\ nops + count <= MaxOps
-     /\ ops' = ops \o newOps
-     /\ nops' = nops + count
-     /\ known' = [known EXCEPT ![peer] = known[peer] \cup {nops + i : i \in 1..count}]
-     /\ state' = [state EXCEPT ![peer] = ApplyAll(state[peer], newOps)]
-     /\ replaced' = [replaced EXCEPT ![peer] = target]
+  /\ nops < MaxOps
+  /\ Commit(peer, Changes(state[peer], target))
+  /\ replaced' = [replaced EXCEPT ![peer] = target]
+  /\ replacements' = replacements \cup
+       {[target |-> target, priority |-> NextPriority(peer), id |-> nops + 1]}
 
 \* A peer receives an operation once.
 Deliver(peer, id) ==
   /\ id \in DOMAIN ops
   /\ id \notin known[peer]
-  /\ UNCHANGED <<ops, nops>>
+  /\ UNCHANGED <<ops, nops, replacements>>
   /\ known' = [known EXCEPT ![peer] = known[peer] \cup {id}]
   /\ state' = Apply(peer, id)
   /\ replaced' = [replaced EXCEPT ![peer] = NoReplace]
@@ -190,6 +179,7 @@ Init ==
   /\ known = [peer \in Peers |-> {}]
   /\ state = [peer \in Peers |-> [element \in Elements |-> Absent]]
   /\ replaced = [peer \in Peers |-> NoReplace]
+  /\ replacements = {}
 
 Next ==
   \/ \E peer \in Peers, element \in Elements, present \in BOOLEAN :
@@ -199,22 +189,21 @@ Next ==
 
 Spec == Init /\ [][Next]_vars
 
-\* The operations a peer has applied and that name e.
-OpsFor(peer, e) ==
-  {ops[opId] : opId \in {knownOp \in known[peer] : ops[knownOp].element = e}}
+\* The stamps for e of the operations a peer has applied that name e.
+StampsFor(peer, e) ==
+  {StampOf(ops[i], e) : i \in {k \in known[peer] : e \in Named(ops[k])}}
 
-\* The operation the design says should win for e at peer.
+\* Whether stamp a is later than stamp b: higher priority, then higher ID.
+Later(a, b) ==
+  a.priority > b.priority \/ (a.priority = b.priority /\ a.id > b.id)
+
+\* The stamp the design says should win for e at peer.
 Best(peer, e) ==
-  LET candidates == OpsFor(peer, e)
+  LET candidates == StampsFor(peer, e)
   IN IF candidates = {}
        THEN Absent
-       ELSE CHOOSE operation \in candidates :
-              \A other \in candidates :
-                IF operation.priority > other.priority
-                  THEN TRUE
-                  ELSE IF operation.priority < other.priority
-                    THEN FALSE
-                    ELSE operation.id >= other.id
+       ELSE CHOOSE stamp \in candidates :
+              \A other \in candidates : stamp = other \/ Later(stamp, other)
 
 \* Everything has the declared type.
 TypeOK ==
@@ -243,6 +232,15 @@ INV_DisjointKept ==
 INV_ReplaceReadsTarget ==
   \A peer \in Peers :
     replaced[peer] # NoReplace => VisibleAt(state[peer]) = replaced[peer]
+
+\* A replacement counts as an add of every element it names: wherever it has
+\* landed, a named element is absent only when an operation later than the
+\* replacement removed it.
+INV_ReplaceNamedWins ==
+  \A r \in replacements, peer \in Peers :
+    r.id \in known[peer] =>
+      \A e \in r.target :
+        state[peer][e].present \/ Later(state[peer][e], r)
 
 \* A removal wins only when its stamp is the element's highest.
 INV_RemovalWins ==

@@ -209,6 +209,65 @@ fn set_add_remove_and_readd_follow_their_own_operations() {
     assert_eq!(readd.value, array(&["a", "b"]));
 }
 
+/// A replacement stamps every element it names, including one already
+/// present, so it wins against an older concurrent remove of that element.
+#[test]
+fn a_replacement_wins_against_an_older_remove_of_an_element_it_keeps() {
+    use crdt::field::tagged::{land, local_write};
+    let field = field(FieldKind::string_array(), CType::Set);
+    let set = crdt(CType::Set);
+    let tagged = set.tagged().unwrap();
+    let array = |values: &[&str]| {
+        NormalValue::StringArray(values.iter().map(|value| (*value).into()).collect())
+    };
+    let first = local_write(
+        tagged,
+        &field,
+        None,
+        &FieldOp::Set(array(&["a"])),
+        1,
+        &[],
+        0,
+    )
+    .unwrap();
+    let root = land(tagged, None, first.operand).unwrap();
+    let remove = local_write(
+        tagged,
+        &field,
+        Some(&root),
+        &FieldOp::Remove(array(&["a"])),
+        2,
+        &[vec![0]],
+        1,
+    )
+    .unwrap();
+    let replace = local_write(
+        tagged,
+        &field,
+        Some(&root),
+        &FieldOp::Set(array(&["a", "b"])),
+        3,
+        &[vec![0]],
+        2,
+    )
+    .unwrap();
+    let remove_then_replace = land(
+        tagged,
+        Some(&land(tagged, Some(&root), remove.operand.clone()).unwrap()),
+        replace.operand.clone(),
+    )
+    .unwrap();
+    let replace_then_remove = land(
+        tagged,
+        Some(&land(tagged, Some(&root), replace.operand).unwrap()),
+        remove.operand,
+    )
+    .unwrap();
+    for state in [&remove_then_replace, &replace_then_remove] {
+        assert_eq!(set.materialize(state.part()), Some(array(&["a", "b"])));
+    }
+}
+
 #[test]
 fn only_the_positive_counter_refuses_a_negative_value() {
     let negative = |ctype, creating| crdt(ctype).op(NormalValue::Int(-1), creating);
