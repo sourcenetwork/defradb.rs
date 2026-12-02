@@ -147,3 +147,52 @@ fn a_backups_refusal_is_not_asked_again_until_a_switch() {
         "transport: vera_sendNativeTx: the embedded Vera node is a backup and takes no submission"
     );
 }
+
+#[derive(Clone)]
+struct Node(bool);
+
+impl crate::sent::Stops for Node {
+    fn stopped(&self) -> bool {
+        self.0
+    }
+}
+
+#[test]
+fn an_ask_after_a_switch_is_answered_as_the_stopped_node_that_took_the_submission() {
+    let sent = Sent::new();
+    sent.record("0x01", &Node(true));
+    let asked = receipt(&sent, "0x01", Ok(Value::Null)).map_err(client_error);
+    let error = asked.expect_err("the node that took it stopped");
+    assert!(!error.retryable());
+    assert_eq!(
+        error.to_string(),
+        "transport: vera_getReceiptProof: the embedded Vera node has stopped"
+    );
+}
+
+#[test]
+fn an_ask_answered_by_the_node_that_took_the_submission_waits_on() {
+    let sent = Sent::new();
+    sent.record("0x01", &Node(false));
+    assert_eq!(
+        receipt(&sent, "0x01", Ok(Value::Null)).unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        receipt(&sent, "0x02", Ok(Value::Null)).unwrap(),
+        Value::Null
+    );
+}
+
+#[test]
+fn a_receipt_the_new_node_holds_is_returned_though_the_old_node_stopped() {
+    let sent = Sent::new();
+    sent.record("0x01", &Node(true));
+    let found = serde_json::json!({ "revision": { "height": 3 } });
+    assert_eq!(receipt(&sent, "0x01", Ok(found.clone())).unwrap(), found);
+    assert_eq!(
+        receipt(&sent, "0x01", Ok(Value::Null)).unwrap(),
+        Value::Null,
+        "the record let go of it with its receipt"
+    );
+}

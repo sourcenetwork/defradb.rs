@@ -5,6 +5,8 @@ use std::sync::Arc;
 use regolith::sync::Atom;
 use vera_jsonrpc::LocalRpc;
 
+use crate::sent::Sent;
+
 /// The method table of one node, until that node's host lets go of it.
 ///
 /// The table keeps the node's state alive, and with it the lock on the
@@ -13,29 +15,46 @@ use vera_jsonrpc::LocalRpc;
 /// it then refuses its calls, and the directory is free for the next node.
 /// A closed link stays closed: a switch that ends after the close does not
 /// open it again (proofs/tla/EmbeddedVeraSwitch.tla, LinkShuts).
+///
+/// The link also keeps the node each submission went to ([`Sent`]), for
+/// every transport sharing it: a node a switch replaced is no longer the
+/// one the link reaches.
 #[derive(Clone)]
-pub(crate) struct Link(Arc<Atom<Option<LocalRpc>>>);
+pub(crate) struct Link {
+    rpc: Arc<Atom<Option<LocalRpc>>>,
+    sent: Arc<Sent>,
+}
 
 impl Link {
     pub(crate) fn new(rpc: LocalRpc) -> Self {
-        Self(Arc::new(Atom::new(Some(rpc))))
+        Self {
+            rpc: Arc::new(Atom::new(Some(rpc))),
+            sent: Arc::new(Sent::new()),
+        }
     }
 
     /// The method table, unless the link is closed.
     pub(crate) fn rpc(&self) -> Option<LocalRpc> {
-        self.0.load_clone()
+        self.rpc.load_clone()
+    }
+
+    /// The node each submission sent through the link went to.
+    pub(crate) fn sent(&self) -> &Sent {
+        &self.sent
     }
 
     /// Points every transport sharing the link at `rpc`, the method table of
     /// the node that replaced this one, unless the link is closed.
     #[cfg(feature = "node")]
     pub(crate) fn open(&self, rpc: &LocalRpc) {
-        self.0.rcu(|current| current.as_ref().map(|_| rpc.clone()));
+        self.rpc
+            .rcu(|current| current.as_ref().map(|_| rpc.clone()));
     }
 
     #[cfg(feature = "node")]
     pub(crate) fn close(&self) {
-        self.0.store(None);
+        self.rpc.store(None);
+        self.sent.clear();
     }
 }
 

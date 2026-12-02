@@ -39,6 +39,15 @@ const BACKUP_CREATE: Duration = Duration::from_secs(5);
 /// How a submission says that a switch stopped the Vera node under it.
 const STOPPED: &str = "the embedded Vera node has stopped";
 
+/// The laptop's wait between two asks for a receipt when no header comes:
+/// longer than any run lasts, so the laptop asks again only at a header.
+/// The handover holds the laptop's blocks, so the registration in flight is
+/// asked for again only at the phone's first block after the switch, which
+/// the laptop's new node serves: never in the moment of the follow when no
+/// node is behind the link. Its wait still ends, because the node it is
+/// sent to has stopped.
+const ASKS_APART: Duration = Duration::from_secs(24 * 60 * 60);
+
 pub(super) fn free_address() -> SocketAddr {
     std::net::TcpListener::bind("127.0.0.1:0")
         .and_then(|listener| listener.local_addr())
@@ -80,6 +89,16 @@ pub(super) async fn device(
     listen: SocketAddr,
     device: EmbeddedVeraDevice,
 ) -> Node {
+    tuned(directory, actor, listen, device, vera::AcpTuning::default()).await
+}
+
+async fn tuned(
+    directory: &Path,
+    actor: u8,
+    listen: SocketAddr,
+    device: EmbeddedVeraDevice,
+    tuning: vera::AcpTuning,
+) -> Node {
     let keyring: Arc<dyn keyring::Keyring> = Arc::new(
         keyring::FileKeyring::open(directory.join("keys"), b"test-password").expect("keyring"),
     );
@@ -95,7 +114,7 @@ pub(super) async fn device(
             rpc_listen: None,
             worker_dir: directory.join("worker"),
             keyring,
-            tuning: vera::AcpTuning::default(),
+            tuning,
         })
         .build()
         .await
@@ -203,11 +222,15 @@ fn two_devices_switch_the_active_role_and_settle_what_the_backup_owed() {
             switching: paired.switching(),
         };
 
-        let laptop = device(
+        let laptop = tuned(
             directories[0].path(),
             42,
             laptop_device.listen,
             held(&deployment, &laptop_device),
+            vera::AcpTuning {
+                receipt_fallback: ASKS_APART,
+                ..vera::AcpTuning::default()
+            },
         )
         .await;
         let phone = device(
