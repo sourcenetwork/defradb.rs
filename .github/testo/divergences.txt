@@ -161,3 +161,13 @@ testo explain::execute::vector_index_fetches::ivfflat_search_counts_its_reads
 testo explain::execute::vector_index_fetches::ivfpq_search_counts_its_reads
 testo explain::execute::vector_index_fetches::ssg_search_counts_its_reads
 testo explain::execute::vector_index_fetches::diskann_search_counts_its_reads
+# Go's NAC policy has only owner and admin, so it cannot grant `patch-collection` or `set-migration` alone, and it checks
+# NAC outside an explicit transaction. Rust decides a definition change's permission at the transaction's snapshot, so a
+# revocation committed after the transaction began makes its commit conflict.
+testo txn::patch_collection_scope::txn_patch_collection_after_permission_revocation_conflicts
+testo txn::definition_nac_scope::txn_add_collection_after_permission_revocation_conflicts
+testo txn::definition_nac_scope::txn_set_active_collection_version_after_permission_revocation_conflicts
+testo txn::definition_nac_scope::txn_set_migration_after_permission_revocation_conflicts
+# A collection patch in a transaction is validated against every definition, so Rust fails its commit when another
+# definition change committed first; Go commits both.
+testo txn::patch_collection_scope::txn_patch_collection_conflicts_with_another_definition_committed_first
