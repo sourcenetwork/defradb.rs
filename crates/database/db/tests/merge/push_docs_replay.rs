@@ -463,10 +463,21 @@ fn a_live_acknowledgement_is_not_recreated_by_a_stale_replay() {
             .await
             .unwrap()
             .expect("live head registered");
-        peerstore
-            .complete_retry_scope(peer.as_str(), "doc", "notes", false, live_generation, &[])
-            .await
-            .unwrap();
+        let live_heads = vec!["bafy-live-head".to_owned()];
+        assert!(
+            peerstore
+                .complete_retry_scope(
+                    peer.as_str(),
+                    "doc",
+                    "notes",
+                    false,
+                    live_generation,
+                    &live_heads,
+                )
+                .await
+                .unwrap(),
+            "the live push completes its own marker"
+        );
 
         persist_owned_replay_failures(
             &peerstore,
@@ -488,6 +499,14 @@ fn a_live_acknowledgement_is_not_recreated_by_a_stale_replay() {
                 .unwrap()
                 .is_empty(),
             "the acknowledged live push must not be deferred again"
+        );
+        assert_eq!(
+            peerstore
+                .acknowledged_heads(peer.as_str(), "doc", false)
+                .await
+                .unwrap(),
+            Some(live_heads),
+            "the stale replay keeps the live push's acknowledgement"
         );
         let saved = peerstore
             .get_replicator(peer.as_str())
@@ -650,7 +669,7 @@ fn a_live_write_overlapping_initial_replay_is_not_deferred_after_ack() {
             None,
             &peer,
             &[COLLECTION.to_owned()],
-            &p2p::ReplicationFilters::new(),
+            &info,
             db::merge::PushExistingDocsSeOptions::default(),
             ReplayPushConfig {
                 install_incarnation: Some(incarnation),
