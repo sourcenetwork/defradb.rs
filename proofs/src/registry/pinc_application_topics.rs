@@ -6,12 +6,12 @@ pub(super) const CRATES: &str = "defra-pinc, defra-p2p-adapter, defra-node";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "pinc application topics",
-        name: "INV_OnlyListed / INV_NotAcceptedWhileRevoked / INV_OnlySubscribed / INV_QueueBounded: an application message is accepted only from a publisher the subscription's allow-list names and pinc has not revoked, only for a subscriber, into a bounded queue",
+        name: "INV_OnlyListed / INV_NotAcceptedWhileRevoked / INV_OnlySubscribed / INV_QueueBounded / INV_ClosedHoldsNone: pinc accepts an application message only from a publisher it has not revoked, and the router queues it only for a subscription to its topic whose own allow-list names the publisher, into that subscription's bounded queue; a node that shut down holds no subscription",
         axis: Tla,
-        anchor: "crates/surfaces/p2p-adapter/src/pinc_peer/application_topics.rs ApplicationTopics::subscribe, ApplicationTopics::publish, ApplicationTopics::route, deliver, ApplicationTopicSubscription::recv; crates/database/pinc/src/transport.rs PincTransport::deny_peer, PincTransport::publish_raw, PincTransport::subscribe_raw",
-        model_ref: "MC_PincApplicationTopics_{Green,Red_NoRevocation,Red_NoAllowList,Red_NoSubscription,Red_UnboundedQueue}.cfg",
+        anchor: "crates/surfaces/p2p-adapter/src/pinc_peer/application_topics.rs ApplicationTopics::subscribe, ApplicationTopics::publish, ApplicationTopics::route, deliver, ApplicationTopicSubscription::recv, ApplicationTopics::close, Registration; crates/entry-points/defra-node/src/lib.rs Node::shutdown; crates/database/pinc/src/transport.rs PincTransport::deny_peer, PincTransport::publish_raw, PincTransport::subscribe_raw",
+        model_ref: "MC_PincApplicationTopics_{Green,Red_NoRevocation,Red_NoAllowList,Red_NoSubscription,Red_UnboundedQueue,Red_CloseKeepsSubscribers}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/surfaces/p2p-adapter/src/pinc_peer/application_topics_tests.rs a_publisher_off_the_allow_list_is_refused_and_counted, a_full_subscription_drops_further_messages_and_counts_them, concurrent_deliveries_each_reach_the_subscriber; tools/integration-test/tests/testo/net/application_topics.rs a_peer_off_the_allow_list_is_refused_and_counted",
+        bound_by: "crates/surfaces/p2p-adapter/src/pinc_peer/application_topics_tests.rs a_publisher_off_the_allow_list_is_refused_and_counted, a_full_subscription_drops_further_messages_and_counts_them, concurrent_deliveries_each_reach_the_subscriber, closing_the_registry_ends_a_subscription_after_what_it_holds, dropping_the_handle_leaves_the_registry; tools/integration-test/tests/testo/net/application_topics.rs a_peer_off_the_allow_list_is_refused_and_counted, a_held_subscription_ends_when_its_node_shuts_down",
     },
     Property {
         family: "pinc application topics",
