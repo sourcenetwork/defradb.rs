@@ -85,10 +85,7 @@ pub use rest::{
     RestOperationsImpl, RestResult,
 };
 pub use runner::{DocFetcher, FetchByIdsResult, NacChecker, QueryRunner, SeQueryTransport};
-pub use sdl_parse::{
-    parse_sdl, parse_sdl_with_known_collections,
-    parse_sdl_with_known_collections_and_embedding_defaults,
-};
+pub use sdl_parse::{parse_sdl, parse_sdl_with_known_collections};
 pub use select_convert::select_to_go_json;
 pub use txn::{
     txn_job, NoOpTransactionRegistry, SharedTurn, TransactionContext, TransactionGuard,

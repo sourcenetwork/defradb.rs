@@ -1500,16 +1500,53 @@ fn embedding_field_provider_overrides_shared_model_before_url_inference() {
     "#;
 
     let collections = SdlParser::new(sdl).parse().unwrap();
-    let embedding = &collections[0].vector_embeddings[0];
-
-    assert_eq!(embedding.provider, "openai");
-    assert_eq!(embedding.model, "nomic-embed-text");
-    assert_eq!(embedding.url, "https://api.openai.com/v1");
+    // Only what the SDL states is stored.
+    let stored = &collections[0].vector_embeddings[0];
+    assert_eq!(
+        (
+            stored.provider.as_str(),
+            stored.model.as_str(),
+            stored.url.as_str()
+        ),
+        ("openai", "", "")
+    );
     assert_eq!(
         collections[0].vector_embedding_defaults.model,
         "nomic-embed-text"
     );
     assert_eq!(collections[0].vector_embedding_defaults.url, "");
+
+    // A write resolves it through the collection's defaults.
+    let resolved = schema::with_resolved_embeddings(
+        &collections[0],
+        &schema::VectorEmbeddingDefaults::default(),
+    );
+    let embedding = &resolved.vector_embeddings[0];
+    assert_eq!(embedding.provider, "openai");
+    assert_eq!(embedding.model, "nomic-embed-text");
+    assert_eq!(embedding.url, "https://api.openai.com/v1");
+}
+
+#[test]
+fn node_defaults_do_not_change_the_stored_collection() {
+    let sdl = r#"
+        type Document {
+            content: String
+            content_v: [Float32!] @embedding(fields: ["content"])
+        }
+    "#;
+    let collections = SdlParser::new(sdl).parse().unwrap();
+    let stored = &collections[0].vector_embeddings[0];
+    assert_eq!((stored.provider.as_str(), stored.model.as_str()), ("", ""));
+
+    let model_a = schema::VectorEmbeddingDefaults {
+        provider: "openai".into(),
+        model: "model-a".into(),
+        url: String::new(),
+    };
+    let resolved = schema::with_resolved_embeddings(&collections[0], &model_a);
+    assert_eq!(resolved.vector_embeddings[0].model, "model-a");
+    assert_eq!(resolved.version_id, collections[0].version_id);
 }
 
 #[test]

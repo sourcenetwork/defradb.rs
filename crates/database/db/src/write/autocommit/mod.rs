@@ -315,7 +315,7 @@ impl<S: Store + 'static> DocMutator for AutoCommitMutator<S> {
         crate::search::embedding::prepared_embedding_request(
             embedding,
             doc,
-            &self.db.options().embedding_config(),
+            &self.db.options().embedding_config_for(collection.schema()),
         )
         .map(Some)
         .map_err(query::error::QueryError::execution)
@@ -368,7 +368,7 @@ impl<S: Store + 'static> DocMutator for AutoCommitMutator<S> {
             self.db.remote_inputs().embeddings(),
             &collection.schema().vector_embeddings,
             &docs,
-            &self.db.options().embedding_config(),
+            &self.db.options().embedding_config_for(collection.schema()),
         )
         .await;
         query::mutator::prepare_each(self, context, collection_name, docs).await

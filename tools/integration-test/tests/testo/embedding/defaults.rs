@@ -1,7 +1,8 @@
 use integration_test::actions::{
-    AddCollection, AddDoc, GetCollections, NewNode, NodeEmbedding, Request,
+    AddCollection, AddDoc, GetCollections, NewNode, NodeEmbedding, PatchCollection, Request,
 };
 use integration_test::m;
+use integration_test::scenario::{captures, Common};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
@@ -140,12 +141,21 @@ fn a_field_overrides_its_nodes_settings() {
 }
 
 #[test]
-#[mantra_macros::req_test("defra.embedding.defaults.inference")]
-fn a_provider_supplies_its_url() {
+#[mantra_macros::req_test("defra.embedding.defaults.stored")]
+fn a_collection_stores_only_the_values_its_sdl_states() {
     TestCase {
         id: integration_test::scenario_id!(),
         client_types: Some(RUST_CLIENTS),
         actions: vec![
+            NewNode {
+                embedding: Some(Box::new(NodeEmbedding {
+                    provider: Some("openai".into()),
+                    model: Some("text-embedding-3-small".into()),
+                    url: Some("https://api.openai.com/v1".into()),
+                })),
+                ..Default::default()
+            }
+            .into(),
             AddCollection {
                 sdl: r#"
                     type Article @embedding(provider: "openai", model: "text-embedding-3-small") {
@@ -161,11 +171,15 @@ fn a_provider_supplies_its_url() {
                 expected_data: json!({
                     "collections": [m::object(json!({
                         "Name": "Article",
-                        "VectorEmbeddings": [m::object(json!({
-                            "FieldName": "title_v",
+                        "VectorEmbeddingDefaults": {
                             "Provider": "openai",
                             "Model": "text-embedding-3-small",
-                            "URL": m::substring("api.openai.com/v1"),
+                        },
+                        "VectorEmbeddings": [m::object(json!({
+                            "FieldName": "title_v",
+                            "Provider": "",
+                            "Model": "",
+                            "URL": "",
                         }))],
                     }))],
                 }),
@@ -181,18 +195,123 @@ fn a_provider_supplies_its_url() {
 #[test]
 #[mantra_macros::req_test("defra.embedding.defaults.inference")]
 fn a_shared_model_supplies_its_provider() {
-    TestCase {
+    // No layer names a provider: the add is accepted, and the write embeds,
+    // only because `nomic-embed-text` names Ollama.
+    generated_vector_length(
+        TestCase {
+            id: integration_test::scenario_id!(),
+            client_types: Some(RUST_CLIENTS),
+            ..Default::default()
+        },
+        r#"
+            type Article @embedding(model: "nomic-embed-text", url: "http://localhost:11434/api") {
+                title: String
+                title_v: [Float32!] @embedding(fields: ["title"])
+            }
+        "#,
+        768,
+    )
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.embedding.defaults.collection")]
+fn a_patch_of_the_collections_defaults_reaches_every_field_without_its_own_value() {
+    let mut test = generated_vector_length(
+        TestCase {
+            id: integration_test::scenario_id!(),
+            client_types: Some(RUST_CLIENTS),
+            ..Default::default()
+        },
+        r#"
+            type Article @embedding(provider: "openai", model: "text-embedding-3-small", url: "https://api.openai.com/v1") {
+                title: String
+                title_v: [Float32!] @embedding(fields: ["title"])
+            }
+        "#,
+        1536,
+    );
+    test.actions.extend([
+        PatchCollection {
+            patch: r#"[{"op":"replace","path":"/Article/VectorEmbeddingDefaults/Model","value":"nomic-embed-text"}]"#.into(),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Article".into(),
+            doc_map: Some(json!({ "title": "Engines" })),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: r#"query { Article(filter: {title: {_eq: "Engines"}}) { title_v } }"#.into(),
+            result_types: Some(json!({ "/Article/0/title_v": "float32Array" })),
+            expected_data: json!({ "Article": [{ "title_v": m::length(768) }] }),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    test.execute();
+}
+
+/// Two nodes, one with each default model.
+fn node_with_model(name: &str, model: &str) -> NewNode {
+    NewNode {
+        embedding: Some(Box::new(NodeEmbedding {
+            provider: Some("openai".into()),
+            model: Some(model.into()),
+            url: Some("https://api.openai.com/v1".into()),
+        })),
+        common: Common {
+            node: Some(name.into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+fn add_article_on(node: &str) -> integration_test::actions::Actions {
+    AddCollection {
+        sdl: r#"
+            type Article {
+                title: String
+                title_v: [Float32!] @embedding(fields: ["title"])
+            }
+        "#
+        .into(),
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn on(node: &str) -> Common {
+    Common {
+        node: Some(node.into()),
+        ..Default::default()
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.embedding.defaults.node")]
+fn two_nodes_with_different_defaults_hold_one_version_and_embed_with_their_own() {
+    let mut test = TestCase {
         id: integration_test::scenario_id!(),
         client_types: Some(RUST_CLIENTS),
         actions: vec![
-            AddCollection {
-                sdl: r#"
-                    type Article @embedding(model: "nomic-embed-text") {
-                        title: String
-                        title_v: [Float32!] @embedding(fields: ["title"])
-                    }
-                "#
-                .into(),
+            node_with_model("db0", "text-embedding-3-small").into(),
+            node_with_model("db1", "nomic-embed-text").into(),
+            add_article_on("db0").into(),
+            add_article_on("db1").into(),
+            GetCollections {
+                expected_data: json!({ "collections": [m::object(json!({ "Name": "Article" }))] }),
+                common: Common {
+                    capture: captures([
+                        ("version", "/collections/0/VersionID"),
+                        ("embeddings", "/collections/0/VectorEmbeddings"),
+                    ]),
+                    ..on("db0")
+                },
                 ..Default::default()
             }
             .into(),
@@ -200,19 +319,36 @@ fn a_shared_model_supplies_its_provider() {
                 expected_data: json!({
                     "collections": [m::object(json!({
                         "Name": "Article",
-                        "VectorEmbeddings": [m::object(json!({
-                            "FieldName": "title_v",
-                            "Provider": "ollama",
-                            "Model": "nomic-embed-text",
-                            "URL": m::substring("localhost:11434/api"),
-                        }))],
-                    }))],
+                        "VersionID": m::r("version"),
+                        "VectorEmbeddings": m::r("embeddings"),
+                    }))]
                 }),
+                common: on("db1"),
                 ..Default::default()
             }
             .into(),
         ],
         ..Default::default()
+    };
+    for (node, length) in [("db0", 1536), ("db1", 768)] {
+        test.actions.extend([
+            AddDoc {
+                collection: "Article".into(),
+                doc_map: Some(json!({ "title": "Rivers" })),
+                common: on(node),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "query { Article { title_v } }".into(),
+                result_types: Some(json!({ "/Article/0/title_v": "float32Array" })),
+                expected_data: json!({ "Article": [{ "title_v": m::length(length) }] }),
+                common: on(node),
+                ..Default::default()
+            }
+            .into(),
+        ]);
     }
-    .execute();
+    test.without_db = true;
+    test.execute();
 }

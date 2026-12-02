@@ -128,11 +128,6 @@ where
             // root_id is runtime storage metadata, absent from the patched JSON.
             if let Some(old_schema) = old_schema {
                 new_schema.root_id = old_schema.root_id;
-                resolve_changed_embedding_defaults(
-                    &mut new_schema,
-                    old_schema,
-                    &self.options().embedding_defaults(),
-                );
             }
             match old_schema {
                 Some(old_schema) if new_schema != *old_schema => {
@@ -179,8 +174,20 @@ where
                 crate::collection::acp::POLICY_IMMUTABLE.to_string(),
             ));
         }
-        schema::definition_validation::validate_collection_changes(&old_versions, &new_versions)
-            .map_err(Error::InvalidPatch)?;
+        // Embedding settings are validated as a write resolves them: through
+        // each collection's defaults, then this node's.
+        let node_defaults = self.options().embedding_defaults();
+        let resolve = |versions: &[CollectionVersion]| -> Vec<CollectionVersion> {
+            versions
+                .iter()
+                .map(|version| schema::with_resolved_embeddings(version, &node_defaults))
+                .collect()
+        };
+        schema::definition_validation::validate_collection_changes(
+            &resolve(&old_versions),
+            &resolve(&new_versions),
+        )
+        .map_err(Error::InvalidPatch)?;
         for version in &added {
             validate::check_added_ids(txn, version).await?;
             Collection::validate_default_values(version)?;
@@ -308,23 +315,6 @@ where
         }
         validate_index_fields(new_schema)?;
         Ok(())
-    }
-}
-
-fn resolve_changed_embedding_defaults(
-    new_schema: &mut CollectionVersion,
-    old_schema: &CollectionVersion,
-    node_defaults: &schema::VectorEmbeddingDefaults,
-) {
-    let defaults = new_schema.vector_embedding_defaults.clone();
-    for embedding in &mut new_schema.vector_embeddings {
-        let unchanged = old_schema
-            .vector_embeddings
-            .iter()
-            .any(|old| old == embedding);
-        if !unchanged {
-            *embedding = embedding.clone().with_defaults(&defaults, node_defaults);
-        }
     }
 }
 

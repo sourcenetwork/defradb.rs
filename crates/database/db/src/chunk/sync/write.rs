@@ -144,7 +144,10 @@ where
                 target.collection.name()
             ))
         })?;
-        let config = self.db.options().embedding_config();
+        let config = self
+            .db
+            .options()
+            .embedding_config_for(target.collection.schema());
         // Schema checks make this unreachable today. A chunk is never written
         // again, so one stored without its vector would stay without one.
         for embedding in embeddings {

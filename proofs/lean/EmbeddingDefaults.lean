@@ -6,15 +6,28 @@ once, and every embedding field inherits them. A field's own value is stronger
 than its collection's value, and the collection's value is stronger than the
 node's value. An empty value means "not set here", so the next level answers.
 
-What must never happen: a field setting is replaced by a shared setting, a
-collection setting is replaced by the node's, or resolving an already resolved
-description changes it again.
+Nothing inherited is stored. A collection keeps only what its SDL states: each
+field's own settings and the collection's own defaults. The settings a write
+uses are resolved when it runs, from the field, then the collection's
+defaults, then the node's. So the same SDL is the same stored collection on
+every node, a patch of a collection's defaults reaches every field that sets
+no value itself, and a node whose defaults change embeds with the new ones.
 
-Rust anchors: `crates/foundation/schema/src/embedding.rs`
-`VectorEmbeddingDefaults::with_missing_from`, `infer_provider`, `default_url`,
-and `VectorEmbeddingDescription::with_defaults`; the same guard and inference
-for node settings in `crates/database/db/src/search/embedding.rs`
-`resolve_embedding_config` and `query_input`.
+What must never happen: a field setting is replaced by a shared setting, a
+collection setting is replaced by the node's, resolving an already resolved
+description changes it again, a node's defaults change what is stored, or a
+write misses a collection or node value its field leaves unset.
+
+Rust anchors:
+- `crates/foundation/schema/src/embedding.rs` `VectorEmbeddingDefaults::with_missing_from`,
+  `infer_provider`, `default_url`, `VectorEmbeddingDescription::with_defaults`
+  and `with_resolved_embeddings` (the settings validation checks);
+- `crates/database/db/src/search/embedding.rs` `resolve_embedding_config` and `query_input`
+  (the same guard and inference for node settings);
+- `crates/database/db/src/search/config.rs` `EmbeddingClientConfig::with_collection_defaults`
+  and `crates/database/db/src/database/mod.rs` `DbOptions::embedding_config_for`
+  (the write-time configuration);
+- `crates/engine/query/src/sdl_parse/builder.rs` (storing only explicit values).
 -/
 
 namespace EmbeddingDefaults
@@ -309,5 +322,72 @@ theorem runtime_no_node_no_inference (field : Defaults) (signals : Signals)
     simp only at unnamed
     subst unnamed
     simp [resolveAtRuntime, resolve, choose, unset]
+
+-- What a collection stores for a field: its own settings, whatever the
+-- collection's and the node's defaults are.
+def storedDescription (field _collection _node : Defaults) : Defaults :=
+  -- The defaults are not read: only what the SDL states is kept.
+  field
+
+-- The configuration a write starts from (`embedding_config_for`): each
+-- setting the collection names, else the node's.
+def writeConfig (collection node : Defaults) : Defaults :=
+  -- The collection is the stronger level, the node fills its gaps.
+  resolve collection unset node
+
+-- What a write asks the provider with: the stored field under the write
+-- configuration, with the runtime inference and URL default.
+def resolveAtWrite (field collection node : Defaults) (signals : Signals) : Defaults :=
+  -- The field's settings, then the collection's and the node's together.
+  resolveAtRuntime field (writeConfig collection node) signals
+
+-- Promise: the stored description is the same whatever the defaults, so the
+-- same SDL is the same collection version on every node.
+theorem stored_ignores_defaults (field c₁ n₁ c₂ n₂ : Defaults) :
+    storedDescription field c₁ n₁ = storedDescription field c₂ n₂ := by
+  -- Both sides are the field itself.
+  rfl
+
+-- Promise: after a patch sets the collection's model, every write of a field
+-- that names no model uses it.
+theorem patched_collection_model_reaches_unset_fields (value : String)
+    (field collection node : Defaults) (signals : Signals) (unset_model : field.model = none) :
+    (resolveAtWrite field { collection with model := some value } node signals).model
+      = some value := by
+  -- The field passes the choice on, and the collection's new value answers.
+  cases field with
+  | mk provider model url =>
+    simp only at unset_model
+    subst unset_model
+    simp [resolveAtWrite, resolveAtRuntime, writeConfig, resolve, choose, unset]
+
+-- Promise: a node whose default model changes embeds every field that names
+-- no model, in a collection that names none, with the new model.
+theorem new_node_model_reaches_unset_fields (value : String)
+    (field collection node : Defaults) (signals : Signals)
+    (unset_field : field.model = none) (unset_collection : collection.model = none) :
+    (resolveAtWrite field collection { node with model := some value } signals).model
+      = some value := by
+  -- Neither the field nor the collection answers, so the node does.
+  cases field with
+  | mk provider model url =>
+    cases collection with
+    | mk cprovider cmodel curl =>
+      simp only at unset_field unset_collection
+      subst unset_field
+      subst unset_collection
+      simp [resolveAtWrite, resolveAtRuntime, writeConfig, resolve, choose, unset]
+
+-- Promise: a field that names its model keeps it whatever the collection's
+-- and the node's defaults become.
+theorem field_model_survives_default_changes (value : String)
+    (field collection node : Defaults) (signals : Signals) (named : field.model = some value) :
+    (resolveAtWrite field collection node signals).model = some value := by
+  -- The field answers first.
+  cases field with
+  | mk provider model url =>
+    simp only at named
+    subst named
+    simp [resolveAtWrite, resolveAtRuntime, writeConfig, resolve, choose]
 
 end EmbeddingDefaults

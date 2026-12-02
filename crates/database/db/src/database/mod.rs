@@ -227,7 +227,20 @@ impl DbOptions {
             .with_api_key(self.embedding_api_key.clone())
     }
 
-    /// The embedding settings inherited by schemas created on this node.
+    /// The embedding client configuration a write to `collection` uses: this
+    /// node's settings under the collection's own defaults, resolved now
+    /// rather than stored, so a node whose defaults change embeds with the
+    /// new ones.
+    pub fn embedding_config_for(
+        &self,
+        collection: &schema::CollectionVersion,
+    ) -> EmbeddingClientConfig {
+        self.embedding_config()
+            .with_collection_defaults(&collection.vector_embedding_defaults)
+    }
+
+    /// The embedding settings this node supplies to fields and collections
+    /// that do not name them.
     pub fn embedding_defaults(&self) -> schema::VectorEmbeddingDefaults {
         schema::VectorEmbeddingDefaults {
             provider: self.embedding_provider.clone(),

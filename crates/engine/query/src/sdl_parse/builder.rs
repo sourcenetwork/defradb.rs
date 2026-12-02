@@ -1040,7 +1040,10 @@ impl<'a> SdlParser<'a> {
             })
             .collect();
 
-        // Build vector embeddings from @embedding directives
+        // Build vector embeddings from @embedding directives. Only what the
+        // SDL states is stored: the collection's and the node's defaults are
+        // resolved when a document is written, so the same SDL is the same
+        // collection version on every node.
         let declared_embedding_defaults = type_def.directives.embedding_defaults.clone();
         let vector_embeddings: Vec<VectorEmbeddingDescription> = type_def
             .fields
@@ -1051,7 +1054,6 @@ impl<'a> SdlParser<'a> {
                         .with_fields(emb.fields.clone())
                         .with_url(&emb.url)
                         .with_template(&emb.template)
-                        .with_defaults(&declared_embedding_defaults, &self.embedding_defaults)
                 })
             })
             .collect();

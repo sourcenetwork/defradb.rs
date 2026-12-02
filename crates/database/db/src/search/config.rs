@@ -37,6 +37,22 @@ impl EmbeddingClientConfig {
         self
     }
 
+    /// This node config under a collection's defaults: each setting the
+    /// collection names replaces the node's, so a field resolves through its
+    /// own value, then the collection's, then the node's.
+    pub fn with_collection_defaults(mut self, defaults: &schema::VectorEmbeddingDefaults) -> Self {
+        if !defaults.provider.is_empty() {
+            self.provider.clone_from(&defaults.provider);
+        }
+        if !defaults.model.is_empty() {
+            self.model.clone_from(&defaults.model);
+        }
+        if !defaults.url.is_empty() {
+            self.url.clone_from(&defaults.url);
+        }
+        self
+    }
+
     pub fn with_model(mut self, model: impl Into<String>) -> Self {
         self.model = model.into();
         self

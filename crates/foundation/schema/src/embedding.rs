@@ -212,6 +212,22 @@ impl VectorEmbeddingDescription {
     }
 }
 
+/// `collection` with each embedding field's settings resolved through the
+/// collection's defaults and then `node`'s: what a write uses, and what
+/// validation checks. The stored description keeps only explicit values.
+pub fn with_resolved_embeddings(
+    collection: &crate::CollectionVersion,
+    node: &VectorEmbeddingDefaults,
+) -> crate::CollectionVersion {
+    let mut resolved = collection.clone();
+    for embedding in &mut resolved.vector_embeddings {
+        *embedding = embedding
+            .clone()
+            .with_defaults(&collection.vector_embedding_defaults, node);
+    }
+    resolved
+}
+
 /// A provider named by a model or endpoint that is unambiguous.
 pub fn infer_provider(model: &str, url: &str) -> Option<&'static str> {
     if url.contains("openai.com") {

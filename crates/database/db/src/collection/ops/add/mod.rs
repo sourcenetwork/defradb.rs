@@ -40,19 +40,23 @@ where
         sdl: &str,
         known_collections: RapidHashMap<String, String>,
     ) -> std::result::Result<Vec<CollectionVersion>, AddCollectionError> {
-        let collections = query::parse_sdl_with_known_collections_and_embedding_defaults(
-            sdl,
-            known_collections,
-            self.options().embedding_defaults(),
-        )
-        .map_err(|e| match e {
-            query::QueryError::Parse(message) => AddCollectionError::Parse(message),
-            query::QueryError::UnsupportedFieldType(refusals) => {
-                AddCollectionError::UnsupportedFieldType(refusals)
-            }
-            other => AddCollectionError::Parse(other.to_string()),
-        })?;
-        schema::definition_validation::validate_new_collections(&collections)
+        let collections = query::parse_sdl_with_known_collections(sdl, known_collections).map_err(
+            |e| match e {
+                query::QueryError::Parse(message) => AddCollectionError::Parse(message),
+                query::QueryError::UnsupportedFieldType(refusals) => {
+                    AddCollectionError::UnsupportedFieldType(refusals)
+                }
+                other => AddCollectionError::Parse(other.to_string()),
+            },
+        )?;
+        // Stored as written; validated as a write would resolve it, so a
+        // field this node's defaults complete is accepted.
+        let node_defaults = self.options().embedding_defaults();
+        let resolved: Vec<CollectionVersion> = collections
+            .iter()
+            .map(|collection| schema::with_resolved_embeddings(collection, &node_defaults))
+            .collect();
+        schema::definition_validation::validate_new_collections(&resolved)
             .map_err(|e| AddCollectionError::Validation(format!("schema error: {e}")))?;
         self.check_policies(&collections).await?;
         self.check_policy_bindings(&collections).await?;
