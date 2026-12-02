@@ -381,6 +381,8 @@ pub struct NodeConfig {
     pub node_acp_owner: Option<String>,
     /// Per-query deadline; `None` keeps the engine default.
     pub query_timeout: Option<Duration>,
+    /// Deadline for preparing remote relationship authority.
+    pub relationship_lookup_timeout: Option<Duration>,
     /// The introspection cache; `None` keeps it on.
     pub introspection_cache: Option<bool>,
     /// The embedder's check on replicated documents; `None` keeps them all.

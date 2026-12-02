@@ -32,10 +32,10 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "ACP outbox and owed registrations",
-        name: "INV_NoOverWideDenial / INV_RevokedAuthorityDenies: staging after an owed revocation",
+        name: "INV_NoOverWideDenial / INV_RevokedAuthorityDenies / INV_ExactRequest: prepared staging after an owed revocation",
         axis: Tla,
-        anchor: "crates/engine/acp/src/outbox/staging.rs advise, stage_prepared, authority_revoked; crates/building-blocks/zanzibar/src/types/policy.rs management_sources",
-        model_ref: "MC_OwedStagingAuthority_{Green,Red_Wide,Red_Self,Red_NoOwner}.cfg",
+        anchor: "crates/engine/acp/src/outbox/staging.rs local_staging_authority, stage_prepared, authority_revoked; crates/entry-points/defra-node/src/acp_ops/transactional.rs relationship_in_txn; crates/building-blocks/zanzibar/src/types/policy.rs management_sources",
+        model_ref: "MC_OwedStagingAuthority_{Green,Red_Wide,Red_Self,Red_NoOwner,Red_WrongRequest}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/database/db/tests/access/external_overlay.rs the_owner_changes_an_object_after_revoking_a_tuple_on_it, a_manager_changes_an_object_after_revoking_a_tuple_its_authority_does_not_rest_on, a_manager_whose_managing_tuple_is_revoked_changes_nothing_more; crates/building-blocks/zanzibar/src/types/policy_tests.rs a_direct_manager_is_its_own_only_source, a_computed_manager_reads_the_relation_it_is_computed_from, a_tuple_to_userset_reads_its_tuple_relation_on_this_object_only, unions_intersections_and_differences_read_every_part, a_cycle_ends_with_each_relation_once",
     },
@@ -54,9 +54,9 @@ pub(super) const PROPERTIES: &[Property] = &[
         // node settles it after the commit and again at start. Until the
         // record is cleared the gate lets only the creator read. A
         // relationship change made in a transaction is staged the same way
-        // and submitted after the commit: its actor is checked at staging,
-        // an add is staged unchecked when the provider cannot be asked and a
-        // delete is not staged then, an owed delete denies from the commit
+        // and submitted after the commit. Explicit transactions require a
+        // provider answer or an owed registration. Where unchecked adds
+        // are allowed, a delete still needs an answer. An owed delete denies from the commit
         // on, an owed add grants nothing, the registration settles first,
         // one tuple's changes go one behind the other, a refused change is
         // parked if it was checked and removed if it was not, a parked

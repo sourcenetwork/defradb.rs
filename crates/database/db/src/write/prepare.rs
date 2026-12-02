@@ -536,7 +536,7 @@ where
         let authority = acp::outbox::prepare_relationship(provider, &stage)
             .await
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-        memo.insert_projection_authority(request, Arc::new(authority));
+        memo.insert_relationship_authority(request, Arc::new(authority));
         answers[index] = Some(Arc::from(b"true".as_slice()));
     }
     let ordinary_answers = resolve_inputs(db, context, ordinary).await?;

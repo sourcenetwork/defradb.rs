@@ -95,6 +95,7 @@ where
         node_acp_enabled,
         node_acp_owner,
         query_timeout,
+        relationship_lookup_timeout,
         introspection_cache,
         replication_filter,
         index_build_gate,
@@ -544,11 +545,12 @@ where
     let embedded_vera = crate::single_slot(acp_setup.embedded_vera);
     database.set_dac_policies(acp_setup.dac_policies);
     let schema_ops = db_impls::DbSchemaOps::new(database.clone(), query_limits, registry.clone());
-    let acp_ops: Arc<dyn acp_ops::AcpOps> = Arc::new(acp_ops::DbAcpOps::new(
-        database.clone(),
-        registry.clone(),
-        document_acp.clone(),
-    ));
+    let acp_ops = acp_ops::DbAcpOps::new(database.clone(), registry.clone(), document_acp.clone());
+    let acp_ops = match relationship_lookup_timeout {
+        Some(timeout) => acp_ops.with_relationship_lookup_timeout(timeout),
+        None => acp_ops,
+    };
+    let acp_ops: Arc<dyn acp_ops::AcpOps> = Arc::new(acp_ops);
     // Started last: nothing after this point fails, so a failed build
     // never leaves a task holding the store open. The vector sweep rebuilds
     // HNSW graphs and merges DiskANN pending inserts; without it a DiskANN

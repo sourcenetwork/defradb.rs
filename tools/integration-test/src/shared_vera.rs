@@ -31,7 +31,9 @@ pub type NodeVera = (Arc<SharedVera>, Arc<TempDir>);
 
 /// A running Vera node, the address it serves JSON-RPC on, and its state.
 pub struct SharedVera {
-    node: Option<HostedNode>,
+    node: regolith::sync::Mutex<Option<HostedNode>>,
+    consensus_key: String,
+    deployment_id: u64,
     rpc: SocketAddr,
     _directory: TempDir,
 }
@@ -78,26 +80,36 @@ impl SharedVera {
             .rpc_addr()
             .ok_or("the Vera node bound no JSON-RPC listener")?;
         Ok(Self {
-            node: Some(node),
+            consensus_key: node.consensus_key().to_owned(),
+            deployment_id: node.chain_id(),
+            node: regolith::sync::Mutex::new(Some(node)),
             rpc,
             _directory: directory,
         })
+    }
+
+    /// Stop the deployment while the DefraDB nodes keep their connections.
+    pub async fn stop(&self) -> Result<(), String> {
+        let mut node = self.node.lock().await;
+        if let Some(node) = node.take() {
+            node.stop().await.map_err(|error| error.to_string())?;
+        }
+        Ok(())
     }
 
     /// The configuration a DefraDB node acting as `actor_key`, a secp256k1
     /// key, reaches this Vera node with. Its worker keeps its journal and key
     /// under `home`, which must outlive the node and survive its restarts.
     pub fn config(&self, actor_key: &[u8], home: &Path) -> Result<defra_node::VeraConfig, String> {
-        let node = self.node.as_ref().ok_or("the shared Vera node stopped")?;
         let keyring: Arc<dyn keyring::Keyring> = Arc::new(
             keyring::FileKeyring::open(home.join("keys"), b"test-password")
                 .map_err(|e| format!("Vera worker keyring: {e}"))?,
         );
         Ok(defra_node::VeraConfig {
             rpc_address: format!("http://{}", self.rpc),
-            consensus_key: node.consensus_key().to_owned(),
+            consensus_key: self.consensus_key.clone(),
             genesis_id: None,
-            deployment_id: node.chain_id(),
+            deployment_id: self.deployment_id,
             actor: defra_node::VeraActor::Secp256k1Key(actor_key.to_vec()),
             worker_dir: home.join("worker"),
             keyring,
@@ -143,7 +155,7 @@ pub fn delegation(node: &defra_node::Node, seed: u64) -> Result<Option<String>, 
 
 impl Drop for SharedVera {
     fn drop(&mut self) {
-        if let Some(node) = self.node.take() {
+        if let Some(node) = self.node.get_mut().take() {
             if let Ok(Err(error)) = workers::block_on(node.stop()) {
                 eprintln!("the shared Vera node did not stop: {error}");
             }

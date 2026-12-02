@@ -37,6 +37,7 @@ pub struct State {
     /// The Vera node the test's nodes share for document ACP, once a
     /// `NewNode { isDocumentAcpTest }` started it.
     pub vera: Option<Arc<crate::shared_vera::SharedVera>>,
+    pub vera_name: Option<String>,
 }
 
 /// The transactions a test has begun. Shared by every clone of the state, and

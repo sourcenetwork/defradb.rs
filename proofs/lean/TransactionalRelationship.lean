@@ -101,6 +101,28 @@ theorem http_rejects_embedder : compatibleServer true true = false := by rfl
 /-- An embedded node without HTTP may keep its embedder ownership mode. -/
 theorem local_embedder_allowed : compatibleServer false true = true := by rfl
 
+/-- A remote lookup either establishes authority, refuses it, or fails to answer. -/
+inductive RemoteAnswer where
+  | allowed
+  | refused
+  | unavailable
+
+/-- A remote statement adds its owed change only after authorization.
+Earlier statements are already in the transaction when this statement begins. -/
+def finishRemoteStatement (earlier : List Change) (change : Change)
+    (answer : RemoteAnswer) : List Change :=
+  match answer with
+  | .allowed => earlier ++ [change]
+  | .refused | .unavailable => earlier
+
+/-- A failed lookup preserves all earlier writes and adds no owed change. -/
+theorem unavailable_preserves_earlier_writes (earlier : List Change) (change : Change) :
+    finishRemoteStatement earlier change .unavailable = earlier := by rfl
+
+/-- A refusal also preserves earlier writes and adds no owed change. -/
+theorem refused_preserves_earlier_writes (earlier : List Change) (change : Change) :
+    finishRemoteStatement earlier change .refused = earlier := by rfl
+
 /-- The model emits its decisions for native conformance tests. -/
 def evaluate (json : Json) : Except String Json := do
   let inputs : Array Input ← fromJson? json

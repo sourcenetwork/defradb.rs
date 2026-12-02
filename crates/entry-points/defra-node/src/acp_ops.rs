@@ -170,6 +170,11 @@ where
             registry,
         }
     }
+
+    pub(crate) fn with_relationship_lookup_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.relationships = self.relationships.with_relationship_lookup_timeout(timeout);
+        self
+    }
 }
 
 #[async_trait::async_trait]

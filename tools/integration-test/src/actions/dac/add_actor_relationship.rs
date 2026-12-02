@@ -75,11 +75,11 @@ impl AddDACActorRelationship {
             change: Change::Add,
             op: Self::name(),
             common: &self.common,
+            txn: self.txn,
             collection: &self.collection,
             doc_id: self.doc_id.as_str(),
             relation: &self.relation,
             target,
-            txn: self.txn,
         })
     }
 }

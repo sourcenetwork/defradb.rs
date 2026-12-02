@@ -33,6 +33,11 @@ impl Op for Close {
 
     fn run_mut(&self, state: &mut State) -> Result<Value, Failure> {
         self.common.plain(Self::name())?;
+        if state.vera_name.as_deref() == Some(self.common.node()) {
+            let vera = state.vera.as_ref().expect("a named shared Vera node");
+            state.block_on(vera.stop()).map_err(Failure::operation)?;
+            return Ok(json!({}));
+        }
         state.node(self.common.node())?;
         state.stop_node(self.common.node(), self.keep_data);
         Ok(json!({}))
