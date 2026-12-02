@@ -32,8 +32,6 @@ impl FailingDispatch {
 impl DocSyncDispatch for FailingDispatch {
     type Peer = String;
 
-    const SEND_CONFIRMS_REPLY: bool = false;
-
     async fn connected_peers(&self) -> P2PResult<Vec<Self::Peer>> {
         Ok((0..self.peer_count).map(|i| format!("peer-{i}")).collect())
     }
@@ -54,14 +52,13 @@ impl DocSyncDispatch for FailingDispatch {
 
 /// Reports `peer_count` connected peers and sends successfully to all but the
 /// last `failing_peers` of them, so "one peer answered, one stayed silent" is
-/// reachable without a live transport. `CONFIRMS` selects the transport's
-/// reply semantics.
-pub(crate) struct MixedDispatch<const CONFIRMS: bool> {
+/// reachable without a live transport.
+pub(crate) struct MixedDispatch {
     peer_count: usize,
     failing_peers: usize,
 }
 
-impl<const CONFIRMS: bool> MixedDispatch<CONFIRMS> {
+impl MixedDispatch {
     pub(crate) fn new(peer_count: usize, failing_peers: usize) -> Self {
         Self {
             peer_count,
@@ -71,10 +68,8 @@ impl<const CONFIRMS: bool> MixedDispatch<CONFIRMS> {
 }
 
 #[async_trait]
-impl<const CONFIRMS: bool> DocSyncDispatch for MixedDispatch<CONFIRMS> {
+impl DocSyncDispatch for MixedDispatch {
     type Peer = String;
-
-    const SEND_CONFIRMS_REPLY: bool = CONFIRMS;
 
     async fn connected_peers(&self) -> P2PResult<Vec<Self::Peer>> {
         Ok((0..self.peer_count).map(|i| format!("peer-{i}")).collect())
@@ -117,8 +112,6 @@ impl SlowDispatch {
 #[async_trait]
 impl DocSyncDispatch for SlowDispatch {
     type Peer = String;
-
-    const SEND_CONFIRMS_REPLY: bool = true;
 
     async fn connected_peers(&self) -> P2PResult<Vec<Self::Peer>> {
         Ok((0..self.peer_count).map(|i| format!("peer-{i}")).collect())
@@ -170,8 +163,6 @@ pub(crate) fn merge_report(doc_id: &str) -> events::Message {
 #[async_trait]
 impl DocSyncDispatch for ReportingDispatch {
     type Peer = String;
-
-    const SEND_CONFIRMS_REPLY: bool = false;
 
     async fn connected_peers(&self) -> P2PResult<Vec<Self::Peer>> {
         Ok(vec!["peer-0".to_string()])

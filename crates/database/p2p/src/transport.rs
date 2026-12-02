@@ -287,17 +287,43 @@ impl<ResponseToken> TransportEvent<ResponseToken> {
         }
     }
 
-    /// Assign every transport event to the shared bounded scheduler.
+    /// Assign every transport event to the shared bounded scheduler. The match
+    /// has no wildcard, so a new variant fails to compile until its class is
+    /// chosen here.
     pub fn dispatch_class(&self) -> crate::sync::DispatchClass {
-        crate::sync::classify_p2p_event!(
-            self,
-            TransportEvent,
-            BlockSyncProgress,
-            BlockSyncComplete,
-            BlockSyncBlockReceived,
-            Self::TopicMissed { .. },
-            Self::PeersLearned { .. }
-        )
+        use crate::sync::DispatchClass;
+        match self {
+            Self::CarFetchRequest { .. } => DispatchClass::Recovery,
+
+            Self::PushLogRequest { .. }
+            | Self::GossipMessage { .. }
+            | Self::GossipRawMessage { .. }
+            | Self::TwoStreamRequest { .. }
+            | Self::DocSyncRequest { .. }
+            | Self::BranchableSyncRequest { .. }
+            | Self::SEArtifactsReceived { .. }
+            | Self::SEQueryRequest { .. }
+            | Self::ManageRequest { .. }
+            | Self::ManageQueryRequest { .. } => DispatchClass::Admission,
+
+            Self::PeerConnected(_)
+            | Self::PeerDisconnected(_)
+            | Self::BlockSyncProgress { .. }
+            | Self::BlockSyncComplete { .. }
+            | Self::BlockSyncBlockReceived { .. }
+            | Self::DocSyncReply { .. }
+            | Self::BranchableSyncReply { .. }
+            | Self::CarFetchResponse { .. }
+            | Self::SEQueryReply { .. }
+            | Self::ManageReply { .. }
+            | Self::ManageQueryReply { .. }
+            | Self::TopicMissed { .. }
+            | Self::PeersLearned { .. } => DispatchClass::Completion,
+
+            Self::PeerSubscribed { .. } | Self::PeerUnsubscribed { .. } | Self::Listening(_) => {
+                DispatchClass::Inline
+            }
+        }
     }
 }
 

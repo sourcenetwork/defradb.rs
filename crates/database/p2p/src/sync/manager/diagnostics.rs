@@ -34,28 +34,8 @@ static RECENT_GOSSIP_DECODE_FAILURES: Lazy<Atom<VecDeque<GossipDecodeFailureSamp
 
 const GOSSIP_DECODE_FAILURE_SAMPLE_LIMIT: usize = 16;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GossipTransport {
-    Pinc,
-}
-
-impl GossipTransport {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Pinc => "pinc",
-        }
-    }
-}
-
-impl std::fmt::Display for GossipTransport {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GossipDecodeFailureSample {
-    pub transport: GossipTransport,
     pub peer_id: String,
     pub topic: String,
     pub message_size: usize,
@@ -83,8 +63,7 @@ pub fn record_gossip_decode_failure_sample(sample: GossipDecodeFailureSample) ->
     RECENT_GOSSIP_DECODE_FAILURES.rcu(|current| {
         let mut recent = current.clone();
         let matched = recent.iter().position(|existing| {
-            existing.transport == sample.transport
-                && existing.peer_id == sample.peer_id
+            existing.peer_id == sample.peer_id
                 && existing.topic == sample.topic
                 && existing.payload_fingerprint == sample.payload_fingerprint
                 && existing.payload_shape_hint == sample.payload_shape_hint
@@ -556,7 +535,6 @@ mod tests {
         let topic = format!("topic-{}", uuid::Uuid::new_v4());
         let prefix = format!("deadbeef-{}", uuid::Uuid::new_v4());
         let sample = GossipDecodeFailureSample {
-            transport: GossipTransport::Pinc,
             peer_id: "peer-123".to_string(),
             topic: topic.clone(),
             message_size: 128,
@@ -570,10 +548,7 @@ mod tests {
         let snapshot = SyncDiagnostics::default().snapshot();
         assert!(snapshot.gossip_decode_failures >= total);
         assert!(snapshot.recent_gossip_decode_failures.iter().any(|entry| {
-            entry.transport == GossipTransport::Pinc
-                && entry.topic == topic
-                && entry.payload_fingerprint == prefix
-                && entry.occurrences >= 1
+            entry.topic == topic && entry.payload_fingerprint == prefix && entry.occurrences >= 1
         }));
     }
 
