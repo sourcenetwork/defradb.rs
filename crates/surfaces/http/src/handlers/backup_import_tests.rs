@@ -1,5 +1,5 @@
-//! The import route hands its backend this server's request path: a write
-//! the backend sends through the host reaches the server's executor.
+//! The import route hands the client this server's request path: a write
+//! the client sends through the host reaches the server's executor.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -11,8 +11,7 @@ use query::error::{Result, TransactionError};
 use query::{QueryExecutor, QueryRequest, QueryResponse, TransactionHandle};
 use tower::ServiceExt;
 
-use crate::mock::MockQueryExecutor;
-use crate::router::{BackupOperations, ImportResult};
+use crate::mock::{MockClient, MockQueryExecutor};
 use crate::server::{Server, ServerConfig};
 
 /// The mock executor, counting the requests it executes and noting whether
@@ -70,39 +69,6 @@ impl QueryExecutor for Counting {
     }
 }
 
-/// A backend whose import sends one request through the host it is given,
-/// noting whether the import itself ran on a database worker.
-#[derive(Default)]
-struct OneWrite {
-    on_worker: Arc<AtomicBool>,
-}
-
-#[async_trait]
-impl BackupOperations for OneWrite {
-    async fn export(
-        &self,
-        _collections: Option<Vec<String>>,
-        _pretty: bool,
-    ) -> std::result::Result<String, String> {
-        Ok("{}".into())
-    }
-
-    async fn import(
-        &self,
-        _data: &str,
-        host: &dyn db::backup::ImportHost,
-    ) -> std::result::Result<ImportResult, String> {
-        self.on_worker.store(workers::on_worker(), Ordering::SeqCst);
-        host.run(QueryRequest::new("{ users { name } }")).await;
-        Ok(ImportResult {
-            documents_imported: 1,
-            documents_skipped: 0,
-            collections_affected: vec!["User".into()],
-            errors: Vec::new(),
-        })
-    }
-}
-
 fn import_request() -> Request<Body> {
     Request::builder()
         .method(Method::POST)
@@ -121,7 +87,7 @@ async fn an_import_writes_through_this_servers_executor() {
         on_worker: Arc::default(),
     };
     let router = Server::with_config(executor, ServerConfig::default(), edge::testing::edge())
-        .with_backup_arc(Arc::new(OneWrite::default()))
+        .with_client_arc(Arc::new(MockClient::new()))
         .with_dev_mode(true)
         .router()
         .expect("router builds");
@@ -144,9 +110,9 @@ async fn the_import_driver_runs_off_the_workers_and_its_writes_on_them() {
         executed: Arc::default(),
         on_worker: Arc::clone(&wrote_on_worker),
     };
-    let backend = Arc::new(OneWrite::default());
+    let client = Arc::new(MockClient::new());
     let router = Server::with_config(executor, ServerConfig::default(), edge::testing::edge())
-        .with_backup_arc(backend.clone())
+        .with_client_arc(client.clone())
         .with_dev_mode(true)
         .with_pool(Some(pool.clone()))
         .router()
@@ -156,7 +122,7 @@ async fn the_import_driver_runs_off_the_workers_and_its_writes_on_them() {
 
     assert_eq!(response.status(), StatusCode::OK);
     assert!(
-        !backend.on_worker.load(Ordering::SeqCst),
+        !client.imported_on_worker(),
         "the import driver ran on a database worker"
     );
     assert!(

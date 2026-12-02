@@ -46,6 +46,8 @@ pub mod access;
 pub mod backup;
 pub mod block;
 pub mod chunk;
+pub mod client;
+pub use client::{Client, DbClient};
 pub mod collection;
 pub use collection::stream::BackfillSource;
 pub mod database;

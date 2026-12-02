@@ -87,10 +87,31 @@ pub async fn authorized_signed_block_bytes_as<S: Store>(
         .new_txn(true)
         .await
         .map_err(|e| format!("failed to create transaction: {}", e))?;
-    let (_, _, block_bytes, signature_bytes) = load_authorized_block_signature(
+    authorized_signed_block_bytes_in_txn_as(
+        context,
         database,
         document_acp,
         &txn,
+        cid_str,
+        caller_identity,
+    )
+    .await
+}
+
+/// [`authorized_signed_block_bytes_as`] at `txn`'s view: a block the
+/// transaction wrote and has not committed is found, with the same checks.
+pub async fn authorized_signed_block_bytes_in_txn_as<S: Store>(
+    context: &RequestContext,
+    database: &Arc<DB<S>>,
+    document_acp: &dyn acp::DocumentACP,
+    txn: &DbTxn<S>,
+    cid_str: &str,
+    caller_identity: &acp::Identity,
+) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let (_, _, block_bytes, signature_bytes) = load_authorized_block_signature(
+        database,
+        document_acp,
+        txn,
         cid_str,
         caller_identity,
         context.dac_bypass(),
@@ -384,14 +405,25 @@ where
         .map_err(|e| format!("failed to decode signature block: {}", e))?;
 
     // Check document/collection-level ACP permission (Read) if the block has
-    // collection metadata.
+    // collection metadata. The collection resolves at `txn`'s view first, as
+    // Go's `GetCollections` does at the caller's: a protected collection the
+    // transaction created is in neither the process cache nor the stored
+    // versions until it commits, and a block whose collection is unknown here
+    // is served without a check.
     if let Some(collection_version_id) = block.delta.collection_version_id() {
-        if let Some(collection) = database
-            .get_collection_by_version_id_full(collection_version_id)
-            .await
-            .map_err(|e| format!("failed to get collection: {}", e))?
-        {
-            let mut collection = collection.schema().clone();
+        let in_txn =
+            crate::definition::loader::get_collection_by_version_id(&systemstore, collection_version_id)
+                .await
+                .map_err(|e| format!("failed to get collection: {}", e))?;
+        let collection = match in_txn {
+            Some(collection) => Some(collection),
+            None => database
+                .get_collection_by_version_id_full(collection_version_id)
+                .await
+                .map_err(|e| format!("failed to get collection: {}", e))?
+                .map(|collection| collection.schema().clone()),
+        };
+        if let Some(mut collection) = collection {
             // A `@chunk` collection has no policy. Its blocks are part of the parent's
             // history, so the parent's policy decides, even for a deleted parent.
             let mut owners_override = None;

@@ -68,7 +68,7 @@ pub async fn auth_middleware(
     let caller = match permission {
         RoutePermission::Exempt => None,
         RoutePermission::IdentityOnly | RoutePermission::Dynamic | RoutePermission::Required(_) => {
-            match caller_from_headers(request.headers(), state.doc_acp.as_deref()) {
+            match caller_from_headers(request.headers(), state.document_acp()) {
                 Ok(did) => did,
                 Err(err) => return err.into_response(),
             }
@@ -142,7 +142,7 @@ pub async fn authenticate_application(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let caller = match caller_from_headers(request.headers(), state.doc_acp.as_deref()) {
+    let caller = match caller_from_headers(request.headers(), state.document_acp()) {
         Ok(caller) => caller,
         Err(error) => return error.into_response(),
     };

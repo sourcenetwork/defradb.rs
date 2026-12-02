@@ -1,12 +1,10 @@
-//! The handles a node operation runs on, cloned out of [`Node`]: the node's
-//! own calls and its HTTP server's router traits run the same operations.
+//! The handles a node operation runs on, cloned out of [`Node`] for the
+//! node's own calls.
 
 use std::sync::Arc;
 
 use query::QueryExecutor;
 
-#[cfg(feature = "http")]
-use crate::acp_ops::AcpOps;
 use crate::db_impls::DbSchemaOps;
 use crate::{Error, Node, Result};
 
@@ -19,8 +17,6 @@ pub(crate) struct NodeOps {
     pub(crate) txn_registry: Arc<db::DbTransactionRegistry<storage::RegolithStore>>,
     pub(crate) runner: Arc<dyn QueryExecutor>,
     pub(crate) schema_ops: DbSchemaOps,
-    #[cfg(feature = "http")]
-    pub(crate) acp_ops: Arc<dyn AcpOps>,
     pub(crate) document_acp: Arc<dyn acp::DocumentACP>,
     pool: Option<workers::Pool>,
     remote_acp: bool,
@@ -63,8 +59,6 @@ impl Node {
             txn_registry: Arc::clone(&self.txn_registry),
             runner: Arc::clone(&self.runner),
             schema_ops: self.schema_ops.clone(),
-            #[cfg(feature = "http")]
-            acp_ops: Arc::clone(&self.acp_ops),
             document_acp: Arc::clone(&self.document_acp),
             pool: self.pool.clone(),
             remote_acp: self.remote_acp,

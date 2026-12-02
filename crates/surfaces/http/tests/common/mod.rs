@@ -5,7 +5,6 @@
 pub use std::sync::Arc;
 use std::time::Duration;
 
-use async_trait::async_trait;
 pub use axum::http::{Method, StatusCode};
 
 use axum::{
@@ -21,53 +20,26 @@ use tower::ServiceExt;
 
 #[allow(unused_imports)]
 pub use defra_http::route_permissions::{route_permission, RoutePermission};
+use defra_http::router::AppStateBuilder;
 #[allow(unused_imports)]
 pub use defra_http::router::NodePermission;
-use defra_http::router::{AppStateBuilder, ViewOperations};
+pub use defra_http::MockClient;
 use defra_http::MockQueryExecutor;
 
 pub const TEST_HOST: &str = "localhost:9181";
 pub const POLICY: &str = "name: test\nresources:\n  doc:\n    permissions:\n";
 
-/// Records what the handler asked the view layer to do.
-#[derive(Debug, Default)]
-pub struct RecordingViewOps {
-    pub add_view_transform: kovan::AtomOption<Option<String>>,
-    pub refresh: kovan::AtomOption<db::CollectionSelector>,
-}
-
-#[async_trait]
-impl ViewOperations for RecordingViewOps {
-    async fn add_view(
-        &self,
-        _gql_query: &str,
-        _sdl: &str,
-        transform: Option<&str>,
-    ) -> Result<Vec<schema::CollectionVersion>, String> {
-        self.add_view_transform
-            .store_some(transform.map(str::to_owned));
-        Ok(vec![])
-    }
-
-    async fn refresh_views(&self, options: db::CollectionSelector) -> Result<(), String> {
-        self.refresh.store_some(options);
-        Ok(())
-    }
-
-    async fn gc_downsample_histories(&self, _names: Option<Vec<String>>) -> Result<(), String> {
-        Ok(())
-    }
-}
-
-pub fn router_with(view: Arc<RecordingViewOps>) -> Router {
+/// A router whose client API is `client`, recording what the handlers ask of
+/// it.
+pub fn router_with(client: Arc<MockClient>) -> Router {
     let state = AppStateBuilder::new(Arc::new(MockQueryExecutor::new()), edge::testing::edge())
-        .with_view(view)
+        .with_client(client)
         .build();
     defra_http::create_router_with_state(state)
 }
 
 pub fn router() -> Router {
-    router_with(Arc::new(RecordingViewOps::default()))
+    router_with(Arc::new(MockClient::new().without_document_acp()))
 }
 
 /// A route template with every path parameter replaced by a literal, for

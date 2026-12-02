@@ -2,12 +2,11 @@
 
 use axum::{body::Bytes, extract::State, http::HeaderMap, Json};
 
-use crate::error::{http_error_from_backend_message, HttpError};
+use crate::error::{http_error_from_backend_error, HttpError};
 use crate::handlers::collection_selector::CollectionSelectorQuery;
 use crate::handlers::txn_header::call_context;
 use crate::identity_extractor::ExtractIdentity;
 use crate::nac_guard::require_permission;
-use crate::request_scope::bound;
 use crate::router::{AppState, NodePermission};
 use schema::CollectionVersion;
 
@@ -47,12 +46,13 @@ pub async fn add_view(
 
     let body: AddViewRequest = required_body(&body)?;
 
-    let view_ops = bound(state.require_view()?, &call_context(&identity, &headers)?);
+    let client = state.require_view()?;
+    let context = call_context(&identity, &headers)?;
 
-    let result = view_ops
-        .add_view(&body.query, &body.sdl, body.transform.as_deref())
+    let result = client
+        .add_view(&context, &body.query, &body.sdl, body.transform.as_deref())
         .await
-        .map_err(http_error_from_backend_message)?;
+        .map_err(http_error_from_backend_error)?;
 
     Ok(Json(result))
 }
@@ -94,12 +94,16 @@ pub async fn refresh_views(
 ) -> Result<Json<serde_json::Value>, HttpError> {
     require_permission(&state, &identity, NodePermission::ViewRefresh).await?;
 
-    let view_ops = bound(state.require_view()?, &call_context(&identity, &headers)?);
+    let client = state.require_view()?;
+    let context = call_context(&identity, &headers)?;
 
-    view_ops
-        .refresh_views(query.into_selector_with(view_names_from_body(&body)?))
+    client
+        .refresh_views(
+            &context,
+            query.into_selector_with(view_names_from_body(&body)?),
+        )
         .await
-        .map_err(http_error_from_backend_message)?;
+        .map_err(http_error_from_backend_error)?;
 
     Ok(Json(serde_json::json!({})))
 }
@@ -118,12 +122,11 @@ pub async fn gc_downsample_histories(
 
     let names = view_names_from_body(&body)?;
 
-    let view_ops = bound(state.require_view()?, &identity.context());
-
-    view_ops
-        .gc_downsample_histories(names)
+    state
+        .require_view()?
+        .gc_downsample_histories(&identity.context(), names)
         .await
-        .map_err(http_error_from_backend_message)?;
+        .map_err(http_error_from_backend_error)?;
 
     Ok(Json(serde_json::json!({})))
 }

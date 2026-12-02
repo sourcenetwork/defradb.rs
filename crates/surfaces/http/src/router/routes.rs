@@ -331,13 +331,12 @@ pub(crate) fn create_router_with_state_and_body_limits(
 mod tests {
     use super::*;
     use crate::mock::{
-        FailingMockP2POperations, MockDocumentAcpOperations, MockP2POperations, MockQueryExecutor,
+        FailingMockP2POperations, MockClient, MockP2POperations, MockQueryExecutor,
         MockRestOperations,
     };
     use crate::router::{
-        DocumentAcpOperations, ManageRequester, P2POperations, P2PResult, P2pDocumentInfo,
-        P2pDocumentRequest, RemoteManageOp, RemoteManageQueryOp, RemoteManageQueryResult,
-        ReplicatorInfo,
+        ManageRequester, P2POperations, P2PResult, P2pDocumentInfo, P2pDocumentRequest,
+        RemoteManageOp, RemoteManageQueryOp, RemoteManageQueryResult, ReplicatorInfo,
     };
     use axum::{
         body::{to_bytes, Body},
@@ -615,10 +614,9 @@ mod tests {
     #[nuclei::test]
     async fn document_acp_decide_route_returns_decision() {
         let executor = Arc::new(MockQueryExecutor::new()) as Arc<dyn QueryExecutor>;
-        let doc_acp = Arc::new(MockDocumentAcpOperations::with_allowed(false))
-            as Arc<dyn DocumentAcpOperations>;
+        let client = Arc::new(MockClient::new().with_allowed(false)) as Arc<dyn db::Client>;
         let state = AppStateBuilder::new(executor, edge::testing::edge())
-            .with_doc_acp(doc_acp)
+            .with_client(client)
             .build();
         let router = create_router_with_state(state);
 

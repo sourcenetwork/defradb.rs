@@ -401,6 +401,14 @@ pub(crate) fn http_error_from_backend_message(message: String) -> HttpError {
     }
 }
 
+/// A core error, answered with the status its message names.
+pub(crate) fn http_error_from_backend_error<E>(error: E) -> HttpError
+where
+    E: std::fmt::Display,
+{
+    http_error_from_backend_message(error.to_string())
+}
+
 /// The answer to a request whose work on the worker pool did not finish: a
 /// retry while the pool shuts down, an internal error otherwise (a panic).
 pub(crate) fn pool_failure(route: &str, error: workers::Error) -> HttpError {
