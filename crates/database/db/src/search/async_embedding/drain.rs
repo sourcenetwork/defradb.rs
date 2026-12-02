@@ -193,27 +193,6 @@ fn same_vector(current: Option<&NormalValue>, expected: Option<&NormalValue>) ->
     present(current) == present(expected)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::same_vector;
-    use document::NormalValue;
-
-    #[test]
-    fn an_empty_vector_matches_absent_or_null() {
-        let null = NormalValue::Null;
-        assert!(same_vector(None, Some(&null)));
-        assert!(same_vector(Some(&null), None));
-        assert!(same_vector(Some(&null), Some(&null)));
-    }
-
-    #[test]
-    fn different_vectors_do_not_match() {
-        let current = NormalValue::Float64Array(vec![1.0, 0.0, 0.0]);
-        let expected = NormalValue::Float64Array(vec![0.0, 1.0, 0.0]);
-        assert!(!same_vector(Some(&current), Some(&expected)));
-    }
-}
-
 async fn write_vector<S>(
     db: &Arc<DB<S>>,
     pending: &PendingEmbedding,
@@ -332,4 +311,25 @@ fn position(key: &[u8]) -> crate::Result<u64> {
         .and_then(|start| std::str::from_utf8(&key[start..]).ok())
         .and_then(|digits| digits.parse().ok())
         .ok_or_else(|| crate::error::Error::Other("embedding log entry without a position".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_vector;
+    use document::NormalValue;
+
+    #[test]
+    fn an_empty_vector_matches_absent_or_null() {
+        let null = NormalValue::Null;
+        assert!(same_vector(None, Some(&null)));
+        assert!(same_vector(Some(&null), None));
+        assert!(same_vector(Some(&null), Some(&null)));
+    }
+
+    #[test]
+    fn different_vectors_do_not_match() {
+        let current = NormalValue::Float64Array(vec![1.0, 0.0, 0.0]);
+        let expected = NormalValue::Float64Array(vec![0.0, 1.0, 0.0]);
+        assert!(!same_vector(Some(&current), Some(&expected)));
+    }
 }
