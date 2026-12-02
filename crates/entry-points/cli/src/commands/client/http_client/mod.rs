@@ -3,7 +3,7 @@
 use regolith::sync::OnceCell;
 use std::time::Duration;
 
-use net::http::{Client, RequestBuilder, Response, StatusCode};
+use net::http::{Client, Method, RequestBuilder, Response, StatusCode};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value as JsonValue;
 use url::Url;
@@ -524,18 +524,24 @@ impl HttpClient {
         response.json().await
     }
 
-    /// Helper for POST requests with a pre-serialized JSON body in
+    /// Helper for requests with a pre-serialized JSON body in
     /// transaction `txn_id`: a statement there commits nothing, so a lost
     /// answer is not a commit's.
-    async fn post_json_text(&self, url: &str, text: &str, txn_id: &str) -> Result<Answer> {
+    async fn txn_json_text(
+        &self,
+        method: Method,
+        url: &str,
+        text: &str,
+        txn_id: &str,
+    ) -> Result<Answer> {
         let request = self
-            .add_auth_header(self.client.post(url))
+            .add_auth_header(self.client.request(method.clone(), url))
             .header("Content-Type", "application/json")
             .header("x-defradb-tx", txn_id)
             .body(text.to_string());
 
         if self.verbose {
-            eprintln!(">>> POST {}", url);
+            eprintln!(">>> {method} {url}");
             eprintln!(">>> Body: {}", text);
         }
 

@@ -312,6 +312,12 @@ impl NodeBuilder {
         self
     }
 
+    /// Set the deadline for looking up remote relationship authority.
+    pub fn with_relationship_lookup_timeout(mut self, timeout: Duration) -> Self {
+        self.config.relationship_lookup_timeout = Some(timeout);
+        self
+    }
+
     /// Set the query execution timeout.
     ///
     /// `Duration::ZERO` disables query execution timeouts.

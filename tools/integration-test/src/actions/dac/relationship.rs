@@ -43,11 +43,11 @@ pub(super) struct Relationship<'a> {
     pub change: Change,
     pub op: &'static str,
     pub common: &'a Common,
+    pub txn: Option<usize>,
     pub collection: &'a str,
     pub doc_id: &'a str,
     pub relation: &'a str,
     pub target: String,
-    pub txn: Option<usize>,
 }
 
 impl Relationship<'_> {
@@ -113,9 +113,9 @@ impl Relationship<'_> {
     pub fn http(&self, state: &State) -> Result<Value, Failure> {
         let identity = self.common.acting_identity(self.op, state)?;
         let change = self.change;
-        let txn = self.txn(state)?;
         let (collection, doc_id) = (self.collection.to_owned(), self.doc_id.to_owned());
         let (relation, target) = (self.relation.to_owned(), self.target.clone());
+        let txn = state.txn_id(self.txn);
         let printed = state
             .http_as(self.common.node(), identity, |client| async move {
                 match change {
@@ -148,6 +148,11 @@ impl Relationship<'_> {
     }
 
     pub fn cli(&self, state: &State) -> Result<Value, Failure> {
+        if self.txn.is_some() {
+            return Err(Failure::unsupported(
+                "document relationship transaction through the CLI",
+            ));
+        }
         let identity = self.common.acting_identity(self.op, state)?;
         let txn = self.txn(state)?;
         let mut args = vec![

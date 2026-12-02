@@ -70,6 +70,18 @@ macro_rules! dispatch {
 impl Scoped<'_> {
     dispatch! {
         fn execute_request(request: query::QueryRequest) -> query::QueryResponse;
+        fn add_dac_actor_relationship(
+            collection: &str,
+            doc_id: &str,
+            relation: &str,
+            target: &str,
+        ) -> defra_node::Result<bool>;
+        fn delete_dac_actor_relationship(
+            collection: &str,
+            doc_id: &str,
+            relation: &str,
+            target: &str,
+        ) -> defra_node::Result<bool>;
         fn add_collection(sdl: &str) -> defra_node::Result<Vec<schema::CollectionVersion>>;
         fn add_view(
             source_query: &str,

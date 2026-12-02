@@ -71,7 +71,7 @@ impl datastore::multistore::ProjectionAcpInputs for ProjectionInputs {
             query::prepared::PreparedInputKind::ProjectionAcp,
             bytes.to_vec(),
         );
-        self.0.projection_authority(&request).map(|authority| {
+        self.0.relationship_authority(&request).map(|authority| {
             Arc::new(ProjectionAuthority(authority))
                 as Arc<dyn datastore::multistore::ProjectionAuthority>
         })

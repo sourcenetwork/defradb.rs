@@ -1157,6 +1157,98 @@ fn a_change_is_staged_only_with_authority_to_submit_it_later() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.acp.remote_relationship_prepared")]
+fn a_remote_relationship_uses_prepared_authority_in_an_explicit_transaction() {
+    workers::block_on(async {
+        let _serial = super::tests::SIGNING_STORE_GUARD.lock().await;
+        let remote = Remote::new();
+        let node = node_on(Some(&remote)).await;
+        node.add_collection("type Probe { name: String }")
+            .await
+            .unwrap();
+        let doc = created(node.execute_request(create("registered")).await);
+        let transaction = node.new_txn(false).await.unwrap();
+        let view = node.with_transaction(transaction.id());
+        let actor = view.acting_for(Did::new(OWNER).unwrap());
+
+        remote.hold_owner_read.store(true, Ordering::SeqCst);
+        let mut change =
+            Box::pin(actor.change_dac_actor_relationship("Record", &doc, "reader", READER, false));
+        let waiting = Box::pin(remote.owner_read_waiting.wait());
+        match futures::future::select(change.as_mut(), waiting).await {
+            futures::future::Either::Left((result, _)) => panic!("lookup did not wait: {result:?}"),
+            futures::future::Either::Right(_) => {}
+        }
+        let probe = workers::timeout(
+            std::time::Duration::from_secs(5),
+            view.execute_request(query::QueryRequest::new("{ Probe { name } }")),
+        )
+        .await
+        .expect("a statement can run while the owner lookup waits");
+        assert!(!probe.has_errors(), "{:?}", probe.errors);
+        remote.owner_reads_released.set();
+        assert!(matches!(
+            change.await.unwrap(),
+            RelationshipChange::Staged {
+                authority_checked: true,
+                ..
+            }
+        ));
+        assert!(!remote.holds(&doc, READER));
+        transaction.commit().await.unwrap();
+        assert!(remote.holds(&doc, READER));
+        node.shutdown().await.unwrap();
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.remote_relationship_prepared")]
+fn a_remote_relationship_lookup_timeout_preserves_the_explicit_transaction() {
+    workers::block_on(async {
+        let _serial = super::tests::SIGNING_STORE_GUARD.lock().await;
+        let remote = Remote::new();
+        let node = Node::builder()
+            .with_node_identity_did(node_identity())
+            .with_document_acp_provider(DocumentAcpProvider::new(remote.clone()))
+            .with_relationship_lookup_timeout(std::time::Duration::from_millis(100))
+            .build()
+            .await
+            .unwrap();
+        provision(&node).await;
+        let doc = created(node.execute_request(create("registered")).await);
+
+        let transaction = node.new_txn(false).await.unwrap();
+        let view = node.with_transaction(transaction.id());
+        created(view.execute_request(create("earlier write")).await);
+        remote.hold_owner_read.store(true, Ordering::SeqCst);
+        let owner = view.acting_for(Did::new(OWNER).unwrap());
+        let failure = workers::timeout(
+            std::time::Duration::from_secs(3),
+            owner.change_dac_actor_relationship("Record", &doc, "reader", READER, false),
+        )
+        .await
+        .expect("the configured lookup deadline is shorter than the default");
+        remote.owner_reads_released.set();
+        assert!(
+            matches!(
+                failure,
+                Err(crate::Error::Acp(acp::Error::ProviderUnavailable(ref reason)))
+                    if reason == "ACP relationship provider lookup timed out"
+            ),
+            "{failure:?}"
+        );
+        transaction.commit().await.unwrap();
+        assert!(!remote.holds(&doc, READER));
+        let mut names = reads(&node, OWNER).await;
+        names.sort();
+        assert_eq!(names, ["earlier write", "registered"]);
+        node.shutdown().await.unwrap();
+    })
+    .unwrap();
+}
+
+#[test]
 fn a_restart_submits_what_the_provider_could_not_take_at_the_commit() {
     workers::block_on(async {
         let _serial = super::tests::SIGNING_STORE_GUARD.lock().await;
@@ -1167,7 +1259,6 @@ fn a_restart_submits_what_the_provider_could_not_take_at_the_commit() {
         let first = start(&node_did, Some(&remote), Some(directory.path())).await;
         provision(&first).await;
         let doc = created(first.execute_request(create("kept")).await);
-        remote.down.store(true, Ordering::SeqCst);
         let transaction = first.new_txn(false).await.unwrap();
         let staged = first
             .with_transaction(transaction.id())
@@ -1178,10 +1269,11 @@ fn a_restart_submits_what_the_provider_could_not_take_at_the_commit() {
         assert!(matches!(
             staged,
             RelationshipChange::Staged {
-                authority_checked: false,
+                authority_checked: true,
                 ..
             }
         ));
+        remote.down.store(true, Ordering::SeqCst);
         transaction.commit().await.unwrap();
         assert!(!remote.holds(&doc, READER));
         first.shutdown().await.unwrap();
@@ -1210,6 +1302,7 @@ fn a_restart_submits_what_the_provider_could_not_take_at_the_commit() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.acp.remote_relationship_prepared")]
 fn a_revocation_is_not_staged_while_nobody_can_check_its_actor() {
     workers::block_on(async {
         let _serial = super::tests::SIGNING_STORE_GUARD.lock().await;
@@ -1363,28 +1456,12 @@ fn a_userset_grant_is_decided_under_its_own_actors_authority() {
             Err(crate::Error::DocAcp(db::DocAcpError::RelationshipAcp { verb: "add", source }))
                 if matches!(source.as_ref(), db::DocAcpError::Acp(acp::Error::NotOwner { .. }))
         ));
-        // With the provider down its add is staged unchecked, submitted
-        // under its own delegation, refused by the provider and discarded.
         remote.down.store(true, Ordering::SeqCst);
         assert!(matches!(
             stage(carrying(CALLER, &delegation)).await,
-            Ok(RelationshipChange::Staged {
-                authority_checked: false,
-                ..
-            })
+            Err(crate::Error::Acp(acp::Error::ProviderUnavailable(_)))
         ));
         remote.down.store(false, Ordering::SeqCst);
-        // The node's drainer submits it once the provider is back; the
-        // owner stages after that, so neither commit races the other.
-        eventually("the drainer did not submit the caller's change", || async {
-            node.with_identity(identity::Did::new(CALLER).unwrap())
-                .owed_acp(CALLER)
-                .await
-                .unwrap()
-                .iter()
-                .all(|entry| entry.state != acp::OwedState::Staged)
-        })
-        .await;
         assert!(matches!(
             stage(actor(OWNER)).await,
             Ok(RelationshipChange::Staged {
