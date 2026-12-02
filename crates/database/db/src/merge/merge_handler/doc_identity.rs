@@ -7,8 +7,8 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
     ///
     /// Mirrors Go's `resolveCompositeBlockDocRef`: prefer the recorded
     /// owner when unambiguous, otherwise derive it from the block itself —
-    /// a genesis composite's CID is the DocID seed, an update inherits it
-    /// from the genesis reached through its heads.
+    /// a genesis composite's CID is the DocID seed (a plain chunk's fields
+    /// are), an update inherits it from the genesis reached through its heads.
     pub async fn resolve_composite_doc_id(
         &self,
         cid: &Cid,
@@ -19,7 +19,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
 
         // Avoid opening a read transaction for freshly created documents.
         if block.heads.as_deref().is_none_or(<[Cid]>::is_empty) {
-            return Ok(crate::block::builder::derive_doc_id(cid));
+            return self.genesis_doc_id(cid, block).await;
         }
 
         let txn = self.db.new_txn(true).await?;
@@ -41,12 +41,12 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
     ) -> std::result::Result<String, MergeError> {
         self.ensure_merge_depth(cid, depth)?;
 
-        // A genesis composite (no heads) seeds its own DocID from its CID, so
+        // A genesis composite (no heads) seeds its own DocID from its block, so
         // the ownership index could only ever hold that same derived value.
         // This is the hot path for freshly created documents arriving over
         // replication.
         if block.heads.as_deref().is_none_or(<[Cid]>::is_empty) {
-            return Ok(crate::block::builder::derive_doc_id(cid));
+            return self.genesis_doc_id(cid, block).await;
         }
 
         let mut visited = RapidHashSet::new();
@@ -141,11 +141,11 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                 }
             };
 
-            // Genesis composite: identity is derived from the CID itself, so
+            // Genesis composite: identity is derived from the block itself, so
             // no ownership lookup is needed (see `resolve_composite_doc_id`).
             let heads = node_block.heads.as_deref().unwrap_or(&[]);
             if heads.is_empty() {
-                return Ok(crate::block::builder::derive_doc_id(&node_cid));
+                return self.genesis_doc_id(&node_cid, &node_block).await;
             }
 
             // Field blocks can be co-owned, so the owner index is only

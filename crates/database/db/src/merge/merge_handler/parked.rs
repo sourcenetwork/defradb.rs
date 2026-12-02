@@ -500,6 +500,8 @@ where
                         before.as_ref().and_then(Option::as_ref),
                         &doc,
                         *encrypted,
+                        // A replay lands on a chunk already stored here, so its vector is fixed.
+                        false,
                     )
                     .map_err(|reason| MergeError::ChunkRejected(reason.to_string()))?;
                 }

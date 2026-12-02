@@ -182,7 +182,8 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         }
         if collection.schema().chunk_of.is_some() {
             let encrypted = state.is_encrypted(context.block);
-            crate::chunk::guard::check_chunk_merge(old_doc.as_ref(), &doc, encrypted)
+            let first_block = context.block.heads.as_deref().is_none_or(<[Cid]>::is_empty);
+            crate::chunk::guard::check_chunk_merge(old_doc.as_ref(), &doc, encrypted, first_block)
                 .map_err(|reason| MergeError::ChunkRejected(reason.to_string()))?;
             // Encrypted and embedded chunks only come from their writer, so they are kept.
             if old_doc.is_none() && !encrypted && collection.schema().vector_embeddings.is_empty() {

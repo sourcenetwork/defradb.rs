@@ -13,6 +13,7 @@ pub mod access;
 mod config;
 pub(crate) mod follow;
 pub mod guard;
+pub mod id;
 pub(crate) mod peer_create;
 pub(crate) mod peer_delete;
 pub(crate) mod purge;
