@@ -219,7 +219,11 @@ pub fn infer_provider(model: &str, url: &str) -> Option<&'static str> {
     }
     // A path names the request form before the host does: Ollama also
     // serves the OpenAI-compatible form under `/v1`.
-    let path = url.trim_end_matches('/');
+    let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let path = after_scheme
+        .find('/')
+        .map_or("", |at| &after_scheme[at..])
+        .trim_end_matches('/');
     if path.ends_with("/v1") || path.contains("/v1/") {
         return Some("openai");
     }
@@ -291,6 +295,11 @@ mod tests {
             Some("ollama")
         );
         assert_eq!(infer_provider("any", "http://ollama:8080"), Some("ollama"));
+        // Only the path counts: a host named `v1` says nothing.
+        assert_eq!(
+            infer_provider("nomic-embed-text", "http://v1/api"),
+            Some("ollama")
+        );
     }
 
     #[test]
