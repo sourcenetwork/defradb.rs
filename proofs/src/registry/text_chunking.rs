@@ -6,6 +6,24 @@ pub(super) const CRATES: &str = "chunk-split, schema, db, query, p2p, p2p-adapte
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Text chunking",
+        name: "OnlyScopedReads / SameCandidates",
+        axis: Tla,
+        anchor: "crates/engine/query/src/planner/builder/chunk_scope.rs Planner::chunk_source_index; crates/engine/query/src/plan/type_join/type_join_one.rs TypeJoinOne::scope_chunk_scan; crates/engine/query/src/plan/scan/chunk_scope.rs open_chunk_scope",
+        model_ref: "MC_ChunkSourceScope_Green.cfg / MC_ChunkSourceScope_Red_All.cfg / MC_ChunkSourceScope_Red_First.cfg / MC_ChunkSourceScope_Red_NoFallback.cfg / MC_ChunkSourceScope_Red_NoShapeGuard.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/chunk/embed_source.rs passage_search_keeps_storage_order_for_tied_sources",
+    },
+    Property {
+        family: "Text chunking",
+        name: "same_ordered_candidates",
+        axis: Lean,
+        anchor: "crates/engine/query/src/plan/scan/chunk_scope.rs open_chunk_scope; crates/engine/storage/src/keys/doc_id_index.rs encode_doc_short_id",
+        model_ref: "ChunkSourceScope (lake build)",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/chunk/embed_source.rs passage_search_reads_only_chunks_of_matching_sources",
+    },
+    Property {
+        family: "Text chunking",
         name: "INV_TextChunksExist / INV_NoChunkOfDeletedParent / INV_ValidWritesSucceed / INV_OnlyTextChunks",
         axis: Tla,
         anchor: "crates/database/db/src/chunk/sync/mod.rs plan_chunks, keep_written, ChunkWrites::sync_chunks, ChunkWrites::delete_all; crates/database/db/src/chunk/sync/lookup.rs ChunkCollection::stored_of, ChunkCollection::settle; crates/database/db/src/write/autocommit/one_op.rs AutoCommitMutator::in_batch; crates/database/db/src/write/autocommit/batch.rs BatchMutator::update_as, delete_as; crates/database/db/src/write/doc.rs DbDocMutator",
@@ -129,7 +147,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Text chunking",
         name: "FirstValid / MergedMatchFirst / ActiveMatchesFirst / MergedKeepName / ActiveKeepsName: a synced version's @chunk settings are ones a schema could declare, and every merged or active version keeps its collection's first version's settings and name",
         axis: Tla,
-        anchor: "crates/database/db/src/merge/merge_handler/definition.rs process_collection_definition_delta; crates/database/db/src/merge/merge_handler/definition_chunks.rs chunk_settings_error, chunk_parent_error; crates/foundation/schema/src/chunk_rules.rs chunk_settings_errors, chunk_settings_change, ensure_chunk_settings_kept; crates/database/db/src/chunk/user_writes.rs ensure_keeps_first_chunk_settings; crates/database/db/src/collection/ops/version.rs set_active_collection_version_as; crates/database/db/src/txn/registry/collections.rs set_collection_active_in_txn_as",
+        anchor: "crates/database/db/src/merge/merge_handler/definition.rs process_collection_definition_delta; crates/database/db/src/merge/merge_handler/definition_chunks.rs chunk_settings_error, chunk_parent_error; crates/foundation/schema/src/chunk_rules.rs chunk_settings_errors, chunk_settings_change, ensure_chunk_settings_kept; crates/database/db/src/chunk/user_writes.rs ensure_keeps_first_chunk_settings; crates/database/db/src/collection/ops/version.rs stage_active_collection_version; crates/database/db/src/txn/registry/collections.rs set_collection_active_in_txn_as",
         model_ref: "MC_ChunkSettingsSync_{Green,Green_Legacy}.cfg (GREEN) / MC_ChunkSettingsSync_{Red_NoFirstCheck,Red_NoMergeGuard,Red_NoActivateGuard,Red_NoNameCheck}.cfg (RED)",
         tiers: &[Contract],
         bound_by: "crates/database/db/tests/merge/chunk_definition_guard.rs a_patch_that_changes_max_chars_is_rejected, a_first_version_with_max_chars_below_the_minimum_is_rejected, an_honest_patch_that_keeps_the_chunk_settings_is_accepted, activating_a_version_with_other_chunk_settings_is_refused, a_patch_that_changes_the_splitter_version_is_rejected, activating_a_version_with_another_splitter_version_is_refused, a_patch_that_renames_the_parent_is_rejected, activating_a_renamed_version_is_refused; crates/foundation/schema/tests/chunk_validation_tests.rs renaming_the_parent_is_refused, renaming_the_chunk_collection_is_refused",

@@ -11,7 +11,8 @@ use serde_json::{json, Value};
 
 use super::access_support::{ALICE, BOB};
 use super::embed_support::{
-    add_embedded_collection, embedded_schema, model_embedded, paragraph, vectors_written,
+    add_embedded_collection, embedded_schema, model_embedded, paragraph, source_scan,
+    vectors_written,
 };
 use super::support::{body, CHUNKS};
 
@@ -20,9 +21,13 @@ const TOP: usize = 2;
 
 /// The `TOP` chunks nearest to "rivers", with their article's title.
 fn nearest_to_rivers(expected: Value, identity: Option<u64>) -> Request {
+    nearest_to_rivers_with("", expected, identity)
+}
+
+fn nearest_to_rivers_with(arguments: &str, expected: Value, identity: Option<u64>) -> Request {
     Request {
         request: format!(
-            "query {{ {CHUNKS}(order: {{_alias: {{sim: DESC}}}}, limit: {TOP}) {{
+            "query {{ {CHUNKS}(order: {{_alias: {{sim: DESC}}}}, limit: {TOP}{arguments}) {{
                 text
                 sim: SIMILARITY(body_v: {{vector: [1, 0, 0]}})
                 source {{ title }}
@@ -124,6 +129,35 @@ fn passage_search_shows_only_chunks_of_readable_articles() {
             json!({ CHUNKS: ranked_chunks("engines", 0.0, "public") }),
             None,
         )
+        .into(),
+        nearest_to_rivers_with(
+            r#", filter: {source: {title: {_eq: "secret"}}}"#,
+            json!({ CHUNKS: river_chunks("secret") }),
+            Some(ALICE),
+        )
+        .into(),
+        nearest_to_rivers_with(
+            r#", filter: {source: {title: {_eq: "secret"}}}"#,
+            json!({ CHUNKS: [] }),
+            Some(BOB),
+        )
+        .into(),
+        Request {
+            request: format!(
+                r#"query @explain(type: execute) {{
+                    {CHUNKS}(filter: {{source: {{title: {{_eq: "secret"}}}}}}, order: {{_alias: {{sim: DESC}}}}, limit: 2) {{
+                        sim: SIMILARITY(body_v: {{vector: [1, 0, 0]}})
+                    }}
+                }}"#
+            )
+            .into(),
+            expected_data: source_scan(0, 0, 0),
+            common: Common {
+                identity_seed: Some(BOB),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
         .into(),
     ])
     .execute();

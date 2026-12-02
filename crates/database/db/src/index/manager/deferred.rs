@@ -1,5 +1,8 @@
 //! The writes of a deferred index (`crate::index::deferred`).
 
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
 use datastore::NamespaceView;
 use document::NormalValue;
 use schema::{CollectionVersion, IndexDescription};
@@ -30,6 +33,38 @@ impl IndexManager {
         )
         .await
         .map_err(Error::Storage)
+    }
+
+    /// Asks, once the write commits, for a drain of each deferred vector
+    /// index it gave pending writes, and counts them in the index's backlog.
+    /// One callback per index however many documents the write touches; it
+    /// reads the attempt's final count when it runs.
+    pub(crate) async fn ask_vector_drains(&self, datastore: &NamespaceView) -> Result<()> {
+        let Some(asks) = self.asks.as_ref() else {
+            return Ok(());
+        };
+        for index in self.indexes.values() {
+            let IndexType::Vector(vector) = index else {
+                continue;
+            };
+            let Some(backlog) = vector.backlog() else {
+                continue;
+            };
+            if vector.owed().load(Ordering::Relaxed) == 0 {
+                continue;
+            }
+            let target = crate::index::vector::pending::target(
+                self.collection_short_id,
+                index.description().id,
+            );
+            let (backlog, owed) = (Arc::clone(backlog), Arc::clone(vector.owed()));
+            crate::owed::ask(datastore, target, asks, move || {
+                backlog.add(owed.load(Ordering::Relaxed));
+            })
+            .await
+            .map_err(Error::Storage)?;
+        }
+        Ok(())
     }
 
     /// The keys of the entries `index` holds for a document with these values.

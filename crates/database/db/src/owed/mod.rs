@@ -41,7 +41,7 @@ pub(crate) use drive::{Drive, Driven};
 pub(crate) use kind::{Kind, Page, Planned, Worked};
 pub(crate) use lanes::Crowd;
 pub(crate) use log::{first_page, position, waiting};
-pub(crate) use note::{owe, Asks};
+pub(crate) use note::{ask, owe, Asks};
 pub(crate) use page::run_page;
 pub(crate) use size::PageSize;
 pub(crate) use status::{Board, Failing};

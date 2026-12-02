@@ -990,14 +990,27 @@ impl Node {
     }
 }
 
-/// The error of a transaction step whose request task never finished.
+/// The error of a transaction step whose request task never finished. A
+/// commit's task may end this way after the commit started (a shutdown cuts
+/// off a running task with the same `Closed` it refuses a new one with, and a
+/// panic or deadline can follow the storage commit), so a commit reports
+/// `indeterminate` (`defra.txn.commit_outcome.indeterminate`), never
+/// `aborted`.
 fn refused_transaction(error: edge::EdgeError, step: &str) -> query::TransactionError {
-    query::TransactionError::Execution(match error {
-        edge::EdgeError::Closed => {
-            format!("the node is shutting down; the transaction was not {step}")
+    match (step, error) {
+        ("committed", edge::EdgeError::Closed) => query::TransactionError::CommitUncertain(
+            "the node shut down before the commit answered".to_owned(),
+        ),
+        ("committed", error) => {
+            query::TransactionError::CommitUncertain(format!("transaction task failed: {error}"))
         }
-        error => format!("transaction task failed: {error}"),
-    })
+        (_, edge::EdgeError::Closed) => query::TransactionError::Execution(format!(
+            "the node is shutting down; the transaction was not {step}"
+        )),
+        (_, error) => {
+            query::TransactionError::Execution(format!("transaction task failed: {error}"))
+        }
+    }
 }
 
 /// How a request's task is admitted to the node's request scope.
@@ -1110,6 +1123,34 @@ mod tests {
     use super::HttpConfig;
 
     pub(super) static SIGNING_STORE_GUARD: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn a_commit_task_that_ends_without_an_answer_is_indeterminate() {
+        use std::time::Duration;
+
+        use defra_core::CommitOutcome;
+        use edge::EdgeError;
+
+        for error in [
+            EdgeError::Closed,
+            EdgeError::Cancelled,
+            EdgeError::Panicked("boom".into()),
+            EdgeError::Deadline(Duration::from_secs(1)),
+        ] {
+            let refused = super::refused_transaction(error.clone(), "committed");
+            assert_eq!(
+                refused.commit_outcome(),
+                Some(CommitOutcome::Indeterminate),
+                "{error:?}"
+            );
+            assert!(!refused.is_retryable(), "{error:?}");
+            assert_eq!(
+                super::refused_transaction(error, "begun").commit_outcome(),
+                None
+            );
+        }
+    }
+
     #[cfg(feature = "http")]
     #[test]
     fn http_config_accepts_extra_routes() {

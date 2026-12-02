@@ -181,8 +181,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                 .map_err(|e| MergeError::MergeFailed(e.to_string()))?;
         }
         if collection.schema().chunk_of.is_some() {
-            let encrypted =
-                context.block.encryption.is_some() || !state.linked_encryption_cids.is_empty();
+            let encrypted = state.is_encrypted(context.block);
             let first_block = context.block.heads.as_deref().is_none_or(<[Cid]>::is_empty);
             if old_doc.is_none()
                 && !first_block
@@ -412,8 +411,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         }
 
         if !doc_is_tombstoned && !collection.schema().chunked_fields.is_empty() {
-            let encrypted =
-                context.block.encryption.is_some() || !state.linked_encryption_cids.is_empty();
+            let encrypted = state.is_encrypted(context.block);
             state.chunked_parent = Some((doc.clone(), encrypted));
         }
 

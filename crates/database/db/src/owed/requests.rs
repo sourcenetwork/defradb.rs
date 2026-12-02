@@ -7,6 +7,7 @@ use rapidhash::{HashSetExt, RapidHashSet};
 use regolith::sync::{HopscotchMap, Notify};
 
 use super::Target;
+use crate::index::vector::pending::Backlogs;
 
 /// The drains a database owes, shared by every handle of it.
 #[derive(Clone)]
@@ -17,6 +18,8 @@ struct Inner {
     /// targets, however many commits ask.
     asked: HopscotchMap<Target, (), RandomState>,
     wake: Notify,
+    /// How many writes each deferred vector index holds pending.
+    backlogs: Backlogs,
 }
 
 impl Default for Requests {
@@ -24,6 +27,7 @@ impl Default for Requests {
         Self(Arc::new(Inner {
             asked: HopscotchMap::with_hasher(RandomState::default()),
             wake: Notify::default(),
+            backlogs: Backlogs::default(),
         }))
     }
 }
@@ -70,6 +74,11 @@ impl Requests {
     /// The targets asked for now, left in place.
     pub(crate) fn asked(&self) -> Vec<Target> {
         self.0.asked.keys().collect()
+    }
+
+    /// The pending counts of the deferred vector indexes.
+    pub fn backlogs(&self) -> &Backlogs {
+        &self.0.backlogs
     }
 
     /// How many targets wait for a drain.

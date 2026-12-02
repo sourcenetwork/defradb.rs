@@ -49,11 +49,31 @@ pub(crate) async fn owe(
     asks: Option<&Asks>,
 ) -> storage::corekv::Result<()> {
     datastore.append(log, &item_bytes(item), None).await?;
-    if let Some(asks) = asks.filter(|asks| asks.first(target)) {
-        let requests = asks.requests.clone();
-        datastore
-            .on_commit(OnCommit::Sync(Box::new(move || requests.request(target))))
-            .await?;
+    match asks {
+        Some(asks) => ask(datastore, target, asks, || {}).await,
+        None => Ok(()),
     }
-    Ok(())
+}
+
+/// Asks for a drain of `target` once the write commits, if the attempt has
+/// not asked yet. `counted` runs first, in the same callback.
+pub(crate) async fn ask<F>(
+    datastore: &NamespaceView,
+    target: Target,
+    asks: &Asks,
+    counted: F,
+) -> storage::corekv::Result<()>
+where
+    F: FnOnce() + Send + Sync + 'static,
+{
+    if !asks.first(target) {
+        return Ok(());
+    }
+    let requests = asks.requests.clone();
+    datastore
+        .on_commit(OnCommit::Sync(Box::new(move || {
+            counted();
+            requests.request(target);
+        })))
+        .await
 }
