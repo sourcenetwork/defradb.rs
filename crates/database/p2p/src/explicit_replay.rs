@@ -597,6 +597,40 @@ mod tests {
     }
 
     #[test]
+    fn a_removal_older_than_an_add_leaves_the_capabilities_it_cached() {
+        let authorizer = authorizer();
+        let capability = generate_capability(
+            &authorizer,
+            "peer-source",
+            "peer-target",
+            "collection-a",
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        let cache = ExplicitReplayCapabilityCache::default();
+        let collections = vec!["collection-a".to_string()];
+
+        assert!(cache
+            .replace_at(
+                "peer-source",
+                "peer-target",
+                &collections,
+                &[("collection-a".to_string(), capability.clone())],
+                9,
+            )
+            .unwrap());
+        assert!(!cache.clear_at("peer-target", &[], 8));
+        assert!(cache.matches("peer-target", "collection-a", Some(&capability)));
+        assert!(!cache
+            .replace_at("peer-source", "peer-target", &collections, &[], 7)
+            .unwrap());
+        assert!(cache.matches("peer-target", "collection-a", Some(&capability)));
+
+        assert!(cache.clear_at("peer-target", &[], 10));
+        assert!(cache.matches("peer-target", "collection-a", None));
+    }
+
+    #[test]
     fn verify_capability_accepts_valid_sender_target_and_collection() {
         let authorizer = authorizer();
         let source_peer_id = "peer-source".to_string();
