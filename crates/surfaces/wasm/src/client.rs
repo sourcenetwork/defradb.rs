@@ -112,7 +112,23 @@ impl DefraClient {
     /// ```
     #[wasm_bindgen(js_name = addCollection)]
     pub async fn add_collection(&mut self, sdl: &str) -> std::result::Result<JsValue, JsValue> {
-        self.add_collection_impl(sdl).await.map_err(|e| e.into())
+        self.add_collection_impl(sdl, schema::IfExists::Refuse)
+            .await
+            .map_err(|e| e.into())
+    }
+
+    /// [`addCollection`](Self::add_collection), for a page that adds its
+    /// schema on every load: a collection that exists with the same
+    /// definition is kept and listed as if added, and one that exists with
+    /// a different definition rejects.
+    #[wasm_bindgen(js_name = addCollectionIfMissing)]
+    pub async fn add_collection_if_missing(
+        &mut self,
+        sdl: &str,
+    ) -> std::result::Result<JsValue, JsValue> {
+        self.add_collection_impl(sdl, schema::IfExists::KeepSame)
+            .await
+            .map_err(|e| e.into())
     }
 
     /// Execute a GraphQL request, a query or a mutation, as Go's `execRequest`
@@ -357,11 +373,15 @@ impl DefraClient {
         Ok(())
     }
 
-    async fn add_collection_impl(&mut self, sdl: &str) -> Result<JsValue> {
+    async fn add_collection_impl(
+        &mut self,
+        sdl: &str,
+        if_exists: schema::IfExists,
+    ) -> Result<JsValue> {
         let db = self.ensure_open()?;
 
         let added = db
-            .add_collection(&defra_core::RequestContext::default(), sdl)
+            .add_collection_with(&defra_core::RequestContext::default(), sdl, if_exists)
             .await
             .map_err(|e| WasmError::Schema(e.to_string()))?
             .into_iter()

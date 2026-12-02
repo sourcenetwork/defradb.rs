@@ -79,7 +79,7 @@ impl datastore::multistore::ProjectionAcpInputs for ProjectionInputs {
 }
 
 #[derive(Clone)]
-struct OwedAcpRegistration {
+pub(crate) struct OwedAcpRegistration {
     acp: Arc<dyn acp::DocumentACP>,
     creator: identity::Did,
     request_bearer_token: Option<String>,
@@ -88,7 +88,16 @@ struct OwedAcpRegistration {
 }
 
 impl OwedAcpRegistration {
-    async fn run(self) -> Result<()> {
+    /// The collections whose ACP objects it registers.
+    pub(crate) fn object_ids(&self) -> Vec<String> {
+        self.schemas
+            .iter()
+            .filter(|schema| schema.is_branchable && schema.policy.is_some())
+            .map(|schema| schema.collection_id.clone())
+            .collect()
+    }
+
+    pub(crate) async fn run(self) -> Result<()> {
         let creator = self.creator;
         let schemas = self.schemas;
         let restoration = self.shared_transport_sentinel;
@@ -1048,6 +1057,24 @@ impl<S: Store> DbTxn<S> {
             shared_transport_sentinel: context.shared_transport_sentinel().cloned(),
             schemas,
         });
+    }
+
+    /// Run the staged collection ACP registrations whose ACP joins this
+    /// transaction, and return the rest: an attempt cannot call out.
+    pub(crate) async fn join_collection_acp_registrations(
+        &self,
+    ) -> Result<Vec<OwedAcpRegistration>> {
+        let mut outside = Vec::new();
+        for mut registration in self.catalog.take_owed() {
+            match registration.acp.bind_transaction(self.acpstore()?) {
+                Some(scoped) => {
+                    registration.acp = scoped;
+                    registration.run().await?;
+                }
+                None => outside.push(registration),
+            }
+        }
+        Ok(outside)
     }
 
     async fn run_pending_collection_acp_registrations(&mut self) -> Result<()> {
