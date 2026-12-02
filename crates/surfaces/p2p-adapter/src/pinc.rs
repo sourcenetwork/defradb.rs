@@ -732,12 +732,27 @@ impl<B: Blockstore + 'static> P2POperations for PincP2PAdapter<B> {
         let install_generation = replay
             .as_ref()
             .and_then(|replay| replay.plan.as_ref().map(|plan| plan.id));
-        self.transport
-            .clear_explicit_replay_capabilities(&peer_id, &collection_cids);
-        for (collection_id, capability) in validated_capabilities {
-            self.transport
-                .set_explicit_replay_capability(&peer_id, &collection_id, &capability)
-                .map_err(|error| P2PError::invalid_input(error.to_string()))?;
+        match install_generation {
+            // Fenced by the install's incarnation, as its registry snapshot is.
+            Some(generation) => {
+                self.transport
+                    .replace_explicit_replay_capabilities_at(
+                        &peer_id,
+                        &collection_cids,
+                        &validated_capabilities,
+                        generation,
+                    )
+                    .map_err(|error| P2PError::invalid_input(error.to_string()))?;
+            }
+            None => {
+                self.transport
+                    .clear_explicit_replay_capabilities(&peer_id, &collection_cids);
+                for (collection_id, capability) in &validated_capabilities {
+                    self.transport
+                        .set_explicit_replay_capability(&peer_id, collection_id, capability)
+                        .map_err(|error| P2PError::invalid_input(error.to_string()))?;
+                }
+            }
         }
 
         if let Some(ref coordinator) = self.sync_coordinator {
@@ -759,7 +774,7 @@ impl<B: Blockstore + 'static> P2POperations for PincP2PAdapter<B> {
                         &peer_id,
                         Some(replicator_info.clone()),
                         generation,
-                        &collection_cids,
+                        &[],
                     )
                     .await
                     .map_err(|error| P2PError::transport(error.to_string()))?,
