@@ -355,3 +355,71 @@ resources:
     }
     .execute();
 }
+
+/// Point reads stop at the probe cap like any scan: 1025 unique document IDs
+/// report the cap with `bounded`, exactly 1024 do not. The IDs need not exist.
+#[test]
+#[mantra_macros::req_test("defra.explain.predict")]
+fn point_reads_stop_at_the_probe_cap() {
+    let ids = |count: usize| -> String {
+        (0..count)
+            .map(|n| format!(r#""bae-{n:08x}-0000-4000-8000-000000000000""#))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(CLIENTS),
+        ..TestCase::from_actions(vec![
+            collection("type User { name: String }"),
+            predicts(
+                format!(
+                    "query @explain(type: predict) {{ User(docID: [{}]) {{ name }} }}",
+                    ids(1025)
+                )
+                .into(),
+                rows(1024, 1, true),
+            ),
+            predicts(
+                format!(
+                    "query @explain(type: predict) {{ User(docID: [{}]) {{ name }} }}",
+                    ids(1024)
+                )
+                .into(),
+                rows(1024, 1, false),
+            ),
+        ])
+    }
+    .execute();
+}
+
+/// An empty CID list predicts no reads, as the run returns no document; an
+/// empty document-ID list is ignored, as by the run, so it predicts the scan.
+#[test]
+#[mantra_macros::req_test("defra.explain.predict")]
+fn an_empty_cid_list_predicts_no_reads() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(CLIENTS),
+        ..TestCase::from_actions(vec![
+            collection("type User { name: String }"),
+            add("User", json!({ "name": "A" }), None),
+            add("User", json!({ "name": "B" }), None),
+            Request {
+                request: r#"query { User(cid: []) { name } }"#.into(),
+                expected_data: json!({ "User": [] }),
+                ..Default::default()
+            }
+            .into(),
+            predicts(
+                r#"query @explain(type: predict) { User(cid: []) { name } }"#.into(),
+                rows(0, 1, false),
+            ),
+            predicts(
+                r#"query @explain(type: predict) { User(docID: []) { name } }"#.into(),
+                rows(2, 1, false),
+            ),
+        ])
+    }
+    .execute();
+}

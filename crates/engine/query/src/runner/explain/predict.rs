@@ -174,9 +174,12 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             .await
     }
 
-    /// Builds a mutation's inputs as its run would, in memory, so an input
-    /// the run refuses (an unknown field, a value of the wrong kind) is the
-    /// prediction's error too. Nothing is written.
+    /// Builds an `add` input, or an `upsert`'s `add` input, as the run
+    /// would, in memory, so one naming an unknown field is the prediction's
+    /// error too. Nothing is written. Values are not checked against their
+    /// field's kind (the run checks that only when it writes the document),
+    /// and an `update` input is not checked: the run refuses one only when a
+    /// document matches.
     async fn validate_mutation_inputs(&self, mutation: &Mutation) -> Result<()> {
         use crate::mapper::MutationType;
 
@@ -193,18 +196,14 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                     input.to_document_with_schema_and_time(&collection, None)?;
                 }
             }
-            MutationType::Update => {
-                self.build_update_input(mutation, &collection)?;
-            }
             MutationType::Upsert => {
-                self.build_update_input(mutation, &collection)?;
                 if let Some(input) = mutation.create_input.first() {
                     self.build_upsert_input_from_map(&collection, input)?
                         .to_create_input()
                         .to_document_with_schema_and_time(&collection, None)?;
                 }
             }
-            MutationType::Delete | MutationType::Truncate => {}
+            MutationType::Update | MutationType::Delete | MutationType::Truncate => {}
         }
         Ok(())
     }
@@ -290,10 +289,29 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
     ) -> Result<Prediction> {
         let fields_per_doc = stored_field_count(collection);
         // A count over documents the caller may not read would tell it how
-        // many there are, so a gated collection reports the cap.
-        if collection.policy.is_some() || self.app_read_check(caller_identity, collection).is_some()
-        {
+        // many there are, so a gated collection reports the cap. A chunk
+        // collection is read through its parent's access, so a gated parent
+        // gates it too.
+        let parent = match &collection.chunk_of {
+            Some(source) => {
+                self.effective_provider()
+                    .get_collection(&source.collection)
+                    .await?
+            }
+            None => None,
+        };
+        let gated = |gated: &CollectionVersion| {
+            gated.policy.is_some()
+                || self
+                    .app_read_check(caller_identity.clone(), gated)
+                    .is_some()
+        };
+        if gated(collection) || parent.as_deref().is_some_and(gated) {
             return Ok(Prediction::scan(ESTIMATE_CAP, fields_per_doc, None));
+        }
+        // An empty CID list reads nothing, as the run returns no document.
+        if select.cid.as_deref().is_some_and(|cids| cids.is_empty()) {
+            return Ok(Prediction::default());
         }
         if let Some(cids) = select.cid.as_deref().filter(|cids| !cids.is_empty()) {
             if !self

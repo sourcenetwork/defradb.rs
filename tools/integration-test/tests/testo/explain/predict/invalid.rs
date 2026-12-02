@@ -29,8 +29,9 @@ fn invalid_request_is_rejected_like_execution() {
     .execute();
 }
 
-/// A mutation input the run refuses is the prediction's error too: the
-/// prediction builds the inputs as the run does and writes nothing.
+/// An `add` input, or an `upsert`'s `add` input, naming an unknown field is
+/// the prediction's error too: the prediction builds it as the run does and
+/// writes nothing.
 #[test]
 #[mantra_macros::req_test("defra.explain.predict")]
 fn invalid_mutation_input_is_rejected_like_execution() {
@@ -57,6 +58,24 @@ fn invalid_mutation_input_is_rejected_like_execution() {
                 }"#
                 .into(),
                 expected_error: Some(UNKNOWN.into()),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: r#"mutation {
+                    upsert_User(filter: {name: {_eq: "A"}}, add: {name: "A", unknownField: "x"}, update: {name: "B"}) { name }
+                }"#
+                .into(),
+                expected_error: Some("unknownField".into()),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: r#"mutation @explain(type: predict) {
+                    upsert_User(filter: {name: {_eq: "A"}}, add: {name: "A", unknownField: "x"}, update: {name: "B"}) { name }
+                }"#
+                .into(),
+                expected_error: Some("unknownField".into()),
                 ..Default::default()
             }
             .into(),
