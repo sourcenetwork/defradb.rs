@@ -11,6 +11,30 @@ Access-control behaviour beyond what Go's integration suite checks.
 
 A store NAC was enabled on comes back with NAC enforced when the node restarts without `--node-acp-enable`: the owner still sees status `enabled`, an anonymous caller adding a document fails with `not authorized to perform operation. Permission: get-collection`, and the owner's add succeeds. A store NAC was never configured on serves no NAC checks: its status is `not configured` and anonymous callers are not refused (`go.acp.nac.lifecycle.start`).
 
+# `defra.acp.nac_explain_sources`: NAC explain lists every source that grants a permission
+
+- **Parents:** ["defra.acp"]
+- **Scenarios:** ["acp::nac::explain_sources::explain_lists_each_source_that_grants_the_actor_with_its_shortest_chain", "delegated_nac_tests::explain_reports_every_granting_source_path"]
+- **Scope:** "in-process and rust-http only: `defra client` has no explain command (nor a source-permission one), and Go's parity pin has no permission sources or explain route, so neither the CLI nor go-http can run it"
+
+`GET /api/v0/acp/node/explain?subject=<did>` (in process, `explain_nac_subject`) answers, for each node permission the subject holds, one entry `{"permission": <name>, "via": {"kind": "source", "path": [...]}}` for each source whose members name the subject for that permission, however many there are. `path` is the chain of source names from the node to that source, outermost first, and is its shortest chain; when several chains to the source are equally short, it is the lexicographically smallest of them, comparing source names in order. A source reached by more than one chain still gives one entry. A permission's source entries come in lexicographic order of their paths, after its `owner`, `admin` and `direct` entries. With `delete-document` granted to actor 2 through sibling sources `alpha` and `beta`, and through `shared` under both, the subject's entries are `["alpha"]`, `["alpha", "shared"]` and `["beta"]`. A cycle among sources ends the walk without repeating an entry, and revoking a source's member removes that source's entry only.
+
+# `defra.acp.nac_admin_dac_bypass_paths`: A NAC admin bypasses DAC on every path
+
+- **Parents:** ["defra.acp"]
+- **Scenarios:** ["acp::nac::relation_admin::dac_bypass_paths::a_nac_admin_bypasses_dac_on_commits_aggregates_subscriptions_and_writes", "acp::nac::relation_admin::dac_bypass_paths::an_anonymous_write_does_not_inherit_a_node_admins_bypass", "acp::nac::relation_admin::dac_bypass_paths::an_anonymous_explained_write_does_not_inherit_a_node_admins_bypass"]
+
+While NAC is enabled, an identity NAC grants `bypass-dac` (a NAC admin) reads and writes documents DAC would hide from it on every path, as Go's `canDACBypass` decides: a query, a `_commits` query, a top-level aggregate such as `COUNT(Users: {})`, the events of a subscription it opened, a filtered `update_Users` and a `delete_Users` by docID. A request whose caller denied it the bypass, and an identity without `bypass-dac` that NAC lets read, update and delete documents, get on those paths only what DAC grants them: no rows, a count of 0, no events, and no document changed, without an error (`go.acp.nac.admin.dac-bypass`).
+
+The bypass belongs to the identity that made the request: an anonymous write, explained (`mutation @explain(type: execute)`) or not, on a node whose default query identity is a NAC admin gets no bypass, as an anonymous read gets none, and changes no document even when NAC grants the caller the permissions needed to reach DAC.
+
+# `defra.acp.nac_admin_dac_bypass_attempt`: A write decides its DAC bypass again in each attempt
+
+- **Parents:** ["defra.acp.nac_admin_dac_bypass_paths"]
+- **Scenarios:** ["access::dac_bypass_writes::a_bypass_granted_after_preparation_reaches_every_document", "access::dac_bypass_writes::a_bypass_revoked_after_preparation_reaches_only_what_dac_grants"]
+
+A write decides the DAC bypass in each attempt's own transaction. A grant or revoke that lands after the write picked its documents and before its attempt does not leave the write changing only the documents picked under the old bypass: the write picks them again under the bypass its attempt decided.
+
 # `defra.acp.vera_delete_archive`: A vera.rs delete retires its object
 
 - **Parents:** ["defra.acp"]
@@ -124,6 +148,13 @@ A host may name its delegation signer by any `did:key` spelling of the signer's 
 - **Scope:** "authorized-identity tests run on HTTP and CLI clients (default signer) or Go and C clients (signed documents), one test each"
 
 With NAC enabled, verifying a block signature succeed for the NAC owner and fail without identity or with a wrong identity with `not authorized to perform operation. Permission: verify-signature`.
+
+# `defra.acp.dac.relationship_checks`: Every client changes a document relationship through the same checks
+
+- **Parents:** ["go.acp.dac.relationship"]
+- **Scenarios:** ["acp::dac::relationship::doc_actor::checks::adding_on_a_collection_without_a_policy_is_refused_with_gos_error", "acp::dac::relationship::doc_actor::checks::deleting_on_a_collection_without_a_policy_is_refused_with_gos_error", "acp::dac::relationship::doc_actor::checks::adding_a_relation_the_policy_lacks_is_refused_as_an_acp_failure", "acp::dac::relationship::doc_actor::checks::deleting_a_relation_the_policy_lacks_is_refused_as_an_acp_failure", "acp::dac::relationship::doc_actor::checks::a_transaction_uses_gos_check_order_before_the_owner_relation", "acp::dac::relationship::doc_actor::checks::a_transaction_wraps_a_policy_refusal_as_autocommit_does"]
+
+`AddDACActorRelationship` and `DeleteDACActorRelationship` answer the same through the embedded node, FFI, the CLI, the embedded node's HTTP server and the HTTP server `defradb start` runs. An autocommit change and a change in a transaction (the `x-defradb-tx` header) both check in this order and stop at the first refusal: the caller holds `add-dac-relation` (or `delete-dac-relation`); the node runs document ACP (`operation requires ACP, but ACP not available`); the caller holds `get-collection`; a collection is named (`collection name can't be empty`); the collection exists (`collection '<name>' does not exist`) and has a policy (`operation requires ACP, but collection has no policy`); the identity, document, relation and target are all given (`missing a required argument needed to add doc actor relationship.`, or `delete` for a delete); the relation is not `owner`; the target parses; and the policy, its resource and the relation exist. The HTTP handlers pass the request to the core before deciding any of these relationship checks. A refusal after the collection is found, document ACP's own included, reads `failed to add document actor relationship with acp: <reason>` (or `delete`): `OPERATION_FORBIDDEN: cannot add owner relation`, `invalid target: <reason>`, `policy '<id>' not found`, `resource '<name>' not found in policy`, `relation '<relation>' not found in policy resource '<resource>'`; a Go node words these reasons its own way under the same prefix. The HTTP request body takes Go's field names, `CollectionName`, `DocID`, `Relation` and `TargetActor`, and the CLI sends those to either server. A grant that adds a relationship publishes an update event for the document once it lands. When a transaction applies or stages a change, it also decides the checks. A remote provider handles autocommit changes directly after the checks. A change in an explicit transaction is applied by a document ACP that joins transactions or staged as owed to a remote one; the `defradb start` server no longer refuses it with `transaction-bound document relationships are unavailable on this server`, and cancellation before commit abandons an autocommit transaction. Listing a document's relationships and observing one exact relationship are served there too.
 
 # `defra.acp.create_gate`: Policy relations bound to the fields a new document carries
 

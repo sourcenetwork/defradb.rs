@@ -153,17 +153,10 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                     }
                     batch_mutator.set_document_acp(acp.clone());
                     let attempt_acp = batch_fetcher.scoped_acp(acp).await?;
-                    let mut batch_runner = runner.scoped_runner(attempt_acp);
-                    let context = batch_runner.context().into_owned();
-                    let bypass = match caller_identity.as_ref() {
-                        Some(identity) if !context.dac_bypass() && !context.dac_bypass_denied() => {
-                            batch_fetcher.dac_bypass(identity).await?
-                        }
-                        _ => false,
-                    };
-                    if bypass {
-                        batch_runner = batch_runner.for_request(context.with_dac_bypass(true));
-                    }
+                    let mut batch_runner = runner
+                        .scoped_runner(attempt_acp)
+                        .with_attempt_dac_bypass(batch_fetcher.as_ref(), prepared.as_ref())
+                        .await?;
                     batch_runner.acp_registration_projection =
                         batch_mutator.acp_registration_projection();
                     batch_runner.retry_inputs =
@@ -197,15 +190,18 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         caller_identity: Option<Did>,
         prepared: Option<&crate::prepared::PreparedMutations>,
     ) -> Result<JsonValue> {
+        let runner = self
+            .with_attempt_dac_bypass(self.fetcher.as_ref(), prepared)
+            .await?;
         let mut operation_children = Vec::new();
         let mut created_ids = RapidHashMap::default();
         for mutation in mutations {
-            let (mutation_explain, _, _) = self
+            let (mutation_explain, _, _) = runner
                 .execute_single_mutation_with_metrics_on(
                     mutation,
                     caller_identity.clone(),
-                    self.mutator.as_ref(),
-                    self.fetcher.clone(),
+                    runner.mutator.as_ref(),
+                    runner.fetcher.clone(),
                     prepared,
                     &mut created_ids,
                     false,
@@ -254,22 +250,6 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         let mapping = authorized.mapping;
         let resolved_doc_ids = authorized.resolved_doc_ids;
         let acp_filtered_doc_ids = authorized.acp_filtered_doc_ids;
-        let bypass_expanded_targets = self.context().dac_bypass()
-            && matches!(
-                mutation.mutation_type,
-                MutationType::Update | MutationType::Upsert
-            )
-            && prepared_mutation.as_ref().is_some_and(|prepared| {
-                acp_filtered_doc_ids
-                    .as_ref()
-                    .or(resolved_doc_ids.as_ref())
-                    .is_some_and(|ids| ids.iter().any(|id| !prepared.update_targets.contains(id)))
-            });
-        if bypass_expanded_targets {
-            // Preparation ran before the attempt resolved the caller's bypass,
-            // so none of the targets it saw may be used for this attempt.
-            prepared_mutation = None;
-        }
 
         let node_kind = match mutation.mutation_type {
             MutationType::Add => "addNode",
