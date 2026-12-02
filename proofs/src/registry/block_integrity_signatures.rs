@@ -13,7 +13,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_OnlyVerifiedMerged — verify-before-merge, author bound to verified DID",
         axis: Tla,
         anchor: "crates/database/db (merge) sig verify; crates/foundation/defra-core/src/batch_signing.rs",
-        model_ref: "MC_Integrity_Green.cfg",
+        model_ref: "MC_Integrity_{Green,HonestConvergence,Red_NoCheck,Red_ReplayNoCheck,Red_SigOnly}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },

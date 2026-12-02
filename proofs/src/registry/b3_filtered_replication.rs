@@ -9,7 +9,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_DagComplete — filtered push still converges per-document",
         axis: Tla,
         anchor: "crates/database/p2p filtered replication; crates/database/db (merge)",
-        model_ref: "MC_S4_ModelB.cfg / M1Convergence.cfg",
+        model_ref: "MC_S4_{ModelB,FullWalkA,Naive}.cfg / M1Convergence.cfg / M1Naive.cfg / MC_S2.cfg / MC_S3.cfg / MC_S3_Fixed.cfg",
         tiers: &[Behavioral],
         bound_by: "tools/integration-test/tests/testo/net/simple/replicator/with_filter.rs an_in_filter_pushes_only_the_listed_values, a_filter_on_two_fields_pushes_documents_matching_both",
     },
