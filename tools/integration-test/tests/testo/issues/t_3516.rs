@@ -1,9 +1,9 @@
 //! WASM-backed function fields in GraphQL queries.
 
-use integration_test::actions::shared::{Lens, LensModule};
+use integration_test::actions::shared::{IndexField, IndexSpec, Lens, LensModule};
 use integration_test::actions::{
-    AddCollection, AddDoc, AddLens, ConnectPeers, GetCollections, NewNode, Request,
-    SetActiveCollectionVersion, SyncCollectionVersions, SyncDocs,
+    AddCollection, AddDoc, AddLens, ConnectPeers, GetCollections, NewIndex, NewNode, Request,
+    SetActiveCollectionVersion, SyncCollectionVersions, SyncDocs, UpdateDoc,
 };
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
@@ -167,6 +167,108 @@ fn function_fields_require_registered_transforms_and_are_read_only() {
                 collection: "Users".into(),
                 doc_map: Some(json!({ "name": "Ada", "displayName": "written" })),
                 expected_error: Some("cannot write function field. Name: displayName".into()),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({ "name": "Ada" })),
+                common: Common {
+                    capture: captures([("ada", "/docID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            UpdateDoc {
+                collection: "Users".into(),
+                doc_id: Text::reference("ada"),
+                doc_map: json!({ "displayName": "written" }),
+                expected_error: Some("cannot write function field. Name: displayName".into()),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: r#"mutation { add_Users(input: {displayName: "x"}) { name } }"#.into(),
+                expected_error: Some("cannot write function field. Name: displayName".into()),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: r#"query { __type(name: "UsersMutationInputArg") { inputFields { name } } }"#
+                    .into(),
+                expected_data: json!({
+                    "__type": {
+                        "inputFields": integration_test::m::not(integration_test::m::contains(
+                            json!([{ "name": "displayName" }])
+                        )),
+                    },
+                }),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// A function field stores nothing, so no index may name it: not a
+/// type-level `@index` and not an index created later.
+#[test]
+#[mantra_macros::req_test("defra.query.function.write")]
+fn function_fields_cannot_be_indexed() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        actions: vec![
+            AddLens {
+                lens: Lens {
+                    lenses: Some(vec![LensModule {
+                        arguments: json!({ "dst": "displayName", "src": "name" }),
+                        path: "bin/lenses/copy.wasm".into(),
+                    }]),
+                },
+                common: Common {
+                    capture: captures([("copy", "/lensID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            AddCollection {
+                sdl: Text::concat([
+                    Text::Plain("type Indexed @index(includes: [{field: \"displayName\"}]) { name: String displayName: String @function(transform: \"".into()),
+                    Text::reference("copy"),
+                    Text::Plain("\") }".into()),
+                ]),
+                expected_error: Some(
+                    "@function cannot be combined with storage directives. Field: Indexed.displayName"
+                        .into(),
+                ),
+                ..Default::default()
+            }
+            .into(),
+            AddCollection {
+                sdl: Text::concat([
+                    Text::Plain("type Users { name: String displayName: String @function(transform: \"".into()),
+                    Text::reference("copy"),
+                    Text::Plain("\") }".into()),
+                ]),
+                ..Default::default()
+            }
+            .into(),
+            NewIndex {
+                collection: "Users".into(),
+                index: IndexSpec {
+                    name: "users_display_idx".into(),
+                    fields: vec![IndexField {
+                        name: "displayName".into(),
+                        descending: false,
+                    }],
+                    ..Default::default()
+                },
+                expected_error: Some("cannot index function field. Name: displayName".into()),
                 ..Default::default()
             }
             .into(),

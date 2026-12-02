@@ -555,9 +555,9 @@ A scalar field declared with `@function(transform: "<lens-cid>")` is virtual: th
 # `defra.query.function.write`: Function fields need a registered transform and are read-only
 
 - **Parents:** ["defra.query.simple"]
-- **Scenarios:** ["issues::t_3516::function_fields_require_registered_transforms_and_are_read_only"]
+- **Scenarios:** ["issues::t_3516::function_fields_require_registered_transforms_and_are_read_only", "issues::t_3516::function_fields_cannot_be_indexed"]
 
-Adding a collection whose function field names a Lens transform this node has not stored fails with `lens CID not found: <cid>`. Once the transform is registered, adding or updating a document with a function field in its input fails with `cannot write function field. Name: <field>`. Function fields are omitted from generated create and update inputs, but remain selectable in the object type.
+Adding a collection whose function field names a Lens transform this node has not stored fails with `lens CID not found: <cid>`. Once the transform is registered, adding or updating a document with a function field in its input fails with `cannot write function field. Name: <field>`. Function fields are omitted from generated create and update inputs, but remain selectable in the object type. A function field stores nothing, so no index may name it: a type-level `@index` that includes one fails with `@function cannot be combined with storage directives. Field: <Type>.<field>`, and creating an index on one fails with `cannot index function field. Name: <field>`.
 
 # `defra.query.variables.allowed-position`: Variable declarations fit every use
 

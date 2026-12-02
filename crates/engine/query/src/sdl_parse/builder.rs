@@ -723,6 +723,17 @@ impl<'a> SdlParser<'a> {
                         type_def.name, field_ref
                     )));
                 }
+                // A function field stores nothing, so an index on it would
+                // answer every filter from an empty value.
+                if fields
+                    .iter()
+                    .any(|field| field.name == *field_ref && field.function.is_some())
+                {
+                    return Err(QueryError::parse(format!(
+                        "@function cannot be combined with storage directives. Field: {}.{}",
+                        type_def.name, field_ref
+                    )));
+                }
             }
 
             let idx_name = composite_idx.name.clone().unwrap_or_else(|| {
