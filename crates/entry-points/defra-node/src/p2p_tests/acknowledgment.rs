@@ -24,17 +24,18 @@ async fn wait_for_acknowledged(sender: &Node, peer_id: &str, collection: &str, d
 
 async fn assert_replicator_acknowledges_current_heads(schema: &str, collection: &str) {
     let node0 = Node::builder()
-        .with_p2p(test_p2p_config())
+        .with_pinc(test_p2p_config())
         .build()
         .await
         .expect("build node0");
     let node1 = Node::builder()
-        .with_p2p(test_p2p_config())
+        .with_pinc(test_p2p_config())
         .build()
         .await
         .expect("build node1");
     node0.add_collection(schema).await.expect("schema on node0");
     node1.add_collection(schema).await.expect("schema on node1");
+    let mut replay = node0.subscribe(&[events::EventName::ReplicatorCompleted]);
     install_one_way_replicator(&node0, &node1, &[collection]).await;
     let peer1 = node1
         .p2p()
@@ -42,6 +43,19 @@ async fn assert_replicator_acknowledges_current_heads(schema: &str, collection: 
         .local_peer_id()
         .await
         .expect("node1 peer id");
+
+    // The writes below exercise live replication. Wait for the initial
+    // replay to finish so it cannot take ownership of either write.
+    let message = edge::testing::edge()
+        .timeout(Duration::from_secs(15), replay.recv())
+        .await
+        .expect("initial replicator replay finished")
+        .expect("replicator event subscription is open");
+    let completion = message
+        .as_replicator_completed()
+        .expect("replay completion");
+    assert_eq!(completion.peer_id, peer1);
+    assert!(completion.error.is_none(), "{completion:?}");
 
     let response = node0
         .execute(&format!(
@@ -118,12 +132,12 @@ fn filtered_replicator_acknowledges_branchable_document_heads() {
             init_tracing();
             let schema = "type AgentDoc @branchable { agent_did: String @immutable  body: String }";
             let node0 = Node::builder()
-                .with_p2p(test_p2p_config())
+                .with_pinc(test_p2p_config())
                 .build()
                 .await
                 .expect("build node0");
             let node1 = Node::builder()
-                .with_p2p(test_p2p_config())
+                .with_pinc(test_p2p_config())
                 .build()
                 .await
                 .expect("build node1");
@@ -197,12 +211,12 @@ fn explicit_replay_acknowledges_only_selected_document_heads() {
         .block_on(async {
             init_tracing();
             let node0 = Node::builder()
-                .with_p2p(test_p2p_config())
+                .with_pinc(test_p2p_config())
                 .build()
                 .await
                 .unwrap();
             let node1 = Node::builder()
-                .with_p2p(test_p2p_config())
+                .with_pinc(test_p2p_config())
                 .build()
                 .await
                 .unwrap();

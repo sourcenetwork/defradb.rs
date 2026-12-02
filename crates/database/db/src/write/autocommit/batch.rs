@@ -672,7 +672,13 @@ impl<S: Store + 'static> DocMutator for BatchMutator<S> {
         };
         let heads = super::helpers::load_update_heads(&datastore, doc_short_id).await?;
         crate::chunk::sync::keep_written(&mut chunk_plans, &modified_fields);
-        crate::chunk::sync::inherit_encryption(&mut chunk_plans, &blockstore, &heads).await?;
+        crate::chunk::sync::inherit_encryption(
+            &mut chunk_plans,
+            &collection.schema().name,
+            &blockstore,
+            &heads,
+        )
+        .await?;
         update_pipeline::write_local(
             &self.db,
             &stores,

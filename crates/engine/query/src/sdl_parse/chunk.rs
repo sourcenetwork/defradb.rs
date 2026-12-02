@@ -129,10 +129,30 @@ impl SdlParser<'_> {
                 let Some(config) = f.directives.chunk else {
                     continue;
                 };
-                let lww = matches!(f.directives.crdt_type, None | Some(CType::LwwRegister));
-                if f.field_type.base_type != "String" || f.field_type.is_list || !lww {
+                let chunkable = matches!(
+                    f.directives.crdt_type,
+                    None | Some(CType::LwwRegister | CType::Text)
+                );
+                if f.field_type.base_type != "String" || f.field_type.is_list || !chunkable {
                     return Err(QueryError::parse(format!(
-                        "@chunk is only allowed on a last-writer-wins String field. Field: {}.{}",
+                        "@chunk is only allowed on a String field with the LWW or Text CRDT. Field: {}.{}",
+                        parent, f.name
+                    )));
+                }
+                let text_is_embedded = f.directives.crdt_type == Some(CType::Text)
+                    && type_def.fields.iter().any(|embedding| {
+                        embedding
+                            .directives
+                            .embedding
+                            .as_ref()
+                            .is_some_and(|embedding| {
+                                embedding.fields.iter().any(|source| source == &f.name)
+                                    || template_reads(&embedding.template, &f.name)
+                            })
+                    });
+                if text_is_embedded {
+                    return Err(QueryError::parse(format!(
+                        "@chunk on a Text CRDT field cannot have an @embedding. Field: {}.{}",
                         parent, f.name
                     )));
                 }

@@ -31,12 +31,13 @@ That the encoding is injective is proved at the end (`encode_injective`); that
 SHA-256 then gives each different chunk a different hash is trusted. Keys and
 values are numbers here; in Rust they are bytes, compared the same way.
 
-Rust anchors: `chunk` in `crates/foundation/prolly/src/chunk.rs`; `is_boundary` in
-`crates/foundation/prolly/src/hash.rs`; `raise` and `collapse` in
-`crates/foundation/prolly/src/tree.rs`; `Builder` in `crates/foundation/prolly/src/build.rs`;
+Rust anchors: `chunk` in `crates/foundation/prolly/src/chunk.rs`;
+`is_boundary` in `crates/foundation/prolly/src/hash.rs`;
+`raise` and `collapse` in `crates/foundation/prolly/src/tree.rs`;
+`Builder` in `crates/foundation/prolly/src/build.rs`;
 `Tree::edit`, `rewrite_level` and `splice` in `crates/foundation/prolly/src/edit.rs`;
-`diff` and `Walk` in `crates/foundation/prolly/src/diff.rs`; `Node::encode` in
-`crates/foundation/prolly/src/node.rs`. The edit is proved level by level
+`diff` and `Walk` in `crates/foundation/prolly/src/diff.rs`;
+`Node::encode` in `crates/foundation/prolly/src/node.rs`. The edit is proved level by level
 (`rewrite_level_refines`, `rewrite_level_up`) and walked up to the root, the
 single-child collapse included (`edit_root`); `Builder`'s one-pass build gives
 the same root (`builder_root`); and `diff`'s walk reports exactly the keys

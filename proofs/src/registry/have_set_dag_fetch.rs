@@ -24,9 +24,9 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Have-set DAG fetch",
-        name: "wanted_served / served_held_is_asked / missing_is_served / receiver_complete / reach_lowers_priority / first_is_root / decode_encode",
+        name: "wanted_served / served_held_is_asked / missing_is_served / receiver_complete / reach_lowers_priority",
         axis: Lean,
-        anchor: "crates/database/p2p/src/sync/car/region.rs collect_missing_region; crates/database/p2p/src/two_stream/handler/car.rs encode_car_request, decode_car_request",
+        anchor: "crates/database/p2p/src/sync/car/region.rs collect_missing_region",
         model_ref: "CarMissingRegion (lake build)",
         tiers: &[Boundary],
         bound_by: "",
