@@ -1,8 +1,14 @@
-use integration_test::actions::{AddCollection, AddDoc, GetCollections, NewNode, Request};
+use integration_test::actions::{
+    AddCollection, AddDoc, GetCollections, NewNode, NodeEmbedding, Request,
+};
 use integration_test::m;
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
+
+// Go has no type-level `@embedding` or node embedding defaults yet
+// (sourcenetwork/defradb#5095).
+const RUST_CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
 
 fn generated_vector_length(test: TestCase, sdl: &str, length: u64) -> TestCase {
     let mut test = test;
@@ -35,7 +41,7 @@ fn a_field_inherits_its_collections_settings() {
     generated_vector_length(
         TestCase {
             id: integration_test::scenario_id!(),
-            client_types: Some(&[ClientType::InProcess]),
+            client_types: Some(RUST_CLIENTS),
             ..Default::default()
         },
         r#"
@@ -55,7 +61,7 @@ fn a_field_overrides_its_collections_settings() {
     generated_vector_length(
         TestCase {
             id: integration_test::scenario_id!(),
-            client_types: Some(&[ClientType::InProcess]),
+            client_types: Some(RUST_CLIENTS),
             ..Default::default()
         },
         r#"
@@ -75,7 +81,7 @@ fn a_field_inherits_its_nodes_settings() {
     let mut test = generated_vector_length(
         TestCase {
             id: integration_test::scenario_id!(),
-            client_types: Some(&[ClientType::InProcess]),
+            client_types: Some(RUST_CLIENTS),
             ..Default::default()
         },
         r#"
@@ -89,9 +95,11 @@ fn a_field_inherits_its_nodes_settings() {
     test.actions.insert(
         0,
         NewNode {
-            embedding_provider: Some("openai".into()),
-            embedding_model: Some("text-embedding-3-small".into()),
-            embedding_url: Some("https://api.openai.com/v1".into()),
+            embedding: Some(Box::new(NodeEmbedding {
+                provider: Some("openai".into()),
+                model: Some("text-embedding-3-small".into()),
+                url: Some("https://api.openai.com/v1".into()),
+            })),
             ..Default::default()
         }
         .into(),
@@ -105,7 +113,7 @@ fn a_field_overrides_its_nodes_settings() {
     let mut test = generated_vector_length(
         TestCase {
             id: integration_test::scenario_id!(),
-            client_types: Some(&[ClientType::InProcess]),
+            client_types: Some(RUST_CLIENTS),
             ..Default::default()
         },
         r#"
@@ -119,9 +127,11 @@ fn a_field_overrides_its_nodes_settings() {
     test.actions.insert(
         0,
         NewNode {
-            embedding_provider: Some("ollama".into()),
-            embedding_model: Some("nomic-embed-text".into()),
-            embedding_url: Some("http://localhost:11434/api".into()),
+            embedding: Some(Box::new(NodeEmbedding {
+                provider: Some("ollama".into()),
+                model: Some("nomic-embed-text".into()),
+                url: Some("http://localhost:11434/api".into()),
+            })),
             ..Default::default()
         }
         .into(),
@@ -134,7 +144,7 @@ fn a_field_overrides_its_nodes_settings() {
 fn a_provider_supplies_its_url() {
     TestCase {
         id: integration_test::scenario_id!(),
-        client_types: Some(&[ClientType::InProcess]),
+        client_types: Some(RUST_CLIENTS),
         actions: vec![
             AddCollection {
                 sdl: r#"
@@ -173,7 +183,7 @@ fn a_provider_supplies_its_url() {
 fn a_shared_model_supplies_its_provider() {
     TestCase {
         id: integration_test::scenario_id!(),
-        client_types: Some(&[ClientType::InProcess]),
+        client_types: Some(RUST_CLIENTS),
         actions: vec![
             AddCollection {
                 sdl: r#"

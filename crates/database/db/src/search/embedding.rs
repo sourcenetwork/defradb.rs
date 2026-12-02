@@ -370,10 +370,6 @@ fn query_input(
     text: &str,
     model: Option<&str>,
 ) -> Result<EmbeddingInput, &'static str> {
-    let url = embedding_config.url.trim();
-    if url.is_empty() {
-        return Err("embedding URL is empty");
-    }
     let model = model
         .map(str::trim)
         .filter(|model| !model.is_empty())
@@ -382,6 +378,17 @@ fn query_input(
             (!default_model.is_empty()).then_some(default_model)
         })
         .ok_or("embedding model is empty")?;
+    // The same fallbacks a write takes: a provider named by the model or the
+    // endpoint, and a known provider's endpoint when none is configured.
+    let configured = embedding_config.url.trim();
+    let provider = match provider {
+        "" => schema::infer_provider(model, configured).unwrap_or_default(),
+        named => named,
+    };
+    let url = match configured {
+        "" => schema::default_url(provider).ok_or("embedding URL is empty")?,
+        url => url,
+    };
     Ok(EmbeddingInput {
         provider: provider.to_string(),
         url: url.to_string(),
@@ -467,6 +474,46 @@ impl From<EmbeddingCallError> for Error {
 #[cfg(test)]
 #[path = "../../tests/common/http.rs"]
 mod test_http;
+
+#[cfg(test)]
+mod query_input_tests {
+    use super::*;
+
+    fn config(provider: &str, model: &str, url: &str) -> EmbeddingClientConfig {
+        EmbeddingClientConfig {
+            provider: provider.into(),
+            url: url.into(),
+            model: model.into(),
+            api_key: String::new(),
+            timeout: None,
+        }
+    }
+
+    #[test]
+    fn a_query_without_a_url_takes_the_providers_endpoint() {
+        let node = config("ollama", "nomic-embed-text", "");
+        let input = query_input(&node, &node.provider, "rivers", None).unwrap();
+        assert_eq!(input.url, "http://localhost:11434/api");
+        assert_eq!(input.provider, "ollama");
+    }
+
+    #[test]
+    fn a_query_without_a_provider_or_url_infers_both_from_the_model() {
+        let node = config("", "text-embedding-3-small", "");
+        let input = query_input(&node, "", "rivers", None).unwrap();
+        assert_eq!(input.provider, "openai");
+        assert_eq!(input.url, "https://api.openai.com/v1");
+    }
+
+    #[test]
+    fn a_query_naming_nothing_known_still_needs_a_url() {
+        let node = config("", "my-model", "");
+        assert_eq!(
+            query_input(&node, "", "rivers", None).err(),
+            Some("embedding URL is empty")
+        );
+    }
+}
 
 #[cfg(test)]
 mod prepared_input_tests {

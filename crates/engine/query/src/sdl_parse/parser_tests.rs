@@ -1513,6 +1513,35 @@ fn embedding_field_provider_overrides_shared_model_before_url_inference() {
 }
 
 #[test]
+fn a_type_level_embedding_warns_about_field_arguments() {
+    let sdl = r#"
+        type Document @embedding(model: "nomic-embed-text", fields: ["content"], template: "x") {
+            content: String
+        }
+    "#;
+
+    let output = parse_sdl_with_warnings(sdl).unwrap();
+    let ignored: Vec<_> = output
+        .warnings
+        .iter()
+        .filter_map(|warning| match warning {
+            ParseWarning::UnknownDirectiveArgument {
+                directive_name,
+                argument_name,
+                field_name: None,
+                ..
+            } if directive_name == "embedding" => Some(argument_name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ignored, ["fields", "template"]);
+    assert_eq!(
+        output.collections[0].vector_embedding_defaults.model,
+        "nomic-embed-text"
+    );
+}
+
+#[test]
 fn test_embedding_directive_unknown_argument_emits_warning() {
     let sdl = r#"
         type Document {

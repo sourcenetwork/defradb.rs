@@ -31,6 +31,18 @@ pub struct AdmissionSpec {
     pub max_doc_sync_request_doc_ids: Option<usize>,
 }
 
+/// A node's `embedding.provider`, `embedding.model` and `embedding.url`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeEmbedding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
 /// Starts a node. Without options it is a plain in-process node; every option below is one of the corpus's ways to start one.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,12 +71,9 @@ pub struct NewNode {
     /// many times, in place of its default retry budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_txn_retries: Option<u32>,
+    /// The node's embedding defaults; boxed, so the action enum stays small.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub embedding_provider: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub embedding_model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub embedding_url: Option<String>,
+    pub embedding: Option<Box<NodeEmbedding>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database_dir: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -211,9 +220,7 @@ impl Op for NewNode {
         probe.commit_gate = false;
         probe.commit_timeout_ms = None;
         probe.max_txn_retries = None;
-        probe.embedding_provider = None;
-        probe.embedding_model = None;
-        probe.embedding_url = None;
+        probe.embedding = None;
         probe.own_process = false;
         probe.write_validator = None;
         if probe != Self::default() {
@@ -327,9 +334,9 @@ impl Op for NewNode {
                 .map(Arc::new),
             commit_timeout: self.commit_timeout_ms.map(Duration::from_millis),
             max_txn_retries,
-            embedding_provider: self.embedding_provider.clone(),
-            embedding_model: self.embedding_model.clone(),
-            embedding_url: self.embedding_url.clone(),
+            embedding_provider: self.embedding.as_ref().and_then(|e| e.provider.clone()),
+            embedding_model: self.embedding.as_ref().and_then(|e| e.model.clone()),
+            embedding_url: self.embedding.as_ref().and_then(|e| e.url.clone()),
             vera: Self::shared_vera(state)?,
             own_process: self.own_process,
             fault,

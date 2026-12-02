@@ -217,6 +217,12 @@ pub fn infer_provider(model: &str, url: &str) -> Option<&'static str> {
     if url.contains("openai.com") {
         return Some("openai");
     }
+    // A path names the request form before the host does: Ollama also
+    // serves the OpenAI-compatible form under `/v1`.
+    let path = url.trim_end_matches('/');
+    if path.ends_with("/v1") || path.contains("/v1/") {
+        return Some("openai");
+    }
     if url.contains("ollama") || url.contains(":11434") {
         return Some("ollama");
     }
@@ -268,6 +274,23 @@ mod tests {
 
         let parsed: VectorEmbeddingDescription = serde_json::from_str(&json).unwrap();
         assert_eq!(embedding, parsed);
+    }
+
+    #[test]
+    fn an_endpoint_path_names_the_request_form_before_its_host() {
+        assert_eq!(
+            infer_provider("nomic-embed-text", "http://localhost:11434/v1"),
+            Some("openai")
+        );
+        assert_eq!(
+            infer_provider("nomic-embed-text", "http://localhost:11434/v1/"),
+            Some("openai")
+        );
+        assert_eq!(
+            infer_provider("any", "http://localhost:11434/api"),
+            Some("ollama")
+        );
+        assert_eq!(infer_provider("any", "http://ollama:8080"), Some("ollama"));
     }
 
     #[test]
