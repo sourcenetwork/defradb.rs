@@ -624,7 +624,7 @@ fn a_caller_that_keeps_its_key_writes_through_its_own_delegation() {
         )
         .unwrap();
         let query = query::QueryRequest::new(
-            "mutation($input: UsersMutationInputArg!) { add_Users(input: $input) { _docID } }",
+            "mutation($input: [UsersMutationInputArg!]) { add_Users(input: $input) { _docID } }",
         )
         .with_variables(serde_json::json!({"input": input}));
         let endpoint = format!("ws://{address}/api/v0/graphql/client-sign");
