@@ -136,28 +136,32 @@ impl Bitmap {
         let mut result = Self::default();
         let mut right = 0;
         for range in &self.ranges {
-            let mut start = *range.start();
+            // `None` once a cut reaches the range's end: `end + 1` cannot
+            // stand for "nothing left" when the end is `u64::MAX`.
+            let mut start = Some(*range.start());
             let end = *range.end();
-            while right < other.ranges.len() && *other.ranges[right].end() < start {
+            while right < other.ranges.len()
+                && start.is_some_and(|start| *other.ranges[right].end() < start)
+            {
                 right += 1;
             }
             let mut index = right;
-            while index < other.ranges.len() && *other.ranges[index].start() <= end {
-                let cut_start = *other.ranges[index].start();
-                let cut_end = *other.ranges[index].end();
-                if start < cut_start {
-                    result
-                        .ranges
-                        .push(start..=end.min(cut_start.saturating_sub(1)));
-                }
-                if cut_end >= end {
-                    start = end.saturating_add(1);
+            while let Some(from) = start {
+                let Some(cut) = other.ranges.get(index).filter(|cut| *cut.start() <= end) else {
                     break;
+                };
+                let (cut_start, cut_end) = (*cut.start(), *cut.end());
+                if from < cut_start {
+                    result.ranges.push(from..=end.min(cut_start - 1));
                 }
-                start = start.max(cut_end.saturating_add(1));
+                start = if cut_end >= end {
+                    None
+                } else {
+                    Some(from.max(cut_end + 1))
+                };
                 index += 1;
             }
-            if start <= end {
+            if let Some(start) = start.filter(|start| *start <= end) {
                 result.ranges.push(start..=end);
             }
         }
@@ -338,6 +342,22 @@ mod tests {
         assert_eq!(bitmap.difference(&other).len(), 4);
         bitmap.union_with(&other);
         assert_eq!(bitmap.len(), 8);
+    }
+
+    #[test]
+    fn difference_removes_an_id_at_the_top_of_the_range() {
+        let mut live = Bitmap::default();
+        let mut deleted = Bitmap::default();
+        for id in [u64::MAX - 1, u64::MAX] {
+            live.insert(id);
+        }
+        deleted.insert(u64::MAX);
+        let rest = live.difference(&deleted);
+        assert!(!rest.contains(u64::MAX));
+        assert!(rest.contains(u64::MAX - 1));
+        assert_eq!(rest.len(), 1);
+        deleted.insert(u64::MAX - 1);
+        assert!(live.difference(&deleted).is_empty());
     }
 
     #[test]
