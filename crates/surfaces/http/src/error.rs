@@ -23,9 +23,6 @@ pub enum HttpError {
     Acp(#[source] std::sync::Arc<acp::Error>),
     #[cfg(feature = "server")]
     #[error("{0}")]
-    ClientSigning(#[source] std::sync::Arc<crate::client_signed_create::ClientSignedCreateError>),
-    #[cfg(feature = "server")]
-    #[error("{0}")]
     Identity(#[source] std::sync::Arc<crate::identity_extractor::IdentityExtractionError>),
     #[error("{0}")]
     InternalOperation(#[source] Box<HttpError>),
@@ -175,9 +172,6 @@ impl HttpError {
         Option<WriteOutcome>,
     ) {
         let (status, message) = match self {
-            HttpError::ClientSigning(source) => {
-                return http_error_from_backend_message(source.to_string()).wire_parts();
-            }
             HttpError::Identity(source) => (StatusCode::FORBIDDEN, source.to_string()),
             HttpError::Acp(source) => (StatusCode::INTERNAL_SERVER_ERROR, source.to_string()),
             HttpError::InternalOperation(source) => {
@@ -1357,13 +1351,6 @@ pub(crate) fn internal_operation(source: HttpError) -> HttpError {
 impl From<crate::identity_extractor::IdentityExtractionError> for HttpError {
     fn from(source: crate::identity_extractor::IdentityExtractionError) -> Self {
         Self::Identity(std::sync::Arc::new(source))
-    }
-}
-
-#[cfg(feature = "server")]
-impl From<crate::client_signed_create::ClientSignedCreateError> for HttpError {
-    fn from(source: crate::client_signed_create::ClientSignedCreateError) -> Self {
-        Self::ClientSigning(std::sync::Arc::new(source))
     }
 }
 

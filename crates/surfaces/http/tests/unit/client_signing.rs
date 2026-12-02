@@ -1,46 +1,5 @@
 use std::sync::Arc;
 
-use crypto::PrivateKey;
-use defra_core::signing::RemoteSigner;
-
-use crate::client_signer::SessionSigner;
-use crate::client_signing_waves::SigningWaveError;
-
-#[test]
-fn the_connection_signer_answers_with_the_session_verdict() {
-    edge::testing::edge()
-        .block_on(async {
-            let private = crypto::generate_ed25519().unwrap();
-            let public = private.public_key();
-            let (signer, mut requests) = SessionSigner::new(&hex::encode(public.raw())).unwrap();
-            let payloads: Vec<Arc<[u8]>> =
-                vec![Arc::from(b"one".as_slice()), Arc::from(b"two".as_slice())];
-            let (answers, ()) = futures::join!(signer.sign_batch(payloads.clone(), None), async {
-                let wave = requests.recv().await.unwrap();
-                let signatures = wave
-                    .payloads
-                    .iter()
-                    .map(|bytes| private.sign(bytes).unwrap())
-                    .collect::<Vec<_>>();
-                wave.answer.send(Ok(signatures)).unwrap();
-            });
-            assert!(answers.iter().all(Result::is_ok));
-            let (answers, ()) = futures::join!(signer.sign_batch(payloads, None), async {
-                let wave = requests.recv().await.unwrap();
-                wave.answer
-                    .send(Err(SigningWaveError::Resigned { wave: 1 }))
-                    .unwrap();
-            });
-            for answer in answers {
-                assert_eq!(
-                    answer.unwrap_err().to_string(),
-                    "signing wave 1 was already signed"
-                );
-            }
-        })
-        .unwrap();
-}
-
 #[test]
 fn signing_endpoint_requires_an_authenticated_caller() {
     use axum::{
@@ -105,7 +64,7 @@ fn admission_and_token_lifetime_match_the_model() {
     );
     for case in cases.as_array().unwrap() {
         let input = &case["input"];
-        let lifetime = crate::client_signing::session_lifetime(
+        let lifetime = db::stream::signing::session_lifetime(
             Duration::from_secs(input["now"].as_u64().unwrap()),
             input["expiration"].as_u64().unwrap(),
         );
