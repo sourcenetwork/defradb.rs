@@ -458,20 +458,17 @@ where
                 let doc_systemstore = doc_txn
                     .systemstore()
                     .map_err(|error| format!("failed to get replay systemstore: {error}"))?;
-                if !selected {
-                    match follow::replica_takes(
-                        db,
-                        &doc_datastore,
-                        &doc_systemstore,
-                        &collection,
-                        *doc_short_id,
-                        filters,
-                        matcher,
-                    )
-                    .await
-                    {
-                        Ok(true) => {}
-                        Ok(false) => {
+                // The filter decides again at the snapshot the heads are read
+                // from, so a document that stopped matching is not sent.
+                if let Some(replicator) = replicator {
+                    let decision =
+                        follow::ReplicaFilter::new(&doc_datastore, &doc_systemstore, matcher, replicator)
+                            .decide(&collection, &deciding, *doc_short_id)
+                            .await
+                            .map_err(|error| error.to_string());
+                    match decision {
+                        Ok(follow::Decision::Take | follow::Decision::TakeWithParent(_)) => {}
+                        Ok(follow::Decision::Refuse) => {
                             drop(doc_systemstore);
                             drop(doc_datastore);
                             drop(doc_txn);
