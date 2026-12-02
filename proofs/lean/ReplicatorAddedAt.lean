@@ -4,7 +4,7 @@ must keep the existing status-change time; a recovered status can use a zero
 value, which an update must also preserve.
 
 Rust owner: crates/surfaces/p2p-adapter/src/replicator_install_store.rs
-Prepare::run and crates/database/p2p/src/bitswap/registry.rs
+Prepare::run and crates/database/p2p/src/access/registry.rs
 ReplicatorRegistry::set_replicator_info.
 -/
 namespace ReplicatorAddedAt

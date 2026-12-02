@@ -17,7 +17,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_NoWriteConflict — concurrent appends to one collection both commit and form siblings",
         axis: Tla,
         anchor: "crates/database/db/src/block/builder/collection.rs write_collection_block; crates/database/db/src/block/heads.rs publish_collection_block; crates/engine/storage/src/backends/regolith/transaction.rs; crates/database/db/tests/block/heads.rs overlapping_appends_both_commit",
-        model_ref: "MC_HeadSet_Green.cfg (GREEN) / MC_HeadSet_Red_EagerDelete.cfg (RED) / MC_HeadSet_Red_PerKeyScan.cfg (RED)",
+        model_ref: "MC_HeadSet_Green.cfg (GREEN) / MC_HeadSet_Red_EagerDelete.cfg (RED) / MC_HeadSet_Red_PerKeyScan.cfg (RED) / MC_HeadSet_Red_MarkersOnly.cfg",
         tiers: &[Behavioral],
         bound_by: "crates/database/db/tests/block/heads.rs overlapping_appends_both_commit",
     },

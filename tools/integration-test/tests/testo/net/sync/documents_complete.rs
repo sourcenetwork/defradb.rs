@@ -24,15 +24,14 @@ fn doc_ref(i: usize) -> String {
     format!("doc{i}")
 }
 
-/// The receiver and sender on iroh, whose document sync waits on merge
+/// The receiver and sender on pinc, whose document sync waits on merge
 /// reports, connected but not subscribed, so only the sync brings documents.
-fn connected_iroh_peers() -> Vec<Actions> {
+fn connected_peers() -> Vec<Actions> {
     let mut actions: Vec<Actions> = Vec::new();
     for node in [RECEIVER, SENDER] {
         actions.push(
             NewNode {
                 network: true,
-                iroh: true,
                 common: on(node),
                 ..Default::default()
             }
@@ -108,7 +107,7 @@ fn all_docs_on_receiver() -> Actions {
 #[test]
 #[mantra_macros::req_test("defra.net.sync.documents_complete")]
 fn a_document_sync_returns_once_every_asked_document_merged() {
-    let mut actions = connected_iroh_peers();
+    let mut actions = connected_peers();
     actions.extend(sender_docs());
     actions.push(sync(0..DOCS, None));
     actions.push(all_docs_on_receiver());
@@ -122,7 +121,7 @@ fn a_document_sync_returns_once_every_asked_document_merged() {
 #[test]
 #[mantra_macros::req_test("defra.net.sync.documents_already_held")]
 fn a_document_already_held_does_not_hold_up_the_sync() {
-    let mut actions = connected_iroh_peers();
+    let mut actions = connected_peers();
     actions.extend(sender_docs());
     actions.push(sync(0..1, None));
     actions.push(sync(0..DOCS, Some(2_500)));

@@ -408,6 +408,22 @@ impl Collection {
             .collect())
     }
 
+    /// Every retained document, deleted or live, validated as one scan.
+    /// Policy binding registers deleted history too, because the node keeps
+    /// those blocks and their readers still need the policy that governs them.
+    pub(crate) async fn get_all_with_datastore_including_deleted_validated(
+        &self,
+        datastore: &NamespaceView,
+        systemstore: &NamespaceView,
+    ) -> Result<Vec<Document>> {
+        Ok(self
+            .scan_documents(datastore, systemstore, true, None, true)
+            .await?
+            .into_iter()
+            .map(|(_, doc, _)| doc)
+            .collect())
+    }
+
     /// Every live document, for an update whose decision rests only on
     /// `fields`: a document this transaction later merges into is validated
     /// over those parts alone, so a write of another field does not conflict.

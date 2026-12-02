@@ -387,7 +387,8 @@ where
     // collection metadata.
     if let Some(collection_version_id) = block.delta.collection_version_id() {
         if let Some(collection) = database
-            .get_collection_by_version_id(collection_version_id)
+            .get_collection_by_version_id_full(collection_version_id)
+            .await
             .map_err(|e| format!("failed to get collection: {}", e))?
         {
             let mut collection = collection.schema().clone();
@@ -420,7 +421,10 @@ where
                 owners_override = Some(parents);
             }
             let collection = &collection;
-            if let Some(policy) = &collection.policy {
+            let effective_policy = database
+                .effective_policy_for_version(collection)
+                .map_err(|e| format!("failed to get collection policy: {}", e))?;
+            if let Some(policy) = &effective_policy {
                 // Field blocks can be shared across documents, so allow if the
                 // caller can read any owner. An ownerless document block is
                 // denied; only non-document blocks use collection-level access.
