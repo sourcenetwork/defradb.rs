@@ -198,7 +198,8 @@ pub struct StartArgs {
     #[arg(long)]
     pub max_merge_depth: Option<usize>,
 
-    /// Query execution timeout in seconds (0 = no timeout, default: 30)
+    /// Bound on each step of a GraphQL request, mutations included: preparing it, and each
+    /// attempt at running it. In seconds (0 = no timeout, default: 30)
     #[arg(long)]
     pub query_timeout: Option<u64>,
 
