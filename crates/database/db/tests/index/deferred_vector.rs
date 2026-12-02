@@ -4,6 +4,7 @@
 //! (`proofs/tla/DeferredVector.tla`).
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use db::index::vector::engine::ann::Neighbor;
 use db::index::vector::index::{VectorIndex, LIVE_EPOCH};
@@ -11,7 +12,7 @@ use db::index::vector::pending::{
     count_pending, put_pending, PendingEntry, PendingOp, PENDING, PENDING_LIMIT,
 };
 use db::index::vector::store::{KvNodeStore, NodeId, VectorNodeStore};
-use db::{AutoCommitMutator, LensedAutoCommitFetcher, DB};
+use db::{AutoCommitMutator, DbOptions, LensedAutoCommitFetcher, DB};
 use defra_core::vector::Metric;
 use document::DocID;
 use query::mutator::DocMutator;
@@ -34,7 +35,11 @@ struct Node {
 
 impl Node {
     async fn on(store: RegolithStore, sdl: Option<&str>) -> Self {
-        let db = Arc::new(DB::open(store).await.unwrap());
+        Self::with(store, sdl, DbOptions::default()).await
+    }
+
+    async fn with(store: RegolithStore, sdl: Option<&str>, options: DbOptions) -> Self {
+        let db = Arc::new(DB::open_with_options(store, options).await.unwrap());
         if let Some(sdl) = sdl {
             db.add_collection(&defra_core::RequestContext::ambient(), sdl)
                 .await
@@ -362,6 +367,42 @@ fn a_restart_counts_the_stored_backlog_before_the_next_write() {
         );
     })
     .unwrap();
+}
+
+/// Writes a node left pending when it stopped drain once it opens again,
+/// with no write to ask for the drain and no sweep due.
+#[test]
+fn pending_writes_survive_a_restart_and_drain_after_it() {
+    super::deferred_task::on_pool(|| async {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let store = RegolithStore::open(dir.path()).unwrap();
+            let node = Node::on(store, Some(&sdl("maintenance: DEFERRED, "))).await;
+            node.create("x", [1.0, 0.0, 0.0]).await;
+            node.create("xy", [0.9, 0.4, 0.0]).await;
+            node.create("y", [0.0, 1.0, 0.0]).await;
+            assert_eq!(node.stored().await, (3, 0));
+            node.db.close().await.unwrap();
+        }
+        let options = DbOptions::default()
+            .with_pool(crate::common::worker_io::pool().clone())
+            .with_deferred_index_sweep(Duration::from_secs(3600));
+        let node = Node::with(RegolithStore::open(dir.path()).unwrap(), None, options).await;
+        assert_eq!(node.stored().await, (3, 0), "the pending writes survived");
+
+        let task = Arc::clone(&node.db).start_deferred_index_task();
+        let start = Instant::now();
+        while node.stored().await != (0, 3) {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "the reopened node drains what is pending: {:?}",
+                node.stored().await
+            );
+            workers::sleep(Duration::from_millis(20)).unwrap().await;
+        }
+        assert_eq!(node.nearest(2).await, ["x", "xy"]);
+        task.abort();
+    });
 }
 
 #[test]
