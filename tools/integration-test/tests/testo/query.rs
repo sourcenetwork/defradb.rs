@@ -125,6 +125,7 @@ mod one_to_many {
     mod with_doc_id;
     mod with_doc_ids;
     mod with_filter;
+    mod with_filter_nested_secondary_relation_id;
     mod with_filter_related_id;
     mod with_group;
     mod with_group_filter;
