@@ -23,8 +23,21 @@ pub enum HostDevice {
     /// the identity is the record's.
     Active {
         deployment: Box<SoloDeployment>,
-        /// The account's devices, so the active role can move between them.
-        /// `None` keeps this device active for good.
+        /// This device's transport key and the account's other devices, so
+        /// the active role can move between them and the host can admit a
+        /// device later ([`HostedNode::set_devices`](super::HostedNode::set_devices)).
+        ///
+        /// A device of a deployment the account shares between devices
+        /// passes `Some`, even with no other device listed yet: the node
+        /// starts with switching, stays active until a device is listed and
+        /// a switch moves the role, and takes devices while it runs. Vera
+        /// sizes the peer channels of such a node for the devices it may
+        /// admit, whether or not any is listed.
+        ///
+        /// `None` is a lone validator whose key material the host holds: it
+        /// never switches and runs as a node with no peers. It refuses
+        /// devices at runtime ([`HostError::Devices`](super::HostError::Devices)),
+        /// and a start with `Some` is needed to take any.
         switching: Option<Switching>,
     },
     /// A backup of the device that validates the deployment. It holds the
