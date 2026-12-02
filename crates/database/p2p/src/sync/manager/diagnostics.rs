@@ -148,6 +148,8 @@ pub struct SyncDiagnostics {
     pending_dag_terminal_merged: AtomicU64,
     pending_dag_terminal_quarantined: AtomicU64,
     pending_dag_tie_reorders: AtomicU64,
+    doc_sync_continuations_dropped: AtomicU64,
+    doc_sync_requests_evicted: AtomicU64,
     dag_fetch_logs: DagFetchLogThrottles,
 }
 
@@ -196,6 +198,11 @@ pub struct SyncDiagnosticsSnapshot {
     pub pending_dag_terminal_quarantined: u64,
     /// Dispatch passes whose due order the tie-break would have changed.
     pub pending_dag_tie_reorders: u64,
+    /// DocSync replies dropped because their continuation did not match the
+    /// request this node sent, or exceeded its page bound.
+    pub doc_sync_continuations_dropped: u64,
+    /// Live requests displaced when the bounded pending request table filled.
+    pub doc_sync_requests_evicted: u64,
     /// Process-global; see `record_gossip_decode_failure`.
     pub gossip_decode_failures: u64,
     /// Process-global recent samples captured by
@@ -251,6 +258,10 @@ impl SyncDiagnostics {
                 .pending_dag_terminal_quarantined
                 .load(Ordering::Relaxed),
             pending_dag_tie_reorders: self.pending_dag_tie_reorders.load(Ordering::Relaxed),
+            doc_sync_continuations_dropped: self
+                .doc_sync_continuations_dropped
+                .load(Ordering::Relaxed),
+            doc_sync_requests_evicted: self.doc_sync_requests_evicted.load(Ordering::Relaxed),
             gossip_decode_failures: GOSSIP_DECODE_FAILURES.load(Ordering::Relaxed),
             recent_gossip_decode_failures: RECENT_GOSSIP_DECODE_FAILURES
                 .peek(|recent| recent.iter().cloned().collect()),
@@ -424,6 +435,16 @@ impl SyncDiagnostics {
         self.pending_dag_tie_reorders
             .fetch_add(1, Ordering::Relaxed);
     }
+
+    pub(crate) fn record_doc_sync_request_evicted(&self) {
+        self.doc_sync_requests_evicted
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_doc_sync_continuation_dropped(&self) {
+        self.doc_sync_continuations_dropped
+            .fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 #[cfg(test)]
@@ -455,6 +476,7 @@ mod tests {
         assert_eq!(snap.pending_dag_fetch_exhausted, 0);
         assert_eq!(snap.pending_dag_terminal_merged, 0);
         assert_eq!(snap.pending_dag_terminal_quarantined, 0);
+        assert_eq!(snap.doc_sync_continuations_dropped, 0);
     }
 
     #[test]
@@ -482,6 +504,7 @@ mod tests {
         diag.record_pending_dag_fetch_exhausted();
         diag.record_pending_dag_terminal_merged();
         diag.record_pending_dag_terminal_quarantined();
+        diag.record_doc_sync_continuation_dropped();
 
         let snap = diag.snapshot();
         assert_eq!(snap.car_empty_responses, 2);
@@ -505,6 +528,7 @@ mod tests {
         assert_eq!(snap.pending_dag_fetch_exhausted, 1);
         assert_eq!(snap.pending_dag_terminal_merged, 1);
         assert_eq!(snap.pending_dag_terminal_quarantined, 1);
+        assert_eq!(snap.doc_sync_continuations_dropped, 1);
     }
 
     #[test]

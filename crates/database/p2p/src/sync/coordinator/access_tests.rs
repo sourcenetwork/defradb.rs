@@ -417,6 +417,7 @@ fn create_test_coordinator_with_blockstore_and_head_provider<B: Blockstore + 'st
             ),
             head_provider,
         },
+        doc_sync_requests: crate::sync::doc_sync_continuation::DocSyncRequestTable::default(),
         authorizer,
         classifier: Arc::new(crate::access::DefaultBlockClassifier),
         serve_acp: Arc::new(crate::access::LateBoundServeAcp::new()),
@@ -2602,6 +2603,99 @@ async fn doc_sync_accepts_requests_at_exactly_configured_doc_id_limit() {
         !matches!(&result, Err(Error::InvalidConfig(_))),
         "a request with exactly the configured limit of doc IDs must be accepted, got {:?}",
         result
+    );
+}
+
+#[nuclei::test(threads = 0)]
+async fn two_stream_doc_sync_pages_followers_at_the_wire_limit() {
+    use crate::message::MAX_DOC_IDS;
+    use crate::sync::doc_sync_continuation::DocSyncExpectation;
+
+    struct FollowerHeads {
+        cid: Cid,
+        ids: Vec<String>,
+    }
+
+    #[async_trait]
+    impl DocumentHeadProvider for FollowerHeads {
+        async fn get_document_heads(&self, _doc_id: &str) -> crate::Result<Vec<Cid>> {
+            Ok(vec![self.cid])
+        }
+
+        async fn get_collection_heads(&self, _collection_id: &str) -> crate::Result<Vec<Cid>> {
+            Ok(Vec::new())
+        }
+
+        async fn following_doc_ids(&self, doc_id: &str) -> crate::Result<Vec<String>> {
+            assert_eq!(doc_id, "parent");
+            Ok(self.ids.clone())
+        }
+    }
+
+    let transport = NoopTransport::new();
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let blockstore = Arc::new(DefraBlockstore::new(store, true));
+    let followers: Vec<_> = (0..1_200).map(|i| format!("follower-{i:04}")).collect();
+    let (coordinator, _events) = SyncCoordinator::with_head_provider(
+        transport.clone(),
+        blockstore,
+        crate::network::test_network(),
+        SyncConfig {
+            max_doc_sync_request_doc_ids: 1_500,
+            ..Default::default()
+        },
+        AccessMode::Open,
+        Arc::new(ReplicatorRegistry::new()),
+        Arc::new(MemoryCollectionStorage::default()),
+        Arc::new(FollowerHeads {
+            cid: cid_for(b"doc sync test head"),
+            ids: followers.clone(),
+        }),
+        Arc::new(crate::replicator::EqOnlyFilterMatcher),
+    )
+    .await
+    .unwrap();
+
+    let peer_id = random_peer_id();
+    let mut request = DocSyncRequest::new(vec!["parent".into()]).with_paging();
+    let mut seen = Vec::new();
+    for (page, expected_count) in [1, MAX_DOC_IDS, 1_200 - MAX_DOC_IDS]
+        .into_iter()
+        .enumerate()
+    {
+        coordinator
+            .handle_transport_event(TransportEvent::DocSyncRequest {
+                peer_id: peer_id.clone(),
+                request: request.clone(),
+                token: Some(page),
+            })
+            .await
+            .unwrap();
+
+        let replies = transport.doc_sync_replies();
+        assert_eq!(replies.len(), page + 1);
+        let reply = &replies[page];
+        assert_eq!(reply.results.len(), expected_count);
+        seen.extend(reply.results.iter().map(|item| item.doc_id.clone()));
+        let next = DocSyncExpectation::from_request(&request)
+            .validate(reply)
+            .expect("requester accepts every page");
+        if page == 2 {
+            assert!(next.is_none());
+        } else {
+            let next = next.expect("followers remain");
+            request.doc_ids = next.doc_ids;
+            request.start_after = next.start_after;
+            request.followers_only = next.followers_only;
+            request.page = next.page;
+            request.snapshot = Some(next.snapshot);
+        }
+    }
+    assert_eq!(
+        seen,
+        std::iter::once("parent".to_owned())
+            .chain(followers)
+            .collect::<Vec<_>>()
     );
 }
 
