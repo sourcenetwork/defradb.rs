@@ -18,6 +18,9 @@ pub const EMBEDDING_CAPTURE: &str = "embedding";
 /// The words the model's vectors count, one dimension each.
 pub const EMBEDDING_WORDS: [&str; 3] = ["rivers", "engines", "music"];
 const MODEL_CAPTURE: &str = "embeddingModel";
+/// The same model as [`EMBEDDING_CAPTURE`], asked in Ollama's form:
+/// `provider: "ollama", model: "...", url: "..."`.
+pub const OLLAMA_CAPTURE: &str = "ollamaEmbedding";
 const SEEN_CAPTURE: &str = "embeddingSeen";
 
 /// What the model answers for `text`: how often each of [`EMBEDDING_WORDS`]
@@ -109,6 +112,26 @@ fn answer(mut stream: TcpStream) {
         );
         return;
     }
+    if method == "POST" && path == "/show" {
+        let request: Value = serde_json::from_slice(&body).unwrap_or_default();
+        let name = request["model"].as_str().unwrap_or_default();
+        let body = match model()
+            .limits
+            .load_clone()
+            .into_iter()
+            .find(|(model, _)| model == name)
+        {
+            Some((_, limit)) => json!({ "model_info": { "mock.context_length": limit } }),
+            None => json!({ "model_info": {} }),
+        }
+        .to_string();
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        return;
+    }
     if method != "POST" || path != "/embeddings" {
         let _ = write!(
             stream,
@@ -118,9 +141,12 @@ fn answer(mut stream: TcpStream) {
     }
     let request: Value = serde_json::from_slice(&body).unwrap_or_default();
     let name = request["model"].as_str().unwrap_or_default().to_owned();
-    let texts: Vec<String> = match &request["input"] {
-        Value::String(text) => vec![text.clone()],
-        other => serde_json::from_value(other.clone()).unwrap_or_default(),
+    // Ollama's form asks for one `prompt`; the OpenAI form for `input`.
+    let prompt = request["prompt"].as_str();
+    let texts: Vec<String> = match (prompt, &request["input"]) {
+        (Some(text), _) => vec![text.to_owned()],
+        (None, Value::String(text)) => vec![text.clone()],
+        (None, other) => serde_json::from_value(other.clone()).unwrap_or_default(),
     };
     if model().failing.load_clone().contains(&name) {
         let _ = write!(
@@ -139,7 +165,12 @@ fn answer(mut stream: TcpStream) {
         .enumerate()
         .map(|(index, text)| json!({ "index": index, "embedding": embedding_of(text) }))
         .collect();
-    let body = json!({ "data": data }).to_string();
+    let body = match prompt {
+        // Ollama's answer is normalized, so it may not be all zeros.
+        Some(text) => json!({ "embedding": [1.0, text.len() as f64] }),
+        None => json!({ "data": data }),
+    }
+    .to_string();
     let _ = write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -187,6 +218,13 @@ impl Op for EmbeddingModel {
                 EMBEDDING_CAPTURE.to_owned(),
                 json!(format!(
                     r#"provider: "openai", model: "{name}", url: "{}""#,
+                    model.url
+                )),
+            );
+            state.captures.insert(
+                OLLAMA_CAPTURE.to_owned(),
+                json!(format!(
+                    r#"provider: "ollama", model: "{name}", url: "{}""#,
                     model.url
                 )),
             );

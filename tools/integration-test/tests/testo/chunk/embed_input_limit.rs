@@ -2,7 +2,7 @@
 //! (`defra.chunk.embed.input_limit`).
 
 use integration_test::actions::{
-    Actions, AddCollection, AddDoc, EmbeddingModel, Request, EMBEDDING_CAPTURE,
+    Actions, AddCollection, AddDoc, EmbeddingModel, Request, EMBEDDING_CAPTURE, OLLAMA_CAPTURE,
 };
 use integration_test::scenario::{Common, Text};
 use integration_test::test_case::TestCase;
@@ -13,6 +13,10 @@ use super::support::CHUNKS;
 const BODY: &str = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty";
 
 fn raw_schema(max_tokens: Option<u32>) -> Text {
+    schema_with(EMBEDDING_CAPTURE, max_tokens)
+}
+
+fn schema_with(provider: &str, max_tokens: Option<u32>) -> Text {
     let limit = max_tokens
         .map(|tokens| format!(", maxTokens: {tokens}"))
         .unwrap_or_default();
@@ -20,7 +24,7 @@ fn raw_schema(max_tokens: Option<u32>) -> Text {
         Text::from(
             r#"type Article { body: String body_v: [Float32!] @embedding(fields: ["body"], "#,
         ),
-        Text::reference(EMBEDDING_CAPTURE),
+        Text::reference(provider),
         Text::from(format!("{limit}) }}")),
     ])
 }
@@ -89,6 +93,32 @@ fn a_provider_reported_limit_truncates_the_request() {
 
 #[test]
 #[mantra_macros::req_test("defra.chunk.embed.input_limit")]
+fn an_ollama_reported_limit_truncates_the_request() {
+    TestCase::from_actions(vec![
+        EmbeddingModel {
+            max_input_tokens: Some(8),
+            expected_data: json!({ "embedded": [] }),
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: schema_with(OLLAMA_CAPTURE, None),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Article".into(),
+            doc_map: Some(json!({ "body": "abcdefghijklmnop" })),
+            ..Default::default()
+        }
+        .into(),
+        model_embedded("abcdefgh").into(),
+    ])
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.embed.input_limit")]
 fn an_explicit_limit_overrides_the_provider() {
     let mut actions = add_raw_article(Some(7));
     actions.push(model_embedded("abcdefg").into());
@@ -99,8 +129,10 @@ fn an_explicit_limit_overrides_the_provider() {
 #[mantra_macros::req_test("defra.chunk.embed.input_limit")]
 fn an_explicit_limit_sizes_the_default_chunks() {
     let (inputs, rows) = chunks_at(100);
-    let mut unordered = Common::default();
-    unordered.unordered = vec![format!("/data/{CHUNKS}")];
+    let unordered = Common {
+        unordered: vec![format!("/data/{CHUNKS}")],
+        ..Default::default()
+    };
 
     TestCase::from_actions(vec![
         EmbeddingModel {
@@ -147,8 +179,10 @@ fn an_explicit_limit_sizes_the_default_chunks() {
 #[mantra_macros::req_test("defra.chunk.embed.input_limit")]
 fn an_explicit_chunk_width_is_capped_by_the_model_limit() {
     let (inputs, rows) = chunks_at(100);
-    let mut unordered = Common::default();
-    unordered.unordered = vec![format!("/data/{CHUNKS}")];
+    let unordered = Common {
+        unordered: vec![format!("/data/{CHUNKS}")],
+        ..Default::default()
+    };
 
     TestCase::from_actions(vec![
         EmbeddingModel {

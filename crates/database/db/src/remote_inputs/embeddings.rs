@@ -19,9 +19,11 @@ use defra_core::thread_bounds::MaybeBoxFuture;
 use inputs::embeddings::{
     call_embeddings, embedding_input_tokens, normalized_embedding_url,
     reported_embedding_input_limit, truncate_embedding_input, Client, EmbeddingCallError,
-    EMBEDDING_TIMEOUT,
+    EMBEDDING_LIMIT_PROBE_TIMEOUT, EMBEDDING_TIMEOUT,
 };
 use sha2::{Digest, Sha256};
+
+mod limits;
 
 use crate::search::embedding::EmbeddingInput;
 
@@ -111,6 +113,7 @@ pub(crate) struct Endpoint {
 pub(crate) struct Embeddings {
     edge: Option<edge::Edge>,
     client: regolith::sync::OnceCell<Result<Client, EmbeddingCallError>>,
+    limits: limits::ModelLimits,
 }
 
 impl Embeddings {
@@ -119,6 +122,7 @@ impl Embeddings {
         Self {
             edge: Some(edge.clone()),
             client: regolith::sync::OnceCell::new(),
+            limits: limits::ModelLimits::new(),
         }
     }
 
@@ -127,6 +131,7 @@ impl Embeddings {
         Self {
             edge: None,
             client: regolith::sync::OnceCell::new(),
+            limits: limits::ModelLimits::new(),
         }
     }
 
@@ -181,18 +186,23 @@ impl inputs::Source for Embeddings {
             let client = self.client()?;
             let max_tokens = match endpoint.max_tokens {
                 Some(tokens) => tokens,
-                None => reported_embedding_input_limit(
-                    client,
-                    &endpoint.provider,
-                    &endpoint.url,
-                    &endpoint.model,
-                    &endpoint.api_key,
-                    EMBEDDING_TIMEOUT,
-                )
-                .await
-                .unwrap_or_else(|| {
-                    embedding_input_tokens(&endpoint.provider, &endpoint.model, None)
-                }),
+                None => self
+                    .limits
+                    .reported(
+                        endpoint,
+                        reported_embedding_input_limit(
+                            client,
+                            &endpoint.provider,
+                            &endpoint.url,
+                            &endpoint.model,
+                            &endpoint.api_key,
+                            EMBEDDING_LIMIT_PROBE_TIMEOUT,
+                        ),
+                    )
+                    .await
+                    .unwrap_or_else(|| {
+                        embedding_input_tokens(&endpoint.provider, &endpoint.model, None)
+                    }),
             };
             let texts: Vec<String> = keys
                 .iter()

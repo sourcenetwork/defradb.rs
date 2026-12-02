@@ -18,6 +18,10 @@ use reqwest as http_client;
 /// How long one embedding request may take unless the config sets another.
 pub const EMBEDDING_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long a probe for a model's input limit may take, all its requests
+/// together: short, since the embedding request waits behind it.
+pub const EMBEDDING_LIMIT_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// The input limit used when neither the provider nor a known model reports
 /// one. Tokenizers spend at least one byte for every token, so this is also a
 /// conservative byte cap for text sent to the model.
@@ -96,7 +100,14 @@ pub fn embedding_input_tokens(provider: &str, model: &str, override_tokens: Opti
 }
 
 /// The input limit published for a supported model.
+///
+/// An Ollama model is matched by its name before the tag, so
+/// `nomic-embed-text:latest` takes `nomic-embed-text`'s limit.
 pub fn known_embedding_input_tokens(provider: &str, model: &str) -> Option<u32> {
+    let model = match provider {
+        "ollama" => model.split_once(':').map_or(model, |(name, _)| name),
+        _ => model,
+    };
     match (provider, model) {
         (
             "openai",
@@ -158,7 +169,11 @@ pub async fn reported_embedding_input_limit(
     };
     let exchange = async {
         for (endpoint, body) in candidates {
-            let mut request = client.get(&endpoint);
+            // Ollama serves `/show` only on POST.
+            let mut request = match provider {
+                "ollama" => client.post(&endpoint),
+                _ => client.get(&endpoint),
+            };
             if provider == "openai" && !api_key.is_empty() {
                 request = request.bearer_auth(api_key);
             }
@@ -166,13 +181,19 @@ pub async fn reported_embedding_input_limit(
                 Some(body) => request.json(&body).send().await,
                 None => request.send().await,
             };
-            let Ok(response) = response else {
-                continue;
+            let response = match response {
+                Ok(response) => response,
+                Err(error) => {
+                    tracing::debug!(%endpoint, %error, "embedding input limit probe failed");
+                    continue;
+                }
             };
             if !response.status().is_success() {
+                tracing::debug!(%endpoint, status = %response.status(), "embedding input limit probe refused");
                 continue;
             }
             let Ok(answer) = response.json::<serde_json::Value>().await else {
+                tracing::debug!(%endpoint, "embedding input limit probe answered no JSON");
                 continue;
             };
             if let Some(limit) = reported_limit_for_model(&answer, model) {
@@ -491,6 +512,11 @@ mod tests {
             8191
         );
         assert_eq!(embedding_input_tokens("ollama", "all-minilm", None), 256);
+        assert_eq!(
+            embedding_input_tokens("ollama", "nomic-embed-text:latest", None),
+            8192
+        );
+        assert_eq!(embedding_input_tokens("ollama", "bge-m3:567m", None), 8192);
         assert_eq!(embedding_input_tokens("", "unknown", None), 512);
     }
 
