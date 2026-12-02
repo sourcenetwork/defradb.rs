@@ -680,7 +680,7 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
         doc_id: &str,
         anchor: query::fetcher::HistoricalAnchor<'_>,
         _reader: Option<&identity::Did>,
-    ) -> query::error::Result<Option<Document>> {
+    ) -> query::error::Result<query::fetcher::AnchoredDocument> {
         VersionedFetcher::new(self.shared_txn()?)
             .get_document_at_anchor(collection, doc_id, anchor)
             .await

@@ -14,7 +14,7 @@ use serde_json::Value as JsonValue;
 
 use crate::error::{QueryError, Result};
 use crate::executor::GqlWarning;
-use crate::fetcher::HistoricalAnchor;
+use crate::fetcher::{AnchoredDocument, HistoricalAnchor};
 use crate::mapper::{Requestable, Select};
 use crate::txn::TransactionRegistry;
 
@@ -538,12 +538,25 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         if !allowed {
             return Ok(JsonValue::Null);
         }
-        let Some(related) = relations
+        let related = match relations
             .fetcher
             .get_document_at_anchor(&collection, &id, relations.anchor, relations.reader)
             .await?
-        else {
-            return Ok(JsonValue::Null);
+        {
+            AnchoredDocument::At(related) => *related,
+            AnchoredDocument::Absent => return Ok(JsonValue::Null),
+            // A parent version with no recorded cutoff reads the related
+            // document as it is now.
+            AnchoredDocument::Unrecorded => {
+                let result = relations
+                    .fetcher
+                    .get_by_ids(&collection.name, std::slice::from_ref(&id))
+                    .await?;
+                match result.into_docs().into_iter().next() {
+                    Some(related) => related,
+                    None => return Ok(JsonValue::Null),
+                }
+            }
         };
         let mut object = self.render_document_fields(&related, select);
         for field in &select.fields {

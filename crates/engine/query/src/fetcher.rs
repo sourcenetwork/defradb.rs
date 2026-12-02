@@ -21,6 +21,19 @@ pub struct HistoricalAnchor<'query> {
     pub doc_id: &'query str,
 }
 
+/// What a historical relation read found at a parent version's cutoff.
+#[derive(Debug, Clone)]
+pub enum AnchoredDocument {
+    /// The related document as the cutoff saw it.
+    At(Box<Document>),
+    /// The related document was not written yet, or deleted, at the cutoff.
+    Absent,
+    /// The parent version has no recorded cutoff (a version written before
+    /// cutoffs were recorded, or one this fetcher cannot place), so the read
+    /// takes the current related document instead.
+    Unrecorded,
+}
+
 /// Result of fetching documents by ID, including information about missing documents.
 #[derive(Debug, Clone)]
 pub struct FetchByIdsResult {
@@ -689,8 +702,8 @@ pub trait DocFetcher: MaybeSendSync {
         _doc_id: &str,
         _anchor: HistoricalAnchor<'_>,
         _reader: Option<&Did>,
-    ) -> Result<Option<Document>> {
-        Ok(None)
+    ) -> Result<AnchoredDocument> {
+        Ok(AnchoredDocument::Unrecorded)
     }
 
     /// Get all cached view items for a materialized view.

@@ -415,7 +415,7 @@ impl<S: Store + 'static> DocFetcher for AutoCommitFetcher<S> {
         doc_id: &str,
         anchor: query::fetcher::HistoricalAnchor<'_>,
         reader: Option<&identity::Did>,
-    ) -> query::error::Result<Option<Document>> {
+    ) -> query::error::Result<query::fetcher::AnchoredDocument> {
         let kms = self.db.kms();
         self.db
             .read_lent(|txn| async move {

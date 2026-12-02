@@ -766,7 +766,7 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
         doc_id: &str,
         anchor: query::fetcher::HistoricalAnchor<'_>,
         reader: Option<&identity::Did>,
-    ) -> query::error::Result<Option<Document>> {
+    ) -> query::error::Result<query::fetcher::AnchoredDocument> {
         crate::read::versioned::VersionedFetcher::with_kms(
             Some(self.shared_txn()?),
             self.db.kms(),

@@ -2,6 +2,9 @@
 \* A node applies book and author versions to one durable journal. A reader
 \* opens the book at one entry and replays only the author's entries up to it.
 \* Correspondence: crates/database/db/src/read/related_history.rs, versions_through.
+\* A book version with no journal entry (written before entries were recorded)
+\* reads the author's current state instead; that fallback is outside this
+\* model and is checked by db::read::historical_relation.
 EXTENDS Naturals, Sequences
 \* The broken reader uses the end of the journal as its cutoff.
 CONSTANT UseLatest

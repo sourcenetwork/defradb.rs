@@ -10,6 +10,7 @@ use crdt::stored::StoredField;
 use crdt::{CausalBlock, TaggedBlock};
 use defra_core::block::{Block, CrdtDelta, Encryption, FieldDelta};
 use document::Document;
+use query::fetcher::AnchoredDocument;
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use schema::{CType, CollectionVersion, FieldDescription, FieldKind, ScalarKind};
 use std::collections::VecDeque;
@@ -400,23 +401,25 @@ impl<S: Store> VersionedFetcher<S> {
         collection: &Arc<CollectionVersion>,
         doc_id: &str,
         anchor: query::fetcher::HistoricalAnchor<'_>,
-    ) -> Result<Option<Document>> {
+    ) -> Result<AnchoredDocument> {
         use super::related_history::{cutoff, pending_versions, versions_through, Cutoff};
         use crate::docid::map::{get_doc_id, peek_doc_ref, peek_doc_short_id};
 
         let txn = self.txn.as_deref().ok_or(Error::TxnNotActive)?;
         let store = txn.systemstore()?;
         let Some(parent) = peek_doc_ref(&store, anchor.doc_id).await? else {
-            return Ok(None);
+            return Ok(AnchoredDocument::Unrecorded);
         };
         let cid = Self::parse_cid(anchor.cid)?;
+        // A parent version with no recorded position (one written before
+        // positions were recorded) takes the current related document.
         let Some(cutoff) = cutoff(&store, parent.doc_short_id, &cid).await? else {
-            return Ok(None);
+            return Ok(AnchoredDocument::Unrecorded);
         };
         let Some(short_id) =
             peek_doc_short_id(&store, collection.resolved_root_id(), doc_id).await?
         else {
-            return Ok(None);
+            return Ok(AnchoredDocument::Absent);
         };
         // A cutoff the transaction itself wrote also sees the related
         // document's versions the transaction wrote.
@@ -443,7 +446,17 @@ impl<S: Store> VersionedFetcher<S> {
                     Error::Serialization(format!("invalid history CID: {error}"))
                 })?;
                 if !blocks.contains_key(&root) {
-                    let block = self.load_block(txn, &root).await?;
+                    // A recorded version whose block is gone was pruned by
+                    // retention: the related document cannot be read there.
+                    let Some(block) = self.find_block(txn, &root).await? else {
+                        let doc_id = get_doc_id(&store, short_id)
+                            .await?
+                            .unwrap_or_else(|| doc_id.to_string());
+                        return Err(Error::HistoryPruned {
+                            doc_id,
+                            cid: root.to_string(),
+                        });
+                    };
                     self.collect_history(txn, root, block, &mut blocks, &mut missing)
                         .await;
                 }
@@ -460,7 +473,7 @@ impl<S: Store> VersionedFetcher<S> {
                 matches!(&block.delta, CrdtDelta::Composite(payload) if payload.status == 2)
             })
         {
-            return Ok(None);
+            return Ok(AnchoredDocument::Absent);
         }
         let doc_id = get_doc_id(&store, short_id)
             .await?
@@ -471,7 +484,8 @@ impl<S: Store> VersionedFetcher<S> {
         self.decrypt_blocks(txn, &cid, &mut blocks).await?;
         let mut blocks: Vec<_> = blocks.into_iter().collect();
         blocks.sort_unstable_by_key(|(cid, block)| (block.delta.priority(), *cid));
-        replay_deltas(txn.crdts(), collection, &blocks, &doc_id).map(Some)
+        replay_deltas(txn.crdts(), collection, &blocks, &doc_id)
+            .map(|document| AnchoredDocument::At(Box::new(document)))
     }
 
     /// The document whose retained priority entries name `cid`, when this read

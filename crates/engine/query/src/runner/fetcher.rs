@@ -329,7 +329,7 @@ impl DocFetcher for FetcherWrapper {
         doc_id: &str,
         anchor: crate::fetcher::HistoricalAnchor<'_>,
         reader: Option<&identity::Did>,
-    ) -> Result<Option<Document>> {
+    ) -> Result<crate::fetcher::AnchoredDocument> {
         self.get_fetcher()
             .get_document_at_anchor(collection, doc_id, anchor, reader)
             .await
