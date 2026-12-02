@@ -364,6 +364,7 @@ fn a_revoked_guests_change_parks_on_both_and_a_new_grant_releases_it() {
             })
             .await;
         }
+        a.rejoin(&c).await;
         c.replicate_to(a).await;
         c.replicate_to(b).await;
         for (peer, reader) in [(a, owner), (b, owner)] {
