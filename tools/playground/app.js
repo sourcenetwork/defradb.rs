@@ -70,7 +70,7 @@ function saveEditors() {
     localStorage.setItem(STORAGE.query, els.queryEditor.value);
     localStorage.setItem(STORAGE.variables, els.variablesEditor.value);
   } catch (error) {
-    log(`Could not save the editors: ${error.message}`, "error");
+    log(`Could not save the editors: ${messageOf(error)}`, "error");
   }
 }
 
@@ -222,10 +222,15 @@ async function connectRemote() {
     await refreshCollections();
   } catch (error) {
     setConnection("error", "Connection failed");
-    log(`Connection failed: ${error.message}`, "error");
+    log(`Connection failed: ${messageOf(error)}`, "error");
   } finally {
     setBusy(false);
   }
+}
+
+// defra-wasm rejects with plain strings, not `Error`s.
+function messageOf(error) {
+  return error?.message ?? String(error);
 }
 
 // defra-wasm hands back JSON objects as `Map`s, which JSON.stringify writes as `{}`.
@@ -241,7 +246,7 @@ async function persistWasm(client = state.wasmClient) {
   try {
     await client.persist();
   } catch (error) {
-    log(`Could not save the browser database; a reload will lose recent changes: ${error?.message ?? error}`, "error");
+    log(`Could not save the browser database; a reload will lose recent changes: ${messageOf(error)}`, "error");
   }
 }
 
@@ -278,7 +283,7 @@ async function restartWasm() {
     try {
       await state.wasmClient.close();
     } catch (error) {
-      log(`Could not close the browser database: ${error?.message ?? error}`, "error");
+      log(`Could not close the browser database: ${messageOf(error)}`, "error");
     }
   }
   state.wasmClient = null;
@@ -299,7 +304,7 @@ async function refreshCollections() {
     renderCollections(Array.isArray(collections) ? collections : []);
   } catch (error) {
     renderCollections([]);
-    log(`Could not load collections: ${error.message}`, "error");
+    log(`Could not load collections: ${messageOf(error)}`, "error");
   }
 }
 
@@ -365,9 +370,9 @@ async function applySchema() {
     log(`Schema applied in ${ms} ms`, "success");
     await refreshCollections();
   } catch (error) {
-    say(error.message, true);
-    log(`Schema failed: ${error.message}`, "error");
-    renderResult({ errors: [{ message: error.message }] }, true);
+    say(messageOf(error), true);
+    log(`Schema failed: ${messageOf(error)}`, "error");
+    renderResult({ errors: [{ message: messageOf(error) }] }, true);
   } finally {
     setBusy(false);
   }
@@ -402,7 +407,7 @@ async function runQuery() {
   try {
     variables = parseVariables();
   } catch (error) {
-    renderResult({ errors: [{ message: `Variables are not valid JSON: ${error.message}` }] }, true);
+    renderResult({ errors: [{ message: `Variables are not valid JSON: ${messageOf(error)}` }] }, true);
     els.variablesEditor.focus();
     return;
   }
@@ -424,9 +429,9 @@ async function runQuery() {
     await refreshCollections();
   } catch (error) {
     const ms = Math.round(performance.now() - started);
-    renderResult({ errors: [{ message: error.message }] }, true);
+    renderResult({ errors: [{ message: messageOf(error) }] }, true);
     els.resultMeta.textContent = `Failed after ${ms} ms`;
-    log(`Operation failed: ${error.message}`, "error");
+    log(`Operation failed: ${messageOf(error)}`, "error");
   } finally {
     setBusy(false);
   }
@@ -440,7 +445,7 @@ function formatVariables() {
     log("Variables formatted", "success");
   } catch (error) {
     els.resultMeta.textContent = "Variables error";
-    renderResult({ errors: [{ message: `Variables are not valid JSON: ${error.message}` }] }, true);
+    renderResult({ errors: [{ message: `Variables are not valid JSON: ${messageOf(error)}` }] }, true);
     els.variablesEditor.focus();
   }
 }
@@ -453,7 +458,7 @@ async function copyResult() {
     els.copyResult.textContent = "Copied";
     setTimeout(() => { els.copyResult.textContent = previous; }, 1200);
   } catch (error) {
-    log(`Copy failed: ${error.message}`, "error");
+    log(`Copy failed: ${messageOf(error)}`, "error");
   }
 }
 
@@ -468,7 +473,7 @@ async function switchMode(mode, force = false) {
       await loadWasm();
     } catch (error) {
       setConnection("error", "WASM unavailable");
-      log(`WASM unavailable: ${error.message}`, "error");
+      log(`WASM unavailable: ${messageOf(error)}`, "error");
     } finally {
       setBusy(false);
     }
