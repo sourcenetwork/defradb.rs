@@ -190,11 +190,13 @@ pub const ROUTES: &[Route] = &[
     row("/api/v0/acp/document/decide", POST, required(NodePermission::DacStatus), false),
     // Reads the documents in the caller's transaction, as a query does.
     row_caller("/api/v0/acp/document/is-owner", POST, required(NodePermission::DocumentRead), false),
-    row("/api/v0/acp/document/relationship", GET, Dynamic, false),
+    // Decided in the core for the caller, so the handler needs one.
+    row_caller("/api/v0/acp/document/relationship", GET, Dynamic, false),
     row("/api/v0/acp/document/relationship", POST, required(NodePermission::DacRelationAdd), false),
     row("/api/v0/acp/document/relationship", DELETE, required(NodePermission::DacRelationDelete), false),
-    // Listing is gated by the document's owner or managers in the core.
-    row("/api/v0/acp/document/relationships", GET, Dynamic, false),
+    // Listing is gated by the document's owner or managers in the core, so
+    // the handler needs a caller.
+    row_caller("/api/v0/acp/document/relationships", GET, Dynamic, false),
     row("/api/v0/acp/document/relationships", POST, required(NodePermission::DacRelationAdd), false),
     // ACP Node (NAC via Go-compatible /acp/node/* routes)
     row("/api/v0/acp/node/status", GET, required(NodePermission::NacStatus), false),

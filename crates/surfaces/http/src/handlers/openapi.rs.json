@@ -930,7 +930,6 @@
           }
         },
         "security": [
-          {},
           {
             "bearerToken": []
           }
@@ -986,7 +985,6 @@
           }
         },
         "security": [
-          {},
           {
             "bearerToken": []
           }

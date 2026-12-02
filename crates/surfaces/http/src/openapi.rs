@@ -564,6 +564,8 @@ mod tests {
         for (path, method) in [
             ("/graphql/client-sign", "get"),
             ("/acp/document/is-owner", "post"),
+            ("/acp/document/relationship", "get"),
+            ("/acp/document/relationships", "get"),
         ] {
             assert_eq!(
                 document["paths"][path][method]["security"],
