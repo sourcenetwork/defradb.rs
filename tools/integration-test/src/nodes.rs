@@ -47,6 +47,8 @@ pub struct NodeSpec {
     /// The collection whose reads the node's app read validator refuses; the
     /// node runs its transport so it can install the read hooks.
     pub refused_reads: Option<String>,
+    pub accept_truncate: Option<bool>,
+    pub expected_truncate_filters: Vec<serde_json::Value>,
     /// The node was configured through the Rust CLI's loader, from a
     /// Go-written `config.yaml` or `defradb start` flags, so it is a Rust
     /// node under every client.
@@ -123,6 +125,7 @@ impl NodeSpec {
             || self.go_config
             || self.go_datastore
             || self.refused_reads.is_some()
+            || self.accept_truncate.is_some()
             || self.write_validator.is_some()
             || self.relay_hub
             || self.pinc_bind.is_some()
@@ -430,7 +433,16 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
     // A node that takes access hooks needs a transport for them, so a node
     // with a refused read or a write validator runs pinc even when it is not
     // networked.
-    if spec.network || spec.refused_reads.is_some() || spec.write_validator.is_some() {
+    let write_validator = spec
+        .accept_truncate
+        .map(|accept| {
+            Arc::new(crate::truncate_validator::TruncateValidator::new(
+                accept,
+                &spec.expected_truncate_filters,
+            )) as Arc<dyn query::access_hooks::WriteValidator>
+        })
+        .or_else(|| spec.write_validator.clone());
+    if spec.network || spec.refused_reads.is_some() || write_validator.is_some() {
         builder = pinc_transport(builder, spec, listen);
     }
     if let Some(config) = http {
@@ -440,14 +452,14 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
     }
     // `with_access_hooks` replaces the hooks it holds, so a node that both
     // refuses reads and validates writes gets both validators on one value.
-    if spec.refused_reads.is_some() || spec.write_validator.is_some() {
+    if spec.refused_reads.is_some() || write_validator.is_some() {
         let mut hooks = defra_node::AccessHooks::default();
         if let Some(collection) = &spec.refused_reads {
             let validator = crate::refused_reads::RefusedReads::new(collection.clone());
             hooks = hooks.with_read_validator(Arc::new(validator));
         }
-        if let Some(validator) = &spec.write_validator {
-            hooks = hooks.with_write_validator(validator.clone());
+        if let Some(validator) = write_validator {
+            hooks = hooks.with_write_validator(validator);
         }
         builder = builder.with_access_hooks(hooks);
     }

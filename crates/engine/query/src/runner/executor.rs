@@ -902,11 +902,15 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             .map_err(|_| {
                 crate::error::QueryError::execution("invalid identity in write validation request")
             })?;
+        let truncate_filter = request.truncate_filter.map(|(conditions, max_depth)| {
+            crate::mapper::Filter::from_conditions_with_max_depth(conditions, max_depth)
+        });
         validator
             .validate_write(&crate::access_hooks::WriteRequest {
                 identity: identity.as_ref(),
                 collection: &request.collection,
                 kind,
+                truncate_filter: truncate_filter.as_ref(),
                 doc_ids: &request.doc_ids,
                 create_input: &request.create_input,
                 update_input: &request.update_input,
