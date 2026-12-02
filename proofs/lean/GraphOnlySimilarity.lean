@@ -9,14 +9,18 @@ vector. A caller who sets `includePending: false` wants the graph alone.
 
 A page the index cannot fill has two ways to fill up: the DISKANN engine's
 exact staging scan and the query's collection scan. Both read the pending
-writes, so a graph-only query takes neither. A query the index does not
-answer scores every document, so a graph-only query of that shape is refused.
-An index without pending writes treats every query as including them.
+writes, so a graph-only search that left pending writes out takes neither.
+An untrained index left nothing out, so its graph-only page is still topped
+up from the collection. A query the index does not answer scores every
+document, so a graph-only query of that shape is refused. An index without
+pending writes treats every query as including them. An update not merged
+yet leaves a document both in the graph and pending; a graph-only answer may
+hold it, found by its graph entry.
 
-What must never happen: a graph-only answer holds a pending write; a
-graph-only query on an untrained index misses a vector; the option changes
-anything on an index without pending writes; or the default stops reading the
-pending writes.
+What must never happen: a graph-only answer holds a document only the pending
+set holds; a graph-only query on an untrained index misses a document; the
+option changes anything on an index without pending writes; or the default
+stops reading the pending writes.
 
 Rust anchors: `vector_routing::route`, `keeps_pending_writes` and
 `refuse_unrouted_graph_only` in `crates/engine/query/src/planner/vector_routing.rs`;
@@ -34,7 +38,7 @@ namespace GraphOnlySimilarity
 structure Index where
   -- Whether it keeps writes apart from its graph (DISKANN, or deferred).
   keepsPending : Bool
-  -- Whether it has a graph yet.
+  -- Whether it has a graph yet; a deferred index has one from the start.
   trained : Bool
   -- Documents linked into the graph.
   graph : List Nat
@@ -69,16 +73,22 @@ def engine (i : Index) (inc : Bool) (k : Nat) : List Nat :=
   then (i.graph ++ i.pending).take k
   else (engineSource i inc).take k
 
+-- Whether a search left pending writes out: a graph-only search of an index
+-- that keeps them and has a graph.
+def leftOut (i : Index) (inc : Bool) : Bool :=
+  -- Skipped, and there was a graph to keep them apart from.
+  !effective i inc && i.trained
+
 -- Topping `r` up from the collection scan with documents it does not hold.
 def topUp (i : Index) (r : List Nat) (k : Nat) : List Nat :=
   -- What it had, then as many new documents as the page still wants.
   r ++ ((i.docs.filter (fun x => !r.contains x)).take (k - r.length))
 
 -- A routed page: the engine's answer, topped up from the collection when it
--- is short and the search may read pending writes.
+-- is short and the search left no pending write out.
 def routedAnswer (i : Index) (inc : Bool) (k : Nat) : List Nat :=
   -- The collection scan runs only when allowed.
-  if decide ((engine i inc k).length < k) && effective i inc
+  if decide ((engine i inc k).length < k) && !leftOut i inc
   then topUp i (engine i inc k) k
   else engine i inc k
 
@@ -92,21 +102,26 @@ def answer (i : Index) (inc routed : Bool) (k : Nat) : Option (List Nat) :=
   else some (routedAnswer i inc k)
 
 -- Promise: on an index that keeps pending writes, a graph-only answer holds no
--- pending document, whatever the page and the query's shape.
+-- document only the pending set holds, whatever the page and the query's
+-- shape. A pending update of a document still in the graph may be found by
+-- its graph entry.
 theorem graph_only_no_pending (i : Index) (routed : Bool) (k : Nat) (r : List Nat)
     -- The index keeps pending writes.
     (hkeeps : i.keepsPending = true)
-    -- A pending document is not also in the graph.
-    (hgraph : ∀ x ∈ i.pending, x ∉ i.graph)
-    -- Nor in the staging set.
-    (hstaged : ∀ x ∈ i.pending, x ∉ i.staged)
+    -- An untrained index has nothing pending.
+    (huntrained : i.trained = false → i.pending = [])
     -- The graph-only query answered `r`.
     (h : answer i false routed k = some r) :
-    -- Nothing in `r` is pending.
-    ∀ x ∈ r, x ∉ i.pending := by
-  -- Take a document of the answer that is pending, and find a contradiction.
+    -- Every pending document in `r` is in the graph too.
+    ∀ x ∈ r, x ∈ i.pending → x ∈ i.graph := by
+  -- Take a document of the answer that is pending.
   intro x hx hp
-  -- An unrouted graph-only query was refused, so the query was routed.
+  -- Trained or not.
+  cases ht : i.trained
+  -- Untrained: nothing is pending.
+  · rw [huntrained ht] at hp
+    simp at hp
+  -- Trained: an unrouted graph-only query was refused, so the query was routed.
   cases routed <;> simp [answer, hkeeps] at h
   -- The answer is the routed one.
   subst h
@@ -115,52 +130,79 @@ theorem graph_only_no_pending (i : Index) (routed : Bool) (k : Nat) (r : List Na
   -- So neither fallback ran: the answer is the engine's first cut.
   have hmem : x ∈ (engineSource i false).take k := by
     -- Both fallback conditions are false.
-    simp only [routedAnswer, engine, heff] at hx
+    simp only [routedAnswer, leftOut, engine, heff, ht] at hx
     -- What is left is the first cut.
     simpa using hx
-  -- A member of a cut is a member of the source.
+  -- A member of a cut is a member of the source, which is the graph.
   have hsrc := List.mem_of_mem_take hmem
-  -- Look at the source.
-  unfold engineSource at hsrc
-  -- The pending writes are not in it.
-  rw [heff] at hsrc
-  -- Trained or not.
-  split at hsrc
-  -- Trained: the source is the graph, which holds no pending document.
-  · simp at hsrc
-    exact hgraph x hp hsrc
-  -- Untrained: the source is staging, which holds no pending document.
-  · exact hstaged x hp hsrc
+  -- The source of a trained graph-only search.
+  simpa [engineSource, heff, ht] using hsrc
 
--- Promise: a routed graph-only query on an untrained index, with a page as wide
--- as the staging set, finds every staged vector.
+-- Promise: a routed graph-only query on an untrained index, with a page as
+-- wide as the collection, misses no document: the engine reads the staging
+-- set and the collection scan tops the page up with the rest.
 theorem untrained_finds_all (i : Index) (k : Nat) (r : List Nat)
-    -- The index is not trained.
+    -- The index is not trained, so it has no graph and nothing pending.
     (huntrained : i.trained = false)
-    -- The page covers the staging set.
-    (hk : i.staged.length ≤ k)
+    (hgraph : i.graph = [])
+    (hpending : i.pending = [])
+    -- The page covers the collection.
+    (hk : i.docs.length ≤ k)
     -- The routed graph-only query answered `r`.
     (h : answer i false true k = some r) :
-    -- Every staged document is in `r`.
-    ∀ x ∈ i.staged, x ∈ r := by
-  -- Take a staged document.
+    -- Every document is in `r`.
+    ∀ x ∈ i.docs, x ∈ r := by
+  -- Take a document.
   intro x hx
   -- The routed answer.
   simp [answer] at h
   -- Name it.
   subst h
-  -- The engine's cut is the whole staging set, so it holds the document.
-  have hfirst : x ∈ engine i false k := by
-    -- Untrained: the engine cuts staging, and the cut keeps all of it.
-    simp [engine, engineSource, huntrained, List.take_of_length_le hk, hx]
-  -- A top-up only appends.
-  unfold routedAnswer
-  -- With or without one.
-  split
-  -- Topped up: the engine's answer is still at the front.
-  · simp [topUp, hfirst]
-  -- Not topped up: the engine's answer itself.
-  · exact hfirst
+  -- The collection is the staging set, then the documents without a vector.
+  have hdocs : i.docs = i.staged ++ i.unindexed := by simp [Index.docs, hgraph, hpending]
+  -- The page covers the staging set.
+  have hsl : i.staged.length ≤ k := by
+    rw [hdocs] at hk
+    simp at hk
+    omega
+  -- The engine's answer is the whole staging set.
+  have heng : engine i false k = i.staged := by
+    simp [engine, engineSource, huntrained, List.take_of_length_le hsl]
+  -- Nothing was left out.
+  have hleft : leftOut i false = false := by simp [leftOut, huntrained]
+  -- The answer, unfolded.
+  simp only [routedAnswer, heng, hleft]
+  -- Whether the staging set fills the page.
+  by_cases hshort : i.staged.length < k
+  -- Short: the collection tops it up.
+  · simp only [hshort, decide_true, Bool.not_false, Bool.and_self, if_true, topUp]
+    rw [hdocs] at hx ⊢
+    -- A staged document is at the front.
+    by_cases hs : x ∈ i.staged
+    · exact List.mem_append_left _ hs
+    -- Any other is one without a vector, which the top-up takes whole.
+    · apply List.mem_append_right
+      have hu : x ∈ i.unindexed := by
+        simpa [hs] using hx
+      have hlen : ((i.staged ++ i.unindexed).filter (fun y => !i.staged.contains y)).length
+          ≤ k - i.staged.length := by
+        have hstaged : (i.staged.filter (fun y => !i.staged.contains y)) = [] := by
+          simp [List.filter_eq_nil_iff]
+        rw [List.filter_append, hstaged, List.nil_append]
+        have := List.length_filter_le (fun y => !i.staged.contains y) i.unindexed
+        rw [hdocs] at hk
+        simp at hk
+        omega
+      rw [List.take_of_length_le hlen]
+      simp [hu, hs]
+  -- Full: the staging set is the whole collection.
+  · simp only [hshort, decide_false, Bool.false_and, if_false]
+    rw [hdocs] at hx hk
+    simp at hk
+    have hnone : i.unindexed = [] := by
+      apply List.eq_nil_of_length_eq_zero
+      omega
+    simpa [hnone] using hx
 
 -- Promise: on an index that keeps no pending writes, a graph-only query and
 -- the default query answer the same.
@@ -170,7 +212,7 @@ theorem no_pending_set_unchanged (i : Index) (routed : Bool) (k : Nat)
     -- Both queries answer alike.
     answer i false routed k = answer i true routed k := by
   -- Nothing is refused and every search reads as the default.
-  simp [answer, routedAnswer, engine, engineSource, effective, hkeeps]
+  simp [answer, routedAnswer, leftOut, engine, engineSource, effective, hkeeps]
 
 -- Promise: on a trained index, a routed default query with a page as wide as
 -- the graph and the pending writes holds every pending document.

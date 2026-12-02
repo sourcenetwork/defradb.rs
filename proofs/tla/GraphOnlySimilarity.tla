@@ -10,23 +10,30 @@
 \* A query can come up short of k, and the code then has two ways to fill the
 \* page: the DISKANN engine's exact staging scan, and the query's collection
 \* scan, which also finds documents the index never held (a null vector). Both
-\* read the pending writes, so a graph-only query must take neither. A query
-\* the index does not answer (no limit, a filter, ...) scores every document
-\* exactly, which reads the pending writes too, so a graph-only query of that
-\* shape is refused. Before training a DISKANN index has no graph and nothing
-\* pending: every vector is in the staging set, which a graph-only query reads.
-\* An index that keeps no pending writes has nothing to skip, so there the
-\* option must change nothing, the collection scan included.
+\* read the pending writes, so a graph-only search that left pending writes
+\* out must take neither. A query the index does not answer (no limit, a
+\* filter, ...) scores every document exactly, which reads the pending writes
+\* too, so a graph-only query of that shape is refused. Before training a
+\* DISKANN index has no graph and nothing pending: every vector is in the
+\* staging set, which a graph-only query reads, and since the search left
+\* nothing out the collection scan still tops the page up. A deferred index
+\* has a graph from the start, so it counts as trained. An update not merged
+\* yet leaves a document both in the graph and pending; a graph-only search
+\* finds it by its graph entry. An index that keeps no pending writes has
+\* nothing to skip, so there the option must change nothing, the collection
+\* scan included.
 \*
-\* What must never happen: a graph-only query returns a pending write; a
-\* graph-only query on an untrained index misses a vector; and on an index
+\* What must never happen: a graph-only query returns a document only the
+\* pending set holds; a graph-only query on an untrained index misses a
+\* document or ranks from anything but the staging set; and on an index
 \* without pending writes, either query misses a document a full page covers.
 \*
 \* Code it models:
 \*   crates/engine/query/src/planner/vector_routing.rs route, keeps_pending_writes,
 \*     refuse_unrouted_graph_only
 \*   crates/database/db/src/index/vector/index.rs search_counted
-\*   crates/database/db/src/index/vector/engine/diskann/mod.rs search_where_with_pending
+\*   crates/database/db/src/index/vector/engine/diskann/mod.rs search_where_with_pending,
+\*     keeps_writes_apart
 \*   crates/database/db/src/index/vector/engine/diskann/graph.rs search_graph
 \*   crates/engine/query/src/plan/scan.rs open_vector_stream, open_vector_fallback_scan, init
 \*   crates/engine/query/src/plan/chunk_similarity/routed.rs ChunkSimilarityScanNode::init
@@ -36,18 +43,23 @@ EXTENDS Naturals, FiniteSets, TLC
 \* Each guard below is TRUE in the code; a RED configuration sets one FALSE.
 \*   SkipPending: a graph-only search leaves the pending set and backlog out.
 \*   NoStagingFallback: a short graph-only search does not run the staging scan.
-\*   NoCollectionFallback: a short graph-only page does not read the collection.
+\*   NoCollectionFallback: a short page whose search left pending writes out
+\*     does not read the collection.
 \*   UntrainedReadsStaging: an untrained graph-only search reads the staging set.
+\*   UntrainedFallback: an untrained graph-only search left nothing out, so its
+\*     short page still reads the collection.
 \*   RefuseUnrouted: a graph-only query the index does not answer is refused.
 \*   NormalizeNoPending: on an index without pending writes the route counts
 \*     the query as including them, so nothing changes there.
 CONSTANTS Docs, MaxK,
           SkipPending, NoStagingFallback, NoCollectionFallback,
-          UntrainedReadsStaging, RefuseUnrouted, NormalizeNoPending
+          UntrainedReadsStaging, UntrainedFallback, RefuseUnrouted,
+          NormalizeNoPending
 
 \* Every guard is a yes or no.
 ASSUME {SkipPending, NoStagingFallback, NoCollectionFallback,
-        UntrainedReadsStaging, RefuseUnrouted, NormalizeNoPending} \subseteq BOOLEAN
+        UntrainedReadsStaging, UntrainedFallback, RefuseUnrouted,
+        NormalizeNoPending} \subseteq BOOLEAN
 \* A page asks for at least one document.
 ASSUME MaxK \in Nat \ {0}
 
@@ -75,14 +87,15 @@ Pick(source, want) ==
   \* The subsets of the source holding min(want, |source|) members.
   {r \in SUBSET source : Cardinality(r) = Min(want, Cardinality(source))}
 
-\* The documents' places: each document is in exactly one, an untrained index
-\* has only a staging set, a trained one none, and an index that keeps no
-\* pending writes never has any.
+\* The documents' places: each document is in one, except that an update not
+\* merged yet keeps a document both in the graph and pending; an untrained
+\* index has only a staging set, a trained one none, and an index that keeps
+\* no pending writes never has any.
 Placed ==
   \* Every document has a place.
   /\ graph \cup pending \cup staged \cup unindexed = Docs
-  \* No document has two places.
-  /\ graph \cap pending = {} /\ graph \cap staged = {} /\ graph \cap unindexed = {}
+  \* No document has two places, but the graph and pending may share one.
+  /\ graph \cap staged = {} /\ graph \cap unindexed = {}
   /\ pending \cap staged = {} /\ pending \cap unindexed = {} /\ staged \cap unindexed = {}
   \* A trained index has no staging set left.
   /\ trained => staged = {}
@@ -131,11 +144,15 @@ EngineAnswers(inc, want) ==
    THEN CHOOSE s \in Pick(graph \cup pending, want) : TRUE
    ELSE r : r \in first}
 
+\* Whether the search left pending writes out: a graph-only search of an index
+\* that keeps them and has a graph (the RED forgets the graph).
+LeftOut(inc) == ~Effective(inc) /\ (trained \/ ~UntrainedFallback)
+
 \* A routed page: the engine's answer, then, when it is short, documents from
-\* the collection scan if the query may read pending writes.
+\* the collection scan if the search left no pending write out.
 RoutedAnswers(inc, want) ==
   \* A short answer is topped up from the rest of the collection, when allowed.
-  {IF Cardinality(r) < want /\ (Effective(inc) \/ ~NoCollectionFallback)
+  {IF Cardinality(r) < want /\ (~LeftOut(inc) \/ ~NoCollectionFallback)
    THEN r \cup (CHOOSE s \in Pick(Docs \ r, want - Cardinality(r)) : TRUE)
    ELSE r : r \in EngineAnswers(inc, want)}
 
@@ -170,17 +187,25 @@ Spec == Init /\ [][Next]_vars
 \* The result is a set of documents, and a refused query returns none.
 TypeOK == result \subseteq Docs /\ (refused => result = {})
 
-\* Promise: a graph-only query never returns a pending write.
+\* Promise: a graph-only query never returns a document only the pending set
+\* holds.
 INV_GraphOnlyAddsNoPending ==
-  \* Whatever it returned holds no pending document.
-  mode = "graphOnly" => result \cap pending = {}
+  \* Whatever it returned holds no document that is pending and not in the graph.
+  mode = "graphOnly" => result \cap (pending \ graph) = {}
 
-\* Promise: a graph-only query on an untrained index finds every vector a
-\* full page covers, as the default does.
+\* Promise: a graph-only query on an untrained index misses no document a full
+\* page covers, as the default does.
 INV_UntrainedFindsAll ==
-  \* A full routed graph-only page on an untrained index holds the staging set.
+  \* A full routed graph-only page on an untrained index holds every document.
   (mode = "graphOnly" /\ routed /\ ~trained /\ k >= Cardinality(Docs))
-    => staged \subseteq result
+    => result = Docs
+
+\* Promise: a graph-only page on an untrained index ranks from the staging set
+\* first, as the default does, before the collection tops it up.
+INV_UntrainedRanksStaging ==
+  \* As many staged documents as the page and the staging set allow.
+  (mode = "graphOnly" /\ routed /\ ~trained)
+    => Cardinality(result \cap staged) >= Min(k, Cardinality(staged))
 
 \* Promise: on an index without pending writes, a page as wide as the
 \* collection returns every document, graph-only or not, routed or not.
