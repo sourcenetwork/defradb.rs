@@ -82,6 +82,7 @@ impl<S: Store + 'static> PincPeer<S> {
             retry_schedule,
             load_persisted_collections,
             replicator_push_options,
+            governance_sweep_interval,
         } = config;
 
         let (transport, events, replicators, endpoint_task) =
@@ -276,7 +277,7 @@ impl<S: Store + 'static> PincPeer<S> {
         // coordinator's shutdown.
         drop(db::merge::governance::start_governance_sweep(
             Arc::clone(&replication.merge_handler_inner),
-            db::merge::governance::SWEEP_INTERVAL,
+            governance_sweep_interval,
             coordinator.shutdown_handle(),
         ));
 

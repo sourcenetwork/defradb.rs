@@ -32,6 +32,9 @@ pub struct PincPeerConfig {
     pub load_persisted_collections: bool,
     /// Shared replicator push options, for callers that change them at runtime.
     pub replicator_push_options: Option<ReplicatorPushOptionsState>,
+    /// How often the governance sweep judges again what nothing else
+    /// released.
+    pub governance_sweep_interval: std::time::Duration,
 }
 
 impl PincPeerConfig {
@@ -52,6 +55,7 @@ impl PincPeerConfig {
             retry_schedule: RetrySchedule::default(),
             load_persisted_collections: true,
             replicator_push_options: None,
+            governance_sweep_interval: db::merge::governance::SWEEP_INTERVAL,
         }
     }
 }
