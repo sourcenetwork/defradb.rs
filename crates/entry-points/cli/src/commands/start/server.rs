@@ -143,7 +143,7 @@ impl Node {
         let vector_rebuild_task = Some(database.clone().start_vector_rebuild_task());
         info!("Vector index rebuild worker enabled");
 
-        let deferred_index_task = Some(database.clone().start_deferred_index_task());
+        let deferred_index_task = Some(database.clone().start_owed_work());
         database.start_resumed_index_backfills();
 
         let acp_setup = Self::setup_document_acp(

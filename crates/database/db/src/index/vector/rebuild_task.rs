@@ -80,7 +80,7 @@ impl<S: Store + 'static> DB<S> {
                             continue;
                         }
                     };
-                index.defer_through(self.deferred_drains.backlogs());
+                index.defer_through(self.owed.requests.backlogs());
                 if vector.algorithm == VectorAlgorithm::DiskAnn {
                     self.merge_diskann(&name, &desc.name, &index).await;
                     continue;

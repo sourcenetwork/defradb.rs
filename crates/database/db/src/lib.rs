@@ -61,6 +61,7 @@ pub use event::emission::{BroadcastDone, TxnBroadcastEvent, TxnBroadcaster};
 pub mod document_projection;
 pub mod merge;
 pub mod nac;
+pub mod owed;
 pub mod read;
 pub mod receive_gate;
 pub(crate) mod remote_inputs;

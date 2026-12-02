@@ -399,7 +399,7 @@ pub async fn get_collection_with_index_manager<S: Store + 'static>(
         ))
     })?
     .with_vector_caches(txn.vector_codes())
-    .with_drains(txn.deferred_drains());
+    .with_drains(txn.owed_requests());
 
     Ok((collection, datastore, systemstore, index_manager))
 }

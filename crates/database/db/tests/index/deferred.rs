@@ -823,6 +823,25 @@ impl Node {
         }
     }
 
+    /// Waits until the drain task reports a failure.
+    async fn failing(&self) {
+        let start = std::time::Instant::now();
+        while !self
+            .db
+            .owed_work_status()
+            .kind(db::index::deferred::KIND)
+            .failing
+        {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(10),
+                "the drain task reported the failing document"
+            );
+            workers::sleep(std::time::Duration::from_millis(20))
+                .unwrap()
+                .await;
+        }
+    }
+
     /// How many entries the index's log holds.
     async fn owed_entries(&self) -> usize {
         let short_id = self
@@ -883,20 +902,20 @@ fn a_document_that_fails_to_migrate_does_not_hold_back_the_others() {
 }
 
 /// The drain task keeps draining the writes it is asked for while a document
-/// fails to migrate, and leaves that document to the sweep.
+/// fails to migrate, and leaves that document to its retry and the sweep,
+/// which never come here.
 #[test]
 fn the_task_leaves_a_document_that_fails_to_migrate_to_the_sweep() {
-    super::deferred_task::on_pool(|| async {
-        let options = db::DbOptions::default()
-            .with_pool(crate::common::worker_io::pool().clone())
-            .with_deferred_index_sweep(std::time::Duration::from_secs(3600));
+    let pool = super::deferred_task::timeless_pool();
+    super::deferred_task::on_pool(move || async move {
+        let options = db::DbOptions::default().with_pool(pool);
         let (node, v1, lenses) = migrated(options).await;
         lenses
             .poison
             .store(true, std::sync::atomic::Ordering::Relaxed);
         seed_owed_at(&node.db, &v1, "poison", 1).await;
         let b = node.create("b", 3).await;
-        let task = Arc::clone(&node.db).start_deferred_index_task();
+        let task = Arc::clone(&node.db).start_owed_work();
         node.increment(&b, 4).await;
         node.settled_at(7).await;
         let tried = lenses.failures.load(std::sync::atomic::Ordering::Relaxed);
@@ -941,46 +960,22 @@ fn a_document_that_fails_to_migrate_drains_once_deleted() {
 /// the counter index, and asks for the drain itself.
 #[test]
 fn a_backfill_write_back_is_drained_with_no_call_to_drain() {
-    super::deferred_task::on_pool(|| async {
-        let options = db::DbOptions::default()
-            .with_pool(crate::common::worker_io::pool().clone())
-            .with_deferred_index_sweep(std::time::Duration::from_secs(3600));
-        let mut raw = DB::with_options(RegolithStore::in_memory().unwrap(), options).unwrap();
-        raw.set_lens_store(Arc::new(TimesTen::default()));
-        let db = Arc::new(raw);
-        let node = Node::with(Arc::clone(&db), true).await;
-        let v1 = db
-            .require_collection(COLLECTION)
-            .unwrap()
-            .version_id()
-            .to_string();
-        db.patch_collection(
-            &defra_core::RequestContext::default(),
-            r#"[{"op":"add","path":"/Tallies/Fields/-","value":{"Name":"note","Kind":"String"}}]"#,
-            None,
-        )
-        .await
-        .unwrap();
-        let v2 = db
-            .require_collection(COLLECTION)
-            .unwrap()
-            .version_id()
-            .to_string();
-        db.set_migration(
-            lens::LensConfig::new(
-                &v1,
-                &v2,
-                lens::LensModule::from_bytes(b"\0asm\x01\0\0\0".to_vec()),
-            ),
-            None,
-        )
-        .await
-        .unwrap();
-        let task = Arc::clone(&db).start_deferred_index_task();
-        // Past the settle at start, so only a request drains what follows.
-        workers::sleep(std::time::Duration::from_millis(300))
-            .unwrap()
-            .await;
+    let pool = super::deferred_task::timeless_pool();
+    super::deferred_task::on_pool(move || async move {
+        let options = db::DbOptions::default().with_pool(pool);
+        let (node, v1, lenses) = migrated(options).await;
+        let db = Arc::clone(&node.db);
+        lenses
+            .poison
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        seed_owed_at(&db, &v1, "poison", 5).await;
+        let task = Arc::clone(&db).start_owed_work();
+        // Only the settle at start tries a document nobody asked for, so once
+        // it failed only a request drains what follows.
+        node.failing().await;
+        lenses
+            .poison
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         seed_owed_at(&db, &v1, "a", 1).await;
         assert_eq!(node.stored_at(1).await, 1);
 

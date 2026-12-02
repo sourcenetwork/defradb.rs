@@ -6,11 +6,10 @@ use std::sync::Arc;
 use datastore::NamespaceView;
 use document::NormalValue;
 use schema::{CollectionVersion, IndexDescription};
-use storage::corekv::OnCommit;
 use storage::keys::{index_pending_log, index_position_key};
 
 use super::{IndexManager, IndexType};
-use crate::index::deferred::{decode_record, encode_record, Frame};
+use crate::index::deferred::{decode_record, encode_record, target, Frame};
 use crate::index::error::{Error, Result};
 
 impl IndexManager {
@@ -18,31 +17,22 @@ impl IndexManager {
         crdt::deferred_index(index, schema, &self.crdts)
     }
 
-    /// Owes `index` an update of the document: a blind append, never a
-    /// conflict. The drain is asked for once the write commits, by one
-    /// callback however many documents the write owes.
+    /// Owes `index` an update of the document (`crate::owed::owe`).
     pub(crate) async fn owe(
         &self,
         datastore: &NamespaceView,
         index: &IndexDescription,
         doc_short_id: u64,
     ) -> Result<()> {
-        datastore
-            .append(
-                &index_pending_log(self.collection_short_id, index.id),
-                &doc_short_id.to_be_bytes(),
-                None,
-            )
-            .await
-            .map_err(Error::Storage)?;
-        if let Some(drains) = self.drains.as_ref().filter(|_| self.first_owe(index.id)) {
-            let (drains, target) = (drains.clone(), (self.collection_short_id, index.id));
-            datastore
-                .on_commit(OnCommit::Sync(Box::new(move || drains.request(target))))
-                .await
-                .map_err(Error::Storage)?;
-        }
-        Ok(())
+        crate::owed::owe(
+            datastore,
+            &index_pending_log(self.collection_short_id, index.id),
+            target(self.collection_short_id, index.id),
+            doc_short_id,
+            self.asks.as_ref(),
+        )
+        .await
+        .map_err(Error::Storage)
     }
 
     /// Asks, once the write commits, for a drain of each deferred vector
@@ -50,7 +40,7 @@ impl IndexManager {
     /// One callback per index however many documents the write touches; it
     /// reads the attempt's final count when it runs.
     pub(crate) async fn ask_vector_drains(&self, datastore: &NamespaceView) -> Result<()> {
-        let Some(drains) = self.drains.as_ref() else {
+        let Some(asks) = self.asks.as_ref() else {
             return Ok(());
         };
         for index in self.indexes.values() {
@@ -60,30 +50,21 @@ impl IndexManager {
             let Some(backlog) = vector.backlog() else {
                 continue;
             };
-            let id = index.description().id;
-            if vector.owed().load(Ordering::Relaxed) == 0 || !self.first_owe(id) {
+            if vector.owed().load(Ordering::Relaxed) == 0 {
                 continue;
             }
-            let (drains, target) = (drains.clone(), (self.collection_short_id, id));
+            let target = crate::index::vector::pending::target(
+                self.collection_short_id,
+                index.description().id,
+            );
             let (backlog, owed) = (Arc::clone(backlog), Arc::clone(vector.owed()));
-            datastore
-                .on_commit(OnCommit::Sync(Box::new(move || {
-                    backlog.add(owed.load(Ordering::Relaxed));
-                    drains.request(target);
-                })))
-                .await
-                .map_err(Error::Storage)?;
+            crate::owed::ask(datastore, target, asks, move || {
+                backlog.add(owed.load(Ordering::Relaxed));
+            })
+            .await
+            .map_err(Error::Storage)?;
         }
         Ok(())
-    }
-
-    /// Whether this is the manager's first owe of `index`. An index it was
-    /// not built with always counts as first.
-    fn first_owe(&self, index: u32) -> bool {
-        self.asked
-            .iter()
-            .find(|(id, _)| *id == index)
-            .is_none_or(|(_, asked)| !asked.swap(true, Ordering::Relaxed))
     }
 
     /// The keys of the entries `index` holds for a document with these values.
