@@ -110,7 +110,7 @@ pub enum FetchFailureCause {
 
 /// Events from the transport layer, consumed by the sync coordinator.
 ///
-/// This mirrors `HostEvent` but uses transport-agnostic types.
+/// Every transport reports these transport-agnostic types.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum TransportEvent<ResponseToken> {
@@ -127,7 +127,7 @@ pub enum TransportEvent<ResponseToken> {
         topic: String,
         message: PushLogBroadcast,
     },
-    /// Raw gossipsub message on a topic registered as `pubsub_rpc`-owned
+    /// Raw topic message on a topic registered as `pubsub_rpc`-owned
     /// (#828). The payload is an opaque CBOR-encoded DocSync/Branchable
     /// request or an `InternalResponse` envelope; the coordinator feeds
     /// it into a `pubsub_rpc::TopicHandler` for decoding.
@@ -403,10 +403,10 @@ pub trait P2PTransport: Clone + Send + Sync + 'static {
     async fn disconnect(&self, peer_id: &PeerId) -> Result<()>;
 
     /// Parse a peer address string into a transport-agnostic peer id and dial
-    /// hints. The accepted string format is transport-specific (libp2p
-    /// multiaddrs vs iroh tickets/endpoint ids), which is why this lives on the
-    /// transport rather than as a free function. Used by callers that need to
-    /// dial a peer given only its shareable address string (e.g. the outbound
+    /// hints. The accepted string format is the transport's (pinc:
+    /// `<peer id>@<ip>:<port>`), which is why this lives on the transport
+    /// rather than as a free function. Used by callers that need to dial a
+    /// peer given only its shareable address string (e.g. the outbound
     /// management requester).
     ///
     /// The default implementation returns an error; concrete transports
@@ -467,9 +467,8 @@ pub trait P2PTransport: Clone + Send + Sync + 'static {
     /// `PushLogBroadcast`-shaped and whose topic names are not
     /// [`DefraTopic`] variants.
     ///
-    /// Default implementation returns `Error::Transport("not supported")` —
-    /// transports that don't implement gossipsub (iroh, mocks) can rely on
-    /// it; libp2p overrides.
+    /// Default implementation returns `Error::Transport("not supported")`,
+    /// which mocks without raw topics rely on; pinc overrides it.
     async fn publish_raw(&self, _topic: String, _data: Vec<u8>) -> Result<MessageId> {
         Err(crate::error::Error::Transport(
             "publish_raw is not supported on this transport".to_string(),
@@ -493,18 +492,18 @@ pub trait P2PTransport: Clone + Send + Sync + 'static {
     }
 
     /// Register `topic` as owned by the pubsub_rpc layer. Future inbound
-    /// gossipsub messages on `topic` (or any sub-topic matching
+    /// messages on `topic` (or any sub-topic matching
     /// `<topic>/<peer>/_response`) arrive as
     /// [`TransportEvent::GossipRawMessage`] rather than being decoded as
     /// PushLog broadcasts. Idempotent.
     ///
     /// Default implementation is a no-op so callers can register
-    /// unconditionally on transports without a gossipsub dispatcher.
+    /// unconditionally on transports without raw topics.
     async fn register_pubsub_rpc_topic(&self, _topic: String) -> Result<()> {
         Ok(())
     }
 
-    /// Get all peers known to GossipSub for a topic (mesh + non-mesh).
+    /// Get all peers known to be on a topic.
     async fn topic_peers(&self, topic: DefraTopic) -> Result<Vec<PeerId>>;
 
     // ---- Messaging ----

@@ -1,7 +1,7 @@
 //! Lens IPLD block types for P2P sync.
 //!
 //! These types match Go's `lens/host-go/store/block.go` IPLD schema.
-//! Used to serialize/deserialize lens blocks for Bitswap during P2P sync.
+//! Used to serialize/deserialize lens blocks for block sync during P2P sync.
 
 use cid::Cid;
 use serde::{Deserialize, Serialize};
@@ -70,7 +70,7 @@ pub type CidBlock = (Cid, Vec<u8>);
 ///
 /// Mirrors Go DefraDB's `hasAccess` passthrough for
 /// `lens` / `modules` / `wasmBytes` / `chunks` blocks
-/// (`internal/db/p2p/p2p.go:335-348`). The Bitswap access filter uses this
+/// (`internal/db/p2p/p2p.go:335-348`). The CAR serve read gate uses this
 /// to let lens schema-migration blocks propagate in `Controlled` mode
 /// without per-collection replicator trust (they carry no user data).
 pub fn is_lens_block(bytes: &[u8]) -> bool {
@@ -92,8 +92,8 @@ pub fn is_lens_block(bytes: &[u8]) -> bool {
 }
 
 /// Maximum size for a single WASM block before chunking.
-/// Must be well below the bitswap crate's 2 MiB frame limit to account for
-/// CBOR encoding overhead and Bitswap message framing.
+/// Small next to a CAR reply's 64 MiB limit, with room for CBOR encoding
+/// overhead. The chunk size is part of a chunked lens's CIDs, so it stays put.
 const MAX_BLOCK_SIZE: usize = 256 * 1024; // 256 KB
 
 /// One module of a lens, as its blocks record it: the WASM bytes, whether its

@@ -138,10 +138,9 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         let creator = creator_override.unwrap_or(&self.access.local_peer_id);
         let mut broadcast =
             Broadcaster::<T>::create_broadcast(cid, block, doc_id, collection_id, creator);
-        // Iroh exposes only the immediate relay for received gossip. Carry
-        // and authenticate the publisher so a directly connected receiver can
-        // recover from the actual DAG owner; sparse receivers safely fall back
-        // to their separately authenticated propagation hop.
+        // Carry and sign the publisher so a receiver authenticates the DAG
+        // owner however the hint reached it: a receiver connected to the
+        // owner recovers from it, and one that is not rejects the hint.
         broadcast.source_peer_id = Some(self.access.local_peer_id.clone());
         let origin_bytes = broadcast.origin_signing_bytes()?;
         broadcast.origin_signature = Some(self.runtime.transport.sign(&origin_bytes)?);

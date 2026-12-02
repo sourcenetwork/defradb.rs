@@ -9,8 +9,9 @@ use crate::error::{Error, Result, SeedLength};
 use storage::stores::Peerstore;
 use zeroize::Zeroizing;
 
-/// Replicator slot where a libp2p node kept its keypair; a keyring cannot
-/// take it over.
+/// Replicator slot where builds before pinc kept their libp2p keypair. pinc
+/// never reads it, and a keyring cannot take it over: the application moves
+/// the key itself, as [`crate::PeerKeyring`] says.
 pub(crate) const LEGACY_LIBP2P_KEY_ID: &str = "__local_p2p_identity__";
 
 pub(crate) type Seed = Zeroizing<[u8; 32]>;

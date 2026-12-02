@@ -401,9 +401,9 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                 Err(error)
             }
             TransportEvent::SEArtifactsReceived { peer_id, .. } => {
-                // The Iroh form is fire-and-forget and the legacy libp2p ack is
-                // owned by the runtime adapter. Dropping this bounded request
-                // closes that attempt; the sender's durable marker retries it.
+                // pinc has already ended the sender's stream for this push, so
+                // the sender counts it delivered and records no retry: these
+                // artifacts are dropped.
                 Err(Self::saturated_error(&peer_id))
             }
             other => self.handle_transport_event(other).await,
@@ -1018,7 +1018,7 @@ mod tests {
         assert!(pending_store.load_all().await.unwrap().is_empty());
     }
 
-    /// iroh-gossip keeps its own overlay and can deliver a hint straight from
+    /// pinc carries topics through hubs and can deliver a hint straight from
     /// its signed origin even though the transport never dialed that peer. The
     /// propagation hop then *is* the origin, but it is not a peer the fetcher
     /// can use: `transport.connected_peers()` does not list it, so a durable

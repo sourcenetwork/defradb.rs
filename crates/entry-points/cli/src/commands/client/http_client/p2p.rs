@@ -253,7 +253,7 @@ mod tests {
 
     #[test]
     fn replicator_info_accepts_go_status_fields() {
-        let json = r#"{"ID":"peer-1","Addresses":["/ip4/127.0.0.1/tcp/9000"],"CollectionIDs":["Users"],"Status":1,"LastStatusChange":"2026-04-26T10:00:00Z"}"#;
+        let json = r#"{"ID":"peer-1","Addresses":["d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a@127.0.0.1:9000"],"CollectionIDs":["Users"],"Status":1,"LastStatusChange":"2026-04-26T10:00:00Z"}"#;
         let info: P2pReplicatorInfo = serde_json::from_str(json).unwrap();
 
         assert_eq!(info.id.as_deref(), Some("peer-1"));
@@ -267,7 +267,7 @@ mod tests {
 
     #[test]
     fn replicator_info_accepts_manage_query_go_fields() {
-        let json = r#"{"ID":"peer-1","CollectionIDs":["Users"],"Addresses":["/ip4/127.0.0.1/tcp/9000"],"Status":0,"LastStatusChange":"2026-04-26T10:00:00Z"}"#;
+        let json = r#"{"ID":"peer-1","CollectionIDs":["Users"],"Addresses":["d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a@127.0.0.1:9000"],"Status":0,"LastStatusChange":"2026-04-26T10:00:00Z"}"#;
         let info: P2pReplicatorInfo = serde_json::from_str(json).unwrap();
 
         assert_eq!(
@@ -278,9 +278,15 @@ mod tests {
 
     #[test]
     fn replicator_info_accepts_singular_and_null_addresses() {
-        let singular = r#"{"id":"peer-1","collections":["Users"],"address":"/ip4/127.0.0.1/tcp/9000","status":0}"#;
+        let singular = r#"{"id":"peer-1","collections":["Users"],"address":"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a@127.0.0.1:9000","status":0}"#;
         let info: P2pReplicatorInfo = serde_json::from_str(singular).unwrap();
-        assert_eq!(info.addresses, vec!["/ip4/127.0.0.1/tcp/9000".to_string()]);
+        assert_eq!(
+            info.addresses,
+            vec![
+                "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a@127.0.0.1:9000"
+                    .to_string()
+            ]
+        );
 
         let null = r#"{"id":"peer-1","collections":["Users"],"address":null,"status":0}"#;
         let info: P2pReplicatorInfo = serde_json::from_str(null).unwrap();
@@ -289,14 +295,14 @@ mod tests {
 
     #[test]
     fn replicator_info_deserializes_filters() {
-        let json = r#"{"ID":"12D3KooWtest","CollectionIDs":["users"],"Addresses":[],"Status":0,"LastStatusChange":"0001-01-01T00:00:00Z","Filters":{"users":{"Field":"agent_did","Value":"did:key:alice"}}}"#;
+        let json = r#"{"ID":"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a","CollectionIDs":["users"],"Addresses":[],"Status":0,"LastStatusChange":"0001-01-01T00:00:00Z","Filters":{"users":{"Field":"agent_did","Value":"did:key:alice"}}}"#;
         let info: P2pReplicatorInfo = serde_json::from_str(json).unwrap();
 
         let filter = info.filters.get("users").expect("users filter present");
         assert_eq!(filter.field, "agent_did");
         assert_eq!(filter.value, serde_json::json!("did:key:alice"));
 
-        let json_no_filters = r#"{"ID":"12D3KooWtest","CollectionIDs":["users"],"Addresses":[],"Status":0,"LastStatusChange":"0001-01-01T00:00:00Z"}"#;
+        let json_no_filters = r#"{"ID":"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a","CollectionIDs":["users"],"Addresses":[],"Status":0,"LastStatusChange":"0001-01-01T00:00:00Z"}"#;
         let info_no_filters: P2pReplicatorInfo = serde_json::from_str(json_no_filters).unwrap();
         assert!(info_no_filters.filters.is_empty());
     }
