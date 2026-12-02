@@ -155,7 +155,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         let peers = &self.access.peer_state;
         if !peers.has_subscriber(collection_id) && !peers.has_subscriber(doc_id) {
             let Some(_slot) = self.publish_slot().await else {
-                return Err(crate::error::Error::GossipSubPublish(
+                return Err(crate::error::Error::TopicPublish(
                     crate::error::BROADCAST_SLOT_ELAPSED.to_string(),
                 ));
             };
@@ -175,7 +175,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                     .map_err(|error| error.to_string())
             })
             .await
-            .map_err(crate::error::Error::GossipSubPublish)
+            .map_err(crate::error::Error::TopicPublish)
     }
 
     /// Announce one current head block to replicator peers. The receiver pulls

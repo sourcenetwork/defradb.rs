@@ -845,7 +845,7 @@ impl P2PTransport for NoopTransport {
         _msg: crate::message::PushLogBroadcast,
     ) -> crate::Result<MessageId> {
         if !self.publish_open.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(crate::error::Error::GossipSubPublish(
+            return Err(crate::error::Error::TopicPublish(
                 "InsufficientPeers".to_string(),
             ));
         }
@@ -865,7 +865,7 @@ impl P2PTransport for NoopTransport {
         if accepted {
             Ok(MessageId::new("raw".to_string()))
         } else {
-            Err(Error::GossipSubPublish("InsufficientPeers".to_string()))
+            Err(Error::TopicPublish("InsufficientPeers".to_string()))
         }
     }
 
@@ -4063,39 +4063,36 @@ async fn pushlog_request_rate_limited_replies_backpressure_nack() {
 }
 
 #[nuclei::test(threads = 0)]
-async fn negotiated_pushlog_rate_limit_carries_retry_after() {
-    for iroh in [false, true] {
-        let (coordinator, _events) = create_test_coordinator_with_rate_limiter(
-            AccessMode::Open,
-            Arc::new(ReplicatorRegistry::new()),
-            Arc::new(PeerStateTracker::new()),
-            always_limited_rate_limiter(),
-        );
-        let mut request = pushlog_request("collection1");
-        request.supports_retry_after = iroh;
-        request.negotiated_retry_after = !iroh;
-        coordinator
-            .handle_transport_event(TransportEvent::TwoStreamRequest {
-                peer_id: random_peer_id(),
-                request,
-                token: Some(0),
-                is_explicit_replicator: true,
-                explicit_replay_authorization: None,
-            })
-            .await
-            .expect_err("rate limited");
-        let reply = coordinator
-            .runtime
-            .transport
-            .two_stream_replies()
-            .pop()
-            .unwrap();
-        assert!(reply.retry_after().is_some());
-        assert_eq!(
-            reply.err_message.as_deref(),
-            Some(crate::error::RATE_LIMITED_MESSAGE)
-        );
-    }
+async fn pushlog_rate_limit_carries_retry_after_when_supported() {
+    let (coordinator, _events) = create_test_coordinator_with_rate_limiter(
+        AccessMode::Open,
+        Arc::new(ReplicatorRegistry::new()),
+        Arc::new(PeerStateTracker::new()),
+        always_limited_rate_limiter(),
+    );
+    let mut request = pushlog_request("collection1");
+    request.supports_retry_after = true;
+    coordinator
+        .handle_transport_event(TransportEvent::TwoStreamRequest {
+            peer_id: random_peer_id(),
+            request,
+            token: Some(0),
+            is_explicit_replicator: true,
+            explicit_replay_authorization: None,
+        })
+        .await
+        .expect_err("rate limited");
+    let reply = coordinator
+        .runtime
+        .transport
+        .two_stream_replies()
+        .pop()
+        .unwrap();
+    assert!(reply.retry_after().is_some());
+    assert_eq!(
+        reply.err_message.as_deref(),
+        Some(crate::error::RATE_LIMITED_MESSAGE)
+    );
 }
 
 #[nuclei::test(threads = 0)]

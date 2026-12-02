@@ -89,7 +89,7 @@ pub struct ReplicatorExtras {
     pub expected_authorizer_did: Option<String>,
 }
 
-/// Go's `PeerInfo`: every listen address with `/p2p/<peer ID>` appended.
+/// Go's `PeerInfo`: every listen address, each one naming this node.
 pub async fn peer_info<P>(p2p: &P) -> Result<Vec<String>>
 where
     P: P2POperations + ?Sized,
@@ -97,20 +97,13 @@ where
     peer_info_with_id(p2p).await.map(|(_, addresses)| addresses)
 }
 
-/// The local peer ID and every listen address with `/p2p/<peer ID>` appended.
+/// The local peer ID and every listen address, each one naming this node.
 pub async fn peer_info_with_id<P>(p2p: &P) -> Result<(String, Vec<String>)>
 where
     P: P2POperations + ?Sized,
 {
     let peer_id = p2p.local_peer_id().await.map_err(refused)?;
     let addresses = p2p.listen_addresses().await.map_err(refused)?;
-    let addresses = addresses
-        .into_iter()
-        .map(|address| match address.starts_with('/') {
-            true => format!("{address}/p2p/{peer_id}"),
-            false => address,
-        })
-        .collect();
     Ok((peer_id, addresses))
 }
 

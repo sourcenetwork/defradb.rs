@@ -127,7 +127,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         delay: Duration,
     ) -> Error {
         let reply = PushLogReply::error(&request.message_id, reply_message)
-            .with_retry_after(request.accepts_retry_after(), delay);
+            .with_retry_after(request.supports_retry_after, delay);
         // Best-effort: if the nack cannot be sent, the pusher times out and
         // lands in the same retry path; no state was discarded.
         if let Err(send_err) = self
@@ -151,7 +151,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         delay: Duration,
     ) -> Error {
         let mut reply = PushLogReply::error(&request.message_id, reply_message)
-            .with_retry_after(request.accepts_retry_after(), delay);
+            .with_retry_after(request.supports_retry_after, delay);
         // Best-effort: send_two_stream_reply logs its own failures; an unsent
         // nack degrades to a pusher-side timeout on the same retry path.
         if let Err(sign_err) = sign_with_transport(&self.runtime.transport, &mut reply) {

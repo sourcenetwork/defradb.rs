@@ -944,9 +944,7 @@ impl p2p::P2PTransport for ConnectedPeerTransport {
             PublishFails::BothTopics => {}
             _ => return Ok(p2p::transport::MessageId::new("published".to_string())),
         }
-        Err(p2p::Error::GossipSubPublish(
-            "InsufficientPeers".to_string(),
-        ))
+        Err(p2p::Error::TopicPublish("InsufficientPeers".to_string()))
     }
 
     async fn topic_peers(&self, _topic: p2p::DefraTopic) -> p2p::Result<Vec<PeerId>> {

@@ -98,8 +98,6 @@ impl Node {
             mutator: peer.replication.broadcast_mutator.clone(),
             http_adapter: Some(Arc::clone(&peer.ops)),
             txn_broadcaster: Some(Arc::clone(&peer.replication.txn_broadcaster)),
-            wire_merge_acp: None,
-            wire_doc_pusher_acp: None,
             kms_transport: Some(peer.kms_transport.clone() as Arc<dyn kms::KeyTransport>),
             wire_kms: Some(Box::new(peer.kms_binder())),
             local_peer_id: peer.local_peer_id.clone(),

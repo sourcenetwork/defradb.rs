@@ -688,7 +688,7 @@ mod tests {
                 });
                 Ok(MessageId::new("ok".to_string()))
             } else {
-                Err(Error::GossipSubPublish("InsufficientPeers".to_string()))
+                Err(Error::TopicPublish("InsufficientPeers".to_string()))
             }
         }
         async fn subscribe_raw(&self, _t: String) -> Result<bool> {
