@@ -16,10 +16,12 @@ use storage::RegolithStore;
 use crate::common::gated_lens_store::GatedStore;
 use crate::common::refusing_lens_store::RefusingStore;
 
-/// A database with a `Users` collection whose lens store refuses registration.
+/// A database with a `Users` collection whose lens store refuses registration,
+/// in development mode so a lens may name its module by a path.
 async fn node() -> (Arc<DB<RegolithStore>>, Arc<RefusingStore>) {
     let store = RefusingStore::refusing();
-    let mut db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+    let options = db::DbOptions::new().with_development(true);
+    let mut db = DB::with_options(RegolithStore::in_memory().unwrap(), options).unwrap();
     db.set_lens_store(store.clone());
     db.add_collection(
         &defra_core::RequestContext::ambient(),

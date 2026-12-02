@@ -115,6 +115,15 @@ pub(crate) fn local_options() -> NodeInitOptions {
     }
 }
 
+/// [`local_options`] in development mode, the only mode that serves a
+/// backup, the dump or a node access control purge.
+pub(crate) fn development_options() -> NodeInitOptions {
+    NodeInitOptions {
+        enable_development: 1,
+        ..local_options()
+    }
+}
+
 /// A node built from `options`.
 pub(crate) fn node_with(options: NodeInitOptions) -> usize {
     let mut result = unsafe { crate::node::defra_node_new(options) };
@@ -129,6 +138,11 @@ pub(crate) fn node_with(options: NodeInitOptions) -> usize {
 /// An in-memory node without P2P.
 pub(crate) fn node() -> usize {
     node_with(local_options())
+}
+
+/// An in-memory node without P2P, in development mode.
+pub(crate) fn development_node() -> usize {
+    node_with(development_options())
 }
 
 /// Closes `node`.

@@ -96,8 +96,7 @@ where
         vector_memory_budget,
         node_acp_enabled,
         node_acp_owner,
-        // Read by the builder's HTTP server, which `assemble` does not start.
-        development: _,
+        development,
         query_timeout,
         introspection_cache,
         replication_filter,
@@ -164,7 +163,9 @@ where
     let pool = start_node_pool(workers, network.as_ref().map(NodeEdge::edge))?;
     let store = open_store(&pool)?;
 
-    let mut db_options = db::DbOptions::default().with_pool(pool);
+    let mut db_options = db::DbOptions::default()
+        .with_pool(pool)
+        .with_development(development);
     if let Some(url) = extras.embedding_url {
         db_options = db_options.with_embedding_url(url);
     }
@@ -235,6 +236,7 @@ where
             store.clone(),
             nac_owner.as_ref(),
             database.options().max_txn_retries(),
+            development,
         )
         .await,
     )

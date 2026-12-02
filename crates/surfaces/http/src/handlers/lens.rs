@@ -1,9 +1,7 @@
 //! Lens migration endpoint handlers.
 //!
-//! Each calls the core through the executor, which checks NAC.
-//!
-//! Security: File-path-based WASM loading is rejected via HTTP unless
-//! dev_mode is enabled. Only inline module bytes are allowed.
+//! Each calls the core through the executor, which checks NAC, and refuses a
+//! lens module named by a file path unless the node runs in development mode.
 
 use axum::extract::State;
 use axum::http::HeaderMap;
@@ -22,17 +20,10 @@ pub struct SetMigrationResponse {
     pub lens_id: String,
 }
 
-/// A lens configuration from the wire; outside dev mode it may not name a
-/// file on the server's disk.
-fn lens_config(state: &AppState, body: &str) -> Result<lens::LensConfig, HttpError> {
-    let config: lens::LensConfig = serde_json::from_str(body)
-        .map_err(|e| HttpError::BadRequest(format!("invalid lens config JSON: {e}")))?;
-    if !state.dev_mode {
-        config
-            .validate_for_http()
-            .map_err(|e| HttpError::BadRequest(e.to_string()))?;
-    }
-    Ok(config)
+/// A lens configuration from the wire.
+fn lens_config(body: &str) -> Result<lens::LensConfig, HttpError> {
+    serde_json::from_str(body)
+        .map_err(|e| HttpError::BadRequest(format!("invalid lens config JSON: {e}")))
 }
 
 /// Set the migration between two collection versions: Go's `LensConfig`.
@@ -45,7 +36,7 @@ pub async fn set_migration(
     body: String,
 ) -> Result<Json<SetMigrationResponse>, HttpError> {
     let context = call_context(&identity, &headers)?;
-    lens_config(&state, &body)?;
+    lens_config(&body)?;
     let lens_id = state.executor.set_migration_as(&context, &body).await?;
     Ok(Json(SetMigrationResponse { lens_id }))
 }
@@ -66,7 +57,7 @@ pub async fn add_lens(
     Json(body): Json<AddLensRequest>,
 ) -> Result<Json<SetMigrationResponse>, HttpError> {
     let context = call_context(&identity, &headers)?;
-    let config = lens_config(&state, &body.lens.to_string())?;
+    let config = lens_config(&body.lens.to_string())?;
     let lens_id = state.executor.add_lens_as(&context, config).await?;
     Ok(Json(SetMigrationResponse { lens_id }))
 }
@@ -153,9 +144,7 @@ mod finished_txn_tests {
     #[test]
     fn a_finished_transaction_answers_conflict() {
         let executor = Arc::new(FailingMockExecutor::with_finished_txn()) as Arc<dyn QueryExecutor>;
-        let state = AppStateBuilder::new(executor, edge::testing::edge())
-            .with_dev_mode(true)
-            .build();
+        let state = AppStateBuilder::new(executor, edge::testing::edge()).build();
         let mut headers = HeaderMap::new();
         headers.insert("x-defradb-tx", HeaderValue::from_static("1"));
         let result = edge::testing::edge()

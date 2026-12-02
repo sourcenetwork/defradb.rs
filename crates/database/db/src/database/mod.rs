@@ -19,6 +19,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use storage::corekv::{Key, Store};
 
+mod development;
+pub use development::DevelopmentOperation;
+
 pub mod action;
 pub mod replication;
 pub(crate) mod spawn;
@@ -72,6 +75,10 @@ pub struct DbOptions {
     /// searches, across every index on the node. `None` is
     /// [`DEFAULT_VECTOR_MEMORY_BUDGET`](crate::index::vector::budget::DEFAULT_VECTOR_MEMORY_BUDGET).
     pub vector_memory_budget: Option<u64>,
+    /// Development mode, the node's `development` option: only then does the
+    /// database serve a dump, a purge, a backup export or import, or a lens
+    /// read from a file on the node's disk, whatever the caller.
+    pub development: bool,
 }
 
 impl std::fmt::Debug for DbOptions {
@@ -101,6 +108,7 @@ impl std::fmt::Debug for DbOptions {
             .field("commit_gate", &self.commit_gate.is_some())
             .field("backfill_batch_size", &self.backfill_batch_size)
             .field("vector_memory_budget", &self.vector_memory_budget)
+            .field("development", &self.development)
             .finish()
     }
 }
@@ -146,6 +154,12 @@ impl DbOptions {
     /// Returns the maximum number of transaction retries.
     pub fn max_txn_retries(&self) -> u32 {
         self.max_txn_retries.unwrap_or(DEFAULT_MAX_TXN_RETRIES)
+    }
+
+    /// Runs the database in development mode, or not.
+    pub fn with_development(mut self, development: bool) -> Self {
+        self.development = development;
+        self
     }
 
     /// Sets how often maintenance retries deferred indexes and owed reindexes.

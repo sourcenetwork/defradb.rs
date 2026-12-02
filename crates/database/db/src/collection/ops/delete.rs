@@ -153,6 +153,17 @@ impl<S: Store> crate::database::DB<S> {
         }
     }
 
+    /// Purge: delete every collection, each as [`Self::delete_collection_as`]
+    /// deletes it for `context`'s caller. Only a database in development mode
+    /// purges, whatever the caller.
+    pub async fn purge_as(&self, context: &defra_core::RequestContext) -> Result<()> {
+        self.require_development(crate::database::DevelopmentOperation::Purge)?;
+        for name in &self.list_collections()? {
+            self.delete_collection_as(context, name).await?;
+        }
+        Ok(())
+    }
+
     /// [`Self::delete_collections_as`] in [`defra_core::RequestContext::ambient`].
     pub async fn delete_collections(&self, names: Vec<String>, active_only: bool) -> Result<()> {
         self.delete_collections_as(&defra_core::RequestContext::ambient(), names, active_only)

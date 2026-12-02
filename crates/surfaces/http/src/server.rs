@@ -166,7 +166,6 @@ pub struct Server {
     event_bus: Option<Arc<dyn events::Bus>>,
     node_options: Option<Arc<Map<String, serde_json::Value>>>,
     node_identity_did: Option<String>,
-    dev_mode: bool,
     extra_routes: Option<Router>,
     authenticated_routes: Option<Router>,
     router_transform: Option<RouterTransform>,
@@ -235,7 +234,6 @@ impl Server {
             event_bus: None,
             node_options: None,
             node_identity_did: None,
-            dev_mode: false,
             extra_routes: None,
             authenticated_routes: None,
             router_transform: None,
@@ -449,12 +447,6 @@ impl Server {
         self
     }
 
-    /// Enable development mode (allows purge and other dev-only operations).
-    pub fn with_dev_mode(mut self, dev_mode: bool) -> Self {
-        self.dev_mode = dev_mode;
-        self
-    }
-
     /// Set GraphQL parsing and filter evaluation limits.
     pub fn with_query_limits(mut self, limits: QueryLimits) -> Self {
         self.config.query_limits = limits;
@@ -525,7 +517,6 @@ impl Server {
             builder = builder.with_node_identity_did(did.clone());
             builder = builder.with_signing_enabled(self.signing_enabled());
         }
-        builder = builder.with_dev_mode(self.dev_mode);
         builder = builder.with_query_limits(self.config.query_limits);
         builder.build()
     }

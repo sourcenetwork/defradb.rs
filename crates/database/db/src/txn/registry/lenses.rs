@@ -1,7 +1,6 @@
 //! Lens transform registration and listing inside a transaction.
 
 use super::*;
-use crate::definition::migration::committed_lenses::PreparedLens;
 use lens::{LensConfig, LensModule, TransformId};
 use storage::corekv::OnCommit;
 
@@ -26,7 +25,7 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
         self.db
             .check_node_access_as(context, acp::nac::NodePermission::LensCreate)
             .await?;
-        let lens = PreparedLens::new(config, self.db.pool()).await?;
+        let lens = self.db.prepare_lens(config).await?;
         let db = self.db.clone();
         self.in_txn(context, txn_id, move |owned| {
             Box::pin(async move {

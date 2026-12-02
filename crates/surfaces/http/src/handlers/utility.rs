@@ -76,12 +76,6 @@ pub async fn dump(
 ) -> Result<Json<Vec<String>>, HttpError> {
     require_permission(&state, &identity, NodePermission::DocumentRead).await?;
 
-    if !state.dev_mode {
-        return Err(HttpError::Forbidden(
-            "dump is only available in development mode".into(),
-        ));
-    }
-
     let dump_ops = state.require_dump()?;
     let lines = dump_ops
         .print_dump()
@@ -102,12 +96,6 @@ pub async fn purge(
     identity: ExtractIdentity,
 ) -> Result<StatusCode, HttpError> {
     require_permission(&state, &identity, NodePermission::DocumentUpdate).await?;
-
-    if !state.dev_mode {
-        return Err(HttpError::Forbidden(
-            "cannot purge database when development mode is disabled".into(),
-        ));
-    }
 
     bound(state.require_collection_mgmt()?, &identity.context())
         .purge()

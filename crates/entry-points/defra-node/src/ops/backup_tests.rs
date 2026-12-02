@@ -25,11 +25,12 @@ const SAME_FILE_ID: &str =
     r#"{"User": [{"_docID": "bae-3fc941b7-505c-5ce2-91a0-b180930ec8a9", "name": "Bob"}]}"#;
 
 /// A node with a network edge, so its requests are admitted, and a `User`
-/// collection.
+/// collection, in development mode, the only one that imports.
 async fn users() -> Node {
     let node = Node::builder()
         .with_config(NodeConfig {
             edge: Some(edge::testing::edge()),
+            development: true,
             ..Default::default()
         })
         .build()

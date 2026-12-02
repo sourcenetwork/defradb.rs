@@ -32,7 +32,7 @@ impl ServerDumpArgs {
                     .await
                     .map_err(|e| Error::Server(e.to_string()))?;
                 database
-                    .print_dump()
+                    .print_dump_offline()
                     .await
                     .map_err(|e| Error::Server(e.to_string()))?
             }

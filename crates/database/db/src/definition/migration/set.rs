@@ -52,7 +52,7 @@ impl<S: Store> DB<S> {
     ) -> Result<TransformId> {
         self.check_node_access_as(context, acp::nac::NodePermission::MigrationSet)
             .await?;
-        let lens = PreparedLens::new(config, self.pool()).await?;
+        let lens = self.prepare_lens(config).await?;
         let txn = self.new_txn(false).await?;
         let SetMigrationInTxnOutcome {
             transform_id,
@@ -144,7 +144,7 @@ impl<S: Store> DB<S> {
         lens_store: std::sync::Arc<dyn lens::TransformStore>,
         config: LensConfig,
     ) -> Result<SetMigrationInTxnOutcome> {
-        let lens = PreparedLens::new(config, self.pool()).await?;
+        let lens = self.prepare_lens(config).await?;
         self.stage_migration(txn, lens_store.as_ref(), lens).await
     }
 

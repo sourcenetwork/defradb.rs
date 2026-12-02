@@ -529,7 +529,6 @@ mod tests {
             identity_key_bytes: None,
             authorized_account: authorized_account.map(str::to_string),
             tx_id: None,
-            development: false,
             verbose: false,
             edge: edge::testing::edge(),
         }

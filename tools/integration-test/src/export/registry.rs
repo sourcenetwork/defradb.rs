@@ -145,6 +145,7 @@ registry! {
     PeerInfo => [v("peer.infoValidated").all(&["validated"]).implied(&[("validated", "true")]), v("peer.id").all(&["idOnly"]).implied(&[("idOnly", "true")]), v("peer.info")],
     PrintDump => [v("debug.dump")],
     PruneHistory => [v("collection.pruneHistory")],
+    PurgeDatabase => [v("database.purge")],
     PurgeDocs => [v("document.purge")],
     ReEnableNAC => [v("nac.reEnable")],
     SaveDocs => [v("document.saveMany")],

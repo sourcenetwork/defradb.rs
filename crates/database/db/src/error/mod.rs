@@ -219,6 +219,10 @@ pub enum Error {
 
     #[error("lens error: {0}")]
     Lens(String),
+
+    /// The operation is served only in development mode.
+    #[error("{}", .0.refusal())]
+    DevelopmentModeRequired(crate::database::DevelopmentOperation),
 }
 
 impl From<acp::Error> for Error {
