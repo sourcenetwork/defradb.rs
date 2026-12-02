@@ -36,7 +36,7 @@
 \*                a_dropped_http_node_releases_its_threads_and_descriptors in
 \*                crates/entry-points/defra-node/tests/node_drop.rs;
 \*   Reclaim is always in the set, like the rebuild. The test
-\*   prolly_reclaim_starts_with_the_node_and_stops_on_shutdown in
+\*   prolly_reclaim_starts_with_the_node_and_stops_on_shutdown_or_drop in
 \*   crates/entry-points/defra-node/src/background_tasks.rs checks the task
 \*   that assemble actually starts.
 \*   AbortOnDrop  crates/entry-points/defra-node/src/background_tasks.rs BackgroundTasks::drop,
