@@ -115,7 +115,7 @@ where
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
         appended = true;
     }
-    if appended || context.async_embeddings() {
+    if appended {
         let requests = db.embedding_drains.clone();
         datastore
             .on_commit(OnCommit::Sync(Box::new(move || requests.request())))
