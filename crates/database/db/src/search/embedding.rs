@@ -311,16 +311,14 @@ impl EmbeddingInput {
     }
 }
 
-/// Embed free-form text using DefraDB's v1 embedding contract.
-///
-/// This expects an OpenAI-compatible `/embeddings` endpoint and sends:
-/// `{ "model": "...", "input": "..." }`.
+/// Embed free-form text with the node's embedding provider, as a query
+/// naming no provider does.
 pub async fn embed_text(
     embedding_config: &EmbeddingClientConfig,
     text: &str,
     model: Option<&str>,
 ) -> DbResult<Vec<f64>> {
-    embed_text_with_provider(embedding_config, "openai", text, model).await
+    embed_text_with_provider(embedding_config, "", text, model).await
 }
 
 /// Embed query text using the same provider contract as document embeddings.
@@ -382,7 +380,12 @@ fn query_input(
     // endpoint, and a known provider's endpoint when none is configured.
     let configured = embedding_config.url.trim();
     let provider = match (provider.trim(), embedding_config.provider.trim()) {
-        ("", "") => schema::infer_provider(model, configured).unwrap_or_default(),
+        // An endpoint nothing identifies takes the OpenAI-compatible form a
+        // query has always used.
+        ("", "") => schema::infer_provider(model, configured).unwrap_or(match configured {
+            "" => "",
+            _ => "openai",
+        }),
         ("", node) => node,
         (named, _) => named,
     };
