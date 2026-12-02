@@ -83,9 +83,9 @@ fn copy_of(of: &IndexedChunk, nearness: f64) -> IndexedChunk {
 /// How the fake finds a page's chunks.
 #[derive(Clone, Copy, PartialEq)]
 enum Lookup {
-    /// No `[_sourceID, hash]` index: a read of every chunk.
+    /// No `[_sourceID, hash, sourceCID]` index: a read of every chunk.
     FieldValue,
-    /// One read of the `[_sourceID, hash]` entries of every parent on the page.
+    /// One read of the `[_sourceID, hash, sourceCID]` entries of every parent on the page.
     Entries,
     /// An index whose entries this fetcher can't read: a read of every chunk.
     NoEntries,
@@ -183,7 +183,7 @@ impl Index {
             .expect("each paragraph is one chunk")
     }
 
-    /// The `[_sourceID, hash]` entries of one parent's stored chunks.
+    /// The `[_sourceID, hash, sourceCID]` entries of one parent's stored chunks.
     fn entries_of<'a>(&'a self, parent: &'a str) -> impl Iterator<Item = (u64, String)> + 'a {
         (0..self.chunks.len() as u64)
             .map(|id| self.chunk_doc(id))

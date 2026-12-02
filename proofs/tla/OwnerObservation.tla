@@ -72,7 +72,8 @@ VisibilityMatchesRead == phase = "done" => visible = Readable
 UnifiedCases == {"read_allowed", "read_actor", "read_bound", "read_context",
                  "read_principal", "read_nacbound", "read_app", "read_document", "read_member",
                  "named_allowed", "named_actor", "named_bound", "named_context",
-                 "named_member", "named_registered", "named_active", "named_supported", "named_node", "named_permission", "named_unsupported_and_node_denied"}
+                 "named_member", "named_registered", "named_active", "named_supported", "named_node", "named_permission", "named_unsupported_and_node_denied",
+                 "named_hidden"}
 \* A guard fault is the one gate removed by a RED configuration.
 UGuard(ok, name) == ok \/ Fault = name
 \* These facts represent separately owned checks in the transaction snapshot.
@@ -88,11 +89,13 @@ URegistered == scenario # "named_registered"
 UActive == scenario # "named_active"
 USupported == scenario \notin {"named_supported", "named_unsupported_and_node_denied"}
 UNode == scenario \notin {"named_node", "named_unsupported_and_node_denied"}
-UNamed == scenario # "named_permission"
+UNamed == scenario \notin {"named_permission", "named_hidden"}
+\* The hidden case rejects access but the actor cannot see existence.
+UDisclose == scenario # "named_hidden"
 UIsRead == scenario \in {"read_allowed", "read_actor", "read_bound", "read_context",
                          "read_principal", "read_nacbound", "read_app", "read_document", "read_member"}
-\* Results are 0 allowed, 1 denied, 2 unavailable, 3 invalid transaction.
-\* Delegated hidden or missing rows are unavailable, never owner metadata.
+\* Results are 0 allowed, 1 denied, 2 unknown, 3 invalid transaction.
+\* Delegated hidden or missing rows are unknown, never owner metadata.
 UDecision ==
     IF ~UGuard(UActor, "actor") \/ ~UGuard(UContext, "context")
     THEN 3
@@ -100,9 +103,11 @@ UDecision ==
         IF ~UGuard(UBound, "bound") \/ ~UGuard(UNacBound, "nacbound") \/ ~UGuard(UPrincipal, "principal") THEN 3
         ELSE IF UGuard(UApp, "app") /\ UGuard(URead, "read") /\ UGuard(UMember, "member") THEN 0
         ELSE 2
-    ELSE IF ~UGuard(UBound, "bound") \/ ~UGuard(UMember, "member") \/ ~UGuard(URegistered, "registered") \/ ~UGuard(USupported, "supported") \/ ~UGuard(UActive, "active") THEN 2
-    ELSE IF UGuard(UNode, "node") /\ UGuard(UNamed, "permission") THEN 0
-    ELSE 1
+    \* Without a bound and supported check there is no decision to disclose.
+    ELSE IF ~UGuard(UBound, "bound") \/ ~UGuard(UMember, "member") \/ ~UGuard(USupported, "supported") \/ ~UGuard(UActive, "active") THEN 2
+    \* A named grant needs registration, but a rejected check may be disclosed.
+    ELSE IF UGuard(URegistered, "registered") /\ UGuard(UNode, "node") /\ UGuard(UNamed, "permission") THEN 0
+    ELSE IF UGuard(UDisclose, "disclose") THEN 1 ELSE 2
 \* The initial bit says the live authorization still matches the snapshot.
 UInit == /\ scenario \in UnifiedCases
          /\ phase = "ready"
@@ -135,8 +140,8 @@ USound == (phase = "done" /\ observedOwner = 0) =>
           (UActor /\ UBound /\ UContext /\ UMember /\
            IF UIsRead THEN (UNacBound /\ UPrincipal /\ UApp /\ URead)
            ELSE (URegistered /\ USupported /\ UActive /\ UNode /\ UNamed))
-\* A missing, unregistered or inactive named request is not an active denial.
-UUnavailableNotDenied == (phase = "done" /\ ~UIsRead /\ (~UBound \/ ~UMember \/ ~URegistered \/ ~USupported \/ ~UActive)) =>
+\* Neither an unavailable check nor a hidden rejection can disclose a denial.
+UUnavailableNotDenied == (phase = "done" /\ ~UIsRead /\ (~UBound \/ ~UMember \/ ~USupported \/ ~UActive \/ ~UDisclose)) =>
                          observedOwner # 1
 \* A guarded write cannot commit while a previously read fact is revoked.
 UCommitMatchesSnapshot == returned => liveReadable = snapshotReadable

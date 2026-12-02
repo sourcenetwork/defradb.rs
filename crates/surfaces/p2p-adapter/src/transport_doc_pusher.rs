@@ -8,8 +8,7 @@ use p2p::transport::PeerId;
 use p2p::P2PTransport;
 
 /// Type-erased interface for transport-generic push operations.
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+#[async_trait]
 pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
     async fn prepare_replicator_install(
         &self,
@@ -73,7 +72,7 @@ pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
         &self,
         peer_id: &PeerId,
         collections: &[String],
-        filters: &p2p::ReplicationFilters,
+        replicator: &p2p::ReplicatorInfo,
         se_key: Option<&[u8]>,
         se_identity_pubkey: Option<&[u8]>,
         install_incarnation: u64,
@@ -129,9 +128,9 @@ pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
 
     fn get_collection_id(&self, name: &str) -> Option<String>;
 
-    /// The `@chunk` collections generated for `name`'s text fields.
-    fn chunk_collections(&self, _name: &str) -> Vec<String> {
-        Vec::new()
+    /// The `@chunk` collections generated for `name`'s text fields, none when `name` is not here.
+    fn chunk_collections(&self, _name: &str) -> P2PResult<Vec<String>> {
+        Ok(Vec::new())
     }
 
     fn get_collection_name(&self, collection_id: &str) -> P2PResult<Option<String>>;
@@ -144,11 +143,15 @@ pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
         ))
     }
 
-    async fn persist_replicator(&self, peer_id: &str, collections: &[String]) -> P2PResult<()>;
+    /// Drops `removed` from `peer_id`'s stored record, never adding a collection or a record.
+    async fn remove_persisted_collections(
+        &self,
+        peer_id: &str,
+        removed: &[String],
+    ) -> P2PResult<()>;
 
-    async fn persist_replicator_info(&self, info: &p2p::ReplicatorInfo) -> P2PResult<()> {
-        self.persist_replicator(info.peer_id_str(), &info.collections)
-            .await
+    async fn persist_replicator_info(&self, _info: &p2p::ReplicatorInfo) -> P2PResult<()> {
+        Ok(())
     }
 
     async fn delete_persisted_replicator(&self, peer_id: &str) -> P2PResult<()>;
@@ -216,8 +219,7 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> DbTransportDocPusher<
     }
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+#[async_trait]
 impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
     for DbTransportDocPusher<S, T>
 {
@@ -319,7 +321,7 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
         &self,
         peer_id: &PeerId,
         collections: &[String],
-        filters: &p2p::ReplicationFilters,
+        replicator: &p2p::ReplicatorInfo,
         se_key: Option<&[u8]>,
         se_identity_pubkey: Option<&[u8]>,
         install_incarnation: u64,
@@ -330,7 +332,7 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
             self.document_acp.get().map(|acp| acp.as_ref()),
             peer_id,
             collections,
-            filters,
+            replicator,
             db::merge::PushExistingDocsSeOptions {
                 encryption_key: se_key,
                 identity_pubkey: se_identity_pubkey,
@@ -359,7 +361,6 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
             self.document_acp.get().map(|acp| acp.as_ref()),
             peer_id,
             docs,
-            &p2p::ReplicationFilters::new(),
             db::merge::PushExistingDocsSeOptions::default(),
             db::merge::ReplayPushConfig {
                 retry_schedule: self.retry_schedule.clone(),
@@ -382,11 +383,41 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
     ) -> P2PResult<()> {
         let peer_id_str = peer_id.to_string();
         let peerstore = self.db.peerstore();
-        let filters = match peerstore.get_replicator(&peer_id_str).await {
-            Ok(Some(bytes)) => p2p::ReplicatorInfo::from_bytes(&bytes)
-                .map(|info| info.filters)
-                .unwrap_or_default(),
-            _ => p2p::ReplicationFilters::new(),
+        let stored = peerstore
+            .get_replicator(&peer_id_str)
+            .await
+            .map_err(|error| {
+                P2PError::persistence(format!("failed to load persisted replicator: {error}"))
+            })?;
+        let info = match stored.map(|bytes| p2p::ReplicatorInfo::from_bytes(&bytes)) {
+            Some(Ok(info)) => info,
+            None => p2p::ReplicatorInfo::from_raw(peer_id_str.clone(), Vec::new(), Vec::new()),
+            Some(Err(error)) => {
+                // Its filters are unknown, so pushing would send what they refuse.
+                tracing::warn!(
+                    peer_id = %peer_id_str,
+                    doc_id,
+                    collection_id,
+                    error = %error,
+                    "retry marker cleared: the stored replicator can't be read"
+                );
+                return peerstore
+                    .complete_retry_scope(
+                        &peer_id_str,
+                        doc_id,
+                        collection_id,
+                        false,
+                        generation,
+                        &[],
+                    )
+                    .await
+                    .map(drop)
+                    .map_err(|error| {
+                        P2PError::persistence(format!(
+                            "failed to clear retry marker of {doc_id}: {error}"
+                        ))
+                    });
+            }
         };
         db::merge::retry_doc(
             &self.transport,
@@ -396,7 +427,7 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
             doc_id,
             collection_id,
             generation,
-            &filters,
+            &info,
             &replication_filter::QueryReplicationFilterMatcher::new(),
             &self.car_authority,
         )
@@ -459,16 +490,20 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
         Ok(owner.map(|did| did.to_string()))
     }
 
-    fn chunk_collections(&self, name: &str) -> Vec<String> {
-        match self.db.get_collection(name) {
-            Ok(Some(collection)) => collection
+    fn chunk_collections(&self, name: &str) -> P2PResult<Vec<String>> {
+        let collection = self.db.get_collection(name).map_err(|error| {
+            P2PError::internal(format!(
+                "failed to look up the chunk collections of '{name}': {error}"
+            ))
+        })?;
+        Ok(collection.map_or_else(Vec::new, |collection| {
+            collection
                 .schema()
                 .chunked_fields
                 .iter()
                 .map(|chunked| chunked.collection(name))
-                .collect(),
-            _ => Vec::new(),
-        }
+                .collect()
+        }))
     }
 
     fn get_collection_id(&self, name: &str) -> Option<String> {
@@ -519,6 +554,13 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
                 .ok_or_else(|| {
                     P2PError::not_found(format!("collection '{collection_id}' not found"))
                 })?;
+            if let Some(source) = &collection.schema().chunk_of {
+                return Err(P2PError::invalid_input(format!(
+                    "a replicator filter can't name chunk collection '{}': filter its parent '{}', whose filter decides its chunks",
+                    collection.name(),
+                    source.collection
+                )));
+            }
             replication_filter::validate_replication_filter(
                 &collection.schema().fields,
                 collection_id,
@@ -529,29 +571,18 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
         Ok(())
     }
 
-    async fn persist_replicator(&self, peer_id: &str, collections: &[String]) -> P2PResult<()> {
-        let peerstore = self.db.peerstore();
-        let mut info = match peerstore.get_replicator(peer_id).await.map_err(|error| {
-            P2PError::persistence(format!("failed to load persisted replicator: {error}"))
-        })? {
-            Some(bytes) => p2p::ReplicatorInfo::from_bytes(&bytes).unwrap_or_else(|_| {
-                p2p::ReplicatorInfo::from_raw(peer_id.to_string(), collections.to_vec(), Vec::new())
-            }),
-            None => {
-                p2p::ReplicatorInfo::from_raw(peer_id.to_string(), collections.to_vec(), Vec::new())
-            }
-        };
-        info.id = peer_id.to_string();
-        info.collections = collections.to_vec();
-        let bytes = info.to_bytes().map_err(|error| {
-            P2PError::internal(format!("failed to serialize replicator info: {error}"))
-        })?;
-        peerstore
-            .create_replicator(peer_id, &bytes)
-            .await
-            .map_err(|error| {
-                P2PError::persistence(format!("failed to persist replicator: {error}"))
-            })
+    async fn remove_persisted_collections(
+        &self,
+        peer_id: &str,
+        removed: &[String],
+    ) -> P2PResult<()> {
+        crate::replicator_persist::narrow(
+            &self.db.peerstore(),
+            self.db.options().retry_options(),
+            peer_id,
+            removed,
+        )
+        .await
     }
 
     async fn persist_replicator_info(&self, info: &p2p::ReplicatorInfo) -> P2PResult<()> {

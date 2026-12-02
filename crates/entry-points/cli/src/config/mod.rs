@@ -7,7 +7,6 @@
 //! 4. Default values
 
 mod go_layout;
-mod iroh_relay_server;
 mod removed_keys;
 mod secret_file;
 mod sections;
@@ -23,13 +22,11 @@ use crate::cli::Cli;
 use crate::error::{Error, Result};
 
 // Re-export types and sections for external use
-pub use iroh_relay_server::{IrohRelayServerConfig, IrohRelayServerTlsConfig};
 pub use sections::{
     AcpConfig, ApiConfig, DatastoreConfig, EmbeddingConfig, KeyringConfig, LogConfig, NetConfig,
-    NetworkSecretHex,
 };
 pub use types::{
-    AcpDocumentType, DatastoreType, LogFormat, LogLevel, LogOutput, StoreProfile, TransportType,
+    AcpDocumentType, DatastoreType, LogFormat, LogLevel, LogOutput, StoreProfile,
 };
 pub use workers::WorkersConfig;
 // KeyringBackend is available but not currently used externally
@@ -313,10 +310,6 @@ impl Config {
         }
         if !self.api.privkey_path.is_empty() && !Path::new(&self.api.privkey_path).is_absolute() {
             self.api.privkey_path = rootdir.join(&self.api.privkey_path).display().to_string();
-        }
-
-        if let Some(relay_server) = &mut self.net.iroh_relay_server {
-            relay_server.resolve_paths(rootdir);
         }
     }
 

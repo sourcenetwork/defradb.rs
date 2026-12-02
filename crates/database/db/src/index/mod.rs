@@ -2,6 +2,7 @@
 
 pub mod backfill;
 pub mod build_gate;
+mod client;
 pub mod create;
 pub mod deferred;
 pub mod drop;
@@ -14,6 +15,10 @@ pub(crate) mod pages;
 mod settle;
 pub mod vector;
 
+pub use client::ClientIndexListing;
 pub use error::{Error, Result};
 pub use listing::index_listing;
-pub use manager::{fulltext_index_name, BatchIndexResult, BulkIndexResult, IndexManager};
+pub use manager::{
+    fulltext_index_description, fulltext_index_id, fulltext_index_name, BatchIndexResult,
+    BulkIndexResult, IndexManager,
+};

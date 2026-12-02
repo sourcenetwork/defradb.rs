@@ -31,12 +31,11 @@ the look does not refuse or fail opens it (`only_an_unrefused_start_opens`).
 Nothing here is concurrent: one start looks, then opens, refuses or fails,
 so there is no TLA+ model.
 
-Rust anchors: `crates/engine/storage/src/backends/regolith/foreign.rs`
-`refuse_badger`, `manifest_is_badger`, `BADGER_MANIFEST_MAGIC`,
-`BADGER_KEY_REGISTRY`; called first in
-`crates/engine/storage/src/backends/regolith/rewrite/mod.rs` `open_with_steps`
-and `crates/engine/storage/src/backends/regolith/transaction.rs`
-`RegolithTxn::open_read_only`.
+Rust anchors: `refuse_badger`, `manifest_is_badger`, `BADGER_MANIFEST_MAGIC`
+and `BADGER_KEY_REGISTRY` in `crates/engine/storage/src/backends/regolith/foreign.rs`;
+`open_with_steps` in `crates/engine/storage/src/backends/regolith/rewrite/mod.rs`;
+`RegolithTxn::open_read_only` in
+`crates/engine/storage/src/backends/regolith/transaction.rs`.
 -/
 
 namespace ForeignStoreRefusal

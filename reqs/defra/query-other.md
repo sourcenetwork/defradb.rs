@@ -130,9 +130,10 @@ Passing `null` for `depth`, `cid`, `docID`, `order`, `limit`, `offset` or `group
 # `go.query.json.in`: JSON membership
 
 - **Parents:** ["go.query.json"]
-- **Scenarios:** ["query.json.with-in-filter-should-filter", "query.json.with-not-in-filter-should-filter"]
+- **Scenarios:** ["query.json.with-in-filter-should-filter", "query.json.with-not-in-filter-should-filter", "query::json::with_in::query_json_with_in_filter_on_missing_key_matches_only_when_null_is_listed"]
 
 `{custom: {_in: [{tree: "oak", age: 450}]}}` matches docs whose JSON equals one of the listed objects and `_nin` returns the others.
+On a path inside a JSON object, `{meta: {score: {_in: [null, 5]}}}` matches documents with no `score` key and documents whose score is `5`. Removing `null` from that list excludes documents with no `score` key.
 
 # `go.query.json.ordering.greater`: Greater-than on JSON numbers
 
@@ -601,6 +602,14 @@ With `Book.author` / `Author.written` (`written_books`) and `Book.reviewedBy` / 
 - **Scenarios:** ["query::one_to_one::with_filter_secondary_relation_id::missing_relation_checks_all_conditions_against_null"]
 
 A missing relation's ID is null. An explicit ID predicate uses the ordinary null comparison rules, and other conditions on the same missing relation must also match.
+
+# `defra.query.one_to_one.nested_relation_id`: Secondary relation IDs inside logical filters
+
+- **Parents:** ["go.query.one_to_one.filter-relation-id"]
+- **Scenarios:** ["query::one_to_one::with_filter_nested_secondary_relation_id::or_with_secondary_relation_id_matches_related", "query::one_to_one::with_filter_nested_secondary_relation_id::not_with_null_secondary_relation_id_matches_related", "query::one_to_one::with_filter_nested_secondary_relation_id::not_with_related_secondary_relation_id_matches_orphans", "query::one_to_one::with_filter_nested_secondary_relation_id::or_with_secondary_relation_id_and_sibling_matches_either", "query::one_to_one::with_filter_nested_secondary_relation_id::deeply_nested_secondary_relation_id_is_evaluated", "query::one_to_one::with_filter_nested_secondary_relation_id::nested_secondary_relation_id_keeps_selected_relation", "query::one_to_one::with_filter_nested_secondary_relation_id::nested_secondary_relation_id_with_relation_object_filter", "query::one_to_one::with_filter_nested_secondary_relation_id::filtered_relation_selection_does_not_hide_the_parent_id", "query::one_to_one::with_filter_nested_secondary_relation_id::a_relation_path_in_a_dropped_logical_operator_still_gets_its_join", "query::one_to_one::with_filter_nested_secondary_relation_id::and_keeps_its_scalar_conjunct_at_the_scan", "query::one_to_one::with_filter_nested_secondary_relation_id::nested_secondary_relation_id_combines_with_similarity_filter", "query::one_to_one::with_filter_nested_secondary_relation_id::secondary_relation_id_equality_distinguishes_linked_rows"]
+
+A secondary relation ID condition (`_publisherID` on `Book` where `Publisher { book: Book @primary }`) is evaluated at any depth of `_and`, `_or` and `_not`, after the relation is resolved, with a missing relation's ID as null: `{_or: [{_publisherID: {_eq: <id>}}, {title: {_eq: "Orphan 2"}}]}` returns the linked book and the matching orphan, and `{_not: {_publisherID: {_eq: null}}}` returns the linked book. The condition combines with sibling scalar and relation object conditions, and the selected `publisher` and `_publisherID` fields are returned unchanged. An `_and` keeps its ID-free conjuncts in the scan filter; only `_or` and `_not` are withheld whole because removing one branch would change their meaning. A filter that also constrains a similarity alias runs after both the join and scoring.
+
 
 # `defra.query.relation_order.filter_other_field`: Ordering by one field of a relation while filtering on another
 
