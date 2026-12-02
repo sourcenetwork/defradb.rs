@@ -293,6 +293,7 @@ impl<S: Store> crate::database::DB<S> {
                 self.pool(),
             )
             .await?;
+            let config = lens.config.clone();
             let txn_lens_store = crate::txn::lenses::TxnLensStore::new(self.lens_store().clone());
             txn_lens_store
                 .add_with_id(lens.id.clone(), config.clone())

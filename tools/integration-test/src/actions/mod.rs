@@ -179,6 +179,7 @@ client_actions! {
     ],
     shared: [
         ParkedChunkReplay,
+        LensFile,
         StartCliHub,
         StopCliHub,
         ArmCommitFault,
