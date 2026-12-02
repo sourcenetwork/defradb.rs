@@ -8,10 +8,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Explain prediction",
         name: "ExplainPrediction INV_ScanBounded / INV_SourceMatches / INV_BoundedFlag — each scan reports the capped count of the source the planner reads, the request sums its scans, and bounded says whether a scan reached the cap",
         axis: Tla,
-        anchor: "crates/engine/query/src/runner/explain/predict.rs predict_query_with_vars, predict_scan, predict_index_scan, Prediction::merge; crates/engine/query/src/planner/builder/index_methods.rs select_index",
-        model_ref: "MC_ExplainPrediction_{Green,Red_Unbounded,Red_WrongSource,Red_TotalFlag}.cfg",
+        anchor: "crates/engine/query/src/runner/explain/predict.rs predict_query_with_vars, predict_scan, reads_collection_state, predict_index_scan, point_prediction, Prediction::merge; crates/engine/query/src/planner/builder/index_methods.rs select_index",
+        model_ref: "MC_ExplainPrediction_{Green,Red_Unbounded,Red_WrongSource,Red_TotalFlag,Red_CidKind}.cfg",
         tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/explain/predict/reads.rs scans_stop_at_the_probe_cap_and_add_up; tools/integration-test/tests/testo/explain/predict/indexed.rs indexed_filter_predicts_index_use; tools/integration-test/tests/testo/explain/predict/mutation.rs mutation_is_not_applied",
+        bound_by: "tools/integration-test/tests/testo/explain/predict/reads.rs scans_stop_at_the_probe_cap_and_add_up; tools/integration-test/tests/testo/explain/predict/indexed.rs indexed_filter_predicts_index_use; tools/integration-test/tests/testo/explain/predict/mutation.rs mutation_is_not_applied; tools/integration-test/tests/testo/explain/predict/reads.rs a_branchable_document_cid_predicts_one_read",
     },
     Property {
         family: "Explain prediction",

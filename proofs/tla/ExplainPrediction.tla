@@ -1,9 +1,11 @@
 ------------------------- MODULE ExplainPrediction -------------------------
 \* Story: a client asks for an explain prediction of a request that reads
-\* several scans (two top-level selects, a select and its relation child).
+\* several scans (top-level selects, a select and its relation child, CID
+\* selections of a branchable collection).
 \* The node visits the scans one at a time. For each it picks the source the
-\* planner would read (an index when one serves the scan, the collection
-\* otherwise), counts that source's rows up to the probe cap, and adds the
+\* planner would read (an index when one serves the scan, the named points
+\* for a document's CID, the collection otherwise, a collection CID
+\* included), counts that source's rows up to the probe cap, and adds the
 \* count to the request's totals. `bounded` records that some scan stopped at
 \* the cap.
 \*
@@ -20,25 +22,31 @@
 \* explain::predict::mutation::mutation_is_not_applied, not by this model.
 \*
 \* Rust: crates/engine/query/src/runner/explain/predict.rs
-\* predict_query_with_vars, predict_scan, predict_index_scan, Prediction::merge.
+\* predict_query_with_vars, predict_scan, reads_collection_state,
+\* predict_index_scan, point_prediction, Prediction::merge.
 EXTENDS Naturals, FiniteSets
 
-\* The request reads two scans: "plain", a collection scan, and "indexed",
-\* which an index serves. PlainRows is the plain scan's collection count;
-\* IndexedIndexRows and IndexedPlanRows are the indexed scan's index-entry and
-\* collection counts. PredictionCap is the probe cap. UseCap off plants a bug
+\* The request reads four scans: "plain", a collection scan; "indexed",
+\* which an index serves; "doccid", a document's CID on a branchable
+\* collection; and "collcid", a collection CID of that collection. PlainRows
+\* is the collection count; IndexedIndexRows and IndexedPlanRows are the
+\* indexed scan's index-entry and collection counts; DocCidPoints is the
+\* number of unique document CIDs requested. PredictionCap is the probe cap.
+\* CidByBlock off plants a bug that predicts every CID of a branchable
+\* collection as a collection scan instead of telling the two blocks apart. UseCap off plants a bug
 \* that skips the cap; RightSource off plants a bug that reads the collection
 \* count for the indexed scan; FlagPerScan off plants a bug that sets bounded
 \* from the request total instead of from any one scan.
-CONSTANTS PlainRows, IndexedIndexRows, IndexedPlanRows, PredictionCap, UseCap, RightSource,
-          FlagPerScan
+CONSTANTS PlainRows, IndexedIndexRows, IndexedPlanRows, DocCidPoints, PredictionCap, UseCap,
+          RightSource, FlagPerScan, CidByBlock
 
 \* The counts are naturals and the switches booleans.
-ASSUME {PlainRows, IndexedIndexRows, IndexedPlanRows, PredictionCap} \subseteq Nat
+ASSUME {PlainRows, IndexedIndexRows, IndexedPlanRows, DocCidPoints, PredictionCap} \subseteq Nat
 ASSUME UseCap \in BOOLEAN /\ RightSource \in BOOLEAN /\ FlagPerScan \in BOOLEAN
+ASSUME CidByBlock \in BOOLEAN
 
 \* The request's scans.
-Scans == {"plain", "indexed"}
+Scans == {"plain", "indexed", "doccid", "collcid"}
 
 VARIABLES
   \* The scans not yet predicted.
@@ -57,14 +65,19 @@ vars == <<pending, reported, total, bounded>>
 Cap(n) == IF n < PredictionCap THEN n ELSE PredictionCap
 
 \* The full count of the source the planner reads for scan s.
-TrueRows(s) == IF s = "indexed" THEN IndexedIndexRows ELSE PlainRows
+TrueRows(s) == CASE s = "indexed" -> IndexedIndexRows
+                [] s = "doccid" -> DocCidPoints
+                [] OTHER -> PlainRows
 
 \* The collection count of scan s.
-CollectionRows(s) == IF s = "indexed" THEN IndexedPlanRows ELSE PlainRows
+CollectionRows(s) == IF s = "indexed" THEN IndexedPlanRows ELSE TrueRows(s)
 
 \* The count the code reads for scan s: with RightSource off it takes the
-\* collection count even where an index serves the scan.
-SourceRows(s) == IF RightSource THEN TrueRows(s) ELSE CollectionRows(s)
+\* collection count even where an index serves the scan; with CidByBlock off
+\* it takes the collection count for a document's CID.
+SourceRows(s) == CASE s = "doccid" /\ ~CidByBlock -> PlainRows
+                  [] RightSource -> TrueRows(s)
+                  [] OTHER -> CollectionRows(s)
 
 \* The count the code reports for scan s, capped unless UseCap is off.
 Estimate(s) == IF UseCap THEN Cap(SourceRows(s)) ELSE SourceRows(s)
