@@ -19,6 +19,7 @@ use document::Document;
 use query::fetcher::CommitsQueryOptions;
 use query::planner::index_selection::IndexScanParams;
 use query::runner::{DocFetcher, FetchByIdsResult};
+use rapidhash::RapidHashSet;
 use storage::corekv::Store;
 
 use crate::database::DB;
@@ -206,6 +207,17 @@ impl<S: Store + 'static> DocFetcher for LensedAutoCommitFetcher<S> {
         prefixes: &[Vec<document::NormalValue>],
     ) -> query::error::Result<Option<Vec<Vec<query::fetcher::IndexEntryValues>>>> {
         self.index_prefix_entries_impl(collection_name, index_name, prefixes)
+            .await
+    }
+
+    async fn index_entries_outside(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        known: &RapidHashSet<u64>,
+        limit: usize,
+    ) -> query::error::Result<Option<Vec<query::fetcher::IndexEntryValues>>> {
+        self.index_entries_outside_impl(collection_name, index_name, known, limit)
             .await
     }
 

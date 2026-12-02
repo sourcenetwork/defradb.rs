@@ -33,6 +33,22 @@ code keeps only the articles that score at least the `k`-th best among the
 chunks read, ties included, and drops the rest. `cut_stays_below` and
 `top_of_kept_is_top` say why that gives the same page.
 
+When the page needs more articles than the chunks read name, the query gives
+up and scores every article. What the index returned is not every stored chunk.
+An index that searches only some of its lists, or a graph walk that can't reach
+a chunk, misses one it holds. A cosine index holds no entry at all for a vector
+with no usable direction, though such a chunk still scores. Either way the
+article the chunk belongs to can lose its score (`short_alone_loses_an_article`)
+or score too low (`short_alone_lowers_an_article`).
+
+So the query asks the chunk collection which stored chunks the index did not
+return. Call them the rest. An article's best is the better of its best among
+the returned chunks, which the query already read, and its best among the rest
+(`rest_fills_in`), and it has a score exactly when one of the two has a chunk
+that counts (`rest_finds_the_same`). An article with no chunk among the rest
+needs no chunk read (`no_rest_is_exhaustive`). When the rest is too long to
+list, the query reads every article's chunks instead.
+
 Scores are natural numbers here: only their order matters, and larger is nearer.
 Two chunks of one article may hold the same text, so the same hash, with
 different vectors: peers that sign or encrypt keep a chunk each. Each is its
@@ -43,6 +59,10 @@ Code it models:
   crates/engine/query/src/plan/chunk_similarity/widen.rs  Widening::run (stops at k accepted articles)
   crates/engine/query/src/plan/chunk_similarity/search.rs Found::take (how many articles the chunks read name)
   crates/engine/query/src/plan/chunk_similarity/best.rs   top_with_ties (the articles kept for the page)
+  crates/engine/query/src/plan/chunk_similarity/search.rs Known::returned_best, Searched::Exhausted (rest)
+  crates/engine/query/src/plan/chunk_similarity/listed.rs rest_of, best_scores (the returned chunks and the rest)
+  crates/engine/query/src/plan/chunk_similarity/routed.rs scoring (the fallback, with and without a rest)
+  crates/database/db/src/read/index_entries.rs            entries_outside (the stored chunks the index did not return)
 -/
 
 namespace ChunkSimilarity
@@ -314,5 +334,98 @@ theorem top_of_kept_is_top (pre rest : List Chunk) (kept cut top : List Nat) (f 
     have := cut_stays_below pre rest p q f near hpf hqf hpk hqc
     -- Strictly lower is no higher.
     exact Nat.le_of_lt this
+
+-- The stored chunks, each marked with whether the index returned it. The mark
+-- belongs to the stored chunk, not to its text or vector, as a short id does.
+abbrev Stored := List (Chunk × Bool)
+
+-- Every stored chunk, returned or not.
+def allOf (s : Stored) : List Chunk :=
+  -- Drop the marks.
+  s.map (·.1)
+
+-- The chunks the index returned.
+def returnedOf (s : Stored) : List Chunk :=
+  -- Keep the marked ones, then drop the marks.
+  (s.filter (·.2)).map (·.1)
+
+-- The rest: the stored chunks the index did not return, with or without an entry there.
+def restOf (s : Stored) : List Chunk :=
+  -- Keep the unmarked ones, then drop the marks.
+  (s.filter (fun c => !c.2)).map (·.1)
+
+-- Promise (rest_fills_in): an article's true best is the better of its best among
+-- the returned chunks and its best among the rest. So reading only the rest
+-- gives the score an exhaustive ranking gives.
+theorem rest_fills_in (p : Nat) (s : Stored) :
+    -- The best over every stored chunk is the larger of the two bests.
+    best p (allOf s) = max (best p (returnedOf s)) (best p (restOf s)) := by
+  -- Walk down the stored chunks.
+  induction s with
+  -- No chunks: every best is 0.
+  | nil => rfl
+  -- The first chunk is on one side or the other, and counts or doesn't.
+  | cons c cs ih =>
+    -- Split the chunk from its mark.
+    obtain ⟨c, returned⟩ := c
+    -- Name the three lists one step in.
+    simp only [allOf, returnedOf, restOf] at ih ⊢
+    -- In each of the four cases both sides take the same maxima.
+    cases returned <;> by_cases hk : counts p c <;>
+      simp [best, hk, ih] <;> omega
+
+-- Promise (rest_finds_the_same): an article has a chunk that counts exactly when
+-- the returned chunks or the rest hold one. So a missing score is missing in an
+-- exhaustive ranking too, and the query shows null for neither more nor fewer articles.
+theorem rest_finds_the_same (p : Nat) (s : Stored) :
+    -- Found among every stored chunk, or among one of the two parts.
+    found (allOf s) p ↔ found (returnedOf s) p ∨ found (restOf s) p := by
+  -- Spell out what found and the three lists mean.
+  simp only [found, allOf, returnedOf, restOf, List.mem_map, List.mem_filter]
+  -- Show the two directions.
+  constructor
+  -- A stored chunk that counts is in the part its mark says.
+  · rintro ⟨c, ⟨⟨d, mark⟩, hd, rfl⟩, hk⟩
+    -- Split on the mark.
+    cases mark with
+    -- Returned: it is on the left.
+    | true => exact Or.inl ⟨d, ⟨(d, true), ⟨hd, rfl⟩, rfl⟩, hk⟩
+    -- Not returned: it is on the right.
+    | false => exact Or.inr ⟨d, ⟨(d, false), ⟨hd, rfl⟩, rfl⟩, hk⟩
+  -- A chunk of either part is stored.
+  · rintro (⟨c, ⟨d, ⟨hd, _⟩, rfl⟩, hk⟩ | ⟨c, ⟨d, ⟨hd, _⟩, rfl⟩, hk⟩)
+    -- From the returned chunks.
+    · exact ⟨d.1, ⟨d, hd, rfl⟩, hk⟩
+    -- From the rest.
+    · exact ⟨d.1, ⟨d, hd, rfl⟩, hk⟩
+
+-- Promise (no_rest_is_exhaustive): an article with no chunk that counts among the
+-- rest already has its true best from the returned chunks, so none of its chunks
+-- is read.
+theorem no_rest_is_exhaustive (p : Nat) (s : Stored) (h : ¬ found (restOf s) p) :
+    -- Its best over the returned chunks is its best over every stored chunk.
+    best p (allOf s) = best p (returnedOf s) := by
+  -- The rest adds a best of 0.
+  rw [rest_fills_in, best_of_not_found p (restOf s) h]
+  -- And 0 never wins.
+  exact Nat.max_zero _
+
+-- Promise (short_alone_loses_an_article): taking a short answer for every stored
+-- chunk can leave out an article's only chunk, and the article loses its score.
+theorem short_alone_loses_an_article :
+    -- The index returned article 0's chunk and not article 1's, which scores 2.
+    best 1 (returnedOf [(⟨0, 1, true⟩, true), (⟨1, 2, true⟩, false)])
+      < best 1 (allOf [(⟨0, 1, true⟩, true), (⟨1, 2, true⟩, false)]) := by
+  -- Both sides are small numbers to compute.
+  decide
+
+-- Promise (short_alone_lowers_an_article): it can also leave out the best chunk of
+-- an article it did return a chunk for, and the article scores too low.
+theorem short_alone_lowers_an_article :
+    -- The index returned article 0's chunk that scores 1 and not the one that scores 2.
+    best 0 (returnedOf [(⟨0, 1, true⟩, true), (⟨0, 2, true⟩, false)])
+      < best 0 (allOf [(⟨0, 1, true⟩, true), (⟨0, 2, true⟩, false)]) := by
+  -- Both sides are small numbers to compute.
+  decide
 
 end ChunkSimilarity

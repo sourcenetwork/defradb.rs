@@ -11,7 +11,7 @@ use schema::CollectionVersion;
 use serde_json::Value as JsonValue;
 
 use super::explain;
-use super::listed::{best_scores, page_full, Held, Wanted};
+use super::listed::{best_scores, page_full, Held, Rest, Wanted};
 use super::search::{ChunkSearch, Known, ParentCheck, Searched};
 use super::target::{ChunkTarget, Reads};
 use super::widen::GaveUp;
@@ -36,6 +36,8 @@ pub struct ChunkSimilarityScanNode {
     known: RapidHashMap<String, Known>,
     searched: bool,
     gave_up: Option<GaveUp>,
+    /// The stored chunks the search was not given, when it gave up and they are known.
+    rest: Option<Rest>,
     current: Doc,
     exec_info: ExecInfo,
 }
@@ -73,6 +75,7 @@ impl ChunkSimilarityScanNode {
             known: RapidHashMap::new(),
             searched: false,
             gave_up: None,
+            rest: None,
             current: Doc::default(),
             exec_info: ExecInfo::default(),
         }
@@ -99,7 +102,7 @@ impl ChunkSimilarityScanNode {
             return Ok(());
         };
         let mut reads = Reads::default();
-        let mut page: Vec<(Document, Option<Cow<'_, RapidHashSet<String>>>)> = Vec::new();
+        let mut page: Vec<(Document, Scoring<'_>)> = Vec::new();
         let mut chunks = 0;
         let mut drained = false;
         while !page_full(page.len(), chunks) {
@@ -111,11 +114,11 @@ impl ChunkSimilarityScanNode {
             if !Accepts.accepts(&parent)? {
                 continue;
             }
-            let listed = reuse_listed(&self.known, &self.target, &parent)
-                .map(Cow::Borrowed)
-                .or_else(|| self.target.listed(&parent).map(Cow::Owned));
-            chunks += listed.as_ref().map_or(0, |listed| listed.len());
-            page.push((parent, listed));
+            let scoring = scoring(&self.known, &self.target, self.rest.as_ref(), &parent);
+            if let Scoring::Listed { listed, .. } = &scoring {
+                chunks += listed.len();
+            }
+            page.push((parent, scoring));
         }
         let none = RapidHashMap::new();
         let ids: Vec<Option<String>> = page
@@ -126,17 +129,27 @@ impl ChunkSimilarityScanNode {
             .iter()
             .zip(&ids)
             .enumerate()
-            .filter_map(|(slot, ((_, listed), id))| {
+            .filter_map(|(slot, ((_, scoring), id))| {
+                let Scoring::Listed { listed, rest } = scoring else {
+                    return None;
+                };
                 let id = id.as_deref()?;
                 let wanted = Wanted {
                     parent_id: id,
-                    listed: listed.as_deref()?,
+                    listed,
                     held: held_of(&self.known, id).unwrap_or(&none),
+                    rest: *rest,
                 };
                 Some((slot, wanted))
             })
             .unzip();
-        let mut scores = vec![None; page.len()];
+        let mut scores: Vec<Option<f64>> = page
+            .iter()
+            .map(|(_, scoring)| match scoring {
+                Scoring::Scored(score) => *score,
+                Scoring::Listed { .. } => None,
+            })
+            .collect();
         if !wanted.is_empty() {
             let found =
                 best_scores(self.fetcher.as_ref(), &self.target, &wanted, &mut reads).await?;
@@ -161,15 +174,47 @@ impl ChunkSimilarityScanNode {
     }
 }
 
-/// The hashes the search cut from `parent`'s text, while that text is unchanged.
-fn reuse_listed<'a>(
+/// How the fallback scores one parent.
+enum Scoring<'a> {
+    /// Scored already, with nothing to read.
+    Scored(Option<f64>),
+    /// Scored from the chunks its text lists, read with the rest of the page:
+    /// only those in `rest` when it is known.
+    Listed {
+        listed: Cow<'a, RapidHashSet<String>>,
+        rest: Option<&'a [(String, u64)]>,
+    },
+}
+
+/// How the fallback scores `parent`, given the stored chunks the search was not given.
+fn scoring<'a>(
     known: &'a RapidHashMap<String, Known>,
     target: &ChunkTarget,
+    rest: Option<&'a Rest>,
     parent: &Document,
-) -> Option<&'a RapidHashSet<String>> {
-    let known = known.get(&parent.id()?.to_string())?;
+) -> Scoring<'a> {
+    let id = parent.id().map(ToString::to_string).unwrap_or_default();
+    let known = known.get(&id);
+    let same_text = known.is_none_or(|known| same_text(known, target, parent));
+    // What the search held belongs to the text it cut.
+    let rest = rest.filter(|_| same_text).and_then(|rest| rest.of(&id));
+    if rest.is_some_and(<[_]>::is_empty) {
+        return Scoring::Scored(known.and_then(Known::returned_best));
+    }
+    let listed = match known.filter(|_| same_text) {
+        Some(known) => Some(Cow::Borrowed(&known.listed)),
+        None => target.listed(parent).map(Cow::Owned),
+    };
+    listed.map_or(Scoring::Scored(None), |listed| Scoring::Listed {
+        listed,
+        rest,
+    })
+}
+
+/// Whether `parent`'s text is the one the search cut.
+fn same_text(known: &Known, target: &ChunkTarget, parent: &Document) -> bool {
     let field = &target.chunked.field_name;
-    (known.parent.get(field) == parent.get(field)).then_some(&known.listed)
+    known.parent.get(field) == parent.get(field)
 }
 
 fn held_of<'a>(
@@ -205,9 +250,15 @@ impl PlanNode for ChunkSimilarityScanNode {
                 self.fallback = None;
                 self.known = RapidHashMap::new();
                 self.gave_up = None;
+                self.rest = None;
             }
-            Searched::Exhausted { gave_up, known } => {
+            Searched::Exhausted {
+                gave_up,
+                rest,
+                known,
+            } => {
                 self.gave_up = Some(gave_up);
+                self.rest = rest;
                 self.ranked = VecDeque::new();
                 self.known = known;
                 self.fallback = Some(
@@ -277,3 +328,7 @@ impl PlanNode for ChunkSimilarityScanNode {
         explain::routed_scan(&self.exec_info, index, self.gave_up)
     }
 }
+
+#[cfg(test)]
+#[path = "routed_tests.rs"]
+mod tests;
