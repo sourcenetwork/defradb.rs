@@ -3421,6 +3421,7 @@ dependencies = [
  "hex",
  "identity",
  "js-sys",
+ "lens",
  "mantra-macros",
  "query",
  "rapidhash",
