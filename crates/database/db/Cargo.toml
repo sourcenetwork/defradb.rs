@@ -15,6 +15,7 @@ ignored = ["bytes", "multihash", "rand", "serde", "serde_bytes", "serde_cbor", "
 default = ["native", "wasmtime-runtime"]
 native = ["events/channel", "acp/native"]
 wasmtime-runtime = ["lens/wasmtime-runtime"]
+testing = []
 
 [lib]
 bench = false
@@ -46,6 +47,7 @@ tracing.workspace = true
 
 # IPLD
 cid.workspace = true
+serde_ipld_dagcbor.workspace = true
 multihash.workspace = true
 
 # Hashing

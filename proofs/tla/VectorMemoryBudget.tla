@@ -57,7 +57,7 @@
 \*   cache           engine/diskann/cache.rs Loaded: `generation`, `loading`,
 \*                   `codes` with `codes_charge`, `misses` with `misses_charge`
 \*   Begin           engine/diskann/reload.rs Reload::begin, called from
-\*                   engine/diskann/graph.rs DiskAnn::refresh_codes
+\*                   engine/diskann/record.rs DiskAnn::refresh_codes
 \*   Owns, by        engine/diskann/reload.rs Reload::owned and the ticket
 \*                   CodeCache::begin_reload draws for each reload
 \*   Step            engine/diskann/reload.rs Reload::insert, Reload::stop

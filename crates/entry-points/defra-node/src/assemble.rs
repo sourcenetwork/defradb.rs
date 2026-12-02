@@ -33,6 +33,7 @@ pub(crate) struct Extras {
     pub txn_ownership: db::TxnOwnership,
     pub document_projector: Option<Arc<dyn db::DocumentMutationProjector>>,
     pub replica_registration: Option<db::merge::ReplicaRegistration>,
+    pub default_identity: Option<identity::Did>,
     #[cfg(all(test, feature = "p2p"))]
     pub kms_transport_wrapper: Option<TestKmsTransportWrapper>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -495,6 +496,10 @@ where
     } else {
         query_runner
     };
+    let query_runner = match extras.default_identity.clone() {
+        Some(identity) => query_runner.with_default_identity(identity),
+        None => query_runner,
+    };
     // Wire the SE remote query transport so this node can act as an SE query
     // OWNER, fanning encrypted_<Collection> queries to replicators (#976).
     #[cfg(feature = "p2p")]
@@ -547,8 +552,6 @@ where
         database.clone(),
         registry.clone(),
         document_acp.clone(),
-        event_bus.clone(),
-        runner.clone(),
     ));
     // Started last: nothing after this point fails, so a failed build
     // never leaves a task holding the store open. The vector sweep rebuilds
@@ -560,6 +563,19 @@ where
         database.clone().start_downsample_task(),
         database.clone().start_deferred_index_task(),
     ]));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use storage::stores::prolly_nodes::{reclaim_every, NODES_PER_SWEEP};
+        let store = Arc::clone(database.store());
+        background_tasks.push(workers::spawn_background(
+            database.pool(),
+            "prolly::reclaim",
+            move || async move {
+                let _ =
+                    reclaim_every(store, std::time::Duration::from_secs(60), NODES_PER_SWEEP).await;
+            },
+        ));
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(replay) = database.clone().start_parked_replay() {
         background_tasks.push(replay);

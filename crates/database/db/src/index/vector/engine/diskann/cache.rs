@@ -22,6 +22,7 @@ use kovan_map::HopscotchMap;
 use rapidhash::fast::RandomState;
 use rapidhash::RapidHashMap;
 
+use super::codec::NO_CLUSTER;
 use super::pending_cache::PendingCache;
 use super::reload::Reload;
 use crate::index::error::{Error, Result};
@@ -32,17 +33,25 @@ use crate::index::vector::store::NodeId;
 /// Codes loaded in one pass, back to back in one array with an index of where
 /// each starts. A concurrent map holding each code as its own allocation cost
 /// about six times the codes themselves at 1M vectors.
+///
+/// Each slot is the code alone, so neighbours can read the hot bytes at the
+/// same density as an unclustered index. A parallel array holds each node's
+/// cluster, which names its record's key, or [`NO_CLUSTER`] for a node whose
+/// record is keyed by its id alone.
 #[derive(Debug, Default)]
 pub struct Codes {
-    index: RapidHashMap<NodeId, u32>,
+    index: RapidHashMap<NodeId, u64>,
     bytes: Vec<u8>,
     len: usize,
 }
 
+/// A node's code and the cluster its record is keyed by, if any.
+pub type Coded = (Vec<u8>, Option<u32>);
+
 impl Codes {
     /// Every code of one index has the same length, set by the first; a code
     /// of another length would shift every later slot, so it is refused.
-    pub fn insert(&mut self, id: NodeId, code: &[u8]) -> Result<()> {
+    pub fn insert(&mut self, id: NodeId, code: &[u8], cluster: Option<u32>) -> Result<()> {
         if self.index.is_empty() {
             self.len = code.len();
         }
@@ -53,16 +62,21 @@ impl Codes {
                 got: code.len(),
             });
         }
-        let slot = u32::try_from(self.bytes.len() / self.len.max(1))
+        let slot = u32::try_from(self.bytes.len() / self.len)
             .map_err(|_| Error::DiskAnnCodeSlots { id: id.0 })?;
-        self.index.insert(id, slot);
+        let cluster = cluster.unwrap_or(NO_CLUSTER);
+        self.index
+            .insert(id, u64::from(slot) | (u64::from(cluster) << 32));
         self.bytes.extend_from_slice(code);
         Ok(())
     }
 
-    fn get(&self, id: NodeId) -> Option<&[u8]> {
-        let slot = *self.index.get(&id)? as usize;
-        Some(&self.bytes[slot * self.len..][..self.len])
+    fn get(&self, id: NodeId) -> Option<(&[u8], Option<u32>)> {
+        let tagged = *self.index.get(&id)?;
+        let slot = tagged as u32 as usize;
+        let code = &self.bytes[slot * self.len..][..self.len];
+        let cluster = (tagged >> 32) as u32;
+        Some((code, (cluster != NO_CLUSTER).then_some(cluster)))
     }
 
     pub(super) fn shrink_to_fit(&mut self) {
@@ -89,11 +103,11 @@ impl Codes {
 }
 
 /// A slot of the code index: its key, its slot number and a control byte.
-const CODE_SLOT_BYTES: usize = size_of::<(NodeId, u32)>() + 1;
+const CODE_SLOT_BYTES: usize = size_of::<(NodeId, u64)>() + 1;
 
-/// What a miss costs besides its code: the key, the code's vector and a
-/// slot in the concurrent map.
-const MISS_OVERHEAD: u64 = (size_of::<NodeId>() + size_of::<Vec<u8>>() + 16) as u64;
+/// What a miss costs besides its code: the key, the code's vector and
+/// cluster, and a slot in the concurrent map.
+const MISS_OVERHEAD: u64 = (size_of::<NodeId>() + size_of::<Coded>() + 16) as u64;
 
 /// The slots behind a hash table with room for `capacity` entries, which it
 /// keeps at most seven eighths full.
@@ -160,7 +174,7 @@ pub(super) struct Loaded {
     /// has the room they held.
     pub(super) loading: Option<Claim>,
     codes: Codes,
-    misses: HopscotchMap<NodeId, Vec<u8>, RandomState>,
+    misses: HopscotchMap<NodeId, Coded, RandomState>,
     /// What `codes` holds.
     codes_charge: Charge,
     /// What `misses` holds.
@@ -248,10 +262,12 @@ impl CodeCache {
         });
     }
 
-    pub fn get(&self, id: NodeId) -> Option<Vec<u8>> {
+    /// A node's code and cluster. The cluster may be another generation's:
+    /// a search that finds no record under it reads the node's own.
+    pub fn get(&self, id: NodeId) -> Option<Coded> {
         let loaded = self.loaded.load();
         match loaded.codes.get(id) {
-            Some(code) => Some(code.to_vec()),
+            Some((code, cluster)) => Some((code.to_vec(), cluster)),
             None => loaded.misses.get(&id),
         }
     }
@@ -264,13 +280,13 @@ impl CodeCache {
 
     /// Keeps a code read on a miss, where the budget has room for it and no
     /// reload is waiting for that room.
-    pub fn insert(&self, id: NodeId, code: Vec<u8>) {
+    pub fn insert(&self, id: NodeId, coded: Coded) {
         let loaded = self.loaded.load();
         if loaded.loading.is_some() || loaded.misses.contains_key(&id) {
             return;
         }
-        let bytes = code.len() as u64 + MISS_OVERHEAD;
-        if loaded.misses_charge.grow(bytes) && loaded.misses.insert_if_absent(id, code).is_some() {
+        let bytes = coded.0.len() as u64 + MISS_OVERHEAD;
+        if loaded.misses_charge.grow(bytes) && loaded.misses.insert_if_absent(id, coded).is_some() {
             loaded.misses_charge.shrink(bytes);
         }
     }
