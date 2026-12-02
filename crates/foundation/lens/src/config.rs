@@ -74,7 +74,8 @@ impl LensConfig {
 pub struct LensModule {
     /// Path to the WASM module file.
     ///
-    /// The WASM module must remain at this location as long as the migration is active.
+    /// Database preparation captures path-only modules as bytes. When both path
+    /// and module are supplied, the path retains precedence.
     #[serde(
         rename = "Path",
         alias = "path",

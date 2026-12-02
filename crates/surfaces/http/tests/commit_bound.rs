@@ -117,7 +117,7 @@ fn a_commit_past_its_bound_answers_unknown_and_keeps_running() {
                 .await
                 .unwrap();
             let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(value["outcome"], "unknown");
+            assert_eq!(value["outcome"], "indeterminate");
 
             commit.release.set();
             nuclei::time::timeout(Duration::from_secs(5), commit.completed.wait())

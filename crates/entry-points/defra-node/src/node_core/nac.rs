@@ -62,7 +62,7 @@ impl NodeCore<'_> {
 
     /// Every way `subject` (a DID) holds each node permission, for a caller
     /// who is `subject`, an admin, or holds `NacStatus`: owner, admin, a
-    /// direct grant, or the shortest chain of sources.
+    /// direct grant, or each granting source with its shortest chain.
     pub(crate) async fn explain_nac_subject(
         &self,
         context: &RequestContext,

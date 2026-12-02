@@ -368,6 +368,32 @@ fn key_arrival_during_attempt_survives_rearm() {
         .any(|(cid, _)| *cid == root));
 }
 
+/// A fetch that found its peer's permits taken made no attempt: it is due
+/// again at once, and its next real attempt backs off as if the deferred
+/// dispatch never happened.
+#[test]
+fn a_contended_return_is_due_at_once_and_does_not_count_its_dispatch() {
+    let manager = test_manager();
+    let root = test_cid(933);
+    manager.insert_pending_dag(root, pending_dag("contended", Instant::now()));
+    let dispatches = || {
+        manager
+            .pending_dags
+            .read(|p| p.get(&root).unwrap().dispatches)
+    };
+    for _ in 0..3 {
+        let now = crate::rt::time::Instant::now();
+        assert!(manager.try_claim_pending_dag_dispatch(&root, now));
+        assert_eq!(dispatches(), 1);
+        manager.pending_dag_lease(root).return_contended();
+        assert_eq!(dispatches(), 0);
+        assert!(manager
+            .due_pending_dag_retries(crate::rt::time::Instant::now())
+            .iter()
+            .any(|(cid, _)| *cid == root));
+    }
+}
+
 /// Holds the first removal before its transaction until the test releases
 /// it, and counts the transitions in flight at once.
 struct BlockingRemoveStore {
