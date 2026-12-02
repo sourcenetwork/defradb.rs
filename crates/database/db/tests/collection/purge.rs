@@ -189,8 +189,6 @@ fn purging_every_owner_together_deletes_the_shared_block() {
     .unwrap()
 }
 
-/// The purged DocID stops resolving, and no block still names it as an
-/// owner; the other document sharing a block keeps its mapping.
 /// The keys under `prefix` in the systemstore.
 async fn system_keys<S>(db: &Arc<DB<S>>, prefix: String) -> Vec<Vec<u8>>
 where
@@ -260,6 +258,39 @@ fn purge_drops_the_related_document_history() {
     .unwrap()
 }
 
+/// A truncate of the whole collection drops each document's related-document
+/// history too.
+#[test]
+#[mantra_macros::req_test("defra.purge.history")]
+fn truncate_drops_the_related_document_history() {
+    workers::block_on(async {
+        let db = users().await;
+        let alice = create(&db, "Alice", 40).await;
+        set_age(&db, &alice, 41).await;
+        let txn = db.new_txn(true).await.unwrap();
+        let short = db::docid::map::get_doc_ref(&txn.systemstore().unwrap(), &alice.to_string())
+            .await
+            .unwrap()
+            .unwrap()
+            .doc_short_id;
+        drop(txn);
+        assert_eq!(related_history(&db, &alice).await.len(), 4);
+
+        db.truncate_collection_as(&defra_core::RequestContext::ambient(), "Users", None)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            system_keys(&db, format!("/arrival/history/doc/{short:016x}/")).await,
+            Vec::<Vec<u8>>::new(),
+            "truncate left history entries behind"
+        );
+    })
+    .unwrap()
+}
+
+/// The purged DocID stops resolving, and no block still names it as an
+/// owner; the other document sharing a block keeps its mapping.
 #[test]
 #[mantra_macros::req_test("defra.purge.mappings")]
 fn purge_drops_the_doc_id_mappings_and_owner_edges() {
