@@ -77,7 +77,11 @@ async fn execute(
     }
 
     check_encrypted_fields(&state, &request.query)?;
-    let permission = graphql_required_permission(&request.query, state.query_limits);
+    let permission = graphql_required_permission(
+        &request.query,
+        request.operation_name.as_deref(),
+        state.query_limits,
+    );
     let is_write = permission != NodePermission::DocumentRead;
     require_permission(&state, &identity, permission)
         .await

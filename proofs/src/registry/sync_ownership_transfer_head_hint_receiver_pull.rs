@@ -51,6 +51,15 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Sync ownership transfer (head hint / receiver pull)",
+        name: "INV_NoPermitWhileWalking / INV_NoSlotWhileWaiting — a clock-dispatched fetch returns its peer reservation before walking local blocks, another root can take that permit while the walk is slow, and the first root defers rather than holding its slot when the permit is still busy",
+        axis: Tla,
+        anchor: "crates/database/p2p/src/sync/coordinator/dag_fetcher.rs poll_fetch_dag",
+        model_ref: "MC_MissingLinkWalkPermit_{Green,Red_HoldDuringWalk,Red_WaitAfterWalk}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/p2p/src/sync/coordinator/dag_fetcher_tests.rs a_local_walk_releases_the_peer_reservation_while_it_reads, a_clock_owned_fetch_defers_instead_of_waiting_for_a_peer_permit",
+    },
+    Property {
+        family: "Sync ownership transfer (head hint / receiver pull)",
         name: "MissingLinkWalk.no_deadline_is_walk / preempted_never_ready / err_never_ready / stops_only_at_boundary / ready_is_complete",
         axis: Lean,
         anchor: "crates/database/p2p/src/sync/manager/links.rs find_all_missing_links, walk_missing_links, walk_pages",
@@ -286,7 +295,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_Accounted / INV_BytesAccounted / INV_Retention / INV_ProcessedOnce / INV_CleanEnd — a history root's progress counts its bookkeeping keys and bytes, an applied node keeps no mark, nothing is processed twice, and a finished walk leaves no keys",
         axis: Tla,
         anchor: "crates/database/db/src/merge/merge_handler/history_walk.rs DbMergeHandler::history_page; crates/database/db/src/merge/merge_handler/history.rs cleanup; crates/database/db/tests/merge/long_history/bookkeeping.rs",
-        model_ref: "MC_HistoryBookkeeping_{Green,Red_KeepMark,Red_NoAccount,Red_NoByteAccount,Red_NoRewriteBytes,Red_DropSkipped,Red_NoAppliedCheck}.cfg",
+        model_ref: "MC_HistoryBookkeeping_{Green,Red_KeepMark,Red_NoAccount,Red_NoByteAccount,Red_NoRewriteBytes,Red_DropSkipped,Red_NoAppliedCheck}.cfg / MC_HistoryBookkeeping_Red_CleanupNoAccount.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
@@ -313,7 +322,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_ObligationConservation / INV_PendingServiceable / INV_PendingHasAuthenticatedProvider / INV_SingleFlight / INV_SingleMergeWriter / INV_SenderMarkersOnly",
         axis: Tla,
         anchor: "crates/database/p2p/src/sync coordinator + pending DAG clock; crates/database/db (merge) push replay; crates/engine/storage peerstore retry markers",
-        model_ref: "MC_SyncOwnership_Green.cfg",
+        model_ref: "MC_SyncOwnership_{Green,Green_RelayOrigin,Red_BlockingHostEvent,Red_BusyExhaustion,Red_CancelOnProgress,Red_DocOnlyMarkers,Red_DuplicateFetch,Red_DuplicateTerminal,Red_EagerIdentityLookup,Red_EdgeTriggeredCompletion,Red_EveryRoot,Red_ParallelMerge,Red_PayloadLedger,Red_ProviderRebind,Red_RecursiveFirst,Red_RelayOnlyProvider,Red_RootOnlyHop,Red_SharedServeWorkers,Red_ShedAsStall,Red_StaleAckClears,Red_UnauthorizedOrigin,Red_UnroutableOrigin,Red_UnsignedRelayOrigin,Red_VolatileRegistration,Red_VolatileServeAuthority,Red_WorkerSaturatedCompletion}.cfg",
         // The deterministic A/B and restart/fanout witnesses live in the
         // integration-test crate, outside this conformance binary's behavioral
         // harness. Keep this binding honest until that harness drives them.
@@ -472,7 +481,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_QueueBounded / INV_PermitConservation / INV_PeerLeavesAWorker / INV_UnreachableLeaveAWorker / ACT_DemoteAfterFailedProbe / LIVE_HealthyProgress",
         axis: Tla,
         anchor: "crates/database/p2p/src/sync/push_backlog.rs BacklogOwner::enqueue, pop_eligible, park_peer, park_peer_unreachable, peer_answered, retire_idle_cooldowns, take_queued_for_peer; crates/database/p2p/src/sync/coordinator/push_worker.rs spawn_push_workers, run_push_job",
-        model_ref: "MC_PushBacklog_{Green,Green_TwoDead,Green_SharedCap,Red_TwoDead,Red_DemoteEveryTimeout,Red_OfflineQueue,Red_NoPeerCap,Red_SpawnPerItem,Red_PermitLeak,Red_RetainHandles}.cfg",
+        model_ref: "MC_PushBacklog_{Green,Green_TwoDead,Green_SharedCap,Red_TwoDead,Red_DemoteEveryTimeout,Red_OfflineQueue,Red_NoPeerCap,Red_SpawnPerItem,Red_PermitLeak,Red_RetainHandles}.cfg / MC_PushBacklog_{Green_OfflineDenied,Red_OfflineAdmission}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },

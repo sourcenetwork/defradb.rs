@@ -8,7 +8,7 @@ pub(super) const PROPERTIES: &[Property] = &[Property {
     name: "INV_NoViewUnlessAllChecksPass / INV_AllOrNone / INV_BuiltOnlyCreated / INV_SameAnswer",
     axis: Tla,
     anchor: "crates/database/db/src/view/client/mod.rs DbTransactionRegistry::add_view, view_source; crates/database/db/src/collection/ops/create.rs DB::stage_new_collections; crates/database/db/src/txn/registry/views.rs DbTransactionRegistry::add_view_collections; crates/entry-points/defra-node/src/db_impls.rs DbSchemaOps::add_view; crates/entry-points/cli/src/view_adapter.rs ViewAdapter::add_view",
-    model_ref: "MC_AddView_{Green,Red_*}.cfg",
+    model_ref: "MC_AddView_{Green,Red_*}.cfg / MC_AddView_Green_NoAcp.cfg",
     tiers: &[Boundary],
     bound_by: "",
 }];
