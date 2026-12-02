@@ -7,7 +7,9 @@ use std::sync::Arc;
 #[cfg(feature = "otlp")]
 use kovan::Atom;
 #[cfg(feature = "otlp")]
-use opentelemetry::metrics::{Counter, MeterProvider as _, ObservableCounter, ObservableGauge};
+use opentelemetry::metrics::{
+    Counter, Histogram, MeterProvider as _, ObservableCounter, ObservableGauge,
+};
 #[cfg(feature = "otlp")]
 use opentelemetry::KeyValue;
 #[cfg(feature = "otlp")]
@@ -295,6 +297,21 @@ pub fn record_storage_event(event: StorageEvent, bytes: u64) {
     emit_storage_event(event, bytes);
 }
 
+/// Time one poll of an embedder protocol handler held its thread. Each poll
+/// is the synchronous work before the handler yields; a long poll is work the
+/// handler completed without an `.await`. `protocol` is the protocol's tag,
+/// static so that recording a poll allocates nothing.
+pub fn record_embedder_handler_hold(protocol: &'static str, hold: std::time::Duration) {
+    #[cfg(feature = "otlp")]
+    with_instruments(|metrics| {
+        metrics
+            .embedder_handler_hold
+            .record(hold.as_secs_f64(), &[KeyValue::new("protocol", protocol)]);
+    });
+    #[cfg(not(feature = "otlp"))]
+    let _ = (protocol, hold);
+}
+
 /// Storage events of this kind recorded in this process.
 pub fn storage_event_count(event: StorageEvent) -> u64 {
     STORAGE_EVENTS[event as usize].load(Ordering::Relaxed)
@@ -393,6 +410,7 @@ struct Instruments {
     _vector_memory_used: ObservableGauge<u64>,
     _vector_memory_limit: ObservableGauge<u64>,
     _vector_memory_refusals: ObservableCounter<u64>,
+    embedder_handler_hold: Histogram<f64>,
 }
 
 #[cfg(feature = "otlp")]
@@ -471,6 +489,11 @@ pub(crate) fn install(provider: &opentelemetry_sdk::metrics::SdkMeterProvider) -
         _vector_memory_used: vector_memory_used,
         _vector_memory_limit: vector_memory_limit,
         _vector_memory_refusals: vector_memory_refusals,
+        embedder_handler_hold: meter
+            .f64_histogram("defradb.pinc.stream.handler.hold")
+            .with_unit("s")
+            .with_description("Time an embedder stream handler poll held its thread")
+            .build(),
     });
 
     crate::engine_tickers::register(&meter);
