@@ -154,6 +154,7 @@ pub struct Server {
     index: Option<Arc<dyn IndexOperations>>,
     encrypted_index: Option<Arc<dyn EncryptedIndexOperations>>,
     backup: Option<Arc<dyn BackupOperations>>,
+    storage_stats: Option<Arc<crate::handlers::storage_stats::StorageStatsScans>>,
     block: Option<Arc<dyn BlockOperations>>,
     schema: Option<Arc<dyn CollectionOperations>>,
     nac: Option<Arc<dyn NodeAcpOperations>>,
@@ -222,6 +223,7 @@ impl Server {
             index: None,
             encrypted_index: None,
             backup: None,
+            storage_stats: None,
             block: None,
             schema: None,
             nac: None,
@@ -327,6 +329,17 @@ impl Server {
         encrypted_index: Arc<dyn EncryptedIndexOperations>,
     ) -> Self {
         self.encrypted_index = Some(encrypted_index);
+        self
+    }
+
+    /// Serve storage statistics from the node's open database.
+    pub fn with_storage_stats<S>(mut self, database: Arc<db::DB<S>>) -> Self
+    where
+        S: storage::corekv::Store + 'static,
+    {
+        self.storage_stats = Some(Arc::new(
+            crate::handlers::storage_stats::StorageStatsScans::new(database),
+        ));
         self
     }
 
@@ -471,6 +484,9 @@ impl Server {
         }
         if let Some(ref encrypted_index) = self.encrypted_index {
             builder = builder.with_encrypted_index(Arc::clone(encrypted_index));
+        }
+        if let Some(ref source) = self.storage_stats {
+            builder = builder.with_storage_stats(Arc::clone(source));
         }
         if let Some(ref backup) = self.backup {
             builder = builder.with_backup(Arc::clone(backup));
