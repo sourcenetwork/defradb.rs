@@ -27,6 +27,9 @@ env:
   # Repeated from ci.yml for the same reason: a per-second build time would
   # change defra-node's compile inputs on every build.
   DEFRA_NODE_BUILD_TIME_OVERRIDE: ci
+  # A clean checkout: without this, defra-node's build script runs `git status`,
+  # which rewrites .git/index, and each later cargo step rebuilds defra-node.
+  DEFRA_NODE_GIT_DIRTY_OVERRIDE: ''
 
 jobs:
   # Linux splits the workspace five ways across RunsOn runners. macOS runs it
@@ -57,10 +60,10 @@ jobs:
       NODE_P2P: -p defra-node --features p2p,http
     steps:
       # macOS builds one feature set for every step: each cargo command with other
-      # features or packages rebuilt a large part of the tree (about 25 of a 63-minute
-      # job). The `all` group builds the workspace with `defra-node/p2p` and
-      # includes conformance's library tests. Keep the HTTP feature explicit so
-      # every command uses the same graph. Linux covers the smaller sets.
+      # features or packages rebuilt a large part of the tree. So `all` turns on the
+      # node's P2P features and takes conformance's library tests into the same run,
+      # and leaves gen_scenarios and the separate node P2P run to Linux. Linux still
+      # covers the crates without those features.
       - name: Pick the packages
         env:
           GROUP: ${{ matrix.group }}
@@ -103,14 +106,11 @@ jobs:
           shared-key: unit
           save-if: ${{ github.ref == 'refs/heads/main' && (matrix.group == 'surfaces' || matrix.group == 'all') }}
       - run: cargo nextest run --cargo-profile super-dev $PACKAGES $FEATURES -E "$FILTER"
-      - if: matrix.group == 'surfaces' || matrix.group == 'all'
+      - if: matrix.group == 'surfaces'
         run: cargo nextest run --cargo-profile super-dev -p integration-test --features generator --bin gen_scenarios
       # The proofs registry anchors and family matrix are static checks the merge
       # queue kept failing on (#3308); they reuse this group's p2p build.
       - if: matrix.group == 'network'
         run: cargo nextest run --cargo-profile super-dev -p conformance --lib
-      # The node's P2P tests need features the workspace run leaves off.
-      - if: matrix.group == 'all'
-        run: cargo nextest run --cargo-profile super-dev $NODE_P2P
       # nextest does not run doctests.
       - run: cargo test --doc --profile super-dev $PACKAGES $FEATURES
