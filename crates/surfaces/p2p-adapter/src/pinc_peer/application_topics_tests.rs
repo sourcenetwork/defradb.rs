@@ -181,15 +181,56 @@ fn concurrent_deliveries_each_reach_the_subscriber() {
 }
 
 #[test]
-fn a_dropped_subscription_leaves_the_registry() {
+fn dropping_the_handle_leaves_the_registry() {
     let registry = registry();
     let wire = wire_topic("station/up").unwrap();
-    let (messages, _losses, registration) = subscribe(&registry, &wire, 1, None);
+    let (messages, losses, registration) = subscribe(&registry, &wire, 1, None);
+    let subscription = ApplicationTopicSubscription {
+        topic: "station/up".into(),
+        messages,
+        losses,
+        registration,
+    };
     assert_eq!(subscribers_of(&registry, &wire), 1);
-    drop(messages);
-    registration.remove();
+    drop(subscription);
     assert_eq!(subscribers_of(&registry, &wire), 0);
     assert!(registry.load().get(&wire).is_none());
+}
+
+/// A `subscribe` cancelled while it awaits pinc drops its registration, and
+/// that takes the subscriber out.
+#[test]
+fn a_registration_dropped_without_its_subscription_leaves_the_registry() {
+    let registry = registry();
+    let wire = wire_topic("station/up").unwrap();
+    let (_messages, _losses, registration) = subscribe(&registry, &wire, 1, None);
+    drop(registration);
+    assert_eq!(subscribers_of(&registry, &wire), 0);
+}
+
+#[test]
+fn closing_the_registry_ends_a_subscription_after_what_it_holds() {
+    let registry = registry();
+    let wire = wire_topic("station/up").unwrap();
+    let (messages, losses, registration) = subscribe(&registry, &wire, 1, None);
+    let mut subscription = ApplicationTopicSubscription {
+        topic: "station/up".into(),
+        messages,
+        losses,
+        registration,
+    };
+    deliver(&registry, &wire, &peer(PUBLISHER), b"m".to_vec());
+    clear(&registry);
+    let received = workers::block_on(p2p::rt::time::timeout(Duration::from_secs(5), async {
+        (subscription.recv().await, subscription.recv().await)
+    }))
+    .expect("test worker")
+    .expect("recv ends once the registry is closed");
+    assert_eq!(
+        received.0.map(|message| message.payload),
+        Some(b"m".to_vec())
+    );
+    assert_eq!(received.1, None);
 }
 
 #[test]

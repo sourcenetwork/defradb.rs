@@ -5,7 +5,7 @@
 //! before a message reaches the subscription. pinc itself drops a message
 //! whose origin this node revoked, so no revocation check is repeated here.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use defra_pinc::PincTransport;
@@ -97,7 +97,8 @@ impl ApplicationTopicSubscription {
         &self.topic
     }
 
-    /// The next message, or `None` when the node's topic registry stops.
+    /// The next message, or `None` once the node has shut down and every
+    /// message delivered before has been taken.
     pub async fn recv(&mut self) -> Option<ApplicationTopicMessage> {
         self.messages.recv().await
     }
@@ -119,12 +120,6 @@ impl ApplicationTopicSubscription {
     }
 }
 
-impl Drop for ApplicationTopicSubscription {
-    fn drop(&mut self) {
-        self.registration.remove();
-    }
-}
-
 struct Subscriber {
     id: u64,
     messages: mpsc::Sender<ApplicationTopicMessage>,
@@ -138,17 +133,23 @@ type Subscribers = RapidHashMap<String, Vec<Arc<Subscriber>>>;
 
 type Registry = Arc<Atom<Subscribers>>;
 
-/// Removes one subscriber from the registry.
+/// One subscriber's place in the registry, removed when this is dropped: with
+/// its subscription, or with a `subscribe` that failed or was cancelled.
 struct Registration {
     registry: Registry,
     wire_topic: String,
     id: u64,
 }
 
-impl Registration {
-    fn remove(&self) {
+impl Drop for Registration {
+    fn drop(&mut self) {
         remove_subscribers(&self.registry, &self.wire_topic, &[self.id]);
     }
+}
+
+/// Drop every subscriber, and with them every sender.
+fn clear(registry: &Registry) {
+    registry.rcu(|_| Subscribers::default());
 }
 
 fn remove_subscribers(registry: &Registry, wire_topic: &str, ids: &[u64]) {
@@ -171,6 +172,7 @@ pub struct ApplicationTopics {
     transport: PincTransport,
     subscribers: Registry,
     next_id: Arc<AtomicU64>,
+    closed: Arc<AtomicBool>,
 }
 
 impl ApplicationTopics {
@@ -179,7 +181,25 @@ impl ApplicationTopics {
             transport,
             subscribers: Arc::new(Atom::new(Subscribers::default())),
             next_id: Arc::new(AtomicU64::new(0)),
+            closed: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Drop every subscriber and refuse new subscriptions, as the node shuts
+    /// down: each subscription's `recv` then returns what it already holds
+    /// and ends with `None`.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        clear(&self.subscribers);
+    }
+
+    fn refuse_closed(&self) -> Result<(), P2PError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(P2PError::Transport(
+                "application topics are closed: the node shut down".to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     /// The largest payload [`Self::publish`] accepts: one pinc topic message.
@@ -217,10 +237,13 @@ impl ApplicationTopics {
             wire_topic: wire_topic.clone(),
             id,
         };
-        if let Err(error) = self.transport.subscribe_raw(wire_topic).await {
-            registration.remove();
-            return Err(P2PError::Transport(error.to_string()));
-        }
+        // A close that ran before the subscriber went in has already emptied
+        // the registry; this one would keep its sender open.
+        self.refuse_closed()?;
+        self.transport
+            .subscribe_raw(wire_topic)
+            .await
+            .map_err(|error| P2PError::Transport(error.to_string()))?;
         Ok(ApplicationTopicSubscription {
             topic: topic.to_owned(),
             messages: receiver,

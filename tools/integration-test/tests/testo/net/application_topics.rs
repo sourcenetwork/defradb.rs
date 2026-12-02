@@ -4,7 +4,7 @@
 //! action with `unsupported op`.
 
 use integration_test::actions::{
-    Actions, ConnectPeers, DenyStreamPeer, NewNode, PublishP2pTopic, ReceiveP2pTopic,
+    Actions, Close, ConnectPeers, DenyStreamPeer, NewNode, PublishP2pTopic, ReceiveP2pTopic,
     SubscribeP2pTopic,
 };
 use integration_test::m;
@@ -295,6 +295,35 @@ fn a_revoked_publishers_later_messages_are_not_delivered() {
             0,
             Some(3_000),
             json!({ "messages": [], "droppedFull": 0, "refusedPublishers": 0 }),
+        ),
+    ]);
+    run(integration_test::scenario_id!(), actions);
+}
+
+/// A subscription the embedder still holds ends when its node shuts down:
+/// the read returns at once, well before its 30 s wait.
+#[test]
+#[mantra_macros::req_test("defra.node.p2p_application_topics")]
+fn a_held_subscription_ends_when_its_node_shuts_down() {
+    let mut actions = three_nodes();
+    actions.push(open("open"));
+    actions.extend(connected());
+    actions.extend([
+        Close {
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        receive(
+            "open",
+            1,
+            Some(30_000),
+            json!({
+                "messages": [],
+                "droppedFull": 0,
+                "refusedPublishers": 0,
+                "ended": true,
+            }),
         ),
     ]);
     run(integration_test::scenario_id!(), actions);

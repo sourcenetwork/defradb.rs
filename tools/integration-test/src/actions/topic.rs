@@ -173,7 +173,9 @@ impl Op for PublishP2pTopic {
 /// by its test node. With `count` 0 it waits the whole time and answers what
 /// arrived. With `untilDroppedFull`, it first reads nothing until the
 /// subscription has dropped that many messages for being full (or the wait
-/// ends), then takes what the subscription holds.
+/// ends), then takes what the subscription holds. When the subscription ends
+/// (its node shut down), the read stops and the answer also carries
+/// `"ended": true`. The subscription can be read after its node closed.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceiveP2pTopic {
@@ -210,7 +212,10 @@ impl Op for ReceiveP2pTopic {
 
     fn run(&self, state: &State) -> Result<Value, Failure> {
         self.common.plain(Self::name())?;
-        in_process(state, self.common.node(), Self::name())?;
+        // A closed node keeps no slot, but its subscription is still read.
+        if state.node(self.common.node()).is_ok() {
+            in_process(state, self.common.node(), Self::name())?;
+        }
         let names = self
             .nodes
             .iter()
@@ -220,6 +225,7 @@ impl Op for ReceiveP2pTopic {
         state.topics.with(&self.name, |subscription| {
             let deadline = std::time::Instant::now() + wait;
             let mut messages = Vec::new();
+            let mut ended = false;
             if let Some(dropped) = self.until_dropped_full {
                 while subscription.dropped_full() < dropped && std::time::Instant::now() < deadline
                 {
@@ -238,10 +244,14 @@ impl Op for ReceiveP2pTopic {
                 }
                 match state.block_on(workers::timeout(left, subscription.recv())) {
                     Ok(Some(message)) => messages.push(message),
-                    Ok(None) | Err(_) => break,
+                    Ok(None) => {
+                        ended = true;
+                        break;
+                    }
+                    Err(_) => break,
                 }
             }
-            json!({
+            let mut answer = json!({
                 "messages": messages
                     .iter()
                     .map(|message| json!({
@@ -255,7 +265,11 @@ impl Op for ReceiveP2pTopic {
                     .collect::<Vec<_>>(),
                 "droppedFull": subscription.dropped_full(),
                 "refusedPublishers": subscription.refused_publishers(),
-            })
+            });
+            if ended {
+                answer["ended"] = json!(true);
+            }
+            answer
         })
     }
 }

@@ -634,7 +634,9 @@ impl Node {
     /// DefraDB document, collection and KMS topic. Each delivered message
     /// names the pinc identity that published it. A message from a peer the
     /// allow-list does not name is dropped on this node and counted
-    /// ([`P2pTopicSubscription::refused_publishers`]).
+    /// ([`P2pTopicSubscription::refused_publishers`]). Once the node shuts
+    /// down, the subscription's `recv` returns what it already holds and then
+    /// `None`, and a new subscription is refused.
     #[cfg(feature = "p2p")]
     pub async fn subscribe_p2p_topic(
         &self,
@@ -926,6 +928,11 @@ impl Node {
         #[cfg(feature = "managed-p2p")]
         if let Some(p2p) = &self.p2p {
             p2p.stop_transport().await;
+        }
+        // An embedder may still hold a subscription: its `recv` ends now.
+        #[cfg(feature = "p2p")]
+        if let Some(topics) = &self.application_topics {
+            topics.close();
         }
 
         // No request and no peer asks for an access decision any more, and
