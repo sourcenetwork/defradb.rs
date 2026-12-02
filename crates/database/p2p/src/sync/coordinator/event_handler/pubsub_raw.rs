@@ -1,5 +1,5 @@
 //! Dispatcher for [`TransportEvent::GossipRawMessage`] that routes the KMS
-//! encryption topic to the KMS transport and pubsub_rpc gossipsub payloads to
+//! encryption topic to the KMS transport and pubsub_rpc topic payloads to
 //! the appropriate `TopicHandler`.
 
 use blockstore::Blockstore;

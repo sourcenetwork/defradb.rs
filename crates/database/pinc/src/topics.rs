@@ -6,7 +6,7 @@
 //! So the origin of a message is authenticated whichever hub carried it, and
 //! it is the peer that holds the blocks a head hint names.
 //!
-//! What the sync engine expects of gossip (gossipsub's behaviour) that a hub
+//! What the sync engine expects of gossip (Go's gossipsub behaviour) that a hub
 //! does not do by itself, and how this file matches it:
 //!
 //! - **JOINED and LEFT.** pinc reports a topic's members this endpoint has a
@@ -65,8 +65,9 @@ const JOIN_WAIT: Duration = Duration::from_secs(12);
 /// `fanout_ttl`.
 pub(super) const FANOUT_TTL: Duration = Duration::from_secs(60);
 
-/// The most topics held for publishes at once: half of pinc's default topic
-/// limit (`Limits::topics`, 128), the rest left to the engine's subscriptions.
+/// The most topics held for publishes at once, so that publish holds take a
+/// small share of the endpoint's topic room (`hub::limits`, 4096 topics) and
+/// the rest is left to the engine's subscriptions.
 const MAX_FANOUT: usize = 64;
 
 /// The publishes that failed where no caller hears of it: a waiting publish
@@ -547,7 +548,6 @@ fn record_decode_failure(origin: &PeerId, topic: &str, payload: &[u8], error: &s
     let info = PushLogBroadcast::inspect_gossip_payload(payload);
     let count =
         p2p::sync::record_gossip_decode_failure_sample(p2p::sync::GossipDecodeFailureSample {
-            transport: p2p::sync::GossipTransport::Pinc,
             peer_id: origin.to_string(),
             topic: topic.to_owned(),
             message_size: payload.len(),

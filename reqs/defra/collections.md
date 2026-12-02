@@ -481,6 +481,20 @@ A build, refresh or bootstrap error leaves the previous definitions and caches i
 
 Refresh action records are visible outside the caller transaction. A refresh reports IN_PROGRESS while building a view, clears its record on success, and retains an error (including `collection not found`) when that view fails. Discarding the caller transaction rolls back cache changes and leaves the action outcome intact. If autocommit cannot register every selected action, no new action records are published. An autocommit AddView registers one refresh action per materialized view across all attempts and publishes COMPLETED once the view and its cache commit. A terminal failure after registration retains an ERRORED action without publishing COMPLETED.
 
+# `defra.view.refresh.atomic_cache`: Replace a materialized cache atomically
+
+- **Scenarios:** ["view::simple::refresh_atomic::failed_refresh_preserves_previous_rows", "view::simple::refresh_atomic::refresh_replaces_previous_rows"]
+
+A materialized view continues serving its previous rows until a refresh
+publishes the complete replacement. A smaller result removes obsolete rows,
+and a result with no rows empties the cache. If the source
+collection `ReceiptSource` has been removed, refresh fails with `failed to execute view query: collection not found: ReceiptSource`
+and leaves the previous rows visible.
+
+Concurrent refreshes can evaluate different source snapshots. An older
+evaluation can still publish after a newer one, including when its cache write
+retries. Preserving source snapshot order at publication is follow-up work.
+
 # `defra.wasm.collection_objects`: The wasm client returns Go-shaped collection version objects
 
 - **Parents:** ["go.collection_version"]
@@ -488,3 +502,18 @@ Refresh action records are visible outside the caller transaction. A refresh rep
 - **Scope:** "wasm client only; this requirement is exempt from testo because no testo client runs the published browser client, and the serializer and real JavaScript object are checked by crate tests"
 
 The browser client's `getCollections()` returns data-only `client.CollectionVersion` objects with the JavaScript shape Go produces by `json.Marshal` on the untagged struct. This is deliberately different from Go's `getCollections()`, which returns collection handles with methods. The wasm client returns the same version-object shape Go uses in `addCollection` and `version` responses. Its keys are, in this order: `Name`, `VersionID`, `CollectionID`, `CollectionSet`, `Query`, `PreviousVersion`, `Fields`, `Indexes`, `EncryptedIndexes`, `Policy`, `IsActive`, `IsMaterialized`, `IsBranchable`, `IsEmbeddedOnly`, `IsPlaceholder`, `VectorEmbeddings`, and no others. An unset `CollectionSet`, `Query`, `PreviousVersion` or `Policy` is `null`, never missing or `undefined`. Each entry of `Fields` has the keys `FieldID`, `Name`, `Kind`, `Typ`, `RelationName`, `IsPrimary`, `DefaultValue`, `Size`, in that order. `Kind` is the scalar kind's number (`Int` is `4`, `String` is `11`, `[Float32!]` is `9`) or, for a relation, `{"Array": false, "CollectionID": "<id>"}` or `{"RelativeID": "<id>", "Array": true}`. `Typ` is the CRDT type's number (`0` none, `1` lww, `4` pncounter, `5` pcounter), not its name. `RelationName` and `DefaultValue` are `null` when unset. Integer defaults use JavaScript Number with the same rounding as parsing the Go JSON response, including integers outside the safe-integer range. Each entry of `Indexes` is `{Name, ID, Fields, Kind, KindDescription, Unique}`, with `Kind` `0` and `KindDescription` `{Unique}` for an ordered index, and `Kind` `1` and `KindDescription` `{Fields, Algorithm, Metric, Dimensions}` plus the selected algorithm's `HNSW`, `IVFPQ`, `IVFFLAT`, `SSG` or `DISKANN` block for a vector index. Unselected algorithm blocks are absent, and `Fields` there is the list of field names. `Policy` is `{ID, ResourceName}`, `CollectionSet` `{CollectionSetID, RelativeID}`, `PreviousVersion` `{SourceCollectionID, Transform}`, `Query` `{Query, Transform}`, each `Transform` `null` when unset. A wasm client is not a testo client, so the shape is checked by the crate's native unit tests over the serializer and a browser test over the JavaScript object.
+
+# `go.collection.truncate.actions`: Truncate in the actions list
+
+- **Parents:** ["go.collection.truncate"]
+- **Scenarios:** ["collection.truncate.list_actions.truncate_collection_list_action_does_not_list_completed_truncates", "collection.truncate.list_actions.truncate_collection_list_action_lists_uncompleted_truncates"]
+
+`ListActions` shows a truncate with status 1 and its collection ID after its action record is written and before the truncate completes and no longer lists it once complete.
+
+# `go.collection.refresh_actions`: View refresh in the actions list
+
+- **Parents:** ["go.collection"]
+- **Scenarios:** ["collection.refresh.list_actions.refresh_collection_list_action_does_not_list_completed_refreshes", "collection.refresh.list_actions.refresh_collection_list_action_lists_uncompleted_refresh", "collection.refresh.list_actions.refresh_collection_list_action_records_error_against_refresh_action"]
+- **Scope:** "the uncompleted and failed refresh tests run only with materialized views"
+
+`ListActions` shows a materialized view refresh with status 1 and its collection ID after its action record is written and before the refresh completes, records a failed refresh with its error (`collection not found`) and no longer lists completed refreshes.

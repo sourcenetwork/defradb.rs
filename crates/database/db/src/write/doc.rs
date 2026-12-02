@@ -210,7 +210,7 @@ impl<S: Store + 'static> DbDocMutator<S> {
         doc_block: Bytes,
         document_json: Option<serde_json::Value>,
         collection_block: Option<(Cid, Bytes)>,
-        creator_did: Option<String>,
+        context: &RequestContext,
     ) -> query::error::Result<()> {
         let txn = &*self.shared_txn()?;
         register_update_event_callback(
@@ -225,8 +225,9 @@ impl<S: Store + 'static> DbDocMutator<S> {
             doc_block,
             document_json,
             collection_block,
-            creator_did,
+            context.creator().map(str::to_owned),
             None,
+            context.origin().map(str::to_owned),
         )
         .map_err(|e| {
             query::error::QueryError::execution(format!(
@@ -420,7 +421,7 @@ impl<S: Store + 'static> DocMutator for DbDocMutator<S> {
             created.block.clone(),
             document_json,
             created.collection_block,
-            context.creator().map(str::to_owned),
+            context,
         )
         .await?;
         let derived = {
@@ -598,7 +599,7 @@ impl<S: Store + 'static> DocMutator for DbDocMutator<S> {
                 doc_block.clone(),
                 document_json,
                 col_block_data,
-                context.creator().map(str::to_owned),
+                context,
             )
             .await?;
         }
@@ -760,7 +761,7 @@ impl<S: Store + 'static> DocMutator for DbDocMutator<S> {
             doc_block,
             pre_delete_document_json.clone(),
             col_block_data,
-            context.creator().map(str::to_owned),
+            context,
         )
         .await?;
         {

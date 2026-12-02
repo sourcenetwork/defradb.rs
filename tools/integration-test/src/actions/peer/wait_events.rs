@@ -36,6 +36,11 @@ pub struct WaitForPeersEvents {
     /// two connect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peers_learned: Option<Vec<String>>,
+    /// Wait until the initial replay this node sends to the named node, its
+    /// replicator, finished (`ReplicatorCompleted`). Recording must start
+    /// before the replicator is added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replicator_completed: Option<String>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -85,6 +90,17 @@ impl Op for WaitForPeersEvents {
             let events = node.events().map_err(Failure::operation)?;
             state
                 .block_on(events.disconnected(wanted, deadline))
+                .map_err(Failure::operation)?;
+            return Ok(json!({}));
+        }
+        if let Some(target) = &self.replicator_completed {
+            let addresses = addresses_of(state, &[target.as_str()])?;
+            let address = addresses.first().ok_or_else(|| {
+                Failure::operation(format!("{target} has no address to name it by"))
+            })?;
+            let events = node.events().map_err(Failure::operation)?;
+            state
+                .block_on(events.replicator_completed(peer_id(address), deadline))
                 .map_err(Failure::operation)?;
             return Ok(json!({}));
         }

@@ -201,16 +201,14 @@ jobs:
             // A pull request runs testo through the in-process client, plain and
             // with every field indexed (the secondary-index multiplier), so a green
             // pull request has run the scenarios; the queue runs every client.
-            const testoClients = ['in-process', 'in-process-secondary-index', ...['rust-http', 'go-http', 'cli', 'legacy']
+            const indexedClient = 'in-process-secondary-index';
+            const testoClients = ['in-process', indexedClient, ...['rust-http', 'go-http', 'cli', 'legacy']
               .filter((client) => want(`testo-${client}`))];
             core.setOutput('testo_clients', testoClients.join(','));
             core.setOutput('testo_matrix', JSON.stringify({
-              include: testoClients.map((client) => ({
-                client,
-                defra_client: client === 'in-process-secondary-index' ? 'in-process' : client,
-                multipliers: client === 'in-process-secondary-index' ? 'secondary-index' : '',
-                shard: 1,
-              })),
+              include: testoClients.map((client) => client === indexedClient
+                ? { client, defra_client: 'in-process', multipliers: 'secondary-index', shard: 1 }
+                : { client, defra_client: client, multipliers: '', shard: 1 }),
             }));
 
             const suites = [
@@ -244,6 +242,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+      - uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: 1.3.6
+      - run: bun test ./.github/scripts/testo-ci.test.ts
       - run: cargo fmt --all -- --check
       - run: .github/scripts/install-linux-ci-deps.sh
       - uses: mozilla-actions/sccache-action@v0.0.11
@@ -476,8 +478,16 @@ jobs:
         with:
           path: ~/.cache/defra-harness
           key: go-defradb-${{ runner.os }}-${{ hashFiles('crates/foundation/defra-version/src/lib.rs') }}
+      - name: Restore Go action-gate executable
+        id: go-action-gate
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            target/go/defradb-action-gate
+            target/go/defradb-action-gate.stamp
+          key: go-action-gate-${{ runner.os }}-${{ hashFiles('crates/foundation/defra-version/src/lib.rs', 'tools/integration-test/go-action-gate/*') }}
       - name: Install Go toolchain
-        if: steps.go-defradb.outputs.cache-hit != 'true'
+        if: steps.go-defradb.outputs.cache-hit != 'true' || steps.go-action-gate.outputs.cache-hit != 'true'
         uses: actions/setup-go@v7
         with:
           # The pinned GO_COMPAT_COMMIT declares `go 1.26.10`, so an older
@@ -491,6 +501,8 @@ jobs:
           just setup-go-defradb
           echo "dir=$(just --evaluate go_defradb_dir)" >> "$GITHUB_OUTPUT"
           echo "pin=$(just --evaluate go_defradb_pin)" >> "$GITHUB_OUTPUT"
+      - name: Prepare Go action-gate executable
+        run: just setup-go-action-gate
       - name: Save Go DefraDB
         if: env.SAVE_CACHE == 'true' && steps.go-defradb.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
@@ -501,6 +513,19 @@ jobs:
         with:
           name: go-defradb
           path: ${{ steps.prepare.outputs.dir }}/defradb
+          retention-days: 1
+      - name: Save Go action-gate executable
+        if: env.SAVE_CACHE == 'true' && steps.go-action-gate.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            target/go/defradb-action-gate
+            target/go/defradb-action-gate.stamp
+          key: ${{ steps.go-action-gate.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: go-action-gate
+          path: target/go/defradb-action-gate
           retention-days: 1
 
   build-binaries:
@@ -579,7 +604,7 @@ jobs:
           cargo nextest run --cargo-profile super-dev -p cli --features embedded-vera --test embedded_vera --test embedded_vera_config
       - if: matrix.group == 'vera'
         run: |
-          cargo nextest run --cargo-profile super-dev -p vera-embedded --features node --test hosted_node --test node_placement
+          cargo nextest run --cargo-profile super-dev -p vera-embedded --features node --lib --test hosted_node --test node_placement
           cargo nextest run --cargo-profile super-dev -p defra-node --features embedded-vera,http --test embedded_vera
           # The create gate scenario runs on an in-process Vera node and needs no verad and no
           # CLI binary, so the nextest setup scripts are told not to build them.
@@ -966,6 +991,11 @@ jobs:
         with:
           name: go-defradb
           path: target/go
+      - uses: actions/download-artifact@v8
+        if: matrix.client == 'go-http'
+        with:
+          name: go-action-gate
+          path: target/go
       - name: Build the lens modules
         # A stray CARGO_TARGET_DIR keeps --target-dir honest (#2350): without
         # the flag the modules land there and the lens tests can't find them.
@@ -975,7 +1005,7 @@ jobs:
       - name: Pick the tests
         env:
           CLIENT: ${{ matrix.client }}
-          DEFRA_CLIENT_NAME: ${{ matrix.defra_client || matrix.client }}
+          DEFRA_CLIENT_NAME: ${{ matrix.defra_client }}
           PIN: ${{ needs.go-defradb.outputs.pin }}
         run: |
           chmod +x target/ci/defradb
@@ -989,6 +1019,8 @@ jobs:
           else
             echo "DEFRA_CLIENT=$DEFRA_CLIENT_NAME" >> "$GITHUB_ENV"
             if [ "$CLIENT" = go-http ]; then
+              chmod +x target/go/defradb-action-gate
+              echo "DEFRA_GO_ACTION_GATE_BINARY=$PWD/target/go/defradb-action-gate" >> "$GITHUB_ENV"
               echo "FILTER=($TESTO_FILTER) $GO_HTTP_FILTER" >> "$GITHUB_ENV"
             else
               echo "FILTER=$TESTO_FILTER" >> "$GITHUB_ENV"

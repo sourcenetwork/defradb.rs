@@ -122,3 +122,45 @@ async fn the_refusal_reports_the_count_that_went_over() {
     assert_eq!(refused, TooMany::WithChunks { count: 6, max: 3 });
     assert_eq!(refused.count(), 6);
 }
+
+#[nuclei::test]
+async fn the_first_page_carries_every_requested_document() {
+    let requested = vec!["zbook".to_string(), "abook".to_string()];
+    let page = page_with_followers(&Followers::default(), &requested, false, None, 2).await;
+    assert_eq!(page.doc_ids, requested);
+    assert!(page.next_followers_only);
+}
+
+#[nuclei::test]
+async fn a_parent_with_many_followers_pages_until_every_document_arrives_once() {
+    let requested = vec!["book".to_string()];
+    let mut seen = Vec::new();
+    let mut start_after = None;
+    let mut followers_only = false;
+    loop {
+        let page = page_with_followers(
+            &Followers::default(),
+            &requested,
+            followers_only,
+            start_after.as_deref(),
+            2,
+        )
+        .await;
+        seen.extend(page.doc_ids);
+        if page.next_followers_only {
+            followers_only = true;
+            start_after = None;
+            continue;
+        }
+        match page.next_after {
+            Some(next) => start_after = Some(next),
+            None => break,
+        }
+    }
+    seen.sort_unstable();
+    let mut expected: Vec<_> = std::iter::once("book".to_string())
+        .chain((0..5).map(|i| format!("chunk{i}")))
+        .collect();
+    expected.sort_unstable();
+    assert_eq!(seen, expected);
+}

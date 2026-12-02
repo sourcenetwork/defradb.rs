@@ -6,17 +6,17 @@
 use crate::database::action::ActionExecutionLease;
 use crate::error::{Error, Result};
 use crate::txn::LentTxn;
-use datastore::NamespaceView;
 #[cfg(not(target_arch = "wasm32"))]
 use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 use schema::CollectionSelector;
 use schema::CollectionVersion;
 use std::sync::Arc;
 use std::time::Duration;
-use storage::corekv::{IterOptions, Key, Store};
-use storage::keys::datastore::ViewCacheKey;
+use storage::corekv::Store;
 #[cfg(not(target_arch = "wasm32"))]
 use web_time::Instant;
+
+use super::cache_replace::replace_cache_rows;
 
 /// Whether this collection version is a view whose cache can be rebuilt.
 ///
@@ -98,26 +98,11 @@ fn legacy_downsample_refresh_interval(raw: &str) -> Option<Duration> {
     Some(Duration::from_secs(secs))
 }
 
-/// Delete all keys matching a prefix from a namespace view.
-async fn delete_prefix(store: &NamespaceView, prefix: Vec<u8>) -> Result<()> {
-    let opts = IterOptions::new().with_prefix(prefix).with_validation(true);
-    let mut iter = store.iterator(opts).await.map_err(Error::Storage)?;
-    let mut keys_to_delete = Vec::new();
-    while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
-        keys_to_delete.push(pair.key.to_vec());
-    }
-    iter.close().await.map_err(Error::Storage)?;
-    for key in keys_to_delete {
-        store.delete(&key).await.map_err(Error::Storage)?;
-    }
-    Ok(())
-}
-
 impl<S: Store> crate::database::DB<S> {
     /// Refresh all materialized views matching the options.
     ///
-    /// Clears and rebuilds the view cache for each materialized view the
-    /// options select. Without options, every materialized view is refreshed.
+    /// Replaces the view cache of each materialized view the options select
+    /// with its source query's current rows, in one transaction. Without options, every materialized view is refreshed.
     pub async fn refresh_views(self: &Arc<Self>, options: CollectionSelector) -> Result<()>
     where
         S: 'static,
@@ -222,6 +207,11 @@ impl<S: Store> crate::database::DB<S> {
         for action in &actions {
             self.publish_started_action(action);
         }
+        if let Some(gate) = &self.options().action_start_gate {
+            for action in &actions {
+                gate.enter(action.collection_id(), action.action()).await;
+            }
+        }
         Ok(actions)
     }
 
@@ -240,7 +230,7 @@ impl<S: Store> crate::database::DB<S> {
             .into_iter()
             .filter(|view| claimed.iter().any(|id| id == &view.collection_id))
         {
-            self.replace_view_cache(txn, view, &collections, lenses.clone())
+            self.build_view_cache(txn, view, &collections, lenses.clone())
                 .await?;
         }
         Ok(())
@@ -263,7 +253,7 @@ impl<S: Store> crate::database::DB<S> {
                 .register_action(&view.collection_id, crate::Action::REFRESH_DATASTORE)
                 .await?;
             match self
-                .replace_view_cache(txn, view, &collections, lenses.clone())
+                .build_view_cache(txn, view, &collections, lenses.clone())
                 .await
             {
                 Ok(()) => self.complete_action(action).await?,
@@ -288,24 +278,6 @@ impl<S: Store> crate::database::DB<S> {
             collections.retain(|collection| collection.is_active);
         }
         Ok(collections)
-    }
-
-    async fn replace_view_cache(
-        &self,
-        txn: &LentTxn<S>,
-        view: &CollectionVersion,
-        collections: &[CollectionVersion],
-        lenses: Arc<dyn lens::TransformStore>,
-    ) -> Result<()>
-    where
-        S: 'static,
-    {
-        delete_prefix(
-            &txn.datastore()?,
-            ViewCacheKey::collection_prefix(view.root_id),
-        )
-        .await?;
-        self.build_view_cache(txn, view, collections, lenses).await
     }
 
     /// Return all active downsampled materialized views with their refresh interval.
@@ -418,7 +390,8 @@ impl<S: Store> crate::database::DB<S> {
 
     /// Build the view cache for a materialized view.
     ///
-    /// This executes the view's underlying query and stores the results in the cache.
+    /// This executes the view's underlying query and replaces the cached rows
+    /// with its results in `txn`, so a failing query leaves the previous rows.
     /// We temporarily set is_materialized=false to execute the live query.
     async fn build_view_cache(
         &self,
@@ -468,19 +441,24 @@ impl<S: Store> crate::database::DB<S> {
             .await
             .map_err(|e| Error::Other(format!("failed to execute view query: {}", e)))?;
 
-        let datastore = txn.datastore()?;
-        if let Some(items) = results.get(&collection.name).and_then(|v| v.as_array()) {
-            for (idx, item) in items.iter().enumerate() {
-                let key = ViewCacheKey::new(collection.root_id, idx as u64);
-                let value = serde_json::to_vec(item)
-                    .map_err(|e| Error::Other(format!("failed to serialize view item: {}", e)))?;
-                datastore
-                    .set(&key.bytes(), &value)
-                    .await
-                    .map_err(Error::Storage)?;
-            }
-        }
-        Ok(())
+        let rows: Vec<Vec<u8>> = results
+            .get(&collection.name)
+            .and_then(|value| value.as_array())
+            .ok_or_else(|| {
+                Error::Other(format!(
+                    "invalid view query result: expected rows for {}",
+                    collection.name
+                ))
+            })?
+            .iter()
+            .map(serde_json::to_vec)
+            .collect::<serde_json::Result<_>>()
+            .map_err(|error| Error::Other(format!("failed to serialize view item: {error}")))?;
+        drop(results);
+
+        replace_cache_rows(&txn.datastore()?, collection.root_id, &rows)
+            .await
+            .map_err(Error::Storage)
     }
 
     /// Get all active collections as CollectionVersion objects (internal helper).

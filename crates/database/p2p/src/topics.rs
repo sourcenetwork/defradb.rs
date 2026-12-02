@@ -1,4 +1,4 @@
-//! GossipSub topic definitions for DefraDB.
+//! Pubsub topic definitions for DefraDB.
 //!
 //! Topics follow Go implementation naming conventions:
 //! - `doc-sync`: General document synchronization (pubsub-RPC, #828)
@@ -18,7 +18,7 @@ pub const SYNC_BRANCHABLE_TOPIC: &str = "sync-branchable";
 /// Well-known topic for encryption key exchange.
 pub const ENCRYPTION_TOPIC: &str = "encryption";
 
-/// Topic type for GossipSub subscriptions.
+/// Topic type for pubsub subscriptions.
 ///
 /// DefraDB uses several types of topics for different purposes:
 /// - Fixed topics like `doc-sync` and `encryption` for system-wide operations
