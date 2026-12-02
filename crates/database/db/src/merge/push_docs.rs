@@ -472,20 +472,32 @@ where
                             drop(doc_systemstore);
                             drop(doc_datastore);
                             drop(doc_txn);
-                            if let Some(marker_generation) = marker_generation {
-                                peerstore
-                                    .complete_retry_scope(
-                                        peer_id.as_str(),
-                                        doc_id,
-                                        collection.collection_id(),
-                                        false,
-                                        marker_generation,
-                                        &[],
-                                    )
-                                    .await
-                                    .map_err(|error| {
-                                        format!("failed to clear filtered retry marker: {error}")
-                                    })?;
+                            let Some(marker_generation) = marker_generation else {
+                                continue 'documents;
+                            };
+                            // A marker that cannot be cleared stays with the
+                            // retry sweep, which applies the filter again; the
+                            // replay goes on with the rest.
+                            if let Err(error) = peerstore
+                                .complete_retry_scope(
+                                    peer_id.as_str(),
+                                    doc_id,
+                                    collection.collection_id(),
+                                    false,
+                                    marker_generation,
+                                    &[],
+                                )
+                                .await
+                            {
+                                failures.insert(
+                                    (col_name.clone(), doc_id.clone()),
+                                    format!("failed to clear filtered retry marker: {error}"),
+                                );
+                                owned_replay_failures.push(OwnedReplayDocumentFailure {
+                                    doc_id: doc_id.clone(),
+                                    collection_id: collection.collection_id().to_string(),
+                                    marker_generation,
+                                });
                             }
                             continue 'documents;
                         }
