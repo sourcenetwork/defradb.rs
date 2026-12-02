@@ -641,3 +641,19 @@ With an author's articles about music (`x`), rivers, and rivers and engines (`ha
 - **Scenarios:** ["chunk::rank_nested::a_nested_ranking_takes_a_filter_an_order_and_a_limit"]
 
 With the same articles, `articles(filter: {title: {_ne: "rivers"}}, order: {_alias: {sim: DESC}}, limit: 1)` returns `half`, with similarity 0.7071. Under `@explain`, the nested select shows the filter the query wrote.
+# `defra.chunk.rank.grouped`: Rank books and their passages together
+
+- **Parents:** ["defra.chunk.rank"]
+- **Scenarios:** ["chunk::rank_grouped::grouped_similarity_limits_books_and_passages", "chunk::rank_grouped::grouped_similarity_breaks_ties_by_document_ids"]
+
+On a generated chunk collection, `groupBy: [_sourceID]` with a positive outer
+`limit` and a single `GROUP` selection with its own positive `limit` and
+`order: {_alias: {score: DESC}}` returns books ordered by their best visible,
+live passage when the outer order and both offsets are omitted. The inner score
+alias names a `SIMILARITY` selection on the chunk vector. Each book returns up to the inner
+limit of scored passages, best first. Ties between books use ascending source
+document ID. Ties between passages in one book use ascending chunk document ID.
+Books with no scored passages are omitted. Both limits apply even when one book
+has enough passages to fill the entire result by itself.
+The exact scan reads all visible chunks twice: once to select the books and
+once to fill their passages.

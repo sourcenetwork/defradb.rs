@@ -6,6 +6,7 @@ mod chunk_scope;
 mod cursor;
 mod filter_prep;
 mod groupby;
+mod grouped_similarity;
 mod index_methods;
 mod ordering_only;
 mod scan_setup;
@@ -346,6 +347,10 @@ impl Planner {
                 return self.build_cached_view_plan(select, &collection);
             }
             return self.build_view_plan(select, &collection, query_source);
+        }
+
+        if let Some(plan) = self.plan_grouped_similarity(select, &collection)? {
+            return Ok(plan);
         }
 
         // Build scan setup: mappings, join flags, ordering-only fields
