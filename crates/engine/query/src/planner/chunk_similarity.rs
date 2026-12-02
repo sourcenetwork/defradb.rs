@@ -89,10 +89,7 @@ impl Planner {
         collection: &CollectionVersion,
         mapping: &DocumentMapping,
     ) -> Result<Option<Box<dyn PlanNode>>> {
-        let Some(similarity) = select.fields.iter().find_map(|field| match field {
-            Requestable::Similarity(similarity) => Some(similarity),
-            _ => None,
-        }) else {
+        let Some(similarity) = routed_similarity(select) else {
             return Ok(None);
         };
         let Some(target) = self.chunk_target(collection, similarity) else {
@@ -151,6 +148,14 @@ impl Planner {
         }
         Ok(plan)
     }
+}
+
+/// The similarity a routed select ranks by, the only one it has.
+pub(super) fn routed_similarity(select: &Select) -> Option<&Similarity> {
+    select.fields.iter().find_map(|field| match field {
+        Requestable::Similarity(similarity) => Some(similarity),
+        _ => None,
+    })
 }
 
 /// Where `similarity`'s score goes in a row.
