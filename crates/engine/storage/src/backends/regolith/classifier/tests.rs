@@ -80,6 +80,9 @@ fn every_other_family_has_its_declared_class() {
         b"d/elog/row/00000000000000000001",
         b"/elog/head",
         b"/elog/row/00000000000000000001",
+        b"d/elog/retry/3/head",
+        b"d/elog/retry/3/row/00000000000000000001",
+        b"/elog/retry/3/head",
     ] {
         assert_eq!(class(key), KeyClass::Log, "{key:?}");
     }

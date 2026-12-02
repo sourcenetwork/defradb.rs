@@ -76,6 +76,10 @@ pub struct NewNode {
     /// many milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_timeout_ms: Option<u64>,
+    /// A Rust node that refuses async embedding writes once this many
+    /// deferred embeddings wait for the provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub async_embedding_cap: Option<usize>,
     /// A node in a process of its own, which `Kill` and `CrashCommit` end:
     /// a plain Rust node under rust-http and cli, Go's node under go-http.
     /// It keeps its data in `databaseDir`, which it needs.
@@ -205,6 +209,7 @@ impl Op for NewNode {
         probe.commit_gate = false;
         probe.commit_timeout_ms = None;
         probe.max_txn_retries = None;
+        probe.async_embedding_cap = None;
         probe.own_process = false;
         probe.write_validator = None;
         if probe != Self::default() {
@@ -230,6 +235,13 @@ impl Op for NewNode {
             return Err(Failure::unsupported(format!(
                 "{} arguments commitGate and commitTimeoutMs under {:?}: they need a Rust \
                  node's HTTP server in this process",
+                Self::name(),
+                state.client_type()
+            )));
+        }
+        if self.async_embedding_cap.is_some() && state.client_type() == ClientType::GoHttp {
+            return Err(Failure::unsupported(format!(
+                "{} argument asyncEmbeddingCap under {:?}: Go has no async embeddings",
                 Self::name(),
                 state.client_type()
             )));
@@ -317,6 +329,7 @@ impl Op for NewNode {
                 .then(crate::commit_gate::TestCommitGate::default)
                 .map(Arc::new),
             commit_timeout: self.commit_timeout_ms.map(Duration::from_millis),
+            async_embedding_cap: self.async_embedding_cap,
             max_txn_retries,
             vera: Self::shared_vera(state)?,
             own_process: self.own_process,

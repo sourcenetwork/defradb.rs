@@ -99,6 +99,7 @@ where
         replication_filter,
         index_build_gate,
         backfill_batch_docs,
+        async_embedding_cap,
         commit_gate,
     } = config;
     let introspection_cache = introspection_cache.unwrap_or(true);
@@ -183,6 +184,9 @@ where
     }
     if let Some(docs) = backfill_batch_docs {
         db_options = db_options.with_backfill_batch_docs(docs);
+    }
+    if let Some(cap) = async_embedding_cap {
+        db_options = db_options.with_async_embedding_cap(cap);
     }
     if let Some(gate) = commit_gate {
         db_options = db_options.with_commit_gate(gate.0);

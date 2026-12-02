@@ -358,6 +358,13 @@ impl NodeBuilder {
         self
     }
 
+    /// Refuses new async embedding writes once `cap` deferred embeddings
+    /// wait for the provider.
+    pub fn with_async_embedding_cap(mut self, cap: usize) -> Self {
+        self.config.async_embedding_cap = Some(cap.max(1));
+        self
+    }
+
     /// Hold every explicit transaction commit at `gate` before it is handed
     /// to its owner, so a test can prove a commit whose HTTP answer passed its
     /// bound still lands.

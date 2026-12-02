@@ -7,6 +7,7 @@ mod add {
         mod pncounter;
     }
     mod embeddings {
+        mod async_backlog;
         mod asynchronous;
         mod embedding;
     }

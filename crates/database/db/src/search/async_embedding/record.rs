@@ -19,6 +19,13 @@ pub(crate) struct PendingEmbedding {
     pub creator: Option<String>,
     pub encrypt_doc: bool,
     pub encrypt_fields: Vec<String>,
+    /// How many times the provider or the write failed this record.
+    #[serde(default)]
+    pub failures: u32,
+    /// When, on the drain's clock in microseconds, the record may be asked
+    /// again. Zero for a record no attempt failed yet.
+    #[serde(default)]
+    pub not_before_micros: u64,
 }
 
 #[derive(Serialize)]
@@ -86,6 +93,8 @@ mod tests {
             creator: Some("did:key:one".into()),
             encrypt_doc: true,
             encrypt_fields: vec!["name".into()],
+            failures: 3,
+            not_before_micros: 7_000_000,
         };
 
         let decoded = PendingEmbedding::decode(&record.encode().unwrap()).unwrap();
@@ -100,5 +109,7 @@ mod tests {
         assert_eq!(decoded.creator, record.creator);
         assert_eq!(decoded.encrypt_doc, record.encrypt_doc);
         assert_eq!(decoded.encrypt_fields, record.encrypt_fields);
+        assert_eq!(decoded.failures, record.failures);
+        assert_eq!(decoded.not_before_micros, record.not_before_micros);
     }
 }

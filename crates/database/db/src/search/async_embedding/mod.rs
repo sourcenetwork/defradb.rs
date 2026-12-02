@@ -1,10 +1,12 @@
 //! Embeddings a committed write defers until the provider answers.
 
+mod backlog;
 mod drain;
 mod record;
 mod requests;
 mod task;
 
+pub use backlog::{EmbeddingBacklog, DEFAULT_PENDING_EMBEDDING_CAP};
 pub(crate) use drain::drain_pending;
 pub(crate) use requests::EmbeddingRequests;
 #[cfg(target_arch = "wasm32")]
@@ -28,7 +30,8 @@ use record::PendingEmbedding;
 
 /// Append every embedding this write deferred, then wake the drain once the
 /// write commits. A provider that never answers therefore cannot fail or
-/// delay the document write.
+/// delay the document write; once the backlog it leaves reaches the cap, new
+/// async writes are refused until the drain catches up.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn owe_pending<S>(
     db: &DB<S>,
@@ -51,7 +54,7 @@ where
         .ok_or_else(|| query::error::QueryError::execution("embedding queue write has no DocID"))?
         .to_string();
     let config = db.options().embedding_config();
-    let mut appended = false;
+    let mut owed = Vec::new();
     for embedding in &collection.schema().vector_embeddings {
         if is_create {
             if doc
@@ -102,26 +105,57 @@ where
                 .encryption()
                 .map(|config| config.encrypt_fields.clone())
                 .unwrap_or_default(),
+            failures: 0,
+            not_before_micros: 0,
         };
+        owed.push(
+            pending
+                .encode()
+                .map_err(|error| query::error::QueryError::execution(error.to_string()))?,
+        );
+    }
+    if owed.is_empty() {
+        return Ok(());
+    }
+    db.embedding_drains
+        .backlog()
+        .admit(owed.len(), db.options().async_embedding_cap())
+        .map_err(|full| query::error::QueryError::EmbeddingBacklogFull { cap: full.cap })?;
+    for encoded in &owed {
         datastore
-            .append(
-                &embedding_pending_log(),
-                &pending
-                    .encode()
-                    .map_err(|error| query::error::QueryError::execution(error.to_string()))?,
-                None,
-            )
+            .append(&embedding_pending_log(), encoded, None)
             .await
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-        appended = true;
     }
-    if appended {
-        let requests = db.embedding_drains.clone();
-        datastore
-            .on_commit(OnCommit::Sync(Box::new(move || requests.request())))
-            .await
-            .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-    }
+    let requests = db.embedding_drains.clone();
+    let count = owed.len();
+    datastore
+        .on_commit(OnCommit::Sync(Box::new(move || {
+            requests.backlog().appended(count);
+            requests.request();
+        })))
+        .await
+        .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+    Ok(())
+}
+
+/// What the backlog holds and did since the node opened.
+pub(crate) fn backlog<S>(db: &DB<S>) -> EmbeddingBacklog
+where
+    S: Store,
+{
+    db.embedding_drains
+        .backlog()
+        .snapshot(db.options().async_embedding_cap())
+}
+
+/// Count the records the log holds, so the backlog starts from them.
+pub(crate) async fn count_backlog<S>(db: &DB<S>) -> crate::Result<()>
+where
+    S: Store + 'static,
+{
+    let count = drain::pending_count(db).await?;
+    db.embedding_drains.backlog().counted(count);
     Ok(())
 }
 

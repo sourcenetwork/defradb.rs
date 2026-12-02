@@ -59,6 +59,12 @@ pub struct DbOptions {
     pub deferred_index_sweep: Option<std::time::Duration>,
     /// How often the deferred embedding drain sweeps. `None` is one second.
     pub async_embedding_sweep: Option<std::time::Duration>,
+    /// Deferred embeddings past which new async embedding writes are
+    /// refused. `None` is [`crate::search::DEFAULT_PENDING_EMBEDDING_CAP`].
+    pub async_embedding_cap: Option<usize>,
+    /// The clock a failed deferred embedding's retry delay is read on. `None`
+    /// is the platform's monotonic clock.
+    pub async_embedding_clock: Option<Arc<dyn workers::Clock>>,
     /// The gate every index backfill passes before each batch. `None` lets
     /// every batch run.
     pub index_build_gate: Option<Arc<dyn crate::index::build_gate::IndexBuildGate>>,
@@ -93,6 +99,8 @@ impl std::fmt::Debug for DbOptions {
             .field("replication_filter", &self.replication_filter.is_some())
             .field("deferred_index_sweep", &self.deferred_index_sweep)
             .field("async_embedding_sweep", &self.async_embedding_sweep)
+            .field("async_embedding_cap", &self.async_embedding_cap)
+            .field("async_embedding_clock", &self.async_embedding_clock)
             .field("index_build_gate", &self.index_build_gate.is_some())
             .field("commit_gate", &self.commit_gate.is_some())
             .field("backfill_batch_size", &self.backfill_batch_size)
@@ -151,6 +159,31 @@ impl DbOptions {
     pub fn async_embedding_sweep(&self) -> std::time::Duration {
         self.async_embedding_sweep
             .unwrap_or(std::time::Duration::from_secs(1))
+    }
+
+    /// Sets how many deferred embeddings may wait before new async embedding
+    /// writes are refused. A cap of zero is taken as one.
+    pub fn with_async_embedding_cap(mut self, cap: usize) -> Self {
+        self.async_embedding_cap = Some(cap.max(1));
+        self
+    }
+
+    /// How many deferred embeddings may wait before new async embedding
+    /// writes are refused.
+    pub fn async_embedding_cap(&self) -> usize {
+        self.async_embedding_cap
+            .unwrap_or(crate::search::DEFAULT_PENDING_EMBEDDING_CAP)
+    }
+
+    /// Reads a failed deferred embedding's retry delay on `clock`.
+    pub fn with_async_embedding_clock(mut self, clock: Arc<dyn workers::Clock>) -> Self {
+        self.async_embedding_clock = Some(clock);
+        self
+    }
+
+    /// The clock a failed deferred embedding's retry delay is read on.
+    pub(crate) fn async_embedding_clock(&self) -> Option<&Arc<dyn workers::Clock>> {
+        self.async_embedding_clock.as_ref()
     }
 
     /// Asks `filter` whether to keep each replicated document.
@@ -562,6 +595,7 @@ impl<S: Store> DB<S> {
         // would wait on a build held at a gate only its caller can open.
         // Reindexes owed by schema changes a crash or a failure left unsettled.
         self.settle_owed_reindexes_after_commit().await;
+        crate::search::async_embedding::count_backlog(self).await?;
         Ok(())
     }
 
@@ -592,12 +626,18 @@ impl<S: Store> DB<S> {
         crate::search::async_embedding::drain_pending(self).await
     }
 
-    /// Embeddings whose provider answer is still owed.
+    /// Embeddings whose provider answer is still owed, counted in the log.
     pub async fn pending_embeddings(&self) -> Result<usize>
     where
         S: 'static,
     {
         crate::search::async_embedding::pending_count(self).await
+    }
+
+    /// The deferred embedding backlog: what it holds, its cap, and the
+    /// refusals and retries since the database opened.
+    pub fn embedding_backlog(&self) -> crate::search::EmbeddingBacklog {
+        crate::search::async_embedding::backlog(self)
     }
 
     /// Start the background drain that fills deferred embeddings.

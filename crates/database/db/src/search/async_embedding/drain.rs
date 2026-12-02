@@ -4,13 +4,14 @@ use document::{DocID, Document, NormalValue};
 use query::mutator::DocMutator;
 use query::runner::DocFetcher;
 use rapidhash::{HashSetExt, RapidHashSet};
-use storage::corekv::{IterOptions, Store};
-use storage::keys::embedding_pending_log;
+use storage::corekv::{AppendLog, IterOptions, Store};
+use storage::keys::{embedding_pending_log, embedding_retry_log};
 use tracing::warn;
 
 use crate::database::DB;
 use crate::read::lensed::autocommit::LensedAutoCommitFetcher;
 use crate::remote_inputs::Embedding;
+use crate::search::async_embedding::backlog::{is_due, retry_delay, retry_level, RETRY_LEVELS};
 use crate::search::async_embedding::record::PendingEmbedding;
 use crate::search::async_embedding::replay_context;
 use crate::search::embedding::{source_text, EmbeddingInput};
@@ -18,10 +19,21 @@ use crate::AutoCommitMutator;
 
 const PAGE: usize = 256;
 
+/// Where a planned record was read: the log of fresh records (level 0) or
+/// the retry log of a level.
+type Level = u8;
+
+fn log_of(level: Level) -> AppendLog {
+    match level {
+        0 => embedding_pending_log(),
+        level => embedding_retry_log(level),
+    }
+}
+
 #[derive(Clone)]
 struct Planned {
+    level: Level,
     position: u64,
-    encoded: Vec<u8>,
     pending: PendingEmbedding,
 }
 
@@ -32,14 +44,17 @@ struct Ready {
     expected_fields: RapidHashSet<String>,
 }
 
-/// One pass over the oldest page of deferred embeddings. Each successful or
-/// stale entry leaves the log; provider failures are appended at the tail to
-/// be retried without holding back the entries behind them.
+/// One pass over the deferred embeddings that are due: the oldest page of
+/// fresh records, then the due head of each retry level. Each successful or
+/// stale record leaves the log; a failed one moves to the retry level of its
+/// failure count and waits out that level's delay, so an outage costs one
+/// provider round trip per record per delay, not per pass.
 pub(crate) async fn drain_pending<S>(db: &Arc<DB<S>>) -> crate::Result<usize>
 where
     S: Store + 'static,
 {
-    let Some(plan) = plan(db).await? else {
+    let now = now_micros(db);
+    let Some(plan) = plan(db, now).await? else {
         return Ok(0);
     };
     let mut ready = Vec::new();
@@ -50,12 +65,10 @@ where
             Ok(Some(prepared)) => ready.push(prepared),
             Ok(None) => handled += 1,
             Err(error) => {
-                warn!(
-                    collection = %entry.pending.collection,
-                    doc_id = %entry.pending.doc_id,
-                    field = %entry.pending.field,
-                    %error,
-                    "deferred embedding could not be prepared; the next sweep retries it"
+                failed(
+                    &entry.pending,
+                    &error.to_string(),
+                    "deferred embedding could not be prepared",
                 );
                 carry.push(entry);
             }
@@ -82,53 +95,84 @@ where
                 Err(query::error::QueryError::DocumentNotFound(_))
                 | Err(query::error::QueryError::DocumentDeleted(_)) => handled += 1,
                 Err(error) => {
-                    warn!(
-                        collection = %planned.pending.collection,
-                        doc_id = %planned.pending.doc_id,
-                        field = %planned.pending.field,
-                        %error,
-                        "deferred embedding write failed; the next sweep retries it"
+                    failed(
+                        &planned.pending,
+                        &error.to_string(),
+                        "deferred embedding write failed",
                     );
                     carry.push(planned);
                 }
             },
             Err(error) => {
-                warn!(
-                    collection = %planned.pending.collection,
-                    doc_id = %planned.pending.doc_id,
-                    field = %planned.pending.field,
-                    %error,
-                    "embedding provider failed after retries; the next sweep asks again"
+                failed(
+                    &planned.pending,
+                    &error.to_string(),
+                    "embedding provider failed after retries",
                 );
                 carry.push(planned);
             }
         }
     }
-    if !plan.is_empty() {
-        let txn = db.new_txn(false).await?;
-        let datastore = txn.datastore()?;
-        for entry in &carry {
-            datastore
-                .append(&embedding_pending_log(), &entry.encoded, None)
-                .await?;
-        }
+    let txn = db.new_txn(false).await?;
+    let datastore = txn.datastore()?;
+    for entry in &carry {
+        let mut retry = entry.pending.clone();
+        retry.failures = retry.failures.saturating_add(1);
+        retry.not_before_micros =
+            now.saturating_add(retry_delay(retry.failures).as_micros() as u64);
         datastore
-            .truncate_log(
-                &embedding_pending_log(),
-                plan.first()
-                    .expect("a non-empty plan has a first entry")
-                    .position
-                    ..=plan
-                        .last()
-                        .expect("a non-empty plan has a last entry")
-                        .position,
-            )
+            .append(&log_of(retry_level(retry.failures)), &retry.encode()?, None)
             .await?;
-        drop(datastore);
-        txn.commit().await?;
     }
+    for level in 0..=RETRY_LEVELS {
+        let mut positions = plan
+            .iter()
+            .filter(|entry| entry.level == level)
+            .map(|entry| entry.position);
+        let Some(first) = positions.next() else {
+            continue;
+        };
+        let last = positions.next_back().unwrap_or(first);
+        datastore.truncate_log(&log_of(level), first..=last).await?;
+    }
+    drop(datastore);
+    txn.commit().await?;
+    db.embedding_drains
+        .backlog()
+        .drained(plan.len() - carry.len(), carry.len());
     Ok(handled)
 }
+
+/// Warns about a failed record on its first failure and then each time its
+/// count doubles, so a provider that stays down does not flood the log.
+fn failed(pending: &PendingEmbedding, error: &str, what: &str) {
+    let failures = pending.failures.saturating_add(1);
+    if failures.is_power_of_two() {
+        warn!(
+            collection = %pending.collection,
+            doc_id = %pending.doc_id,
+            field = %pending.field,
+            failures,
+            retry_in_secs = retry_delay(failures).as_secs(),
+            %error,
+            "{what}; it is asked again after its retry delay"
+        );
+    }
+}
+
+fn now_micros<S>(db: &DB<S>) -> u64
+where
+    S: Store,
+{
+    match db.options().async_embedding_clock() {
+        Some(clock) => clock.now_micros(),
+        None => PLATFORM.elapsed().as_micros() as u64,
+    }
+}
+
+/// The platform's monotonic clock, from the first time a drain read it.
+static PLATFORM: regolith::sync::Lazy<web_time::Instant> =
+    regolith::sync::Lazy::new(web_time::Instant::now);
 
 async fn prepare<S>(
     db: &Arc<DB<S>>,
@@ -243,31 +287,43 @@ where
         .map(|_| ())
 }
 
-async fn plan<S>(db: &DB<S>) -> crate::Result<Option<Vec<Planned>>>
+/// The records due at `now`: up to a page of fresh records, then, while the
+/// page has room, the head of each retry level up to its first record that
+/// is not due. A level's records come due in the order they were appended,
+/// so each log is read from its head and truncated as one range.
+async fn plan<S>(db: &DB<S>, now: u64) -> crate::Result<Option<Vec<Planned>>>
 where
     S: Store + 'static,
 {
     let snapshot = db.new_txn(true).await?;
     let datastore = snapshot.datastore()?;
-    let log = embedding_pending_log();
     let read = async {
-        let mut iter = datastore
-            .iterator(IterOptions::default().with_prefix(log.entry_prefix().to_vec()))
-            .await
-            .map_err(crate::error::Error::Storage)?;
         let mut entries = Vec::new();
-        while entries.len() < PAGE {
-            let Some(pair) = iter.next().await.map_err(crate::error::Error::Storage)? else {
+        for level in 0..=RETRY_LEVELS {
+            if entries.len() >= PAGE {
                 break;
-            };
-            let pending = PendingEmbedding::decode(&pair.value)?;
-            entries.push(Planned {
-                position: position(&pair.key)?,
-                encoded: pair.value.to_vec(),
-                pending,
-            });
+            }
+            let log = log_of(level);
+            let mut iter = datastore
+                .iterator(IterOptions::default().with_prefix(log.entry_prefix().to_vec()))
+                .await
+                .map_err(crate::error::Error::Storage)?;
+            while entries.len() < PAGE {
+                let Some(pair) = iter.next().await.map_err(crate::error::Error::Storage)? else {
+                    break;
+                };
+                let pending = PendingEmbedding::decode(&pair.value)?;
+                if !is_due(pending.not_before_micros, now) {
+                    break;
+                }
+                entries.push(Planned {
+                    level,
+                    position: position(&pair.key)?,
+                    pending,
+                });
+            }
+            iter.close().await.map_err(crate::error::Error::Storage)?;
         }
-        iter.close().await.map_err(crate::error::Error::Storage)?;
         Ok::<_, crate::error::Error>(entries)
     }
     .await;
@@ -276,28 +332,35 @@ where
     Ok((!entries.is_empty()).then_some(entries))
 }
 
+/// Every record the log holds, fresh and waiting to retry.
 pub(crate) async fn pending_count<S>(db: &DB<S>) -> crate::Result<usize>
 where
     S: Store + 'static,
 {
     let snapshot = db.new_txn(true).await?;
     let datastore = snapshot.datastore()?;
-    let log = embedding_pending_log();
     let count = async {
-        let mut iter = datastore
-            .iterator(IterOptions::default().with_prefix(log.entry_prefix().to_vec()))
-            .await
-            .map_err(crate::error::Error::Storage)?;
         let mut count = 0;
-        while iter
-            .next()
-            .await
-            .map_err(crate::error::Error::Storage)?
-            .is_some()
-        {
-            count += 1;
+        for level in 0..=RETRY_LEVELS {
+            let log = log_of(level);
+            let mut iter = datastore
+                .iterator(
+                    IterOptions::default()
+                        .with_prefix(log.entry_prefix().to_vec())
+                        .with_keys_only(true),
+                )
+                .await
+                .map_err(crate::error::Error::Storage)?;
+            while iter
+                .next()
+                .await
+                .map_err(crate::error::Error::Storage)?
+                .is_some()
+            {
+                count += 1;
+            }
+            iter.close().await.map_err(crate::error::Error::Storage)?;
         }
-        iter.close().await.map_err(crate::error::Error::Storage)?;
         Ok::<_, crate::error::Error>(count)
     }
     .await;

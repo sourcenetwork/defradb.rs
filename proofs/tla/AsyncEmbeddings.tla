@@ -5,10 +5,14 @@
 \* document later, asks the provider outside any transaction, and writes the
 \* vector in its own transaction only if the source and the empty vector the
 \* write left have not changed. A provider failure keeps the queue record for
-\* another sweep. A restart keeps the record too.
+\* another sweep, after a retry delay: a record that just failed is not asked
+\* again until its delay has passed. A restart keeps the record too. The log
+\* is bounded: while it holds Cap records, a new async write is refused (and
+\* stores nothing) until the drain catches up.
 \*
-\* Who acts: one writer (who may write the source twice, so two records are
-\* owed for one document), the provider, the drain, and a restart. Another
+\* Who acts: one writer (who may write the source three times, so up to three
+\* records are owed for one document), the provider, the drain, the clock
+\* (whose tick ends a retry delay), and a restart. Another
 \* caller may explicitly set the vector while a record waits. The drain reads
 \* the source in one step and writes the vector in a later one, with the
 \* provider asked in between, outside any transaction, so other writes can
@@ -17,9 +21,11 @@
 \* What must never happen: a generated vector belongs to an old source
 \* (a write landed between the drain's read and its write); a
 \* committed async write owes no queue record; a provider failure drops the
-\* record; a restart drops the record; or the drain overwrites a vector a
-\* caller set explicitly. Once the provider is available and the drain is
-\* fair, the owed record is finally drained.
+\* record; a restart drops the record; the drain overwrites a vector a
+\* caller set explicitly; the provider is asked for a record still waiting
+\* out its retry delay; or the log holds more than Cap records. Once the
+\* provider is available and the drain and the clock are fair, the owed
+\* records are finally drained, so a full log takes writes again.
 \*
 \* Code it models:
 \*   crates/database/db/src/write/create.rs persist,
@@ -28,11 +34,14 @@
 \*     crates/database/db/src/write/update.rs write_local (append owe_pending)
 \*   crates/database/db/src/search/async_embedding/mod.rs owe_pending,
 \*     replay_context
-\*   crates/database/db/src/search/async_embedding/drain.rs prepare,
+\*   crates/database/db/src/search/async_embedding/backlog.rs Backlog::admit,
+\*     retry_delay, is_due
+\*   crates/database/db/src/search/async_embedding/drain.rs plan, prepare,
 \*     drain_pending, write_vector
 \*   crates/database/db/src/search/async_embedding/task.rs start_embedding_task,
 \*     run_embedding_drain
-\*   crates/engine/storage/src/keys/datastore/embedding_key.rs embedding_pending_log
+\*   crates/engine/storage/src/keys/datastore/embedding_key.rs embedding_pending_log,
+\*     embedding_retry_log
 
 EXTENDS Naturals
 
@@ -41,7 +50,10 @@ EXTENDS Naturals
 \* CheckVector: the drain compares the current vector with the one the write left.
 \* CheckSource: the drain's write compares the source with the one it read.
 \* Persist: a restart keeps the queue record.
-CONSTANTS Append, Requeue, CheckVector, CheckSource, Persist
+\* Backoff: the drain asks only for records whose retry delay has passed.
+\* Bounded: a write that would take the log past Cap records is refused.
+\* Cap: how many records the log may hold.
+CONSTANTS Append, Requeue, CheckVector, CheckSource, Persist, Backoff, Bounded, Cap
 
 \* Each switch is on or off.
 ASSUME Append \in BOOLEAN
@@ -49,18 +61,23 @@ ASSUME Requeue \in BOOLEAN
 ASSUME CheckVector \in BOOLEAN
 ASSUME CheckSource \in BOOLEAN
 ASSUME Persist \in BOOLEAN
+ASSUME Backoff \in BOOLEAN
+ASSUME Bounded \in BOOLEAN
+\* The cap is a positive count.
+ASSUME Cap \in 1..3
 
 \* The source value the document holds, the vector it holds, the vector the
 \* waiting records expect to find, how many records are owed, the provider's
 \* state, the source the drain read for the answer it is about to write
-\* ("idle" between drains), and whether the one restart happened.
-VARIABLES source, vector, expected, pending, provider, read, restarted
+\* ("idle" between drains), whether the one restart happened, and whether the
+\* owed records are due (FALSE while they wait out a retry delay).
+VARIABLES source, vector, expected, pending, provider, read, restarted, due
 \* History flags for each bug the RED configurations plant.
-VARIABLES lost, overwroteExplicit, lostOnRestart
+VARIABLES lost, overwroteExplicit, lostOnRestart, askedEarly
 
 \* Every variable, for stuttering and fairness.
-vars == <<source, vector, expected, pending, provider, read, restarted,
-          lost, overwroteExplicit, lostOnRestart>>
+vars == <<source, vector, expected, pending, provider, read, restarted, due,
+          lost, overwroteExplicit, lostOnRestart, askedEarly>>
 
 \* The document starts at "old" with its old vector, and no async write is owed.
 Init ==
@@ -71,49 +88,76 @@ Init ==
   /\ provider = "fail"
   /\ read = "idle"
   /\ restarted = FALSE
+  /\ due = TRUE
   /\ lost = FALSE
   /\ overwroteExplicit = FALSE
   /\ lostOnRestart = FALSE
+  /\ askedEarly = FALSE
 
-\* The source after the next write: "old" becomes "new", then "newer".
-Next_source(s) == IF s = "old" THEN "new" ELSE "newer"
+\* The source after the next write: "old" becomes "new", then "newer", then
+\* "newest".
+Next_source(s) == CASE s = "old" -> "new"
+                    [] s = "new" -> "newer"
+                    [] OTHER -> "newest"
+
+\* Whether the log has room for one more record: always, without the bound.
+HasRoom == ~Bounded \/ pending < Cap
 
 \* An async write commits a new source before any vector exists. Its queue
 \* record is appended in the write's own transaction; the bug omits it. A
-\* second write leaves two records owed for the one document.
+\* second write leaves two records owed for the one document. A write is
+\* admitted only while the log has room (`Backlog::admit`); a write that is
+\* refused commits nothing, so it is the absence of this step.
 AsyncWrite ==
-  /\ source \in {"old", "new"}
+  /\ source \in {"old", "new", "newer"}
+  /\ HasRoom
   /\ source' = Next_source(source)
   /\ vector' = "none"
   /\ expected' = "none"
   /\ pending' = IF Append THEN pending + 1 ELSE pending
-  /\ UNCHANGED <<provider, read, restarted, lost, overwroteExplicit, lostOnRestart>>
+  /\ UNCHANGED <<provider, read, restarted, due, lost, overwroteExplicit,
+                 lostOnRestart, askedEarly>>
 
 \* The caller explicitly sets a vector while a record still waits. The drain
 \* must not later overwrite it with a generated vector.
 ExplicitVector ==
   /\ source # "old"
   /\ vector' = "explicit"
-  /\ UNCHANGED <<source, expected, pending, provider, read, restarted, lost,
-                 overwroteExplicit, lostOnRestart>>
+  /\ UNCHANGED <<source, expected, pending, provider, read, restarted, due, lost,
+                 overwroteExplicit, lostOnRestart, askedEarly>>
 
-\* The provider is unavailable to the drain: the record is requeued, or (the
-\* bug) dropped.
+\* Whether the drain may ask for the owed records now: only once they are
+\* due, unless the bug drops the delay.
+MayAsk == ~Backoff \/ due
+
+\* The provider is unavailable to the drain: the record is requeued to wait
+\* out its retry delay, or (the bug) dropped. Asking for a record that was
+\* still waiting is the bug the backoff guard prevents.
 ProviderFails ==
   /\ pending > 0
   /\ read = "idle"
   /\ provider = "fail"
+  /\ MayAsk
   /\ pending' = IF Requeue THEN pending ELSE pending - 1
+  /\ due' = FALSE
   /\ lost' = (lost \/ ~Requeue)
+  /\ askedEarly' = (askedEarly \/ ~due)
   /\ UNCHANGED <<source, vector, expected, provider, read, restarted,
                  overwroteExplicit, lostOnRestart>>
+
+\* Time passes: a record's retry delay ends and it is due again.
+Tick ==
+  /\ ~due
+  /\ due' = TRUE
+  /\ UNCHANGED <<source, vector, expected, pending, provider, read, restarted,
+                 lost, overwroteExplicit, lostOnRestart, askedEarly>>
 
 \* The provider becomes available.
 ProviderRecovers ==
   /\ pending > 0
   /\ provider' = "ok"
-  /\ UNCHANGED <<source, vector, expected, pending, read, restarted, lost,
-                 overwroteExplicit, lostOnRestart>>
+  /\ UNCHANGED <<source, vector, expected, pending, read, restarted, due, lost,
+                 overwroteExplicit, lostOnRestart, askedEarly>>
 
 \* The drain reads the current source (`prepare`) and asks the provider for
 \* it, outside any transaction.
@@ -121,8 +165,10 @@ DrainRead ==
   /\ pending > 0
   /\ provider = "ok"
   /\ read = "idle"
+  /\ MayAsk
   /\ read' = source
-  /\ UNCHANGED <<source, vector, expected, pending, provider, restarted, lost,
+  /\ askedEarly' = (askedEarly \/ ~due)
+  /\ UNCHANGED <<source, vector, expected, pending, provider, restarted, due, lost,
                  overwroteExplicit, lostOnRestart>>
 
 \* The drain writes the answer for the source it read (`write_vector`), in its
@@ -138,8 +184,8 @@ DrainWrite ==
           /\ UNCHANGED overwroteExplicit
      ELSE /\ vector' = read
           /\ overwroteExplicit' = (overwroteExplicit \/ vector = "explicit")
-  /\ UNCHANGED <<source, expected, provider, restarted, lost,
-                 lostOnRestart>>
+  /\ UNCHANGED <<source, expected, provider, restarted, due, lost,
+                 lostOnRestart, askedEarly>>
 
 \* One restart: an answer in flight is lost, and the records stay, unless the
 \* bug drops them.
@@ -149,22 +195,25 @@ Restart ==
   /\ read' = "idle"
   /\ pending' = IF Persist THEN pending ELSE 0
   /\ lostOnRestart' = (lostOnRestart \/ (~Persist /\ pending > 0))
-  /\ UNCHANGED <<source, vector, expected, provider, lost,
-                 overwroteExplicit>>
+  /\ UNCHANGED <<source, vector, expected, provider, due, lost,
+                 overwroteExplicit, askedEarly>>
 
-\* The writer, the caller, the provider, the drain's two steps, or a restart.
-Next == AsyncWrite \/ ExplicitVector \/ ProviderFails \/ ProviderRecovers \/
+\* The writer, the caller, the provider, the clock, the drain's two steps, or
+\* a restart.
+Next == AsyncWrite \/ ExplicitVector \/ ProviderFails \/ Tick \/ ProviderRecovers \/
         DrainRead \/ DrainWrite \/ Restart
 
 \* Promise: every variable keeps to its small range.
 TypeOK ==
-  /\ source \in {"old", "new", "newer"}
-  /\ vector \in {"old", "new", "newer", "none", "explicit"}
+  /\ source \in {"old", "new", "newer", "newest"}
+  /\ vector \in {"old", "new", "newer", "newest", "none", "explicit"}
   /\ expected \in {"old", "none"}
-  /\ pending \in 0..2
+  /\ pending \in 0..3
   /\ provider \in {"fail", "ok"}
-  /\ read \in {"idle", "old", "new", "newer"}
+  /\ read \in {"idle", "old", "new", "newer", "newest"}
   /\ restarted \in BOOLEAN
+  /\ due \in BOOLEAN
+  /\ askedEarly \in BOOLEAN
   /\ lost \in BOOLEAN
   /\ overwroteExplicit \in BOOLEAN
   /\ lostOnRestart \in BOOLEAN
@@ -184,10 +233,21 @@ INV_NoExplicitOverwrite == ~overwroteExplicit
 \* Promise: a restart never drops the queue record.
 INV_RestartKeepsOwed == ~lostOnRestart
 
+\* Promise: the provider is never asked for a record still waiting out its
+\* retry delay.
+INV_NoAskBeforeDue == ~askedEarly
+
+\* Promise: the log never holds more than Cap records.
+INV_Bounded == pending <= Cap
+
 \* Promise: while the provider is available, every owed record is eventually drained.
 LIVE_Drains == (pending > 0 /\ provider = "ok") ~> pending = 0
 
-\* The only steps that change the state, with weak fairness for both drain steps.
-Spec == Init /\ [][Next]_vars /\ WF_vars(DrainRead) /\ WF_vars(DrainWrite)
+\* Promise: a full log, once the provider is available, has room again.
+LIVE_Readmits == (pending >= Cap /\ provider = "ok") ~> pending < Cap
+
+\* The only steps that change the state, with weak fairness for both drain
+\* steps and for the clock, so a retry delay always ends.
+Spec == Init /\ [][Next]_vars /\ WF_vars(DrainRead) /\ WF_vars(DrainWrite) /\ WF_vars(Tick)
 
 ====
