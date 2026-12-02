@@ -95,6 +95,13 @@ pub struct NewNode {
     /// collection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refuse_reads: Option<String>,
+    /// Install an in-process validator that accepts (`true`) or refuses (`false`)
+    /// truncate requests. `None` leaves truncate without a validator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept_truncate: Option<bool>,
+    /// Expected truncate filter conditions, in callback order; `null` means no filter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected_truncate_filters: Vec<Value>,
     /// A Rust node that takes its node identity from the process's signing
     /// registry, where the test registers it first as an FFI host does,
     /// rather than loading it from a key it is given.
@@ -173,6 +180,8 @@ impl Op for NewNode {
         probe.database_dir = None;
         probe.admission = None;
         probe.refuse_reads = None;
+        probe.accept_truncate = None;
+        probe.expected_truncate_filters.clear();
         probe.registered_identity = false;
         probe.without_node_identity = false;
         probe.go_config = None;
@@ -234,6 +243,13 @@ impl Op for NewNode {
         }
         self.check_own_process(state.client_type())?;
         self.check_refuse_reads(state.client_type())?;
+        let client = state.client_type();
+        if self.accept_truncate.is_some() && client != ClientType::InProcess {
+            return Err(Failure::unsupported(format!(
+                "{} argument acceptTruncate under {client:?}",
+                Self::name()
+            )));
+        }
         let max_txn_retries = self.max_txn_retries(state.client_type())?;
         let registered_identity = self.registered_identity(state.client_type())?;
         let fault = self.commit_fault(state.client_type())?;
@@ -284,6 +300,8 @@ impl Op for NewNode {
             go_datastore: self.go_datastore,
             admission: self.admission.clone(),
             refused_reads: self.refuse_reads.clone(),
+            accept_truncate: self.accept_truncate,
+            expected_truncate_filters: self.expected_truncate_filters.clone(),
             node_identity,
             default_identity: self.default_identity_seed,
             registered_identity,
