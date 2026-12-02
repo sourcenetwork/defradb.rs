@@ -1,8 +1,7 @@
-//! The auth middleware's request context reaches the handler and every
-//! operations handle it binds, each request seeing its own caller.
+//! The auth middleware's request context reaches the handler and the client
+//! API it calls, each request seeing its own caller.
 use std::{sync::Arc, time::Duration};
 
-use async_trait::async_trait;
 use axum::{
     body::{to_bytes, Body},
     extract::State,
@@ -13,46 +12,24 @@ use axum::{
     routing::get,
     Json, Router,
 };
-use defra_core::RequestContext;
-use defra_http::request_scope::{bound, CallerContext};
-use defra_http::router::{AppState, AppStateBuilder, CollectionOperations, CollectionRefusal};
-use defra_http::MockQueryExecutor;
+use defra_http::request_scope::CallerContext;
+use defra_http::router::{AppState, AppStateBuilder};
+use defra_http::{MockClient, MockQueryExecutor};
 use identity::{new_token, Identity, RawIdentity};
-use schema::CollectionVersion;
 use tower::ServiceExt;
 
-/// Answers with the identity acting in the request it is bound to.
-struct BoundCollectionOperations(Option<String>);
-
-#[async_trait]
-impl CollectionOperations for BoundCollectionOperations {
-    fn bind_request(&self, context: &RequestContext) -> Option<Arc<dyn CollectionOperations>> {
-        Some(Arc::new(Self(context.identity().map(str::to_owned))))
-    }
-
-    async fn add_collection(
-        &self,
-        _sdl: &str,
-    ) -> Result<Vec<CollectionVersion>, CollectionRefusal> {
-        Err(self
-            .0
-            .clone()
-            .unwrap_or_else(|| "anonymous".to_string())
-            .into())
-    }
-}
-
+/// Calls the client API in the request's context and answers with the
+/// identity acting in it.
 async fn observe(
     State(state): State<AppState>,
     CallerContext(context): CallerContext,
-) -> Json<Vec<Option<String>>> {
-    let schema = state.schema.clone().expect("schema operations");
-    let bound_identity = bound(&schema, &context)
-        .add_collection("")
+) -> Json<Option<String>> {
+    let client = state.client.clone().expect("client API");
+    client
+        .add_collection(&context, "")
         .await
-        .err()
-        .map(|refusal| refusal.message);
-    Json(vec![context.identity().map(str::to_owned), bound_identity])
+        .expect("the mock adds nothing");
+    Json(context.identity().map(str::to_owned))
 }
 
 fn token(identity: &RawIdentity) -> String {
@@ -74,9 +51,10 @@ fn each_request_binds_its_own_caller() {
         .block_on(async {
             let alice = RawIdentity::from_private_key(crypto::generate_ed25519().unwrap()).unwrap();
             let bob = RawIdentity::from_private_key(crypto::generate_ed25519().unwrap()).unwrap();
+            let client = Arc::new(MockClient::new().without_document_acp());
             let state =
                 AppStateBuilder::new(Arc::new(MockQueryExecutor::new()), edge::testing::edge())
-                    .with_schema(Arc::new(BoundCollectionOperations(None)))
+                    .with_client(client.clone())
                     .build();
             let app = Router::new()
                 .route("/probe", get(observe))
@@ -102,6 +80,7 @@ fn each_request_binds_its_own_caller() {
                 app.clone().oneshot(request(Some(token(&bob)))),
                 app.oneshot(request(None)),
             );
+            let mut expected = Vec::new();
             for (response, caller) in [
                 (a.unwrap(), Some(alice.did().unwrap().to_string())),
                 (b.unwrap(), Some(bob.did().unwrap().to_string())),
@@ -109,10 +88,18 @@ fn each_request_binds_its_own_caller() {
             ] {
                 assert!(response.status().is_success());
                 let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
-                let observed: Vec<Option<String>> = serde_json::from_slice(&bytes).unwrap();
-                let bound_identity = caller.clone().or_else(|| Some("anonymous".to_string()));
-                assert_eq!(observed, vec![caller, bound_identity]);
+                let observed: Option<String> = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(observed, caller);
+                expected.push(caller);
             }
+            let mut called: Vec<_> = client
+                .calls_to("add_collection")
+                .into_iter()
+                .map(|call| call.identity)
+                .collect();
+            called.sort();
+            expected.sort();
+            assert_eq!(called, expected);
         })
         .unwrap();
 }

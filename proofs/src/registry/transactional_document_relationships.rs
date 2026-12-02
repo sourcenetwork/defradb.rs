@@ -179,7 +179,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Transactional document relationships",
         name: "INV_Authority / INV_Private / INV_NoRevival",
         axis: Tla,
-        anchor: "crates/database/db/src/access/dac/client/in_txn.rs; crates/entry-points/defra-node/src/ops/http_ops.rs; crates/entry-points/cli/src/doc_acp_adapter.rs",
+        anchor: "crates/database/db/src/access/dac/client/in_txn.rs; crates/database/db/src/client/db_client.rs DbClient::change_doc_relationship, DbClient::relationships_in_transactions",
         model_ref: "MC_TransactionalRelationship_{Green,Red_*}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/entry-points/defra-node/tests/unit/transactional_relationship.rs relationship_grant_and_revoke_obey_commit_and_discard, stale_marker_cannot_restore_revoked_relationship, failed_relationship_statement_does_not_leak_its_writes_or_events",

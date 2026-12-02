@@ -179,43 +179,6 @@ pub use zeroize::Zeroizing;
 
 use network::NodeEdge;
 
-#[cfg(feature = "http")]
-struct HttpSchemaOps {
-    schema_ops: db_impls::DbSchemaOps,
-    /// The request these operations serve, for ones bound to it.
-    context: Option<RequestContext>,
-}
-
-#[cfg(feature = "http")]
-#[async_trait::async_trait]
-impl defra_http::router::CollectionOperations for HttpSchemaOps {
-    fn bind_request(
-        &self,
-        context: &RequestContext,
-    ) -> Option<Arc<dyn defra_http::router::CollectionOperations>> {
-        Some(Arc::new(Self {
-            schema_ops: self.schema_ops.clone(),
-            context: Some(context.clone()),
-        }))
-    }
-
-    async fn add_collection(
-        &self,
-        sdl: &str,
-    ) -> Result<Vec<CollectionVersion>, defra_http::router::CollectionRefusal> {
-        self.schema_ops
-            .add_collection(
-                &RequestContext::bound_or_ambient(self.context.as_ref()),
-                sdl,
-            )
-            .await
-            .map_err(|error| match error {
-                Error::AddCollection(refused) => refused.into(),
-                other => other.to_string().into(),
-            })
-    }
-}
-
 /// An embedded DefraDB node with query execution and event subscription.
 pub struct Node {
     database: Arc<db::DB<storage::RegolithStore>>,
