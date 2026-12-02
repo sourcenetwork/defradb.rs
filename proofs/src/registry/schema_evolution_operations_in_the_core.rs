@@ -59,15 +59,17 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "crates/foundation/defra-core/tests/lens_block_id.rs every_module_and_argument_value_counts, an_empty_lens_has_gos_config_block_cid",
     },
     Property {
-        // A query's function field may answer only after its Lens transform
-        // is registered, and the read never writes the stored document.
+        // A peer merges a version only after registering its transform, an
+        // answer is the transform of the document it was read from (an
+        // update's response included), no computed value is stored, and a
+        // misfit output is a query error.
         family: "Schema-evolution operations in the core",
-        name: "INV_TransformBeforeValue / INV_ReadNoWrite / INV_Deterministic",
+        name: "INV_TransformBeforeVersion / INV_AnswerOfStored / INV_ReadNoWrite / INV_KindFits",
         axis: Tla,
-        anchor: "crates/database/db/src/read/lensed/functions.rs apply_function_fields; crates/database/db/src/read/lensed/fetcher/migration.rs process_document; crates/database/db/src/read/lensed/autocommit/migration.rs process_document",
-        model_ref: "MC_QueryFunctionFields_{Green,Red_NoTransform}.cfg",
+        anchor: "crates/database/db/src/read/lensed/functions.rs apply_function_fields; crates/engine/query/src/plan/mutation/update.rs refresh_function_fields; crates/database/db/src/collection/value.rs put_document_value; crates/surfaces/p2p-adapter/src/transport_version_syncer.rs sync",
+        model_ref: "MC_QueryFunctionFields_{Green,Red_NoTransform,Red_StaleResponse,Red_PersistVirtual,Red_NoKindCheck}.cfg",
         tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/issues/t_3516.rs function_fields_are_available_to_selection_filter_and_order, function_fields_require_registered_transforms_and_are_read_only",
+        bound_by: "tools/integration-test/tests/testo/issues/t_3516.rs a_function_transform_synced_with_its_collection_version_answers_on_the_peer, updates_and_cid_reads_answer_function_fields_of_their_document, a_transform_output_that_misfits_the_kind_is_a_query_error",
     },
     Property {
         // Computing a function field updates only that virtual map entry and

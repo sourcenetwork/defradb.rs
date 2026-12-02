@@ -1,101 +1,150 @@
 ---- MODULE QueryFunctionFields ----
 \* The story, in plain words.
 \*
-\* A query may select a virtual field computed by a registered WASM transform.
-\* The query reads the stored document, runs the transform, and returns the
-\* computed value in memory. It must not change the stored document, and it
-\* must not answer with a computed value unless the transform is registered.
+\* A collection version declares a virtual field computed by a Lens transform.
+\* A peer that syncs the version fetches the transform and merges the version;
+\* only a merged version's field can be queried. A reader asks for the field:
+\* the node reads the stored document, runs the transform on it and answers in
+\* memory. A writer updates the stored document, and the update's response
+\* carries the field too.
 \*
-\* Who acts: a writer changes a stored value, a registration step makes the
-\* transform available, and a reader asks for the computed field.
+\* Who acts: the sync step that fetches the transform, the sync step that
+\* merges the version, a writer, and a reader.
 \*
 \* What must never happen:
-\*   1. a query answers with a function value before the transform is known -
-\*      INV_TransformBeforeValue;
-\*   2. a query changes the stored value - INV_ReadNoWrite;
-\*   3. one run answers the same function request with two values -
-\*      INV_Deterministic.
+\*   1. a version is merged before its transform is registered -
+\*      INV_TransformBeforeVersion (the guard is `FetchBeforeMerge`, which
+\*      fails the merge when the fetch has not registered the transform);
+\*   2. an answer differs from the transform of the document it was read
+\*      from, for a read or for an update's response - INV_AnswerOfStored
+\*      (the guard is `RecomputeAfterUpdate`: an update's response is
+\*      computed from the updated document, not kept from the read before);
+\*   3. a computed value reaches storage - INV_ReadNoWrite (the guard is
+\*      `SkipVirtualOnSave`: a save writes only stored fields);
+\*   4. an answer that does not fit the field's declared kind is returned -
+\*      INV_KindFits (the guard is `CheckKind`: a mismatch is a query error).
 \*
-\* The guard is `RequireTransform`: Query may compute only while the transform
-\* is registered. Its RED configuration turns that guard off and must violate
-\* INV_TransformBeforeValue.
+\* Each guard has a RED configuration that turns it off and must violate its
+\* invariant.
 \*
 \* Rust: crates/database/db/src/read/lensed/functions.rs
-\* apply_function_fields; crates/database/db/src/read/lensed/fetcher/migration.rs
-\* process_document; crates/database/db/src/read/lensed/autocommit/migration.rs
-\* process_document.
+\* apply_function_fields; crates/database/db/src/write/autocommit/update.rs
+\* run_update_attempt; crates/building-blocks/document/src/document.rs
+\* stored fields of a save; crates/surfaces/p2p-adapter/src/transport_version_syncer.rs
+\* sync (sync_lens before merge_schema_history).
 EXTENDS Naturals
 
 CONSTANTS
-  StoredValues,      \* the values a stored document may hold
-  FunctionValue,     \* the transform's deterministic output
-  None,              \* stands for "no answer yet"
-  MaxSteps,          \* how many steps a run takes (bounds TLC)
-  RequireTransform   \* TRUE: queries compute only after registration
+  S1, S2, S3,           \* the values a stored document may hold
+  O1, O2,               \* the transform's outputs for S1 and S2, of the kind
+  Bad,                  \* its output for S3, which does not fit the kind
+  Error,                \* the query error a misfit answer becomes
+  None,                 \* stands for "no answer yet"
+  MaxSteps,             \* how many steps a run takes (bounds TLC)
+  FetchBeforeMerge,     \* guard 1
+  RecomputeAfterUpdate, \* guard 2
+  SkipVirtualOnSave,    \* guard 3
+  CheckKind             \* guard 4
+
+\* The values a stored document may hold.
+StoredValues == {S1, S2, S3}
+
+\* The transform: a deterministic function of the stored value.
+Transform(v) == CASE v = S1 -> O1 [] v = S2 -> O2 [] OTHER -> Bad
+
+\* Every output of the transform.
+Outputs == {O1, O2, Bad}
 
 VARIABLES
-  registered, \* TRUE once the transform is known
+  registered, \* TRUE once the transform is registered on this peer
+  merged,     \* TRUE once the version declaring the field is merged
   stored,     \* the stored document value
-  answer,     \* the function-field answer, or None before a query
-  readWrote,  \* TRUE if a query changed the stored value
+  virtual,    \* a computed value a save wrote to storage, or None
+  answer,     \* the last answer (read or update response), or None
+  from,       \* the stored value that answer was computed from
   steps       \* how many steps have run
 
-vars == <<registered, stored, answer, readWrote, steps>>
+vars == <<registered, merged, stored, virtual, answer, from, steps>>
 
 \* Every variable has the kind of value it should.
 TypeOK ==
   /\ registered \in BOOLEAN
+  /\ merged \in BOOLEAN
   /\ stored \in StoredValues
-  /\ answer \in StoredValues \cup {FunctionValue, None}
-  /\ readWrote \in BOOLEAN
+  /\ virtual \in Outputs \cup {None}
+  /\ answer \in Outputs \cup {Error, None}
+  /\ from \in StoredValues
   /\ steps \in 0..MaxSteps
 
-\* Nothing is registered, some document is stored, and no query answered yet.
+\* Nothing synced yet, some document stored, and no answer.
 Init ==
   /\ registered = FALSE
+  /\ merged = FALSE
   /\ stored \in StoredValues
+  /\ virtual = None
   /\ answer = None
-  /\ readWrote = FALSE
+  /\ from = stored
   /\ steps = 0
 
 \* One more step may run while the run has steps left.
 Step == steps < MaxSteps /\ steps' = steps + 1
 
-\* Registration makes the transform available and touches nothing else.
-Register ==
+\* What a query answers for stored value v: the transform's output, or the
+\* query error when the output does not fit and the kind is checked.
+Answer(v) == IF CheckKind /\ Transform(v) = Bad THEN Error ELSE Transform(v)
+
+\* The sync step registers the transform it fetched.
+FetchTransform ==
   /\ Step
   /\ registered' = TRUE
-  /\ UNCHANGED <<stored, answer, readWrote>>
+  /\ UNCHANGED <<merged, stored, virtual, answer, from>>
 
-\* A writer changes the stored value; this is not a read side effect.
-Write(v) ==
+\* The sync step merges the version; with the guard on, only after the fetch.
+Merge ==
   /\ Step
+  /\ registered \/ ~FetchBeforeMerge
+  /\ merged' = TRUE
+  /\ UNCHANGED <<registered, stored, virtual, answer, from>>
+
+\* A reader computes the field from the document it reads.
+Read ==
+  /\ Step
+  /\ merged /\ registered
+  /\ answer' = Answer(stored)
+  /\ from' = stored
+  /\ UNCHANGED <<registered, merged, stored, virtual>>
+
+\* A writer updates the document to v. The update read the document first,
+\* computing the field from the old value; its response recomputes it from v
+\* unless the guard is off. A save without the guard also writes the field.
+Update(v) ==
+  /\ Step
+  /\ merged /\ registered
   /\ v \in StoredValues
   /\ stored' = v
-  /\ UNCHANGED <<registered, answer, readWrote>>
-
-\* A query computes only when its guard permits it. It never writes storage.
-Query ==
-  /\ Step
-  /\ registered \/ ~RequireTransform
-  /\ answer' = FunctionValue
-  /\ readWrote' = (readWrote \/ FALSE)
-  /\ UNCHANGED <<registered, stored>>
+  /\ answer' = IF RecomputeAfterUpdate THEN Answer(v) ELSE Answer(stored)
+  /\ from' = v
+  /\ virtual' = IF SkipVirtualOnSave THEN virtual ELSE Transform(stored)
+  /\ UNCHANGED <<registered, merged>>
 
 Next ==
-  \/ Register
-  \/ \E v \in StoredValues : Write(v)
-  \/ Query
+  \/ FetchTransform
+  \/ Merge
+  \/ Read
+  \/ \E v \in StoredValues : Update(v)
 
 Spec == Init /\ [][Next]_vars
 
-\* A computed answer exists only after the transform is registered.
-INV_TransformBeforeValue == answer = FunctionValue => registered
+\* A version is merged only after its transform is registered.
+INV_TransformBeforeVersion == merged => registered
 
-\* A query never changed the stored document.
-INV_ReadNoWrite == ~readWrote
+\* An answer is what the transform gives for the document it was read from.
+INV_AnswerOfStored == answer \in {None, Error} \/ answer = Transform(from)
 
-\* A query has at most the one deterministic function value.
-INV_Deterministic == answer \in {None, FunctionValue}
+\* No computed value reaches storage.
+INV_ReadNoWrite == virtual = None
+
+\* No answer that misfits the declared kind is returned.
+INV_KindFits == answer # Bad
 
 ====
