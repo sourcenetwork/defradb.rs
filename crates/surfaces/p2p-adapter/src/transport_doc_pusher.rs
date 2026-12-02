@@ -150,7 +150,6 @@ pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
         ))
     }
 
-    /// Drops `removed` from `peer_id`'s stored record, never adding a collection or a record.
     async fn persist_replicator_info(&self, _info: &p2p::ReplicatorInfo) -> P2PResult<()> {
         Ok(())
     }
