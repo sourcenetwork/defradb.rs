@@ -55,6 +55,9 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R
         resource_name: &str,
         doc_id: &str,
     ) -> Result<bool> {
+        if self.dac_bypassed(identity) {
+            return Ok(true);
+        }
         crate::txn::check_doc_access_with_prepared_inputs(
             self.acp.as_ref(),
             self.acp_registration_projection.as_deref(),
@@ -278,7 +281,10 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R
                             }
                             batch_mutator.set_document_acp(acp.clone());
                             let attempt_acp = batch_fetcher.scoped_acp(acp.clone()).await?;
-                            let mut batch_runner = runner.scoped_runner(attempt_acp);
+                            let mut batch_runner = runner
+                                .scoped_runner(attempt_acp)
+                                .with_attempt_dac_bypass(batch_fetcher.as_ref(), prepared.as_ref())
+                                .await?;
                             batch_runner.acp_registration_projection =
                                 batch_mutator.acp_registration_projection();
                             batch_runner.retry_inputs = prepared.as_ref().map(|p| p.inputs.clone());
@@ -310,10 +316,16 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R
             }
         }
 
+        let direct_runner = self
+            .with_attempt_dac_bypass(
+                fetcher_override.as_deref().unwrap_or(self.fetcher.as_ref()),
+                prepared,
+            )
+            .await?;
         let mut results = Map::new();
 
         for mutation in mutations {
-            let result = self
+            let result = direct_runner
                 .execute_single_mutation(
                     &mutation,
                     mutator.clone(),
@@ -345,6 +357,9 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R
         prepared_inputs: Option<&crate::prepared::PreparedInputMemo>,
         strict_attempt: bool,
     ) -> Result<bool> {
+        if self.dac_bypassed(identity) {
+            return Ok(true);
+        }
         let result = crate::txn::check_doc_access_with_prepared_inputs(
             self.acp.as_ref(),
             self.acp_registration_projection.as_deref(),

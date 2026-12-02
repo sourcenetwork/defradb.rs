@@ -7,6 +7,7 @@ use serde_json::json;
 
 #[test]
 #[mantra_macros::req_test("defra.txn.http_commit_bound")]
+#[mantra_macros::req_test("defra.txn.commit_outcome.indeterminate")]
 fn an_http_commit_past_its_bound_answers_unknown_and_lands() {
     TestCase {
         id: integration_test::scenario_id!(),
@@ -49,6 +50,8 @@ fn an_http_commit_past_its_bound_answers_unknown_and_lands() {
             HoldCommit {
                 txn: 0,
                 expected_error: "commit outcome unknown after 1 milliseconds".into(),
+                expected_commit_outcome: Some("indeterminate".into()),
+                expected_exit_code: Some(4),
                 ..Default::default()
             }
             .into(),

@@ -31,9 +31,9 @@
 \* A transaction can also fail: a record in it whose own call fails (a row it
 \* cannot read), or conflict retries that run out. A failed transaction
 \* writes nothing. The recorder then runs each of its records as its own
-\* single call, in order, still in the peer's one task (record_scopes), so a
+\* prepared attempt in its own transaction, in order, in the peer's task, so a
 \* record whose own call fails is answered with no marker and every other
-\* record is made durable and answered as its single call would be.
+\* record is made durable and answered by that prepared attempt.
 \*
 \* What must never happen:
 \*   - two transactions of one peer are in flight at once (INV_OnePeerAtATime);
@@ -54,7 +54,7 @@ CONSTANTS
   LaneByPeer,       \* guard: a record's lane is its peer's lane
   OneTxnPerPeer,    \* guard: a round applies a peer's records as one transaction
   AnswerAfterCommit, \* guard: a sender is answered once its transaction commits
-  SinglesOnFail      \* guard: a failed transaction's records run as single calls
+  SinglesOnFail      \* guard: failed transaction records retry their prepared attempts
 
 \* The guards are on or off.
 ASSUME /\ LaneByPeer \in BOOLEAN /\ OneTxnPerPeer \in BOOLEAN
@@ -150,7 +150,7 @@ Commit(t) == /\ t \in txns                                                \* it 
 
 \* Transaction t fails: a record in it failed, or its conflict retries ran out
 \* (which can happen to any transaction). It wrote nothing. With the guard on,
-\* each of its records then runs as its own single call, in order, in the
+\* each prepared record then retries in its own transaction, in order, in the
 \* peer's same task: a record whose own call fails is refused, every other one
 \* is made durable in its order and answered. With the guard off (the RED)
 \* every record of the transaction is refused.

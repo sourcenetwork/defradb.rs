@@ -11,7 +11,7 @@ use schema::CollectionVersion;
 use crate::document::DocumentMapping;
 use crate::error::Result;
 use crate::mapper::{Requestable, Select};
-use crate::plan::{JoinSide, ScanNode, TypeJoinMany};
+use crate::plan::{IndexScanNode, JoinSide, ScanNode, TypeJoinMany};
 use crate::planner::PlanNode;
 
 use super::super::builder::Planner;
@@ -371,19 +371,51 @@ impl Planner {
                         }
                     };
 
-                    // Build child plan (simple scan with fetcher)
-                    let mut child_scan =
-                        ScanNode::new((*target_collection).clone(), child_scan_mapping.clone());
-                    if let Some(ref fetcher) = self.fetcher {
-                        child_scan = child_scan.with_fetcher(fetcher.clone());
-                    }
-                    // Go places aggregate target filters on the scanNode in explain output.
-                    if let Some(ref filter) = scan_filter {
-                        if !filter.has_relation_filters() {
-                            child_scan = child_scan.with_filter(filter.clone());
+                    let child_index_result = if scan_filter
+                        .as_ref()
+                        .is_some_and(|filter| filter.has_relation_filters())
+                    {
+                        None
+                    } else {
+                        self.try_select_child_index(
+                            scan_filter.as_ref(),
+                            target.order.as_ref(),
+                            &target_collection,
+                            None,
+                            0,
+                        )
+                    };
+                    let mut child_plan: Box<dyn PlanNode> = if let Some((params, _)) =
+                        child_index_result
+                    {
+                        let mut index_scan = IndexScanNode::new(
+                            (*target_collection).clone(),
+                            child_scan_mapping.clone(),
+                            params,
+                        );
+                        if let Some(ref fetcher) = self.fetcher {
+                            index_scan = index_scan.with_fetcher(fetcher.clone());
                         }
-                    }
-                    let mut child_plan: Box<dyn PlanNode> = Box::new(child_scan);
+                        if let Some(ref filter) = scan_filter {
+                            index_scan = index_scan
+                                .with_explain_filter(filter.clone())
+                                .with_residual_filter(filter.clone());
+                        }
+                        Box::new(index_scan)
+                    } else {
+                        let mut child_scan =
+                            ScanNode::new((*target_collection).clone(), child_scan_mapping.clone());
+                        if let Some(ref fetcher) = self.fetcher {
+                            child_scan = child_scan.with_fetcher(fetcher.clone());
+                        }
+                        // Go places aggregate target filters on the scanNode in explain output.
+                        if let Some(ref filter) = scan_filter {
+                            if !filter.has_relation_filters() {
+                                child_scan = child_scan.with_filter(filter.clone());
+                            }
+                        }
+                        Box::new(child_scan)
+                    };
 
                     // Add sub-joins for deep order relation fields (e.g., publisher.yearOpened).
                     // When the aggregate order references a nested relation, we need a TypeJoinOne

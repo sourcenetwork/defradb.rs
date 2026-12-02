@@ -237,10 +237,10 @@ impl<'n> TxnNode<'n> {
 
     /// Observe access for the authenticated `actor` on known document IDs,
     /// in this transaction; the scope's caller does not apply. This
-    /// privileged in-process API returns no document metadata; its decisions
-    /// must not be exposed to untrusted requesters. Local ACP and row reads
-    /// share the transaction; remote ACP evaluates its current authority and
-    /// cannot share it.
+    /// privileged in-process API returns no document metadata. Use the local
+    /// write-authority mode only for IDs known to be written to this database.
+    /// Local ACP and row reads share the transaction. Remote ACP evaluates
+    /// its current authority.
     pub async fn observe_document_access(
         &self,
         collection: &str,

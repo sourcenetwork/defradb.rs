@@ -115,6 +115,27 @@ fn chunk_is_refused_off_a_plain_string_field() {
 }
 
 #[test]
+fn a_text_crdt_field_can_be_chunked() {
+    let collections =
+        parse_sdl(r#"type Note { body: String @chunk(maxChars: 64) @crdt(type: text) }"#).unwrap();
+    assert_eq!(collections[0].chunked_fields[0].field_name, "body");
+    assert_eq!(collections[1].name, "Note__body_chunk");
+}
+
+#[test]
+fn a_text_crdt_field_with_an_embedding_cannot_be_chunked() {
+    assert_eq!(
+        refusal(
+            r#"type Note {
+                body: String @chunk(maxChars: 64) @crdt(type: text)
+                body_v: [Float32!] @embedding(fields: ["body"], provider: "openai", model: "m", url: "http://e")
+            }"#,
+        ),
+        "parse error: @chunk on a Text CRDT field cannot have an @embedding. Field: Note.body"
+    );
+}
+
+#[test]
 fn chunk_refuses_a_tiny_limit() {
     let err = parse_sdl("type A { body: String @chunk(maxChars: 10) }")
         .unwrap_err()

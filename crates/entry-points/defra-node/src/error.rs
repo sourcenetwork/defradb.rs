@@ -44,9 +44,10 @@ pub enum Error {
     #[error(transparent)]
     Query(#[from] query::QueryError),
     /// The transaction does not exist, is finished, or belongs to another
-    /// caller. Go's text for all three.
+    /// caller. Go's text for all three. A commit carries what is known of
+    /// the transaction (`defra.txn.commit_outcome.no_open_txn`).
     #[error("transaction not found")]
-    TransactionNotFound,
+    TransactionNotFound(Option<defra_core::CommitOutcome>),
     /// The commit lost a write conflict, which `.0` details. Go's text.
     #[error("transaction conflict. Please retry")]
     TransactionConflict(#[source] query::TransactionError),
@@ -113,48 +114,9 @@ pub enum Error {
     /// The named collection does not exist.
     #[error("collection '{0}' does not exist")]
     CollectionMissing(String),
-    /// The collection has no policy to manage relationships on.
-    #[error("operation requires ACP, but collection has no policy")]
-    CollectionWithoutPolicy,
-    /// A relationship change named no collection.
-    #[error("collection name can't be empty")]
-    CollectionNameEmpty,
-    /// A relationship change is missing its identity, document, relation or
-    /// target (Go: `ErrMissingReqArgToAddRelationship` and its delete twin).
-    #[error("missing a required argument needed to {0} doc actor relationship.")]
-    RelationshipArgumentMissing(&'static str),
-    /// The policy side of a relationship change failed.
-    #[error("failed to {verb} document actor relationship with acp: {source}")]
-    RelationshipAcp {
-        /// `add` or `delete`.
-        verb: &'static str,
-        /// What failed.
-        #[source]
-        source: Box<Error>,
-    },
-    /// A relationship target did not parse.
-    #[error("invalid target: {0}")]
-    InvalidTarget(#[source] acp::Error),
-    /// The named policy does not exist.
-    #[error("policy '{0}' not found")]
-    PolicyNotFound(String),
-    /// The policy has no such resource.
-    #[error("resource '{0}' not found in policy")]
-    ResourceNotFound(String),
-    /// The policy resource has no such relation.
-    #[error("relation '{relation}' not found in policy resource '{resource}'")]
-    RelationNotFound {
-        /// The missing relation.
-        relation: String,
-        /// The resource that was searched.
-        resource: String,
-    },
-    /// Owner relations are managed by the system only.
-    #[error("OPERATION_FORBIDDEN: cannot add owner relation")]
-    OwnerRelationAdd,
-    /// Owner relations are managed by the system only.
-    #[error("OPERATION_FORBIDDEN: cannot delete owner relation")]
-    OwnerRelationDelete,
+    /// A document relationship operation was refused.
+    #[error(transparent)]
+    DocAcp(db::DocAcpError),
     /// The on-chain provider could not be created.
     #[cfg(feature = "vera")]
     #[error("failed to create Vera provider: {0}")]
@@ -186,12 +148,8 @@ pub enum Error {
     #[cfg(feature = "managed-p2p")]
     #[error("failed to revoke peer: {0}")]
     PeerRevoke(#[source] defra_p2p_adapter::P2PError),
-    /// The Iroh peer did not start.
-    #[cfg(feature = "p2p")]
-    #[error("iroh peer failed to start: {0}")]
-    IrohStart(#[source] p2p::Error),
     /// The pinc peer did not start.
-    #[cfg(feature = "pinc")]
+    #[cfg(feature = "p2p")]
     #[error("pinc peer failed to start: {0}")]
     PincStart(#[source] p2p::Error),
     /// The HTTP server was configured on a node with no network runtime.
@@ -336,19 +294,15 @@ pub enum Error {
     /// The node's store failed.
     #[error("{0}")]
     Storage(#[from] storage::corekv::Error),
-    /// Access hooks were given to a node whose transport is not iroh.
+    /// Access hooks were given to a node with no P2P transport.
     #[cfg(feature = "p2p")]
-    #[error("access hooks require the iroh transport")]
-    AccessHooksNeedIroh,
-    /// Stream protocols were given to, or opened from, a node whose transport
-    /// is not iroh.
+    #[error("access hooks require a P2P transport")]
+    AccessHooksNeedP2P,
+    /// Stream protocols were given to, or opened from, a node with no P2P
+    /// transport.
     #[cfg(feature = "p2p")]
-    #[error("stream protocols require the iroh transport")]
-    StreamProtocolsNeedIroh,
-    /// The P2P assembly did not finish on the network runtime.
-    #[cfg(feature = "libp2p")]
-    #[error("P2P setup did not finish on the network runtime: {0}")]
-    NetworkSetup(#[source] edge::EdgeError),
+    #[error("stream protocols require a P2P transport")]
+    StreamProtocolsNeedP2P,
     /// NAC could not be initialised.
     #[error("failed to initialize NAC: {0}")]
     NacInit(#[source] db::nac::Error),
@@ -376,129 +330,83 @@ pub enum Error {
     /// The node's DID is already held with another signer.
     #[error(transparent)]
     IdentityConflict(#[from] defra_core::signing::IdentityConflict),
-    /// A libp2p listen address did not parse.
-    #[cfg(feature = "libp2p")]
-    #[error("invalid multiaddr '{addr}': {source}")]
-    InvalidMultiaddr {
-        /// The address.
-        addr: String,
-        /// Why it did not parse.
-        #[source]
-        source: libp2p::multiaddr::Error,
-    },
-    /// The peer key is not a libp2p keypair.
-    #[cfg(feature = "libp2p")]
-    #[error("invalid peer key: {0}")]
-    InvalidPeerKey(#[source] libp2p::identity::DecodingError),
-    /// The libp2p host did not start.
-    #[cfg(feature = "libp2p")]
-    #[error("failed to create P2P host: {0}")]
-    HostCreate(#[source] p2p::Error),
-    /// The libp2p host did not listen.
-    #[cfg(feature = "libp2p")]
-    #[error("failed to start listening: {0}")]
-    Listen(#[source] p2p::Error),
-    /// The sync coordinator did not start.
-    #[cfg(feature = "libp2p")]
-    #[error("failed to create sync coordinator: {0}")]
-    SyncCoordinator(#[source] p2p::Error),
-    /// The KMS transport did not start.
-    #[cfg(feature = "libp2p")]
-    #[error("failed to create KMS transport: {0}")]
-    KmsTransport(#[source] kms::Error),
     /// The caller's per-start peer key is not an Ed25519 private key.
     #[error("invalid p2p private key: {0}")]
     InvalidStartPeerKey(String),
     /// The store holds a plaintext peer key, which a keyring cannot take over.
-    #[cfg(any(feature = "libp2p", feature = "p2p"))]
+    #[cfg(feature = "p2p")]
     #[error("plaintext peerstore /p2p/local-peer-key requires explicit keyring migration")]
     PlaintextPeerKey,
-    /// A plaintext iroh key file exists, which a keyring cannot take over.
-    #[cfg(any(feature = "libp2p", feature = "p2p"))]
-    #[error("plaintext iroh key file '{}' requires explicit keyring migration", .0.display())]
-    PlaintextIrohKeyFile(std::path::PathBuf),
+    /// A plaintext peer key file exists, which a keyring cannot take over.
+    #[cfg(feature = "p2p")]
+    #[error("plaintext peer key file '{}' requires explicit keyring migration", .0.display())]
+    PlaintextPeerKeyFile(std::path::PathBuf),
     /// A plaintext legacy key exists, which a keyring cannot take over.
-    #[cfg(any(feature = "libp2p", feature = "p2p"))]
+    #[cfg(feature = "p2p")]
     #[error("plaintext peerstore {0} requires explicit keyring migration")]
     PlaintextLegacyKey(&'static str),
     /// The keyring's peer key is not valid.
-    #[cfg(any(feature = "libp2p", feature = "p2p"))]
+    #[cfg(feature = "p2p")]
     #[error("keyring peer key is corrupt: {0}")]
     KeyringKeyCorrupt(#[source] crypto::Error),
     /// The database names a keyring key that the keyring no longer holds.
-    #[cfg(any(feature = "libp2p", feature = "p2p"))]
+    #[cfg(feature = "p2p")]
     #[error("peer key is missing from the configured keyring; restore the original keyring")]
     KeyringKeyMissing,
     /// A peer key could not be generated.
-    #[cfg(any(feature = "libp2p", feature = "p2p"))]
+    #[cfg(feature = "p2p")]
     #[error("failed to generate peer key: {0}")]
     PeerKeyGenerate(#[source] crypto::Error),
     /// The keyring did not take the peer key.
-    #[cfg(any(feature = "libp2p", feature = "p2p"))]
+    #[cfg(feature = "p2p")]
     #[error("failed to persist peer key in keyring: {0}")]
     KeyringPersist(#[source] keyring::Error),
     /// The keyring could not be read.
-    #[cfg(any(feature = "libp2p", feature = "p2p"))]
+    #[cfg(feature = "p2p")]
     #[error("failed to read peer key from keyring: {0}")]
     KeyringRead(#[source] keyring::Error),
     /// The keyring's peer identity is not the one this database recorded.
-    #[cfg(any(feature = "libp2p", feature = "p2p"))]
+    #[cfg(feature = "p2p")]
     #[error("keyring peer identity does not match this database")]
     KeyringIdentityMismatch,
     /// The database was started with a keyring and needs it again.
-    #[cfg(any(feature = "libp2p", feature = "p2p"))]
+    #[cfg(feature = "p2p")]
     #[error("this database requires its application-owned peer keyring")]
     PeerKeyringRequired,
     /// The stored peer key could not be read.
-    #[cfg(any(feature = "libp2p", feature = "p2p"))]
+    #[cfg(feature = "p2p")]
     #[error("failed to read peer key: {0}")]
     PeerKeyRead(#[source] storage::corekv::Error),
     /// The peer key could not be stored.
-    #[cfg(any(feature = "libp2p", feature = "p2p"))]
+    #[cfg(feature = "p2p")]
     #[error("failed to store peer key: {0}")]
     PeerKeyStore(#[source] storage::corekv::Error),
     /// The stored peer key has the wrong length.
-    #[cfg(any(feature = "libp2p", feature = "p2p"))]
+    #[cfg(feature = "p2p")]
     #[error("stored peer key is corrupt: {0}")]
     StoredPeerKeyCorrupt(#[source] SeedLength),
-    /// An iroh key file has the wrong length.
-    #[cfg(any(feature = "libp2p", feature = "p2p"))]
-    #[error("iroh key file '{}' is corrupt: {source}", path.display())]
-    IrohKeyFileCorrupt {
+    /// A peer key file has the wrong length.
+    #[cfg(feature = "p2p")]
+    #[error("peer key file '{}' is corrupt: {source}", path.display())]
+    PeerKeyFileCorrupt {
         /// The file.
         path: std::path::PathBuf,
         /// Why it is corrupt.
         #[source]
         source: SeedLength,
     },
-    /// An iroh key file could not be read.
-    #[cfg(any(feature = "libp2p", feature = "p2p"))]
-    #[error("failed to read iroh key file '{}': {source}", path.display())]
-    IrohKeyFileRead {
+    /// A peer key file could not be read.
+    #[cfg(feature = "p2p")]
+    #[error("failed to read peer key file '{}': {source}", path.display())]
+    PeerKeyFileRead {
         /// The file.
         path: std::path::PathBuf,
         /// Why it could not be read.
         #[source]
         source: std::io::Error,
     },
-    /// The legacy libp2p peer key could not be read.
-    #[cfg(any(feature = "libp2p", feature = "p2p"))]
-    #[error("failed to read legacy libp2p peer key: {0}")]
-    LegacyKeyRead(#[source] storage::corekv::Error),
-    /// The legacy libp2p peer key is not a key.
-    #[cfg(feature = "libp2p")]
-    #[error("legacy libp2p peer key is corrupt: {0}")]
-    LegacyKeyCorrupt(#[source] libp2p::identity::DecodingError),
-    /// The legacy libp2p peer key is not Ed25519.
-    #[cfg(feature = "libp2p")]
-    #[error("legacy libp2p peer key is not Ed25519")]
-    LegacyKeyNotEd25519,
-    /// The legacy libp2p peer key could not be removed.
-    #[cfg(feature = "libp2p")]
-    #[error("failed to remove legacy libp2p peer key: {0}")]
-    LegacyKeyRemove(#[source] storage::corekv::Error),
     /// A peer key seed has the wrong length.
-    #[cfg(any(feature = "libp2p", feature = "p2p"))]
+    #[cfg(feature = "p2p")]
     #[error(transparent)]
     SeedLength(#[from] SeedLength),
     /// A transaction could not be created.
@@ -510,7 +418,7 @@ pub enum Error {
 }
 
 /// A peer key seed was not 32 bytes.
-#[cfg(any(feature = "libp2p", feature = "p2p"))]
+#[cfg(feature = "p2p")]
 #[derive(Debug, thiserror::Error)]
 #[error("expected a 32-byte Ed25519 seed, got {0} bytes")]
 pub struct SeedLength(pub usize);
@@ -519,6 +427,19 @@ impl Error {
     pub(crate) fn worker_pool_call(source: workers::Error) -> Self {
         source.report("node call");
         Self::WorkerPoolCall(source)
+    }
+
+    /// What a failed commit or write lets its caller conclude
+    /// (`defra.txn.commit_outcome`); `None` when the error says nothing about
+    /// a commit.
+    pub fn commit_outcome(&self) -> Option<defra_core::CommitOutcome> {
+        match self {
+            Self::Transaction(error) => error.commit_outcome(),
+            Self::Query(error) => error.commit_outcome(),
+            Self::TransactionNotFound(outcome) => *outcome,
+            Self::TransactionConflict(error) => error.commit_outcome(),
+            _ => None,
+        }
     }
 
     /// A response lacks `field` in the record rendered by `within`.
@@ -563,6 +484,23 @@ impl Error {
 
 /// Result alias for node operations.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+impl From<db::DocAcpError> for Error {
+    /// A refusal the node has its own variant for keeps it, so a caller
+    /// matching on the ACP's or the transaction's error still finds it.
+    fn from(error: db::DocAcpError) -> Self {
+        match error {
+            db::DocAcpError::Db(error) => Self::Db(error),
+            db::DocAcpError::DacPolicy(error) => Self::DacPolicy(error),
+            db::DocAcpError::Acp(error) => Self::Acp(error),
+            db::DocAcpError::Query(error) => Self::Query(error),
+            db::DocAcpError::Transaction(error) => Self::Transaction(error),
+            db::DocAcpError::InvalidIdentityDid(error) => Self::InvalidIdentityDid(error),
+            db::DocAcpError::CollectionMissing(name) => Self::CollectionMissing(name),
+            error => Self::DocAcp(error),
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -10,7 +10,7 @@ use acp::nac::NodePermission;
 use defra_core::RequestContext;
 use identity::Did;
 
-use crate::error::{Result, TransactionError};
+use crate::error::{QueryError, Result, TransactionError};
 use crate::executor::{GqlWarning, QueryExecutor, QueryRequest, QueryResponse, QueryResponseError};
 use crate::query_parse::{validate_operation, ParsedOperation};
 use crate::txn::{TransactionHandle, TransactionRegistry};
@@ -158,12 +158,27 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         // Inputs are fetched as the identity acting in the request, the one
         // its attempts act as.
         let runner = self.for_query(request);
-        let runner = runner.for_caller(runner.resolve_identity(request.identity.clone()).as_ref());
         let Some(prepared) = prepared else {
             return Err(crate::error::QueryError::execution(
                 "retry input has no request preparation capsule",
             ));
         };
+        // An attempt decided the other DAC bypass than the write's documents
+        // were chosen under: they are chosen again under the attempt's.
+        if let Some(bypassed) = crate::prepared::PreparedDacBypass::decided(input) {
+            let again = await_with_timeout(
+                runner.prepare_mutations_again(request, &prepared, bypassed),
+                self.deadline(),
+                self.deadline_pool.as_ref(),
+            )
+            .await?;
+            return again.map(Some).ok_or_else(|| {
+                crate::error::QueryError::permission_denied(
+                    "node access control refused the write while its documents were chosen again",
+                )
+            });
+        }
+        let runner = runner.for_caller(runner.resolve_identity(request.identity.clone()).as_ref());
         prepared
             .inputs
             .answer_wave(input, |wave| runner.resolve_wave(&prepared.inputs, wave))
@@ -706,10 +721,34 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                     mutations, explain, ..
                 } => {
                     if let Some(explain_type) = explain {
-                        // Return mutation plan instead of executing
-                        runner
-                            .explain_mutation_with_identity(&request.query, identity, explain_type)
-                            .await
+                        if explain_type == crate::query_parse::ExplainType::Execute {
+                            match runner
+                                .execute_mutations_explain(
+                                    &mutations,
+                                    prepared.as_deref(),
+                                    identity.clone(),
+                                )
+                                .await
+                            {
+                                Ok(explain) => Ok(explain),
+                                Err(QueryError::NeedsInput(input)) => {
+                                    Err(QueryError::NeedsInput(input))
+                                }
+                                Err(error) => Ok(Self::mutation_explain_value(
+                                    Vec::new(),
+                                    vec![error.to_string()],
+                                )),
+                            }
+                        } else {
+                            // Return mutation plan instead of executing
+                            runner
+                                .explain_mutation_with_identity(
+                                    &request.query,
+                                    identity,
+                                    explain_type,
+                                )
+                                .await
+                        }
                     } else {
                         // Use pre-parsed mutations to avoid redundant re-parsing
                         match runner.mutator.as_ref() {

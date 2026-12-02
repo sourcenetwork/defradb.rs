@@ -12,7 +12,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_OnlyLegitAccepted — forged/expired/wrong-target capability rejected",
         axis: Tla,
         anchor: "crates/database/p2p capability replay gate",
-        model_ref: "MC_Capability_Green.cfg",
+        model_ref: "MC_Capability_{Green,Red_Forge,Red_Revoked,Red_Ttl,Red_WrongTarget}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },

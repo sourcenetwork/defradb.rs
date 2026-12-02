@@ -6,6 +6,9 @@
 # - an entry a pull request adds is printed as a warning naming that pull request.
 # A test belongs here or in known-failures/go-http.txt, never both.
 
+# Go refuses indexes on accumulated counter fields, so it cannot create the
+# schema for the indexed truncate case. The unindexed case still runs on Go.
+testo collection::truncate::under_writers::truncate_finishes_while_writers_update_the_collection
 # Go accepts removing this indexed field; Rust refuses it. Go's indexed-field
 # patch behavior is tracked at https://github.com/sourcenetwork/defradb/issues/4722.
 testo index::remove_indexed_field::removing_an_indexed_field_names_the_index_and_keeps_the_collection_usable
@@ -23,6 +26,8 @@ testo issues::t_3044::indexed_collection_query_after_two_lenses_returns_migrated
 testo index::like_nil::like_skips_a_document_without_the_field
 # Go's JSON index never sees a top-level empty array, so `_all` misses it; Rust finds it, as without the index.
 testo index::json_array_filter::all_keeps_an_empty_array
+# Go omits empty arrays from a composite index, so `_none` misses the empty array; Rust retains it.
+testo index::composite_none::composite_index_none_includes_the_empty_array
 # Go's array index writes no entry for an empty array, so `_all` misses it; Rust finds it, as without the index.
 testo index::all_empty_array::all_on_an_indexed_array_finds_an_empty_array
 # Same gap, through a range under `_all`.
@@ -127,8 +132,22 @@ testo txn::unique_isolation::without_an_index_both_commit
 # Go writes a field with no heads in plaintext (store.go:91); Rust gives it a document key when every field of the document is encrypted.
 testo encryption::new_field::doc_encryption_new_field_on_encrypted_doc_is_encrypted
 testo encryption::new_field::doc_encryption_new_field_when_every_written_field_was_listed_is_encrypted
+# Go drops the whole logical filter when it contains a secondary relation ID and a scalar sibling.
+testo query::one_to_one::with_filter_nested_secondary_relation_id::or_with_secondary_relation_id_and_sibling_matches_either
+# Go loses the relation joins inside a logical filter that contains a secondary relation ID.
+testo query::one_to_one::with_filter_nested_secondary_relation_id::deeply_nested_secondary_relation_id_is_evaluated
+# Go does not preserve a selected relation while evaluating a nested secondary relation ID.
+testo query::one_to_one::with_filter_nested_secondary_relation_id::nested_secondary_relation_id_keeps_selected_relation
+# Go lets a filtered relation selection hide the parent ID used by the logical filter.
+testo query::one_to_one::with_filter_nested_secondary_relation_id::filtered_relation_selection_does_not_hide_the_parent_id
+# Go drops the related row when a secondary relation ID filter also checks a similarity score.
+testo query::one_to_one::with_filter_nested_secondary_relation_id::nested_secondary_relation_id_combines_with_similarity_filter
 # An execute explain whose plan fails while it runs: Go reports the error as two `executionErrors` entries; Rust reports it once.
 testo explain::simple::with_invalid_request::execute_explain_reports_a_run_time_failure_in_execution_errors
+# Go counts a document before DAC drops it in execute explain; Rust reports only the documents the caller may read.
+testo explain::execute::acp::execute_explain_counts_only_documents_the_caller_may_read
+# Go does not count the field of a document its request filter rejects in execute explain; Rust keeps the scan's counters.
+testo explain::execute::acp::execute_explain_filtered_empty_keeps_the_scan_counters
 # Go's parity pin refuses a filtered truncate of a branchable collection.
 testo collection::truncate::branchable_filter::filtered_truncate_of_a_branchable_collection_removes_only_the_matches
 # Go's parity pin refuses a filtered truncate of a branchable collection.

@@ -19,7 +19,7 @@ use crate::executor::{GqlWarning, QueryRequest, QueryResponse, QueryResponseErro
 use crate::mutator::DocMutator;
 use crate::prepared::{PreparedInputMemo, PreparedInputRequest};
 use crate::query_parse::{validate_operation, ParsedOperation};
-use crate::txn::{txn_job, TransactionRegistry, TxnJob, TxnTurn};
+use crate::txn::{txn_job, TransactionRegistry, TxnJob, TxnTurn, WriteOutcome};
 
 use super::executor::{check_nac, convert_variables, permission_for_operation};
 use super::remote_authority::remote_write_authority;
@@ -406,26 +406,17 @@ where
         // node access control grants `bypass-dac` reads past document ACP,
         // unless the request's caller denied it the bypass. A delegated read
         // answers for its actor, so the principal's bypass never reaches it.
-        let context = self.context();
-        let unresolved = !require_bound_nac
-            && request.identity.is_some()
-            && !context.dac_bypass()
-            && !context.dac_bypass_denied();
-        let bypass = match unresolved {
-            true => match txn_ctx.doc_fetcher().dac_bypass(&nac_identity).await {
-                Ok(bypass) => bypass,
+        let bypassed = match require_bound_nac {
+            true => None,
+            false => match self
+                .with_decided_dac_bypass(txn_ctx.doc_fetcher().as_ref(), request.identity.as_ref())
+                .await
+            {
+                Ok(bypassed) => bypassed,
                 Err(error) => return Ok(Turned::Done(QueryResponse::error(error.to_string()))),
             },
-            false => false,
         };
-        let bypassed;
-        let this = match bypass {
-            true => {
-                bypassed = self.for_request(self.context().into_owned().with_dac_bypass(true));
-                &bypassed
-            }
-            false => self,
-        };
+        let this = bypassed.as_ref().unwrap_or(self);
 
         let identity = self.resolve_identity(request.identity);
         let mut warnings: Vec<GqlWarning> = Vec::new();
@@ -464,7 +455,7 @@ where
                     }
                     let fetcher = txn_ctx.doc_fetcher();
                     if let Some(explain_type) = explain {
-                        self.with_collection_provider(txn_provider)
+                        this.with_collection_provider(txn_provider)
                             .explain_query_with_identity_and_vars(
                                 &request.query,
                                 identity,
@@ -488,9 +479,37 @@ where
                     explain, mutations, ..
                 } => {
                     if let Some(explain_type) = explain {
-                        self.with_collection_provider(txn_provider)
-                            .explain_mutation_with_identity(&request.query, identity, explain_type)
-                            .await
+                        if explain_type == crate::query_parse::ExplainType::Execute {
+                            if txn_ctx.is_readonly() {
+                                return Err(QueryError::execution(
+                                    "No sets or deletes are allowed in a read-only transaction",
+                                ));
+                            }
+                            let mutator = txn_ctx.doc_mutator().ok_or_else(|| {
+                                QueryError::execution(
+                                    "mutations not supported in this transaction context",
+                                )
+                            })?;
+                            mutator.set_document_acp(self.acp.clone());
+                            scoped_runner
+                                .with_collection_provider(txn_provider)
+                                .explain_mutation_with_identity_in(
+                                    &request.query,
+                                    identity,
+                                    explain_type,
+                                    Some(mutator),
+                                    Some(txn_ctx.doc_fetcher()),
+                                )
+                                .await
+                        } else {
+                            this.with_collection_provider(txn_provider)
+                                .explain_mutation_with_identity(
+                                    &request.query,
+                                    identity,
+                                    explain_type,
+                                )
+                                .await
+                        }
                     } else {
                         if txn_ctx.is_readonly() {
                             return Err(QueryError::execution(
@@ -558,14 +577,41 @@ pub(super) fn answered(
 ) -> QueryResponse {
     match outcome {
         Ok(response) => response,
-        Err(TransactionError::NotFound(_)) => QueryResponse::error("transaction not found"),
-        Err(TransactionError::Execution(message)) => QueryResponse::error(
-            QueryResponseError::from_query_error(QueryError::execution(message)),
-        ),
-        Err(TransactionError::Storage(cause)) => QueryResponse::error(
-            QueryResponseError::from_query_error(QueryError::Storage(cause)),
-        ),
+        Err(TransactionError::NotFound(missing)) => {
+            let error = QueryResponseError::new("transaction not found");
+            QueryResponse::error(with_commit_outcome(error, missing.outcome))
+        }
+        Err(TransactionError::Execution(message) | TransactionError::CommitRefused(message)) => {
+            QueryResponse::error(QueryResponseError::from_query_error(QueryError::execution(
+                message,
+            )))
+        }
+        Err(TransactionError::CommitUncertain(message)) => {
+            let error = QueryResponseError::from_query_error(QueryError::execution(message));
+            QueryResponse::error(with_commit_outcome(
+                error,
+                Some(defra_core::CommitOutcome::Indeterminate),
+            ))
+        }
+        Err(TransactionError::Storage(cause)) => {
+            let commit_outcome = cause.commit_outcome();
+            let error = QueryResponseError::from_query_error(QueryError::Storage(cause));
+            QueryResponse::error(with_commit_outcome(error, commit_outcome))
+        }
         Err(error) => QueryResponse::error(error.to_string()),
+    }
+}
+
+/// The error with the commit outcome it carries, when the class has a wire
+/// value. This is where the typed decision made at the engine reaches a
+/// GraphQL error (`defra.txn.commit_outcome`).
+fn with_commit_outcome(
+    error: QueryResponseError,
+    outcome: Option<defra_core::CommitOutcome>,
+) -> QueryResponseError {
+    match outcome.and_then(WriteOutcome::of_commit) {
+        Some(outcome) => error.with_outcome(outcome),
+        None => error,
     }
 }
 
