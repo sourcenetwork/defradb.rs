@@ -6,6 +6,7 @@ use std::time::Duration;
 use events::Bus;
 use rapidhash::RapidHashMap;
 use serde::{Deserialize, Serialize};
+#[cfg(any(test, feature = "pinc"))]
 use sha2::{Digest, Sha256};
 use storage::corekv::{
     self, Key, OnCommit, RetryAttemptFn, RetryAttemptFuture, RetryAttemptValue, RetryOptions,
@@ -35,6 +36,7 @@ pub struct ReplicatorInstallRequest {
 }
 
 impl ReplicatorInstallRequest {
+    #[cfg(any(test, feature = "pinc"))]
     pub(crate) fn new(
         info: p2p::ReplicatorInfo,
         collections: Vec<String>,

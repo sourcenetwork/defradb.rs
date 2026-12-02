@@ -89,8 +89,8 @@ fn test_result_type() {
 }
 
 #[test]
-fn test_gossipsub_errors() {
-    let pub_err = Error::GossipSubPublish("no peers".to_string());
-    assert!(pub_err.to_string().contains("gossipsub publish"));
+fn test_topic_publish_errors() {
+    let pub_err = Error::TopicPublish("no peers".to_string());
+    assert!(pub_err.to_string().contains("topic publish"));
     assert!(pub_err.to_string().contains("no peers"));
 }

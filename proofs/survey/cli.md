@@ -36,4 +36,4 @@ The two behaviors a reviewer might flag are not owned here:
 config, and adapter wiring. All correctness-bearing protocol logic (DAG sync,
 replication, ACP gating, merge convergence) lives in `db_merge` / `p2p` / `acp`
 and is already modeled or surveyed under those crates. Integration tests
-(`--test basic`, `--test p2p`, `--test acp`) cover the command surface.
+(the testo `net` and `acp` suites, the legacy `basic` module) cover the command surface.
