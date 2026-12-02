@@ -306,6 +306,22 @@ With `type User { name: String @index(unique: true) age: Int }`, an explicit tra
 
 `NewIndex` with the same fields, in the same order and with the same directions, and the same kind as an index the collection already lists (an ordered index with the same uniqueness, or a vector index with the same configuration once the defaults fill its unset HNSW parameters: a zero parameter or no `HNSW` block is the same as the defaults) fails with `index with the same definition already exists. Name: User_name_ASC`, naming the existing index, and creates nothing. This holds whether the new index's name is generated or given, and whether the existing index came from `NewIndex` or from an `@index` directive. A given name that is already taken fails first with `index with name already exists. Name: <name>`. An index that differs in any field, the field order, a direction or uniqueness is created, and so is a vector index with a different metric or HNSW parameter. The unlisted index the node adds on its own for a primary relation's `_<name>ID` field does not count. The refusal applies to index creation requests (`NewIndex`, inside a transaction or not); the node's reconcile API for embedders (`ensure_ordinary_index`) still defines its stable name beside an index of the same definition. Go instead creates a copy named `User_name_ASC_2`; Rust refuses it because the copy only doubles every write's index maintenance.
 
+# `go.txn.definitions.commit-visible`: Committed definition changes take effect
+
+- **Parents:** ["go.txn.definitions"]
+- **Scenarios:** ["txn::add_collection::txn_add_collection_with_commit_succeeds", "txn::add_lens::txn_add_lens_with_commit_succeeds", "txn::add_view::txn_add_view_with_commit_succeeds", "txn::patch_collection::txn_patch_collection_with_commit_succeeds", "txn::patch_collection::txn_patch_collection_added_in_the_same_transaction_is_visible", "txn::refresh_view::txn_refresh_view_with_commit_succeeds", "txn::set_active_collection_version::txn_set_active_collection_version_with_commit_succeeds"]
+- **Scope:** "TestTxn_RefreshView_WithCommit_Succeeds: materialized views only"
+
+After commit, a collection added, a collection patch (including a patch to a collection added in that transaction), `SetActiveCollectionVersion`, a view added or refreshed, and a lens added inside the transaction are in effect for later requests.
+
+# `go.txn.definitions.uncommitted-invisible`: Uncommitted definition changes do not take effect
+
+- **Parents:** ["go.txn.definitions"]
+- **Scenarios:** ["txn::add_collection::txn_add_collection_without_commit_empty_results", "txn::add_lens::txn_add_lens_without_commit_fails", "txn::add_view::txn_add_view_without_commit_fails", "txn::patch_collection::txn_patch_collection_without_commit_patch_not_applied", "txn::set_active_collection_version::txn_set_active_collection_version_without_commit_version_not_changed", "txn::set_migration::txn_set_migration_without_commit_succeeds"]
+- **Scope:** "database types: badger file, badger in-memory, defra in-memory (not leveldb, Go issue #4442)"
+
+A transaction can query its patched schema immediately. Outside it, the original schema remains in effect until commit and after discard. Without commit, a collection added in a transaction is not listed outside it, a removed field remains queryable outside the transaction, an unswitched version field fails with `Cannot query field "email" on type "Users".`, a view fails with `Cannot query field "UserView" on type "Query".`, a lens fails with `lens CID not found`, and a migration set in the transaction is not applied (field reads null).
+
 # `go.txn.definitions.same-txn-visibility`: Definition reads see only their own transaction
 
 - **Parents:** ["go.txn.definitions"]
