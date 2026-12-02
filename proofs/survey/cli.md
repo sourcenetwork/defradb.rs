@@ -12,7 +12,7 @@ into the node at `start` time and forwards client commands over HTTP.
 None native to this crate. A grep for `enum *State/Status/Phase`, `transition`,
 or `StateMachine` returns nothing. The modules that *look* stateful are pure
 forwarders:
-- `version_syncer.rs` / `transport_version_syncer.rs` — recursive CID ancestry
+- `transport_version_syncer.rs` — recursive CID ancestry
   walk (`VecDeque` + `HashSet`), but the merge decision lives in
   `db::merge::DbMergeHandler`; this is the same walk B3 abstracts from
   `dag_fetcher.rs`.
@@ -36,4 +36,4 @@ The two behaviors a reviewer might flag are not owned here:
 config, and adapter wiring. All correctness-bearing protocol logic (DAG sync,
 replication, ACP gating, merge convergence) lives in `db_merge` / `p2p` / `acp`
 and is already modeled or surveyed under those crates. Integration tests
-(`--test basic`, `--test p2p`, `--test acp`) cover the command surface.
+(the testo `net` and `acp` suites, the legacy `basic` module) cover the command surface.

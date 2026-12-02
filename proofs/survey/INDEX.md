@@ -1,6 +1,6 @@
 # Formal-Modelability Survey — Coverage Index
 
-Consolidated map of all 34 per-crate surveys in `proofs/survey/`. Three sections:
+Consolidated map of all 41 per-crate surveys in `proofs/survey/`. Three sections:
 already-modeled candidates (cross-check), the proposed-new backlog (prioritized),
 and out-of-scope crates (covered by integration tests).
 
@@ -72,6 +72,14 @@ map onto. This is a sanity cross-check that the surveys agree with what is built
 - **schema** — Schema-def CID determinism (Lean)
 - **schema** — collection-set CID order-invariance (Lean)
 
+### pinc transport slices (`crates/database/pinc`)
+- **pinc** — Reply bridge: one answer per stream, bounded table (TLA+ `PincReplyBridge`, Lean `PincReplyTable`)
+- **pinc** — Inbound admission: byte budgets, per-peer share, deadlines (TLA+ `InboundAdmission`, `EmbedderStream`, `EmbedderStreamOpen`; Lean `StreamProtocols`, `ByteBudget`)
+- **pinc** — Topic delivery, join confirmation, missed-topic resync (TLA+ `PincTopicDelivery`, `PincJoinConfirm`, `MissedTopicResync`)
+- **pinc** — Dial answered, peer exchange (TLA+ `PincDialAnswered`, `PincPeerExchange`)
+- **pinc** — Sticky disconnect (TLA+ `PincStickyDisconnect`, Lean `DisconnectGate`)
+- **pinc** — Per-peer fetch stats (Lean `FetchStats`)
+
 ---
 
 ## 2. PROPOSED NEW (backlog)
@@ -100,6 +108,7 @@ high → low priority.
 | Encoding round-trip / determinism | storage | Lean | decode(encode(x))==x for all types; decode consumes exactly the encoded bytes (injective deterministic encoding) | low |
 | EncryptedStore key-binding soundness | storage | either | AES-256-GCM with storage key as AAD: wrong-key or relocated value always surfaces a decrypt error, never silent plaintext/garbage | low |
 | capability rate-limiter fairness/liveness | p2p | TLA+ | Rate-obeying peer never permanently starved (liveness); flooding peer bounded to capacity+refill per interval (safety) | low |
+| pinc admission gate | pinc | TLA+ | A revoked peer is refused in both directions whatever the allowlist says, until a lift | low |
 | Merkle batch-root determinism | defra-core | Lean | compute_merkle_root invariant under input permutation (CIDs sorted); distinct CID sets → distinct roots modulo SHA256 | low |
 | DocID parse/format round-trip | defra-core | Lean | from_string∘to_string=id, from_bytes∘to_bytes=id; version≠V0 always rejected; uvarint encode/decode total and invertible | low |
 | Token temporal validity under clock skew | identity | TLA+ | With skew S, token accepted iff nbf≤now+S and exp+S≥now; under bounded clock divergence no expired token accepted, no fresh one spuriously rejected at boundaries | low |

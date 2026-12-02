@@ -21,9 +21,13 @@
 \* The vector index holds every stored chunk, old and forged ones too. When the
 \* article has no read rules, the route reads the nearest chunks first, a few
 \* at a time, and widens until one is honest, of a live article, and used by
-\* its current text. That picks the article; its score is then its best
-\* current chunk's, read again, every copy of each hash counted. The route
-\* checks no grant, so an article with read rules, or a chunk collection with
+\* its current text. That picks the article, and its score is the best such
+\* chunk the index returned; no other chunk is read. The index here is exact,
+\* nearest first, so that is its best current chunk; what an approximate index
+\* can miss is ChunkSimilarity.lean's job. When the page needs more articles
+\* than the index names, the route gives up and the fallback scores the
+\* article from its current chunks, every copy of each hash counted, the
+\* copies the route held included. The route checks no grant, so an article with read rules, or a chunk collection with
 \* an app check of its own, is never routed: like an index that runs out, it
 \* is scored from its current chunks, after its access check. A chunk its own
 \* app check refuses never adds to a score.
@@ -80,8 +84,9 @@
 \*   crates/database/db/src/block/verify.rs          load_authorized_block_signature (the chunk branch)
 \*   crates/surfaces/http/src/handlers/events.rs     can_observe_document_event (an unknown collection's event)
 \*   crates/engine/query/src/planner/builder/mod.rs Planner::plan_with_index_info (rows_rejected_above_the_scan: no route under read rules)
-\*   crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::run (nearest first and the checks per chunk; candidate exclusion is ChunkCandidateScope)
-\*   crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::rescore (the picked article read again)
+\*   crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::run (nearest first, widening, the checks per
+\*                                          chunk, the score from the chunks the index returned;
+\*                                          candidate exclusion is ChunkCandidateScope)
 \*   crates/engine/query/src/plan/chunk_similarity/routed.rs ChunkSimilarityScanNode::score_fallback_page (the
 \*                                          exhaustive fallback, keeping the copies the route held)
 \*   crates/engine/query/src/plan/chunk_similarity/node.rs ChunkSimilarityNode::score_page (no route)
@@ -105,7 +110,7 @@ CONSTANTS
   CheckDelegationScope, \* TRUE: a delegation is checked against the collection of the block (the guard)
   RouteChecksList, \* TRUE: the similarity route ranks only by chunks the current text uses (the guard)
   RouteOnlyUnruled, \* TRUE: an article with read rules is never routed (the guard)
-  HeldKeepsBest  \* TRUE: a rescore keeps every copy of a hash, not the last one the route read (the guard)
+  HeldKeepsBest  \* TRUE: the fallback keeps every copy of a hash the route held, not the last one read (the guard)
 
 \* Writers edit at least once.
 ASSUME MaxEdits \in Nat \ {0}
@@ -122,7 +127,7 @@ ASSUME CheckOwnApp \in BOOLEAN
 ASSUME CheckDelegationScope \in BOOLEAN
 \* And the similarity route's two switches.
 ASSUME RouteChecksList \in BOOLEAN /\ RouteOnlyUnruled \in BOOLEAN
-\* And the rescore's switch.
+\* And the fallback's switch.
 ASSUME HeldKeepsBest \in BOOLEAN
 
 \* The collections a block can be in, and a delegation bound to: the article's or its chunk collection.
@@ -378,27 +383,34 @@ Widen ==
   /\ UNCHANGED <<rankVars, phase, ranked>>
 
 \* The route found a chunk it may rank by: the article is picked, and its
-\* score is its best current chunk's, read again. With the guard the rescore
-\* counts every copy of each hash. Without it, the route holds one score per
-\* hash, the last copy it read, and the rescore skips reading a held hash.
-\* When other articles leave the page short, the fallback scores this one the
-\* same way, from the copies the route held and the rest read again.
+\* score is the best chunk it may rank by among those the index returned.
 RankRouted ==
   /\ phase = "reading" /\ kind = "similar"          \* a ranking is running
   /\ Routes                                         \* that may use the route
   /\ Accepted(Prefix(width)) # {}                   \* something to rank by
+  /\ ranked' = Max({Score(c) : c \in Accepted(Prefix(width))})  \* the best chunk returned
+  /\ phase' = "done"                                \* the ranking has answered
+  /\ UNCHANGED <<rankVars, width>>
+
+\* The route found the article, but the page needs more articles than the
+\* index names, so it gives up and the fallback scores this one from the
+\* copies the route held and its other current chunks, read again. With the
+\* guard every copy of each hash counts. Without it, the route holds one score
+\* per hash, the last copy it read, and the fallback skips reading a held hash.
+RankShort ==
+  /\ phase = "reading" /\ kind = "similar"          \* a ranking is running
+  /\ Routes                                         \* that may use the route
+  /\ Accepted(Prefix(width)) # {}                   \* the article was found
   /\ LET read == Accepted(Prefix(width))                           \* the chunks it may rank by
-         found == Max({Score(c) : c \in read})                     \* the best chunk read
          current == {e \in snap.stored :                           \* the article's current chunks
                        HashOK(e) /\ OwnAppOK /\ e.hash \in ChunksOf(snap.text)}
          held == {c.hash : c \in read} \cap ChunksOf(snap.text)    \* the listed hashes it read
      IN \E last \in [held -> read] :                               \* the copy read last, per hash
           /\ \A h \in held : last[h].hash = h                       \* is a copy of that hash
-          /\ LET exact == IF HeldKeepsBest
-                          THEN Max({Score(c) : c \in current})     \* every copy, read again
-                          ELSE Max({Score(last[h]) : h \in held}   \* the last held copy,
-                                   \cup {Score(e) : e \in {c \in current : c.hash \notin held}})  \* and the rest
-             IN ranked' = IF exact > 0 THEN exact ELSE found  \* the code keeps what it read if none
+          /\ ranked' = IF HeldKeepsBest
+                       THEN Max({Score(c) : c \in current})       \* every copy, read again
+                       ELSE Max({Score(last[h]) : h \in held}     \* the last held copy,
+                                \cup {Score(e) : e \in {c \in current : c.hash \notin held}})  \* and the rest
   /\ phase' = "done"                                \* the ranking has answered
   /\ UNCHANGED <<rankVars, width>>
 
@@ -461,6 +473,7 @@ Next ==
   \/ Answer                      \* a chunk query answers,
   \/ Widen                       \* a ranking reads more chunks,
   \/ RankRouted                  \* a ranking answers from the index,
+  \/ RankShort                   \* or gives up on a short page,
   \/ RankExhaustive              \* or from every current chunk
 
 \* Start from Init and take any steps.

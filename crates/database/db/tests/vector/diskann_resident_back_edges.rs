@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::diskann_engine::{corpus, params, K, SEED};
+use crate::diskann_resident::stored_code;
 use db::index::vector::engine::ann::VectorIndexEngine;
 use db::index::vector::engine::diskann::{codec, CodeCache, DiskAnn, DiskAnnParams};
 use db::index::vector::store::{MemoryNodeStore, NodeId, VectorNodeStore};
@@ -94,8 +95,22 @@ fn resident_records_are_the_records_with_codes_left_out() {
         assert!(records.len() > 1000, "{} records", records.len());
 
         for index in [&resident, &cached] {
-            assert_eq!(aux(index, codec::GRAPH).await, ids);
-            assert_eq!(aux(index, codec::CODE).await, codes);
+            let resident_records = aux(index, codec::GRAPH).await;
+            assert_eq!(resident_records.len(), ids.len());
+            let resident_ids: Records = resident_records
+                .into_iter()
+                .map(|(key, bytes)| {
+                    let id = codec::graph_id(&key).unwrap();
+                    (codec::record_key(id).to_vec(), bytes)
+                })
+                .collect();
+            assert_eq!(resident_ids, ids);
+            let resident_codes: Records = aux(index, codec::CODE)
+                .await
+                .into_iter()
+                .map(|(key, value)| (key, codec::decode_code(&value, m).unwrap().0.to_vec()))
+                .collect();
+            assert_eq!(resident_codes, codes);
             for query in &queries {
                 assert_eq!(
                     index.search(query.as_slice(), K, None).await.unwrap(),
@@ -135,15 +150,15 @@ fn a_back_edge_drops_a_neighbour_consolidated_away() {
             .max_by_key(|(_, n)| **n)
             .map(|(id, _)| *id)
             .unwrap();
-        let key = codec::record_key(gone);
+        let graph_key = codec::graph_key(gone, stored_code(&index, gone.0).await.1);
         index
             .store_mut()
-            .delete_aux(codec::GRAPH, &key)
+            .delete_aux(codec::GRAPH, &graph_key)
             .await
             .unwrap();
         index
             .store_mut()
-            .delete_aux(codec::CODE, &key)
+            .delete_aux(codec::CODE, &codec::record_key(gone))
             .await
             .unwrap();
 

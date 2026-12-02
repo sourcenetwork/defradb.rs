@@ -55,19 +55,11 @@ mod fetch_failures;
 mod fetch_logs;
 mod fetch_slots;
 pub(crate) mod haves;
-#[cfg(feature = "libp2p-transport")]
-mod held_request;
-#[cfg(all(test, feature = "libp2p-transport"))]
-mod held_request_tests;
 mod merge_state;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod network_tests;
 mod peer_details;
 pub(crate) mod provider_health;
-#[cfg(feature = "libp2p-transport")]
-mod pubsub_client;
-#[cfg(feature = "libp2p-transport")]
-mod pubsub_services;
 mod push_worker;
 mod receive_gate;
 mod replicators;
@@ -99,7 +91,7 @@ use kovan_map::HopscotchMap;
 use kovan_queue::seg_queue::SegQueue;
 use regolith::sync::{Event, OwnedSemaphorePermit, Semaphore};
 
-use crate::bitswap::{AccessMode, ReplicatorRegistry};
+use crate::access::{AccessMode, ReplicatorRegistry};
 use crate::replicator::ReplicationFilterMatcher;
 use crate::tracked_task::{TrackedAbort, TrackedTask};
 use crate::transport::{P2PTransport, PeerId};
@@ -173,6 +165,10 @@ pub struct SyncStatus {
     /// Document-topic gossip messages dropped because the document is no
     /// longer followed.
     pub gossip_unfollowed_dropped_total: u64,
+    /// DocSync replies rejected because they did not match the pending request.
+    pub doc_sync_continuations_dropped_total: u64,
+    /// Live requests displaced when the pending DocSync table filled.
+    pub doc_sync_requests_evicted_total: u64,
     pub pending_dags: usize,
     pub pending_dag_capacity: usize,
     pub pending_dag_high_water: u64,
@@ -241,7 +237,7 @@ pub struct SyncStatus {
     /// Due roots deferred because none of their qualified providers is
     /// currently connected. The existing per-root clock owns the next try.
     pub pending_dag_fetch_deferred_unavailable: u64,
-    /// Useful CAR responses coalesced behind an existing local storage owner.
+    /// Fetches deferred because a peer permit or local storage owner was busy.
     /// These release the fetch lease without consuming provider-failure attempts.
     pub pending_dag_fetch_deferred_contention: u64,
     /// Fetches deferred to the per-root clock because providers answered busy.
@@ -1109,16 +1105,19 @@ pub struct SyncCoordinator<B: Blockstore, T: P2PTransport> {
     /// Subscription and doc-sync support state.
     pub(super) subscriptions: SyncSubscriptionState<T>,
 
+    /// Replies this node is waiting for from DocSync requests it sent.
+    pub(super) doc_sync_requests: crate::sync::doc_sync_continuation::DocSyncRequestTable,
+
     /// Shared peer-authorization backend. Used by both the two-stream
     /// access helpers and the `pubsub_rpc` handlers so both paths make
     /// the same decision for the same peer state.
     pub(super) authorizer: Arc<authorizer::RuntimeAuthorizer<T>>,
 
-    /// CID-aware block classifier shared by Bitswap and CAR serve paths.
-    pub(super) classifier: Arc<dyn crate::bitswap::BlockClassifier>,
+    /// CID-aware block classifier the CAR serve path reads blocks through.
+    pub(super) classifier: Arc<dyn crate::access::BlockClassifier>,
 
-    /// Late-bound ACP resolver/gate shared by Bitswap and CAR serve paths.
-    pub(super) serve_acp: Arc<crate::bitswap::LateBoundServeAcp>,
+    /// Late-bound ACP resolver/gate for the CAR serve path.
+    pub(super) serve_acp: Arc<crate::access::LateBoundServeAcp>,
 
     /// Resumable progress for rooted CAR authorization walks that exhausted a
     /// budget, so a retried request continues the traversal (#1727).
@@ -1131,11 +1130,6 @@ pub struct SyncCoordinator<B: Blockstore, T: P2PTransport> {
     /// that supports raw gossip is in use. Left empty otherwise.
     #[cfg(feature = "kms")]
     pub(super) kms_transport: regolith::sync::OnceCell<Arc<crate::kms::PubsubKeyTransport<T>>>,
-
-    /// Pubsub_rpc DocSync/BranchableSync services (#828). `None` on
-    /// transports whose local peer id isn't a libp2p PeerId (e.g. iroh).
-    #[cfg(feature = "libp2p-transport")]
-    pub(super) pubsub_services: Option<pubsub_services::PubsubServices>,
 }
 
 impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
@@ -1197,6 +1191,8 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                 .access
                 .gossip_unfollowed_dropped
                 .load(Ordering::Relaxed),
+            doc_sync_continuations_dropped_total: diagnostics.doc_sync_continuations_dropped,
+            doc_sync_requests_evicted_total: diagnostics.doc_sync_requests_evicted,
             pending_dags: self.manager.pending_dag_count(),
             pending_dag_capacity: self.manager.max_pending_dags(),
             pending_dag_high_water: diagnostics.pending_dag_high_water,
@@ -1474,17 +1470,6 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
     }
 
     pub async fn shutdown(&self) {
-        #[cfg(feature = "libp2p-transport")]
-        if let Some(services) = self.pubsub_services.as_ref() {
-            services.set_ready(false);
-            let cancelled = services.cancel_in_flight();
-            if cancelled > 0 {
-                tracing::debug!(
-                    cancelled,
-                    "Cancelled in-flight pubsub_rpc requests during coordinator shutdown"
-                );
-            }
-        }
         self.runtime.dag_fetch_limiter.close();
         self.runtime.push_backlog.close();
         self.runtime.shutdown.shutdown().await;
@@ -1725,19 +1710,6 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         self.manager.pending_dag_count()
     }
 }
-
-/// Type alias for SyncCoordinator using the libp2p transport.
-#[cfg(feature = "libp2p-transport")]
-pub type Libp2pSyncCoordinator<B> =
-    SyncCoordinator<B, crate::host::libp2p_transport::Libp2pTransport>;
-
-/// Type alias for SyncCoordinator using the iroh transport.
-#[cfg(feature = "iroh-transport")]
-pub type IrohSyncCoordinator<B> = SyncCoordinator<B, crate::iroh::IrohTransport>;
-
-/// Type alias for SyncCoordinator using the pinc transport.
-#[cfg(all(feature = "pinc-transport", not(target_arch = "wasm32")))]
-pub type PincSyncCoordinator<B> = SyncCoordinator<B, crate::pinc::PincTransport>;
 
 #[cfg(test)]
 mod access_tests;

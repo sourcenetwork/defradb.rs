@@ -15,7 +15,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "P2P delivery liveness",
         name: "INV_ObligationOwned — every head merged on a sender stays owed over each edge until the receiver merged it or holds a durable record whose DAG brings it, judged by ancestry",
         axis: Tla,
-        anchor: "crates/database/p2p/src/sync/head_scope.rs ScopeDecision::of; crates/database/p2p/src/sync/manager/process/pushlog.rs process_block_inner; crates/database/p2p/src/sync/coordinator/broadcast.rs admit_replicator_push; crates/database/p2p/src/sync/replication/handlers.rs handle_block_received; crates/database/db/src/merge/txn_broadcaster.rs SyncTxnBroadcaster::submit_update; crates/entry-points/defra-node/src/lib.rs Node::shutdown; crates/surfaces/p2p-adapter/src/iroh_peer/peer.rs IrohPeer::assemble",
+        anchor: "crates/database/p2p/src/sync/head_scope.rs ScopeDecision::of; crates/database/p2p/src/sync/manager/process/pushlog.rs process_block_inner; crates/database/p2p/src/sync/coordinator/broadcast.rs admit_replicator_push; crates/database/p2p/src/sync/replication/handlers.rs handle_block_received; crates/database/db/src/merge/txn_broadcaster.rs SyncTxnBroadcaster::submit_update; crates/entry-points/defra-node/src/lib.rs Node::shutdown; crates/surfaces/p2p-adapter/src/pinc_peer/peer.rs PincPeer::assemble",
         model_ref: "MC_P2PDelivery_{Green_Receiver,Green_E2E,Red_F1_PriorityCover,Red_F2_MarkerAfterCommit,Red_F3_DischargeBeforeForward,Red_F4_LoopFirst,Red_F5_FanoutAbort,Red_F5_FailedDropped}.cfg",
         tiers: &[Boundary],
         bound_by: "",
@@ -48,7 +48,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "P2P delivery liveness",
         name: "INV_ReverseBorrowServed — no node sends a request on a connection its peer does not serve",
         axis: Tla,
-        anchor: "crates/database/p2p/src/iroh/endpoint_rpc.rs connect_with_cache, retire_timed_out_connection, REQUEST_RESPONSE_TIMEOUT; crates/database/p2p/src/iroh/endpoint_streams.rs handle_incoming",
+        anchor: "crates/database/pinc/src/endpoint.rs Node::connected; crates/database/pinc/src/serve.rs Node::serve_connection",
         model_ref: "MC_P2PDelivery_{Green_E2E,Red_F27_HalfRegistered}.cfg",
         tiers: &[Boundary],
         bound_by: "",
@@ -63,33 +63,36 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "P2P delivery liveness",
         name: "TRACE_P2PDelivery — a recorded run of the binary is a behaviour of P2PDelivery: every logged event is a model step from the state the earlier ones left, the replayed states keep INV_ObligationOwned and INV_Bounded, and the run settles",
         axis: Tla,
-        anchor: "crates/database/p2p/src/model_trace.rs Event; proofs/src/model_trace.rs Trace::abstracted, replay; proofs/tests/behavioral/model_trace.rs two_node_push_replays_through_p2p_delivery, hub_relay_replays_through_p2p_delivery",
+        anchor: "crates/database/p2p/src/model_trace.rs Event; proofs/src/model_trace.rs Trace::abstracted, replay",
         model_ref: "Trace_P2PDelivery.tla; MC_P2PDelivery_Trace_{TwoNode,HubRelay,Red_*}.cfg",
-        tiers: &[Behavioral],
-        bound_by: "proofs/tests/behavioral/model_trace.rs two_node_push_replays_through_p2p_delivery, hub_relay_replays_through_p2p_delivery",
-    },
-    Property {
-        // The witnesses are integration tests outside this conformance
-        // binary: p2p_admission_restart and issue1154_repro. Assumes a pending
-        // store is installed: without one the registration, and so the ack, is
-        // backed in memory only. Every production embedding installs one.
-        family: "P2P delivery liveness",
-        name: "INV_AckBacked — a success ack stays backed across a hub restart by a merge, a resident registration or a durable record",
-        axis: Tla,
-        anchor: "crates/database/p2p/src/sync/manager/process/pushlog.rs process_block_inner; crates/database/p2p/src/sync/manager/process/pending_dag.rs resync_persisted_pending_dags; tools/integration-test/tests/legacy/p2p_admission_restart.rs",
-        model_ref: "MC_PendingDagRestart_{Green,Red_ProcessLocal}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
     Property {
-        // The witness is the p2p_admission integration test, outside this
-        // conformance binary.
+        // The witnesses were integration tests outside this conformance
+        // binary, p2p_admission_restart and issue1154_repro; they ran on
+        // libp2p and were deleted in #3415, and #3411 ports them to pinc.
+        // Assumes a pending store is installed: without one the
+        // registration, and so the ack, is backed in memory only. Every
+        // production embedding installs one.
+        family: "P2P delivery liveness",
+        name: "INV_AckBacked — a success ack stays backed across a hub restart by a merge, a resident registration or a durable record",
+        axis: Tla,
+        anchor: "crates/database/p2p/src/sync/manager/process/pushlog.rs process_block_inner; crates/database/p2p/src/sync/manager/process/pending_dag.rs resync_persisted_pending_dags",
+        model_ref: "MC_PendingDagRestart_{Green,Red_ProcessLocal}.cfg",
+        tiers: &[Pending(3411)],
+        bound_by: "",
+    },
+    Property {
+        // The witness was the p2p_admission integration test, outside this
+        // conformance binary; it ran on libp2p and was deleted in #3415, and
+        // #3411 ports it to pinc.
         family: "P2P delivery liveness",
         name: "INV_SuccessImpliesRegisteredOrMerged — a PushLog at pending capacity is nacked, never acked with its registration dropped",
         axis: Tla,
-        anchor: "crates/database/p2p/src/sync/manager/process/pushlog.rs process_block_inner; tools/integration-test/tests/legacy/p2p_admission.rs fan_in_pushlog_admission_no_silent_divergence",
+        anchor: "crates/database/p2p/src/sync/manager/process/pushlog.rs process_block_inner",
         model_ref: "MC_PushLogAdmission_{Green,Red_SuccessOnFull}.cfg",
-        tiers: &[Boundary],
+        tiers: &[Pending(3411)],
         bound_by: "",
     },
 ];

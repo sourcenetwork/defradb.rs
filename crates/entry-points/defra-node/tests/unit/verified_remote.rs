@@ -351,10 +351,8 @@ fn a_grant_in_a_verified_transaction_takes_its_own_request_bound_delegation() {
 
         let unavailable = |staged: crate::Result<RelationshipChange>| {
             matches!(
-                staged,
-                Err(crate::Error::Acp(
-                    acp::Error::OwedAuthorityUnavailable { .. }
-                ))
+                super::staged_relationship_tests::acp_refusal(&staged),
+                Some(acp::Error::OwedAuthorityUnavailable { .. })
             )
         };
         // The registration's delegation does not cover the grant.

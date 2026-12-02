@@ -100,6 +100,7 @@ impl Deployed {
                         created: now(),
                         policies: Vec::new(),
                     },
+                    device: defra_node::EmbeddedVeraDevice::Alone,
                     listen: "127.0.0.1:0".parse().expect("address"),
                     start_deadline: Duration::from_secs(60),
                     stop_deadline: Duration::from_secs(30),
@@ -529,10 +530,8 @@ fn a_grant_staged_in_a_verified_transaction_lands_after_the_registration() {
         // the node, and nothing is staged.
         let writer = on.bound(&user, &doc, grant("writer"), 2).await;
         assert!(matches!(
-            stage(writer).await,
-            Err(defra_node::Error::Acp(
-                acp::Error::OwedAuthorityUnavailable { .. }
-            ))
+            super::acp_refusal(&stage(writer).await),
+            Some(acp::Error::OwedAuthorityUnavailable { .. })
         ));
         let staged = stage(on.bound(&user, &doc, grant("reader"), 3).await).await;
         assert!(

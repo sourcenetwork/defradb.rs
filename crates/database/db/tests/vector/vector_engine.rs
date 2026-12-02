@@ -783,8 +783,11 @@ fn repeated_updates_keep_distinct_neighbors_and_entry_connectivity() {
         for _ in 0..3 {
             for id in [NodeId(3), entry] {
                 index.insert(id, &[id.0 as f32, 1.0]).await.unwrap();
-                let hits = index.search_with_ef(&[1.0, 1.0], 8, 32).await.unwrap();
-                assert_eq!(hits.len(), 8, "updating {id:?} disconnected the graph");
+                assert_eq!(
+                    reachable_from_entry(&index).await,
+                    8,
+                    "updating {id:?} disconnected the graph"
+                );
                 index
                     .store()
                     .iterate_nodes(|node| {
@@ -806,6 +809,31 @@ fn repeated_updates_keep_distinct_neighbors_and_entry_connectivity() {
         }
     })
     .unwrap()
+}
+
+/// How many nodes a walk of layer 0 reaches from the entry point. A search of
+/// a graph this small scans every node, so it cannot show reachability.
+async fn reachable_from_entry(index: &Hnsw<MemoryNodeStore>) -> usize {
+    let mut links = std::collections::BTreeMap::new();
+    index
+        .store()
+        .iterate_nodes(|node| {
+            links.insert(node.id, node.layers.first().cloned().unwrap_or_default());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let entry = index.store().get_meta().await.unwrap().unwrap().entry_point;
+    let mut seen = std::collections::BTreeSet::from([entry]);
+    let mut frontier = vec![entry];
+    while let Some(id) = frontier.pop() {
+        for next in links.get(&id).into_iter().flatten() {
+            if seen.insert(*next) {
+                frontier.push(*next);
+            }
+        }
+    }
+    seen.len()
 }
 
 /// A meta pointing at a node that is not stored is corruption. Continuing would
@@ -1079,4 +1107,57 @@ fn fresh_graphs_and_light_waste_do_not_trigger_a_rebuild() {
         );
     })
     .unwrap()
+}
+
+#[test]
+fn a_small_graph_ranks_disconnected_nodes_and_respects_admission() {
+    workers::block_on(async {
+        let mut store = MemoryNodeStore::new();
+        let entry = NodeId(0);
+        let nearest = NodeId(1);
+        let deleted = NodeId(2);
+        store
+            .put_node(Node::new(entry, vec![0.0, 1.0], 0))
+            .await
+            .unwrap();
+        store
+            .put_node(Node::new(nearest, vec![0.9, 0.0], 0))
+            .await
+            .unwrap();
+        let mut tombstone = Node::new(deleted, vec![1.0, 0.0], 0);
+        tombstone.deleted = true;
+        store.put_node(tombstone).await.unwrap();
+        store
+            .put_meta(Meta {
+                entry_point: entry,
+                top_layer: 0,
+                live: 2,
+                waste: 1,
+                rebuilds: 1,
+            })
+            .await
+            .unwrap();
+
+        let mut index = Hnsw::new(store, Metric::Euclidean, Params::new(4), GRAPH_SEED);
+        let query = [1.0f32, 0.0];
+        let exact = index.search_with_ef(&query, 1, 3).await.unwrap();
+        assert_eq!(exact[0].id, nearest);
+        let admitted = index
+            .search_with_ef_where(&query, 1, 3, &|id| id != nearest)
+            .await
+            .unwrap();
+        assert_eq!(admitted[0].id, entry);
+
+        let graph = index.search_with_ef(&query, 1, 2).await.unwrap();
+        assert_eq!(graph[0].id, entry);
+
+        let mut meta = index.store().get_meta().await.unwrap().unwrap();
+        meta.live = 0;
+        meta.waste = 0;
+        meta.rebuilds = 0;
+        index.store_mut().put_meta(meta).await.unwrap();
+        let legacy = index.search_with_ef(&query, 1, 3).await.unwrap();
+        assert_eq!(legacy[0].id, entry);
+    })
+    .unwrap();
 }

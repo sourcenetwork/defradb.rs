@@ -279,6 +279,16 @@ pub trait DocFetcher: MaybeSendSync {
         Ok(None)
     }
 
+    /// Read the schema visible to this fetcher's transaction.
+    async fn transaction_collection(
+        &self,
+        _name: &str,
+    ) -> Result<Option<std::sync::Arc<schema::CollectionVersion>>> {
+        Err(crate::error::QueryError::execution(
+            "transaction-bound schema is unavailable",
+        ))
+    }
+
     /// Read a DAC policy through the same transaction as its relationships.
     async fn transaction_dac_policy(&self, _id: &str) -> Result<Option<acp::Policy>> {
         Ok(None)
