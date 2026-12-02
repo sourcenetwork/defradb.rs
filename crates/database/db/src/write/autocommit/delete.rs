@@ -356,25 +356,32 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
                 let cid = *cid;
                 let block = block.clone();
                 let col_data = col_data.clone();
+                let origin = attempt.context.origin().map(str::to_owned);
                 txn.on_commit(OnCommit::Ordered(Box::new(move || {
-                    bus.publish(Message::update(Update::new(
-                        doc_id.clone(),
-                        cid,
-                        collection.collection_id().to_string(),
-                        block,
-                        false,
-                        false,
-                    )));
-                    if let Some((col_cid, col_block)) = col_data {
-                        bus.publish(Message::update(Update::new_with_subject_doc_id(
-                            String::new(),
-                            doc_id,
-                            col_cid,
+                    bus.publish(Message::update(
+                        Update::new(
+                            doc_id.clone(),
+                            cid,
                             collection.collection_id().to_string(),
-                            col_block,
+                            block,
                             false,
                             false,
-                        )));
+                        )
+                        .with_origin(origin.clone()),
+                    ));
+                    if let Some((col_cid, col_block)) = col_data {
+                        bus.publish(Message::update(
+                            Update::new_with_subject_doc_id(
+                                String::new(),
+                                doc_id,
+                                col_cid,
+                                collection.collection_id().to_string(),
+                                col_block,
+                                false,
+                                false,
+                            )
+                            .with_origin(origin),
+                        ));
                     }
                 })))
                 .map_err(crate::error::commit_query_error)?;
@@ -608,25 +615,32 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
                 let cid = *cid;
                 let block = block.clone();
                 let col_data = col_data.clone();
+                let origin = attempt.context.origin().map(str::to_owned);
                 txn.on_commit(OnCommit::Ordered(Box::new(move || {
-                    bus.publish(Message::update(Update::new(
-                        doc_id.clone(),
-                        cid,
-                        collection.collection_id().to_string(),
-                        block,
-                        false,
-                        false,
-                    )));
-                    if let Some((col_cid, col_block)) = col_data {
-                        bus.publish(Message::update(Update::new_with_subject_doc_id(
-                            String::new(),
-                            doc_id,
-                            col_cid,
+                    bus.publish(Message::update(
+                        Update::new(
+                            doc_id.clone(),
+                            cid,
                             collection.collection_id().to_string(),
-                            col_block,
+                            block,
                             false,
                             false,
-                        )));
+                        )
+                        .with_origin(origin.clone()),
+                    ));
+                    if let Some((col_cid, col_block)) = col_data {
+                        bus.publish(Message::update(
+                            Update::new_with_subject_doc_id(
+                                String::new(),
+                                doc_id,
+                                col_cid,
+                                collection.collection_id().to_string(),
+                                col_block,
+                                false,
+                                false,
+                            )
+                            .with_origin(origin),
+                        ));
                     }
                 })))
                 .map_err(crate::error::commit_query_error)?;

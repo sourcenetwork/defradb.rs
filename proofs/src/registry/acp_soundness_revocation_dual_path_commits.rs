@@ -157,6 +157,20 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "",
     },
     Property {
+        // When a direct proof RPC returns a root that disagrees with an
+        // earlier or cached proof, `reconcile_overtaken_root` evicts stale
+        // cache entries synchronously before the retry, while guarding
+        // fresher head cache against voided earlier terms, lagging heights,
+        // and proofs behind an already caught-up header chain.
+        family: "ACP soundness + revocation + dual-path commits",
+        name: "INV_VoidedTermPreservesHeadCache / INV_NewerTermEvictsStaleCache / INV_LaggingProofPreservesCache / INV_CaughtUpHeadPreservesHeadCache / INV_OvertakenEvictsStaleCache: reconciling an overtaken root evicts stale cache on newer terms or strictly newer heights ahead of the header chain without letting voided terms, lagging heights, or behind-head proofs evict valid head cache",
+        axis: Tla,
+        anchor: "crates/engine/vera/src/vera_rs/provider/verified.rs reconcile_overtaken_root, RootCacheSync, ObservedHead; crates/engine/vera/src/vera_rs/provider/exact_relationship.rs at_policy_root_synced; crates/engine/vera/src/vera_rs/provider/assignments.rs group_member",
+        model_ref: "MC_ReconcileOvertakenRoot_{Green,Red_VoidedTermEvicts,Red_NewerTermKeepsStale,Red_VoidedHeadKeepsStale,Red_LaggingEvicts,Red_CaughtUpEvictsHead,Red_NoEvict}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/engine/vera/src/vera_rs/provider/verified/tests.rs reconcile_overtaken_root_uses_head_when_already_caught_up_and_handles_terms; crates/engine/vera/src/vera_rs/provider/exact_relationship.rs stale_cached_policy_root_evicts_and_succeeds_on_next_attempt, lagging_proof_retries_immediately_without_evicting_fresher_cache, light_block_term_decodes_term_and_guards_term_switch_cache_invalidation",
+    },
+    Property {
         // A document deleted on a node whose provider archives on delete
         // (vera.rs) owes the archive of its object in the delete's
         // transaction. Whoever the policy lets delete may delete; the archive

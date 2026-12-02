@@ -29,7 +29,7 @@ pub struct ShareableAddressResponse {
 ///
 /// GET /api/v0/p2p/info
 ///
-/// Returns connectable peer addresses for the active transport.
+/// Returns the addresses peers reach this node at, each `<peer id>@<ip>:<port>`.
 ///
 /// Requires `P2pPeerInfo` permission when NAC is enabled.
 pub async fn get_info(
@@ -148,12 +148,12 @@ mod tests {
 
     #[test]
     fn test_p2p_info_response_serialize() {
-        // Response is now array of full multiaddrs (Go-compatible format)
-        let response: P2pInfoResponse =
-            vec!["/ip4/127.0.0.1/tcp/9000/p2p/12D3KooWtest".to_string()];
+        // An array of addresses, each `<peer id>@<ip>:<port>` (Go's shape)
+        let address =
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a@127.0.0.1:9000";
+        let response: P2pInfoResponse = vec![address.to_string()];
         let json = serde_json::to_string(&response).unwrap();
-        assert!(json.contains("12D3KooWtest"));
-        assert!(json.contains("/ip4/127.0.0.1/tcp/9000"));
+        assert!(json.contains(address));
         // Verify it's an array, not an object
         assert!(json.starts_with('['));
     }

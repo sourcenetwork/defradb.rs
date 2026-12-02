@@ -404,7 +404,7 @@ pub struct NetConfig {
     /// Max document IDs accepted in one DocSync request. Default: 1000.
     #[serde(default = "default_max_doc_sync_request_doc_ids")]
     pub p2p_max_doc_sync_request_doc_ids: usize,
-    /// Max pending-DAG registrations held while Bitswap completes missing
+    /// Max pending-DAG registrations held while block sync fetches missing
     /// links; overflow is nacked back to the pusher. Each source peer may use
     /// at most one quarter of this capacity. Default: 1000.
     #[serde(default = "default_max_pending_dags")]
