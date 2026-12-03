@@ -3195,6 +3195,7 @@ dependencies = [
  "edge",
  "events",
  "futures",
+ "graphql-parser",
  "hex",
  "hyper",
  "identity",

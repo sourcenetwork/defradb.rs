@@ -181,3 +181,7 @@ testo explain::execute::vector_index_fetches::diskann_search_counts_its_reads
 # Go has no origin tag: it ignores the x-defradb-origin header, so a tagged subscription also receives the updates its own
 # tagged requests made. Rust skips them before running the subscription's query.
 testo subscription::with_origin::a_subscription_skips_the_updates_its_own_origin_made
+# Rust refuses a mutation sent as GET /graphql (400, nothing written); Go runs it (#3828).
+testo node::graphql_get::a_mutation_sent_as_a_get_is_refused_and_writes_nothing
+# Rust refuses a GET /graphql whose operationName selects a mutation; Go runs it (#3828).
+testo node::graphql_get::a_mutation_selected_by_operation_name_in_a_get_is_refused_and_writes_nothing

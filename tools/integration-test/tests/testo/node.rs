@@ -1,6 +1,7 @@
 mod crash_host;
 mod go_config;
 mod go_datastore;
+mod graphql_get;
 mod identity;
 mod identity_only;
 mod openapi_document;
