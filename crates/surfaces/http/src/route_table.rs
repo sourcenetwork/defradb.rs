@@ -160,7 +160,6 @@ pub const ROUTES: &[Route] = &[
     row("/api/v0/collections/{name}", POST, required(NodePermission::DocumentUpdate), true),
     row("/api/v0/collections/{name}", PATCH, required(NodePermission::DocumentUpdate), true),
     row("/api/v0/collections/{name}", DELETE, required(NodePermission::DocumentDelete), true),
-    row("/api/v0/collections/{name}/describe", GET, required(NodePermission::CollectionGet), false),
     row("/api/v0/collections/{name}/exists", GET, required(NodePermission::CollectionGet), false),
     row("/api/v0/collections/{name}/truncate", DELETE, required(NodePermission::CollectionTruncate), true),
     // A purge is checked against the node permission of a truncate.

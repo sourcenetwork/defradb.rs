@@ -64,13 +64,6 @@ impl CollectionManagementOperations for MockCollectionManagementOperations {
         Ok(())
     }
 
-    async fn get_collection_by_name(
-        &self,
-        name: &str,
-    ) -> Result<Option<schema::CollectionVersion>, String> {
-        Ok(Some(mock_collection_version(name)))
-    }
-
     async fn has_collection(&self, _name: &str) -> Result<bool, String> {
         Ok(true)
     }

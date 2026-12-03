@@ -190,12 +190,6 @@ pub trait CollectionManagementOperations: CollectionLookup {
     /// Purge all data from all collections.
     async fn purge(&self) -> Result<(), String>;
 
-    /// Get a collection by name.
-    async fn get_collection_by_name(
-        &self,
-        name: &str,
-    ) -> Result<Option<schema::CollectionVersion>, String>;
-
     /// Check if a collection exists.
     async fn has_collection(&self, name: &str) -> Result<bool, String>;
 
