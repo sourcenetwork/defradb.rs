@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use db::{
     AutoCommitFetcher, AutoCommitMutator, DbCollectionProvider, DbTransactionRegistry,
-    LensedAutoCommitFetcher, TruncateError, DB,
+    LensedAutoCommitFetcher, DB,
 };
 use defra_core::{RequestContext, TxnId};
 use document::{DocID, Document, NormalValue};
