@@ -52,7 +52,7 @@ mod transport_doc_pusher;
 mod transport_version_syncer;
 
 #[cfg(feature = "pinc")]
-pub use bootstrap::bootstrap_dials;
+pub use bootstrap::{BootstrapDials, bootstrap_dials};
 pub use peer_details::PeerPushRetries;
 #[cfg(feature = "pinc")]
 pub use pinc::PincP2PAdapter;
@@ -61,6 +61,8 @@ pub use pinc_peer::{
     PincBlockstore, PincCoordinator, PincManageChannel, PincPeer, PincPeerConfig, PincPeerShutdown,
     PincReplicationStack,
 };
+#[cfg(all(feature = "pinc", feature = "kms"))]
+pub use pinc_peer::KmsBinder;
 pub use pooled_doc_pusher::pooled;
 pub use read_gate::{DbBlockClassifier, DbBlockReadGate};
 pub use replication_events::publish_replication_result;
@@ -220,9 +222,15 @@ pub fn restored_replicator(
 }
 
 #[cfg(feature = "pinc")]
+trait ChunkIdsLookup: Fn(&str) -> P2PResult<Option<Vec<String>>> {}
+
+#[cfg(feature = "pinc")]
+impl<F> ChunkIdsLookup for F where F: Fn(&str) -> P2PResult<Option<Vec<String>>> {}
+
+#[cfg(feature = "pinc")]
 fn pair_chunk_sources<F>(info: &mut p2p::ReplicatorInfo, chunk_ids_of: F) -> P2PResult<()>
 where
-    F: Fn(&str) -> P2PResult<Option<Vec<String>>>,
+    F: ChunkIdsLookup,
 {
     let mut pairs: Vec<(String, String)> = Vec::new();
     for parent in info.filters.keys() {
