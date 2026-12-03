@@ -530,11 +530,7 @@ pub trait DocumentACP: MaybeSendSync {
     /// what [`Self::register_object`] does for each, which a provider that
     /// can sends as one list it applies all or none. It stops at the first
     /// that fails, and says which ([`RegistrationFailure`]).
-    async fn register_objects(
-        &self,
-        identity: &Did,
-        objects: &[AcpObject<'_>],
-    ) -> std::result::Result<(), RegistrationFailure> {
+    async fn register_objects(&self, identity: &Did, objects: &[AcpObject<'_>]) -> Result<()> {
         for (index, object) in objects.iter().enumerate() {
             let registered = if object.relationships.is_empty() {
                 self.register_object(

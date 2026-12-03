@@ -216,14 +216,16 @@ where
         {
             return Err(DacPolicyError::AssignmentSubject.into());
         }
-        Ok(self
-            .dac_policies()
+        self.dac_policies()
             .ok_or(DacPolicyError::AcpNotAvailable)?
             .remote_policies()
             .ok_or(DacPolicyError::NoLightClient)?
             .certified_assignments(query)
             .await
-            .map_err(DacPolicyError::Assignments)?)
+            .map_err(|error| match error {
+                acp::Error::AssignmentRead(source) => DacPolicyError::Assignments(source).into(),
+                other => crate::Error::DocumentAcp(other),
+            })
     }
 
     /// Whether resource `resource_name` of policy `policy_id` can guard a
