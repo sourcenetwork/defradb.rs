@@ -1,11 +1,12 @@
-//! A stop its caller drops before it returns.
+//! A stop its caller drops before it returns, a stop that begins under a
+//! change of the devices, and the settings a configuration gives the node.
 
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use vera_node::{Device, DeviceKey, Switching};
 
-use super::{device, release, Deployment, HostConfig, HostDevice, HostedNode};
+use super::{device, release, Deployment, HostConfig, HostDevice, HostError, HostedNode};
 
 fn config(directory: &Path) -> HostConfig {
     HostConfig {
@@ -62,6 +63,34 @@ async fn a_stop_dropped_while_a_call_reads_the_node_still_stops_it() {
     host.stop()
         .await
         .expect("stopping again finds nothing running");
+}
+
+/// A stop that begins while a change of the devices waits for the slot drops
+/// the change: once the slot is free the change does not ask Vera, and
+/// reports the node as stopped.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_embedded_devices")]
+async fn a_stop_begun_under_a_device_change_drops_the_change() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let host = HostedNode::start(config(directory.path()), &edge)
+        .await
+        .expect("hosted node");
+    let reading = host.held.read().await;
+    {
+        // A lone validator takes an empty list, so only the stop refuses it.
+        let changing = host.set_devices(Vec::new());
+        futures::pin_mut!(changing);
+        assert!(
+            futures::poll!(changing.as_mut()).is_pending(),
+            "the change waits for the call"
+        );
+        host.stopping.set();
+        drop(reading);
+        let dropped = changing.await;
+        assert!(matches!(dropped, Err(HostError::NotRunning)), "{dropped:?}");
+    }
+    host.stop().await.expect("stop");
 }
 
 /// The announced address and the account's devices reach the node's

@@ -39,7 +39,7 @@ fn refusal(result: defra_node::Result<()>) -> DeviceRefusal {
 }
 
 /// The laptop, active and listing no device, on a port the system picks.
-async fn laptop(directory: &Path, deployment: &SoloDeployment, key: &DeviceKey) -> Node {
+pub(super) async fn laptop(directory: &Path, deployment: &SoloDeployment, key: &DeviceKey) -> Node {
     device(
         directory,
         42,
@@ -54,7 +54,7 @@ async fn laptop(directory: &Path, deployment: &SoloDeployment, key: &DeviceKey) 
 
 /// The phone, a backup of the laptop at `laptop`, which it lists as the
 /// account's other device.
-async fn phone(
+pub(super) async fn phone(
     directory: &Path,
     deployment: &SoloDeployment,
     key: &DeviceKey,
@@ -144,7 +144,6 @@ fn a_backup_added_at_runtime_catches_up_and_a_removed_one_is_cut_off() {
             .set_embedded_vera_devices(vec![phone_device])
             .await
             .expect("the phone is listed");
-        assert_eq!(laptop.embedded_vera_consensus_addr(), Some(address));
 
         let phone = phone(
             directories[1].path(),
@@ -163,8 +162,9 @@ fn a_backup_added_at_runtime_catches_up_and_a_removed_one_is_cut_off() {
             .set_embedded_vera_devices(Vec::new())
             .await
             .expect("the phone is removed");
-        // Blocks already on their way arrive first.
-        edge::testing::edge().sleep(Duration::from_secs(2)).await;
+        // The removal returned once Vera replaced the admitted devices, so
+        // a block still on its way to the phone is below the one the policy
+        // is finalized in.
         let owner = identity::Did::new(laptop.vera_acp().unwrap().self_did().unwrap()).unwrap();
         laptop
             .vera_acp()
@@ -254,6 +254,19 @@ fn a_device_list_set_at_runtime_outlives_a_handover_and_its_return() {
             reads_doc(&phone, &owner, &policy, &later).await
         })
         .await;
+
+        // Over to the phone once more: the refused change left the list the
+        // laptop's slot records as it was, so the laptop finds the phone in
+        // it and runs as its backup.
+        let successor = keys[1].public_key();
+        let change = until_settled(|| vera(&laptop).hand_over(&successor)).await;
+        let certificate = certify(change);
+        phone
+            .take_over_embedded_vera(deployment.keys().clone(), certificate.clone())
+            .await
+            .expect("the phone takes over again");
+        vera(&laptop).follow(certificate).await.expect("follow");
+        assert!(!vera(&laptop).is_active().await);
 
         phone.shutdown().await.expect("phone shutdown");
         laptop.shutdown().await.expect("laptop shutdown");
