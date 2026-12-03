@@ -441,7 +441,8 @@ where
             .systemstore()
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
         let collection =
-            crate::collection::loader::load_collection_from_systemstore(&systemstore, name).await?;
+            crate::collection::loader::load_collection_from_systemstore_query(&systemstore, name)
+                .await?;
         Ok(collection.map(|collection| collection.schema_for_queries()))
     }
 
