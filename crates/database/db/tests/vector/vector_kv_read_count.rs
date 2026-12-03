@@ -1,6 +1,7 @@
 //! A counting KV adapter counts each entry it reads, and nothing else: what an
 //! execute explain reports as a vector search's `indexFetches`.
 
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use db::index::vector::store::{KvNodeStore, Meta, Node, NodeId, VectorNodeStore};
@@ -72,6 +73,40 @@ fn every_read_counts_once_and_writes_do_not() {
             6 + 3 + 2 + 3 + 1 + 2 + 3 + 3,
             "clear counts every entry in the epoch it scans"
         );
+    })
+    .unwrap()
+}
+
+/// A scan that stops early counts each entry it yielded, up to the one it
+/// stopped at, as a full scan does.
+#[test]
+fn a_stopping_scan_counts_each_entry_it_yields() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        let mut txn = store.new_txn(false).await.unwrap();
+        let reads = AtomicU64::new(0);
+        let mut kv = KvNodeStore::new(&mut txn, COLLECTION, INDEX, EPOCH).counting_reads(&reads);
+        for key in [b"a", b"b", b"c"] {
+            kv.put_aux(b's', key, b"1").await.unwrap();
+        }
+
+        let mut seen = 0;
+        kv.iterate_aux_while(b's', b"", |_, _| {
+            seen += 1;
+            Ok(if seen == 2 {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(reads.load(Ordering::Relaxed), 2);
+
+        kv.iterate_aux_while(b's', b"", |_, _| Ok(ControlFlow::Continue(())))
+            .await
+            .unwrap();
+        assert_eq!(reads.load(Ordering::Relaxed), 2 + 3);
     })
     .unwrap()
 }

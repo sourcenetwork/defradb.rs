@@ -56,6 +56,12 @@ mod switch_recovery;
 #[path = "embedded_vera/switch_gated.rs"]
 mod switch_gated;
 
+#[path = "embedded_vera/devices.rs"]
+mod devices;
+
+#[path = "embedded_vera/device_rebind.rs"]
+mod device_rebind;
+
 #[cfg(feature = "http")]
 #[path = "embedded_vera/verified_edit.rs"]
 mod verified_edit;
@@ -151,6 +157,7 @@ async fn starting_with(
             },
             device: defra_node::EmbeddedVeraDevice::Alone,
             listen: "127.0.0.1:0".parse().expect("address"),
+            dialable: None,
             start_deadline: Duration::from_secs(60),
             stop_deadline: Duration::from_secs(30),
             actor,
@@ -525,6 +532,7 @@ fn a_caller_that_keeps_its_key_writes_through_its_own_delegation() {
                 },
                 device: defra_node::EmbeddedVeraDevice::Alone,
                 listen: "127.0.0.1:0".parse().expect("address"),
+                dialable: None,
                 start_deadline: Duration::from_secs(60),
                 stop_deadline: Duration::from_secs(30),
                 actor: EmbeddedVeraActor::Secp256k1Key(vec![42; 32]),

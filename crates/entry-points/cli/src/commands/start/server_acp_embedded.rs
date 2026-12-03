@@ -65,6 +65,7 @@ pub(super) async fn setup(
             },
             device: vera_embedded::HostDevice::Alone,
             listen,
+            dialable: None,
             start_deadline: START_DEADLINE,
             stop_deadline: STOP_DEADLINE,
         },

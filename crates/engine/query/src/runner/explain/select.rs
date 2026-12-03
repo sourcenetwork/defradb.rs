@@ -159,7 +159,9 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             }
         }
 
-        let mut planner = Planner::new(collections).with_query_limits(self.query_limits);
+        let mut planner = Planner::new(collections)
+            .with_query_limits(self.query_limits)
+            .with_chunk_cut_cache(self.chunk_cuts.clone());
         if let Some(ref lens_store) = self.lens_store {
             planner = planner.with_lens_store(lens_store.clone());
         }

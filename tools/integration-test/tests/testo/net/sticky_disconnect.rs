@@ -114,6 +114,14 @@ const DISCOVERY_WINDOW_MILLIS: u64 = 1500;
 fn a_disconnected_peer_is_not_dialed_back_by_discovery() {
     let mut actions = three_connected_nodes();
     actions.extend([
+        // A Go peer redials whoever hangs up on it while the lookup its
+        // connect started is still running, and a Go node accepts that
+        // dial. So let the connects' own dials land before the disconnect.
+        Wait {
+            millis: Some(DISCOVERY_WINDOW_MILLIS),
+            ..Default::default()
+        }
+        .into(),
         DisconnectPeers {
             targets: vec!["db0".into(), "db2".into()],
             common: on("db1"),

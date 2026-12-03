@@ -67,6 +67,7 @@ impl SharedVera {
                 },
                 device: HostDevice::Alone,
                 listen: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+                dialable: None,
                 start_deadline: Duration::from_secs(60),
                 stop_deadline: Duration::from_secs(30),
             },
