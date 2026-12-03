@@ -431,31 +431,36 @@ fn classify_backend_message(message: &str) -> Option<ErrorStatus> {
 }
 
 fn http_error_from_query_error(err: &QueryError) -> HttpError {
-    let message = err.to_string();
+    let message = || err.to_string();
 
     match err {
         QueryError::Rest(source) => HttpError::from(source.as_ref().clone()),
         QueryError::Transaction(source) => http_error_from_transaction_error(source),
         QueryError::Documents(source) => write_refused(source),
-        QueryError::CollectionNotFound(_) | QueryError::DocumentNotFound(_) => {
-            HttpError::NotFound(message)
+        QueryError::UnsupportedFieldType(refusals) => {
+            collection_status(Some(refusals.code()), message())
         }
-        QueryError::Storage(source) if source.is_not_found() => HttpError::NotFound(message),
-        QueryError::Storage(source) if source.is_storage_full() => HttpError::StorageFull(message),
+        QueryError::CollectionNotFound(_) | QueryError::DocumentNotFound(_) => {
+            HttpError::NotFound(message())
+        }
+        QueryError::Storage(source) if source.is_not_found() => HttpError::NotFound(message()),
+        QueryError::Storage(source) if source.is_storage_full() => {
+            HttpError::StorageFull(message())
+        }
         QueryError::Storage(source) if source.is_txn_conflict() => HttpError::TransactionConflict,
         QueryError::Storage(source) if source.is_unique_constraint_violation() => {
-            HttpError::UniqueViolation(message)
+            HttpError::UniqueViolation(message())
         }
         QueryError::TransactionConflict(_) => HttpError::TransactionConflict,
-        QueryError::UniqueViolation(_) => HttpError::UniqueViolation(message),
+        QueryError::UniqueViolation(_) => HttpError::UniqueViolation(message()),
         QueryError::PermissionDenied(_)
         | QueryError::AcpRegistrationFailed { .. }
         | QueryError::AcpCheckFailed { .. }
-        | QueryError::AcpRegistrationCheckFailed { .. } => HttpError::Unauthorized(message),
+        | QueryError::AcpRegistrationCheckFailed { .. } => HttpError::Unauthorized(message()),
         QueryError::Execution(message) => http_error_from_backend_message(message.clone()),
-        QueryError::DocumentAlreadyExists(_) => HttpError::DocumentAlreadyExists(message),
-        QueryError::DocumentDeleted(_) => HttpError::DocumentDeleted(message),
-        _ => HttpError::BadRequest(message),
+        QueryError::DocumentAlreadyExists(_) => HttpError::DocumentAlreadyExists(message()),
+        QueryError::DocumentDeleted(_) => HttpError::DocumentDeleted(message()),
+        _ => HttpError::BadRequest(message()),
     }
 }
 
@@ -478,7 +483,9 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
         | DbError::TransactionNotFound(_) => HttpError::NotFound(message),
         DbError::Storage(source) if source.is_not_found() => HttpError::NotFound(message),
         error if error.is_storage_full() => HttpError::StorageFull(message),
-        DbError::CollectionAlreadyExists(_) => HttpError::Conflict(message),
+        DbError::CollectionAlreadyExists(_) | DbError::IndexDefinitionExists(_) => {
+            HttpError::Conflict(message)
+        }
         DbError::Storage(source) if source.is_txn_conflict() => HttpError::TransactionConflict,
         error if error.is_unique_constraint_violation() => HttpError::UniqueViolation(message),
         DbError::InvalidPatch(_)
@@ -807,6 +814,10 @@ mod tests {
             ),
             (
                 DbError::CollectionAlreadyExists("Users".into()),
+                StatusCode::CONFLICT,
+            ),
+            (
+                DbError::IndexDefinitionExists("by_name".into()),
                 StatusCode::CONFLICT,
             ),
             (

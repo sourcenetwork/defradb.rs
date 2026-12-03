@@ -20,7 +20,7 @@ mod replicators;
 
 fn map_p2p_bad_request(error: P2PError) -> HttpError {
     match error {
-        P2PError::Peer(cause) => crate::error::peer_refused(*cause),
+        cause @ P2PError::Peer(_) => peer_refused(cause),
         P2PError::InvalidInput(message) => http_error_from_backend_message(message),
         P2PError::NotFound(message) => HttpError::NotFound(message),
         P2PError::Unauthorized(message) => HttpError::Unauthorized(message),
@@ -41,7 +41,7 @@ fn sync_refused(error: P2PError) -> HttpError {
     match error {
         P2PError::Peer(cause) => match *cause {
             peer::Error::Refused(error) => map_p2p_internal(error),
-            error => peer_refused(error),
+            _ => peer_refused(P2PError::Peer(cause)),
         },
         error => map_p2p_internal(error),
     }
