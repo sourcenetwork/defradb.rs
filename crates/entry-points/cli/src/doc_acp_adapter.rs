@@ -68,8 +68,8 @@ fn relationship<'a>(
     }
 }
 
-fn text(error: db::DocAcpError) -> String {
-    error.to_string()
+fn http_error(error: db::DocAcpError) -> defra_http::HttpError {
+    defra_http::HttpError::DocumentAcp(Arc::new(error))
 }
 
 #[async_trait]
@@ -83,8 +83,10 @@ where
     fn caller_of_delegation(
         &self,
         token: &str,
-    ) -> Option<Result<acp::AuthenticatedCaller, String>> {
-        self.relationships.caller_of_delegation(token)
+    ) -> Option<defra_http::Result<acp::AuthenticatedCaller>> {
+        self.relationships
+            .caller_of_delegation(token)
+            .map(|result| result.map_err(defra_http::HttpError::from))
     }
 
     fn supports_transactional_relationships(&self) -> bool {
@@ -106,7 +108,7 @@ where
         doc_id: &str,
         relation: &str,
         delete: bool,
-    ) -> Result<DocRelationshipChange, String> {
+    ) -> defra_http::Result<DocRelationshipChange> {
         let change = self
             .relationships
             .change_as(
@@ -116,7 +118,7 @@ where
                 delete,
             )
             .await
-            .map_err(text)?;
+            .map_err(http_error)?;
         Ok(match change {
             db::RelationshipChange::Applied { existed } => {
                 DocRelationshipChange::Applied { existed }
@@ -139,49 +141,6 @@ where
         resource_name: &str,
         doc_id: &str,
     ) -> defra_http::Result<bool> {
-        self.check_doc_access_message(actor, permission, policy_id, resource_name, doc_id)
-            .await
-            .map_err(defra_http::HttpError::Operation)
-    }
-
-    async fn add_doc_relationship(
-        &self,
-        requestor: Option<&identity::Did>,
-        target_actor: &str,
-        collection: &str,
-        doc_id: &str,
-        relation: &str,
-    ) -> defra_http::Result<bool> {
-        self.add_doc_relationship_message(requestor, target_actor, collection, doc_id, relation)
-            .await
-            .map_err(defra_http::HttpError::Operation)
-    }
-
-    async fn delete_doc_relationship(
-        &self,
-        requestor: Option<&identity::Did>,
-        target_actor: &str,
-        collection: &str,
-        doc_id: &str,
-        relation: &str,
-    ) -> defra_http::Result<bool> {
-        self.delete_doc_relationship_message(requestor, target_actor, collection, doc_id, relation)
-            .await
-            .map_err(defra_http::HttpError::Operation)
-    }
-}
-impl<S> DocumentAcpAdapter<S>
-where
-    S: Store + 'static,
-{
-    async fn check_doc_access_message(
-        &self,
-        actor: &identity::Did,
-        permission: acp::DocumentPermission,
-        policy_id: &str,
-        resource_name: &str,
-        doc_id: &str,
-    ) -> Result<bool, String> {
         self.relationships
             .check_doc_access_as(
                 &self.context(),
@@ -192,17 +151,17 @@ where
                 doc_id,
             )
             .await
-            .map_err(text)
+            .map_err(http_error)
     }
 
-    async fn add_doc_relationship_message(
+    async fn add_doc_relationship(
         &self,
         requestor: Option<&identity::Did>,
         target_actor: &str,
         collection: &str,
         doc_id: &str,
         relation: &str,
-    ) -> Result<bool, String> {
+    ) -> defra_http::Result<bool> {
         self.relationships
             .add_as(
                 &self.context(),
@@ -212,7 +171,7 @@ where
             .await
             // The core answers whether it existed already; the trait, whether it is new.
             .map(|existed| !existed)
-            .map_err(text)
+            .map_err(http_error)
     }
 
     async fn observe_doc_actor_relationship(
@@ -222,7 +181,7 @@ where
         doc_id: &str,
         relation: &str,
         target: &str,
-    ) -> Result<bool, String> {
+    ) -> defra_http::Result<bool> {
         self.relationships
             .observe_as(
                 &self.context(),
@@ -230,7 +189,7 @@ where
                 relationship(target, collection, doc_id, relation),
             )
             .await
-            .map_err(text)
+            .map_err(http_error)
     }
 
     async fn list_doc_relationships(
@@ -238,21 +197,21 @@ where
         requestor: &identity::Did,
         collection: &str,
         doc_id: &str,
-    ) -> Result<Vec<acp::DocumentRelationship>, String> {
+    ) -> defra_http::Result<Vec<acp::DocumentRelationship>> {
         self.relationships
             .list_as(&self.context(), requestor.as_str(), collection, doc_id)
             .await
-            .map_err(text)
+            .map_err(http_error)
     }
 
-    async fn delete_doc_relationship_message(
+    async fn delete_doc_relationship(
         &self,
         requestor: Option<&identity::Did>,
         target_actor: &str,
         collection: &str,
         doc_id: &str,
         relation: &str,
-    ) -> Result<bool, String> {
+    ) -> defra_http::Result<bool> {
         self.relationships
             .delete_as(
                 &self.context(),
@@ -260,6 +219,6 @@ where
                 relationship(target_actor, collection, doc_id, relation),
             )
             .await
-            .map_err(text)
+            .map_err(http_error)
     }
 }
