@@ -19,7 +19,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             .map_err(storage_error)?;
         let mut write = storage::merge::head_set::Write::default();
         let head = HeadstoreDocKey::new(context.doc_short_id, "C", *context.cid);
-        crate::block::heads::document::publish(
+        let published = crate::block::heads::document::publish(
             headstore,
             set,
             &mut write,
@@ -29,6 +29,12 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         )
         .await
         .map_err(storage_error)?;
+
+        if published {
+            crate::read::related_history::record(headstore, context.doc_short_id, context.cid)
+                .await
+                .map_err(storage_error)?;
+        }
 
         if let Some(links) = &context.block.links {
             for link in links {

@@ -6,6 +6,7 @@
 //! - `resolve_relation_target_name()` - Resolve relation target collection names
 
 use acp::{DocumentPermission, Identity};
+use document::Document;
 use identity::Did;
 use rapidhash::{HashSetExt, RapidHashSet};
 use schema::CollectionVersion;
@@ -13,12 +14,20 @@ use serde_json::Value as JsonValue;
 
 use crate::error::{QueryError, Result};
 use crate::executor::GqlWarning;
+use crate::fetcher::{AnchoredDocument, HistoricalAnchor};
 use crate::mapper::{Requestable, Select};
 use crate::txn::TransactionRegistry;
 
 use super::chunk_access::ChunkReads;
 use super::plan;
 use super::{DocFetcher, QueryRunner};
+
+struct HistoricalRelations<'query> {
+    fetcher: &'query dyn DocFetcher,
+    anchor: HistoricalAnchor<'query>,
+    caller: Option<&'query Did>,
+    reader: Option<&'query Did>,
+}
 
 impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
     ///
@@ -275,45 +284,22 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                 obj.insert(render_key.key.clone(), value);
             }
 
-            // Resolve nested selects (relation fields like `author { name }`)
-            for nested_select in &nested_selects {
-                let relation_name = &nested_select.field.name;
-                let output_name = nested_select.field.output_name();
-
-                // Resolve the actual collection name from the relation field.
-                // nested_select.collection_name is the field name (e.g., "author"),
-                // but we need the collection type name (e.g., "Author").
-                let related_collection = self
-                    .resolve_relation_target_name(&collection, relation_name)
-                    .await
-                    .unwrap_or_else(|| nested_select.collection_name.clone());
-
-                // Many-to-one: parent has FK field (e.g., Book._authorID → Author)
-                let fk_field_name = CollectionVersion::relation_id_field_name(relation_name);
-                if let Some(fk_value) = document.get(&fk_field_name) {
-                    let fk_doc_id = crate::json_convert::normal_value_to_json(fk_value)
-                        .ok()
-                        .and_then(|v| v.as_str().map(|s| s.to_string()))
-                        .unwrap_or_default();
-
-                    if !fk_doc_id.is_empty() {
-                        let result = fetcher
-                            .get_by_ids(&related_collection, &[fk_doc_id])
-                            .await?;
-
-                        if let Some(related_doc) = result.docs().first() {
-                            let related_obj =
-                                self.render_document_fields(related_doc, nested_select);
-                            obj.insert(output_name.to_string(), JsonValue::Object(related_obj));
-                        } else {
-                            obj.insert(output_name.to_string(), JsonValue::Null);
-                        }
-                    } else {
-                        obj.insert(output_name.to_string(), JsonValue::Null);
-                    }
-                } else {
-                    // One-to-many or no FK found: return null for now
-                    obj.insert(output_name.to_string(), JsonValue::Null);
+            if let Some(id) = document.id().filter(|_| !nested_selects.is_empty()) {
+                let doc_id = id.to_string();
+                let relations = HistoricalRelations {
+                    fetcher,
+                    anchor: HistoricalAnchor {
+                        cid,
+                        doc_id: &doc_id,
+                    },
+                    caller: app_identity.as_ref(),
+                    reader: reader.as_ref(),
+                };
+                for nested in &nested_selects {
+                    let value = self
+                        .render_historical_relation(&relations, &collection, document, nested)
+                        .await?;
+                    obj.insert(nested.field.output_name().to_string(), value);
                 }
             }
 
@@ -490,6 +476,105 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         }
 
         Ok(JsonValue::Array(enriched_results))
+    }
+
+    async fn render_historical_relation(
+        &self,
+        relations: &HistoricalRelations<'_>,
+        parent: &CollectionVersion,
+        document: &Document,
+        select: &Select,
+    ) -> Result<JsonValue> {
+        let relation_name = &select.field.name;
+        let fk = CollectionVersion::relation_id_field_name(relation_name);
+        let Some(JsonValue::String(id)) = document
+            .get(&fk)
+            .map(crate::json_convert::normal_value_to_json)
+            .transpose()?
+        else {
+            return Ok(JsonValue::Null);
+        };
+        let Some(target_name) = self
+            .resolve_relation_target_name(parent, relation_name)
+            .await
+        else {
+            return Ok(JsonValue::Null);
+        };
+        let collection = self.get_collection(&target_name).await?;
+        let identity = Identity::from(relations.caller.cloned());
+        if let Some(policy) = &collection.policy {
+            let allowed = self
+                .check_doc_access_for_read(
+                    &identity,
+                    DocumentPermission::Read,
+                    &policy.id,
+                    &policy.resource_name,
+                    &id,
+                )
+                .await
+                .map_err(|error| {
+                    self.access_check_failure(error, |error| {
+                        QueryError::acp_check_failed("read", &id, error.to_string())
+                    })
+                })?;
+            if !allowed {
+                return Ok(JsonValue::Null);
+            }
+        }
+        let allowed = if collection.chunk_of.is_some() {
+            self.chunk_readable(
+                &mut super::chunk_access::ChunkReads::default(),
+                relations.fetcher,
+                &identity,
+                relations.caller,
+                &collection,
+                &id,
+            )
+            .await?
+        } else {
+            self.app_may_read(relations.caller, &collection, &id)
+                .await?
+        };
+        if !allowed {
+            return Ok(JsonValue::Null);
+        }
+        let related = match relations
+            .fetcher
+            .get_document_at_anchor(&collection, &id, relations.anchor, relations.reader)
+            .await?
+        {
+            AnchoredDocument::At(related) => *related,
+            AnchoredDocument::Absent => return Ok(JsonValue::Null),
+            // A parent version with no recorded cutoff reads the related
+            // document as it is now.
+            AnchoredDocument::Unrecorded => {
+                let result = relations
+                    .fetcher
+                    .get_by_ids(&collection.name, std::slice::from_ref(&id))
+                    .await?;
+                match result.into_docs().into_iter().next() {
+                    Some(related) => related,
+                    None => return Ok(JsonValue::Null),
+                }
+            }
+        };
+        let mut object = self.render_document_fields(&related, select);
+        for field in &select.fields {
+            if let Requestable::Select(nested) = field {
+                if nested.field.name == "_version" {
+                    continue;
+                }
+                let value = Box::pin(self.render_historical_relation(
+                    relations,
+                    &collection,
+                    &related,
+                    nested,
+                ))
+                .await?;
+                object.insert(nested.field.output_name().to_string(), value);
+            }
+        }
+        Ok(JsonValue::Object(object))
     }
 
     /// Resolve the actual collection name for a relation field on a parent collection.

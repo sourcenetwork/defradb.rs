@@ -771,6 +771,24 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
             })
     }
 
+    async fn get_document_at_anchor(
+        &self,
+        collection: &std::sync::Arc<schema::CollectionVersion>,
+        doc_id: &str,
+        anchor: query::fetcher::HistoricalAnchor<'_>,
+        reader: Option<&identity::Did>,
+    ) -> query::error::Result<query::fetcher::AnchoredDocument> {
+        crate::read::versioned::VersionedFetcher::with_kms(
+            Some(self.shared_txn()?),
+            self.db.kms(),
+            reader.cloned(),
+        )
+        .with_prepared_inputs(self.prepared_inputs.clone())
+        .get_document_at_anchor(collection, doc_id, anchor)
+        .await
+        .map_err(crate::event::updates::query_error)
+    }
+
     async fn get_documents_at_cid(
         &self,
         collection: &std::sync::Arc<schema::CollectionVersion>,

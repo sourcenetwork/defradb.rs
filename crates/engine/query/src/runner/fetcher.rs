@@ -335,6 +335,18 @@ impl DocFetcher for FetcherWrapper {
             .await
     }
 
+    async fn get_document_at_anchor(
+        &self,
+        collection: &std::sync::Arc<schema::CollectionVersion>,
+        doc_id: &str,
+        anchor: crate::fetcher::HistoricalAnchor<'_>,
+        reader: Option<&identity::Did>,
+    ) -> Result<crate::fetcher::AnchoredDocument> {
+        self.get_fetcher()
+            .get_document_at_anchor(collection, doc_id, anchor, reader)
+            .await
+    }
+
     async fn get_documents_at_cid(
         &self,
         collection: &std::sync::Arc<schema::CollectionVersion>,
