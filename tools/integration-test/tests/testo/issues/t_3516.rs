@@ -653,3 +653,172 @@ fn filtered_aliased_and_transactional_updates_answer_function_fields() {
     }
     .execute();
 }
+
+/// `query { Users ... }` expecting `error`, or `data` when `error` is None.
+fn users_request(request: &str, error: Option<&str>, data: serde_json::Value) -> Actions {
+    Request {
+        request: request.into(),
+        expected_error: error.map(Into::into),
+        expected_data: data,
+        ..Default::default()
+    }
+    .into()
+}
+
+/// A function field whose transform fails for every document fails only the
+/// requests that reference it: one that selects, filters, orders, groups or
+/// aggregates on it, or an update that answers it. Reads and updates that do
+/// not reference it run no transform and succeed, and an update whose
+/// response fails writes nothing.
+#[test]
+#[mantra_macros::req_test("defra.query.function.referenced")]
+fn a_failing_transform_fails_only_requests_that_reference_its_field() {
+    let misfit = r#"function field score returned "Ada", which does not fit its declared type Int"#;
+    let update = |input: &str, selection: &str| {
+        Text::concat([
+            Text::from(r#"mutation { update_Users(docID: [""#),
+            Text::reference("ada"),
+            Text::Plain(format!(r#""], input: {{{input}}}) {{ {selection} }} }}"#)),
+        ])
+    };
+    let mut actions = vec![
+        copy_lens("lens", "score", "name"),
+        users(r#"name: String age: Int score: Int @function(transform: "{lens}")"#),
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "Ada", "age": 1 })),
+            common: Common {
+                capture: captures([("ada", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        users_request(
+            "query { Users(filter: {age: {_eq: 1}}, order: {name: ASC}) { n: name age } }",
+            None,
+            json!({ "Users": [{ "n": "Ada", "age": 1 }] }),
+        ),
+        Request {
+            request: "query { Users { _version { cid } } }".into(),
+            common: Common {
+                capture: captures([("first", "/data/Users/0/_version/0/cid")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: Text::concat([
+                Text::from(r#"query { Users(cid: ""#),
+                Text::reference("first"),
+                Text::from(r#"", docID: ""#),
+                Text::reference("ada"),
+                Text::from(r#"") { name } }"#),
+            ]),
+            expected_data: json!({ "Users": [{ "name": "Ada" }] }),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: update("age: 2", "name age"),
+            expected_data: json!({ "update_Users": [{ "name": "Ada", "age": 2 }] }),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: update("age: 3", "age score"),
+            expected_error: Some(misfit.into()),
+            ..Default::default()
+        }
+        .into(),
+        users_request(
+            "query { Users { age } }",
+            None,
+            json!({ "Users": [{ "age": 2 }] }),
+        ),
+    ];
+    for request in [
+        "query { Users { points: score } }",
+        "query { Users(filter: {score: {_eq: 1}}) { name } }",
+        "query { Users(order: {score: ASC}) { name } }",
+        "query { Users(groupBy: [score]) { score } }",
+        "query { SUM(Users: {field: score}) }",
+    ] {
+        actions.push(users_request(
+            request,
+            Some(misfit),
+            serde_json::Value::Null,
+        ));
+    }
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
+}
+
+/// A view computes the function fields its query names, and not the others:
+/// a failing transform of a field the view's query leaves out fails neither
+/// a read of the view nor a refresh of a materialized one.
+#[test]
+#[mantra_macros::req_test("defra.query.function.referenced")]
+fn a_view_computes_the_function_fields_its_query_references() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        ..TestCase::from_actions(vec![
+            copy_lens("lens", "displayName", "name"),
+            copy_lens("misfit", "score", "name"),
+            AddCollection {
+                sdl: Text::concat([
+                    Text::from(
+                        r#"type Users { name: String displayName: String @function(transform: ""#,
+                    ),
+                    Text::reference("lens"),
+                    Text::from(r#"") score: Int @function(transform: ""#),
+                    Text::reference("misfit"),
+                    Text::from(r#"") }"#),
+                ]),
+                ..Default::default()
+            }
+            .into(),
+            AddView {
+                query: "Users { name displayName }".into(),
+                sdl: "type UserView @materialized(if: false) { name: String displayName: String }"
+                    .into(),
+                ..Default::default()
+            }
+            .into(),
+            AddView {
+                query: "Users { name displayName }".into(),
+                sdl: "type CachedView @materialized(if: true) { name: String displayName: String }"
+                    .into(),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({ "name": "Ada" })),
+                ..Default::default()
+            }
+            .into(),
+            users_request(
+                "query { UserView { name displayName } }",
+                None,
+                json!({ "UserView": [{ "name": "Ada", "displayName": "Ada" }] }),
+            ),
+            RefreshViews {
+                ..Default::default()
+            }
+            .into(),
+            users_request(
+                "query { CachedView { name displayName } }",
+                None,
+                json!({ "CachedView": [{ "name": "Ada", "displayName": "Ada" }] }),
+            ),
+        ])
+    }
+    .execute();
+}
