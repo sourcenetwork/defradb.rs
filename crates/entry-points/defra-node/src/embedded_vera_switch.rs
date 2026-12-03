@@ -26,10 +26,7 @@ impl Node {
         keys: SoloKeys,
         certificate: TermCertificate,
     ) -> Result<()> {
-        self.hosted_vera()?
-            .take_over(keys, certificate)
-            .await
-            .map_err(vera_embedded::Error::from)?;
+        self.hosted_vera()?.take_over(keys, certificate).await?;
         if let Err(error) = self.core().send_all_owed_acp().await {
             tracing::warn!(%error, "the Vera take-over completed; owed ACP work remains");
         }
@@ -42,10 +39,7 @@ impl Node {
     /// rather than reported as a failed switch.
     pub async fn complete_embedded_vera_switch(&self) -> Result<()> {
         let hosted = self.hosted_vera()?;
-        hosted
-            .complete_switch()
-            .await
-            .map_err(vera_embedded::Error::from)?;
+        hosted.complete_switch().await?;
         if hosted.is_active().await {
             if let Err(error) = self.core().send_all_owed_acp().await {
                 tracing::warn!(%error, "the Vera switch completed; owed ACP work remains");

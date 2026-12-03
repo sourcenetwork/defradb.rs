@@ -1220,18 +1220,16 @@ impl acp::RecoveryVerifier for VeraRsProvider {
         match observed {
             Ok(true) => Ok(acp::Observed::Held),
             Ok(false) => Ok(acp::Observed::Absent),
-            Err(error) => match error.downcast::<ProviderError>() {
-                Ok(error) if matches!(*error, ProviderError::RelationshipObservationDenied) => {
-                    Ok(acp::Observed::Unobservable(error.to_string()))
-                }
-                Ok(error) => Err(error.to_string()),
-                Err(error) => {
-                    Err(
-                        reach::read_error(&self.light_client, "recovery relationship proof", error)
-                            .to_string(),
-                    )
-                }
-            },
+            Err(ProofReadError::Provider(error @ ProviderError::RelationshipObservationDenied)) => {
+                Ok(acp::Observed::Unobservable(error.to_string()))
+            }
+            Err(ProofReadError::Provider(error)) => Err(error.to_string()),
+            Err(error) => {
+                Err(
+                    reach::read_error(&self.light_client, "recovery relationship proof", error)
+                        .to_string(),
+                )
+            }
         }
     }
 }
