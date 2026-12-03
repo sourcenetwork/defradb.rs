@@ -94,7 +94,7 @@ pub fn validate_relation_binding(
     resource_name: &str,
     relation: &str,
     target_resource: &str,
-) -> Result<(), String> {
+) -> crate::Result<()> {
     let context = || {
         format!(
             "PolicyID: {}, ResourceName: {}, Relation: {}",
@@ -102,25 +102,25 @@ pub fn validate_relation_binding(
         )
     };
     let resource = policy.get_resource(resource_name).ok_or_else(|| {
-        format!(
+        crate::Error::PolicyValidation(format!(
             "resource does not exist on the specified policy. PolicyID: {}, ResourceName: {}",
             policy.id, resource_name
-        )
+        ))
     })?;
     let declared = resource
         .get_relation(relation)
         .filter(|declared| declared.expression == crate::RelationExpression::This);
     let Some(declared) = declared else {
-        return Err(format!(
+        return Err(crate::Error::PolicyValidation(format!(
             "relation does not exist on the resource. {}",
             context()
-        ));
+        )));
     };
     if relation == "owner" {
-        return Err(format!(
+        return Err(crate::Error::PolicyValidation(format!(
             "the owner relation cannot be bound to a field. {}",
             context()
-        ));
+        )));
     }
     let admits_target = matches!(
         &declared.subject_restriction,
@@ -128,11 +128,11 @@ pub fn validate_relation_binding(
             if resource == target_resource && relation.is_empty()
     );
     if !admits_target {
-        return Err(format!(
+        return Err(crate::Error::PolicyValidation(format!(
             "relation types must be exactly the related collection's resource. {}, Expected: {}",
             context(),
             target_resource
-        ));
+        )));
     }
     Ok(())
 }
