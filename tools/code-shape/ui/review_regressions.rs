@@ -92,6 +92,48 @@ where
     value()
 }
 
+#[expect(crate_result)]
+pub fn sender_is_not_an_error_source<Failure>(
+    _: std::sync::mpsc::Sender<Failure>,
+) -> std::result::Result<(), Failure>
+where
+    Failure: From<std::io::Error>,
+{
+    Err(std::io::Error::other("created here").into())
+}
+
+pub struct Endpoint<T>(T);
+
+type NestedEndpoint<T> = Endpoint<Option<T>>;
+
+#[expect(crate_result)]
+pub fn nested_sync_sender_is_not_an_error_source<Failure>(
+    _: &NestedEndpoint<std::sync::mpsc::SyncSender<Failure>>,
+) -> std::result::Result<(), Failure>
+where
+    Failure: From<std::io::Error>,
+{
+    Err(std::io::Error::other("created here").into())
+}
+
+pub fn nested_receiver_supplies_error<Failure>(
+    input: &NestedEndpoint<std::sync::mpsc::Receiver<Failure>>,
+) -> std::result::Result<(), Failure> {
+    match input.0.as_ref().and_then(|receiver| receiver.recv().ok()) {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+pub struct SyncSender<T>(T);
+
+pub fn same_named_wrapper_supplies_error<Failure>(
+    input: SyncSender<(std::sync::mpsc::Sender<Failure>, Failure)>,
+) -> std::result::Result<(), Failure> {
+    let SyncSender((_, error)) = input;
+    Err(error)
+}
+
 trait Choose {
     type Error;
 }
