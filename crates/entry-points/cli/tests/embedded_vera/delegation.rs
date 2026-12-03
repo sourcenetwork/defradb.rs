@@ -408,6 +408,12 @@ async fn a_delegation_that_fails_a_check_is_refused() {
             error.starts_with("Token verification failed: ") && error.contains(reason),
             "{what} delegation was not refused as one: {body}"
         );
+        if what == "bound to one request" {
+            assert_eq!(
+                error,
+                "Token verification failed: config error: caller delegation: the delegation is not a plain delegation for policy commands"
+            );
+        }
     }
     assert!(server.names(&valid).await.is_empty());
     assert!(server

@@ -78,7 +78,7 @@ pub enum ProviderError {
     #[error(transparent)]
     DelegationTool(vera_delegation::Error),
 
-    #[error("{operation}: {source}")]
+    #[error("config error: {operation}: {source}")]
     Delegation {
         operation: &'static str,
         #[source]
