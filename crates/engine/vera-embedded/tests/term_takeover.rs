@@ -501,15 +501,19 @@ async fn a_provider_follows_a_confirmed_takeover_and_sends_again_what_it_voided(
     assert_eq!(after.object_ids, ["kept"]);
     assert_eq!(after.position.term, 1);
     assert_ne!(after.position.block_hash, before.position.block_hash);
+    // The read admitted at term 0 and overtaken by the takeover is asked
+    // once more, and answered only at the term the provider followed.
     release.send(()).unwrap();
-    let interrupted = in_flight.await;
-    assert!(
-        matches!(
-            interrupted,
-            Err(vera::ProviderError::Unavailable(_) | vera::ProviderError::ProofsOvertaken(_))
-        ),
-        "a read overtaken by a term change must be retryable: {interrupted:?}"
+    let overtaken = in_flight
+        .await
+        .expect("a read overtaken by the term change is answered at the new term");
+    assert_eq!(overtaken.object_ids, ["kept"]);
+    assert_eq!(
+        overtaken.position.term, 1,
+        "the overtaken read is not answered from the voided term"
     );
+    assert_ne!(overtaken.position.block_hash, before.position.block_hash);
+    assert!(overtaken.position.height > change.cut.height);
     assert!(unnamed.read_certified_assignments(query).await.is_err());
 
     assert!(named
