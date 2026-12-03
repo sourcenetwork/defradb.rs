@@ -325,9 +325,9 @@ Over pinc, only `DisconnectPeers` keeps a peer away. When a link ends any other 
 # `defra.replicator_filter.push`: Only matching documents are pushed
 
 - **Parents:** ["defra.replicator_filter"]
-- **Scenarios:** ["net::simple::replicator::with_filter::an_in_filter_pushes_only_the_listed_values", "net::simple::replicator::with_filter::a_filter_on_two_fields_pushes_documents_matching_both", "net::simple::replicator::with_filter::an_and_of_filters_pushes_documents_matching_every_one"]
+- **Scenarios:** ["net::simple::replicator::with_filter::an_in_filter_pushes_only_the_listed_values", "net::simple::replicator::with_filter::a_filter_on_two_fields_pushes_documents_matching_both", "net::simple::replicator::with_filter::an_and_of_filters_pushes_documents_matching_every_one", "net::simple::replicator::with_filter::a_relay_filters_a_document_it_received_from_a_peer"]
 
-With `{agent_did: {_in: ["did:a", "did:b"]}}`, documents for `did:a` and `did:b` reach the target and one for `did:c`, written before them, does not. With `{agent_did: {_eq: "did:a"}, kind: {_eq: "x"}}`, only the document matching both fields reaches it; `(did:a, y)` and `(did:b, x)` do not. `{_and: [{agent_did: {_eq: "did:a"}}, {kind: {_eq: "x"}}]}` composes filters the same way.
+With `{agent_did: {_in: ["did:a", "did:b"]}}`, documents for `did:a` and `did:b` reach the target and one for `did:c`, written before them, does not. With `{agent_did: {_eq: "did:a"}, kind: {_eq: "x"}}`, only the document matching both fields reaches it; `(did:a, y)` and `(did:b, x)` do not. `{_and: [{agent_did: {_eq: "did:a"}}, {kind: {_eq: "x"}}]}` composes filters the same way. A relay with a filtered replicator applies that filter to a document it received from an unfiltered replicator just as it does to its own write: in a `db0 -> db1 -> db2` chain where `db1 -> db2` matches `agent_did: did:a`, the matching documents written on `db0` and `db1` both reach `db2`, while a non-matching document written on `db0` stops at `db1`. When `db0` later deletes its matching document, the delete reaches `db2` and removes it there too.
 
 # `defra.replicator_filter.validation`: A filter the schema cannot satisfy is refused
 
@@ -430,6 +430,13 @@ A sync on an iroh node that asks for six documents, one of which it already hold
 Listing replicators returns each entry as `{ID, Addresses, CollectionIDs, Status, LastStatusChange}`, with `Addresses` as an array and `Status` as Go's numeric status.
 Adding a new replicator records the current time as `LastStatusChange`; updating its collections retains its existing status and timestamp.
 
+# `defra.net.push.replay_overlap_ack`: A write overlapping initial replay is acknowledged promptly
+
+- **Parents:** ["defra.net"]
+- **Scenarios:** ["db::merge::push_docs_replay::a_live_write_overlapping_initial_replay_is_not_deferred_after_ack", "net::replay_overlap::a_live_write_to_an_unreplayed_document_is_delivered_before_retry"]
+
+When a replicator is added for a collection that already has documents and a new write to one of those documents overlaps the initial history replay, the write is delivered through either the replay or its live push before the default retry interval. Once the live push has acknowledged the current heads, the replay finishing with the older heads leaves no retry marker behind and keeps the replicator active. If the current heads were not delivered, the replay still leaves a durable retry marker under the configured schedule.
+
 # `defra.net.sync.fetch_slots`: A node's P2P status reports what holds its fetch slots
 
 - **Parents:** ["defra"]
@@ -469,3 +476,31 @@ A node holding none of a document with 11 updates, told of its next head, fetche
 - **Scenarios:** ["net::simple::replicator::with_offline_push::a_push_to_a_stopped_peer_is_parked_until_it_restarts"]
 
 A replicator pushes a document to a stopped target without treating the offline target as a failed job: before the target starts again, the source's `push_backlog.failed_total` is no more than zero and `push_backlog.parked_total` is at least one. When the target restarts with its data, it receives the document.
+
+# `defra.net.upsert_counter_merge`: A peer receives the sums of upserted counters
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["mutation::upsert::counter_replication::a_peer_converges_on_an_upserted_counter_sum"]
+
+The first upsert of a score creates one document using the add input, setting its positive counter and positive-negative counter to five. A second upsert matching the same score adds ten to the positive counter and subtracts three from the positive-negative counter. The writing node and its replica both read the same document with totals fifteen and two.
+
+# `defra.net.branchable_aliased_create`: A collection subscriber receives every aliased create
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["mutation::branchable_batch::a_subscriber_receives_every_aliased_create"]
+
+With a peer subscribed to a branchable collection, a GraphQL mutation with three aliased creates returns the three named results. The writer and subscriber both read all three documents once, with the same document IDs.
+
+# `defra.net.branchable_aliased_create_atomic`: An aliased create that fails publishes none of the request's creates
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["mutation::branchable_batch::a_failed_alias_publishes_none_of_the_creates"]
+
+With a peer subscribed to a branchable collection, a GraphQL mutation whose second aliased create repeats the first document fails with `a document with the given ID already exists`. The writer keeps neither create, and after a later create of another document both the writer and the subscriber read only that later document.
+
+# `defra.net.replicator.symmetric_restart`: A restarted target keeps accepting a symmetric peer's updates
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["net::simple::replicator::with_symmetric_restart::a_restarted_replicator_target_keeps_accepting_its_peers_updates"]
+
+Two nodes that each list the other as a replicator for a collection continue to converge after one of them, as the other's target, restarts. The restart does not add the replicated collection to the target's P2P collection subscriptions. A document pushed before the restart is present on both. After the restarted target returns and reconnects, an update made on the node that did not restart reaches the restarted node.

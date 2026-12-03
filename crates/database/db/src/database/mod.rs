@@ -55,7 +55,7 @@ pub struct DbOptions {
     /// The embedder's check on replicated documents before their commits
     /// store anything. `None` keeps every document.
     pub replication_filter: Option<Arc<dyn crate::replication_filter::ReplicationFilter>>,
-    /// How often the deferred index drain sweeps every index. `None` is five seconds.
+    /// How often maintenance retries deferred indexes and owed reindexes. `None` is five seconds.
     pub deferred_index_sweep: Option<std::time::Duration>,
     /// How often the deferred embedding drain sweeps. `None` is one second.
     pub async_embedding_sweep: Option<std::time::Duration>,
@@ -68,12 +68,18 @@ pub struct DbOptions {
     /// The gate every index backfill passes before each batch. `None` lets
     /// every batch run.
     pub index_build_gate: Option<Arc<dyn crate::index::build_gate::IndexBuildGate>>,
+    /// Optional hook after a collection action's start record commits.
+    pub action_start_gate: Option<Arc<dyn action::ActionStartGate>>,
     /// The gate explicit transaction commits pass before they are handed to
     /// their owner. `None` lets every commit run.
     pub commit_gate: Option<Arc<dyn crate::txn::commit_gate::CommitGate>>,
     /// Documents an index backfill may index in one transaction. `None` uses
     /// the built-in page size.
     pub backfill_batch_size: Option<usize>,
+    /// The steady-state bytes vector indexes may keep in memory between
+    /// searches, across every index on the node. `None` is
+    /// [`DEFAULT_VECTOR_MEMORY_BUDGET`](crate::index::vector::budget::DEFAULT_VECTOR_MEMORY_BUDGET).
+    pub vector_memory_budget: Option<u64>,
 }
 
 impl std::fmt::Debug for DbOptions {
@@ -102,8 +108,10 @@ impl std::fmt::Debug for DbOptions {
             .field("async_embedding_cap", &self.async_embedding_cap)
             .field("async_embedding_clock", &self.async_embedding_clock)
             .field("index_build_gate", &self.index_build_gate.is_some())
+            .field("action_start_gate", &self.action_start_gate.is_some())
             .field("commit_gate", &self.commit_gate.is_some())
             .field("backfill_batch_size", &self.backfill_batch_size)
+            .field("vector_memory_budget", &self.vector_memory_budget)
             .finish()
     }
 }
@@ -126,6 +134,20 @@ impl DbOptions {
         self
     }
 
+    /// Sets the steady-state bytes vector indexes may keep in memory between
+    /// searches.
+    pub fn with_vector_memory_budget(mut self, bytes: u64) -> Self {
+        self.vector_memory_budget = Some(bytes);
+        self
+    }
+
+    /// The steady-state bytes vector indexes may keep in memory between
+    /// searches.
+    pub fn vector_memory_budget(&self) -> u64 {
+        self.vector_memory_budget
+            .unwrap_or(crate::index::vector::budget::DEFAULT_VECTOR_MEMORY_BUDGET)
+    }
+
     /// Sets the maximum number of transaction retries.
     pub fn with_max_txn_retries(mut self, retries: u32) -> Self {
         self.max_txn_retries = Some(retries);
@@ -137,13 +159,13 @@ impl DbOptions {
         self.max_txn_retries.unwrap_or(DEFAULT_MAX_TXN_RETRIES)
     }
 
-    /// Sets how often the deferred index drain sweeps every index.
+    /// Sets how often maintenance retries deferred indexes and owed reindexes.
     pub fn with_deferred_index_sweep(mut self, every: std::time::Duration) -> Self {
         self.deferred_index_sweep = Some(every);
         self
     }
 
-    /// How often the deferred index drain sweeps every index.
+    /// How often maintenance retries deferred indexes and owed reindexes.
     pub fn deferred_index_sweep(&self) -> std::time::Duration {
         self.deferred_index_sweep
             .unwrap_or(std::time::Duration::from_secs(5))
@@ -201,6 +223,12 @@ impl DbOptions {
         gate: Arc<dyn crate::index::build_gate::IndexBuildGate>,
     ) -> Self {
         self.index_build_gate = Some(gate);
+        self
+    }
+
+    /// Holds collection actions at `gate` after their start records commit.
+    pub fn with_action_start_gate(mut self, gate: Arc<dyn action::ActionStartGate>) -> Self {
+        self.action_start_gate = Some(gate);
         self
     }
 
@@ -299,6 +327,7 @@ pub struct DB<S: Store> {
     pub(crate) deferred_drains: crate::index::deferred::DrainRequests,
     /// Deferred embeddings whose provider answer is still owed.
     pub(crate) embedding_drains: crate::search::async_embedding::EmbeddingRequests,
+    pub(crate) reindex_settlements: crate::definition::migration::Settlements,
     document_projector: regolith::sync::OnceCell<Arc<dyn datastore::DocumentMutationProjector>>,
     /// The actor and document ACP the installed projector was bound to.
     projection_binding: regolith::sync::OnceCell<ProjectionBinding>,
@@ -381,6 +410,14 @@ pub struct DB<S: Store> {
     replication_runtime: Arc<replication::ReplicationRuntime>,
 }
 
+/// The node's vector caches, all charged to the budget `options` names.
+fn vector_codes(options: &DbOptions) -> Arc<crate::index::vector::engine::diskann::CodeCaches> {
+    let budget = crate::index::vector::budget::MemoryBudget::new(options.vector_memory_budget());
+    Arc::new(crate::index::vector::engine::diskann::CodeCaches::new(
+        budget,
+    ))
+}
+
 impl<S: Store> DB<S> {
     /// Create a new database with the given store.
     ///
@@ -401,6 +438,7 @@ impl<S: Store> DB<S> {
         Ok(Self {
             doc_short_id_allocator: crate::docid::map::DocShortIdAllocator::new(store.clone()),
             store,
+            vector_codes: vector_codes(&options),
             options,
             txn_id_counter: AtomicU64::new(0),
             migration_generation: AtomicU64::new(0),
@@ -409,10 +447,10 @@ impl<S: Store> DB<S> {
             commit_fences: Arc::default(),
             deferred_drains: Default::default(),
             embedding_drains: Default::default(),
+            reindex_settlements: Default::default(),
             collections: Arc::new(crate::collection::epoch::EpochedCollections::new(
                 crate::collection::CollectionMap::default(),
             )),
-            vector_codes: Arc::default(),
             document_projector: regolith::sync::OnceCell::new(),
             projection_binding: regolith::sync::OnceCell::new(),
             event_bus: None,
@@ -480,6 +518,7 @@ impl<S: Store> DB<S> {
         Ok(Self {
             doc_short_id_allocator: crate::docid::map::DocShortIdAllocator::new(store.clone()),
             store,
+            vector_codes: vector_codes(&options),
             options,
             txn_id_counter: AtomicU64::new(0),
             migration_generation: AtomicU64::new(0),
@@ -488,10 +527,10 @@ impl<S: Store> DB<S> {
             commit_fences: Arc::default(),
             deferred_drains: Default::default(),
             embedding_drains: Default::default(),
+            reindex_settlements: Default::default(),
             collections: Arc::new(crate::collection::epoch::EpochedCollections::new(
                 crate::collection::CollectionMap::default(),
             )),
-            vector_codes: Arc::default(),
             document_projector: regolith::sync::OnceCell::new(),
             projection_binding: regolith::sync::OnceCell::new(),
             event_bus: None,
@@ -1033,6 +1072,12 @@ impl<S: Store> DB<S> {
 
     pub(crate) fn vector_codes(&self) -> &crate::index::vector::engine::diskann::CodeCaches {
         &self.vector_codes
+    }
+
+    /// The budget every vector index's in-memory caches on this database
+    /// are charged to: its limit, and the bytes they hold now.
+    pub fn vector_memory_budget(&self) -> &Arc<crate::index::vector::budget::MemoryBudget> {
+        self.vector_codes.budget()
     }
 
     /// Drops this node's in-memory caches of an index, once its drop has

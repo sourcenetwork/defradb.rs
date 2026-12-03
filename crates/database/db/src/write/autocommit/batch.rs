@@ -202,6 +202,7 @@ impl<S: Store + 'static> BatchMutator<S> {
         doc_cid: Cid,
         doc_block: Bytes,
         collection_block: Option<(Cid, Bytes)>,
+        context: &RequestContext,
     ) -> query::error::Result<()> {
         let txn = &*self.shared_txn()?;
         register_update_event_callback(
@@ -220,6 +221,7 @@ impl<S: Store + 'static> BatchMutator<S> {
             collection_block,
             None,
             None,
+            context.origin().map(str::to_owned),
         )
         .map_err(|e| {
             query::error::QueryError::execution(format!(
@@ -557,6 +559,7 @@ impl<S: Store + 'static> DocMutator for BatchMutator<S> {
             created.cid,
             created.block.clone(),
             created.collection_block.clone(),
+            context,
         )
         .await?;
         let parent_id = created.doc_id.to_string();
@@ -732,6 +735,7 @@ impl<S: Store + 'static> DocMutator for BatchMutator<S> {
                 doc_cid,
                 doc_block.clone(),
                 col_block_data.clone(),
+                context,
             )
             .await?;
         }
@@ -880,6 +884,7 @@ impl<S: Store + 'static> DocMutator for BatchMutator<S> {
             doc_cid,
             doc_block.clone(),
             col_block_data.clone(),
+            context,
         )
         .await?;
         let derived = {

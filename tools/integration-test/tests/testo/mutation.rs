@@ -44,6 +44,7 @@ mod add {
     mod with_variables;
     mod with_version;
 }
+mod branchable_batch;
 mod delete_relation_filter;
 mod error_code;
 mod delete {
@@ -138,6 +139,7 @@ mod update {
     mod with_null_input;
 }
 mod upsert {
+    mod counter_replication;
     mod date_time;
     mod simple;
     mod text;

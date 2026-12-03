@@ -18,7 +18,7 @@ pub enum EventName {
     MergeComplete,
     /// Replicator configuration completed (initial docs pushed).
     ReplicatorCompleted,
-    /// GossipSub peer joined/left a topic.
+    /// A peer joined or left a topic this node holds.
     TopicPeerEvent,
     /// A transport connection to a peer opened or closed.
     PeerConnection,
@@ -104,7 +104,7 @@ pub struct MergeCompleteData {
     pub by_peer: String,
 }
 
-/// GossipSub topic peer event data.
+/// A peer joining or leaving a topic this node holds.
 #[derive(Debug, Clone)]
 pub struct TopicPeerEventData {
     /// The peer ID that joined or left.
@@ -329,6 +329,10 @@ pub struct Update {
     pub is_retry: bool,
     /// Whether this update came from P2P relay (vs local mutation).
     pub is_relay: bool,
+    /// The tag of the client whose request made this change
+    /// ([`defra_core::RequestContext::origin`]); `None` for a change no
+    /// tagged request made here, such as one merged from a peer.
+    pub origin: Option<String>,
 }
 
 impl Update {
@@ -350,6 +354,7 @@ impl Update {
             block: block.into(),
             is_retry,
             is_relay,
+            origin: None,
         }
     }
 
@@ -357,6 +362,12 @@ impl Update {
     /// version identifier, CID, payload or authorization subject.
     pub fn with_observation_collection_id(mut self, collection_id: String) -> Self {
         self.observation_collection_id = Some(collection_id);
+        self
+    }
+
+    /// Tag the event with the origin of the request that made the change.
+    pub fn with_origin(mut self, origin: Option<String>) -> Self {
+        self.origin = origin;
         self
     }
 
@@ -387,6 +398,7 @@ impl Update {
             block: block.into(),
             is_retry,
             is_relay,
+            origin: None,
         }
     }
 }
@@ -424,7 +436,7 @@ pub enum MessageData {
     ReplicatorCompleted,
     /// Completion of a particular replicator installation.
     ReplicatorCompletedWithData(ReplicatorCompletedData),
-    /// GossipSub topic peer event.
+    /// A peer joined or left a topic this node holds.
     TopicPeerEvent(TopicPeerEventData),
     /// Peer connection opened or closed.
     PeerConnection(PeerConnectionData),

@@ -322,8 +322,8 @@ fn extract_block_links(block_data: &[u8]) -> Vec<Cid> {
     // it must travel ONLY over the KMS `encryption` topic (ECIES-wrapped,
     // permission-checked), never bundled into a replication pushlog. Walking
     // it here would copy the DEK to a peer that has no DAC permission,
-    // bypassing the dual-gate (issue #976). Mirrors the Bitswap link walker
-    // in crates/database/p2p/src/sync/manager/links.rs.
+    // bypassing the dual-gate (issue #976). Mirrors the block-sync link
+    // walker in crates/database/p2p/src/sync/manager/links.rs.
     if let Some(enc_cid) = block.encryption {
         links.retain(|cid| *cid != enc_cid);
     }

@@ -177,6 +177,8 @@ pub struct DbTransportDocPusher<S: storage::corekv::Store, T: P2PTransport> {
     transport: T,
     car_authority: p2p::sync::HeadHintCarAuthority,
     retry_schedule: storage::stores::RetrySchedule,
+    replay_rate_limit_burst: u32,
+    replay_rate_limit_rate: f64,
     document_acp: regolith::sync::OnceCell<Arc<dyn acp::DocumentACP>>,
     installs: Arc<crate::replicator_installs::ReplicatorInstalls>,
 }
@@ -196,6 +198,8 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> DbTransportDocPusher<
             transport,
             car_authority,
             retry_schedule: storage::stores::RetrySchedule::default(),
+            replay_rate_limit_burst: db::merge::push_docs_replay::DEFAULT_REPLAY_RATE_LIMIT_BURST,
+            replay_rate_limit_rate: db::merge::push_docs_replay::DEFAULT_REPLAY_RATE_LIMIT_RATE,
             document_acp: regolith::sync::OnceCell::new(),
             installs,
         }
@@ -211,6 +215,12 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> DbTransportDocPusher<
 
     pub fn with_retry_schedule(mut self, schedule: storage::stores::RetrySchedule) -> Self {
         self.retry_schedule = schedule;
+        self
+    }
+
+    pub fn with_replay_pacing(mut self, burst: u32, rate: f64) -> Self {
+        self.replay_rate_limit_burst = burst;
+        self.replay_rate_limit_rate = rate;
         self
     }
 
@@ -340,6 +350,8 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
             db::merge::ReplayPushConfig {
                 retry_schedule: self.retry_schedule.clone(),
                 install_incarnation: Some(install_incarnation),
+                per_peer_rate_limit_burst: self.replay_rate_limit_burst,
+                per_peer_rate_limit_rate: self.replay_rate_limit_rate,
                 ..Default::default()
             },
             &replication_filter::QueryReplicationFilterMatcher::new(),
@@ -364,6 +376,8 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
             db::merge::PushExistingDocsSeOptions::default(),
             db::merge::ReplayPushConfig {
                 retry_schedule: self.retry_schedule.clone(),
+                per_peer_rate_limit_burst: self.replay_rate_limit_burst,
+                per_peer_rate_limit_rate: self.replay_rate_limit_rate,
                 ..Default::default()
             },
             &replication_filter::QueryReplicationFilterMatcher::new(),

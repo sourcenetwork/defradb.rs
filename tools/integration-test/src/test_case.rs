@@ -20,6 +20,8 @@ use crate::scenario::{Bindings, Failure};
 #[derive(Clone, Default)]
 pub struct State {
     pub client_type: Option<ClientType>,
+    /// Nodes that need a gate for a staged action listing.
+    pub(crate) action_gate_nodes: rapidhash::RapidHashSet<String>,
     pub nodes: Nodes,
     pub captures: RapidHashMap<String, Value>,
     pub bindings: Bindings,
@@ -157,6 +159,9 @@ impl State {
     /// Start node `name` as `spec` says, closing any node of that name first.
     pub fn start_node(&mut self, name: &str, spec: NodeSpec) {
         self.stop_node(name, false);
+        let spec = self
+            .with_action_gate(name, spec)
+            .unwrap_or_else(|error| panic!("{}", error.message));
         let node = Arc::new(TestNode::start(self.client_type(), spec.clone()));
         let slot = Slot {
             spec,
@@ -175,6 +180,7 @@ impl State {
     /// Start node `name`, already stopped, keeping its stopped slot when the
     /// start is refused.
     fn start_stopped(&mut self, name: &str, spec: NodeSpec) -> Result<(), Failure> {
+        let spec = self.with_action_gate(name, spec)?;
         let node =
             TestNode::try_start(self.client_type(), spec.clone()).map_err(Failure::operation)?;
         let slot = Slot {
@@ -183,6 +189,20 @@ impl State {
         };
         self.nodes.0.insert(name.to_owned(), slot);
         Ok(())
+    }
+
+    fn with_action_gate(&self, name: &str, mut spec: NodeSpec) -> Result<NodeSpec, Failure> {
+        if self.action_gate_nodes.contains(name) && spec.action_gate.is_none() {
+            let gate = if self.client_type() == ClientType::GoHttp && !spec.needs_rust_node() {
+                crate::action_gate::TestActionGate::for_go().map_err(|error| {
+                    Failure::operation(format!("create Go action gate: {error}"))
+                })?
+            } else {
+                crate::action_gate::TestActionGate::default()
+            };
+            spec.action_gate = Some(Arc::new(gate));
+        }
+        Ok(spec)
     }
 
     /// Under go-http a node with a Rust node's options runs as a Rust node
@@ -347,6 +367,7 @@ impl State {
             bearer: None,
             signing: None,
             txn: self.context(txn).txn(),
+            origin: None,
         }
     }
 
@@ -554,9 +575,25 @@ impl TestCase {
         trace_from_env();
         let actions = testo::multiplier::apply(&self.actions, &multipliers);
         let actions = with_stub_embedder(&actions);
+        let action_gate_nodes: rapidhash::RapidHashSet<_> = actions
+            .iter()
+            .filter_map(|instance| match instance {
+                ActionInstance::Sync(Actions::ListActions(list))
+                | ActionInstance::Async(Actions::ListActions(list))
+                    if list.after_action.is_some() =>
+                {
+                    Some(list.common.node().to_owned())
+                }
+                _ => None,
+            })
+            .collect();
         for client_type in clients {
             let actions = client_type.apply(&actions);
-            drop(testo::action::execute(State::default(), &actions));
+            let state = State {
+                action_gate_nodes: action_gate_nodes.clone(),
+                ..State::default()
+            };
+            drop(testo::action::execute(state, &actions));
         }
     }
 }

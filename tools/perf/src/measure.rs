@@ -37,6 +37,25 @@ pub fn peak_rss_bytes() -> Option<u64> {
     None
 }
 
+/// User plus system CPU time this process has spent on every thread since it
+/// started. `None` where `getrusage` is unavailable.
+pub fn process_cpu_time() -> Option<std::time::Duration> {
+    #[cfg(unix)]
+    {
+        // SAFETY: as in `peak_rss_bytes`.
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } != 0 {
+            return None;
+        }
+        let micros = |time: libc::timeval| time.tv_sec as u64 * 1_000_000 + time.tv_usec as u64;
+        Some(std::time::Duration::from_micros(
+            micros(usage.ru_utime) + micros(usage.ru_stime),
+        ))
+    }
+    #[cfg(not(unix))]
+    None
+}
+
 pub fn median(samples: &mut [f64]) -> f64 {
     assert!(!samples.is_empty(), "median of an empty sample");
     samples.sort_by(f64::total_cmp);
