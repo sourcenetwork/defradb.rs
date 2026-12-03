@@ -167,9 +167,9 @@ pub struct NewNode {
     pub commit_fault: bool,
     /// A Rust node whose embedder's write validator refuses the writes this
     /// describes. Access hooks need a transport, so it runs pinc even when
-    /// it is not networked.
+    /// it is not networked. Boxed to keep the action near the others' size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub write_validator: Option<RefuseWrites>,
+    pub write_validator: Option<Box<RefuseWrites>>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -369,7 +369,7 @@ impl Op for NewNode {
             own_process: self.own_process,
             fault,
             write_validator: self.write_validator.clone().map(|validator| {
-                Arc::new(validator) as Arc<dyn query::access_hooks::WriteValidator>
+                Arc::new(*validator) as Arc<dyn query::access_hooks::WriteValidator>
             }),
             ..Default::default()
         };
