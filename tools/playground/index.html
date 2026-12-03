@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>DefraDB Playground</title>
+  <link rel="icon" href="assets/defradb.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="./" aria-label="DefraDB Playground home">
+      <img src="assets/defradb.svg" alt="DefraDB">
+      <span>Playground</span>
+    </a>
+
+    <div class="mode-switch" role="group" aria-label="Database mode">
+      <button class="mode-button is-active" type="button" data-mode="remote" aria-pressed="true">Remote</button>
+      <button class="mode-button" type="button" data-mode="wasm" aria-pressed="false">WASM</button>
+    </div>
+
+    <div class="connection">
+      <label class="endpoint-field" for="endpoint">
+        <span>Node endpoint</span>
+        <input id="endpoint" type="url" spellcheck="false" autocomplete="off" value="http://localhost:9181/api/v0/graphql">
+      </label>
+      <button id="connect" class="button button-secondary" type="button">Connect</button>
+    </div>
+
+    <div id="connection-state" class="connection-state" data-state="idle" role="status" aria-live="polite">
+      <span class="state-dot" aria-hidden="true"></span>
+      <span id="connection-label">Not connected</span>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <aside class="sidebar" aria-label="Schema and collections">
+      <section class="panel schema-panel">
+        <div class="panel-heading">
+          <div>
+            <p class="eyebrow">Schema</p>
+            <h1>Data model</h1>
+          </div>
+          <button id="load-example" class="button button-quiet" type="button">Example</button>
+        </div>
+        <label class="sr-only" for="schema-editor">GraphQL schema definition</label>
+        <textarea id="schema-editor" class="editor schema-editor" spellcheck="false"></textarea>
+        <div class="panel-actions">
+          <button id="apply-schema" class="button button-primary" type="button">Apply schema</button>
+          <span id="schema-status" class="inline-status" role="status" aria-live="polite"></span>
+        </div>
+      </section>
+
+      <section class="panel collections-panel">
+        <div class="panel-heading compact">
+          <div>
+            <p class="eyebrow">Collections</p>
+            <h2>Available types</h2>
+          </div>
+          <button id="refresh-collections" class="button button-quiet" type="button">Refresh</button>
+        </div>
+        <ul id="collections" class="collection-list" aria-live="polite">
+          <li class="empty-row">No collections loaded</li>
+        </ul>
+      </section>
+    </aside>
+
+    <section class="query-pane" aria-label="GraphQL editor">
+      <div class="pane-heading">
+        <div>
+          <p class="eyebrow">Request</p>
+          <h2>GraphQL</h2>
+        </div>
+        <div class="pane-actions">
+          <button id="format-query" class="button button-quiet" type="button">Format variables</button>
+          <button id="run-query" class="button button-primary button-run" type="button">Run</button>
+        </div>
+      </div>
+
+      <div class="editor-stack">
+        <div class="editor-block grow">
+          <div class="editor-label">
+            <label for="query-editor">Operation</label>
+            <span id="query-position">Ln 1, Col 1</span>
+          </div>
+          <textarea id="query-editor" class="editor query-editor" spellcheck="false"></textarea>
+        </div>
+        <div class="variables-block">
+          <div class="editor-label">
+            <label for="variables-editor">Variables</label>
+            <span>JSON</span>
+          </div>
+          <textarea id="variables-editor" class="editor variables-editor" spellcheck="false">{}</textarea>
+        </div>
+      </div>
+
+      <div class="history-strip">
+        <span class="eyebrow">Recent</span>
+        <div id="history" class="history-list"></div>
+      </div>
+    </section>
+
+    <section class="result-pane" aria-label="Query result">
+      <div class="pane-heading result-heading">
+        <div>
+          <p class="eyebrow">Response</p>
+          <h2>Result</h2>
+        </div>
+        <div class="result-actions">
+          <span id="result-meta" class="result-meta">Ready</span>
+          <button id="copy-result" class="button button-quiet" type="button">Copy</button>
+        </div>
+      </div>
+
+      <div id="result" class="result-view" role="region" aria-live="polite" tabindex="0">
+        <div class="result-placeholder">
+          <span class="placeholder-mark">{ }</span>
+          <p>No response yet</p>
+        </div>
+      </div>
+
+      <section class="activity" aria-label="Activity">
+        <div class="activity-heading">
+          <p class="eyebrow">Activity</p>
+          <button id="clear-activity" class="button button-quiet" type="button">Clear</button>
+        </div>
+        <ol id="activity-log" class="activity-log" aria-live="polite"></ol>
+      </section>
+    </section>
+  </main>
+
+  <footer class="statusbar">
+    <span id="footer-mode">Remote mode</span>
+    <span class="status-separator" aria-hidden="true"></span>
+    <span id="footer-target">localhost:9181</span>
+    <span id="busy-indicator" class="busy-indicator" hidden>Working</span>
+    <span id="footer-version" class="footer-version"></span>
+  </footer>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

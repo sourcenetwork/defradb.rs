@@ -146,7 +146,7 @@ keep.
 
 `CreateRequest` · `MutateRequest` (may branch; may write `owner` if key mutable)
 · `Gossip(head)` (announce CID only — mirrors `broadcast_update`) ·
-`BeginFetch`/`FetchBlock` (Bitswap pull of a missing parent **from an available
+`BeginFetch`/`FetchBlock` (CAR-fetch pull of a missing parent **from an available
 provider**) · `Merge(b)` **guarded: all `parents(b)` present locally** (mirrors
 `loadComposites` recursion) · `ClaimCAS(a,d)` (succeeds only if local view shows
 `status=pending`) · `Subscribe`/`Unsubscribe(a,d)` (filter (de)selects a doc as

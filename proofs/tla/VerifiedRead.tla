@@ -84,7 +84,7 @@
 \* finalizes fewer blocks than the read may ask, and the node answers busy
 \* few enough times that the read's patience is never spent.
 \*
-\* Code this models (defradb.rs, and the light client at the backbone rev
+\* Code this models (defradb.rs, and the light client at the vera.rs rev
 \* Cargo.lock pins):
 \*   crates/engine/vera/src/vera_rs/provider/verified.rs   verified, ATTEMPTS, overtaken,
 \*       verified_within, Pace, WallPace, JITTER, BUSY_PATIENCE, BUSY_PAUSE, busy, stale

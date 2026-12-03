@@ -9,8 +9,8 @@
 //!   `results`, `sender`, `collectionID`) — `fxamacker/cbor` honours JSON
 //!   tags by default, so the CBOR wire keys match.
 //! - No `MetaData` fields. Authentication for these protocols comes from
-//!   the pubsub layer (`MessageAuthenticity::Signed` on the gossipsub
-//!   behaviour), not from an in-message signature envelope.
+//!   the transport (pinc signs every topic message; Go's gossipsub runs with
+//!   `MessageAuthenticity::Signed`), not from an in-message signature envelope.
 //! - Byte arrays use `serde_bytes` so the encoder emits CBOR major-type-2
 //!   rather than CBOR arrays of integers.
 //! - Encoding is ciborium-backed (declaration-order keys, definite-length

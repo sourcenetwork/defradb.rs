@@ -449,9 +449,7 @@ impl VeraProvider for ForeignProvider {
         query: ActorRelationshipQuery<'_>,
     ) -> Result<bool, ProviderError> {
         self.read("foreign relationship", || async {
-            exact_relationship::query_at(&self.light_client, query)
-                .await
-                .map_err(|error| Box::new(error) as ReadError)
+            exact_relationship::query_at(&self.light_client, query).await
         })
         .await
     }
@@ -461,9 +459,7 @@ impl VeraProvider for ForeignProvider {
         query: &acp::TransportSentinelQuery,
     ) -> Result<bool, ProviderError> {
         self.read("foreign sentinel", || async {
-            exact_relationship::sentinel_at(&self.light_client, query)
-                .await
-                .map_err(|error| Box::new(error) as ReadError)
+            exact_relationship::sentinel_at(&self.light_client, query).await
         })
         .await
     }

@@ -80,6 +80,8 @@ impl<S: Store + 'static> PincPeer<S> {
             rebroadcast_on_merge,
             max_merge_depth,
             retry_schedule,
+            replay_rate_limit_burst,
+            replay_rate_limit_rate,
             load_persisted_collections,
             replicator_push_options,
             governance_sweep_interval,
@@ -184,7 +186,8 @@ impl<S: Store + 'static> PincPeer<S> {
                 transport.clone(),
                 coordinator.head_hint_car_authority(),
             )
-            .with_retry_schedule(retry_schedule.clone()),
+            .with_retry_schedule(retry_schedule.clone())
+            .with_replay_pacing(replay_rate_limit_burst, replay_rate_limit_rate),
         );
 
         // Inbound events queue in the endpoint's channel until the handler
