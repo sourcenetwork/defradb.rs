@@ -361,6 +361,9 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                 if nested_select.field.name == "GROUP" {
                     continue; // _group is handled by GroupByNode
                 }
+                if nested_select.general_join.is_some() {
+                    continue; // GeneralJoinNode pages each parent's matches
+                }
                 if let Some(ref limit) = nested_select.limit {
                     let limit_val = limit.limit.unwrap_or(0); // 0 means no limit
                     let offset_val = limit.offset;
