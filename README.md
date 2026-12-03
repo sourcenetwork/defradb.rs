@@ -2,7 +2,7 @@
 
 Rust implementation of [DefraDB](https://github.com/sourcenetwork/defradb) — a peer-to-peer document database with content-addressed CRDTs, access control, and GraphQL.
 
-Targets embedded, edge, browser (WASM), and server deployments with **full Go DefraDB network interoperability**.
+Targets embedded, edge, browser (WASM), and server deployments, with Go DefraDB's CLI, HTTP API and GraphQL behaviour.
 
 Storage is [Regolith](https://github.com/sourcenetwork/regolith), an ACID,
 pure-Rust embedded LSM-tree engine built for edge systems. It is the only
@@ -306,7 +306,7 @@ A replicator can carry an optional per-collection predicate so a source node onl
 
 ```bash
 defradb client p2p replicator add -c MyCollection \
-  --filter-field agent_did --filter-value did:key:alice <peer-multiaddr>
+  --filter-field agent_did --filter-value did:key:alice <peer-id>@<ip>:<port>
 ```
 
 The filter field must be a scalar, `@immutable` LWW field on the collection.

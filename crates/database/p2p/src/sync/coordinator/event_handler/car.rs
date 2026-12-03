@@ -396,8 +396,8 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         }
         // Gossip ingress can transfer receiver ownership without creating an
         // outbound replicator record on the origin. Requiring a separate
-        // PeerSubscribed observation races Iroh's CAR request against its
-        // gossip neighbor event. Instead, authenticate the requester at the
+        // PeerSubscribed observation races the requester's CAR request against
+        // its topic neighbour event. Instead, authenticate the requester at the
         // durable ACP boundary using the root's document/collection metadata,
         // exactly as Go's per-block serving filter does.
         let acp_authorized = if let Some(serve) = self.serve_acp.get() {

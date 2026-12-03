@@ -32,11 +32,9 @@ impl Action for CheckpointRoundTrip {
     fn execute(&self, state: &mut State) {
         let root = tempfile::tempdir().unwrap();
         let source = Arc::new(tempfile::tempdir_in(root.path()).unwrap());
-        let spec = NodeSpec {
-            dir: Some(source.clone()),
-            signing: Some(KeyType::Secp256k1),
-            ..Default::default()
-        };
+        let mut spec = NodeSpec::default();
+        spec.dir = Some(source.clone());
+        spec.signing = Some(KeyType::Secp256k1);
         let (key, _) = signer_public_key(&spec).unwrap();
         std::fs::write(
             root.path().join("config.yaml"),
