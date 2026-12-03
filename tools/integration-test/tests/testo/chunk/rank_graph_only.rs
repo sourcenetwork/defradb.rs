@@ -4,10 +4,15 @@
 use integration_test::actions::{Actions, AddCollection, Request};
 use integration_test::scenario::{Common, Eventually, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::{json, Value};
 
 use super::embed_support::{article_schema, model_embedded};
 use super::rank_support::{add_article, add_article_about, ranked, score};
+use super::support::CHUNKS;
+
+/// Rust-only: Go has neither the option nor DISKANN.
+const CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
 
 /// An untrained DISKANN index on the chunks: under 1024 vectors it has no
 /// graph, every vector is in its exact staging set and nothing is pending.
@@ -50,6 +55,14 @@ fn graph_only(expected: Value, eventually: bool) -> Actions {
     .into()
 }
 
+fn run(actions: Vec<Actions>) {
+    TestCase {
+        client_types: Some(CLIENTS),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
+}
+
 fn found() -> Vec<Value> {
     vec![
         json!({ "title": "late", "sim": score([1.0, 0.0, 0.0]) }),
@@ -66,7 +79,7 @@ fn found() -> Vec<Value> {
 fn a_graph_only_chunk_page_keeps_the_parents_it_found() {
     let mut actions = articles(DEFERRED_HNSW);
     actions.push(graph_only(json!(found()), true));
-    TestCase::from_actions(actions).execute();
+    run(actions);
 }
 
 /// An untrained index leaves nothing out, so a graph-only page it cannot fill
@@ -81,7 +94,7 @@ fn an_untrained_graph_only_chunk_page_reads_the_collection() {
         ranked(", limit: 3", json!(all.clone())).into(),
         graph_only(json!(all), false),
     ]);
-    TestCase::from_actions(actions).execute();
+    run(actions);
 }
 
 /// A docID query is not routed, so a graph-only one on a chunk index that
@@ -89,7 +102,7 @@ fn an_untrained_graph_only_chunk_page_reads_the_collection() {
 #[test]
 #[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
 fn a_graph_only_doc_id_query_on_a_chunk_index_is_refused() {
-    TestCase::from_actions(vec![
+    run(vec![
         model_embedded(&[]),
         AddCollection {
             sdl: article_schema(None, UNTRAINED_DISKANN, "", ""),
@@ -113,6 +126,31 @@ fn a_graph_only_doc_id_query_on_a_chunk_index_is_refused() {
             ..Default::default()
         }
         .into(),
-    ])
-    .execute();
+    ]);
+}
+
+/// Chunks grouped by their source rank every chunk of the collection, which
+/// the index does not answer, so a graph-only grouped query on a chunk index
+/// that keeps pending writes is refused as well.
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+fn a_graph_only_grouped_chunk_query_is_refused() {
+    let mut actions = articles(UNTRAINED_DISKANN);
+    actions.push(
+        Request {
+            request: format!(
+                "query {{ {CHUNKS}(groupBy: [_sourceID], limit: 2) {{
+                    _sourceID
+                    GROUP(limit: 2, order: {{_alias: {{score: DESC}}}}) {{
+                        text score: SIMILARITY(body_v: {{vector: [1, 0, 0], includePending: false}})
+                    }}
+                }} }}"
+            )
+            .into(),
+            expected_error: Some(UNROUTED_ERROR.into()),
+            ..Default::default()
+        }
+        .into(),
+    );
+    run(actions);
 }
