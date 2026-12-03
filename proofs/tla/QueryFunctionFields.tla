@@ -6,7 +6,8 @@
 \* only a merged version's field can be queried. A reader asks for the field:
 \* the node reads the stored document, runs the transform on it and answers in
 \* memory. A writer updates the stored document, and the update's response
-\* carries the field too.
+\* carries the field too. A request may also leave the field out: it neither
+\* selects, filters, orders, groups nor aggregates on it.
 \*
 \* Who acts: the sync step that fetches the transform, the sync step that
 \* merges the version, a writer, and a reader.
@@ -22,7 +23,12 @@
 \*   3. a computed value reaches storage - INV_ReadNoWrite (the guard is
 \*      `SkipVirtualOnSave`: a save writes only stored fields);
 \*   4. an answer that does not fit the field's declared kind is returned -
-\*      INV_KindFits (the guard is `CheckKind`: a mismatch is a query error).
+\*      INV_KindFits (the guard is `CheckKind`: a mismatch is a query error);
+\*   5. a request that does not reference the field runs its transform, or
+\*      fails because of it - INV_UnreferencedRunsNone and
+\*      INV_UnreferencedNotFailed (the guard is `ComputeReferencedOnly`: the
+\*      planner hands the fetcher the fields the request references, and the
+\*      fetcher computes only those).
 \*
 \* Each guard has a RED configuration that turns it off and must violate its
 \* invariant.
@@ -31,7 +37,10 @@
 \* apply_function_fields; crates/database/db/src/write/autocommit/update.rs
 \* run_update_attempt; crates/building-blocks/document/src/document.rs
 \* stored fields of a save; crates/surfaces/p2p-adapter/src/transport_version_syncer.rs
-\* sync (sync_lens before merge_schema_history).
+\* sync (sync_lens before merge_schema_history);
+\* crates/engine/query/src/function_fields.rs FunctionFields::of_select and
+\* crates/engine/query/src/runner/query/select.rs execute_select_internal
+\* (the scope a request reads with).
 EXTENDS Naturals
 
 CONSTANTS
@@ -44,7 +53,8 @@ CONSTANTS
   FetchBeforeMerge,     \* guard 1
   RecomputeAfterUpdate, \* guard 2
   SkipVirtualOnSave,    \* guard 3
-  CheckKind             \* guard 4
+  CheckKind,            \* guard 4
+  ComputeReferencedOnly \* guard 5
 
 \* The values a stored document may hold.
 StoredValues == {S1, S2, S3}
@@ -62,9 +72,12 @@ VARIABLES
   virtual,    \* a computed value a save wrote to storage, or None
   answer,     \* the last answer (read or update response), or None
   from,       \* the stored value that answer was computed from
+  refd,       \* whether the last request referenced the field
+  ran,        \* whether the last request ran the transform
+  failed,     \* whether the last request failed on the transform's output
   steps       \* how many steps have run
 
-vars == <<registered, merged, stored, virtual, answer, from, steps>>
+vars == <<registered, merged, stored, virtual, answer, from, refd, ran, failed, steps>>
 
 \* Every variable has the kind of value it should.
 TypeOK ==
@@ -74,6 +87,9 @@ TypeOK ==
   /\ virtual \in Outputs \cup {None}
   /\ answer \in Outputs \cup {Error, None}
   /\ from \in StoredValues
+  /\ refd \in BOOLEAN
+  /\ ran \in BOOLEAN
+  /\ failed \in BOOLEAN
   /\ steps \in 0..MaxSteps
 
 \* Nothing synced yet, some document stored, and no answer.
@@ -84,6 +100,9 @@ Init ==
   /\ virtual = None
   /\ answer = None
   /\ from = stored
+  /\ refd = FALSE
+  /\ ran = FALSE
+  /\ failed = FALSE
   /\ steps = 0
 
 \* One more step may run while the run has steps left.
@@ -93,45 +112,64 @@ Step == steps < MaxSteps /\ steps' = steps + 1
 \* query error when the output does not fit and the kind is checked.
 Answer(v) == IF CheckKind /\ Transform(v) = Bad THEN Error ELSE Transform(v)
 
+\* Whether a request that references the field (r) runs its transform: with
+\* the guard on only then, without it always.
+Runs(r) == r \/ ~ComputeReferencedOnly
+
+\* A request that runs the transform on stored value v fails when the output
+\* is a query error.
+Fails(r, v) == Runs(r) /\ Answer(v) = Error
+
 \* The sync step registers the transform it fetched.
 FetchTransform ==
   /\ Step
   /\ registered' = TRUE
-  /\ UNCHANGED <<merged, stored, virtual, answer, from>>
+  /\ UNCHANGED <<merged, stored, virtual, answer, from, refd, ran, failed>>
 
 \* The sync step merges the version; with the guard on, only after the fetch.
 Merge ==
   /\ Step
   /\ registered \/ ~FetchBeforeMerge
   /\ merged' = TRUE
-  /\ UNCHANGED <<registered, stored, virtual, answer, from>>
+  /\ UNCHANGED <<registered, stored, virtual, answer, from, refd, ran, failed>>
 
-\* A reader computes the field from the document it reads.
-Read ==
+\* A reader, whose request references the field or not (r), computes the
+\* field from the document it reads when it runs the transform; only a
+\* request that references the field answers it.
+Read(r) ==
   /\ Step
   /\ merged /\ registered
-  /\ answer' = Answer(stored)
-  /\ from' = stored
+  /\ refd' = r
+  /\ ran' = Runs(r)
+  /\ failed' = Fails(r, stored)
+  /\ answer' = IF r THEN Answer(stored) ELSE answer
+  /\ from' = IF r THEN stored ELSE from
   /\ UNCHANGED <<registered, merged, stored, virtual>>
 
-\* A writer updates the document to v. The update read the document first,
-\* computing the field from the old value; its response recomputes it from v
-\* unless the guard is off. A save without the guard also writes the field.
-Update(v) ==
+\* A writer updates the document to v, its response referencing the field or
+\* not (r). The update read the document first, computing the field from the
+\* old value; its response recomputes it from v unless the guard is off. A
+\* save without the guard also writes the field. An update whose response
+\* fails writes nothing.
+Update(v, r) ==
   /\ Step
   /\ merged /\ registered
   /\ v \in StoredValues
-  /\ stored' = v
-  /\ answer' = IF RecomputeAfterUpdate THEN Answer(v) ELSE Answer(stored)
-  /\ from' = v
+  /\ refd' = r
+  /\ ran' = Runs(r)
+  /\ failed' = Fails(r, v)
+  /\ stored' = IF failed' THEN stored ELSE v
+  /\ answer' = IF ~r THEN answer
+               ELSE IF RecomputeAfterUpdate THEN Answer(v) ELSE Answer(stored)
+  /\ from' = IF r THEN v ELSE from
   /\ virtual' = IF SkipVirtualOnSave THEN virtual ELSE Transform(stored)
   /\ UNCHANGED <<registered, merged>>
 
 Next ==
   \/ FetchTransform
   \/ Merge
-  \/ Read
-  \/ \E v \in StoredValues : Update(v)
+  \/ \E r \in BOOLEAN : Read(r)
+  \/ \E v \in StoredValues, r \in BOOLEAN : Update(v, r)
 
 Spec == Init /\ [][Next]_vars
 
@@ -146,5 +184,11 @@ INV_ReadNoWrite == virtual = None
 
 \* No answer that misfits the declared kind is returned.
 INV_KindFits == answer # Bad
+
+\* A request that does not reference the field runs no transform.
+INV_UnreferencedRunsNone == ~refd => ~ran
+
+\* A request that does not reference the field is not failed by it.
+INV_UnreferencedNotFailed == ~refd => ~failed
 
 ====

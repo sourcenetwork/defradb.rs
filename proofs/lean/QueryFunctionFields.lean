@@ -8,6 +8,8 @@ values. A function field has a value computed by a WASM transform, but that
 value is not part of the document stored on disk. A read may add the computed
 field to the in-memory map it returns. It must leave every stored field alone.
 Writing through the normal document setter is refused for that field.
+A read computes only the function fields its request references: a field
+outside that scope is never set, so the document comes back as it was read.
 
 Rust owner: crates/database/db/src/read/lensed/functions.rs
 `apply_function_fields`; crates/building-blocks/document/src/document.rs
@@ -60,5 +62,23 @@ theorem other_writable (computed field : String) (h : field ≠ computed) :
     mayWrite computed field = true := by
   -- The predicate's inequality is exactly the hypothesis.
   simp [mayWrite, h]
+
+-- A read sets a computed field only when its request references the field.
+def applyScoped (references : String → Bool) (doc : Doc) (field : String) (value : Nat) : Doc :=
+  if references field then setComputed doc field value else doc
+
+-- A field the request does not reference leaves the document unchanged.
+theorem unreferenced_unchanged (references : String → Bool) (doc : Doc) (field : String)
+    (value : Nat) (h : references field = false) :
+    applyScoped references doc field value = doc := by
+  -- The scope test is false, so the read keeps the document it read.
+  simp [applyScoped, h]
+
+-- A field the request references reads as the transform's output.
+theorem referenced_reads_value (references : String → Bool) (doc : Doc) (field : String)
+    (value : Nat) (h : references field = true) :
+    applyScoped references doc field value field = some value := by
+  -- The scope test is true, so the read sets the computed value.
+  simp [applyScoped, h, setComputed]
 
 end QueryFunctionFields
