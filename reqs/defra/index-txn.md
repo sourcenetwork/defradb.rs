@@ -380,6 +380,13 @@ A node that has an identity but does not sign (Go's `NodeIdentity` with `EnableS
 
 With node access control enabled and owned by identity 1, an identity-only node gives no anonymous call the node's access, inside a transaction it began as outside one: adding a `Users` document without an identity in that transaction fails with `not authorized to perform operation. Permission: get-collection`, as the same write outside a transaction does, and nothing is written. A refused write in a transaction never answers with empty data. Identity 1 adds and reads documents as usual.
 
+# `defra.node.vector_memory_budget`: A node-level budget caps what vector indexes keep in memory
+
+- **Parents:** ["go.node"]
+- **Scenarios:** ["node::vector_memory_budget::a_node_with_no_vector_memory_returns_the_nearest_documents"]
+
+`defradb start --vector-memory-budget <bytes>`, the `datastore.vector_memory_budget` key of `config.yaml`, and `NodeBuilder::with_vector_memory_budget` set how many bytes the node's vector indexes may keep in memory between searches, all indexes on the node together: DiskANN's resident codes, the codes a search reads on a miss, and the copies of pending lists. Unset, the budget is `268435456` (256 MiB). This is a steady-state bound: a reload can briefly overlap its old and new generation while in-flight searches finish. What does not fit is read from storage when a search needs it, so a smaller budget makes searches slower, mostly at the tail, and never changes what they return: under any budget, `0` included, a similarity query returns the same documents in the same order with the same scores. Room is first-come: a partial load is retried when its generation is refreshed or the index is evicted, not because another index later frees room. The node logs the first refusal, and exports `defradb.vector.memory.used`, `.limit` and `.refusals` through telemetry. Go has no such setting at the pinned v1.2.0 (sourcenetwork/defradb#5074 is still open), so the key and its default are the Rust node's own, and there is no per-index override.
+
 # `defra.txn.outcome-query`: HTTP transaction outcome after a lost commit answer
 
 - **Parents:** ["go.txn"]
