@@ -39,6 +39,10 @@ use super::token::PincResponseToken;
 use super::topics::{PublishCounters, PublishStats};
 use super::wire;
 
+trait CommandFactory<T>: FnOnce(oneshot::Sender<Result<T>>) -> Command {}
+
+impl<T, F> CommandFactory<T> for F where F: FnOnce(oneshot::Sender<Result<T>>) -> Command {}
+
 #[derive(Clone)]
 pub struct PincTransport {
     // Dropped before `commands`: the endpoint, woken by the last sender going,
@@ -103,10 +107,7 @@ impl PincTransport {
         .await
     }
 
-    async fn send_command<T>(
-        &self,
-        make: impl FnOnce(oneshot::Sender<Result<T>>) -> Command,
-    ) -> Result<T> {
+    async fn send_command<T>(&self, make: impl CommandFactory<T>) -> Result<T> {
         let (tx, rx) = oneshot::channel();
         self.commands
             .send(make(tx))

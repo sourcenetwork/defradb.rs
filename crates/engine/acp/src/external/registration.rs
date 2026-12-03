@@ -25,6 +25,10 @@ use crate::outbox::{OwedAuthority, OwedState};
 use crate::pending::PendingRegistration;
 use crate::recovery::RecoveryFact;
 
+pub(super) trait RegistrationChange: FnOnce(&mut PendingRegistration) {}
+
+impl<F> RegistrationChange for F where F: FnOnce(&mut PendingRegistration) {}
+
 impl<S> ExternalDocumentAcp<S>
 where
     S: Store + 'static,
@@ -309,7 +313,7 @@ where
     pub(super) async fn rewrite(
         &self,
         owed: &PendingRegistration,
-        change: impl FnOnce(&mut PendingRegistration),
+        change: impl RegistrationChange,
     ) -> Result<Option<PendingRegistration>> {
         let key = owed.key();
         let mut txn = self.store.new_txn(false).await.map_err(storage_error)?;

@@ -128,13 +128,20 @@ async fn starting(
     starting_with(directory, actor, policies, rpc_listen, |builder| builder).await
 }
 
+trait CustomizeNodeBuilder: FnOnce(defra_node::NodeBuilder) -> defra_node::NodeBuilder {}
+
+impl<F> CustomizeNodeBuilder for F where
+    F: FnOnce(defra_node::NodeBuilder) -> defra_node::NodeBuilder
+{
+}
+
 /// [`starting`], with the builder changed by `customize` before it builds.
 async fn starting_with(
     directory: &Path,
     actor: EmbeddedVeraActor,
     policies: Vec<EmbeddedVeraPolicy>,
     rpc_listen: Option<std::net::SocketAddr>,
-    customize: impl FnOnce(defra_node::NodeBuilder) -> defra_node::NodeBuilder,
+    customize: impl CustomizeNodeBuilder,
 ) -> defra_node::Result<Node> {
     let keyring: Arc<dyn keyring::Keyring> = Arc::new(
         keyring::FileKeyring::open(directory.join("keys"), b"test-password").expect("keyring"),
