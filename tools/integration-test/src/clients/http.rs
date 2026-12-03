@@ -80,9 +80,9 @@ impl State {
 
     /// [`State::http_on`] presenting `token` as its bearer. The token is sent
     /// as given: the node verifies it, the same as any other caller.
-    pub fn http_bearer<F, Fut, T>(&self, name: &str, token: String, call: F) -> Result<T, Failure>
+    pub fn http_bearer<F, Fut, T>(&self, name: &str, token: String, call: F) -> crate::Result<T>
     where
-        F: FnOnce(HttpClient) -> Fut,
+        F: HttpOnCallback<Fut, T>,
         Fut: Future<Output = T> + Send + 'static,
         T: Send + 'static,
     {
