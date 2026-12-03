@@ -1,8 +1,9 @@
 //! Searchable-encryption query correlation.
 //!
 //! Tracks in-flight `QuerySEArtifactsRequest` message IDs → response channels so
-//! inbound [`QuerySEArtifactsReply`] envelopes (delivered asynchronously over the
-//! SE query response two-stream protocol) can be routed back to the requester.
+//! inbound [`QuerySEArtifactsReply`] envelopes (each read from its request's
+//! stream and delivered asynchronously as a transport event) can be routed
+//! back to the requester.
 //!
 //! Mirrors the KMS [`crate::pubsub_rpc::correlator::Correlator`] state machine
 //! (shared lock-free map + Drop-cleanup), but is keyed by the message-ID

@@ -202,6 +202,7 @@ impl<S: Store + 'static> BatchMutator<S> {
         doc_cid: Cid,
         doc_block: Bytes,
         collection_block: Option<(Cid, Bytes)>,
+        context: &RequestContext,
     ) -> query::error::Result<()> {
         let txn = &*self.shared_txn()?;
         register_update_event_callback(
@@ -220,6 +221,7 @@ impl<S: Store + 'static> BatchMutator<S> {
             collection_block,
             None,
             None,
+            context.origin().map(str::to_owned),
         )
         .map_err(|e| {
             query::error::QueryError::execution(format!(
@@ -555,14 +557,16 @@ impl<S: Store + 'static> DocMutator for BatchMutator<S> {
             created.cid,
             created.block.clone(),
             created.collection_block.clone(),
+            context,
         )
         .await?;
         let parent_id = created.doc_id.to_string();
+        let commit = created.block.clone();
         let mut result = created.into_result();
         result.derived = {
             let txn = self.shared_txn()?;
             self.chunk_writes(&txn, context)
-                .create_missing(&parent_id, chunk_plans)
+                .sync_chunks(&parent_id, &commit, chunk_plans)
                 .await?
         };
         Ok(result)
@@ -670,7 +674,14 @@ impl<S: Store + 'static> DocMutator for BatchMutator<S> {
             doc_id: &doc_id_text,
         };
         let heads = super::helpers::load_update_heads(&datastore, doc_short_id).await?;
-        crate::chunk::sync::inherit_encryption(&mut chunk_plans, &blockstore, &heads).await?;
+        crate::chunk::sync::keep_written(&mut chunk_plans, &modified_fields);
+        crate::chunk::sync::inherit_encryption(
+            &mut chunk_plans,
+            &collection.schema().name,
+            &blockstore,
+            &heads,
+        )
+        .await?;
         update_pipeline::write_local(
             &self.db,
             &stores,
@@ -721,13 +732,14 @@ impl<S: Store + 'static> DocMutator for BatchMutator<S> {
                 doc_cid,
                 doc_block.clone(),
                 col_block_data.clone(),
+                context,
             )
             .await?;
         }
         let derived = {
             let txn = self.shared_txn()?;
             self.chunk_writes(&txn, context)
-                .create_missing(&canonical_doc_id.to_string(), chunk_plans)
+                .sync_chunks(&canonical_doc_id.to_string(), &doc_block, chunk_plans)
                 .await?
         };
 
@@ -869,6 +881,7 @@ impl<S: Store + 'static> DocMutator for BatchMutator<S> {
             doc_cid,
             doc_block.clone(),
             col_block_data.clone(),
+            context,
         )
         .await?;
         let derived = {

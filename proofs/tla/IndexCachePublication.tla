@@ -32,7 +32,7 @@
 \*     and the cache still calls it building, so it is never used.
 \*
 \* Code it models (crates/database/db/src/index):
-\*   create.rs    DB::define_index,
+\*   crates/database/db/src/index/create.rs DB::define_index,
 \*                DB::stage_index_definition (the ID, definition and action
 \*                record commit together, and
 \*                the create waits for their cache publication:
@@ -42,7 +42,7 @@
 \*   manager/mod.rs IndexManager::next_index_id (uses the same floor as
 \*                a drop; the definition read is validated by the commit)
 \*   drop.rs      DB::stage_index_drop (the same publication for a drop)
-\*   settle.rs    FinishIndexAttempt (the build and the cleared record in one
+\*   crates/database/db/src/index/settle.rs FinishIndexAttempt (the build and the cleared record in one
 \*                commit, which publishes the built index), FailBackfillAttempt
 \*                (the errored record, published the same way), publish_on_commit
 \*   backfill.rs  DB::backfill_index (no cache reload after settling)

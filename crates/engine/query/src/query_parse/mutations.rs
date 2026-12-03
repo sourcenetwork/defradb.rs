@@ -251,7 +251,7 @@ pub(super) fn parse_field_to_mutation(
 
     // Parse selection set (fields to return after mutation)
     // For mutations, we don't support fragments in return fields
-    let empty_fragments: FragmentMap<'_> = RapidHashMap::new();
+    let empty_fragments: FragmentMap<'_, '_> = RapidHashMap::new();
     let mut empty_visiting = FragmentPath::new(QueryLimits::default());
     let (fields, mapping) = parse_selection_set(
         &field.selection_set,

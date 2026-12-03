@@ -414,4 +414,124 @@ fn a_late_read_is_told_from_a_wrong_one() {
     assert!(!super::late(&answered));
     let unverified: Failure = "proof does not verify".into();
     assert!(!super::late(&unverified));
+
+    // A server-controlled JSON-RPC error containing the overtaken phrase must
+    // NOT be classified as overtaken or late.
+    let spoofed_rpc: Failure = Box::new(TransportError::Rpc {
+        method: "vera_getCurrentRecordProof",
+        code: -32000,
+        message: REFUSAL.to_owned(),
+    });
+    assert!(!super::overtaken(&spoofed_rpc));
+    assert!(!super::late(&spoofed_rpc));
+
+    // Wrapping `ProviderError::Query` around the text does not start with
+    // OVERTAKEN and must not trigger overtaken either (only explicit
+    // `ProofsOvertaken` or unwrapped light-client errors do).
+    let query_wrapped: Failure = Box::new(crate::ProviderError::Query(REFUSAL.to_owned()));
+    assert!(!super::overtaken(&query_wrapped));
+
+    // `BoxedCause` preserves `-32002` busy `TransportError::Rpc` for `busy()`.
+    let boxed_busy: Failure = Box::new(super::BoxedCause(Box::new(TransportError::Rpc {
+        method: "vera_getCurrentPolicyPrefixProof",
+        code: BUSY,
+        message: "busy".into(),
+    }) as Failure));
+    assert!(super::busy(boxed_busy.as_ref()));
+    assert!(super::late(&boxed_busy));
+}
+
+struct RecordingCacheSync {
+    head: Option<super::ObservedHead>,
+    certified_term: u64,
+    invalidated_with: RefCell<Vec<alloy_primitives::B256>>,
+}
+
+impl super::RootCacheSync for RecordingCacheSync {
+    fn head(&self) -> Option<super::ObservedHead> {
+        self.head
+    }
+
+    fn certified_term(&self) -> u64 {
+        self.certified_term
+    }
+
+    fn invalidate_stale(&self, current_root: alloy_primitives::B256) {
+        self.invalidated_with.borrow_mut().push(current_root);
+    }
+}
+
+#[test]
+fn reconcile_overtaken_root_uses_head_when_already_caught_up_and_handles_terms() {
+    use alloy_primitives::B256;
+
+    let r_old = B256::repeat_byte(1);
+    let r_found = B256::repeat_byte(2);
+    let r_head = B256::repeat_byte(3);
+
+    // Header chain already ahead of `found_height`: invalidate against head.
+    let caught_up = RecordingCacheSync {
+        head: Some(super::ObservedHead {
+            height: 12,
+            term: 0,
+            module_state_root: r_head,
+        }),
+        certified_term: 0,
+        invalidated_with: RefCell::new(Vec::new()),
+    };
+    super::reconcile_overtaken_root(&caught_up, 10, r_found, 11, Some(0));
+    assert_eq!(*caught_up.invalidated_with.borrow(), vec![r_head]);
+
+    // Newer term with lower height evicts stale entries from the voided term.
+    let newer_term = RecordingCacheSync {
+        head: Some(super::ObservedHead {
+            height: 100,
+            term: 0,
+            module_state_root: r_old,
+        }),
+        certified_term: 0,
+        invalidated_with: RefCell::new(Vec::new()),
+    };
+    super::reconcile_overtaken_root(&newer_term, 100, r_found, 92, Some(1));
+    assert_eq!(*newer_term.invalidated_with.borrow(), vec![r_found]);
+
+    // Same-height term switch (found_height == expected_height) evicts stale
+    // entries from the old term.
+    let same_height_term_switch = RecordingCacheSync {
+        head: Some(super::ObservedHead {
+            height: 100,
+            term: 0,
+            module_state_root: r_old,
+        }),
+        certified_term: 0,
+        invalidated_with: RefCell::new(Vec::new()),
+    };
+    super::reconcile_overtaken_root(&same_height_term_switch, 100, r_found, 100, Some(1));
+    assert_eq!(
+        *same_height_term_switch.invalidated_with.borrow(),
+        vec![r_found]
+    );
+
+    // Just-voided head (`head = None` after `term::adopt`, `certified_term = 1`)
+    // receiving a Term-1 proof at a lower height still evicts stale Term-0 cache.
+    let voided_head = RecordingCacheSync {
+        head: None,
+        certified_term: 1,
+        invalidated_with: RefCell::new(Vec::new()),
+    };
+    super::reconcile_overtaken_root(&voided_head, 100, r_found, 92, Some(1));
+    assert_eq!(*voided_head.invalidated_with.borrow(), vec![r_found]);
+
+    // Stale proof from an earlier voided term preserves the newer term's head.
+    let voided = RecordingCacheSync {
+        head: Some(super::ObservedHead {
+            height: 92,
+            term: 1,
+            module_state_root: r_found,
+        }),
+        certified_term: 1,
+        invalidated_with: RefCell::new(Vec::new()),
+    };
+    super::reconcile_overtaken_root(&voided, 92, r_old, 100, Some(0));
+    assert_eq!(*voided.invalidated_with.borrow(), vec![r_found]);
 }

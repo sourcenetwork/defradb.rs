@@ -149,6 +149,17 @@ class Tests(unittest.TestCase):
             path.write_text(original)
         self.assertEqual(driver.revision(self.root), 'a' * 40)
 
+    def test_sdk_git_dependencies_must_share_one_revision(self):
+        self.sdk_fixture()
+        sdk = self.root / driver.SDK_MANIFESTS[0]
+        original = sdk.read_text()
+        light_client = 'acp-light-client = { package = "vera-light-client", git = "%s", rev = "%s" }\n'
+        sdk.write_text(original + light_client % (URL, PIN))
+        self.assertEqual(driver.revision(self.root), PIN)
+        sdk.write_text(original + light_client % (URL, OTHER))
+        with self.assertRaisesRegex(ValueError, 'revision is missing or ambiguous'):
+            driver.revision(self.root)
+
     def test_node_crates_must_pin_the_harness_revision_on_every_vera_dependency(self):
         self.sdk_fixture()
         node = self.root / driver.NODE_MANIFESTS[0]
@@ -261,9 +272,10 @@ class Tests(unittest.TestCase):
         sdk, harness = (self.root / name for name in driver.SDK_MANIFESTS)
         harness.write_text(SDK + 'vera-harness={git="' + URL + '",rev="' + PIN + '"}\n')
         self.assertEqual(driver.revision(self.root), PIN)
+        harness.write_text(SDK + HARNESS + PINNED[len(DEPENDENCIES):])
+        self.assertEqual(driver.revision(self.root), PIN)
         for second in (
             'vera-node={git="' + URL + '",rev="' + OTHER + '"}\n',
-            'vera-node = { git = "' + URL + '", rev = "' + PIN + '" }\n',
             '[dev-dependencies.vera-node]\ngit="' + URL + '"\nrev="' + OTHER + '"\n',
         ):
             harness.write_text(SDK + HARNESS + second)
@@ -451,8 +463,8 @@ class Tests(unittest.TestCase):
         self.assertEqual(runs['compile-native'][3]['DEFRA_VERA_BINARY'], '/staged/defradb')
         self.assertEqual(runs['compile-native'][3]['VERAD_BINARY'], '/staged/verad')
         tests = [c for c in runner.calls if c[0] == 'test']
-        self.assertEqual(len(tests), 26)
-        self.assertEqual(len(tests[0][4]), 110)
+        self.assertEqual(len(tests), 1 + len(driver.LIVE_CASES))
+        self.assertEqual(len(tests[0][4]), 123)
         self.assertEqual({c[1] for c in tests[1:]}, {phase for phase, _ in driver.LIVE_CASES})
         for _, _, _, selectors, expected in tests[1:]:
             self.assertEqual(selectors, [expected[0], '--exact'])

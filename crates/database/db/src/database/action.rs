@@ -9,6 +9,19 @@ use storage::keys::systemstore::{ActionProgressKey, ActionReasonKey, ActionStatu
 
 use crate::error::{Error, Result};
 
+/// The wait a collection action takes after committing its start record.
+pub type ActionStartWait<'gate> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'gate>>;
+
+/// An embedder hook at the committed start of a collection-wide action.
+pub trait ActionStartGate: Send + Sync {
+    fn enter<'gate>(
+        &'gate self,
+        collection_id: &'gate str,
+        action: Action,
+    ) -> ActionStartWait<'gate>;
+}
+
 pub fn encode_status(status: ActionStatus) -> Vec<u8> {
     let mut value = status.value();
     let mut encoded = Vec::with_capacity(3);
@@ -202,6 +215,9 @@ impl<S: Store> crate::database::DB<S> {
         drop(systemstore);
         txn.commit().await?;
         self.publish_started_action(&lease);
+        if let Some(gate) = &self.options().action_start_gate {
+            gate.enter(collection_id, action).await;
+        }
         Ok(lease)
     }
 

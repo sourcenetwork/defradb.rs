@@ -8,15 +8,21 @@
 
 use serde::de::DeserializeOwned;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Output};
 
 /// Why the Lean contract could not be loaded.
 #[derive(Debug, thiserror::Error)]
 pub enum ContractError {
     #[error("failed to spawn `lake` in {dir}: {source}")]
     Spawn { dir: String, source: std::io::Error },
-    #[error("`lake env lean --run Conformance.lean` failed:\n{0}")]
-    Generator(String),
+    #[error(
+        "`lake env lean --run Conformance.lean` failed with {status}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    )]
+    Generator {
+        status: String,
+        stdout: String,
+        stderr: String,
+    },
     #[error("contract BEGIN marker missing")]
     MissingBegin,
     #[error("contract END marker missing")]
@@ -50,10 +56,18 @@ pub fn run_generator() -> Result<String> {
             dir: dir.display().to_string(),
             source,
         })?;
+    generator_stdout(out)
+}
+
+/// Read a generator's answer, keeping its status and both streams when it
+/// fails.
+pub fn generator_stdout(out: Output) -> Result<String> {
     if !out.status.success() {
-        return Err(ContractError::Generator(
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-        ));
+        return Err(ContractError::Generator {
+            status: out.status.to_string(),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        });
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -109,5 +123,19 @@ mod tests {
     #[test]
     fn extract_json_errors_without_markers() {
         assert!(extract_json("no markers here").is_err());
+    }
+
+    #[test]
+    fn a_generator_failure_carries_its_status_and_both_streams() {
+        let out = Command::new("sh")
+            .args(["-c", "echo out; echo err >&2; exit 3"])
+            .output()
+            .expect("run failing generator");
+
+        let error = generator_stdout(out).expect_err("the generator failed");
+        let message = error.to_string();
+        assert!(message.contains("exit status: 3"), "{message}");
+        assert!(message.contains("stdout:\nout\n"), "{message}");
+        assert!(message.contains("stderr:\nerr\n"), "{message}");
     }
 }

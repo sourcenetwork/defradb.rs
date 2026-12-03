@@ -358,8 +358,7 @@ mod tests {
         }
     }
 
-    #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-    #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+    #[async_trait]
     impl P2POperations for MockOps {
         async fn local_peer_id(&self) -> P2PResult<String> {
             Ok(self.peer_id.clone())
@@ -441,8 +440,7 @@ mod tests {
     /// `BoolNac(true)` allows.
     struct BoolNac(bool);
 
-    #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-    #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+    #[async_trait]
     impl db::NacManagerApi for BoolNac {
         async fn check_permission(
             &self,
@@ -521,9 +519,12 @@ mod tests {
     #[test]
     fn replicator_timestamp_survives_round_trip() {
         let http = ReplicatorInfo {
-            id: Some("12D3KooW-PEER".into()),
+            id: Some("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c".into()),
             collections: vec!["c1".into()],
-            addresses: vec!["/ip4/1.2.3.4/tcp/9000".into()],
+            addresses: vec![
+                "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c@1.2.3.4:9000"
+                    .into(),
+            ],
             status: Some(1),
             last_status_change: Some("2024-03-14T15:09:26.535Z".into()),
             filters: Default::default(),
@@ -534,7 +535,13 @@ mod tests {
             "2024-03-14T15:09:26.535Z"
         );
         assert_eq!(out.status, p2p::ReplicatorStatus::Inactive);
-        assert_eq!(out.addresses_str(), &["/ip4/1.2.3.4/tcp/9000".to_string()]);
+        assert_eq!(
+            out.addresses_str(),
+            &[
+                "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c@1.2.3.4:9000"
+                    .to_string()
+            ]
+        );
     }
 
     /// A rich (non-`_eq`) predicate must survive the reply-path http->p2p
@@ -551,9 +558,12 @@ mod tests {
             crate::ReplicationFilter::predicate(conds.clone()),
         );
         let http = ReplicatorInfo {
-            id: Some("12D3KooW-PEER".into()),
+            id: Some("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c".into()),
             collections: vec!["User".into()],
-            addresses: vec!["/ip4/1.2.3.4/tcp/9000".into()],
+            addresses: vec![
+                "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c@1.2.3.4:9000"
+                    .into(),
+            ],
             status: Some(0),
             last_status_change: None,
             filters,
@@ -567,8 +577,11 @@ mod tests {
 
     #[nuclei::test]
     async fn unauthorized_rejected_before_side_effects() {
-        let ops = MockOps::new("12D3KooW-THIS");
-        let token = crate::manage::auth::mint_token_for("12D3KooW-THIS").0;
+        let ops = MockOps::new("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+        let token = crate::manage::auth::mint_token_for(
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        )
+        .0;
         let req = ManageRequest::new(
             ManageMutateOp::CollectionAdd {
                 collection_ids: vec!["c1".into()],
@@ -585,10 +598,13 @@ mod tests {
 
     #[nuclei::test]
     async fn invalid_token_rejected_before_side_effects() {
-        let ops = MockOps::new("12D3KooW-THIS");
+        let ops = MockOps::new("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
         // Token minted for a different node must not authorize against this one,
         // and AllowNac must never be reached.
-        let token = crate::manage::auth::mint_token_for("12D3KooW-OTHER").0;
+        let token = crate::manage::auth::mint_token_for(
+            "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+        )
+        .0;
         let req = ManageRequest::new(
             ManageMutateOp::CollectionAdd {
                 collection_ids: vec!["c1".into()],
@@ -605,8 +621,11 @@ mod tests {
 
     #[nuclei::test]
     async fn authorized_dispatches_to_controller() {
-        let ops = MockOps::new("12D3KooW-THIS");
-        let token = crate::manage::auth::mint_token_for("12D3KooW-THIS").0;
+        let ops = MockOps::new("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+        let token = crate::manage::auth::mint_token_for(
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        )
+        .0;
         let req = ManageRequest::new(
             ManageMutateOp::CollectionAdd {
                 collection_ids: vec!["c1".into()],
@@ -620,13 +639,18 @@ mod tests {
 
     #[nuclei::test]
     async fn replicator_add_multi_address_rejected_without_side_effects() {
-        let ops = MockOps::new("12D3KooW-THIS");
-        let token = crate::manage::auth::mint_token_for("12D3KooW-THIS").0;
+        let ops = MockOps::new("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+        let token = crate::manage::auth::mint_token_for(
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        )
+        .0;
         let req = ManageRequest::new(
             ManageMutateOp::ReplicatorAdd {
                 addresses: vec![
-                    "/ip4/1.1.1.1/tcp/9000".into(),
-                    "/ip4/2.2.2.2/tcp/9000".into(),
+                    "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c@1.1.1.1:9000"
+                        .into(),
+                    "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c@2.2.2.2:9000"
+                        .into(),
                 ],
                 collection_ids: vec!["c1".into()],
                 filters: Default::default(),
@@ -648,11 +672,17 @@ mod tests {
 
     #[nuclei::test]
     async fn replicator_add_single_address_dispatches() {
-        let ops = MockOps::new("12D3KooW-THIS");
-        let token = crate::manage::auth::mint_token_for("12D3KooW-THIS").0;
+        let ops = MockOps::new("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+        let token = crate::manage::auth::mint_token_for(
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        )
+        .0;
         let req = ManageRequest::new(
             ManageMutateOp::ReplicatorAdd {
-                addresses: vec!["/ip4/1.1.1.1/tcp/9000".into()],
+                addresses: vec![
+                    "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c@1.1.1.1:9000"
+                        .into(),
+                ],
                 collection_ids: vec!["c1".into()],
                 filters: Default::default(),
             },
@@ -664,7 +694,10 @@ mod tests {
             ops.added_replicators(),
             vec![(
                 vec!["c1".to_string()],
-                Some("/ip4/1.1.1.1/tcp/9000".to_string()),
+                Some(
+                    "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c@1.1.1.1:9000"
+                        .to_string()
+                ),
                 crate::ReplicationFilters::new()
             )]
         );
@@ -672,8 +705,11 @@ mod tests {
 
     #[nuclei::test]
     async fn replicator_add_forwards_filters() {
-        let ops = MockOps::new("12D3KooW-THIS");
-        let token = crate::manage::auth::mint_token_for("12D3KooW-THIS").0;
+        let ops = MockOps::new("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+        let token = crate::manage::auth::mint_token_for(
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        )
+        .0;
         let mut conds = serde_json::Map::new();
         conds.insert(
             "agent_did".to_string(),
@@ -683,7 +719,10 @@ mod tests {
         filters.insert("User".to_string(), p2p::ReplicationFilter::predicate(conds));
         let req = ManageRequest::new(
             ManageMutateOp::ReplicatorAdd {
-                addresses: vec!["/ip4/1.1.1.1/tcp/9000".into()],
+                addresses: vec![
+                    "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c@1.1.1.1:9000"
+                        .into(),
+                ],
                 collection_ids: vec!["User".into()],
                 filters,
             },
@@ -707,7 +746,7 @@ mod tests {
     #[nuclei::test]
     async fn document_list_returns_documents() {
         let ops = MockOps::with_documents(
-            "12D3KooW-THIS",
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
             vec![
                 P2pDocumentInfo {
                     collection: "User".into(),
@@ -719,7 +758,10 @@ mod tests {
                 },
             ],
         );
-        let token = crate::manage::auth::mint_token_for("12D3KooW-THIS").0;
+        let token = crate::manage::auth::mint_token_for(
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        )
+        .0;
         let req = ManageQueryRequest::new(ManageQueryOp::DocumentList, token);
         let reply = build_manage_query_reply(&ops, &BoolNac(true), req).await;
         assert_eq!(reply.err_message(), None);
@@ -745,11 +787,16 @@ mod tests {
 
     #[nuclei::test]
     async fn peer_disconnect_dispatches() {
-        let ops = MockOps::new("12D3KooW-THIS");
-        let token = crate::manage::auth::mint_token_for("12D3KooW-THIS").0;
+        let ops = MockOps::new("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+        let token = crate::manage::auth::mint_token_for(
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        )
+        .0;
         let req = ManageRequest::new(
             ManageMutateOp::PeerDisconnect {
-                address: "/ip4/1.2.3.4/tcp/9000".into(),
+                address:
+                    "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c@1.2.3.4:9000"
+                        .into(),
             },
             token,
         );
@@ -757,17 +804,25 @@ mod tests {
         assert_eq!(reply.err_message(), None);
         assert_eq!(
             ops.disconnected_peers(),
-            vec!["/ip4/1.2.3.4/tcp/9000".to_string()]
+            vec![
+                "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c@1.2.3.4:9000"
+                    .to_string()
+            ]
         );
     }
 
     #[nuclei::test]
     async fn peer_disconnect_unauthorized_rejected_before_side_effects() {
-        let ops = MockOps::new("12D3KooW-THIS");
-        let token = crate::manage::auth::mint_token_for("12D3KooW-THIS").0;
+        let ops = MockOps::new("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+        let token = crate::manage::auth::mint_token_for(
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        )
+        .0;
         let req = ManageRequest::new(
             ManageMutateOp::PeerDisconnect {
-                address: "/ip4/1.2.3.4/tcp/9000".into(),
+                address:
+                    "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c@1.2.3.4:9000"
+                        .into(),
             },
             token,
         );

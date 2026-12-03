@@ -13,8 +13,9 @@
 \* attempt commits: the texts and the new chunks with their vectors, unless a
 \* commit from another request got in first, in which case it runs again. If
 \* some vector is missing the attempt ends without writing, the request asks
-\* the model for every missing vector at once (one wave, outside any
-\* transaction), and the attempt runs again. A request that creates its
+\* for every missing vector in one wave outside any transaction, and the
+\* attempt runs again. ChunkEmbeddingBatches separately checks the windows,
+\* deadlines and failure stop within that wave. A request that creates its
 \* articles may ask the model for all their chunks before its first attempt,
 \* also outside any transaction, so it needs no wave at all.
 \*
@@ -33,7 +34,7 @@
 \*     the model leaves them out.
 \*
 \* Code it models:
-\*   crates/database/db/src/chunk/sync/mod.rs ChunkWrites::create_missing (skip
+\*   crates/database/db/src/chunk/sync/mod.rs ChunkWrites::sync_chunks (skip
 \*     existing chunks, look up every missing vector, end the attempt on a miss)
 \*   crates/database/db/src/chunk/sync/write.rs ChunkWrites::embed (the memo
 \*     lookup, and the refusal when the model or URL is missing)

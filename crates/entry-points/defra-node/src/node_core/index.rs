@@ -2,10 +2,11 @@
 
 use std::sync::Arc;
 
-use acp::nac::NodePermission;
 use db::IndexManager;
 use defra_core::{ActionExecution, RequestContext};
-use schema::{IndexDescription, IndexedFieldDescription, VectorIndexDescription};
+use schema::{
+    FullTextIndexDescription, IndexDescription, IndexedFieldDescription, VectorIndexDescription,
+};
 use serde::Serialize;
 
 use super::NodeCore;
@@ -28,7 +29,9 @@ impl NodeCore<'_> {
     /// Create an index named `name` (generated when `None`) over `fields`
     /// of collection `collection`, `unique` or not, and index the documents
     /// it already holds: a vector index when `vector` describes one, an
-    /// ordered one otherwise. Go's `Collection.CreateIndex`.
+    /// full-text index when `fulltext` describes one, and an ordered index otherwise.
+    /// Go's `Collection.CreateIndex`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn create_index(
         &self,
         context: &RequestContext,
@@ -37,14 +40,18 @@ impl NodeCore<'_> {
         fields: Vec<IndexedFieldDescription>,
         unique: bool,
         vector: Option<VectorIndexDescription>,
+        fulltext: Option<FullTextIndexDescription>,
     ) -> Result<IndexDescription> {
-        self.new_index(context, collection, name, fields, unique, vector, true)
-            .await
+        self.new_index(
+            context, collection, name, fields, unique, vector, fulltext, true,
+        )
+        .await
     }
 
     /// [`Self::create_index`], returning once the index is defined: it is
     /// listed as building until its backfill completes. Go's
     /// `Collection.NewIndex`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn start_index(
         &self,
         context: &RequestContext,
@@ -53,9 +60,12 @@ impl NodeCore<'_> {
         fields: Vec<IndexedFieldDescription>,
         unique: bool,
         vector: Option<VectorIndexDescription>,
+        fulltext: Option<FullTextIndexDescription>,
     ) -> Result<IndexDescription> {
-        self.new_index(context, collection, name, fields, unique, vector, false)
-            .await
+        self.new_index(
+            context, collection, name, fields, unique, vector, fulltext, false,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -67,12 +77,13 @@ impl NodeCore<'_> {
         fields: Vec<IndexedFieldDescription>,
         unique: bool,
         vector: Option<VectorIndexDescription>,
+        fulltext: Option<FullTextIndexDescription>,
         wait_for_build: bool,
     ) -> Result<IndexDescription> {
         let caller = self.node.admitted_caller(context)?;
         if caller.txn().is_some() {
-            let kind =
-                IndexManager::requested_kind(&fields, unique, vector).map_err(db::Error::from)?;
+            let kind = IndexManager::requested_kind(&fields, unique, vector, fulltext)
+                .map_err(db::Error::from)?;
             return self
                 .node
                 .runner()
@@ -85,26 +96,18 @@ impl NodeCore<'_> {
         let (collection, name) = (collection.to_owned(), name.map(str::to_owned));
         self.node
             .on_pool(move || async move {
-                database
-                    .check_node_access_as(&context, NodePermission::CollectionGet)
-                    .await?;
-                database
-                    .check_node_access_as(&context, NodePermission::IndexCreate)
-                    .await?;
-                let kind = IndexManager::requested_kind(&fields, unique, vector)
-                    .map_err(db::Error::from)?;
-                Ok(match wait_for_build {
-                    true => {
-                        database
-                            .create_index(&collection, name.as_deref(), fields, kind)
-                            .await?
-                    }
-                    false => {
-                        database
-                            .start_index(&collection, name.as_deref(), fields, kind)
-                            .await?
-                    }
-                })
+                Ok(database
+                    .create_index_as(
+                        &context,
+                        &collection,
+                        name.as_deref(),
+                        fields,
+                        unique,
+                        vector,
+                        fulltext,
+                        wait_for_build,
+                    )
+                    .await?)
             })
             .await
     }
@@ -125,26 +128,25 @@ impl NodeCore<'_> {
                 .indexes_in_txn_as(&caller, collection)
                 .await
                 .map_err(transaction_error)?;
-            return Ok(listings(&version, &actions));
+            let indexes = db::index_listing(&version, &actions);
+            return Ok(listings(version.name, indexes).collect());
         }
         let database = Arc::clone(self.node.database());
         let context = caller;
         let name = collection.to_owned();
         self.node
             .on_pool(move || async move {
-                database
-                    .check_node_access_as(&context, NodePermission::CollectionGet)
-                    .await?;
-                database
-                    .check_node_access_as(&context, NodePermission::IndexList)
-                    .await?;
-                let collection = database
-                    .get_collection(&name)?
-                    .ok_or_else(|| Error::CollectionMissing(name.clone()))?;
-                let actions = database
-                    .list_index_actions_as(&context, collection.collection_id())
-                    .await?;
-                Ok(listings(collection.schema(), &actions))
+                let collections = database
+                    .list_indexes_as(&context, Some(&name))
+                    .await
+                    .map_err(|error| match error {
+                        db::Error::CollectionNotFound(name) => Error::CollectionMissing(name),
+                        other => other.into(),
+                    })?;
+                Ok(collections
+                    .into_iter()
+                    .flat_map(|collection| listings(collection.collection_name, collection.indexes))
+                    .collect())
             })
             .await
     }
@@ -183,29 +185,21 @@ impl NodeCore<'_> {
         let (collection, name) = (collection.to_owned(), name.to_owned());
         self.node
             .on_pool(move || async move {
-                database
-                    .check_node_access_as(&context, NodePermission::CollectionGet)
-                    .await?;
-                database
-                    .check_node_access_as(&context, NodePermission::IndexDelete)
-                    .await?;
-                Ok(database.drop_index(&collection, &name).await?)
+                Ok(database.drop_index_as(&context, &collection, &name).await?)
             })
             .await
     }
 }
 
-/// [`db::index_listing`], as the node returns it.
 fn listings(
-    version: &schema::CollectionVersion,
-    actions: &rapidhash::RapidHashMap<u32, ActionExecution>,
-) -> Vec<IndexListing> {
-    db::index_listing(version, actions)
+    collection_name: String,
+    indexes: Vec<(IndexDescription, ActionExecution)>,
+) -> impl Iterator<Item = IndexListing> {
+    indexes
         .into_iter()
-        .map(|(index, execution)| IndexListing {
-            description: index.clone(),
-            collection_name: version.name.clone(),
+        .map(move |(description, execution)| IndexListing {
+            description,
+            collection_name: collection_name.clone(),
             execution,
         })
-        .collect()
 }

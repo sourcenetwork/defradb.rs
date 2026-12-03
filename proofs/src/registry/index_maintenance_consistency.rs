@@ -22,9 +22,9 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_IndexMatchesWinner — indexed filters equal the converged CRDT value",
         axis: Tla,
         anchor: "crates/database/db (merge) LWW materialization; crates/database/db (index) on_document_update",
-        model_ref: "MC_IndexReconciliation_Green.cfg",
-        tiers: &[Behavioral],
-        bound_by: "proofs/tests/behavioral/index.rs index_reconciles_lww_merge_after_restart",
+        model_ref: "MC_IndexReconciliation_{Green,Red_SaveOnly}.cfg",
+        tiers: &[Pending(3411)],
+        bound_by: "",
     },
     Property {
         family: "Index-maintenance consistency",

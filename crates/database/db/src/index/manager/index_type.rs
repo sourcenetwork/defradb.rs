@@ -16,6 +16,13 @@ use crate::index::vector::index::VectorIndex;
 /// the manager that dispatches on it rather than in `storage` with the
 /// implementations, so a kind whose engine lives here can be a variant.
 #[non_exhaustive]
+#[cfg_attr(
+    target_arch = "wasm32",
+    expect(
+        clippy::large_enum_variant,
+        reason = "The browser tokenizer is smaller. Keep all indexes inline to avoid an allocation."
+    )
+)]
 pub enum IndexType {
     Simple(SimpleIndex),
     Unique(UniqueIndex),
@@ -49,6 +56,13 @@ impl IndexType {
         collection_short_id: u32,
         desc: IndexDescription,
     ) -> crate::index::error::Result<Self> {
+        if let Some(fulltext) = desc.fulltext().cloned() {
+            return Ok(IndexType::FullText(FullTextIndex::new(
+                collection_short_id,
+                desc,
+                fulltext,
+            )));
+        }
         if desc.is_vector() {
             return Ok(IndexType::Vector(VectorIndex::try_new(
                 collection_short_id,
@@ -216,6 +230,20 @@ impl IndexType {
                 "scan_prefix is not supported on full-text or vector indexes: neither \
                  stores entries in key order"
                     .to_string(),
+            )),
+        }
+    }
+
+    /// A prefix scan validated at commit, for a decision on what it finds.
+    pub async fn scan_prefix_validated<R: Reader + MaybeSend>(
+        &self,
+        txn: &R,
+        prefix_values: &[NormalValue],
+    ) -> Result<RangeIterator> {
+        match self {
+            IndexType::Simple(idx) => idx.scan_prefix_validated(txn, prefix_values).await,
+            _ => Err(storage::corekv::Error::Other(
+                "a validated prefix scan needs an ordered, non-unique index".to_string(),
             )),
         }
     }
