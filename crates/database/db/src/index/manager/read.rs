@@ -63,11 +63,7 @@ impl IndexManager {
             // drain that moves it later is no conflict.
             hidden.extend(Self::recorded(
                 &Frame::new(&prefix, doc),
-                datastore
-                    .get_parts(&record, &[])
-                    .await
-                    .map_err(Error::Storage)?
-                    .as_deref(),
+                datastore.get_parts(&record, &[]).await?.as_deref(),
             )?);
             if let Some(live) = live_docs.get(doc).await? {
                 let values = self.extract_index_values(&live, desc, collection.schema())?;

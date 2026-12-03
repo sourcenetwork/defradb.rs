@@ -82,7 +82,9 @@ impl storage::corekv::RetryAttemptFn for RecordFailureAttempt {
             .await;
             recorded.map_err(|error| storage::corekv::RetryAttemptError::Abort(Box::new(error)))?;
             drop(systemstore);
-            let (io, callbacks) = txn.into_retry_attempt()?;
+            let (io, callbacks) = txn
+                .into_retry_attempt()
+                .map_err(|error| crate::error::retry_io_error(error.into()))?;
             retry.finish_attempt_io(io, callbacks)?;
             Ok(Box::new(()) as storage::corekv::RetryAttemptValue)
         })

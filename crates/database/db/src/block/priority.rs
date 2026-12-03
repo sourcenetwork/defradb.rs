@@ -123,8 +123,7 @@ pub(crate) async fn document_entries(
     let (prefix_len, cid_offset) = (prefix.len(), HeadstorePriorityKey::cid_offset(doc_short_id));
     let mut iter = headstore
         .iterator(IterOptions::new().with_prefix(prefix))
-        .await
-        .map_err(Error::Storage)?;
+        .await?;
     let mut entries = Vec::new();
     while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
         let priority = pair

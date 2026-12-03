@@ -249,8 +249,7 @@ async fn apply(
             // forward validates nothing.
             let record = datastore
                 .get(&index_position_key(short_id, index_id, doc))
-                .await
-                .map_err(Error::Storage)?;
+                .await?;
             let frame = super::Frame::new(&prefix, doc);
             Ok::<_, Error>((IndexManager::recorded(&frame, record.as_deref())?, new))
         };
