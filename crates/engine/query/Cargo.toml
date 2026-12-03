@@ -11,7 +11,9 @@ repository.workspace = true
 bench = false
 
 [features]
+default = ["introspection"]
 testing = []
+introspection = ["dep:async-graphql"]
 
 [dependencies]
 # Query deadlines on the worker pool's deadline queue.
@@ -74,7 +76,7 @@ graphql-parser.workspace = true
 regex = "1"
 
 # GraphQL introspection execution
-async-graphql = "7"
+async-graphql = { version = "7", optional = true }
 
 # Time handling (for DateTime parsing in mutations)
 chrono = { version = "0.4", features = ["serde"] }
@@ -88,7 +90,7 @@ bm25 = { workspace = true, features = ["default_tokenizer"] }
 [dev-dependencies]
 defra-core = { path = "../../foundation/defra-core", features = ["ambient"] }
 mantra-macros = "0.9"
-query = { path = ".", features = ["testing"] }
+query = { path = ".", default-features = false, features = ["testing"] }
 
 [lints]
 workspace = true

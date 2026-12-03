@@ -22,8 +22,9 @@ mod ordering;
 mod parser;
 mod validation;
 mod values;
-#[cfg(test)]
+#[cfg(all(test, feature = "introspection"))]
 mod variable_position_tests;
+#[cfg(feature = "introspection")]
 pub(crate) mod variable_positions;
 mod variables;
 
