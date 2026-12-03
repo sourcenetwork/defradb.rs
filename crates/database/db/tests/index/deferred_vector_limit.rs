@@ -398,3 +398,23 @@ fn deleting_a_document_without_a_vector_takes_no_room() {
     })
     .unwrap();
 }
+
+/// A zero vector under cosine is a value `save` does not index, so the
+/// document is in neither the graph nor the pending set, and deleting it at
+/// the limit writes nothing and is not refused.
+#[test]
+fn deleting_a_document_whose_vector_is_not_indexed_takes_no_room() {
+    workers::block_on(async {
+        let node = Node::new(1).await;
+        let zero = node.create("zero", [0.0, 0.0, 0.0]).await;
+        assert_eq!(node.stored().await, (0, 0), "a zero vector is not indexed");
+        node.create("x", [1.0, 0.0, 0.0]).await;
+        node.run(&format!(
+            r#"mutation {{ delete_User(docID: ["{zero}"]) {{ _docID }} }}"#
+        ))
+        .await;
+        assert_eq!(node.stored().await, (1, 0));
+        assert_eq!(node.names().await, ["x"]);
+    })
+    .unwrap();
+}

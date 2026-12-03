@@ -534,10 +534,13 @@ impl CollectionIndex for VectorIndex {
         values: &[NormalValue],
     ) -> storage::corekv::Result<()> {
         let id = NodeId(doc_short_id);
-        let has_vector = values.first().is_some_and(|value| !value.is_nil());
-        // A document with no vector is not in the graph: a pending delete of
-        // it would only grow the set every search scores, and it is never
-        // refused for the pending limit.
+        // The rule `save` indexes by: a document whose value it would not
+        // index (no vector, or one the metric cannot rank, like a zero vector
+        // under cosine) is not in the graph. A pending delete of it would only
+        // grow the set every search scores, and it is never refused for the
+        // pending limit. A value it would refuse may still name a node, so
+        // it is deleted.
+        let has_vector = !matches!(self.vector_of(values), Ok(None));
         if !has_vector && self.backlog().is_some() {
             return Ok(());
         }
