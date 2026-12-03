@@ -101,6 +101,8 @@ struct Index {
     widest: AtomicUsize,
     entry_limit: AtomicUsize,
     scope: bool,
+    /// How many searches excluded short IDs.
+    scoped: AtomicUsize,
     /// How many times a whole chunk collection was read.
     full_reads: AtomicUsize,
     /// Whether a chunk read fails after its first chunk.
@@ -118,6 +120,7 @@ impl Index {
             widest: AtomicUsize::new(0),
             entry_limit: AtomicUsize::new(0),
             scope: false,
+            scoped: AtomicUsize::new(0),
             full_reads: AtomicUsize::new(0),
             fails: false,
             closed: Arc::new(AtomicBool::new(false)),
@@ -370,6 +373,7 @@ impl DocFetcher for Index {
         options: VectorSearchOptions<'_>,
     ) -> Result<VectorCandidates> {
         assert_eq!(collection, CHUNKS);
+        self.scoped.fetch_add(1, Ordering::Relaxed);
         let short_ids = self.vector_candidates(k, options.excluded);
         Ok(VectorCandidates {
             index_reads: short_ids.len() as u64,
@@ -673,6 +677,38 @@ fn a_scoped_exclusion_reads_no_more_than_the_remaining_budget() {
         index.entry_limit.load(Ordering::Relaxed),
         2 * MAX_VECTOR_CANDIDATES - 2
     );
+}
+
+#[test]
+fn an_exclusion_lookup_cut_short_ends_scoping() {
+    let mut chunks = vec![chunk("A", 0.9)];
+    chunks.extend(
+        (0..2 * MAX_VECTOR_CANDIDATES + 10).map(|i| superseded("A", 0.8 - i as f64 * 0.001)),
+    );
+    let mut index = Index::new(chunks);
+    index.lookup = Lookup::Entries;
+    index.scope = true;
+
+    assert_eq!(gave_up(&index, 2), Some(GaveUp::Budget));
+    assert_eq!(index.scoped.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn an_exclusion_lookup_within_its_limit_keeps_scoping() {
+    let mut chunks = vec![chunk("A", 0.9)];
+    chunks.extend((0..10).map(|i| superseded("A", 0.8 - f64::from(i) * 0.001)));
+    chunks.push(chunk("B", 0.5));
+    chunks.push(chunk("C", 0.4));
+    let mut index = Index::new(chunks);
+    index.lookup = Lookup::Entries;
+    index.scope = true;
+
+    assert_eq!(
+        search(&index, 2, &AnyParent).unwrap(),
+        vec![("A", 0.9), ("B", 0.5)]
+    );
+    assert_eq!(index.scoped.load(Ordering::Relaxed), 1);
+    assert_eq!(index.searches.load(Ordering::Relaxed), 2);
 }
 
 #[test]

@@ -199,12 +199,12 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Text chunking",
-        name: "INV_Checked / INV_Bounded / INV_TiesReached (fixed trace)",
+        name: "INV_Checked / INV_Bounded / INV_TiesReached / INV_WholeExclusion (fixed trace)",
         axis: Tla,
-        anchor: "crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::run; crates/engine/query/src/plan/chunk_similarity/best.rs passed_kth",
-        model_ref: "MC_ChunkCandidateScope_Green.cfg / MC_ChunkCandidateScope_Red_ReadFound.cfg / MC_ChunkCandidateScope_Red_AcceptInvalid.cfg / MC_ChunkCandidateScope_Red_StopAtK.cfg",
+        anchor: "crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::run, ChunkSearch::exclude_found; crates/engine/query/src/plan/chunk_similarity/best.rs passed_kth",
+        model_ref: "MC_ChunkCandidateScope_Green.cfg / MC_ChunkCandidateScope_Green_CutShort.cfg / MC_ChunkCandidateScope_Red_ReadFound.cfg / MC_ChunkCandidateScope_Red_AcceptInvalid.cfg / MC_ChunkCandidateScope_Red_StopAtK.cfg / MC_ChunkCandidateScope_Red_PartialScope.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/engine/query/src/plan/chunk_similarity/search_tests.rs a_scoped_search_excludes_an_accepted_parent_from_later_candidates, a_scoped_exclusion_reads_no_more_than_the_remaining_budget, a_scope_without_short_ids_falls_back_to_unscoped_widening, a_scoped_batch_without_a_new_parent_keeps_widening, a_scoped_search_reaches_a_parent_tied_with_the_kth, a_scoped_search_reaches_every_parent_tied_with_the_kth",
+        bound_by: "crates/engine/query/src/plan/chunk_similarity/search_tests.rs a_scoped_search_excludes_an_accepted_parent_from_later_candidates, a_scoped_exclusion_reads_no_more_than_the_remaining_budget, an_exclusion_lookup_cut_short_ends_scoping, an_exclusion_lookup_within_its_limit_keeps_scoping, a_scope_without_short_ids_falls_back_to_unscoped_widening, a_scoped_batch_without_a_new_parent_keeps_widening, a_scoped_search_reaches_a_parent_tied_with_the_kth, a_scoped_search_reaches_every_parent_tied_with_the_kth",
     },
     Property {
         family: "Text chunking",

@@ -274,6 +274,9 @@ impl ChunkSearch<'_> {
         })
     }
 
+    /// Adds every chunk of the `found` parents to `excluded`, reading at
+    /// most `remaining` index entries. `false` when the chunks cannot all be
+    /// listed, so the search must stop scoping.
     async fn exclude_found(
         &self,
         found: &[&str],
@@ -304,6 +307,11 @@ impl ChunkSearch<'_> {
             return Ok(false);
         };
         reads.index_lookups += 1;
+        // A lookup that filled its limit may have left chunks of these
+        // parents unlisted: a scoped search would return them again.
+        if entries.iter().map(Vec::len).sum::<usize>() >= remaining {
+            return Ok(false);
+        }
         excluded.extend(
             entries
                 .into_iter()

@@ -5,17 +5,25 @@
 \* unread chunk may tie with that book. Invalid chunks cannot qualify a book,
 \* and a book already on the page does not fill a slot.
 \* This fixed trace abstracts candidate widths, seen IDs, the source-index
-\* lookup, the excluded set, fallback and errors. SkipFound abstracts skipping
-\* a found parent's chunks, RequireValid abstracts the chunk checks, and
-\* SettleTies abstracts the passed_kth stop rule of a scoped search.
-\* Models the candidate consumption in ChunkSearch::run and passed_kth in
+\* lookup's entries, the excluded set, fallback and errors. SkipFound
+\* abstracts skipping a found parent's chunks, RequireValid abstracts the
+\* chunk checks, and SettleTies abstracts the passed_kth stop rule of a scoped
+\* search. The lookup that lists a found book's chunks is capped: when it
+\* comes back cut short, some of that book's chunks would stay in later
+\* searches, so the search stops skipping altogether (EndOnPartial).
+\* Models the candidate consumption in ChunkSearch::run, the capped lookup in
+\* ChunkSearch::exclude_found and passed_kth in
 \* crates/engine/query/src/plan/chunk_similarity/search.rs and best.rs.
 EXTENDS Naturals, Sequences, FiniteSets
 \* Break any guard to exercise its failure mode.
-CONSTANTS SkipFound, RequireValid, SettleTies
+\* WholeLookup says whether the capped lookup lists every chunk of a found
+\* book, and EndOnPartial is the guard that ends skipping when it does not.
+CONSTANTS SkipFound, RequireValid, SettleTies, WholeLookup, EndOnPartial
 \* next is the cursor, found is the set on the page, read counts reads, and
-\* seen holds the positions of the hits the search read.
-VARIABLES next, found, read, seen
+\* seen holds the positions of the hits the search read. scoped says whether
+\* the search still skips found books, and partial whether a lookup that was
+\* cut short has left some chunk of a found book unlisted.
+VARIABLES next, found, read, seen, scoped, partial
 \* An invalid hit, two good hits of book 1, books 2 and 3 tied at 7, and
 \* book 4 below them.
 Hits == <<[book |-> 1, valid |-> FALSE, score |-> 9],
@@ -43,13 +51,25 @@ Init == /\ next = 1
         /\ found = {}
         /\ read = 0
         /\ seen = {}
+        \* The search skips found books when it can, and no lookup has run.
+        /\ scoped = SkipFound
+        /\ partial = FALSE
 \* Take the next hit until the search settles or the input ends.
 Step == /\ next <= Len(Hits)
         /\ ~Settled
         /\ LET hit == Hits[next]
-               \* A found book no longer needs candidate reads.
-               skip == SkipFound /\ hit.book \in found
+               \* A found book no longer needs candidate reads while the search
+               \* skips. A lookup cut short lists none of the chunks after it.
+               skip == scoped /\ ~partial /\ hit.book \in found
+               \* This hit puts a new book on the page, so its chunks are looked up.
+               placed == ~skip /\ (hit.valid \/ ~RequireValid) /\ hit.book \notin found
+               \* The lookup came back cut short.
+               short == placed /\ scoped /\ ~WholeLookup
            IN /\ next' = next + 1
+              \* A cut-short lookup ends skipping for good under the guard.
+              /\ scoped' = IF short /\ EndOnPartial THEN FALSE ELSE scoped
+              \* Without the guard the search goes on with an incomplete list.
+              /\ partial' = IF short /\ ~EndOnPartial THEN TRUE ELSE partial
               /\ read' = IF skip THEN read ELSE read + 1
               \* A skipped hit is not read, so it proves nothing about the cut.
               /\ seen' = IF skip THEN seen ELSE seen \cup {next}
@@ -57,7 +77,7 @@ Step == /\ next <= Len(Hits)
               /\ found' = IF ~skip /\ (hit.valid \/ ~RequireValid)
                           THEN found \cup {hit.book} ELSE found
 \* Allow the finished query to stay finished.
-Spec == Init /\ [][Step]_<<next, found, read, seen>>
+Spec == Init /\ [][Step]_<<next, found, read, seen, scoped, partial>>
 \* Every found book has an earlier valid hit.
 INV_Checked == \A book \in found :
     \E i \in 1..(next - 1) : Hits[i].book = book /\ Hits[i].valid
@@ -70,4 +90,6 @@ INV_Bounded == Settled => read <= 5
 INV_TiesReached == Done /\ Cardinality(found) >= 2 =>
     \A i \in 1..Len(Hits) :
         Hits[i].valid /\ Hits[i].score >= Cut => Hits[i].book \in found
+\* A search that still skips found books has every chunk of each listed.
+INV_WholeExclusion == scoped => ~partial
 =============================================================================
