@@ -121,7 +121,10 @@ impl Answer {
         self.response.status()
     }
 
-    async fn json<T: DeserializeOwned>(self) -> Result<T> {
+    async fn json<T>(self) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
         let Self { response, commits } = self;
         response
             .json()

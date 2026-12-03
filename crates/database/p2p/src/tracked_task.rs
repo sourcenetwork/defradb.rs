@@ -50,7 +50,10 @@ struct FinishedAfterDrop<F> {
     finished: MarkFinished,
 }
 
-impl<F: Future<Output = ()>> FinishedAfterDrop<F> {
+impl<F> FinishedAfterDrop<F>
+where
+    F: Future<Output = ()>,
+{
     async fn run(self, stopped: Arc<Event>) {
         let Self { future, finished } = self;
         let _ = select(std::pin::pin!(future), std::pin::pin!(stopped.wait())).await;

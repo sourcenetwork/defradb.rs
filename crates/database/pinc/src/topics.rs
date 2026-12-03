@@ -97,7 +97,10 @@ pub struct PublishStats {
     pub failed_after_reply: u64,
 }
 
-impl<H: Hosted + 'static> Node<H> {
+impl<H> Node<H>
+where
+    H: Hosted + 'static,
+{
     pub(super) async fn subscribe(self: &Rc<Self>, topic: String, raw: bool, reply: Reply<bool>) {
         if raw {
             self.raw_topics.borrow_mut().insert(topic.clone());
