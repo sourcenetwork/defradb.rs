@@ -4,7 +4,7 @@ use integration_test::actions::shared::{IndexField, IndexSpec, Lens, LensModule}
 use integration_test::actions::{
     Actions, AddCollection, AddDoc, AddLens, AddView, ConnectPeers, GetCollections, NewIndex,
     NewNode, RefreshViews, Request, SetActiveCollectionVersion, SyncCollectionVersions, SyncDocs,
-    UpdateDoc,
+    TxnBegin, TxnCommit, UpdateDoc,
 };
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
@@ -581,6 +581,70 @@ fn updates_and_cid_reads_answer_function_fields_of_their_document() {
                 request: "query { Users { name age displayName } }".into(),
                 expected_data: json!({
                     "Users": [{ "name": "Grace", "age": 2, "displayName": "Grace" }]
+                }),
+                ..Default::default()
+            }
+            .into(),
+        ])
+    }
+    .execute();
+}
+
+/// An update filtered on a function field rechecks the filter on the
+/// computed value; a response naming a function field under two aliases
+/// fills both; and an update inside an explicit transaction answers the
+/// value computed from the document it updated.
+#[test]
+#[mantra_macros::req_test("defra.query.function.compute")]
+fn filtered_aliased_and_transactional_updates_answer_function_fields() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        ..TestCase::from_actions(vec![
+            copy_lens("lens", "displayName", "name"),
+            users(r#"name: String age: Int displayName: String @function(transform: "{lens}")"#),
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({ "name": "Ada", "age": 1 })),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({ "name": "Grace", "age": 1 })),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: r#"mutation { update_Users(filter: {displayName: {_eq: "Ada"}}, input: {age: 2}) { name age first: displayName second: displayName } }"#.into(),
+                expected_data: json!({
+                    "update_Users": [{ "name": "Ada", "age": 2, "first": "Ada", "second": "Ada" }]
+                }),
+                ..Default::default()
+            }
+            .into(),
+            TxnBegin::default().into(),
+            Request {
+                request: r#"mutation { update_Users(filter: {name: {_eq: "Grace"}}, input: {name: "Hopper"}) { name displayName } }"#.into(),
+                txn: Some(0),
+                expected_data: json!({
+                    "update_Users": [{ "name": "Hopper", "displayName": "Hopper" }]
+                }),
+                ..Default::default()
+            }
+            .into(),
+            TxnCommit {
+                txn: 0,
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "query { Users(order: {name: ASC}) { name age displayName } }".into(),
+                expected_data: json!({
+                    "Users": [
+                        { "name": "Ada", "age": 2, "displayName": "Ada" },
+                        { "name": "Hopper", "age": 1, "displayName": "Hopper" },
+                    ]
                 }),
                 ..Default::default()
             }
