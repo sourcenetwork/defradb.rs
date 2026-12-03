@@ -268,6 +268,7 @@ pub struct EmbeddingModel {
     pub max_input_tokens: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unreported_limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reject_text: Option<String>,
     /// Answer each request of this model only after this many milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
