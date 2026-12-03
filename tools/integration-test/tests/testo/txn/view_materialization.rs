@@ -494,6 +494,15 @@ fn a_downsample_added_in_the_transaction_checks_its_later_source_writes() {
                 ..update("2020-01-01T00:00:00.200Z", 9)
             }
             .into(),
+            // The sample rewritten as it stands is a new sample too: only the
+            // downsample this transaction added makes `Metric` a source here.
+            UpdateDoc {
+                expected_error: Some(
+                    "late data is not accepted for downsample source 'Metric'".into(),
+                ),
+                ..update("2020-01-01T00:00:00.100Z", 7)
+            }
+            .into(),
             UpdateDoc {
                 expected_error: Some(
                     "downsample source 'Metric': 'ts' and 'value' must be updated together".into(),
