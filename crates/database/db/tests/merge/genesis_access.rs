@@ -137,6 +137,28 @@ fn a_genesis_without_a_reader_registers_only_its_owner() {
     .unwrap()
 }
 
+#[test]
+fn a_conflicting_genesis_retains_the_provider_error() {
+    workers::block_on(async {
+        let acp = zanzibar();
+        let owner = Did::new("did:key:z6Mkowner").unwrap();
+        let other = Did::new("did:key:other").unwrap();
+        register_signed_genesis(&acp, &owner, POLICY, RESOURCE, DOC, None)
+            .await
+            .unwrap();
+
+        let error = register_signed_genesis(&acp, &other, POLICY, RESOURCE, DOC, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            db::Error::DocumentAcp(acp::Error::DocumentAlreadyRegistered(object))
+                if object == format!("{RESOURCE}:{DOC}")
+        ));
+    })
+    .unwrap()
+}
+
 #[derive(serde::Deserialize)]
 struct Case {
     access: String,

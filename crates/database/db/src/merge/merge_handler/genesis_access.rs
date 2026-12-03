@@ -75,15 +75,23 @@ pub async fn register_signed_genesis(
     resource: &str,
     doc_id: &str,
     reader: Option<&Did>,
-) -> acp::Result<()> {
+) -> crate::Result<()> {
     let initial_reader = match reader {
-        Some(reader) if !acp.is_doc_registered(policy_id, resource, doc_id).await? => Some(reader),
+        Some(reader)
+            if !acp
+                .is_doc_registered(policy_id, resource, doc_id)
+                .await
+                .map_err(crate::Error::DocumentAcp)? =>
+        {
+            Some(reader)
+        }
         _ => None,
     };
     // Only a provider that registers in the merge's transaction, the local
     // engine, registers here; it ignores derived relationships.
     acp.register_doc_object(signer, policy_id, resource, doc_id, &[])
-        .await?;
+        .await
+        .map_err(crate::Error::DocumentAcp)?;
     if let Some(reader) = initial_reader {
         acp.add_actor_relationship(
             signer,
@@ -94,7 +102,8 @@ pub async fn register_signed_genesis(
             GENESIS_READER_RELATION,
             &[],
         )
-        .await?;
+        .await
+        .map_err(crate::Error::DocumentAcp)?;
     }
     Ok(())
 }

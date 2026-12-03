@@ -47,6 +47,10 @@ pub enum Error {
     #[error("{0}")]
     DocumentAcp(#[source] acp::Error),
     #[error(transparent)]
+    DocAcp(#[from] Box<crate::DocAcpError>),
+    #[error(transparent)]
+    EncryptedIndex(Box<crate::EncryptedIndexError>),
+    #[error(transparent)]
     ClientCreate(#[from] crate::block::builder::ClientCreateError),
     #[error(transparent)]
     ClientDelete(#[from] crate::block::builder::ClientDeleteError),
@@ -636,6 +640,21 @@ impl From<datastore::Error> for Error {
                 Self::Storage(storage::Error::TxnRetryExhausted(conflict))
             }
             other => Self::Datastore(other),
+        }
+    }
+}
+
+impl From<crate::DocAcpError> for Error {
+    fn from(error: crate::DocAcpError) -> Self {
+        Self::DocAcp(Box::new(error))
+    }
+}
+
+impl From<crate::EncryptedIndexError> for Error {
+    fn from(error: crate::EncryptedIndexError) -> Self {
+        match error {
+            crate::EncryptedIndexError::Db(source) => source,
+            error => Self::EncryptedIndex(Box::new(error)),
         }
     }
 }
