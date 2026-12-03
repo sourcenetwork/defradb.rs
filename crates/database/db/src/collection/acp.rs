@@ -323,7 +323,7 @@ where
         return Ok(());
     };
     for doc_id in doc_ids {
-        unregister_doc_if_needed(&*scoped, collection, doc_id).await?;
+        unregister_doc_if_needed_acp(&*scoped, collection, doc_id).await?;
     }
     Ok(())
 }

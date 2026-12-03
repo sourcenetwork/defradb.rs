@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use storage::corekv::{RetryAttemptError, RetryAttemptValue, Store};
+use storage::corekv::Store;
 
 use super::backlog::FirstCountClaim;
 use super::{count_pending, list_pending};
@@ -132,25 +132,20 @@ where
 {
     let (name, planned) = (name.to_string(), Arc::new(planned));
     let codes = Arc::clone(&db.vector_codes);
-    let applied: Option<usize> = datastore::transact(
+    datastore::transact(
         db.store().as_ref(),
         db.options().retry_options(),
         move |txn| {
             let (name, planned, codes) = (name.clone(), Arc::clone(&planned), Arc::clone(&codes));
             Box::pin(async move {
-                let applied = apply_attempt(txn, &name, target, &planned, &codes)
+                apply_attempt(txn, &name, target, &planned, &codes)
                     .await
-                    .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
-                Ok(Box::new(applied) as RetryAttemptValue)
+                    .map_err(datastore::Error::Abort)
             })
         },
     )
     .await
-    .map_err(|error| match error.downcast_abort::<Error>() {
-        Ok(error) => error,
-        Err(error) => Error::Storage(error.into_storage()),
-    })?;
-    Ok(applied)
+    .map_err(|error| error.into_abort().unwrap_or_else(Error::from))
 }
 
 async fn apply_attempt(
