@@ -132,6 +132,10 @@ pub struct SyncConfig {
     /// Timeout for one outbound PushLog send to a replicator peer.
     pub push_send_timeout: Duration,
 
+    /// How long a block sync (a CAR fetch) waits for a provider's blocks once
+    /// its request is written.
+    pub block_sync_timeout: Duration,
+
     /// Maximum number of pending-DAG registrations held while block sync
     /// completes missing links. Overflow is rejected with a backpressure nack.
     /// Each known source peer may occupy at most one quarter of this capacity.
@@ -177,6 +181,7 @@ impl Default for SyncConfig {
             rate_limit_rate: DEFAULT_RATE_LIMIT_RATE,
             rate_limit_backoff: default_rate_limit_backoff(),
             push_send_timeout: DEFAULT_PUSH_SEND_TIMEOUT,
+            block_sync_timeout: Duration::from_secs(30),
             max_pending_dags: DEFAULT_MAX_PENDING_DAGS,
             pending_dag_ttl: super::pending::PENDING_DAG_TTL,
             gossip_deferral_peer_bytes: DEFAULT_GOSSIP_DEFERRAL_PEER_BYTES,

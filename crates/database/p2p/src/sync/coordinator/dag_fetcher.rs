@@ -40,10 +40,8 @@ use crate::transport::{FetchFailureCause, P2PTransport, PeerId};
 const SELECTIVE_FETCH_BATCH_SIZE: usize = 2048;
 /// Outer owner watchdog for a transport block-sync response.
 ///
-/// pinc bounds a CAR fetch at its block sync timeout, 30 seconds by default.
-/// The receiver owner must outlive that bound so the transport completion
-/// event, rather than a racing shorter poll window, decides when a productive
-/// CAR stream is reaped.
+/// The default pinc block-sync timeout plus a short scheduling grace. A live
+/// pinc endpoint supplies its configured timeout through `DagFetchContext`.
 pub const BLOCK_SYNC_COMPLETION_WATCHDOG: Duration = Duration::from_secs(35);
 
 // The free refusals of one attempt together cost at most one fetch window.
@@ -51,13 +49,6 @@ const _: () = assert!(
     MAX_FREE_REFUSALS as u64 * FAST_REFUSAL.as_secs() <= BLOCK_SYNC_COMPLETION_WATCHDOG.as_secs()
 );
 
-/// How long a successful transport completion may wait for its blocks to
-/// become durable locally. The transport reports success once it has handed
-/// over every block, and the coordinator stores those blocks on
-/// independent tasks, so the completion regularly overtakes the puts (B0
-/// rust-0: 4 ms lead, ~25 ms per put). Reading that as a stall cost the
-/// dispatch a 2 s retry backoff while it held a fetch slot.
-const SUCCESS_LANDING_GRACE: Duration = Duration::from_secs(1);
 /// Defensive ceiling on selective-fetch DAG-walk iterations.
 ///
 /// Each iteration reveals and fetches the next frontier of missing blocks
@@ -958,7 +949,7 @@ async fn poll_fetch_rooted_provider<B: Blockstore, T: P2PTransport>(
     let mut completion = context.track_block_sync(query_id);
     let completion_is_observable = completion.is_some();
     let start = Instant::now();
-    let timeout = BLOCK_SYNC_COMPLETION_WATCHDOG;
+    let timeout = context.block_sync_completion_watchdog();
     let mut outcome = ProviderWindowOutcome::Stalled;
     let mut transport_complete = false;
     let mut ended_early = None;
@@ -1303,18 +1294,14 @@ async fn poll_fetch_blocks<B: Blockstore, T: P2PTransport>(
     };
     let mut completion = context.track_block_sync(query_id);
     let completion_is_observable = completion.is_some();
-    let mut landing_deadline: Option<Instant> = None;
     let mut deferred = false;
     let mut size_limit = None;
 
-    let timeout = BLOCK_SYNC_COMPLETION_WATCHDOG;
+    let timeout = context.block_sync_completion_watchdog();
     let start = Instant::now();
     let mut outcome = ProviderWindowOutcome::Stalled;
     let mut ended_early = None;
-    // Once Success has been seen the landing deadline, not the watchdog,
-    // bounds the loop: a completion that arrives in the watchdog's last
-    // moments must still get the whole grace for its blocks to land.
-    while landing_deadline.is_some() || start.elapsed() < timeout {
+    while start.elapsed() < timeout {
         if !context.is_current() {
             ended_early = Some(ProviderWindowOutcome::Superseded);
             break;
@@ -1340,20 +1327,13 @@ async fn poll_fetch_blocks<B: Blockstore, T: P2PTransport>(
                 break;
             }
         }
-        if landing_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            break;
-        }
         if let Some(receiver) = completion.as_mut() {
             futures::select! {
                 result = (&mut *receiver).fuse() => {
                     let fetch_completion =
                         result.unwrap_or(FetchCompletion::Failure(FetchFailureCause::Error));
-                    completion = None;
                     match fetch_completion {
-                        FetchCompletion::Success => {
-                            landing_deadline =
-                                Some(Instant::now() + SUCCESS_LANDING_GRACE);
-                        }
+                        FetchCompletion::Success => break,
                         FetchCompletion::Failure(cause) => {
                             ended_early = Some(failure_outcome(cause, start.elapsed()));
                             break;

@@ -117,6 +117,7 @@ pub struct SyncManager<B: Blockstore> {
 
     /// Lifetime of an unacknowledged `pending_dags` entry.
     pub(super) pending_dag_ttl: std::time::Duration,
+    pub(super) block_sync_timeout: std::time::Duration,
     /// Byte budgets for deferred gossip heads, per source peer and in all.
     pub(super) gossip_deferral_peer_bytes: u64,
     pub(super) gossip_deferral_total_bytes: u64,
@@ -231,6 +232,7 @@ impl<B: Blockstore + 'static> SyncManager<B> {
             pending_dag_ttl: config
                 .pending_dag_ttl
                 .max(std::time::Duration::from_secs(1)),
+            block_sync_timeout: config.block_sync_timeout,
             gossip_deferral_peer_bytes: config.gossip_deferral_peer_bytes,
             gossip_deferral_total_bytes: config.gossip_deferral_total_bytes,
             pending_store: regolith::sync::OnceCell::new(),
@@ -368,6 +370,10 @@ impl<B: Blockstore + 'static> SyncManager<B> {
     /// Effective pending-DAG capacity.
     pub fn max_pending_dags(&self) -> usize {
         self.max_pending_dags
+    }
+
+    pub fn block_sync_timeout(&self) -> std::time::Duration {
+        self.block_sync_timeout
     }
 
     /// Number of durable pending-DAG registrations currently held.

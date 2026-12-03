@@ -67,6 +67,10 @@ pub struct StartArgs {
     #[arg(long, value_delimiter = ',')]
     pub pinc_allowed_peers: Option<Vec<String>>,
 
+    /// Seconds a block sync waits for a provider's blocks. Default: 30.
+    #[arg(long, env = "DEFRA_P2P_BLOCK_SYNC_TIMEOUT")]
+    pub p2p_block_sync_timeout: Option<u64>,
+
     /// Specify the maximum number of retries per transaction
     #[arg(long)]
     pub max_txn_retries: Option<u32>,
@@ -523,6 +527,9 @@ impl StartArgs {
         }
         if let Some(ref peers) = self.pinc_allowed_peers {
             config.net.pinc_allowed_peers = peers.clone();
+        }
+        if let Some(timeout) = self.p2p_block_sync_timeout {
+            config.net.p2p_block_sync_timeout = timeout;
         }
         if let Some(retries) = self.max_txn_retries {
             config.datastore.max_txn_retries = retries;

@@ -7,6 +7,11 @@ use crate::sync::manager::SyncEvent;
 use crate::transport::PeerId;
 use crate::ExplicitReplayAuthorization;
 
+pub(crate) const DEFAULT_BLOCK_SYNC_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(30);
+pub(crate) const BLOCK_SYNC_COMPLETION_GRACE: std::time::Duration =
+    std::time::Duration::from_secs(5);
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct BlockContext {
     pub(crate) collection_id: Option<String>,
@@ -38,6 +43,7 @@ pub(crate) struct DagFetchContext {
     pending_lease: Option<crate::sync::manager::PendingDagLease>,
     peer_permit: crate::sync::DagFetchPeerPermit,
     block_sync_completions: Option<crate::sync::manager::BlockSyncCompletionTracker>,
+    block_sync_timeout: std::time::Duration,
     rooted_provider_discovery: bool,
     /// Merged blocks of this document held here, named to providers so
     /// they leave out history this node already holds.
@@ -63,6 +69,7 @@ impl DagFetchContext {
             pending_lease: None,
             peer_permit: Default::default(),
             block_sync_completions: None,
+            block_sync_timeout: DEFAULT_BLOCK_SYNC_TIMEOUT,
             rooted_provider_discovery: false,
             haves: Vec::new(),
         }
@@ -183,6 +190,16 @@ impl DagFetchContext {
     ) -> Self {
         self.block_sync_completions = Some(tracker);
         self
+    }
+
+    pub(crate) fn with_block_sync_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.block_sync_timeout = timeout;
+        self
+    }
+
+    pub(crate) fn block_sync_completion_watchdog(&self) -> std::time::Duration {
+        self.block_sync_timeout
+            .saturating_add(BLOCK_SYNC_COMPLETION_GRACE)
     }
 
     pub(crate) fn with_rooted_provider_discovery(mut self) -> Self {

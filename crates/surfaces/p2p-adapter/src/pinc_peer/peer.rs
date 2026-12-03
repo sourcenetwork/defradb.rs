@@ -75,7 +75,7 @@ impl<S: Store + 'static> PincPeer<S> {
             edge,
             document_acp,
             strict_replicated_doc_access,
-            sync,
+            mut sync,
             access_mode,
             rebroadcast_on_merge,
             max_merge_depth,
@@ -85,6 +85,9 @@ impl<S: Store + 'static> PincPeer<S> {
             load_persisted_collections,
             replicator_push_options,
         } = config;
+
+        sync.block_sync_timeout = endpoint.block_sync_timeout;
+        let block_sync_timeout = sync.block_sync_timeout;
 
         let (transport, events, replicators, endpoint_task) =
             defra_pinc::spawn_endpoint(endpoint, edge.clone()).await?;
@@ -320,6 +323,7 @@ impl<S: Store + 'static> PincPeer<S> {
             Arc::clone(&replication.merge_handler_inner),
             Arc::clone(&database),
             transport.clone(),
+            block_sync_timeout,
         );
         let restored_doc_ids = crate::restore_p2p_state(
             Arc::clone(&store),

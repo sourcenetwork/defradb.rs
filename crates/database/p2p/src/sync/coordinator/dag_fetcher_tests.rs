@@ -101,7 +101,6 @@ struct TestTransport {
     stream_completion: CompletionSlot,
     failure_answer: FailureAnswer,
     early_deferred_completion: CompletionSlot,
-    early_success_completion: CompletionSlot,
     stream_block_delay_nanos: Arc<AtomicU64>,
     stream_completed: Arc<AtomicBool>,
     cancelled_before_stream_complete: Arc<AtomicBool>,
@@ -165,7 +164,6 @@ impl TestTransport {
             stream_completion: Arc::new(AtomOption::none()),
             failure_answer: Arc::new(AtomOption::none()),
             early_deferred_completion: Arc::new(AtomOption::none()),
-            early_success_completion: Arc::new(AtomOption::none()),
             stream_block_delay_nanos: Arc::new(AtomicU64::new(
                 Duration::from_millis(10).as_nanos() as u64,
             )),
@@ -308,13 +306,6 @@ impl TestTransport {
         completion: crate::sync::manager::BlockSyncCompletionTracker,
     ) {
         self.early_deferred_completion.store_some(completion);
-    }
-
-    fn set_early_success_completion(
-        &self,
-        completion: crate::sync::manager::BlockSyncCompletionTracker,
-    ) {
-        self.early_success_completion.store_some(completion);
     }
 
     fn cancelled_before_stream_complete(&self) -> bool {
@@ -539,31 +530,6 @@ impl P2PTransport for TestTransport {
         // One contended ingest: the storage owner then stores and lets go.
         if let Some(completion) = self.early_deferred_completion.take() {
             completion.defer(query_id);
-            return Ok(query_id);
-        }
-        if let Some(completion) = self.early_success_completion.load().as_deref().cloned() {
-            // A transport can report success once it has handed every block
-            // on as an event; the coordinator dispatches those events and the
-            // completion as independent tasks, so the poll owner can observe
-            // Success while the puts are still landing.
-            completion.complete(query_id, true);
-            let blockstore = Arc::clone(&self.blockstore);
-            let delay = self.stream_block_delay();
-            let blocks: Vec<(Cid, Vec<u8>)> = served
-                .iter()
-                .filter_map(|cid| {
-                    self.selective_blocks
-                        .get(cid)
-                        .map(|data| (*cid, data.clone()))
-                })
-                .collect();
-            crate::rt::spawn(async move {
-                crate::rt::time::sleep(delay).await;
-                for (cid, data) in blocks {
-                    blockstore.put(&cid, &data).await.unwrap();
-                }
-            })
-            .detach();
             return Ok(query_id);
         }
         let streamed_blocks = self
@@ -1205,6 +1171,44 @@ async fn poll_fetch_dag_rotates_to_alternate_provider_on_no_progress() {
     );
 }
 
+/// A provider that keeps delivering for longer than the old fixed 35 s window
+/// is still allowed the timeout the pinc endpoint was configured with.
+#[nuclei::test(start_paused = true)]
+async fn configured_block_sync_timeout_above_the_legacy_watchdog_holds() {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let blockstore = Arc::new(DefraBlockstore::new(store, true));
+    let (root_cid, root_data, child_cid, child_data) = single_child_dag();
+    blockstore.put(&root_cid, &root_data).await.unwrap();
+    let transport = TestTransport::new(
+        blockstore.clone(),
+        RapidHashMap::from_iter([(child_cid, child_data)]),
+    );
+    transport.set_drip_delay(Duration::from_secs(36));
+    let context = DagFetchContext::new(
+        "doc-id".to_string(),
+        "collection-id".to_string(),
+        "creator-id".to_string(),
+        PeerId::new("remote-peer".to_string()),
+    )
+    .with_block_sync_timeout(Duration::from_secs(40));
+    let started = crate::rt::time::Instant::now();
+
+    let outcome = poll_fetch_blocks(
+        &root_cid,
+        &[child_cid],
+        &transport,
+        &blockstore,
+        &PeerId::new("remote-peer".to_string()),
+        &context,
+        ClosureDepth::initial(),
+    )
+    .await;
+
+    assert_eq!(outcome, ProviderWindowOutcome::Complete);
+    assert!(started.elapsed() >= Duration::from_secs(36));
+    assert!(matches!(blockstore.has(&child_cid).await, Ok(true)));
+}
+
 /// An attempt that stalls (no blocks served) must be retried after
 /// backoff and succeed once the provider starts serving.
 #[nuclei::test(start_paused = true)]
@@ -1664,156 +1668,6 @@ async fn poll_fetch_dag_releases_limiter_permit_during_backoff() {
 
     assert!(event_rx.recv().await.is_none());
     assert_eq!(transport.sync_batches().len(), MAX_FETCH_ATTEMPTS as usize);
-}
-
-/// B0 rust-0 16:25:10.256-10.294: `Bitswap fetch complete success=true` is
-/// processed 4 ms before the three `Stored Bitswap block` puts land, the poll
-/// owner reports `Timeout fetching selective block batch` after a 13 ms window,
-/// and the DAG then completes through the manager path 25 ms later. A Success
-/// completion means every block has already been handed to this node; it must
-/// not be read as a stall.
-#[nuclei::test(start_paused = true)]
-async fn exact_selective_success_completion_waits_for_blocks_still_landing() {
-    let store = Arc::new(RegolithStore::in_memory().unwrap());
-    let blockstore = Arc::new(DefraBlockstore::new(store, true));
-    let (root_cid, root_data, child_cid, child_data) = single_child_dag();
-    // The walk asks for a child only once it holds the root.
-    blockstore.put(&root_cid, &root_data).await.unwrap();
-    let transport = TestTransport::new(
-        blockstore.clone(),
-        RapidHashMap::from_iter([(child_cid, child_data)]),
-    );
-    let completion = crate::sync::manager::BlockSyncCompletionTracker::default();
-    transport.set_early_success_completion(completion.clone());
-    let context = DagFetchContext::new(
-        "doc-id".to_string(),
-        "collection-id".to_string(),
-        "creator-id".to_string(),
-        PeerId::new("remote-peer".to_string()),
-    )
-    .with_block_sync_completions(completion);
-    let started = crate::rt::time::Instant::now();
-
-    let outcome = poll_fetch_blocks(
-        &root_cid,
-        &[child_cid],
-        &transport,
-        &blockstore,
-        &PeerId::new("remote-peer".to_string()),
-        &context,
-        ClosureDepth::initial(),
-    )
-    .await;
-
-    assert_eq!(
-        outcome,
-        ProviderWindowOutcome::Complete,
-        "a successful completion whose blocks are still being stored is not a stall"
-    );
-    assert!(matches!(blockstore.has(&child_cid).await, Ok(true)));
-    assert!(
-        crate::rt::time::Instant::now().duration_since(started) < Duration::from_secs(1),
-        "the landing blocks are local; waiting for them must not cost a fetch window"
-    );
-}
-
-/// The same ordering, one level up: the spurious stall costs the whole
-/// dispatch a 2 s in-task backoff (`retry_backoff(2)`) while it holds one of
-/// the four fetch slots, and the root is usually resolved by the manager path
-/// before the retry even runs. At B0 saturation that sleep was ~70% of all
-/// fetch-slot time.
-#[nuclei::test(start_paused = true)]
-async fn success_completion_racing_block_storage_does_not_burn_a_retry_backoff() {
-    let store = Arc::new(RegolithStore::in_memory().unwrap());
-    let blockstore = Arc::new(DefraBlockstore::new(store, true));
-    let (root_cid, root_data, child_cid, child_data) = single_child_dag();
-    blockstore.put(&root_cid, &root_data).await.unwrap();
-    let transport = TestTransport::new(
-        blockstore.clone(),
-        RapidHashMap::from_iter([(child_cid, child_data)]),
-    );
-    let completion = crate::sync::manager::BlockSyncCompletionTracker::default();
-    transport.set_early_success_completion(completion.clone());
-    let (event_tx, mut event_rx) = mpsc::channel(1);
-    let started = crate::rt::time::Instant::now();
-
-    poll_fetch_dag(
-        transport.clone(),
-        blockstore.clone(),
-        event_tx,
-        root_cid,
-        DagFetchContext::new(
-            "doc-id".to_string(),
-            "collection-id".to_string(),
-            "creator-id".to_string(),
-            PeerId::new("remote-peer".to_string()),
-        )
-        .with_block_sync_completions(completion),
-        DagFetchLimiter::new(2),
-        diagnostics(),
-    )
-    .await;
-
-    assert!(matches!(
-        event_rx.recv().await,
-        Some(SyncEvent::DagReady { root_cid: ready_cid, .. }) if ready_cid == root_cid
-    ));
-    let elapsed = crate::rt::time::Instant::now().duration_since(started);
-    assert!(
-        elapsed < Duration::from_secs(1),
-        "fetch slot held {elapsed:?}: the first attempt slept through retry_backoff(2) \
-         for blocks that had already been delivered"
-    );
-}
-
-/// The same race, but the completion arrives in the watchdog's final moments:
-/// its blocks then land after `BLOCK_SYNC_COMPLETION_WATCHDOG` would have
-/// expired. The grace has to outlive the watchdog, or a Success arriving late
-/// in the window gets no grace at all and burns the retry backoff anyway.
-#[nuclei::test(start_paused = true)]
-async fn late_success_completion_keeps_the_full_landing_grace() {
-    let store = Arc::new(RegolithStore::in_memory().unwrap());
-    let blockstore = Arc::new(DefraBlockstore::new(store, true));
-    let (root_cid, _, child_cid, child_data) = single_child_dag();
-    // The transport serves nothing: this test drives the completion and the
-    // block landing itself, on the production ordering.
-    let transport = TestTransport::new(blockstore.clone(), RapidHashMap::new());
-    let completion = crate::sync::manager::BlockSyncCompletionTracker::default();
-    let context = DagFetchContext::new(
-        "doc-id".to_string(),
-        "collection-id".to_string(),
-        "creator-id".to_string(),
-        PeerId::new("remote-peer".to_string()),
-    )
-    .with_block_sync_completions(completion.clone());
-
-    let landing_store = blockstore.clone();
-    crate::rt::spawn(async move {
-        crate::rt::time::sleep(BLOCK_SYNC_COMPLETION_WATCHDOG - Duration::from_millis(150)).await;
-        // First (and only) sync_blocks call of this poll window.
-        completion.complete(QueryId(1), true);
-        crate::rt::time::sleep(SUCCESS_LANDING_GRACE / 2).await;
-        landing_store.put(&child_cid, &child_data).await.unwrap();
-    })
-    .detach();
-
-    let outcome = poll_fetch_blocks(
-        &root_cid,
-        &[child_cid],
-        &transport,
-        &blockstore,
-        &PeerId::new("remote-peer".to_string()),
-        &context,
-        ClosureDepth::initial(),
-    )
-    .await;
-
-    assert_eq!(
-        outcome,
-        ProviderWindowOutcome::Complete,
-        "a Success in the watchdog's last moments must still wait out the landing grace"
-    );
-    assert!(matches!(blockstore.has(&child_cid).await, Ok(true)));
 }
 
 #[nuclei::test]
