@@ -180,6 +180,9 @@ pub(super) async fn next_two_stream_request(
     .await
 }
 
-pub(super) trait EventPicker<T>: FnMut(TransportEvent<PincResponseToken>) -> Option<T> {}
+pub(super) trait EventPicker<T>:
+    FnMut(TransportEvent<PincResponseToken>) -> Option<T>
+{
+}
 
 impl<T, F> EventPicker<T> for F where F: FnMut(TransportEvent<PincResponseToken>) -> Option<T> {}

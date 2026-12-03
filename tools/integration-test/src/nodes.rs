@@ -259,10 +259,7 @@ impl TestNode {
 
     /// Start a Rust node in a process of its own, on `spec.dir`.
     fn start_process(spec: NodeSpec) -> crate::Result<Self> {
-        let dir = spec
-            .dir
-            .clone()
-            .ok_or(crate::Error::CrashDirectory)?;
+        let dir = spec.dir.clone().ok_or(crate::Error::CrashDirectory)?;
         let process = Arc::new(NodeProcess::start(dir.path())?);
         let mut node = Self::new(None, Some(process.url().to_owned()), spec, None, Vec::new());
         node.process = Some(process);
@@ -413,9 +410,8 @@ impl TestNode {
         match (&self.embedded, &self.url) {
             (Some(node), _) => {
                 let scoped = match owner {
-                    Some(seed) => node.with_identity(
-                        ::identity::Did::new(crate::scenario::identity::did(seed))?,
-                    ),
+                    Some(seed) => node
+                        .with_identity(::identity::Did::new(crate::scenario::identity::did(seed))?),
                     None => node.anonymous(),
                 };
                 workers::block_on(scoped.peer_info())?
@@ -507,9 +503,8 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
         builder = builder.with_commit_gate(gate.clone());
     }
     if spec.registered_identity {
-        builder = builder.with_node_identity_did(
-            register_node_identity(spec).map_err(crate::Error::operation)?,
-        );
+        builder = builder
+            .with_node_identity_did(register_node_identity(spec).map_err(crate::Error::operation)?);
     } else if spec.node_identity.is_some() || spec.signing.is_some() {
         builder = builder.with_signing_key(signing_key(spec));
     }

@@ -232,7 +232,10 @@ mod tests {
     #[test]
     fn data_with_a_failed_exit_fails_with_its_stderr() {
         let printed = output(1, r#"{"data": {"User": []}}"#, "Error: boom\n");
-        assert_eq!(query_result(&printed).unwrap_err().to_string(), "Error: boom");
+        assert_eq!(
+            query_result(&printed).unwrap_err().to_string(),
+            "Error: boom"
+        );
     }
 
     #[test]

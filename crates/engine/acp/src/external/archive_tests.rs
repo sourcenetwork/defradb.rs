@@ -346,10 +346,9 @@ fn a_non_owners_deletes_leave_the_owners_admission_untouched() {
             && change.state == crate::outbox::OwedState::AwaitingAuthority));
         provider.no_credential.store(false, Ordering::Relaxed);
         let owner = &did(OWNER);
-        in_transaction(
-            &gate,
-            |outbox: TransactionOutbox| async move { outbox.stage(grant(owner)).await },
-        )
+        in_transaction(&gate, |outbox: TransactionOutbox| async move {
+            outbox.stage(grant(owner)).await
+        })
         .await
         .expect("the writer's deletes count against nobody's admission");
         in_transaction(&gate, |outbox: TransactionOutbox| async move {
@@ -393,10 +392,9 @@ fn a_node_full_of_parked_archives_still_admits_new_changes() {
         txn.discard().unwrap();
         provider.no_credential.store(false, Ordering::Relaxed);
         let owner = &did(OWNER);
-        in_transaction(
-            &gate,
-            |outbox: TransactionOutbox| async move { outbox.stage(grant(owner)).await },
-        )
+        in_transaction(&gate, |outbox: TransactionOutbox| async move {
+            outbox.stage(grant(owner)).await
+        })
         .await
         .expect("the node's bound does not count the writer's archives");
         in_transaction(&gate, |outbox: TransactionOutbox| async move {
@@ -473,10 +471,9 @@ fn earlier_unsent_changes_go_with_the_delete_and_one_in_flight_is_kept() {
     workers::block_on(async {
         let (provider, gate) = gate();
         let owner = &did(OWNER);
-        let first = in_transaction(
-            &gate,
-            |outbox: TransactionOutbox| async move { outbox.stage(grant(owner)).await },
-        )
+        let first = in_transaction(&gate, |outbox: TransactionOutbox| async move {
+            outbox.stage(grant(owner)).await
+        })
         .await
         .unwrap();
         // The first grant's request was handed to the worker; a second waits.

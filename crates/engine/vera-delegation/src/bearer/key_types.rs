@@ -76,7 +76,10 @@ async fn a_p256_delegation_is_issued_under_the_compressed_spelling_only() {
         ISSUED_AT,
     )
     .await;
-    assert!(matches!(refused, Err(crate::Error::Bearer(BearerError::Issuer))));
+    assert!(matches!(
+        refused,
+        Err(crate::Error::Bearer(BearerError::Issuer))
+    ));
 }
 
 #[nuclei::test]
@@ -113,6 +116,8 @@ async fn a_signer_whose_algorithm_and_key_disagree_issues_nothing() {
     .await;
     assert!(matches!(
         refused,
-        Err(crate::Error::Bearer(BearerError::Signer(SignerError::Did { .. })))
+        Err(crate::Error::Bearer(BearerError::Signer(
+            SignerError::Did { .. }
+        )))
     ));
 }

@@ -91,9 +91,7 @@ impl SharedVera {
             edge,
         )
         .await?;
-        let rpc = node
-            .rpc_addr()
-            .ok_or(VeraStartError::NoListener)?;
+        let rpc = node.rpc_addr().ok_or(VeraStartError::NoListener)?;
         Ok(Self {
             node: Some(node),
             rpc,
@@ -148,11 +146,9 @@ pub fn delegation(node: &defra_node::Node, seed: u64) -> crate::Result<Option<St
                 Box::new(Secp256k1Signer::from_slice(&key)?)
             }
         };
-    Ok(Some(workers::block_on(vera_delegation::caller_delegation(
-        signer.as_ref(),
-        &audience,
-        DELEGATION_LIFETIME,
-    ))??))
+    Ok(Some(workers::block_on(
+        vera_delegation::caller_delegation(signer.as_ref(), &audience, DELEGATION_LIFETIME),
+    )??))
 }
 
 impl Drop for SharedVera {

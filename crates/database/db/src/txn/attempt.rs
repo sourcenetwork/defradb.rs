@@ -141,7 +141,9 @@ where
 }
 
 pub(crate) trait DbAttemptCallback<Transaction>:
-    for<'transaction> FnMut(&'transaction Transaction) -> MaybeBoxFuture<'transaction, Result<Self::Value>>
+    for<'transaction> FnMut(
+    &'transaction Transaction,
+) -> MaybeBoxFuture<'transaction, Result<Self::Value>>
 {
     type Value: Send + 'static;
 }

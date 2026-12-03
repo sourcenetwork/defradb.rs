@@ -23,7 +23,10 @@ async fn minted(subject: &str) -> (crate::Result<String>, usize) {
 #[nuclei::test]
 async fn a_delegation_with_no_subject_is_refused_unsigned() {
     let (outcome, signed) = minted("").await;
-    assert!(matches!(outcome, Err(crate::Error::Bearer(BearerError::Subject))));
+    assert!(matches!(
+        outcome,
+        Err(crate::Error::Bearer(BearerError::Subject))
+    ));
     assert_eq!(signed, 0);
 }
 

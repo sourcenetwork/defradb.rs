@@ -67,10 +67,7 @@ impl WasmLens {
     }
 
     fn do_build(&self) -> Result<(), WasmBuildError> {
-        let status = self
-            .build_command()
-            .status()
-            .map_err(WasmBuildError::Run)?;
+        let status = self.build_command().status().map_err(WasmBuildError::Run)?;
         if !status.success() {
             return Err(WasmBuildError::Failed {
                 directory: self.source_dir.clone(),
