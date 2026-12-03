@@ -114,6 +114,7 @@ fn a_stop_during_a_switch_starts_no_node() {
             deployment: identity(),
             device,
             listen: stranded.paired.listen,
+            dialable: None,
             start_deadline: Duration::from_secs(30),
             stop_deadline: Duration::from_secs(30),
         };
@@ -159,6 +160,7 @@ fn a_stop_during_a_switch_waits_for_the_node() {
                 deployment: identity(),
                 device: active(&stranded),
                 listen: stranded.paired.listen,
+                dialable: None,
                 start_deadline: Duration::from_secs(30),
                 stop_deadline: Duration::from_secs(30),
             });

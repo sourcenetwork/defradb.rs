@@ -314,6 +314,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                 .with_read_validator(self.read_validator.clone())
                 .with_acp_registration_projection(self.acp_registration_projection.clone())
                 .with_retry_inputs(self.retry_inputs.clone())
+                .with_chunk_cut_cache(self.chunk_cuts.clone())
                 .with_index_estimates(index_estimates);
             if let Some(ref lens_store) = self.lens_store {
                 planner = planner.with_lens_store(lens_store.clone());
