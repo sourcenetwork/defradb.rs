@@ -79,7 +79,7 @@ pub enum ProviderError {
     Delegation {
         operation: &'static str,
         #[source]
-        source: Box<dyn std::error::Error + Send + Sync>,
+        source: crate::vera_rs::CallerDelegationError,
     },
 
     #[error("query error: {0}")]

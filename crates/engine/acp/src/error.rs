@@ -15,6 +15,13 @@ pub enum Error {
     #[error("a NAC write refused with an unknown error")]
     ScopeRefusalType,
 
+    #[cfg_attr(
+        dylint_lib = "defra_code_shape",
+        expect(
+            erased_error_signature,
+            reason = "the verifier extension is implemented by crates that depend on ACP; preserve the verifier's original error as the source"
+        )
+    )]
     #[error("{0}")]
     Delegation(#[source] Box<dyn std::error::Error + Send + Sync>),
 
@@ -27,6 +34,13 @@ pub enum Error {
     #[error("{0}")]
     PolicyLookup(String),
 
+    #[cfg_attr(
+        dylint_lib = "defra_code_shape",
+        expect(
+            erased_error_signature,
+            reason = "remote policy providers depend on ACP; the generic provider boundary retains their original errors without depending on them"
+        )
+    )]
     #[error("{0}")]
     RemotePolicy(#[source] Box<dyn std::error::Error + Send + Sync>),
 

@@ -98,7 +98,8 @@ fn authorize_at(
 
 /// Why a caller's delegation was refused.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum CallerDelegationError {
+#[non_exhaustive]
+pub enum CallerDelegationError {
     #[error("{0}")]
     Window(acp::DelegationWindow),
     #[error(transparent)]
