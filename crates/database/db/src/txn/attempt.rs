@@ -60,7 +60,7 @@ where
 impl<S, F, T> RetryAttemptFn for DbAttemptWithTxn<S, F>
 where
     S: Store + 'static,
-    F: MaybeSend + for<'t> FnMut(&'t LentTxn<S>) -> MaybeBoxFuture<'t, Result<T>>,
+    F: MaybeSend + DbAttemptCallback<LentTxn<S>, Value = T>,
     T: Send + 'static,
 {
     fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
@@ -137,7 +137,7 @@ where
     /// gone, so the engine can commit the attempt it read and wrote in.
     pub(crate) async fn transact_db_with_txn<T, F>(self: &Arc<Self>, run: F) -> Result<T>
     where
-        F: MaybeSend + 'static + for<'t> FnMut(&'t LentTxn<S>) -> MaybeBoxFuture<'t, Result<T>>,
+        F: MaybeSend + 'static + DbAttemptCallback<LentTxn<S>, Value = T>,
         T: Send + 'static,
     {
         let attempt = DbAttemptWithTxn {
@@ -171,7 +171,6 @@ where
 
 impl<Callback, S, Value, E> DbAttemptCallback<S, E> for Callback
 where
-    S: Store + 'static,
     Value: Send + 'static,
     Callback: for<'transaction> FnMut(
             &'transaction DbTxn<S>,

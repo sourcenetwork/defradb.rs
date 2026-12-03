@@ -210,7 +210,7 @@ where
 /// Retries `check` until it holds, for at most [`PATIENCE`].
 pub(super) async fn eventually<F, Fut>(what: &str, mut check: F)
 where
-    F: FnMut() -> Fut,
+    F: SettlingAttempt<Fut>,
     Fut: std::future::Future<Output = bool>,
 {
     let deadline = Instant::now() + PATIENCE;

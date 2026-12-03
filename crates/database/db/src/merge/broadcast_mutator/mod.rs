@@ -45,6 +45,13 @@ use crate::database::DB;
 use crate::event::emission::FollowedParent;
 use crate::write::autocommit::AutoCommitMutator;
 
+trait ResolveFollowedParent: FnOnce() -> FollowedParent {}
+
+impl<Callback> ResolveFollowedParent for Callback where
+    Callback: FnOnce() -> FollowedParent + ?Sized
+{
+}
+
 /// The roots one document's gossip announces: its composite block, and the
 /// collection block of a branchable collection.
 fn gossip_roots(
@@ -361,7 +368,7 @@ where
         parent: F,
     ) -> Vec<CommittedHead>
     where
-        F: FnOnce() -> FollowedParent,
+        F: ResolveFollowedParent,
     {
         if derived.is_empty() {
             return Vec::new();

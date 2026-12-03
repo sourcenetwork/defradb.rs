@@ -56,7 +56,7 @@ pub(crate) async fn stage_genesis_reader(
             .iter()
             .any(|declared| declared.name == field && declared.immutable)
     };
-    let Some(reader) = creator_reader(access, |field| {
+    let Some(reader) = creator_reader(access, |field: &str| {
         immutable(field)
             .then(|| doc.get(field).and_then(document::NormalValue::as_str))
             .flatten()

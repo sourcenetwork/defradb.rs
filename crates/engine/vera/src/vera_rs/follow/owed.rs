@@ -28,13 +28,17 @@ fn claims(token: &str) -> Option<Claims> {
     serde_json::from_slice(&bytes).ok()
 }
 
+pub(crate) trait HoldsActorKey: Fn(&str) -> bool {}
+
+impl<F> HoldsActorKey for F where F: Fn(&str) -> bool + ?Sized {}
+
 /// `lost` as the outbox records it. `holds_key` says whether the node holds
 /// an actor's key. `None` for a change whose delegation names no actor the
 /// outbox can record.
-pub(crate) fn owed_again<F>(lost: &Lost, holds_key: F) -> Option<acp::VoidedEffect>
-where
-    F: Fn(&str) -> bool,
-{
+pub(crate) fn owed_again(
+    lost: &Lost,
+    holds_key: &(impl HoldsActorKey + ?Sized),
+) -> Option<acp::VoidedEffect> {
     let claims = claims(lost.token())?;
     let actor = did_spelling::defra(&claims.iss).into_owned();
     let authority = if holds_key(&actor) {
@@ -181,7 +185,7 @@ mod tests {
     fn a_lost_change_is_owed_as_its_delegations_issuer_under_the_key_the_node_holds_or_the_delegation(
     ) {
         let Some(acp::VoidedEffect::Change(held)) =
-            owed_again(&grant(token(OWNER)), |did| did == OWNER)
+            owed_again(&grant(token(OWNER)), &|did: &str| did == OWNER)
         else {
             panic!("a change");
         };
@@ -190,7 +194,8 @@ mod tests {
         assert_eq!(held.op, acp::OwedOp::Add);
         assert!(held.authority_checked);
 
-        let Some(acp::VoidedEffect::Change(remote)) = owed_again(&grant(token(OWNER)), |_| false)
+        let Some(acp::VoidedEffect::Change(remote)) =
+            owed_again(&grant(token(OWNER)), &|_: &str| false)
         else {
             panic!("a change");
         };
@@ -200,7 +205,7 @@ mod tests {
                 token: token(OWNER)
             }
         );
-        assert_eq!(owed_again(&grant("not a token".into()), |_| true), None);
+        assert_eq!(owed_again(&grant("not a token".into()), &|_: &str| true), None);
     }
 
     #[test]
@@ -212,7 +217,8 @@ mod tests {
             new_owner: READER.into(),
             token: token(OWNER),
         };
-        let Some(acp::VoidedEffect::Change(owed)) = owed_again(&lost, |did| did == OWNER) else {
+        let Some(acp::VoidedEffect::Change(owed)) = owed_again(&lost, &|did: &str| did == OWNER)
+        else {
             panic!("a change");
         };
         assert_eq!(owed.op, acp::OwedOp::Transfer);

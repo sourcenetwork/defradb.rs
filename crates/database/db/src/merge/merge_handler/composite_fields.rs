@@ -171,7 +171,7 @@ where
                             .map_err(MergeError::Database)?;
                             super::genesis_access::genesis_reader(
                                 access,
-                                |field| {
+                                |field: &str| {
                                     payload
                                         .fields
                                         .get(field)
