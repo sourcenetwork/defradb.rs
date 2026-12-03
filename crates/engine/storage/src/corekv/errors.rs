@@ -227,11 +227,6 @@ impl Error {
         matches!(self, Error::UniqueConstraintViolation)
     }
 
-    /// Check if this error is a deferred vector index's pending-limit refusal.
-    pub fn is_vector_pending_limit(&self) -> bool {
-        matches!(self, Error::VectorPendingLimit(_))
-    }
-
     /// Check if this error indicates a closed database.
     pub fn is_db_closed(&self) -> bool {
         matches!(self, Error::DBClosed)
