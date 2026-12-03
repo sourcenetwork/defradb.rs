@@ -26,10 +26,11 @@ if [[ "$mode" == setup ]]; then
         --component rustc-dev,llvm-tools-preview,rust-src,rustfmt,clippy \
         --target wasm32-unknown-unknown
     if ! tools_installed; then
-        install_target="$(mktemp -d "${TMPDIR:-/tmp}/defradb-dylint-install.XXXXXXXX")"
-        trap 'cargo clean --manifest-path "$root/Cargo.toml" --target-dir "$install_target" >&2' EXIT
+        install_dir="$(mktemp -d "${TMPDIR:-/tmp}/defradb-dylint-install.XXXXXXXX")"
+        # `cargo install` can leave an explicit target without a cache tag.
+        trap 'rm -rf -- "$install_dir"' EXIT
         cargo install cargo-dylint dylint-link --version "$dylint_version" --locked --force \
-            --root "$tool_root" --target-dir "$install_target"
+            --root "$tool_root" --target-dir "$install_dir/target"
     fi
     exit 0
 fi
