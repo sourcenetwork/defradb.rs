@@ -172,7 +172,7 @@ impl State {
 
     /// [`State::start_node`], failing with the node builder's error and
     /// leaving no node `name` when the start is refused.
-    pub fn try_start_node(&mut self, name: &str, spec: NodeSpec) -> Result<(), Failure> {
+    pub fn try_start_node(&mut self, name: &str, spec: NodeSpec) -> crate::Result<()> {
         self.stop_node(name, false);
         self.start_stopped(name, spec)
     }
@@ -207,7 +207,7 @@ impl State {
     /// Under go-http a node with a Rust node's options runs as a Rust node
     /// and every other node as a Go one. A Rust node speaks pinc and a Go node
     /// libp2p, so a scenario networking both kinds is a Rust-only scenario.
-    pub fn check_p2p_peers(&self, name: &str, spec: &NodeSpec) -> Result<(), Failure> {
+    pub fn check_p2p_peers(&self, name: &str, spec: &NodeSpec) -> crate::Result<()> {
         if self.client_type() != ClientType::GoHttp || !spec.network {
             return Ok(());
         }
@@ -292,7 +292,7 @@ impl State {
     /// End node `name`'s process with SIGKILL and keep its data for a later
     /// start. With `crashed` the process kills itself at an armed crash
     /// point, and this only waits for that.
-    pub fn kill_node(&mut self, name: &str, crashed: bool) -> Result<(), Failure> {
+    pub fn kill_node(&mut self, name: &str, crashed: bool) -> crate::Result<()> {
         let node = self.node(name)?;
         match (node.process(), crashed) {
             (Some(process), true) => process.killed(),

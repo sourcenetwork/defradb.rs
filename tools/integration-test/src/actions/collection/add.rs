@@ -69,7 +69,7 @@ impl Op for AddCollection {
         state
             .block_on(async { scope.on(&node).add_collection(self.sdl.as_str()).await })
             .map(|collections| json!({ "collections": collections }))
-            .map_err(|e| Failure::operation(e.to_string()).with_code(e.code()))
+            .map_err(Failure::into_coded_node_failure)
     }
 }
 
