@@ -16,6 +16,10 @@ use super::CallerDelegationError;
 use crate::provider::ProviderError;
 use crate::vera_rs::did_spelling;
 
+pub(in crate::vera_rs) trait RequestDigest: FnOnce() -> Result<[u8; 32], ProviderError> {}
+
+impl<F> RequestDigest for F where F: FnOnce() -> Result<[u8; 32], ProviderError> {}
+
 /// The DID that signed `token`, in DefraDB's spelling, when `token` is bound
 /// to one request and vera.rs would execute the command with `digest` under
 /// it now for `audience`: its worker, its deployment and, when `audience`
@@ -27,7 +31,7 @@ pub(in crate::vera_rs) fn caller_of_request_delegation<D>(
     digest: D,
 ) -> Option<Result<String, CallerDelegationError>>
 where
-    D: FnOnce() -> Result<[u8; 32], ProviderError>,
+    D: RequestDigest,
 {
     let claims = vera_crypto::jwt::verify_bearer_token(token).ok()?;
     let request = claims.request.clone()?;
@@ -47,7 +51,7 @@ fn bound_caller<D>(
     now: u64,
 ) -> Result<String, CallerDelegationError>
 where
-    D: FnOnce() -> Result<[u8; 32], ProviderError>,
+    D: RequestDigest,
 {
     if claims.relay.is_some() || claims.scope != DelegationScope::PolicyCommands {
         return Err(CallerDelegationError::Kind);

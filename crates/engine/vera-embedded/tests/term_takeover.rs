@@ -185,11 +185,15 @@ async fn run_until(node: &EmbeddedNode, reached: u64) {
     }
 }
 
+trait RetryAttempt<Fut>: FnMut() -> Fut {}
+
+impl<F, Fut> RetryAttempt<Fut> for F where F: FnMut() -> Fut {}
+
 /// Retries `attempt` while it fails, for at most `patience`.
 async fn eventually<T, E, F, Fut>(patience: Duration, mut attempt: F) -> T
 where
     E: std::fmt::Debug,
-    F: FnMut() -> Fut,
+    F: RetryAttempt<Fut>,
     Fut: std::future::Future<Output = Result<T, E>>,
 {
     let deadline = Instant::now() + patience;

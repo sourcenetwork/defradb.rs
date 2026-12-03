@@ -11,10 +11,14 @@ pub async fn pause() {
         .await;
 }
 
+pub trait PollCheck<Fut>: FnMut() -> Fut {}
+
+impl<F, Fut> PollCheck<Fut> for F where F: FnMut() -> Fut {}
+
 /// Wait until `check` holds, failing with `what` after [`PATIENCE`].
 pub async fn eventually<F, Fut>(what: &str, check: F)
 where
-    F: FnMut() -> Fut,
+    F: PollCheck<Fut>,
     Fut: std::future::Future<Output = bool>,
 {
     eventually_within(what, PATIENCE, check).await;
@@ -25,7 +29,7 @@ where
 /// fails the wait on time.
 pub async fn eventually_within<F, Fut>(what: &str, patience: Duration, mut check: F)
 where
-    F: FnMut() -> Fut,
+    F: PollCheck<Fut>,
     Fut: std::future::Future<Output = bool>,
 {
     let polling = async {
@@ -46,7 +50,7 @@ where
 /// stops holding.
 pub async fn throughout<F, Fut>(what: &str, period: Duration, mut check: F)
 where
-    F: FnMut() -> Fut,
+    F: PollCheck<Fut>,
     Fut: std::future::Future<Output = bool>,
 {
     let end = Instant::now() + period;
@@ -61,7 +65,7 @@ where
 pub async fn steady<T, F, Fut>(what: &str, period: Duration, expected: T, mut read: F)
 where
     T: PartialEq + std::fmt::Debug,
-    F: FnMut() -> Fut,
+    F: PollCheck<Fut>,
     Fut: std::future::Future<Output = T>,
 {
     let end = Instant::now() + period;

@@ -36,6 +36,8 @@ where
         })
 }
 
+type OutcomeKept<T> = fn(&T) -> bool;
+
 impl<S> DbTransactionRegistry<S>
 where
     S: Store + 'static,
@@ -51,10 +53,9 @@ where
 
     /// As [`Self::gated`], but an outcome `kept` names left the transaction
     /// open and uncommitted, so the gate is not told it ended.
-    async fn gated_unless_kept<F, K>(&self, commit: F, kept: K) -> F::Output
+    async fn gated_unless_kept<F>(&self, commit: F, kept: OutcomeKept<F::Output>) -> F::Output
     where
         F: std::future::Future,
-        K: FnOnce(&F::Output) -> bool,
     {
         let Some(gate) = self.db.options().commit_gate.clone() else {
             return commit.await;

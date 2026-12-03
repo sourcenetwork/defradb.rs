@@ -6,6 +6,19 @@
 use datastore::multistore::GenesisReadAccess;
 use identity::Did;
 
+/// Reads the immutable genesis field identified by its name.
+pub trait ReadGenesisField<'value, Value: ?Sized + 'value>:
+    FnOnce(&str) -> Option<&'value Value>
+{
+}
+
+impl<'value, Value, Callback> ReadGenesisField<'value, Value> for Callback
+where
+    Value: ?Sized + 'value,
+    Callback: FnOnce(&str) -> Option<&'value Value> + ?Sized,
+{
+}
+
 /// The relation an initial reader is granted.
 pub const GENESIS_READER_RELATION: &str = "reader";
 
@@ -13,13 +26,13 @@ pub const GENESIS_READER_RELATION: &str = "reader";
 /// `immutable_field` returns a field's encoded value only when the genesis
 /// holds it as immutable; `receiver` is this node's DID. An address that is
 /// absent, mutable or not a CBOR string names nobody.
-pub fn genesis_reader<'a, F>(
+pub fn genesis_reader<'value, F>(
     access: Option<GenesisReadAccess>,
     immutable_field: F,
     receiver: Option<&Did>,
 ) -> Option<Did>
 where
-    F: FnOnce(&str) -> Option<&'a [u8]>,
+    F: ReadGenesisField<'value, [u8]>,
 {
     match access? {
         GenesisReadAccess::Public => Some(Did::wildcard()),
@@ -40,9 +53,9 @@ where
 /// document's addressed field only when the collection holds it immutable;
 /// an address that is not a DID (the wildcard included) names nobody
 /// (`isDid` in the same Lean file).
-pub fn creator_reader<'a, F>(access: Option<GenesisReadAccess>, address: F) -> Option<Did>
+pub fn creator_reader<'value, F>(access: Option<GenesisReadAccess>, address: F) -> Option<Did>
 where
-    F: FnOnce(&str) -> Option<&'a str>,
+    F: ReadGenesisField<'value, str>,
 {
     match access? {
         GenesisReadAccess::Public => Some(Did::wildcard()),

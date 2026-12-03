@@ -59,7 +59,7 @@ pub fn create_gate(
 ) -> Result<CreateGate, CreateGateError> {
     create_gate_of(
         version,
-        |field| match doc.get(field) {
+        |field: &str| match doc.get(field) {
             Some(NormalValue::String(value)) => Some(value.clone()),
             _ => None,
         },
@@ -99,8 +99,8 @@ pub fn create_gate_of(
         })?;
     let derived = query::derived_relationships::derived_relationships(
         version,
-        |binding| field(&binding.id_field.name),
-        |binding| {
+        |binding: &schema::PolicyBinding<'_>| field(&binding.id_field.name),
+        |binding: &schema::PolicyBinding<'_>| {
             resource
                 .get_relation(binding.policy_relation)
                 .and_then(|relation| match &relation.subject_restriction {
