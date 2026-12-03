@@ -66,6 +66,7 @@ pub struct AcpLightClientStatus {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ProviderError {
+    #[cfg(not(target_arch = "wasm32"))]
     #[error(transparent)]
     Client(#[from] crate::vera_rs::ClientError),
 
@@ -122,6 +123,7 @@ pub enum ProviderError {
     DelegationOutsideWindow(acp::DelegationWindow),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl ProviderError {
     pub(crate) fn client_error(&self) -> Option<&crate::vera_rs::ClientError> {
         match self {

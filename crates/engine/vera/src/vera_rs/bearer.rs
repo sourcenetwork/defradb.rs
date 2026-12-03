@@ -4,25 +4,31 @@
 //! whether the node acts under one it is given: the caller it names, for this
 //! node's worker and deployment, at the node's time.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(not(target_arch = "wasm32"))]
 use vera_crypto::jwt::DelegationScope;
 
 pub use vera_delegation::bearer::{
     caller_delegation, request_delegation, request_delegation_at, BearerError, RequestBinding,
     MAX_REQUEST_LIFETIME,
 };
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) use vera_delegation::bearer::{create_bearer_token, create_scoped_bearer_token};
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod key_types;
+#[cfg(not(target_arch = "wasm32"))]
 mod request;
+#[cfg(not(target_arch = "wasm32"))]
 mod window;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) use request::caller_of_request_delegation;
 
 /// The `did:key` of `key` from its compressed or its uncompressed encoding.
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 pub(super) fn did_from_signing_key(
     key: &vera_client::Secp256k1SigningKey,
     compressed: bool,
@@ -31,9 +37,11 @@ pub(super) fn did_from_signing_key(
 }
 
 /// The token type vera.rs gives a delegation.
+#[cfg(not(target_arch = "wasm32"))]
 const DELEGATION_TYPE: &str = "vera-delegation-v1+jwt";
 
 /// Whether `token` declares itself a vera.rs delegation. Nothing is verified.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn is_delegation(token: &str) -> bool {
     use base64::Engine;
 
@@ -56,6 +64,7 @@ pub(super) fn is_delegation(token: &str) -> bool {
 /// The DID that signed the delegation `token`, in DefraDB's spelling, when
 /// vera.rs would act under it now for `worker` on `deployment_id`: a current
 /// delegation for policy commands and nothing narrower or wider.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn caller_of_delegation(
     token: &str,
     worker: &str,
@@ -83,6 +92,7 @@ pub(super) fn caller_of_delegation(
 /// at `now`. A delegation for another worker or deployment is refused as
 /// such whatever its times; one for this worker that does not hold at `now`
 /// is refused with the window it holds in.
+#[cfg(not(target_arch = "wasm32"))]
 fn authorize_at(
     claims: &vera_crypto::jwt::JwtClaims,
     worker: &str,
@@ -118,7 +128,7 @@ pub enum CallerDelegationError {
     Command(String),
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod caller_tests {
     use vera_delegation::bearer::create_scoped_bearer_token_at;
 

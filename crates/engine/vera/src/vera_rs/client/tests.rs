@@ -87,6 +87,26 @@ async fn rpc_enforces_declared_and_streamed_byte_limits() {
 }
 
 #[nuclei::test]
+async fn http_status_retains_its_typed_cause_and_is_retryable() {
+    let (client, task) = server(
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+    )
+    .await;
+    let error = client
+        .rpc::<Value>("test", json!([]), 4096)
+        .await
+        .unwrap_err();
+    let cause = error.client_error().expect("client cause");
+    assert!(matches!(
+        cause,
+        ClientError::Http(error)
+            if error.status() == Some(net::http::StatusCode::SERVICE_UNAVAILABLE)
+    ));
+    assert!(cause.retryable());
+    task.join().await.unwrap();
+}
+
+#[nuclei::test]
 async fn submission_id_must_match_locally_signed_bytes() {
     let signer = vera_client::BlsSigner::random(9001).unwrap();
     let wire = signer

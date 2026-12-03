@@ -16,4 +16,5 @@ pub use provider::{
 };
 pub use tuning::AcpTuning;
 pub use vera_delegation::{PolicyAction, PolicyCommand, PolicySubject};
+#[cfg(not(target_arch = "wasm32"))]
 pub use vera_rs::VeraRsProvider;
