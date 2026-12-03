@@ -10,7 +10,7 @@
 
 use async_trait::async_trait;
 use query::error::{QueryError, Result as QueryResult};
-use query::fetcher::CollectionProvider;
+use query::fetcher::{CollectionProvider, ViewStamp};
 use schema::{CollectionVersion, PolicyDescription};
 use std::sync::Arc;
 use storage::corekv::{Key, Store};
@@ -188,6 +188,14 @@ impl<S: Store + 'static> CollectionProvider for TxnCollectionProvider<S> {
         Ok(self.db.query_schema(name))
     }
 
+    /// The transaction's own stamp and the committed epoch: the view reads
+    /// the transaction's snapshot and writes, its pin, and the committed
+    /// collections a writable transaction falls back to.
+    fn view_stamp(&self) -> Option<ViewStamp> {
+        let txn = self.shared_txn.upgrade()?;
+        Some(ViewStamp::new(txn.view_stamp()?, self.db.schema_epoch()))
+    }
+
     async fn list_collections(&self) -> QueryResult<Vec<String>> {
         let txn = self.txn()?;
         let mut names: rapidhash::RapidHashSet<String> =
@@ -274,3 +282,7 @@ impl<S: Store + 'static> CollectionProvider for TxnCollectionProvider<S> {
 fn snapshot_error(error: impl std::fmt::Display) -> QueryError {
     QueryError::execution(error.to_string())
 }
+
+#[cfg(test)]
+#[path = "provider_view_stamp_tests.rs"]
+mod view_stamp_tests;

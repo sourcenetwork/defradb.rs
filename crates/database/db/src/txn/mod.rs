@@ -442,6 +442,17 @@ impl<S: Store> DbTxn<S> {
         self.txn.as_ref().map(|t| t.id()).ok_or(Error::TxnNotActive)
     }
 
+    /// What this transaction's view of the collections depends on, besides
+    /// the committed collections: which transaction it is, the changes its
+    /// catalog took, and the writes it made to the keys collections are read
+    /// from. While all three are unchanged, so is every collection the
+    /// transaction reads. `None` once it has been committed or discarded.
+    pub fn view_stamp(&self) -> Option<[u64; 3]> {
+        let writes = self.txn.as_ref()?.catalog_writes();
+        let (serial, generation) = self.catalog.stamp();
+        Some([serial, generation, writes])
+    }
+
     /// Check if this is a read-only transaction.
     ///
     /// Returns an error if the transaction has been committed or discarded.

@@ -30,13 +30,11 @@ use std::sync::Arc;
 use datastore::NamespaceView;
 use serde::{Deserialize, Serialize};
 use storage::corekv::{IterOptions, OnCommit, Store};
+use storage::keys::systemstore::REINDEX_OWED_PREFIX as OWED_PREFIX;
 
 use crate::collection::epoch::EpochedCollections;
 use crate::error::{Error, Result};
 use crate::DB;
-
-/// Start of every owed-reindex key in the system store; the collection ID follows.
-const OWED_PREFIX: &[u8] = b"/reindex/owed/";
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct OwedReindex {
