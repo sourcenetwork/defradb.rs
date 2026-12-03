@@ -105,13 +105,12 @@
 \* crates/entry-points/defra-node/src/request_path.rs RequestPath::execute,
 \* RequestPath::admitted; crates/foundation/edge/src/handle.rs Edge::spawn,
 \* Edge::spawn_continuation;
-\* crates/entry-points/defra-node/src/ops/http_ops.rs HttpNodeOps::import;
+\* crates/database/db/src/client/db_client.rs DbClient::import_backup;
 \* crates/surfaces/http/src/handlers/backup.rs import;
 \* crates/surfaces/http/src/request_path.rs Server;
 \* crates/surfaces/http/src/pool_layer.rs runs_on_pool, ON_EDGE;
 \* crates/entry-points/cli/src/commands/start/server_query.rs
 \* setup_query_runner (with_default_identity);
-\* crates/entry-points/cli/src/backup_adapter.rs BackupAdapter::import;
 \* crates/entry-points/ffi/src/backup/import.rs defra_backup_import, FfiHost.
 EXTENDS Naturals, Sequences, FiniteSets
 

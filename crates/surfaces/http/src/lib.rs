@@ -66,11 +66,11 @@
 //! ## Storage
 //! - `GET /api/v1/storage/stats` - Logical storage usage (Rust only)
 //!
-//! ## Backup (requires BackupOperations)
+//! ## Backup (requires the node's `db::Client`)
 //! - `POST /api/v1/backup/export` - Export database
 //! - `POST /api/v1/backup/import` - Import database
 //!
-//! ## Views (requires ViewOperations)
+//! ## Views (requires the node's `db::Client`)
 //! - `POST /api/v1/view` - Add a view
 //! - `POST /api/v1/view/refresh` - Refresh views
 //! - `POST /api/v1/views/gc` - Downsample history GC (Rust only)
@@ -159,8 +159,8 @@ pub use router::{
     create_router, create_router_with_rest, create_router_with_state, AppState, AppStateBuilder,
 };
 pub use router::{
-    BackupOperations, BlockOperations, DocumentAcpOperations, IndexFieldInfo, IndexInfo,
-    IndexOperations, NacStatus, NodeAcpOperations, NodePermission, PermissionCheck, ViewOperations,
+    IndexFieldInfo, IndexInfo, IndexOperations, NacStatus, NodeAcpOperations, NodePermission,
+    PermissionCheck,
 };
 #[cfg(feature = "server")]
 pub use server::{
@@ -171,9 +171,8 @@ pub use tls::TlsConfig;
 
 #[cfg(any(test, feature = "test-utils"))]
 pub use mock::{
-    FailingMockBackupOperations, FailingMockExecutor, FailingMockIndexOperations,
-    FailingMockNodeAcpOperations, FailingMockP2POperations, FailingMockRestOperations,
-    MockBackupOperations, MockBlockOperations, MockCollectionManagementOperations,
-    MockDocumentAcpOperations, MockEncryptedIndexOperations, MockIndexOperations,
-    MockNodeAcpOperations, MockP2POperations, MockQueryExecutor, MockRestOperations,
+    FailingMockExecutor, FailingMockIndexOperations, FailingMockNodeAcpOperations,
+    FailingMockP2POperations, FailingMockRestOperations, MockCall, MockClient,
+    MockCollectionManagementOperations, MockIndexOperations, MockNodeAcpOperations,
+    MockP2POperations, MockQueryExecutor, MockRestOperations,
 };

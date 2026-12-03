@@ -142,7 +142,7 @@ pub(crate) struct MiddlewareIdentity(pub Option<Did>);
 /// checks it.
 pub(crate) fn caller_from_headers(
     headers: &axum::http::HeaderMap,
-    delegations: Option<&dyn crate::router::DocumentAcpOperations>,
+    delegations: Option<&dyn db::Client>,
 ) -> Result<Option<acp::AuthenticatedCaller>, IdentityExtractionError> {
     let delegated = delegations.and_then(|acp| {
         let token = headers.get(AUTHORIZATION)?.to_str().ok()?;

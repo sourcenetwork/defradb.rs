@@ -36,7 +36,7 @@
 \*     the all-or-nothing create; crates/database/db/src/txn/registry/views.rs
 \*     DbTransactionRegistry::add_view_in_txn the same inside a transaction
 \*   crates/entry-points/defra-node/src/db_impls.rs DbSchemaOps::add_view and
-\*     crates/entry-points/cli/src/view_adapter.rs ViewAdapter::add_view, the
+\*     crates/database/db/src/client/db_client.rs DbClient::add_view, the
 \*     two ways in, which only forward to the core
 EXTENDS Naturals, FiniteSets, Sequences
 

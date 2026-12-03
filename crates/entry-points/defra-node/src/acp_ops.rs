@@ -62,16 +62,6 @@ pub(crate) trait AcpOps: Send + Sync {
         applied(self, context, identity, relationship, delete).await
     }
 
-    #[cfg(feature = "http")]
-    async fn check_doc_access(
-        &self,
-        context: &RequestContext,
-        actor: &identity::Did,
-        permission: acp::DocumentPermission,
-        policy_id: &str,
-        resource_name: &str,
-        doc_id: &str,
-    ) -> Result<bool>;
     async fn add_dac_actor_relationship(
         &self,
         context: &RequestContext,
@@ -280,22 +270,6 @@ where
         Ok(self
             .relationships
             .change_as(context, identity, relationship, delete)
-            .await?)
-    }
-
-    #[cfg(feature = "http")]
-    async fn check_doc_access(
-        &self,
-        context: &RequestContext,
-        actor: &identity::Did,
-        permission: acp::DocumentPermission,
-        policy_id: &str,
-        resource_name: &str,
-        doc_id: &str,
-    ) -> Result<bool> {
-        Ok(self
-            .relationships
-            .check_doc_access_as(context, actor, permission, policy_id, resource_name, doc_id)
             .await?)
     }
 

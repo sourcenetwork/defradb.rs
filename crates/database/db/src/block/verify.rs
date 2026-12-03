@@ -87,10 +87,31 @@ pub async fn authorized_signed_block_bytes_as<S: Store>(
         .new_txn(true)
         .await
         .map_err(|e| format!("failed to create transaction: {}", e))?;
-    let (_, _, block_bytes, signature_bytes) = load_authorized_block_signature(
+    authorized_signed_block_bytes_in_txn_as(
+        context,
         database,
         document_acp,
         &txn,
+        cid_str,
+        caller_identity,
+    )
+    .await
+}
+
+/// [`authorized_signed_block_bytes_as`] at `txn`'s view: a block the
+/// transaction wrote and has not committed is found, with the same checks.
+pub async fn authorized_signed_block_bytes_in_txn_as<S: Store>(
+    context: &RequestContext,
+    database: &Arc<DB<S>>,
+    document_acp: &dyn acp::DocumentACP,
+    txn: &DbTxn<S>,
+    cid_str: &str,
+    caller_identity: &acp::Identity,
+) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let (_, _, block_bytes, signature_bytes) = load_authorized_block_signature(
+        database,
+        document_acp,
+        txn,
         cid_str,
         caller_identity,
         context.dac_bypass(),

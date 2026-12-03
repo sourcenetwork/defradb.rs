@@ -34,8 +34,9 @@ use crate::error::pool_failure;
 
 /// The route prefixes, under each API prefix (`go_paths::API_PREFIXES`),
 /// whose requests run on the pool.
-pub const ON_POOL: [&str; 10] = [
+pub const ON_POOL: [&str; 11] = [
     "/collections",
+    "/encrypted-indexes",
     "/backup",
     "/views",
     "/view",
@@ -190,6 +191,7 @@ mod tests {
             "/api/v0/collections/{name}/indexes",
             "/api/v0/backup/export",
             "/api/v0/view/refresh",
+            "/api/v0/encrypted-indexes",
             "/api/v0/acp/node/status",
             "/api/v0/schema",
             "/api/v0/purge",
