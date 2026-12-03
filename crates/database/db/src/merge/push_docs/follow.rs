@@ -11,8 +11,9 @@ use storage::corekv::{Reader, Store};
 use crate::collection::Collection;
 use crate::database::DB;
 
+/// Could not determine whether a document follows a replication filter.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum FollowError {
+pub enum FollowError {
     #[error("failed to load the parent collection of chunk collection '{chunks}': {source}")]
     ParentCollection {
         chunks: String,
@@ -26,7 +27,7 @@ pub(crate) enum FollowError {
     #[error("failed to decode document {doc_short_id} for replication filter: {source}")]
     Decode {
         doc_short_id: u64,
-        source: document::Error,
+        source: crdt::Error,
     },
     #[error("failed to look up parent {parent_id} of a chunk: {source}")]
     ParentLookup {
@@ -211,7 +212,7 @@ where
     };
     let map = doc.to_map().map_err(|source| FollowError::Decode {
         doc_short_id,
-        source,
+        source: source.into(),
     })?;
     Ok(Some(serde_json::Value::Object(map.into_iter().collect())))
 }

@@ -7,8 +7,9 @@ use datastore::multistore::GenesisReadAccess;
 use identity::Did;
 
 /// Reads the immutable genesis field identified by its name.
-pub trait ReadGenesisField<'value, Value: ?Sized + 'value>:
-    FnOnce(&str) -> Option<&'value Value>
+pub trait ReadGenesisField<'value, Value>: FnOnce(&str) -> Option<&'value Value>
+where
+    Value: ?Sized + 'value,
 {
 }
 

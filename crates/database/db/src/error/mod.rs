@@ -278,6 +278,23 @@ pub enum Error {
         source: std::string::FromUtf8Error,
     },
 
+    #[error("{context}: {source}")]
+    ReplicationRetryTransport {
+        context: String,
+        #[source]
+        source: p2p::Error,
+    },
+
+    #[error("{0}")]
+    ReplicationRetryFilter(#[source] Box<crate::merge::push_docs::FollowError>),
+
+    #[error("{source} (parent {parent} of chunk {chunk})")]
+    ReplicationRetryParent {
+        parent: String,
+        chunk: String,
+        source: Box<Error>,
+    },
+
     #[error("query error: {0}")]
     Query(#[from] query::error::QueryError),
 

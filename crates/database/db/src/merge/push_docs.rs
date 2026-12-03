@@ -15,6 +15,7 @@ mod selected;
 mod selection;
 mod stop;
 
+pub use follow::FollowError;
 pub use stop::{SelectedPushStop, StopOnDrop};
 
 use crate::database::DB;
@@ -1071,32 +1072,23 @@ where
     S: Store + 'static,
     T: P2PTransport,
 {
-    let network = db.network().map_err(|error| error.to_string())?;
+    let network = db.network()?;
     let local_peer_id = transport.local_peer_id().to_string();
     let doc_short_id = {
-        let txn = db
-            .new_txn(true)
-            .await
-            .map_err(|e| format!("failed to create identity transaction: {}", e))?;
-        let systemstore = txn
-            .systemstore()
-            .map_err(|e| format!("failed to get systemstore: {}", e))?;
-        match crate::docid::map::get_doc_ref(&systemstore, doc_id)
-            .await
-            .map_err(|e| format!("doc-ID mapping lookup failed: {}", e))?
-        {
+        let txn = db.new_txn(true).await?;
+        let systemstore = txn.systemstore()?;
+        match crate::docid::map::get_doc_ref(&systemstore, doc_id).await? {
             Some(doc_ref) => doc_ref.doc_short_id,
             None => {
-                return Ok(
-                    crate::merge::push_docs_common::complete_document_retry_if_absent(
-                        db,
-                        peer_id.as_str(),
-                        doc_id,
-                        collection_id,
-                        marker_generation,
-                    )
-                    .await?,
-                );
+                return crate::merge::push_docs_common::complete_document_retry_if_absent(
+                    db,
+                    peer_id.as_str(),
+                    doc_id,
+                    collection_id,
+                    marker_generation,
+                )
+                .await
+                .map_err(crate::Error::from);
             }
         }
     };
@@ -1132,28 +1124,21 @@ where
             )
             .await
             .map(drop)
-            .map_err(|error| format!("failed to clear retry marker of {doc_id}: {error}"));
+            .map_err(crate::Error::from);
     }
     let collection = db
-        .find_collection_by_id(collection_id)
-        .map_err(|e| format!("failed to get collection: {}", e))?
-        .ok_or_else(|| format!("collection '{}' not found", collection_id))?;
-    let deciding = follow::Deciding::of(db, &collection).map_err(|e| e.to_string())?;
+        .find_collection_by_id(collection_id)?
+        .ok_or_else(|| crate::Error::CollectionNotFound(collection_id.to_owned()))?;
+    let deciding = follow::Deciding::of(db, &collection)
+        .map_err(|source| crate::Error::ReplicationRetryFilter(Box::new(source)))?;
     let decision = {
-        let txn = db
-            .new_txn(true)
-            .await
-            .map_err(|e| format!("failed to create filter transaction: {}", e))?;
-        let datastore = txn
-            .datastore()
-            .map_err(|e| format!("failed to get datastore: {}", e))?;
-        let systemstore = txn
-            .systemstore()
-            .map_err(|e| format!("failed to get systemstore: {}", e))?;
+        let txn = db.new_txn(true).await?;
+        let datastore = txn.datastore()?;
+        let systemstore = txn.systemstore()?;
         follow::ReplicaFilter::new(&datastore, &systemstore, matcher, replicator)
             .decide(&collection, &deciding, doc_short_id)
             .await
-            .map_err(|e| e.to_string())?
+            .map_err(|source| crate::Error::ReplicationRetryFilter(Box::new(source)))?
     };
     let heads = RetryHeads {
         transport,
@@ -1184,7 +1169,7 @@ where
                 )
                 .await
                 .map(drop)
-                .map_err(|error| format!("failed to clear filtered retry marker: {error}"));
+                .map_err(crate::Error::from);
         }
         follow::Decision::TakeWithParent(parent) => {
             let parent_collection = deciding
@@ -1199,7 +1184,12 @@ where
                 &parent,
             )
             .await
-            .map_err(|error| format!("{error} (parent {} of chunk {doc_id})", parent.doc_id))?;
+            // Keep the transport prefix first so the retry sweep recognizes it.
+            .map_err(|source| crate::Error::ReplicationRetryParent {
+                parent: parent.doc_id.clone(),
+                chunk: doc_id.to_owned(),
+                source: Box::new(source),
+            })?;
             if !sent {
                 // Its parent has no head to send, so the chunk would arrive alone.
                 tracing::warn!(
@@ -1220,7 +1210,7 @@ where
                     )
                     .await
                     .map(drop)
-                    .map_err(|error| format!("failed to clear chunk retry marker: {error}"));
+                    .map_err(crate::Error::from);
             }
         }
     }
@@ -1249,7 +1239,7 @@ async fn send_parent_first<S, T>(
     local_peer_id: &str,
     parent_collection: &crate::collection::Collection,
     parent: &follow::ParentRef,
-) -> Result<bool, String>
+) -> crate::Result<bool>
 where
     S: Store + 'static,
     T: P2PTransport,
@@ -1273,7 +1263,6 @@ where
         local_peer_id,
     )
     .await;
-    // The context goes last, so a transport failure keeps its prefix.
     let sent = heads
         .send(
             &parent.doc_id,
@@ -1294,8 +1283,7 @@ where
             false,
             &sent,
         )
-        .await
-        .map_err(|error| format!("failed to record parent {}: {error}", parent.doc_id))?;
+        .await?;
     Ok(true)
 }
 
@@ -1328,18 +1316,12 @@ where
         doc_short_id: u64,
         collection_id: &str,
         creator: &str,
-    ) -> Result<SentHeads, String> {
+    ) -> crate::Result<SentHeads> {
         let (transport, db, peer_id) = (self.transport, self.db, self.peer_id);
         let headstore = storage::stores::Headstore::new(db.store().clone());
-        let head_txn = headstore
-            .new_txn(true)
-            .await
-            .map_err(|e| format!("headstore txn: {}", e))?;
+        let head_txn = headstore.new_txn(true).await?;
         let blockstore_view = storage::stores::Blockstore::new(db.store().clone(), true);
-        let block_txn = blockstore_view
-            .new_txn(true)
-            .await
-            .map_err(|e| format!("blockstore txn: {}", e))?;
+        let block_txn = blockstore_view.new_txn(true).await?;
         let mut attempted_heads =
             load_latest_composite_head_cids(&*head_txn, &*block_txn, doc_short_id).await;
         attempted_heads.sort_unstable();
@@ -1360,11 +1342,14 @@ where
                 creator.to_string(),
                 block_data,
             );
-            if p2p::signing::sign_with_transport(transport, &mut request).is_err() {
-                return Err(crate::Error::Other(format!(
-                    "failed to sign replay block after {successful_blocks} successful block(s)"
-                )));
-            }
+            p2p::signing::sign_with_transport(transport, &mut request).map_err(|source| {
+                crate::Error::ReplicationRetryTransport {
+                    context: format!(
+                        "failed to sign replay block after {successful_blocks} successful block(s)"
+                    ),
+                    source,
+                }
+            })?;
             if super::push_docs_replay::remaining_retry_after(&db.peerstore(), peer_id)
                 .await?
                 .is_some()
@@ -1401,9 +1386,10 @@ where
                     } else {
                         "replay push failed"
                     };
-                    return Err(crate::Error::Other(format!(
-                        "{prefix} after {successful_blocks} successful block(s): {error}"
-                    )));
+                    return Err(crate::Error::ReplicationRetryTransport {
+                        context: format!("{prefix} after {successful_blocks} successful block(s)"),
+                        source: error,
+                    });
                 }
             }
         }
@@ -1428,27 +1414,22 @@ where
     S: Store + 'static,
     T: P2PTransport,
 {
-    let network = db.network().map_err(|error| error.to_string())?;
+    let network = db.network()?;
     let creator = transport.local_peer_id().to_string();
-    let txn = db
-        .new_txn(true)
-        .await
-        .map_err(|error| format!("collection retry txn: {error}"))?;
-    let systemstore = txn.systemstore().map_err(|error| error.to_string())?;
-    let headstore = txn.headstore().map_err(|error| error.to_string())?;
-    let block_txn = txn.blockstore().map_err(|error| error.to_string())?;
+    let txn = db.new_txn(true).await?;
+    let systemstore = txn.systemstore()?;
+    let headstore = txn.headstore()?;
+    let block_txn = txn.blockstore()?;
     let short_id =
         crate::collection::require_persisted_collection_short_id(&systemstore, collection_id)
-            .await
-            .map_err(|error| format!("collection retry short id: {error}"))?;
+            .await?;
     let mut heads =
         crate::merge::push_docs_common::load_collection_head_cids(&headstore, short_id).await?;
     heads.sort_unstable();
     for cid in heads.iter().copied() {
         let block_data = block_txn
             .get(&cid.to_bytes())
-            .await
-            .map_err(|error| format!("collection head read: {error}"))?
+            .await?
             .ok_or_else(|| format!("current collection head {cid} is missing"))?;
         let _car_grant = car_authority
             .register(peer_id.clone(), cid)
@@ -1460,11 +1441,12 @@ where
             creator.clone(),
             block_data,
         );
-        if p2p::signing::sign_with_transport(transport, &mut request).is_err() {
-            return Err(crate::Error::Other(format!(
-                "failed to sign current collection head {cid}"
-            )));
-        }
+        p2p::signing::sign_with_transport(transport, &mut request).map_err(|source| {
+            crate::Error::ReplicationRetryTransport {
+                context: format!("failed to sign current collection head {cid}"),
+                source,
+            }
+        })?;
         if super::push_docs_replay::remaining_retry_after(&db.peerstore(), peer_id)
             .await?
             .is_some()
@@ -1487,24 +1469,24 @@ where
                 )));
             }
             Ok(_) => {}
-            Err(error) => {
-                return Err(crate::Error::Other(format!(
-                    "collection head {cid} push failed: {error}"
-                )))
+            Err(source) => {
+                return Err(crate::Error::ReplicationRetryTransport {
+                    context: format!("collection head {cid} push failed"),
+                    source,
+                });
             }
         }
     }
     drop(txn);
-    Ok(
-        crate::merge::push_docs_common::complete_collection_retry_if_current(
-            db,
-            peer_id.as_str(),
-            collection_id,
-            &heads,
-            marker_generation,
-        )
-        .await?,
+    crate::merge::push_docs_common::complete_collection_retry_if_current(
+        db,
+        peer_id.as_str(),
+        collection_id,
+        &heads,
+        marker_generation,
     )
+    .await
+    .map_err(crate::Error::from)
 }
 
 #[cfg(test)]
