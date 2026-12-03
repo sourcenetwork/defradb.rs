@@ -172,6 +172,14 @@ where
     }
 }
 
+// Preserve the node's established relationship error categories.
+fn relationship_error(error: db::Error) -> Error {
+    match error {
+        db::Error::DocAcp(source) => (*source).into(),
+        other => other.into(),
+    }
+}
+
 #[async_trait::async_trait]
 impl<S> AcpOps for DbAcpOps<S>
 where
@@ -183,10 +191,10 @@ where
         identity: &str,
         relationship: transactional::Relationship<'_>,
     ) -> Result<bool> {
-        Ok(self
-            .relationships
+        self.relationships
             .observe_as(context, identity, relationship)
-            .await?)
+            .await
+            .map_err(relationship_error)
     }
 
     async fn list_dac_relationships(
@@ -196,10 +204,10 @@ where
         collection: &str,
         doc_id: &str,
     ) -> Result<Vec<acp::DocumentRelationship>> {
-        Ok(self
-            .relationships
+        self.relationships
             .list_as(context, identity, collection, doc_id)
-            .await?)
+            .await
+            .map_err(relationship_error)
     }
 
     async fn change_nac_source_for_in_txn(
@@ -274,10 +282,10 @@ where
         relationship: transactional::Relationship<'_>,
         delete: bool,
     ) -> Result<transactional::RelationshipChange> {
-        Ok(self
-            .relationships
+        self.relationships
             .change_for_in_txn(transaction_context, actor_context, relationship, delete)
-            .await?)
+            .await
+            .map_err(relationship_error)
     }
 
     async fn change_dac_actor_relationship(
@@ -287,10 +295,10 @@ where
         relationship: transactional::Relationship<'_>,
         delete: bool,
     ) -> Result<transactional::RelationshipChange> {
-        Ok(self
-            .relationships
+        self.relationships
             .change_as(context, identity, relationship, delete)
-            .await?)
+            .await
+            .map_err(relationship_error)
     }
 
     #[cfg(feature = "http")]
@@ -303,10 +311,10 @@ where
         resource_name: &str,
         doc_id: &str,
     ) -> Result<bool> {
-        Ok(self
-            .relationships
+        self.relationships
             .check_doc_access_as(context, actor, permission, policy_id, resource_name, doc_id)
-            .await?)
+            .await
+            .map_err(relationship_error)
     }
 
     async fn add_dac_actor_relationship(
@@ -324,10 +332,10 @@ where
             relation,
             target,
         };
-        Ok(self
-            .relationships
+        self.relationships
             .add_as(context, identity, relationship)
-            .await?)
+            .await
+            .map_err(relationship_error)
     }
 
     async fn delete_dac_actor_relationship(
@@ -345,9 +353,9 @@ where
             relation,
             target,
         };
-        Ok(self
-            .relationships
+        self.relationships
             .delete_as(context, identity, relationship)
-            .await?)
+            .await
+            .map_err(relationship_error)
     }
 }

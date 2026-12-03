@@ -406,7 +406,7 @@ where
     /// Starts the deferred index drain on the database's pool: everything
     /// owed at open first, then each request, and a sweep on a fixed deadline.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn start_deferred_index_task(self: Arc<Self>) -> workers::Background {
+    pub fn start_deferred_index_task(self: Arc<Self>) -> crate::Background {
         let pool = self.pool().cloned();
         workers::spawn_background(pool.as_ref(), "db::deferred_index", move || async move {
             let every = self.options().deferred_index_sweep();
@@ -434,5 +434,6 @@ where
                 }
             }
         })
+        .into()
     }
 }

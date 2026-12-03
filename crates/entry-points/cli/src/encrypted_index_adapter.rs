@@ -47,8 +47,8 @@ fn equality(collection: &str, field_name: &str) -> EncryptedIndexInfo {
     }
 }
 
-fn text(error: db::EncryptedIndexError) -> String {
-    error.to_string()
+fn encrypted_index_error(error: db::Error) -> defra_http::HttpError {
+    defra_http::HttpError::EncryptedIndex(Arc::new(error))
 }
 
 #[async_trait]
@@ -68,50 +68,17 @@ where
         collection: &str,
         field_name: &str,
     ) -> defra_http::Result<EncryptedIndexInfo> {
-        self.add_encrypted_index_message(collection, field_name)
+        self.registry
+            .add_encrypted_index_as(&self.context(), collection, field_name)
             .await
-            .map_err(defra_http::HttpError::Operation)
+            .map_err(encrypted_index_error)?;
+        Ok(equality(collection, field_name))
     }
 
     async fn list_encrypted_indexes(
         &self,
         collection: Option<&str>,
     ) -> defra_http::Result<Vec<EncryptedIndexInfo>> {
-        self.list_encrypted_indexes_message(collection)
-            .await
-            .map_err(defra_http::HttpError::Operation)
-    }
-
-    async fn delete_encrypted_index(
-        &self,
-        collection: &str,
-        field_name: &str,
-    ) -> defra_http::Result<()> {
-        self.delete_encrypted_index_message(collection, field_name)
-            .await
-            .map_err(defra_http::HttpError::Operation)
-    }
-}
-impl<S> EncryptedIndexAdapter<S>
-where
-    S: Store + 'static,
-{
-    async fn add_encrypted_index_message(
-        &self,
-        collection: &str,
-        field_name: &str,
-    ) -> Result<EncryptedIndexInfo, String> {
-        self.registry
-            .add_encrypted_index_as(&self.context(), collection, field_name)
-            .await
-            .map_err(text)?;
-        Ok(equality(collection, field_name))
-    }
-
-    async fn list_encrypted_indexes_message(
-        &self,
-        collection: Option<&str>,
-    ) -> Result<Vec<EncryptedIndexInfo>, String> {
         let context = self.context();
         match collection {
             Some(name) => {
@@ -119,7 +86,7 @@ where
                     .registry
                     .encrypted_indexes_as(&context, name)
                     .await
-                    .map_err(text)?;
+                    .map_err(encrypted_index_error)?;
                 Ok(fields.iter().map(|field| equality(name, field)).collect())
             }
             None => {
@@ -127,7 +94,7 @@ where
                     .registry
                     .all_encrypted_indexes_as(&context)
                     .await
-                    .map_err(text)?;
+                    .map_err(encrypted_index_error)?;
                 Ok(all
                     .iter()
                     .flat_map(|(name, fields)| {
@@ -138,14 +105,14 @@ where
         }
     }
 
-    async fn delete_encrypted_index_message(
+    async fn delete_encrypted_index(
         &self,
         collection: &str,
         field_name: &str,
-    ) -> Result<(), String> {
+    ) -> defra_http::Result<()> {
         self.registry
             .delete_encrypted_index_as(&self.context(), collection, field_name)
             .await
-            .map_err(text)
+            .map_err(encrypted_index_error)
     }
 }

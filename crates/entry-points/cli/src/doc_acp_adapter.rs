@@ -68,8 +68,11 @@ fn relationship<'a>(
     }
 }
 
-fn http_error(error: db::DocAcpError) -> defra_http::HttpError {
-    defra_http::HttpError::DocumentAcp(Arc::new(error))
+fn http_error(error: db::Error) -> defra_http::HttpError {
+    match error {
+        db::Error::DocAcp(source) => defra_http::HttpError::DocumentAcp(Arc::from(source)),
+        other => other.into(),
+    }
 }
 
 #[async_trait]

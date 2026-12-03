@@ -29,7 +29,7 @@ pub enum HttpError {
     #[error("{0}")]
     DocumentAcp(#[source] std::sync::Arc<db::DocAcpError>),
     #[error("{0}")]
-    EncryptedIndex(#[source] std::sync::Arc<db::EncryptedIndexError>),
+    EncryptedIndex(#[source] std::sync::Arc<DbError>),
     #[error("{0}")]
     InternalOperation(#[source] Box<HttpError>),
     #[error("{}", .0.caller_message())]

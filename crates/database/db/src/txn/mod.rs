@@ -117,7 +117,7 @@ impl OwedAcpRegistration {
                         }
                         continue;
                     }
-                    if let Some(object) = crate::collection::acp::collection_to_register(
+                    if let Some(object) = crate::collection::acp::collection_to_register_acp(
                         acp.as_ref(),
                         Some(&creator),
                         schema,
@@ -131,7 +131,10 @@ impl OwedAcpRegistration {
                 }
                 acp.register_objects(&creator, &owed)
                     .await
-                    .map_err(|failure| failure.error)
+                    .map_err(|error| match error {
+                        acp::Error::Registration(failure) => failure.error,
+                        other => other,
+                    })
             },
         )
         .await

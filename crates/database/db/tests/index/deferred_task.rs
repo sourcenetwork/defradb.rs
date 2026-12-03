@@ -52,7 +52,7 @@ async fn quiet() {
 
 struct Node {
     db: Arc<DB<RegolithStore>>,
-    task: workers::Background,
+    task: db::Background,
     short_id: u32,
     by_count: u32,
     by_other: u32,

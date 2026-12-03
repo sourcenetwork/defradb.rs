@@ -205,7 +205,7 @@ pub(crate) async fn register_collection_if_needed_acp(
 ) -> acp::Result<()> {
     let (Some(did), Some(object)) = (
         identity,
-        collection_to_register(acp, identity, collection).await?,
+        collection_to_register_acp(acp, identity, collection).await?,
     ) else {
         return Ok(());
     };
@@ -218,6 +218,16 @@ pub(crate) async fn register_collection_if_needed_acp(
 /// the collection is not branchable, has no policy, has no identity to own
 /// it, or is registered to `identity` already; refused when another owns it.
 pub async fn collection_to_register<'a>(
+    acp: &dyn DocumentACP,
+    identity: Option<&Did>,
+    collection: &'a CollectionVersion,
+) -> crate::Result<Option<acp::AcpObject<'a>>> {
+    collection_to_register_acp(acp, identity, collection)
+        .await
+        .map_err(crate::Error::DocumentAcp)
+}
+
+pub(crate) async fn collection_to_register_acp<'a>(
     acp: &dyn DocumentACP,
     identity: Option<&Did>,
     collection: &'a CollectionVersion,

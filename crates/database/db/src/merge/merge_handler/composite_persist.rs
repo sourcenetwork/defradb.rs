@@ -267,7 +267,7 @@ where
                             state.genesis_reader.as_ref(),
                         )
                         .await
-                        .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
+                        .map_err(MergeError::SignedGenesisRegistration)?;
                     }
                 }
                 self.record_replica(systemstore, context, collection.schema())

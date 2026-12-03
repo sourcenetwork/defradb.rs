@@ -102,8 +102,8 @@ pub enum Error {
     #[error(transparent)]
     View(#[from] db::ViewError),
     /// An encrypted index operation was refused.
-    #[error(transparent)]
-    EncryptedIndex(#[from] db::EncryptedIndexError),
+    #[error("{0}")]
+    EncryptedIndex(#[source] db::Error),
     /// A backup export, a backup import or a store dump failed.
     #[error("{0}")]
     Backup(#[source] db::Error),
