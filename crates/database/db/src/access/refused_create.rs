@@ -151,6 +151,21 @@ where
         };
         for registration in refused {
             let object = registration.doc_id.clone();
+            // Another submission of the same create may have been registered
+            // while this refusal was recorded: a create the provider holds
+            // keeps its row.
+            match gate.refused_create_landed(&registration).await {
+                Ok(true) => {
+                    gate.owed_changed();
+                    continue;
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(%error, %object, "Could not confirm refused ACP create");
+                    complete = false;
+                    continue;
+                }
+            }
             match database.purge_refused_create(registration).await {
                 Ok(()) => gate.owed_changed(),
                 Err(error) => {

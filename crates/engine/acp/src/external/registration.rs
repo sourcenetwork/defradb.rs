@@ -428,6 +428,26 @@ where
         }
         Err(owed_create_refusal(owed))
     }
+
+    /// Whether the create `refused` records as refused landed after all:
+    /// the provider holds its object for its creator. Registrations are not
+    /// submitted one at a time, so one submission of a record can be refused
+    /// while another of the same record is registered, and the refusal is
+    /// noted before that one clears the record. The record is then cleared
+    /// as registered, and its row is not the cleanup's to remove. A provider
+    /// that cannot be asked is an error: nothing is removed on a guess.
+    pub async fn refused_create_landed(&self, refused: &PendingRegistration) -> Result<bool> {
+        let held = self
+            .provider
+            .is_doc_registered(&refused.policy_id, &refused.resource_name, &refused.doc_id)
+            .await?;
+        if !held || !self.owned_by_creator(refused).await? {
+            return Ok(false);
+        }
+        self.clear(refused, true).await?;
+        self.object_changed(&refused.policy_id, &refused.resource_name, &refused.doc_id);
+        Ok(true)
+    }
 }
 
 /// The refusal a record refused as a create stands for.
@@ -630,6 +650,8 @@ mod tests {
         sent: regolith::sync::SegQueue<Vec<crate::DerivedRelationship>>,
         /// Whether the provider holds the object, registered by someone else.
         holds: std::sync::atomic::AtomicBool,
+        /// Who the provider names as the object's owner.
+        owner: regolith::sync::Atom<Option<Did>>,
     }
 
     impl Gating {
@@ -662,6 +684,10 @@ mod tests {
 
         async fn is_doc_registered(&self, _: &str, _: &str, _: &str) -> Result<bool> {
             Ok(self.holds.load(std::sync::atomic::Ordering::SeqCst))
+        }
+
+        async fn get_doc_owner(&self, _: &str, _: &str, _: &str) -> Result<Option<Did>> {
+            Ok(self.owner.load_clone())
         }
 
         async fn check_doc_access(
@@ -777,6 +803,56 @@ mod tests {
                 gate.owed("policy", "users", "bae-1").await.unwrap(),
                 Some(kept)
             );
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_refused_create_the_provider_holds_for_its_creator_landed() {
+        workers::block_on(async {
+            let provider = Arc::new(Gating::default());
+            let gate = ExternalDocumentAcp::new(
+                provider.clone(),
+                Arc::new(RegolithStore::in_memory().unwrap()),
+            );
+            let creator = Did::new("did:key:creator").unwrap();
+            let owed = PendingRegistration::new(creator.clone(), "policy", "users", "bae-1")
+                .with_relationships(derived())
+                .with_authority(Ok(OwedAuthority::NodeKey), false)
+                .gated(true)
+                .with_local_create(7);
+            record(&gate, &owed).await;
+            assert!(gate
+                .settle_if_owed("policy", "users", "bae-1")
+                .await
+                .is_err());
+            let refused = gate
+                .owed("policy", "users", "bae-1")
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(refused.needs_create_cleanup(), "{refused:?}");
+
+            // The provider holds nothing: the refusal stands.
+            assert!(!gate.refused_create_landed(&refused).await.unwrap());
+            // It holds the object for someone else: the refusal stands.
+            provider
+                .holds
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            provider
+                .owner
+                .store(Some(Did::new("did:key:other").unwrap()));
+            assert!(!gate.refused_create_landed(&refused).await.unwrap());
+            assert_eq!(
+                gate.owed("policy", "users", "bae-1").await.unwrap(),
+                Some(refused.clone())
+            );
+
+            // Another submission of the same create was registered: the
+            // record is cleared as registered and nothing is left to purge.
+            provider.owner.store(Some(creator));
+            assert!(gate.refused_create_landed(&refused).await.unwrap());
+            assert_eq!(gate.owed("policy", "users", "bae-1").await.unwrap(), None);
         })
         .unwrap()
     }
