@@ -4799,6 +4799,15 @@ async fn a_push_the_gate_refuses_on_arrival_stores_nothing() {
         .manager()
         .pending_dag_snapshot(&head_cid)
         .is_none());
+    assert_eq!(
+        coordinator
+            .manager()
+            .diagnostics()
+            .snapshot()
+            .receive_gate_refusals,
+        1,
+        "the refusal is counted"
+    );
 }
 
 /// A CAR fetched for a root the gate then refuses is not imported, and the
@@ -4865,6 +4874,11 @@ async fn a_fetched_car_the_gate_refuses_is_not_imported() {
         .is_merged(&head_cid)
         .await
         .unwrap());
+    assert_eq!(
+        coordinator.sync_status().await.receive_gate_refusals,
+        1,
+        "the settled refusal is counted in the sync status"
+    );
 }
 
 /// A replicator's direct push meets the receive gate too: refused, it is
