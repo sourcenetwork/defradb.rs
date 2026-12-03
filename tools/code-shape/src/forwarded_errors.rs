@@ -3,7 +3,10 @@
 use rustc_hir::{ItemKind, Node};
 use rustc_lint::LateContext;
 use rustc_middle::ty::{self, TypeVisitableExt};
-use rustc_span::def_id::LocalDefId;
+use rustc_span::{
+    Symbol,
+    def_id::{DefId, LocalDefId},
+};
 
 fn parameters(value: ty::Ty<'_>) -> Vec<u32> {
     value
@@ -24,6 +27,21 @@ fn extend(supported: &mut Vec<u32>, value: ty::Ty<'_>) {
     }
 }
 
+fn send_only(context: &LateContext<'_>, definition: DefId) -> bool {
+    if definition.is_local() {
+        return false;
+    }
+    let tcx = context.tcx;
+    match tcx.item_name(definition).as_str() {
+        "Sender" => tcx.is_diagnostic_item(Symbol::intern("MpscSender"), definition),
+        // SyncSender has no diagnostic item; identify it in the same defining module.
+        "SyncSender" => tcx
+            .get_diagnostic_item(Symbol::intern("MpscSender"))
+            .is_some_and(|sender| tcx.parent(sender) == tcx.parent(definition)),
+        _ => false,
+    }
+}
+
 fn input_values<'compiler>(
     context: &LateContext<'compiler>,
     value: ty::Ty<'compiler>,
@@ -33,9 +51,14 @@ fn input_values<'compiler>(
     if depth == 128 || values.contains(&value) {
         return;
     }
-    if matches!(value.kind(), ty::Adt(definition, _) if context.tcx.lang_items().phantom_data() == Some(definition.did()))
-    {
-        return;
+    if let ty::Adt(definition, _) = value.kind() {
+        let definition = definition.did();
+        // A send endpoint consumes its payload, rather than supplying one.
+        if context.tcx.lang_items().phantom_data() == Some(definition)
+            || send_only(context, definition)
+        {
+            return;
+        }
     }
     values.push(value);
     match value.kind() {
