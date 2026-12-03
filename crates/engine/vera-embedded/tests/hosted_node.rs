@@ -7,7 +7,8 @@ use std::time::Duration;
 use vera::vera_rs::{NativeWorker, VeraRsProvider};
 use vera::{AcpTuning, VeraProvider};
 use vera_embedded::{
-    Deployment, DeviceChange, HostConfig, HostError, HostedNode, SignedAdministrativeRequest,
+    Deployment, DeviceChange, DeviceRefusal, Error, HostConfig, HostError, HostedNode,
+    SignedAdministrativeRequest,
 };
 
 const DEPLOYMENT: u64 = 9404;
@@ -240,7 +241,10 @@ async fn a_node_on_port_zero_reports_the_port_it_bound() {
     let refused = HostedNode::start(taken, &edge)
         .await
         .expect_err("the address is the first node's");
-    assert!(refused.is_p2p_bind(), "{refused}");
+    assert!(
+        matches!(&refused, Error::Host(error) if error.is_p2p_bind()),
+        "{refused}"
+    );
 
     node.set_devices(Vec::new())
         .await
@@ -257,16 +261,16 @@ async fn a_node_on_port_zero_reports_the_port_it_bound() {
         .expect_err("a lone validator does not switch");
     assert!(
         matches!(
-            refused,
-            vera_embedded::HostError::Devices(vera_embedded::DeviceRefusal::NotSwitching)
+            &refused,
+            Error::Host(HostError::Devices(DeviceRefusal::NotSwitching))
         ),
         "{refused}"
     );
-    assert!(refused.node_runs());
+    assert!(matches!(&refused, Error::Host(error) if error.node_runs()));
     node.stop().await.expect("stop");
     assert!(matches!(
         node.set_devices(Vec::new()).await,
-        Err(vera_embedded::HostError::NotRunning)
+        Err(Error::Host(HostError::NotRunning))
     ));
 }
 
@@ -299,12 +303,12 @@ async fn a_host_held_lone_validator_refuses_devices_and_runs_on() {
         .expect_err("a lone validator does not switch");
     assert!(
         matches!(
-            refused,
-            vera_embedded::HostError::Devices(vera_embedded::DeviceRefusal::NotSwitching)
+            &refused,
+            Error::Host(HostError::Devices(DeviceRefusal::NotSwitching))
         ),
         "{refused}"
     );
-    assert!(refused.node_runs());
+    assert!(matches!(&refused, Error::Host(error) if error.node_runs()));
 
     let transport = node.transport(Duration::from_secs(5));
     vera::vera_rs::RpcTransport::call(&transport, "vera_nodeStatus", serde_json::json!([]), 4096)
