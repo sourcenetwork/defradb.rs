@@ -64,7 +64,7 @@ pub(crate) async fn ask<F>(
     counted: F,
 ) -> datastore::Result<()>
 where
-    F: FnOnce() + Send + Sync + 'static,
+    F: CountOwedWork + Send + Sync + 'static,
 {
     if !asks.first(target) {
         return Ok(());
@@ -77,3 +77,7 @@ where
         })))
         .await
 }
+
+pub(crate) trait CountOwedWork: FnOnce() {}
+
+impl<F> CountOwedWork for F where F: FnOnce() + ?Sized {}

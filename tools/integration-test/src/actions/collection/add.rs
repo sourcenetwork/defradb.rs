@@ -124,7 +124,7 @@ impl AddCollection {
                 }
                 let response = request.body(sdl).send().await?;
                 let status = response.status().as_u16();
-                Ok::<_, net::http::Error>((status, response.text().await?))
+                Ok::<_, net::Error>((status, response.text().await?))
             }))
             .map_err(|error| Failure::operation(error.to_string()))?
             .map_err(|error| Failure::operation(error.to_string()))?;

@@ -33,7 +33,9 @@ where
         move |txn| {
             let (kind, plan) = (Arc::clone(&kind), Arc::clone(&plan));
             Box::pin(async move {
-                kind.apply(txn, &plan).await.map_err(datastore::Error::Abort)
+                kind.apply(txn, &plan)
+                    .await
+                    .map_err(datastore::Error::Abort)
             })
         },
     )
