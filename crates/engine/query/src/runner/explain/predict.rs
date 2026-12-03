@@ -177,9 +177,10 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
     /// Builds an `add` input, or an `upsert`'s `add` input, as the run
     /// would, in memory, so one naming an unknown field is the prediction's
     /// error too. Nothing is written. Values are not checked against their
-    /// field's kind (the run checks that only when it writes the document),
-    /// and an `update` input is not checked: the run refuses one only when a
-    /// document matches.
+    /// field's kind, and an `update` input is not checked: both checks live
+    /// in the write path, which a prediction does not run. The run of an
+    /// `add` always refuses a value of the wrong kind, and the run of an
+    /// `update` refuses its input only when a document matches.
     async fn validate_mutation_inputs(&self, mutation: &Mutation) -> Result<()> {
         use crate::mapper::MutationType;
 
