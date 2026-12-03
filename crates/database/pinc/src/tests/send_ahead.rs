@@ -6,8 +6,8 @@ use futures::FutureExt;
 
 use super::run;
 use crate::protocol_stream::{send_half, SendOp, HANDLER_SEND_AHEAD};
-use crate::RESET_CANCELLED;
 use crate::Error;
+use crate::RESET_CANCELLED;
 
 fn cancelled() -> Error {
     Error::StreamReset {
@@ -85,14 +85,17 @@ fn a_queued_write_that_fails_fails_the_finish_waiting_on_it() {
         let mut finish = Box::pin(half.finish());
         assert!(finish.as_mut().now_or_never().is_none());
         assert!(matches!(pump.ops.recv().await, Some(SendOp::Write(_))));
-        pump.done
-            .send(Err(cancelled()))
-            .await
-            .unwrap();
+        pump.done.send(Err(cancelled())).await.unwrap();
         drop(pump);
         let finished = finish.await;
         assert!(
-            matches!(finished, Err(Error::StreamReset { code: RESET_CANCELLED, .. })),
+            matches!(
+                finished,
+                Err(Error::StreamReset {
+                    code: RESET_CANCELLED,
+                    ..
+                })
+            ),
             "the finish read {finished:?}"
         );
     });
@@ -107,14 +110,17 @@ fn a_finish_after_the_pump_failed_reports_why() {
         let (mut half, mut pump) = send_half(HANDLER_SEND_AHEAD);
         half.write_all(b"reply").now_or_never().unwrap().unwrap();
         assert!(matches!(pump.ops.recv().await, Some(SendOp::Write(_))));
-        pump.done
-            .send(Err(cancelled()))
-            .await
-            .unwrap();
+        pump.done.send(Err(cancelled())).await.unwrap();
         drop(pump);
         let finished = half.finish().await;
         assert!(
-            matches!(finished, Err(Error::StreamReset { code: RESET_CANCELLED, .. })),
+            matches!(
+                finished,
+                Err(Error::StreamReset {
+                    code: RESET_CANCELLED,
+                    ..
+                })
+            ),
             "the finish read {finished:?}"
         );
     });

@@ -42,7 +42,10 @@ use super::{Error as PincError, Result as PincResult};
 
 trait CommandFactory<T, E>: FnOnce(oneshot::Sender<PincResult<T, E>>) -> Command {}
 
-impl<T, E, F> CommandFactory<T, E> for F where F: FnOnce(oneshot::Sender<PincResult<T, E>>) -> Command {}
+impl<T, E, F> CommandFactory<T, E> for F where
+    F: FnOnce(oneshot::Sender<PincResult<T, E>>) -> Command
+{
+}
 
 #[derive(Clone)]
 pub struct PincTransport {
@@ -286,10 +289,9 @@ impl PincTransport {
             if error == p2p::message::IDENTITY_UNCONFIGURED_ERROR {
                 return Ok(None);
             }
-            return Err(Error::Transport(format!(
-                "peer identity challenge failed: {error}"
-            ))
-            .into());
+            return Err(
+                Error::Transport(format!("peer identity challenge failed: {error}")).into(),
+            );
         }
         let token_identity = identity::from_token(&response.identity_token).map_err(|source| {
             PincError::PeerIdentity {
@@ -309,12 +311,11 @@ impl PincTransport {
                 source,
             },
         )?;
-        let did = identity::Identity::did(&token_identity).map_err(|source| {
-            PincError::PeerIdentity {
+        let did =
+            identity::Identity::did(&token_identity).map_err(|source| PincError::PeerIdentity {
                 context: "peer identity DID failed",
                 source,
-            }
-        })?;
+            })?;
         Ok(Some(did))
     }
 }

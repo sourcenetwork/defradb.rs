@@ -45,9 +45,7 @@ where
                         return Ok(false);
                     }
                     let last = through.min(first + SLICE - 1);
-                    store
-                        .truncate_log(&log(collection), first..=last)
-                        .await?;
+                    store.truncate_log(&log(collection), first..=last).await?;
                     Ok(true)
                 })
             })

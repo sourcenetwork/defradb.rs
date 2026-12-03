@@ -61,11 +61,10 @@ pub fn parse_node_addr(addr: &str) -> Result<NodeAddr> {
     if text.is_empty() {
         return Err(Error::EmptyAddress);
     }
-    NodeAddr::parse(&text.to_ascii_lowercase())
-        .map_err(|source| Error::InvalidAddress {
-            address: addr.to_owned(),
-            source,
-        })
+    NodeAddr::parse(&text.to_ascii_lowercase()).map_err(|source| Error::InvalidAddress {
+        address: addr.to_owned(),
+        source,
+    })
 }
 
 /// The socket addresses among `addrs`, which the transport reports as
