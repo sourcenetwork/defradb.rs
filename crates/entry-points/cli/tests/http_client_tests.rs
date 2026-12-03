@@ -230,7 +230,12 @@ fn a_write_is_resent_only_when_the_answer_says_aborted() {
         let edge = edge::testing::edge();
         let client = HttpClient::new(&url, &edge).unwrap();
         let error = edge
-            .block_on(client.graphql("mutation { add_User(input: {}) { _docID } }", None, None))
+            .block_on(client.graphql(
+                "mutation { add_User(input: {}) { _docID } }",
+                None,
+                None,
+                None,
+            ))
             .unwrap()
             .expect_err("the write failed");
         assert_eq!(hits.load(Ordering::SeqCst), expected, "{error}");
@@ -253,7 +258,7 @@ fn a_graphql_read_keeps_its_retries() {
     let (url, hits) = canned_server(reply("500 Internal Server Error", r#"{"error":"boom"}"#));
     let edge = edge::testing::edge();
     let client = HttpClient::new(&url, &edge).unwrap();
-    edge.block_on(client.graphql("query { User { name } }", None, None))
+    edge.block_on(client.graphql("query { User { name } }", None, None, None))
         .unwrap()
         .expect_err("the read failed");
     assert_eq!(hits.load(Ordering::SeqCst), 4);
@@ -375,13 +380,14 @@ fn a_request_that_commits_nothing_has_no_outcome() {
             .expect_err("the read failed");
         assert_eq!(schema.commit_outcome(), None, "{answer:?}: {schema}");
         let read = edge
-            .block_on(client.graphql("query { User { name } }", None, None))
+            .block_on(client.graphql("query { User { name } }", None, None, None))
             .unwrap()
             .expect_err("the read failed");
         assert_eq!(read.commit_outcome(), None, "{answer:?}: {read}");
         let statement = edge
             .block_on(client.graphql(
                 "mutation { add_User(input: {}) { _docID } }",
+                None,
                 None,
                 Some("123".to_owned()),
             ))
@@ -475,7 +481,11 @@ fn a_committing_answer_cut_off_mid_body_is_indeterminate() {
                 assert_eq!(error.commit_outcome(), $outcome, "{label}");
             }};
         }
-        fails_with!("a mutation", client.graphql(mutation, None, None), commits);
+        fails_with!(
+            "a mutation",
+            client.graphql(mutation, None, None, None),
+            commits
+        );
         fails_with!(
             "a document write",
             client.add_docs(None, "User", &doc, &options),
@@ -490,12 +500,12 @@ fn a_committing_answer_cut_off_mid_body_is_indeterminate() {
         fails_with!("a schema", client.schema_add(sdl, None), commits);
         fails_with!(
             "a query",
-            client.graphql("query { User { name } }", None, None),
+            client.graphql("query { User { name } }", None, None, None),
             None
         );
         fails_with!(
             "a statement",
-            client.graphql(mutation, None, Some("123".to_owned())),
+            client.graphql(mutation, None, None, Some("123".to_owned())),
             None
         );
         fails_with!(
@@ -559,7 +569,7 @@ fn a_graphql_error_keeps_its_commit_outcome() {
             ("a statement", mutation, Some("123".to_owned()), None),
         ] {
             let response = edge
-                .block_on(client.graphql(request, None, txn))
+                .block_on(client.graphql(request, None, None, txn))
                 .unwrap()
                 .expect("the request was answered");
             let error = response.error().expect("the response has errors");
