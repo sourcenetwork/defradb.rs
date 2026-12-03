@@ -286,10 +286,13 @@ where
 
 /// `names` with the chunk collection of every chunked field they hold, so a
 /// parent's export keeps its chunk vectors.
-fn with_chunk_collections<S: Store>(
+fn with_chunk_collections<S>(
     database: &Arc<DB<S>>,
     mut names: Vec<String>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, String>
+where
+    S: Store,
+{
     let mut chunk_collections = Vec::new();
     for name in &names {
         let Some(collection) = database

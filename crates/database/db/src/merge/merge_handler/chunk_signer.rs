@@ -20,7 +20,11 @@ pub(super) struct ChunkFrame<'a, 'b> {
     pub(super) doc_id: &'a str,
 }
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     /// Refuses, in the merge's transaction, a peer's new chunk whose parent is
     /// protected, unless the parent has arrived or is deleted here and the
     /// chunk's signer may update it. A provider that cannot join the

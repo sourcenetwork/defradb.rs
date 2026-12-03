@@ -35,7 +35,10 @@ pub const RESET_DROPPED: u64 = 7;
 /// How long a reply may take to write before its stream is reset.
 const REPLY_WRITE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
-impl<H: Hosted + 'static> Node<H> {
+impl<H> Node<H>
+where
+    H: Hosted + 'static,
+{
     /// Serve every stream `peer` opens on `connection` until it ends, then
     /// forget the connection.
     pub(super) async fn serve_connection(self: Rc<Self>, connection: Connection<H>, serial: u64) {

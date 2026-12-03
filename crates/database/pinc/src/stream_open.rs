@@ -14,7 +14,10 @@ use super::requests::OPEN_STREAM_TIMEOUT;
 use super::stream_protocols::StreamProtocol;
 use super::wire::{self, pinc_error};
 
-impl<H: Hosted + 'static> Node<H> {
+impl<H> Node<H>
+where
+    H: Hosted + 'static,
+{
     /// Open a `protocol` stream to `peer_id`, dialing `addrs` if no
     /// connection is held, and write `request` as its first message. The
     /// halves' pumps run on this thread until each half is done.

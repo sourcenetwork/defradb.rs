@@ -147,11 +147,14 @@ impl SimpleIndex {
 
     /// [`Self::scan_prefix`] for a decision on the entries it finds: a write
     /// inside the range that commits first aborts the reader.
-    pub async fn scan_prefix_validated<R: Reader + MaybeSend>(
+    pub async fn scan_prefix_validated<R>(
         &self,
         txn: &R,
         prefix_values: &[NormalValue],
-    ) -> Result<RangeIterator> {
+    ) -> Result<RangeIterator>
+    where
+        R: Reader + MaybeSend,
+    {
         RangeIterator::new_prefix_with(
             txn,
             self.collection_short_id,
