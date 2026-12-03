@@ -106,7 +106,7 @@ impl Op for HoldCommit {
                         "the bounded commit unexpectedly succeeded: {value}"
                     )))
                 }
-                Err(error) => Failure::cli(error),
+                Err(error) => error,
             },
             client => {
                 return Err(Failure::unsupported(format!(

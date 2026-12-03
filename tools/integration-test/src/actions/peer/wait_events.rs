@@ -87,10 +87,8 @@ impl Op for WaitForPeersEvents {
                 let id = addresses.first().map(|a| peer_id(a)).unwrap_or_default();
                 wanted.insert(id.to_owned());
             }
-            let events = node.events().map_err(Failure::operation)?;
-            state
-                .block_on(events.disconnected(wanted, deadline))
-                .map_err(Failure::operation)?;
+            let events = node.events()?;
+            state.block_on(events.disconnected(wanted, deadline))?;
             return Ok(json!({}));
         }
         if let Some(target) = &self.replicator_completed {
@@ -98,10 +96,8 @@ impl Op for WaitForPeersEvents {
             let address = addresses.first().ok_or_else(|| {
                 Failure::operation(format!("{target} has no address to name it by"))
             })?;
-            let events = node.events().map_err(Failure::operation)?;
-            state
-                .block_on(events.replicator_completed(peer_id(address), deadline))
-                .map_err(Failure::operation)?;
+            let events = node.events()?;
+            state.block_on(events.replicator_completed(peer_id(address), deadline))?;
             return Ok(json!({}));
         }
         if let Some(from) = &self.peers_learned {
@@ -113,10 +109,8 @@ impl Op for WaitForPeersEvents {
                 })?;
                 peers.push(peer_id(address).to_owned());
             }
-            let events = node.events().map_err(Failure::operation)?;
-            state
-                .block_on(events.peers_learned(peers, deadline))
-                .map_err(Failure::operation)?;
+            let events = node.events()?;
+            state.block_on(events.peers_learned(peers, deadline))?;
             return Ok(json!({}));
         }
         let mut wanted = RapidHashSet::new();
