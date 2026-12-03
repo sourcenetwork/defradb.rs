@@ -112,11 +112,11 @@ inductive AccessMode where
   | named
   deriving DecidableEq, Repr
 
--- An unavailable result is distinct from an active permission denial.
+-- Only an entitled observer can distinguish a denial from an unknown result.
 inductive AccessDecision where
   | allowed
   | denied
-  | unavailable
+  | unknown
   | invalid
   deriving DecidableEq, Repr
 
@@ -135,6 +135,7 @@ structure AccessEvidence where
   activeNodePolicy : Bool
   actorNodePermission : Bool
   actorNamedPermission : Bool
+  disclose : Bool -- The actor has the active node DAC bypass permission.
   deriving DecidableEq, Repr
 
 -- Select exactly the gates the caller's explicit mode requires.
@@ -144,11 +145,11 @@ def accessDecision (mode : AccessMode) (e : AccessEvidence) : AccessDecision :=
     | .delegatedRead =>
       if !e.bound || !e.principalNodeBound || !e.principalNodeRead then .invalid
       else if e.actorApplicationRead && e.actorDocumentRead && e.liveMember then .allowed
-      else .unavailable
+      else .unknown
     | .named =>
-      if !e.bound || !e.liveMember || !e.registered || !e.namedSupported || !e.activeNodePolicy then .unavailable
-      else if e.actorNodePermission && e.actorNamedPermission then .allowed
-      else .denied
+      if !e.bound || !e.liveMember || !e.namedSupported || !e.activeNodePolicy then .unknown
+      else if e.registered && e.actorNodePermission && e.actorNamedPermission then .allowed
+      else if e.disclose then .denied else .unknown
   else .invalid
 
 -- A borrowed transaction never yields a decision.
@@ -207,12 +208,10 @@ theorem named_missing_not_denied (e : AccessEvidence) (h : e.liveMember = false)
   all_goals (try split) <;> (try simp_all)
   all_goals (try split) <;> (try simp_all)
 
--- A missing registration cannot be reported as an active permission denial.
-theorem named_unregistered_not_denied (e : AccessEvidence) (h : e.registered = false) :
-    accessDecision .named e ≠ .denied := by
-  simp [accessDecision, h]
-  all_goals (try split) <;> (try simp_all)
-  all_goals (try split) <;> (try simp_all)
+-- A missing registration cannot grant a named permission.
+theorem named_unregistered_not_allowed (e : AccessEvidence) (h : e.registered = false) :
+    accessDecision .named e ≠ .allowed := by
+  cases hd : e.disclose <;> simp only [accessDecision, h, hd] <;> repeat' split <;> simp_all
 
 -- An unsupported named permission cannot be reported as a denial, even when
 -- the actor also lacks its node permission.
@@ -231,19 +230,21 @@ theorem named_inactive_not_denied (e : AccessEvidence) (h : e.activeNodePolicy =
 -- A named grant still requires the actor's selected node permission.
 theorem named_requires_actor_node_permission (e : AccessEvidence)
     (h : e.actorNodePermission = false) : accessDecision .named e ≠ .allowed := by
-  simp [accessDecision, h]
-  all_goals (try split) <;> (try simp_all)
-  all_goals (try split) <;> (try simp_all)
+  cases hd : e.disclose <;> simp only [accessDecision, h, hd] <;> repeat' split <;> simp_all
 
 -- A named grant still requires the named document permission.
 theorem named_requires_document_permission (e : AccessEvidence)
     (h : e.actorNamedPermission = false) : accessDecision .named e ≠ .allowed := by
-  simp [accessDecision, h]
-  all_goals (try split) <;> (try simp_all)
-  all_goals (try split) <;> (try simp_all)
+  cases hd : e.disclose <;> simp only [accessDecision, h, hd] <;> repeat' split <;> simp_all
+
+-- An actor without disclosure permission cannot receive a named denial.
+theorem named_masks_denial (e : AccessEvidence) (h : e.disclose = false) :
+    accessDecision .named e ≠ .denied := by
+  simp only [accessDecision, h]
+  repeat' split <;> simp_all
 
 -- The decision type exports no owner, document fields or hidden identifiers.
-example : accessDecision .named ⟨true, true, true, true, false, false, false, true, true, true, true, true, true⟩ = .allowed := by decide
-example : accessDecision .delegatedRead ⟨true, true, true, true, true, false, false, true, true, true, true, true, true⟩ = .unavailable := by decide
+example : accessDecision .named ⟨true, true, true, true, false, false, false, true, true, true, true, true, true, false⟩ = .allowed := by decide
+example : accessDecision .delegatedRead ⟨true, true, true, true, true, false, false, true, true, true, true, true, true, false⟩ = .unknown := by decide
 
 end Acp.OwnerObservation

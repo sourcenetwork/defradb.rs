@@ -253,7 +253,7 @@ impl<'a> BlockMetadata<'a> {
 
     /// Create metadata for a schema-level block sync (CollectionDefinition, FieldDefinition).
     ///
-    /// Schema blocks are fetched via Bitswap during normal P2P schema sync. They are
+    /// Schema blocks are fetched via block sync during normal P2P schema sync. They are
     /// controlled by node-level access control (NAC) rather than document-level ACP,
     /// so doc-level permission checks are skipped.
     pub fn schema_sync() -> Self {
@@ -558,7 +558,7 @@ mod tests {
 
     #[test]
     fn explicit_replay_authorizer_prefers_verified_creator() {
-        let mut meta = BlockMetadata::normal("doc1", "col1", "12D3KooWPEER", None, false);
+        let mut meta = BlockMetadata::normal("doc1", "col1", "peer", None, false);
         meta.verified_creator = Some("did:key:OWNER".to_string());
         meta = meta.with_explicit_replay_authorization(Some(ExplicitReplayAuthorization {
             source_peer_id: "peer-a".to_string(),

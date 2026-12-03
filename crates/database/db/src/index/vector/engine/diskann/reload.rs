@@ -72,7 +72,12 @@ impl<'a> Reload<'a> {
     /// Adds a code, unless the budget has no room for it. Each time the
     /// reload takes more room it first checks it still holds its claim: one
     /// taken over stops and gives its room back.
-    pub fn insert(&mut self, id: NodeId, code: &[u8]) -> Result<ControlFlow<()>> {
+    pub fn insert(
+        &mut self,
+        id: NodeId,
+        code: &[u8],
+        cluster: Option<u32>,
+    ) -> Result<ControlFlow<()>> {
         if self.full {
             return Ok(ControlFlow::Break(()));
         }
@@ -85,7 +90,7 @@ impl<'a> Reload<'a> {
             self.full = true;
             return Ok(ControlFlow::Break(()));
         }
-        self.codes.insert(id, code)?;
+        self.codes.insert(id, code, cluster)?;
         Ok(ControlFlow::Continue(()))
     }
 

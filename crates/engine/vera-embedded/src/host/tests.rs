@@ -1,0 +1,149 @@
+//! A stop its caller drops before it returns, a stop that begins under a
+//! change of the devices, and the settings a configuration gives the node.
+
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use vera_node::{Device, DeviceKey, Switching};
+
+use super::{device, release, Deployment, HostConfig, HostDevice, HostError, HostedNode};
+
+fn config(directory: &Path) -> HostConfig {
+    HostConfig {
+        data_dir: directory.to_path_buf(),
+        deployment: Deployment {
+            chain_id: 9406,
+            threshold: 1,
+            operator_keys: vec![
+                "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798".to_owned(),
+            ],
+            created: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock after 1970")
+                .as_secs(),
+            policies: Vec::new(),
+        },
+        device: HostDevice::Alone,
+        listen: "127.0.0.1:0".parse().expect("address"),
+        dialable: None,
+        start_deadline: Duration::from_secs(60),
+        stop_deadline: Duration::from_secs(10),
+    }
+}
+
+/// A cancelled `Node::shutdown` drops the stop while a call still reads
+/// the node. The node it never reached is told to stop all the same, and
+/// the directory is free once that call lets go.
+#[nuclei::test]
+async fn a_stop_dropped_while_a_call_reads_the_node_still_stops_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let host = HostedNode::start(config(directory.path()), &edge)
+        .await
+        .expect("hosted node");
+    let reading = host.held.read().await;
+    {
+        let stopping = host.stop();
+        futures::pin_mut!(stopping);
+        assert!(
+            futures::poll!(stopping.as_mut()).is_pending(),
+            "the stop waits for the call"
+        );
+    }
+    drop(reading);
+
+    edge.timeout(
+        Duration::from_secs(30),
+        release::released(directory.path(), &edge),
+    )
+    .await
+    .expect("the node's thread ends after the call let go")
+    .expect("the directory's lock can be probed");
+    assert!(host.held.read().await.node.is_none());
+    host.stop()
+        .await
+        .expect("stopping again finds nothing running");
+}
+
+/// A stop that begins while a change of the devices waits for the slot drops
+/// the change: once the slot is free the change does not ask Vera, and
+/// reports the node as stopped.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_embedded_devices")]
+async fn a_stop_begun_under_a_device_change_drops_the_change() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let host = HostedNode::start(config(directory.path()), &edge)
+        .await
+        .expect("hosted node");
+    let reading = host.held.read().await;
+    {
+        // A lone validator takes an empty list, so only the stop refuses it.
+        let changing = host.set_devices(Vec::new());
+        futures::pin_mut!(changing);
+        assert!(
+            futures::poll!(changing.as_mut()).is_pending(),
+            "the change waits for the call"
+        );
+        host.stopping.set();
+        drop(reading);
+        let dropped = changing.await;
+        assert!(matches!(dropped, Err(HostError::NotRunning)), "{dropped:?}");
+    }
+    host.stop().await.expect("stop");
+}
+
+/// The announced address and the account's devices reach the node's
+/// settings as the host configured them. An active device of a shared
+/// deployment switches even while it lists no device, so one can be added
+/// later; a host-held lone validator starts without switching, as a node
+/// with no peers.
+#[test]
+#[mantra_macros::req_test("defra.acp.vera_embedded_devices")]
+fn the_announced_address_and_the_devices_reach_the_node() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = config(directory.path());
+    config.dialable = Some("192.0.2.7:7400".parse().expect("address"));
+    let alone = device::settings(&config).expect("settings");
+    assert_eq!(alone.p2p_dialable, config.dialable);
+    assert!(alone.switching.is_none(), "a lone device does not switch");
+
+    let deployment = config
+        .deployment
+        .deal("127.0.0.1:0".parse().expect("address"))
+        .expect("deployment");
+    config.device = HostDevice::Active {
+        deployment: Box::new(deployment.clone()),
+        switching: None,
+    };
+    let held = device::settings(&config).expect("settings");
+    assert_eq!(held.p2p_dialable, config.dialable);
+    assert!(
+        held.switching.is_none(),
+        "a host-held lone validator does not switch"
+    );
+
+    let key = DeviceKey::generate().expect("transport key");
+    config.device = HostDevice::Active {
+        deployment: Box::new(deployment.clone()),
+        switching: Some(Switching::new(key.clone(), Vec::new())),
+    };
+    let active = device::settings(&config).expect("settings");
+    assert_eq!(active.p2p_dialable, config.dialable);
+    let switching = active.switching.expect("a shared device switches");
+    assert!(switching.devices.is_empty());
+    assert_eq!(switching.device_key.public_key(), key.public_key());
+
+    let other = Device {
+        key: DeviceKey::generate().expect("transport key").public_key(),
+        address: "192.0.2.8:7400".parse().expect("address"),
+    };
+    config.device = HostDevice::Backup {
+        record: deployment.record().to_vec(),
+        active: "192.0.2.8:7400".parse().expect("address"),
+        switching: Some(Switching::new(key, vec![other.clone()])),
+    };
+    let backup = device::settings(&config).expect("settings");
+    assert_eq!(backup.p2p_dialable, config.dialable);
+    assert_eq!(backup.switching.expect("switching").devices, vec![other]);
+}

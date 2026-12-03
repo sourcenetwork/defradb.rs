@@ -209,7 +209,7 @@ fn a_reload_stops_reading_codes_when_the_budget_is_full() {
             ..params()
         };
         let mut index = DiskAnn::try_new(
-            super::diskann_engine::Counting::new(),
+            super::diskann_engine::Counting::new(MemoryNodeStore::new()),
             Metric::Cosine,
             params,
             SEED,
@@ -232,7 +232,7 @@ fn a_reload_stops_reading_codes_when_the_budget_is_full() {
             .store()
             .iterate_aux_while(codec::CODE, b"", |_key, code| {
                 id += 1;
-                reload.insert(NodeId(id), code)
+                reload.insert(NodeId(id), code, None)
             })
             .await
             .unwrap();
@@ -253,9 +253,37 @@ fn a_reload_stops_reading_codes_when_the_budget_is_full() {
 fn codes(count: u64) -> Codes {
     let mut codes = Codes::default();
     for id in 1..=count {
-        codes.insert(NodeId(id), &id.to_le_bytes()).unwrap();
+        codes.insert(NodeId(id), &id.to_le_bytes(), None).unwrap();
     }
     codes
+}
+
+/// A reload stopped by a full budget keeps every code it took: the room it
+/// reserved per code covers the index table once shrunk to fit, at every
+/// count, including those where the table rounds up past two slots a code.
+#[test]
+fn a_reload_stopped_by_the_budget_keeps_the_codes_it_took() {
+    for count in 1..=600 {
+        let budget = MemoryBudget::new(codes(count - 1).bound_with_one_more(8));
+        let cache = CodeCache::with_budget(budget.clone());
+        let mut reload = cache.begin_reload(1).expect("the cache starts empty");
+        for id in 1..=count + 1 {
+            if reload
+                .insert(NodeId(id), &id.to_le_bytes(), None)
+                .unwrap()
+                .is_break()
+            {
+                break;
+            }
+        }
+        reload.finish();
+
+        let kept = (1..=count)
+            .filter(|id| cache.get(NodeId(*id)).is_some())
+            .count() as u64;
+        assert_eq!(kept, count, "kept {kept} of the {count} codes that fit");
+        assert!(budget.used() <= budget.limit());
+    }
 }
 
 /// Searches that find a reload running read codes from storage rather than
@@ -316,7 +344,7 @@ fn concurrent_misses_charge_a_code_once() {
             scope.spawn(move || {
                 workers::block_on(start.wait()).unwrap();
                 for _ in 0..INSERTS {
-                    cache.insert(NodeId(1), vec![1; 8]);
+                    cache.insert(NodeId(1), (vec![1; 8], None));
                 }
             });
         }
@@ -324,9 +352,9 @@ fn concurrent_misses_charge_a_code_once() {
 
     let expected = MemoryBudget::new(1 << 20);
     let expected_cache = CodeCache::with_budget(expected.clone());
-    expected_cache.insert(NodeId(1), vec![1; 8]);
+    expected_cache.insert(NodeId(1), (vec![1; 8], None));
     assert_eq!(budget.used(), expected.used());
-    assert_eq!(cache.get(NodeId(1)), Some(vec![1; 8]));
+    assert_eq!(cache.get(NodeId(1)), Some((vec![1; 8], None)));
 }
 
 /// A reload of a newer generation takes the claim over; the older one's codes
@@ -336,18 +364,18 @@ fn a_reload_taken_over_does_not_publish() {
     let budget = MemoryBudget::unlimited();
     let cache = CodeCache::with_budget(budget.clone());
     let mut older = cache.begin_reload(1).unwrap();
-    let _ = older.insert(NodeId(1), &[1; 8]).unwrap();
+    let _ = older.insert(NodeId(1), &[1; 8], None).unwrap();
     let mut newer = cache
         .begin_reload(2)
         .expect("a newer generation takes over");
 
     older.finish();
     assert!(!cache.is_current(1), "the older reload published nothing");
-    let _ = newer.insert(NodeId(1), &[2; 8]).unwrap();
+    let _ = newer.insert(NodeId(1), &[2; 8], None).unwrap();
     newer.finish();
 
     assert!(cache.is_current(2));
-    assert_eq!(cache.get(NodeId(1)), Some(vec![2; 8]));
+    assert_eq!(cache.get(NodeId(1)), Some((vec![2; 8], None)));
     assert_eq!(budget.used(), cache.resident_bytes());
 }
 
@@ -357,13 +385,13 @@ fn a_reload_taken_over_does_not_publish() {
 fn a_miss_is_kept_only_with_room_and_no_reload_running() {
     let cache = CodeCache::with_budget(MemoryBudget::new(1 << 10));
     let reload = cache.begin_reload(1).unwrap();
-    cache.insert(NodeId(7), vec![7; 8]);
+    cache.insert(NodeId(7), (vec![7; 8], None));
     assert_eq!(cache.get(NodeId(7)), None);
     reload.finish();
 
-    cache.insert(NodeId(7), vec![7; 8]);
-    assert_eq!(cache.get(NodeId(7)), Some(vec![7; 8]));
-    cache.insert(NodeId(8), vec![8; 4 << 10]);
+    cache.insert(NodeId(7), (vec![7; 8], None));
+    assert_eq!(cache.get(NodeId(7)), Some((vec![7; 8], None)));
+    cache.insert(NodeId(8), (vec![8; 4 << 10], None));
     assert_eq!(cache.get(NodeId(8)), None, "past the budget it is not kept");
 }
 

@@ -24,7 +24,7 @@ use cid::Cid;
 use multihash_codetable::{Code, MultihashDigest};
 use storage::RegolithStore;
 
-use crate::bitswap::{
+use crate::access::{
     AccessMode, BlockAcpMeta, BlockClass, BlockClassifier, BlockReadGate, LateBoundServeAcp,
     ReplicatorRegistry, ServeAcp,
 };
@@ -417,15 +417,14 @@ fn create_test_coordinator_with_blockstore_and_head_provider<B: Blockstore + 'st
             ),
             head_provider,
         },
+        doc_sync_requests: crate::sync::doc_sync_continuation::DocSyncRequestTable::default(),
         authorizer,
-        classifier: Arc::new(crate::bitswap::DefaultBlockClassifier),
-        serve_acp: Arc::new(crate::bitswap::LateBoundServeAcp::new()),
+        classifier: Arc::new(crate::access::DefaultBlockClassifier),
+        serve_acp: Arc::new(crate::access::LateBoundServeAcp::new()),
         rooted_authorization: crate::sync::car_authorization::RootedAuthorizationProgress::new(),
         document_acp: regolith::sync::OnceCell::new(),
         #[cfg(feature = "kms")]
         kms_transport: regolith::sync::OnceCell::new(),
-        #[cfg(feature = "libp2p-transport")]
-        pubsub_services: None,
     };
 
     (coordinator, events)
@@ -681,15 +680,16 @@ pub(super) struct NoopTransport {
     peer_id: PeerId,
     pubkey: Vec<u8>,
     replicators: Arc<Atom<rapidhash::RapidHashMap<String, Vec<String>>>>,
+    replicator_filters: Arc<Atom<rapidhash::RapidHashMap<String, ReplicationFilters>>>,
     connected_peers: Arc<Atom<Vec<PeerId>>>,
     doc_sync_replies: Arc<Atom<Vec<DocSyncReply>>>,
     car_responses: Arc<Atom<Vec<Vec<u8>>>>,
     pushlog_replies: Arc<Atom<Vec<crate::message::PushLogReply>>>,
     pushlog_response_tokens: Arc<Atom<Vec<usize>>>,
-    two_stream_replies: Arc<Atom<Vec<crate::message::PushLogReply>>>,
     two_stream_handler: Arc<AtomOption<TwoStreamHandler>>,
     branchable_replies: Arc<Atom<Vec<BranchableSyncReply>>>,
-    car_requests: Arc<Atom<Vec<Cid>>>,
+    /// The root of every block sync asked for.
+    synced_roots: Arc<Atom<Vec<Cid>>>,
     /// Whether `publish_raw` has a topic peer; without one it is refused with
     /// `InsufficientPeers`, as libp2p's gossipsub refuses it.
     pub(super) raw_topic_has_peer: Arc<AtomicBool>,
@@ -721,15 +721,15 @@ impl NoopTransport {
             peer_id: PeerId::new("local-peer".to_string()),
             pubkey: vec![1, 2, 3],
             replicators: Arc::new(Atom::new(rapidhash::RapidHashMap::new())),
+            replicator_filters: Arc::new(Atom::new(rapidhash::RapidHashMap::new())),
             connected_peers: Arc::new(Atom::new(Vec::new())),
             doc_sync_replies: Arc::new(Atom::new(Vec::new())),
             car_responses: Arc::new(Atom::new(Vec::new())),
             pushlog_replies: Arc::new(Atom::new(Vec::new())),
             pushlog_response_tokens: Arc::new(Atom::new(Vec::new())),
-            two_stream_replies: Arc::new(Atom::new(Vec::new())),
             two_stream_handler: Arc::new(AtomOption::none()),
             branchable_replies: Arc::new(Atom::new(Vec::new())),
-            car_requests: Arc::new(Atom::new(Vec::new())),
+            synced_roots: Arc::new(Atom::new(Vec::new())),
             raw_topic_has_peer: Arc::new(AtomicBool::new(false)),
             raw_published: Arc::new(Atom::new(Vec::new())),
             raw_publish_attempted: Arc::new(regolith::sync::Notify::new()),
@@ -739,18 +739,29 @@ impl NoopTransport {
         }
     }
 
-    /// A libp2p peer id, so the coordinator starts its pubsub_rpc services.
-    #[cfg(feature = "libp2p-transport")]
-    pub(super) fn with_libp2p_identity(mut self) -> Self {
-        self.peer_id = PeerId::new(libp2p::PeerId::random().to_string());
-        self
-    }
-
     /// Open or close the topics to subscribers: a closed publish fails with
     /// gossipsub's `InsufficientPeers`.
     pub(super) fn set_publish_open(&self, open: bool) {
         self.publish_open
             .store(open, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(super) fn create_filtered_replicator(
+        &self,
+        peer_id: &PeerId,
+        collections: Vec<String>,
+        filters: ReplicationFilters,
+    ) {
+        self.replicators.rcu(|replicators| {
+            let mut next = replicators.clone();
+            next.insert(peer_id.to_string(), collections.clone());
+            next
+        });
+        self.replicator_filters.rcu(|current| {
+            let mut next = current.clone();
+            next.insert(peer_id.to_string(), filters.clone());
+            next
+        });
     }
 
     /// The topics publishes reached, in order.
@@ -775,7 +786,7 @@ impl NoopTransport {
     }
 
     fn two_stream_replies(&self) -> Vec<crate::message::PushLogReply> {
-        self.two_stream_replies.load_clone()
+        self.pushlog_replies.load_clone()
     }
 
     fn set_two_stream_handler(&self, handler: TwoStreamHandler) {
@@ -792,8 +803,8 @@ impl NoopTransport {
         self.car_responses.load_clone()
     }
 
-    fn car_requests(&self) -> Vec<Cid> {
-        self.car_requests.load_clone()
+    fn synced_roots(&self) -> Vec<Cid> {
+        self.synced_roots.load_clone()
     }
 }
 
@@ -818,10 +829,6 @@ impl P2PTransport for NoopTransport {
     }
 
     async fn disconnect(&self, _peer_id: &PeerId) -> crate::Result<()> {
-        Ok(())
-    }
-
-    async fn listen(&self, _addr: PeerAddr) -> crate::Result<()> {
         Ok(())
     }
 
@@ -859,7 +866,7 @@ impl P2PTransport for NoopTransport {
         _msg: crate::message::PushLogBroadcast,
     ) -> crate::Result<MessageId> {
         if !self.publish_open.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(crate::error::Error::GossipSubPublish(
+            return Err(crate::error::Error::TopicPublish(
                 "InsufficientPeers".to_string(),
             ));
         }
@@ -879,7 +886,7 @@ impl P2PTransport for NoopTransport {
         if accepted {
             Ok(MessageId::new("raw".to_string()))
         } else {
-            Err(Error::GossipSubPublish("InsufficientPeers".to_string()))
+            Err(Error::TopicPublish("InsufficientPeers".to_string()))
         }
     }
 
@@ -913,15 +920,6 @@ impl P2PTransport for NoopTransport {
         Ok(crate::message::PushLogReply::success("noop"))
     }
 
-    async fn send_two_stream_response(
-        &self,
-        _peer_id: &PeerId,
-        reply: crate::message::PushLogReply,
-    ) -> crate::Result<()> {
-        record(&self.two_stream_replies, reply);
-        Ok(())
-    }
-
     async fn send_doc_sync_request(
         &self,
         _peer_id: &PeerId,
@@ -930,39 +928,11 @@ impl P2PTransport for NoopTransport {
         Ok(())
     }
 
-    async fn send_doc_sync_response(
-        &self,
-        _peer_id: &PeerId,
-        reply: crate::message::DocSyncReply,
-    ) -> crate::Result<()> {
-        record(&self.doc_sync_replies, reply);
-        Ok(())
-    }
-
     async fn send_branchable_sync_request(
         &self,
         _peer_id: &PeerId,
         _req: BranchableSyncRequest,
     ) -> crate::Result<()> {
-        Ok(())
-    }
-
-    async fn send_branchable_sync_response(
-        &self,
-        _peer_id: &PeerId,
-        reply: crate::message::BranchableSyncReply,
-    ) -> crate::Result<()> {
-        record(&self.branchable_replies, reply);
-        Ok(())
-    }
-
-    async fn send_car_request(&self, _peer_id: &PeerId, root_cid: Cid) -> crate::Result<()> {
-        record(&self.car_requests, root_cid);
-        Ok(())
-    }
-
-    async fn send_car_response(&self, _peer_id: &PeerId, car_data: Vec<u8>) -> crate::Result<()> {
-        record(&self.car_responses, car_data);
         Ok(())
     }
 
@@ -1003,10 +973,11 @@ impl P2PTransport for NoopTransport {
 
     async fn sync_blocks(
         &self,
-        _root: Cid,
+        root: Cid,
         _providers: Vec<PeerId>,
         _missing: Vec<Cid>,
     ) -> crate::Result<QueryId> {
+        record(&self.synced_roots, root);
         Ok(QueryId(1))
     }
 
@@ -1033,26 +1004,46 @@ impl P2PTransport for NoopTransport {
             next.remove(peer_id.as_str());
             next
         });
+        self.replicator_filters.rcu(|filters| {
+            let mut next = filters.clone();
+            next.remove(peer_id.as_str());
+            next
+        });
         Ok(())
     }
 
     async fn list_replicators(&self) -> crate::Result<Vec<ReplicatorInfo>> {
+        let filters = self.replicator_filters.peek(|filters| filters.clone());
         Ok(self.replicators.peek(|replicators| {
             replicators
                 .iter()
                 .map(|(peer_id, collections)| {
-                    ReplicatorInfo::from_raw(peer_id.clone(), collections.clone(), Vec::new())
+                    ReplicatorInfo::from_raw_with_filters(
+                        peer_id.clone(),
+                        collections.clone(),
+                        Vec::new(),
+                        filters.get(peer_id).cloned().unwrap_or_default(),
+                    )
                 })
                 .collect()
         }))
     }
 
     async fn get_replicator(&self, peer_id: &PeerId) -> crate::Result<Option<ReplicatorInfo>> {
+        let filters = self
+            .replicator_filters
+            .peek(|filters| filters.get(peer_id.as_str()).cloned())
+            .unwrap_or_default();
         Ok(self
             .replicators
             .peek(|replicators| replicators.get(peer_id.as_str()).cloned())
             .map(|collections| {
-                ReplicatorInfo::from_raw(peer_id.to_string(), collections, Vec::new())
+                ReplicatorInfo::from_raw_with_filters(
+                    peer_id.to_string(),
+                    collections,
+                    Vec::new(),
+                    filters,
+                )
             }))
     }
 
@@ -1090,7 +1081,7 @@ fn doc_sync_event_with_ids(peer_id: PeerId, doc_ids: Vec<String>) -> TransportEv
     TransportEvent::DocSyncRequest {
         peer_id,
         request: DocSyncRequest::new(doc_ids),
-        token: None,
+        token: Some(0),
     }
 }
 
@@ -1098,7 +1089,7 @@ fn branchable_sync_event(peer_id: PeerId, collection_id: &str) -> TransportEvent
     TransportEvent::BranchableSyncRequest {
         peer_id,
         request: BranchableSyncRequest::new(collection_id.to_string()),
-        token: None,
+        token: Some(0),
     }
 }
 
@@ -1216,7 +1207,7 @@ fn car_fetch_event(peer_id: PeerId, root_cid: Cid) -> TransportEvent<usize> {
     TransportEvent::CarFetchRequest {
         peer_id,
         request: CarFetchRequest::full_dag(root_cid),
-        token: None,
+        token: Some(0),
     }
 }
 
@@ -1228,7 +1219,7 @@ fn selective_car_fetch_event(
     TransportEvent::CarFetchRequest {
         peer_id,
         request: CarFetchRequest::selective_blocks(root_cid, wanted_cids),
-        token: None,
+        token: Some(0),
     }
 }
 
@@ -1240,7 +1231,7 @@ fn selective_dag_car_fetch_event(
     TransportEvent::CarFetchRequest {
         peer_id,
         request: CarFetchRequest::selective_dag(root_cid, wanted_cids),
-        token: None,
+        token: Some(0),
     }
 }
 
@@ -1267,7 +1258,7 @@ fn two_stream_event(
     TransportEvent::TwoStreamRequest {
         peer_id,
         request: pushlog_request(collection_id),
-        token: None,
+        token: Some(0),
         is_explicit_replicator,
         explicit_replay_authorization: None,
     }
@@ -1586,12 +1577,12 @@ async fn duplicate_car_ingest_defers_without_waiting_for_root_owner() {
         .expect("first CAR response owns the root");
     let mut completion = coordinator
         .manager()
-        .rooted_car_completion_tracker()
-        .register(root_cid, peer.clone());
+        .block_sync_completion_tracker()
+        .register(QueryId(1));
 
     coordinator
         .handle_transport_event(TransportEvent::CarFetchResponse {
-            query_id: None,
+            query_id: Some(QueryId(1)),
             peer_id: peer.clone(),
             root_cid,
             car_data: car_data.clone(),
@@ -1621,11 +1612,11 @@ async fn duplicate_car_ingest_defers_without_waiting_for_root_owner() {
     drop(owner);
     let completion = coordinator
         .manager()
-        .rooted_car_completion_tracker()
-        .register(root_cid, peer.clone());
+        .block_sync_completion_tracker()
+        .register(QueryId(2));
     coordinator
         .handle_transport_event(TransportEvent::CarFetchResponse {
-            query_id: None,
+            query_id: Some(QueryId(2)),
             peer_id: peer,
             root_cid,
             car_data,
@@ -1671,17 +1662,17 @@ async fn car_put_many_conflict_is_reported_once_and_not_re_run() {
     let root_cid = Cid::new_v1(0x71, Code::Sha2_256.digest(block_data));
     let car_data =
         crate::sync::car::encode_car(&[root_cid], &[(&root_cid, block_data.as_slice())]).unwrap();
-    let respond = || {
+    let respond = |query: QueryId| {
         let completion = coordinator
             .manager()
-            .rooted_car_completion_tracker()
-            .register(root_cid, peer.clone());
+            .block_sync_completion_tracker()
+            .register(query);
         let coordinator = Arc::clone(&coordinator);
         let (peer, car_data) = (peer.clone(), car_data.clone());
         let ingest = crate::rt::spawn(async move {
             coordinator
                 .handle_transport_event(TransportEvent::CarFetchResponse {
-                    query_id: None,
+                    query_id: Some(query),
                     peer_id: peer,
                     root_cid,
                     car_data,
@@ -1694,7 +1685,7 @@ async fn car_put_many_conflict_is_reported_once_and_not_re_run() {
     // The blockstore settles its own conflicts in the engine; one it could
     // not settle reaches the event once, and the event handler does not run
     // the ingest again.
-    let (completion, ingest) = respond();
+    let (completion, ingest) = respond(QueryId(1));
     assert_eq!(
         timeout(Duration::from_secs(1), completion)
             .await
@@ -1708,7 +1699,7 @@ async fn car_put_many_conflict_is_reported_once_and_not_re_run() {
 
     // The fetch is asked again and its response lands: one success
     // completion, and the block stored.
-    let (completion, ingest) = respond();
+    let (completion, ingest) = respond(QueryId(2));
     assert_eq!(
         timeout(Duration::from_secs(1), completion)
             .await
@@ -2507,8 +2498,9 @@ async fn gossip_car_authority_is_rederived_from_acp_without_subscription_event_a
     // This is a cold sender coordinator: no volatile head-hint grant, no
     // outbound replicator record, and deliberately no PeerSubscribed event.
     // The authenticated requester's ACP identity plus the exact classified
-    // root must be sufficient; otherwise Iroh can race CAR recovery ahead of
-    // its gossip neighbor observation and strand a success-acked pending root.
+    // root must be sufficient; otherwise the requester can race CAR recovery
+    // ahead of its topic neighbour observation and strand a success-acked
+    // pending root.
     let receiver_did =
         identity::Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK").unwrap();
     let serve_acp = Arc::new(LateBoundServeAcp::new());
@@ -2652,6 +2644,99 @@ async fn doc_sync_accepts_requests_at_exactly_configured_doc_id_limit() {
         !matches!(&result, Err(Error::InvalidConfig(_))),
         "a request with exactly the configured limit of doc IDs must be accepted, got {:?}",
         result
+    );
+}
+
+#[nuclei::test(threads = 0)]
+async fn two_stream_doc_sync_pages_followers_at_the_wire_limit() {
+    use crate::message::MAX_DOC_IDS;
+    use crate::sync::doc_sync_continuation::DocSyncExpectation;
+
+    struct FollowerHeads {
+        cid: Cid,
+        ids: Vec<String>,
+    }
+
+    #[async_trait]
+    impl DocumentHeadProvider for FollowerHeads {
+        async fn get_document_heads(&self, _doc_id: &str) -> crate::Result<Vec<Cid>> {
+            Ok(vec![self.cid])
+        }
+
+        async fn get_collection_heads(&self, _collection_id: &str) -> crate::Result<Vec<Cid>> {
+            Ok(Vec::new())
+        }
+
+        async fn following_doc_ids(&self, doc_id: &str) -> crate::Result<Vec<String>> {
+            assert_eq!(doc_id, "parent");
+            Ok(self.ids.clone())
+        }
+    }
+
+    let transport = NoopTransport::new();
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let blockstore = Arc::new(DefraBlockstore::new(store, true));
+    let followers: Vec<_> = (0..1_200).map(|i| format!("follower-{i:04}")).collect();
+    let (coordinator, _events) = SyncCoordinator::with_head_provider(
+        transport.clone(),
+        blockstore,
+        crate::network::test_network(),
+        SyncConfig {
+            max_doc_sync_request_doc_ids: 1_500,
+            ..Default::default()
+        },
+        AccessMode::Open,
+        Arc::new(ReplicatorRegistry::new()),
+        Arc::new(MemoryCollectionStorage::default()),
+        Arc::new(FollowerHeads {
+            cid: cid_for(b"doc sync test head"),
+            ids: followers.clone(),
+        }),
+        Arc::new(crate::replicator::EqOnlyFilterMatcher),
+    )
+    .await
+    .unwrap();
+
+    let peer_id = random_peer_id();
+    let mut request = DocSyncRequest::new(vec!["parent".into()]).with_paging();
+    let mut seen = Vec::new();
+    for (page, expected_count) in [1, MAX_DOC_IDS, 1_200 - MAX_DOC_IDS]
+        .into_iter()
+        .enumerate()
+    {
+        coordinator
+            .handle_transport_event(TransportEvent::DocSyncRequest {
+                peer_id: peer_id.clone(),
+                request: request.clone(),
+                token: Some(page),
+            })
+            .await
+            .unwrap();
+
+        let replies = transport.doc_sync_replies();
+        assert_eq!(replies.len(), page + 1);
+        let reply = &replies[page];
+        assert_eq!(reply.results.len(), expected_count);
+        seen.extend(reply.results.iter().map(|item| item.doc_id.clone()));
+        let next = DocSyncExpectation::from_request(&request)
+            .validate(reply)
+            .expect("requester accepts every page");
+        if page == 2 {
+            assert!(next.is_none());
+        } else {
+            let next = next.expect("followers remain");
+            request.doc_ids = next.doc_ids;
+            request.start_after = next.start_after;
+            request.followers_only = next.followers_only;
+            request.page = next.page;
+            request.snapshot = Some(next.snapshot);
+        }
+    }
+    assert_eq!(
+        seen,
+        std::iter::once("parent".to_owned())
+            .chain(followers)
+            .collect::<Vec<_>>()
     );
 }
 
@@ -3126,7 +3211,7 @@ async fn two_stream_controlled_mode_allows_locally_subscribed_collection() {
     }
 }
 
-// --- GossipSub access check tests ---
+// --- Gossip access check tests ---
 
 #[nuclei::test(threads = 0)]
 async fn gossip_controlled_mode_rejects_unregistered_unsubscribed_peer() {
@@ -3445,23 +3530,22 @@ async fn gossip_document_topic_allows_outbound_replicator_target() {
 }
 
 #[nuclei::test(threads = 0)]
-async fn gossip_open_mode_rejects_unsubscribed_outbound_replicator_target() {
+async fn gossip_open_mode_ignores_unsubscribed_outbound_replicator_target() {
     let replicators = Arc::new(ReplicatorRegistry::new());
     let peer_state = Arc::new(PeerStateTracker::new());
     let peer = random_peer_id();
     replicators.add_replicator("collection1", peer.as_str());
 
-    let (coordinator, _events) = create_test_coordinator(AccessMode::Open, replicators, peer_state);
+    let (coordinator, _events) =
+        create_test_coordinator(AccessMode::Open, replicators, peer_state.clone());
 
     let result = coordinator
         .handle_transport_event(gossip_event(peer.clone(), "collection1"))
         .await;
 
-    assert!(
-        matches!(&result, Err(Error::AccessDenied { .. })),
-        "unsubscribed outbound replicator targets must not become gossip sources, got {:?}",
-        result
-    );
+    assert!(result.is_ok(), "{result:?}");
+    let cid = Cid::try_from(pushlog_request("collection1").cid.as_ref()).unwrap();
+    assert!(!peer_state.peer_has(peer.as_str(), &cid));
     assert_eq!(
         coordinator
             .sync_status()
@@ -3611,9 +3695,16 @@ async fn create_replicator_update_keeps_outbound_targets_from_gossip_sources() {
         old_collection_result
     );
     assert!(
-        matches!(&new_collection_result, Err(Error::AccessDenied { .. })),
-        "updating a replicator must not turn the outbound target into a gossip source, got {:?}",
+        new_collection_result.is_ok(),
+        "a hint for the new outbound-only collection is ignored, got {:?}",
         new_collection_result
+    );
+    assert_eq!(
+        coordinator
+            .sync_status()
+            .await
+            .gossip_direction_filtered_total,
+        1
     );
 }
 
@@ -4012,7 +4103,7 @@ async fn two_stream_at_pending_capacity_replies_at_capacity_nack() {
         .handle_transport_event(TransportEvent::TwoStreamRequest {
             peer_id: peer.clone(),
             request: pushlog_request_with_missing_link("collection1", "docA"),
-            token: None,
+            token: Some(0),
             is_explicit_replicator: false,
             explicit_replay_authorization: None,
         })
@@ -4028,7 +4119,7 @@ async fn two_stream_at_pending_capacity_replies_at_capacity_nack() {
         .handle_transport_event(TransportEvent::TwoStreamRequest {
             peer_id: peer.clone(),
             request: pushlog_request_with_missing_link("collection1", "docB"),
-            token: None,
+            token: Some(0),
             is_explicit_replicator: false,
             explicit_replay_authorization: None,
         })
@@ -4051,7 +4142,7 @@ async fn two_stream_at_pending_capacity_replies_at_capacity_nack() {
 }
 
 #[nuclei::test(threads = 0)]
-async fn two_stream_reply_with_response_token_does_not_reverse_dial() {
+async fn two_stream_reply_goes_on_the_request_stream() {
     let replicators = Arc::new(ReplicatorRegistry::new());
     let peer_state = Arc::new(PeerStateTracker::new());
     let (coordinator, _events) = create_test_coordinator(AccessMode::Open, replicators, peer_state);
@@ -4059,19 +4150,15 @@ async fn two_stream_reply_with_response_token_does_not_reverse_dial() {
     let peer = random_peer_id();
 
     coordinator
-        .send_two_stream_reply(&peer, PushLogReply::success("message-1"), Some(7), true)
+        .send_two_stream_reply(&peer, PushLogReply::success("message-1"), Some(7))
         .await;
 
     assert_eq!(transport.pushlog_response_tokens(), vec![7]);
     assert_eq!(transport.pushlog_replies().len(), 1);
-    assert!(
-        transport.two_stream_replies().is_empty(),
-        "a response token must avoid a fresh reverse-dial"
-    );
 }
 
 #[nuclei::test(threads = 0)]
-async fn two_stream_reply_without_response_token_falls_back_to_reverse_dial() {
+async fn two_stream_reply_without_a_stream_is_not_sent() {
     let replicators = Arc::new(ReplicatorRegistry::new());
     let peer_state = Arc::new(PeerStateTracker::new());
     let (coordinator, _events) = create_test_coordinator(AccessMode::Open, replicators, peer_state);
@@ -4079,29 +4166,11 @@ async fn two_stream_reply_without_response_token_falls_back_to_reverse_dial() {
     let peer = random_peer_id();
 
     coordinator
-        .send_two_stream_reply(&peer, PushLogReply::success("message-1"), None, true)
+        .send_two_stream_reply(&peer, PushLogReply::success("message-1"), None)
         .await;
 
     assert!(transport.pushlog_response_tokens().is_empty());
     assert!(transport.pushlog_replies().is_empty());
-    assert_eq!(transport.two_stream_replies().len(), 1);
-}
-
-#[nuclei::test(threads = 0)]
-async fn two_stream_reply_for_legacy_sender_falls_back_to_reverse_dial() {
-    let replicators = Arc::new(ReplicatorRegistry::new());
-    let peer_state = Arc::new(PeerStateTracker::new());
-    let (coordinator, _events) = create_test_coordinator(AccessMode::Open, replicators, peer_state);
-    let transport = coordinator.runtime.transport.clone();
-    let peer = random_peer_id();
-
-    coordinator
-        .send_two_stream_reply(&peer, PushLogReply::success("message-1"), Some(7), false)
-        .await;
-
-    assert!(transport.pushlog_response_tokens().is_empty());
-    assert!(transport.pushlog_replies().is_empty());
-    assert_eq!(transport.two_stream_replies().len(), 1);
 }
 
 #[nuclei::test(threads = 0)]
@@ -4135,39 +4204,36 @@ async fn pushlog_request_rate_limited_replies_backpressure_nack() {
 }
 
 #[nuclei::test(threads = 0)]
-async fn negotiated_pushlog_rate_limit_carries_retry_after() {
-    for iroh in [false, true] {
-        let (coordinator, _events) = create_test_coordinator_with_rate_limiter(
-            AccessMode::Open,
-            Arc::new(ReplicatorRegistry::new()),
-            Arc::new(PeerStateTracker::new()),
-            always_limited_rate_limiter(),
-        );
-        let mut request = pushlog_request("collection1");
-        request.supports_retry_after = iroh;
-        request.negotiated_retry_after = !iroh;
-        coordinator
-            .handle_transport_event(TransportEvent::TwoStreamRequest {
-                peer_id: random_peer_id(),
-                request,
-                token: None,
-                is_explicit_replicator: true,
-                explicit_replay_authorization: None,
-            })
-            .await
-            .expect_err("rate limited");
-        let reply = coordinator
-            .runtime
-            .transport
-            .two_stream_replies()
-            .pop()
-            .unwrap();
-        assert!(reply.retry_after().is_some());
-        assert_eq!(
-            reply.err_message.as_deref(),
-            Some(crate::error::RATE_LIMITED_MESSAGE)
-        );
-    }
+async fn pushlog_rate_limit_carries_retry_after_when_supported() {
+    let (coordinator, _events) = create_test_coordinator_with_rate_limiter(
+        AccessMode::Open,
+        Arc::new(ReplicatorRegistry::new()),
+        Arc::new(PeerStateTracker::new()),
+        always_limited_rate_limiter(),
+    );
+    let mut request = pushlog_request("collection1");
+    request.supports_retry_after = true;
+    coordinator
+        .handle_transport_event(TransportEvent::TwoStreamRequest {
+            peer_id: random_peer_id(),
+            request,
+            token: Some(0),
+            is_explicit_replicator: true,
+            explicit_replay_authorization: None,
+        })
+        .await
+        .expect_err("rate limited");
+    let reply = coordinator
+        .runtime
+        .transport
+        .two_stream_replies()
+        .pop()
+        .unwrap();
+    assert!(reply.retry_after().is_some());
+    assert_eq!(
+        reply.err_message.as_deref(),
+        Some(crate::error::RATE_LIMITED_MESSAGE)
+    );
 }
 
 #[nuclei::test(threads = 0)]
@@ -4351,7 +4417,7 @@ async fn car_fetch_shed_at_capacity_replies_busy() {
 }
 
 #[nuclei::test(threads = 0)]
-async fn busy_replies_complete_rooted_and_block_sync_waiters_as_busy() {
+async fn busy_replies_complete_block_sync_waiters_as_busy() {
     use crate::sync::manager::FetchCompletion;
     let (coordinator, _events) = create_test_coordinator(
         AccessMode::Open,
@@ -4361,9 +4427,6 @@ async fn busy_replies_complete_rooted_and_block_sync_waiters_as_busy() {
     let root = cid_for(BLOCK_DATA);
     let hub = random_peer_id();
     let manager = coordinator.manager();
-    let rooted = manager
-        .rooted_car_completion_tracker()
-        .register(root, hub.clone());
     let query = QueryId(7);
     let block_sync = manager.block_sync_completion_tracker().register(query);
 
@@ -4385,7 +4448,6 @@ async fn busy_replies_complete_rooted_and_block_sync_waiters_as_busy() {
         coordinator.handle_transport_event(event).await.unwrap();
     }
 
-    assert_eq!(rooted.await.unwrap(), FetchCompletion::ProviderBusy);
     assert_eq!(block_sync.await.unwrap(), FetchCompletion::ProviderBusy);
     let snapshot = manager.diagnostics().snapshot();
     assert_eq!(snapshot.car_busy_responses, 1);
@@ -4393,7 +4455,7 @@ async fn busy_replies_complete_rooted_and_block_sync_waiters_as_busy() {
 }
 
 /// #1088 W5 (in-process half): 8 pushers × 6 docs fan into a hub whose pending
-/// map holds 2 slots. Nothing drains (no Bitswap in NoopTransport), so exactly
+/// map holds 2 slots. Nothing drains (no block sync in NoopTransport), so exactly
 /// `cap` pushes can be admitted; every other push must be nacked — never
 /// success-acked (M1) — and the pending depth must never exceed the cap.
 #[nuclei::test(threads = 0)]
@@ -4425,7 +4487,7 @@ async fn fan_in_pushes_keep_pending_depth_bounded_and_account_every_reply() {
                         "collection1",
                         &format!("p{pusher}-d{doc}"),
                     ),
-                    token: None,
+                    token: Some(0),
                     is_explicit_replicator: false,
                     explicit_replay_authorization: None,
                 })
@@ -4529,7 +4591,7 @@ async fn doc_sync_reply_starts_independent_dag_roots_concurrently() {
         .unwrap();
 
     timeout(Duration::from_secs(1), async {
-        while transport_handle.car_requests().len() < 2 {
+        while transport_handle.synced_roots().len() < 2 {
             crate::rt::yield_now().await;
         }
     })
@@ -4537,7 +4599,7 @@ async fn doc_sync_reply_starts_independent_dag_roots_concurrently() {
     .expect("a stalled first root must not block the second root");
 
     let requested: rapidhash::RapidHashSet<_> =
-        transport_handle.car_requests().into_iter().collect();
+        transport_handle.synced_roots().into_iter().collect();
     assert_eq!(
         requested,
         rapidhash::RapidHashSet::from_iter([first_root, second_root])
@@ -4827,7 +4889,7 @@ async fn a_two_stream_push_the_gate_refuses_stores_nothing() {
         .handle_transport_event(TransportEvent::TwoStreamRequest {
             peer_id: random_peer_id(),
             request,
-            token: None,
+            token: Some(0),
             is_explicit_replicator: true,
             explicit_replay_authorization: None,
         })

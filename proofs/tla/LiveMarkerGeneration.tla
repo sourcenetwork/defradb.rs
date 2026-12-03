@@ -13,9 +13,14 @@
 \* still the document's whole frontier (the head fence). Without the head
 \* fence, the writer with the older head and the newer generation clears the
 \* marker its newer head still needs.
-\* The replay reads the heads before it allocates and, once its push lands,
-\* clears its marker only if those heads are still current. The retry sweep
-\* sends the current heads of any marked scope and clears it.
+\* The replay allocates and registers its marker before it reads the heads, and
+\* once its push lands it clears that marker only if those heads are still
+\* current. A live write that lands before the read is therefore included in
+\* the snapshot the replay sends. When a live write has already replaced the
+\* replay's marker, the replay's stale failure may only refresh the marker it
+\* still owns. Recreating a marker after the live write acknowledged the current
+\* heads would park a delivered write on the retry sweep. The retry sweep sends
+\* the current heads of any marked scope and clears it.
 \* Never: a live write that committed reported as undurable (#2902, #2791),
 \* or a live head neither delivered nor held by a marker.
 \* Heads are numbered by commit: a later head descends from every earlier one,
@@ -25,7 +30,9 @@
 \* ReplayMarkerWrite::Superseded to its own generation) and
 \* RegisterScopeMarkerAttempt; crates/database/db/src/merge/push_docs.rs
 \* push_existing_docs_with_config_and_allowlist (observe_push_head_for_incarnation,
-\* then complete_retry_scope after checking the heads it sent are current);
+\* then complete_retry_scope after checking the heads it sent are current, or
+\* persist_owned_replay_failures through refresh_replay_failure_with_generation
+\* when they changed);
 \* crates/database/p2p/src/sync/coordinator/push_worker.rs run_push_job (the
 \* live ack, fenced by is_whole_frontier on both the current and the retired
 \* branch) and report_push_ack; crates/engine/storage/src/stores/peerstore.rs
@@ -37,7 +44,13 @@ EXTENDS Naturals
 \* HeadFence: a live acknowledgement is sent only if the head it delivered was
 \* still the whole frontier when its push landed (FALSE is the retired
 \* branch on main, which acked on the generation alone).
-CONSTANTS LiveMode, Fence, HeadFence
+\* DeferMode: "fenced" refreshes only the replay's own marker generation (the
+\* design); "recreate" writes a new marker even when a live acknowledgement
+\* cleared or replaced the replay's marker, delaying a delivered write.
+\* ReplayOrder: "write-first" registers the replay marker before reading heads
+\* (the design); "read-first" reads a stale replay-wide snapshot before
+\* registering, delaying a live head that lands in between.
+CONSTANTS LiveMode, Fence, HeadFence, DeferMode, ReplayOrder
 \* The two live writers.
 W == {1, 2}
 \* next: the shared marker-generation allocator.
@@ -47,12 +60,16 @@ W == {1, 2}
 \* live[w]: writer w's step; ver[w] the head it committed; liveGen[w] its
 \*   generation; front[w] whether its head was the whole frontier when its
 \*   push landed.
-\* replay: the replay's step; rHeads the heads it read; rGen its generation.
-VARIABLES next, heads, delivered, marker, live, ver, liveGen, front, replay, rHeads, rGen
+\* replay: the replay's step; rHeads the heads it read; rGen its generation;
+\* deferredAcked whether a stale replay deferred a failure after the current
+\*   heads had already landed.
+VARIABLES next, heads, delivered, marker, live, ver, liveGen, front, replay, rHeads, rGen,
+          deferredAcked
 \* Every variable, for stuttering steps.
-vars == <<next, heads, delivered, marker, live, ver, liveGen, front, replay, rHeads, rGen>>
+vars == <<next, heads, delivered, marker, live, ver, liveGen, front, replay, rHeads, rGen,
+         deferredAcked>>
 \* The variables only the replay changes.
-replayVars == <<replay, rHeads, rGen>>
+replayVars == <<replay, rHeads, rGen, deferredAcked>>
 
 \* The larger of two numbers: delivering an older head after a newer one
 \* leaves the peer at the newer.
@@ -63,7 +80,7 @@ Init == /\ next = 0 /\ heads = 0 /\ delivered = 0 /\ marker = 0
         /\ live = [w \in W |-> "idle"] /\ ver = [w \in W |-> 0]
         /\ liveGen = [w \in W |-> 0]
         /\ front = [w \in W |-> FALSE]
-        /\ replay = "idle" /\ rHeads = 0 /\ rGen = 0
+        /\ replay = "idle" /\ rHeads = 0 /\ rGen = 0 /\ deferredAcked = FALSE
 
 \* Writer w commits the next head.
 LiveCommit(w) ==
@@ -119,37 +136,65 @@ LiveLost(w) ==
   /\ live' = [live EXCEPT ![w] = "lost"]
   /\ UNCHANGED <<next, heads, delivered, marker, ver, liveGen, front>> /\ UNCHANGED replayVars
 
-\* The replay reads the document's heads, then allocates its generation.
-ReplayRead == /\ replay = "idle"
-              /\ rHeads' = heads /\ replay' = "alloc"
-              /\ UNCHANGED <<next, heads, delivered, marker, live, ver, liveGen, front, rGen>>
+\* The replay's generation, allocated outside its transaction. The design
+\* allocates from idle before reading; the retired order allocates only after
+\* it has recorded its snapshot.
+ReplayAlloc == /\ ((ReplayOrder = "write-first" /\ replay = "idle")
+                  \/ (ReplayOrder = "read-first" /\ replay = "read"))
+               /\ next' = next + 1 /\ rGen' = next + 1 /\ replay' = "alloc"
+               /\ UNCHANGED <<heads, delivered, marker, live, ver, liveGen, front, rHeads>> /\ UNCHANGED deferredAcked
 
-\* The replay's generation, allocated outside its transaction.
-ReplayAlloc == /\ replay = "alloc"
-               /\ next' = next + 1 /\ rGen' = next + 1 /\ replay' = "write"
-               /\ UNCHANGED <<heads, delivered, marker, live, ver, liveGen, front, rHeads>>
-
-\* A newer marker already owes the document, so the replay moves on.
-ReplayWrite == /\ replay = "write"
+\* A newer marker already owes the document, so the replay moves on. Otherwise
+\* the replay registers its marker before reading the heads.
+ReplayWrite == /\ replay = "alloc"
                /\ IF marker > rGen
                   THEN /\ replay' = "done" /\ UNCHANGED marker
-                  ELSE /\ marker' = rGen /\ replay' = "pushing"
-               /\ UNCHANGED <<next, heads, delivered, live, ver, liveGen, front, rHeads, rGen>>
+                  ELSE /\ marker' = rGen
+                       /\ replay' = IF ReplayOrder = "write-first" THEN "read" ELSE "pushing"
+               /\ UNCHANGED <<next, heads, delivered, live, ver, liveGen, front, rHeads, rGen>> /\ UNCHANGED deferredAcked
+
+\* The design reads the document's heads after registering its marker. The
+\* retired read-first order reads before allocation and enters this step from
+\* its earlier read.
+ReplayRead ==
+  \/ /\ ReplayOrder = "write-first" /\ replay = "read"
+     /\ rHeads' = heads /\ replay' = "pushing"
+     /\ UNCHANGED <<next, heads, delivered, marker, live, ver, liveGen, front, rGen>> /\ UNCHANGED deferredAcked
+  \/ /\ ReplayOrder = "read-first" /\ replay = "idle"
+     /\ rHeads' = heads /\ replay' = "read"
+     /\ UNCHANGED <<next, heads, delivered, marker, live, ver, liveGen, front, rGen>> /\ UNCHANGED deferredAcked
 
 \* The replay's push lands with the heads it read.
 ReplayPush == /\ replay = "pushing"
               /\ delivered' = Max(delivered, rHeads) /\ replay' = "verify"
-              /\ UNCHANGED <<next, heads, marker, live, ver, liveGen, front, rHeads, rGen>>
+              /\ UNCHANGED <<next, heads, marker, live, ver, liveGen, front, rHeads, rGen>> /\ UNCHANGED deferredAcked
 
 \* The replay checks the heads it sent are still current ...
 ReplayVerify == /\ replay = "verify"
-                /\ replay' = IF heads = rHeads THEN "complete" ELSE "done"
-                /\ UNCHANGED <<next, heads, delivered, marker, live, ver, liveGen, front, rHeads, rGen>>
+                /\ replay' = IF heads = rHeads THEN "complete" ELSE "defer"
+                /\ UNCHANGED <<next, heads, delivered, marker, live, ver, liveGen, front, rHeads, rGen>> /\ UNCHANGED deferredAcked
 
 \* ... then, in a later transaction, clears the marker at its own generation.
 ReplayComplete == /\ replay = "complete"
                   /\ marker' = (IF marker = rGen THEN 0 ELSE marker) /\ replay' = "done"
-                  /\ UNCHANGED <<next, heads, delivered, live, ver, liveGen, front, rHeads, rGen>>
+                  /\ UNCHANGED <<next, heads, delivered, live, ver, liveGen, front, rHeads, rGen>> /\ UNCHANGED deferredAcked
+
+\* The replay landed older heads than the document now has. The fenced design
+\* refreshes its marker only if the marker still belongs to this replay; a live
+\* acknowledgement or newer live marker owns the failure. The recreate mode is
+\* the retired failure path that always writes a new generation. deferredAcked
+\* records the bad case where all current heads had already landed while the
+\* defer step still wrote a marker, so a red configuration can show the
+\* delivered write being parked for retry.
+ReplayDefer == /\ replay = "defer"
+               /\ next' = next + 1
+               /\ replay' = "done"
+               /\ marker' = IF (DeferMode = "fenced") /\ (marker # rGen)
+                           THEN marker
+                           ELSE next + 1
+               /\ deferredAcked' = (delivered >= heads)
+                                  /\ (DeferMode = "recreate" \/ marker = rGen)
+               /\ UNCHANGED <<heads, delivered, live, ver, liveGen, front, rHeads, rGen>>
 
 \* The retry sweep sends a marked scope's current heads and clears it.
 Sweep == /\ marker # 0
@@ -158,7 +203,7 @@ Sweep == /\ marker # 0
 
 \* Any writer's step, any replay step, or the sweep, in any order.
 Next == \/ \E w \in W : LiveCommit(w) \/ LiveAlloc(w) \/ LiveWrite(w) \/ LiveDeliver(w) \/ LiveAck(w) \/ LiveLost(w)
-        \/ ReplayRead \/ ReplayAlloc \/ ReplayWrite \/ ReplayPush \/ ReplayVerify \/ ReplayComplete
+        \/ ReplayRead \/ ReplayAlloc \/ ReplayWrite \/ ReplayPush \/ ReplayVerify \/ ReplayComplete \/ ReplayDefer
         \/ Sweep
 
 \* Start from Init and take any steps.
@@ -169,4 +214,6 @@ INV_NoFalseFailure == \A w \in W : live[w] # "failed"
 \* Once a live registration returns, its head is delivered or a marker holds it.
 INV_LiveOwed ==
   \A w \in W : live[w] \in {"pushing", "landed", "lost", "acked"} /\ delivered < ver[w] => marker # 0
+\* A stale replay must not create a retry after every current head has landed.
+INV_NoDeferredDelivered == ~deferredAcked
 =============================================================================

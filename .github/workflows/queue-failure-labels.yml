@@ -6,7 +6,7 @@ name: Queue failure labels
 # A label added with GITHUB_TOKEN starts no workflow, so nothing runs until then.
 on:
   workflow_run:
-    workflows: [CI, CI (macOS)]
+    workflows: [CI]
     types: [completed]
 
 permissions:
@@ -31,22 +31,19 @@ jobs:
             });
             // Jobs a pull request already runs (lint, unit tests, in-process
             // testo, the aggregate checks) map to nothing.
-            const rules = run.name === 'CI (macOS)'
-              ? [[/./, 'ci:macos']]
-              : [
-                  [/^Feature checks /, 'ci:feature-checks'],
-                  [/^Feature tests( |$)/, 'ci:feature-tests'],
-                  [/^WASM Build Check$/, 'ci:wasm'],
-                  [/^Lean Conformance$/, 'ci:lean'],
-                  [/^Conformance/, 'ci:conformance'],
-                  [/^Integration \(/, 'ci:integration'],
-                  [/^P2P Integration \(Linux\)/, 'ci:p2p'],
-                  [/^(Conformance|P2P Integration \(Linux\)) \(/, 'ci:io-variants'],
-                  [/^Testo \(rust-http\)$/, 'ci:testo-rust-http'],
-                  [/^Testo \(go-http\)$/, 'ci:testo-go-http'],
-                  [/^Testo \(cli\)$/, 'ci:testo-cli'],
-                  [/^Legacy integration binaries$/, 'ci:testo-legacy'],
-                ];
+            const rules = [
+              [/^Feature checks /, 'ci:feature-checks'],
+              [/^Feature tests( |$)/, 'ci:feature-tests'],
+              [/^WASM Build Check$/, 'ci:wasm'],
+              [/^Lean Conformance$/, 'ci:lean'],
+              [/^Conformance/, 'ci:conformance'],
+              [/^Integration \(/, 'ci:integration'],
+              [/^Conformance \(/, 'ci:io-variants'],
+              [/^Testo \(rust-http\)$/, 'ci:testo-rust-http'],
+              [/^Testo \(go-http\)$/, 'ci:testo-go-http'],
+              [/^Testo \(cli\)$/, 'ci:testo-cli'],
+              [/^Legacy integration binaries$/, 'ci:testo-legacy'],
+            ];
             const failed = jobs.filter((j) => j.conclusion === 'failure' || j.conclusion === 'timed_out');
             const labels = [...new Set(failed.flatMap((j) => rules.filter(([re]) => re.test(j.name)).map(([, l]) => l)))];
             core.info(`#${issue_number}: failed ${failed.map((j) => j.name).join(', ') || 'nothing'} -> ${labels.join(', ') || 'no label'}`);

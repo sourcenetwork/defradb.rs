@@ -417,6 +417,102 @@ fn explain_reports_provenance_behind_its_gate() {
     .unwrap();
 }
 
+#[test]
+#[mantra_macros::req_test("defra.acp.nac_explain_sources")]
+fn explain_reports_every_granting_source_path() {
+    workers::block_on(async {
+        let node = delegating_node().await;
+        let perm = NodePermission::DocumentDelete;
+        assert!(
+            stage(
+                &node,
+                OWNER,
+                &[
+                    edge(perm, None, "source", "self-config:node", false),
+                    edge(perm, Some("self-config:node"), "actor", HOLDER, false),
+                    edge(perm, None, "source", "p2p-pairing", false),
+                    edge(perm, Some("p2p-pairing"), "actor", HOLDER, false),
+                    edge(perm, None, "source", "tools:one", false),
+                    edge(perm, Some("tools:one"), "source", "context:one", false),
+                    edge(perm, Some("context:one"), "actor", HOLDER, false),
+                    // Cycle in source graph terminates cleanly without duplicating paths.
+                    edge(perm, None, "source", "cycle:a", false),
+                    edge(perm, Some("cycle:a"), "source", "cycle:b", false),
+                    edge(perm, Some("cycle:b"), "source", "cycle:a", false),
+                    edge(perm, Some("cycle:b"), "actor", HOLDER, false),
+                    // Three equally short chains reach `shared`: the smallest,
+                    // through `p2p-pairing`, is its one entry. The store lists
+                    // `tools:one` first, so the walk cannot take store order.
+                    edge(perm, Some("tools:one"), "source", "shared", false),
+                    edge(perm, Some("self-config:node"), "source", "shared", false),
+                    edge(perm, Some("p2p-pairing"), "source", "shared", false),
+                    edge(perm, Some("shared"), "actor", HOLDER, false),
+                ],
+            )
+            .await
+        );
+
+        let holder = node
+            .with_identity(identity::Did::new(OWNER).unwrap())
+            .explain_nac_subject(HOLDER)
+            .await
+            .unwrap();
+        assert_eq!(
+            via(&holder, perm),
+            [
+                PermissionVia::Source {
+                    path: vec!["cycle:a".into(), "cycle:b".into()],
+                },
+                PermissionVia::Source {
+                    path: vec!["p2p-pairing".into()],
+                },
+                PermissionVia::Source {
+                    path: vec!["p2p-pairing".into(), "shared".into()],
+                },
+                PermissionVia::Source {
+                    path: vec!["self-config:node".into()],
+                },
+                PermissionVia::Source {
+                    path: vec!["tools:one".into(), "context:one".into()],
+                },
+            ]
+        );
+
+        assert!(
+            stage(
+                &node,
+                OWNER,
+                &[edge(perm, Some("self-config:node"), "actor", HOLDER, true)],
+            )
+            .await
+        );
+        let after_revoke = node
+            .with_identity(identity::Did::new(OWNER).unwrap())
+            .explain_nac_subject(HOLDER)
+            .await
+            .unwrap();
+        assert_eq!(
+            via(&after_revoke, perm),
+            [
+                PermissionVia::Source {
+                    path: vec!["cycle:a".into(), "cycle:b".into()],
+                },
+                PermissionVia::Source {
+                    path: vec!["p2p-pairing".into()],
+                },
+                PermissionVia::Source {
+                    path: vec!["p2p-pairing".into(), "shared".into()],
+                },
+                PermissionVia::Source {
+                    path: vec!["tools:one".into(), "context:one".into()],
+                },
+            ]
+        );
+        node.shutdown().await.unwrap();
+    })
+    .unwrap();
+}
+
 const LISTING_POLICY: &str = r#"
 name: Relationship listing
 resources:

@@ -1,4 +1,4 @@
-//! Embedder stream protocols (`defra.stream_protocols`): iroh nodes that serve
+//! Embedder stream protocols (`defra.stream_protocols`): pinc nodes that serve
 //! test protocols, and the actions that open them.
 //!
 //! Stream protocols are a Rust embedder API with no HTTP, CLI or Go surface,
@@ -7,22 +7,25 @@
 //! as unsupported rather than failed.
 
 mod admit;
-mod new_iroh_node;
+mod new_stream_node;
 mod open;
 mod read_kept;
+mod unblock;
 
 pub use admit::{AllowStreamPeer, DenyStreamPeer};
-pub use new_iroh_node::NewIrohNode;
+pub use new_stream_node::NewStreamNode;
 pub use open::{OpenStream, ReadMode};
 pub use read_kept::ReadKeptStream;
+pub use unblock::UnblockStreamHandlers;
 
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use defra_node::{Node, NodeBuilder, P2PConfig};
-use p2p::iroh::{
+use defra_node::{Node, NodeBuilder, PincConfig};
+use defra_pinc::{
     InboundStream, Priority, ProtocolRecvStream, ProtocolSendStream, StreamHandler, StreamProtocol,
 };
 use rapidhash::fast::RandomState;
@@ -35,6 +38,27 @@ use crate::test_case::State;
 /// What a stuck or holding handler writes once it is serving, so an opener
 /// knows its stream reached a handler.
 pub const STARTED: &[u8] = b"started";
+
+/// What a blocking handler writes after `started` once it is released, and
+/// what it writes when its escape passes first.
+pub const RELEASED: &[u8] = b"released";
+pub const NEVER_RELEASED: &[u8] = b"never released";
+
+/// How long a blocking handler blocks before it gives up waiting to be
+/// released: under its protocol's 30 s deadline and over a kept stream's 10 s
+/// read timeout, so a release that never came reads as `never released`, and a
+/// stream reset only once the handler yields reads as still open.
+const BLOCKING_ESCAPE: Duration = Duration::from_secs(15);
+
+static HANDLERS_RELEASED: AtomicBool = AtomicBool::new(false);
+
+fn block_handlers() {
+    HANDLERS_RELEASED.store(false, Ordering::Release);
+}
+
+pub(super) fn unblock_handlers() {
+    HANDLERS_RELEASED.store(true, Ordering::Release);
+}
 
 /// How a test protocol's handler behaves.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +74,17 @@ pub enum Handler {
     Stuck,
     /// Keeps its request, writes `started` and never returns.
     Hold,
+    /// Releases its request, writes `started`, then writes 16 MiB in one
+    /// write, far past any stream window, and never returns.
+    Flood,
+    /// Releases its request, writes `started`, then blocks its thread
+    /// synchronously until `UnblockStreamHandlers` runs, writes `released`
+    /// and finishes. Fifteen seconds without a release, it writes `never
+    /// released` instead.
+    Blocking,
+    /// Releases its request, writes `started`, finishes and returns without
+    /// reading past its request.
+    Returns,
 }
 
 /// A request limit: bytes, or a peer's share of the priority's budget.
@@ -100,7 +135,7 @@ impl ProtocolSpec {
     /// The protocol this spec names.
     pub fn protocol(&self) -> Result<StreamProtocol, Failure> {
         let priority = self.priority()?;
-        let share = p2p::iroh::peer_share_bytes(priority);
+        let share = defra_pinc::peer_share_bytes(priority);
         Ok(StreamProtocol {
             // ponytail: a test protocol's tag lives for the test process.
             tag: Box::leak(self.tag.clone().into_bytes().into_boxed_slice()),
@@ -115,10 +150,10 @@ impl ProtocolSpec {
     }
 }
 
-/// How an iroh node of a test starts.
+/// How a stream node of a test starts.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct IrohSpec {
+pub struct StreamNodeSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub protocols: Vec<ProtocolSpec>,
     /// Admit only peers allowed with `AllowStreamPeer`.
@@ -130,18 +165,22 @@ pub struct IrohSpec {
 }
 
 /// Build an in-process node as `spec` says, its handlers bound to it.
-pub fn build(spec: &IrohSpec) -> Result<Arc<Node>, String> {
+pub fn build(spec: &StreamNodeSpec) -> Result<Arc<Node>, String> {
+    if spec
+        .protocols
+        .iter()
+        .any(|protocol| protocol.handler == Handler::Blocking)
+    {
+        block_handlers();
+    }
     let slot: Arc<OnceCell<Weak<Node>>> = Arc::new(OnceCell::new());
     let mut builder = NodeBuilder::default();
     if !spec.without_network {
-        builder = builder.with_p2p(P2PConfig {
-            bind_addr: Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
-            port: Some(0),
-            relay_mode: p2p::iroh::IrohRelayModeConfig::Disabled,
-            discovery: p2p::iroh::IrohDiscoveryConfig::Disabled,
+        builder = builder.with_pinc(PincConfig {
+            bind: std::net::SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
             allowlist: match spec.explicit_allowlist {
-                true => p2p::iroh::IrohAllowlistConfig::Explicit(Default::default()),
-                false => p2p::iroh::IrohAllowlistConfig::AcceptAll,
+                true => defra_pinc::PincAllowlistConfig::Explicit(Default::default()),
+                false => defra_pinc::PincAllowlistConfig::AcceptAll,
             },
             ..Default::default()
         });
@@ -180,7 +219,7 @@ impl StreamHandler for TestHandler {
                 })
                 .to_string();
                 if stream.send.write_all(reply.as_bytes()).await.is_ok() {
-                    let _ = stream.send.finish();
+                    let _ = stream.send.finish().await;
                 }
             }
             Handler::Query => {
@@ -192,7 +231,7 @@ impl StreamHandler for TestHandler {
                 let response = node.execute(&query).await;
                 let reply = serde_json::to_vec(&response.data).unwrap_or_default();
                 if stream.send.write_all(&reply).await.is_ok() {
-                    let _ = stream.send.finish();
+                    let _ = stream.send.finish().await;
                 }
             }
             Handler::Stuck => {
@@ -203,6 +242,34 @@ impl StreamHandler for TestHandler {
             Handler::Hold => {
                 let _ = stream.send.write_all(STARTED).await;
                 std::future::pending::<()>().await;
+            }
+            Handler::Flood => {
+                stream.request.release();
+                let _ = stream.send.write_all(STARTED).await;
+                let _ = stream.send.write_all(&vec![0u8; 16 << 20]).await;
+                std::future::pending::<()>().await;
+            }
+            Handler::Blocking => {
+                stream.request.release();
+                if stream.send.write_all(STARTED).await.is_err() {
+                    return;
+                }
+                let escape = std::time::Instant::now() + BLOCKING_ESCAPE;
+                let mut released = HANDLERS_RELEASED.load(Ordering::Acquire);
+                while !released && std::time::Instant::now() < escape {
+                    std::thread::sleep(Duration::from_millis(1));
+                    released = HANDLERS_RELEASED.load(Ordering::Acquire);
+                }
+                let outcome = if released { RELEASED } else { NEVER_RELEASED };
+                if stream.send.write_all(outcome).await.is_ok() {
+                    let _ = stream.send.finish().await;
+                }
+            }
+            Handler::Returns => {
+                stream.request.release();
+                if stream.send.write_all(STARTED).await.is_ok() {
+                    let _ = stream.send.finish().await;
+                }
             }
         }
     }
@@ -251,7 +318,7 @@ pub fn in_process(state: &State, name: &str, op: &str) -> Result<Arc<Node>, Fail
     })
 }
 
-/// Node `node`'s iroh peer ID.
+/// Node `node`'s pinc peer ID.
 pub fn peer_id(state: &State, node: &Node) -> Result<String, Failure> {
     let system = node
         .p2p_system()
@@ -261,7 +328,7 @@ pub fn peer_id(state: &State, node: &Node) -> Result<String, Failure> {
         .map_err(|e| Failure::operation(e.to_string()))
 }
 
-/// An address node `node` can be dialled at, once iroh has one.
+/// An address node `node` can be dialled at, once pinc has one.
 pub fn address(state: &State, node: &Node) -> Result<String, Failure> {
     let system = node
         .p2p_system()
@@ -271,14 +338,11 @@ pub fn address(state: &State, node: &Node) -> Result<String, Failure> {
         let addresses = state
             .block_on(system.ops().listen_addresses())
             .map_err(|e| Failure::operation(e.to_string()))?;
-        if let Some(address) = addresses
-            .into_iter()
-            .find(|a| a.contains("/p2p/") || a.starts_with("endpoint"))
-        {
+        if let Some(address) = addresses.into_iter().find(|a| a.contains("@127.0.0.1:")) {
             return Ok(address);
         }
         if std::time::Instant::now() >= deadline {
-            return Err(Failure::operation("no dialable iroh address".into()));
+            return Err(Failure::operation("no dialable pinc address".into()));
         }
         std::thread::sleep(Duration::from_millis(50));
     }

@@ -17,8 +17,10 @@
 \*     a miss, if the budget has room. A reload can also stop half way (an
 \*     error, or the search was cancelled).
 \*
-\* This model follows one live index. VectorCacheReclamation.tla follows
-\* the separate decisions to evict a cold table or detach a dropped index.
+\* This model follows one live index. VectorCacheVictim.tla follows which
+\* idle index a refused search may take codes from, and
+\* VectorCacheReclamation.tla how that index's table, or a dropped index's,
+\* is taken away.
 \*
 \* What must never happen:
 \*   1. the caches hold more than the budget - INV_BudgetHolds;
@@ -60,7 +62,7 @@
 \*   cache           engine/diskann/cache.rs Loaded: `generation`, `loading`,
 \*                   `codes` with `codes_charge`, `misses` with `misses_charge`
 \*   Begin           engine/diskann/reload.rs Reload::begin, called from
-\*                   engine/diskann/graph.rs DiskAnn::refresh_codes
+\*                   engine/diskann/record.rs DiskAnn::refresh_codes
 \*   Owns, by        engine/diskann/reload.rs Reload::owned and the ticket
 \*                   CodeCache::begin_reload draws for each reload
 \*   Step            engine/diskann/reload.rs Reload::insert, Reload::stop
@@ -303,6 +305,10 @@ Finish(s) ==
                       /\ OwnedFinish => owned
        IN IF install
           \* The cache now holds its codes; what the cache held goes back.
+          \* Publishing takes no room beyond what the reload took: in Rust
+          \* each step reserves Codes::bound_with_one_more, which covers the
+          \* index table once shrunk to fit, so replace_charged's settle only
+          \* gives room back (a_reload_stopped_by_the_budget_keeps_the_codes_it_took).
           THEN /\ used' = used - cache.codes - cache.misses
                /\ cache' = [generation |-> load[s].g, loading |-> 0,
                             by |-> NoOne, codes |-> load[s].have, misses |-> 0]

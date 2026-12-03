@@ -109,7 +109,8 @@ HubOverflowNack(d) ==
   /\ pusher' = [pusher EXCEPT ![d] = "retryQueued"]
   /\ UNCHANGED <<pending, persisted, merged, crashed>>
 
-\* Bitswap completes a registered DAG: merge and clear both registrations.
+\* The DAG fetch (a CAR fetch over pinc) completes a registered DAG: merge and clear
+\* both registrations.
 Resolve(d) ==
   /\ d \in pending
   /\ pending' = pending \ {d}
@@ -127,7 +128,7 @@ Crash ==
   /\ UNCHANGED <<persisted, merged, pusher>>
 
 \* Restart recovery under Persist: reload the durable registrations into the pending
-\* map so Bitswap re-drives them. ProcessLocal has nothing to restore.
+\* map so the DAG fetch re-drives them. ProcessLocal has nothing to restore.
 Restore ==
   /\ crashed
   /\ RecoveryMode = "Persist"

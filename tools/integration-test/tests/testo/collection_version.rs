@@ -52,6 +52,7 @@ mod one_many;
 mod one_one_many_self_ref;
 mod patch_migration_numeric_fidelity;
 mod patch_migration_presence;
+mod prepared_path_lens;
 mod similarity;
 mod simple;
 mod type_explicit_fields;

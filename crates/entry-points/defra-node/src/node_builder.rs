@@ -8,6 +8,8 @@ use std::time::Duration;
 use crate::assemble::check_access_hooks;
 use crate::assemble::{assemble, Extras};
 use crate::config::{NodeConfig, NodeSigning, Persistence, SigningKey, TransportConfig};
+#[cfg(feature = "p2p")]
+use crate::AccessHooks;
 #[cfg(feature = "vera")]
 use crate::DocumentAcpConfig;
 #[cfg(feature = "http")]
@@ -15,8 +17,6 @@ use crate::HttpConfig;
 use crate::Node;
 #[cfg(feature = "otel")]
 use crate::TelemetryHandle;
-#[cfg(feature = "p2p")]
-use crate::{AccessHooks, P2PConfig};
 use crate::{Error, QueryLimits, Result};
 
 /// Selects which persistent storage backend to use when `data_path` is set.
@@ -63,23 +63,21 @@ pub struct NodeBuilder {
     #[cfg(feature = "p2p")]
     access_hooks: Option<AccessHooks>,
     #[cfg(feature = "p2p")]
-    stream_protocols: Vec<p2p::iroh::StreamRegistration>,
+    stream_protocols: Vec<defra_pinc::StreamRegistration>,
     #[cfg(feature = "otel")]
     telemetry_handle: Option<TelemetryHandle>,
     crdts: Vec<crdt::Registration>,
     txn_ownership: db::TxnOwnership,
     document_projector: Option<Arc<dyn db::DocumentMutationProjector>>,
     replica_registration: Option<db::merge::ReplicaRegistration>,
+    /// The identity the query runner uses when a request names none.
+    default_identity: Option<identity::Did>,
     #[cfg(all(test, feature = "p2p"))]
     kms_transport_wrapper: Option<crate::assemble::TestKmsTransportWrapper>,
     /// How long an idle explicit transaction lives, and how often the sweep
     /// looks; when set, it takes precedence over an HTTP config's setting.
     #[cfg(not(target_arch = "wasm32"))]
     transaction_idle: Option<(Duration, Duration)>,
-    /// Where a libp2p transport's DNS layers read the resolver
-    /// configuration, when not the system's.
-    #[cfg(feature = "libp2p")]
-    resolver_source: Option<p2p::ResolverSource>,
 }
 
 /// Durability is a separate builder setting, so it is applied over the
@@ -112,6 +110,15 @@ fn with_at_rest_keys(
 }
 
 impl NodeBuilder {
+    /// Set the identity the query runner uses when a request carries none.
+    ///
+    /// An explicit request identity takes precedence. This is the embedded
+    /// equivalent of the CLI's `--identity` query identity.
+    pub fn with_default_identity(mut self, identity: identity::Did) -> Self {
+        self.default_identity = Some(identity);
+        self
+    }
+
     #[cfg(all(test, feature = "p2p"))]
     pub(crate) fn with_test_kms_transport_wrapper(
         mut self,
@@ -224,6 +231,12 @@ impl NodeBuilder {
         self
     }
 
+    /// Set the maintenance sweep interval independently of commit-triggered work.
+    pub fn with_deferred_index_sweep(mut self, every: Duration) -> Self {
+        self.config.deferred_index_sweep = Some(every);
+        self
+    }
+
     /// Set the bytes vector indexes may keep in memory between searches,
     /// across every index on the node.
     pub fn with_vector_memory_budget(mut self, bytes: u64) -> Self {
@@ -277,7 +290,7 @@ impl NodeBuilder {
     /// Requires the `embedded-vera` feature.
     #[cfg(feature = "embedded-vera")]
     pub fn with_embedded_vera(mut self, config: crate::EmbeddedVeraConfig) -> Self {
-        self.config.document_acp = DocumentAcpConfig::EmbeddedVera(config);
+        self.config.document_acp = DocumentAcpConfig::EmbeddedVera(Box::new(config));
         self
     }
 
@@ -342,6 +355,12 @@ impl NodeBuilder {
         self
     }
 
+    /// Pause a collection action once its in-progress record is visible.
+    pub fn with_action_start_gate(mut self, gate: Arc<dyn crate::ActionStartGate>) -> Self {
+        self.config.action_start_gate = Some(crate::ActionStartGateHandle(gate));
+        self
+    }
+
     /// Hold every index backfill at `gate` before each of its batches, so a
     /// test can watch a build half done. Go's `db.IndexBuildGate`.
     pub fn with_index_build_gate(
@@ -386,17 +405,11 @@ impl NodeBuilder {
         self
     }
 
-    /// Enable Iroh/QUIC P2P replication.
+    /// Enable P2P replication over pinc: direct connections, and topics
+    /// through the hubs the config names.
     ///
     /// Requires the `p2p` feature, which implies `native`.
     #[cfg(feature = "p2p")]
-    pub fn with_p2p(mut self, config: P2PConfig) -> Self {
-        self.config.transport = TransportConfig::Iroh(config);
-        self
-    }
-
-    /// Enable P2P replication over pinc: direct connections, no gossip.
-    #[cfg(feature = "pinc")]
     pub fn with_pinc(mut self, config: crate::PincConfig) -> Self {
         self.config.transport = TransportConfig::Pinc(config);
         self
@@ -426,9 +439,16 @@ impl NodeBuilder {
     /// The type belongs to this node alone: another node in the process has
     /// only the types its own builder registers. A node without the type
     /// keeps and replicates definitions naming it, leaves the field out of
-    /// its queries, and parks the field's replicated blocks; a later build
-    /// with the type merges them. Registering two types under one name fails
-    /// [`build`](Self::build).
+    /// its queries, and parks the field's blocks it receives; a later build
+    /// with the type merges them. Parking covers received blocks only: once
+    /// a write on this store has stored a value of the type, the store
+    /// records it, and [`build`](Self::build) without the type fails with
+    /// [`Error::DatabaseOpen`](crate::Error::DatabaseOpen) holding
+    /// [`db::Error::UnregisteredStoredCrdt`] (checked by
+    /// `DB::check_stored_crdts`), because the node could neither merge two
+    /// such values nor rewrite the document without dropping the field's
+    /// part. Building again with the type opens the store unchanged.
+    /// Registering two types under one name fails [`build`](Self::build).
     pub fn with_crdt<T>(mut self, crdt: T) -> Self
     where
         T: crdt::FieldCrdt + 'static,
@@ -458,24 +478,6 @@ impl NodeBuilder {
     /// Run the transport `transport` names.
     pub fn with_transport(mut self, transport: TransportConfig) -> Self {
         self.config.transport = transport;
-        self
-    }
-
-    /// Run libp2p replication, listening on `listen_addr`.
-    #[cfg(feature = "libp2p")]
-    pub fn with_libp2p(mut self, listen_addr: impl Into<String>) -> Self {
-        self.config.transport = TransportConfig::Libp2p(crate::Libp2pConfig {
-            listen_addrs: vec![listen_addr.into()],
-            ..Default::default()
-        });
-        self
-    }
-
-    /// Read the libp2p transport's DNS resolver configuration from `source`
-    /// rather than the system's, whichever libp2p transport the builder runs.
-    #[cfg(feature = "libp2p")]
-    pub fn with_resolver_source(mut self, source: p2p::ResolverSource) -> Self {
-        self.resolver_source = Some(source);
         self
     }
 
@@ -536,28 +538,29 @@ impl NodeBuilder {
         self
     }
 
-    /// Install the app's own access control. Only an iroh node accepts it:
-    /// `build` fails for any other transport.
+    /// Install the app's own access control. Only a node with a P2P
+    /// transport accepts it: `build` fails without one.
     #[cfg(feature = "p2p")]
     pub fn with_access_hooks(mut self, hooks: AccessHooks) -> Self {
         self.access_hooks = Some(hooks);
         self
     }
 
-    /// Serve `protocol` on the node's iroh connections: a stream a peer opens
-    /// with its tag is admitted as Defra's own are, then handed to `handler`
-    /// on the network runtime. The handler reaches the database through the
-    /// node's request path ([`Node::execute_request`]); see
-    /// [`p2p::iroh::StreamHandler`]. A handler made before the node holds a
-    /// `Weak<Node>` set once `build` returns, and resets streams that arrive
-    /// before then by dropping them. `build` fails unless the transport is
-    /// iroh, for a protocol [`p2p::iroh::StreamProtocol::validate`] refuses,
-    /// and for a tag given twice.
+    /// Serve `protocol` on the node's pinc connections: a stream a peer opens
+    /// with its tag is admitted as Defra's own are, then handed to `handler`,
+    /// which runs on the edge runtime's pool, off the endpoint's thread. The
+    /// handler reaches the database through the node's request path
+    /// ([`Node::execute_request`]);
+    /// see [`defra_pinc::StreamHandler`]. A handler made before the node holds
+    /// a `Weak<Node>` set once `build` returns, and resets streams that arrive
+    /// before then by dropping them. `build` fails without a P2P transport,
+    /// for a protocol [`defra_pinc::StreamProtocol::validate`] refuses, and
+    /// for a tag given twice.
     #[cfg(feature = "p2p")]
     pub fn with_stream_protocol(
         mut self,
-        protocol: p2p::iroh::StreamProtocol,
-        handler: Arc<dyn p2p::iroh::StreamHandler>,
+        protocol: defra_pinc::StreamProtocol,
+        handler: Arc<dyn defra_pinc::StreamHandler>,
     ) -> Self {
         self.stream_protocols.push((protocol, handler));
         self
@@ -591,9 +594,9 @@ impl NodeBuilder {
         check_access_hooks(&self.config, self.access_hooks.as_ref())?;
         #[cfg(feature = "p2p")]
         if !self.stream_protocols.is_empty()
-            && !matches!(self.config.transport, TransportConfig::Iroh(_))
+            && matches!(self.config.transport, TransportConfig::None)
         {
-            return Err(Error::StreamProtocolsNeedIroh);
+            return Err(Error::StreamProtocolsNeedP2P);
         }
 
         #[cfg(feature = "http")]
@@ -632,6 +635,7 @@ impl NodeBuilder {
             txn_ownership: self.txn_ownership,
             document_projector: self.document_projector.take(),
             replica_registration: self.replica_registration.take(),
+            default_identity: self.default_identity.take(),
             #[cfg(all(test, feature = "p2p"))]
             kms_transport_wrapper: self.kms_transport_wrapper.take(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -646,12 +650,6 @@ impl NodeBuilder {
             telemetry: self.telemetry_handle.take(),
         };
 
-        #[cfg(feature = "libp2p")]
-        if let (Some(source), TransportConfig::Libp2p(libp2p)) =
-            (self.resolver_source.take(), &mut self.config.transport)
-        {
-            libp2p.resolver = source;
-        }
         self.config.persistence = if self.data_path.is_some() {
             Persistence::Persistent
         } else {
@@ -686,6 +684,7 @@ impl NodeBuilder {
             )
             .with_event_bus_arc(node.event_bus.clone())
             .with_rest_arc(node.rest.clone())
+            .with_storage_stats(Arc::clone(node.database()))
             .with_pool(node.pool.clone())
             .with_dev_mode(http_cfg.dev_mode)
             .with_schema_arc(Arc::new(crate::HttpSchemaOps {
@@ -753,7 +752,7 @@ impl NodeBuilder {
                 server
             };
 
-            #[cfg(any(feature = "p2p", feature = "libp2p"))]
+            #[cfg(feature = "p2p")]
             let server = if let Some(p2p) = node.p2p_arc() {
                 server.with_p2p_arc(p2p)
             } else {

@@ -127,6 +127,18 @@ impl<'n> TxnNode<'n> {
         }
     }
 
+    /// This scope's requests tagged with `origin` instead, or with none for
+    /// `None`. See [`Node::with_origin`].
+    pub fn with_origin<O>(self, origin: O) -> Self
+    where
+        O: Into<Option<String>>,
+    {
+        Self {
+            scope: self.scope.with_origin(origin.into()),
+            ..self
+        }
+    }
+
     /// The node acting for `actor`, an identity the embedding process has
     /// authenticated, in this transaction: the transaction stays the node's,
     /// checked as the node's principal, while native NAC and DAC check
@@ -237,10 +249,10 @@ impl<'n> TxnNode<'n> {
 
     /// Observe access for the authenticated `actor` on known document IDs,
     /// in this transaction; the scope's caller does not apply. This
-    /// privileged in-process API returns no document metadata; its decisions
-    /// must not be exposed to untrusted requesters. Local ACP and row reads
-    /// share the transaction; remote ACP evaluates its current authority and
-    /// cannot share it.
+    /// privileged in-process API returns no document metadata. Use the local
+    /// write-authority mode only for IDs known to be written to this database.
+    /// Local ACP and row reads share the transaction. Remote ACP evaluates
+    /// its current authority.
     pub async fn observe_document_access(
         &self,
         collection: &str,

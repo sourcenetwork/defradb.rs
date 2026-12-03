@@ -55,11 +55,13 @@ pub struct DbOptions {
     /// The embedder's check on replicated documents before their commits
     /// store anything. `None` keeps every document.
     pub replication_filter: Option<Arc<dyn crate::replication_filter::ReplicationFilter>>,
-    /// How often the deferred index drain sweeps every index. `None` is five seconds.
+    /// How often maintenance retries deferred indexes and owed reindexes. `None` is five seconds.
     pub deferred_index_sweep: Option<std::time::Duration>,
     /// The gate every index backfill passes before each batch. `None` lets
     /// every batch run.
     pub index_build_gate: Option<Arc<dyn crate::index::build_gate::IndexBuildGate>>,
+    /// Optional hook after a collection action's start record commits.
+    pub action_start_gate: Option<Arc<dyn action::ActionStartGate>>,
     /// The gate explicit transaction commits pass before they are handed to
     /// their owner. `None` lets every commit run.
     pub commit_gate: Option<Arc<dyn crate::txn::commit_gate::CommitGate>>,
@@ -95,6 +97,7 @@ impl std::fmt::Debug for DbOptions {
             .field("replication_filter", &self.replication_filter.is_some())
             .field("deferred_index_sweep", &self.deferred_index_sweep)
             .field("index_build_gate", &self.index_build_gate.is_some())
+            .field("action_start_gate", &self.action_start_gate.is_some())
             .field("commit_gate", &self.commit_gate.is_some())
             .field("backfill_batch_size", &self.backfill_batch_size)
             .field("vector_memory_budget", &self.vector_memory_budget)
@@ -145,13 +148,13 @@ impl DbOptions {
         self.max_txn_retries.unwrap_or(DEFAULT_MAX_TXN_RETRIES)
     }
 
-    /// Sets how often the deferred index drain sweeps every index.
+    /// Sets how often maintenance retries deferred indexes and owed reindexes.
     pub fn with_deferred_index_sweep(mut self, every: std::time::Duration) -> Self {
         self.deferred_index_sweep = Some(every);
         self
     }
 
-    /// How often the deferred index drain sweeps every index.
+    /// How often maintenance retries deferred indexes and owed reindexes.
     pub fn deferred_index_sweep(&self) -> std::time::Duration {
         self.deferred_index_sweep
             .unwrap_or(std::time::Duration::from_secs(5))
@@ -172,6 +175,12 @@ impl DbOptions {
         gate: Arc<dyn crate::index::build_gate::IndexBuildGate>,
     ) -> Self {
         self.index_build_gate = Some(gate);
+        self
+    }
+
+    /// Holds collection actions at `gate` after their start records commit.
+    pub fn with_action_start_gate(mut self, gate: Arc<dyn action::ActionStartGate>) -> Self {
+        self.action_start_gate = Some(gate);
         self
     }
 
@@ -268,6 +277,7 @@ pub struct DB<S: Store> {
     pub(crate) vector_codes: Arc<crate::index::vector::engine::diskann::CodeCaches>,
     /// The deferred indexes a commit owes a drain.
     pub(crate) deferred_drains: crate::index::deferred::DrainRequests,
+    pub(crate) reindex_settlements: crate::definition::migration::Settlements,
     document_projector: regolith::sync::OnceCell<Arc<dyn datastore::DocumentMutationProjector>>,
     /// The actor and document ACP the installed projector was bound to.
     projection_binding: regolith::sync::OnceCell<ProjectionBinding>,
@@ -291,6 +301,10 @@ pub struct DB<S: Store> {
     /// Go's collection repository forbids these immediately, including for
     /// transactions that started before the deletion committed.
     pub(crate) forbidden_collection_ids: HopscotchMap<String, (), RandomState>,
+    /// Policies activated by a binding whose cache publication is still in
+    /// flight. A committed binding must be visible to read authorization before
+    /// its new collection entry replaces the policy-less cached version.
+    pub(crate) binding_policies: Arc<HopscotchMap<String, schema::PolicyDescription, RandomState>>,
     /// Optional KMS service. When set, the document write path generates
     /// encrypted-field DEKs through the KMS (which persists them in its
     /// KeyStore for cross-peer serving) instead of inline-and-blockstore.
@@ -382,6 +396,7 @@ impl<S: Store> DB<S> {
             closing: regolith::sync::Event::new(),
             commit_fences: Arc::default(),
             deferred_drains: Default::default(),
+            reindex_settlements: Default::default(),
             collections: Arc::new(crate::collection::epoch::EpochedCollections::new(
                 crate::collection::CollectionMap::default(),
             )),
@@ -393,6 +408,7 @@ impl<S: Store> DB<S> {
             pending_migrations: HopscotchMap::with_hasher(RandomState::default()),
             schema_heads: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             forbidden_collection_ids: HopscotchMap::with_hasher(RandomState::default()),
+            binding_policies: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             document_acp: regolith::sync::OnceCell::new(),
             kms: regolith::sync::OnceCell::new(),
             remote_inputs: Default::default(),
@@ -459,6 +475,7 @@ impl<S: Store> DB<S> {
             closing: regolith::sync::Event::new(),
             commit_fences: Arc::default(),
             deferred_drains: Default::default(),
+            reindex_settlements: Default::default(),
             collections: Arc::new(crate::collection::epoch::EpochedCollections::new(
                 crate::collection::CollectionMap::default(),
             )),
@@ -470,6 +487,7 @@ impl<S: Store> DB<S> {
             pending_migrations: HopscotchMap::with_hasher(RandomState::default()),
             schema_heads: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             forbidden_collection_ids: HopscotchMap::with_hasher(RandomState::default()),
+            binding_policies: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             document_acp: regolith::sync::OnceCell::new(),
             kms: regolith::sync::OnceCell::new(),
             remote_inputs: Default::default(),
@@ -970,6 +988,15 @@ impl<S: Store> DB<S> {
     /// committed.
     pub fn evict_index_caches(&self, collection_short_id: u32, index_id: u32) {
         self.vector_codes.evict(collection_short_id, index_id);
+        self.deferred_drains
+            .backlogs()
+            .forget(collection_short_id, index_id);
+    }
+
+    /// The drains this database owes, and the pending counts of its deferred
+    /// vector indexes.
+    pub fn deferred_drains(&self) -> &crate::index::deferred::DrainRequests {
+        &self.deferred_drains
     }
 
     /// Execute a function within a transaction.

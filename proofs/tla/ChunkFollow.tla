@@ -10,7 +10,8 @@
 \* The filter names the article's own fields. A chunk has none of them, so
 \* the push of a chunk must be decided by its article, and a document sync of
 \* an article must bring the chunks the peer can't make itself: those of an
-\* encrypted text. Only the chunks of the article's current text come with a
+\* encrypted text, and those of a protected article, which its writer signs.
+\* Only the chunks of the article's current text come with a
 \* sync, so one reply never grows with the article's history. The chunks of
 \* a plain text don't come at all: the peer's merge of the article makes them,
 \* under the IDs the source gave them, so a sync of an article with any number
@@ -61,11 +62,9 @@
 \*     them too and builds the ones it lacks, unless its text is encrypted),
 \*     remove_all (the merge of the article's delete deletes its chunks)
 \*   crates/database/p2p/src/sync/doc_sync_ids.rs  with_followers (the one place a synced
-\*     article adds its chunks, used by both doc sync handlers below)
+\*     article adds its chunks, used by the doc sync handler below)
 \*   crates/database/p2p/src/sync/coordinator/event_handler/doc_sync.rs
 \*     SyncCoordinator::handle_doc_sync_request (the stream doc sync)
-\*   crates/database/p2p/src/sync/coordinator/pubsub_services.rs  DocSyncHandler::handle
-\*     (the pubsub doc sync)
 \*   crates/database/db/src/merge/head_provider.rs  DbHeadProvider::following_doc_ids
 \*   crates/database/db/src/chunk/follow.rs  current_chunk_ids (cut the current text, look up
 \*     each chunk the peer can't make by parent and hash; a deleted parent has none)
@@ -248,7 +247,8 @@ Deliver(m) ==
 
 \* The chunks a document sync of article a sends with it. The fix cuts the
 \* current text and sends the chunks it uses that the peer's merge can't make
-\* (an encrypted text's, or ones with vectors), and a deleted article sends none. One bug sends
+\* (an encrypted text's, a protected article's, or ones with vectors), and a
+\* deleted article sends none. One bug sends
 \* every chunk ever stored, another sends none.
 SyncChunks(a) ==
   CASE SyncRule = "current" ->

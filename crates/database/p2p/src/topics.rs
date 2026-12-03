@@ -1,4 +1,4 @@
-//! GossipSub topic definitions for DefraDB.
+//! Pubsub topic definitions for DefraDB.
 //!
 //! Topics follow Go implementation naming conventions:
 //! - `doc-sync`: General document synchronization (pubsub-RPC, #828)
@@ -6,9 +6,6 @@
 //! - `encryption`: Encryption key exchange
 //! - `{collection_id}`: Collection-specific updates
 //! - `{doc_id}`: Document-specific updates
-
-#[cfg(feature = "libp2p-transport")]
-use libp2p::gossipsub::IdentTopic;
 
 /// Well-known topic for general document synchronization.
 pub const DOC_SYNC_TOPIC: &str = "doc-sync";
@@ -21,7 +18,7 @@ pub const SYNC_BRANCHABLE_TOPIC: &str = "sync-branchable";
 /// Well-known topic for encryption key exchange.
 pub const ENCRYPTION_TOPIC: &str = "encryption";
 
-/// Topic type for GossipSub subscriptions.
+/// Topic type for pubsub subscriptions.
 ///
 /// DefraDB uses several types of topics for different purposes:
 /// - Fixed topics like `doc-sync` and `encryption` for system-wide operations
@@ -49,12 +46,6 @@ pub enum DefraTopic {
 }
 
 impl DefraTopic {
-    /// Convert to libp2p IdentTopic.
-    #[cfg(feature = "libp2p-transport")]
-    pub fn to_ident_topic(&self) -> IdentTopic {
-        IdentTopic::new(self.topic_string())
-    }
-
     /// Get the topic string representation.
     pub fn topic_string(&self) -> String {
         match self {

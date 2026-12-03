@@ -27,6 +27,7 @@ mod commits_height;
 mod commits_numeric;
 #[cfg(test)]
 mod context_tests;
+mod dac_bypass;
 #[cfg(test)]
 mod encrypted_select_tests;
 mod executor;
@@ -57,6 +58,8 @@ mod se_transport;
 mod similarity_validation_tests;
 mod strict_access;
 mod turn;
+#[cfg(test)]
+mod variable_check_provider_tests;
 mod version;
 
 pub use executor::within_deadline;
@@ -223,11 +226,18 @@ pub struct QueryRunner<F: DocFetcher, R: TransactionRegistry = NoOpTransactionRe
     /// Cache of built introspection schemas, shared by the runners bound to
     /// requests from this one.
     pub(crate) introspection_cache: Arc<introspection::cache::IntrospectionSchemaCache>,
+    /// Parent cuts keyed by text digest and splitter settings.
+    pub(crate) chunk_cuts: Arc<crate::plan::ChunkCutCache>,
+    #[cfg(feature = "testing")]
+    plan_ready: Option<Arc<PlanReady>>,
     /// The context of the request this runner serves; `None` for a runner
     /// bound to none (see [`QueryRunner::for_request`]), which reads
     /// [`RequestContext::ambient`] at each use.
     context: Option<RequestContext>,
 }
+
+#[cfg(feature = "testing")]
+type PlanReady = dyn Fn() -> futures::future::BoxFuture<'static, ()> + Send + Sync;
 
 impl<F, R> Clone for QueryRunner<F, R>
 where
@@ -254,7 +264,10 @@ where
             read_validator: self.read_validator.clone(),
             write_validator: self.write_validator.clone(),
             introspection_cache: self.introspection_cache.clone(),
+            chunk_cuts: self.chunk_cuts.clone(),
             context: self.context.clone(),
+            #[cfg(feature = "testing")]
+            plan_ready: self.plan_ready.clone(),
         }
     }
 }
@@ -282,8 +295,11 @@ impl<F: DocFetcher + 'static> QueryRunner<F, NoOpTransactionRegistry> {
             read_validator: None,
             write_validator: None,
             retry_inputs: None,
+            #[cfg(feature = "testing")]
+            plan_ready: None,
             se_transport: None,
             introspection_cache: Default::default(),
+            chunk_cuts: Default::default(),
             context: None,
         }
     }
@@ -310,8 +326,11 @@ impl<F: DocFetcher + 'static> QueryRunner<F, NoOpTransactionRegistry> {
             read_validator: None,
             write_validator: None,
             retry_inputs: None,
+            #[cfg(feature = "testing")]
+            plan_ready: None,
             se_transport: None,
             introspection_cache: Default::default(),
+            chunk_cuts: Default::default(),
             context: None,
         }
     }
@@ -340,8 +359,11 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             read_validator: None,
             write_validator: None,
             retry_inputs: None,
+            #[cfg(feature = "testing")]
+            plan_ready: None,
             se_transport: None,
             introspection_cache: Default::default(),
+            chunk_cuts: Default::default(),
             context: None,
         }
     }
@@ -372,9 +394,12 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             query_limits: QueryLimits::default(),
             read_validator: None,
             retry_inputs: None,
+            #[cfg(feature = "testing")]
+            plan_ready: None,
             write_validator: None,
             se_transport: None,
             introspection_cache: Default::default(),
+            chunk_cuts: Default::default(),
             context: None,
         }
     }
@@ -404,9 +429,12 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             query_limits: QueryLimits::default(),
             read_validator: None,
             retry_inputs: None,
+            #[cfg(feature = "testing")]
+            plan_ready: None,
             write_validator: None,
             se_transport: None,
             introspection_cache: Default::default(),
+            chunk_cuts: Default::default(),
             context: None,
         }
     }
@@ -494,6 +522,29 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         }
         self.acp = acp;
         self
+    }
+
+    /// Hits and misses of the chunk cut cache this runner shares with the runners bound from it.
+    pub fn chunk_cut_stats(&self) -> crate::plan::ChunkCutStats {
+        self.chunk_cuts.stats()
+    }
+
+    /// Pause a test query after planning and before its plan opens a scan.
+    #[cfg(feature = "testing")]
+    pub fn with_plan_ready(mut self, ready: Arc<PlanReady>) -> Self {
+        self.plan_ready = Some(ready);
+        self
+    }
+
+    pub(crate) async fn init_query_plan(
+        &self,
+        plan: &mut dyn crate::planner::PlanNode,
+    ) -> Result<()> {
+        #[cfg(feature = "testing")]
+        if let Some(ready) = &self.plan_ready {
+            ready().await;
+        }
+        plan.init().await
     }
 
     /// Gate what clients read with an app validator. It narrows ACP and
@@ -743,6 +794,11 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
     /// Introspection queries are executed against a dynamically generated GraphQL
     /// schema based on the current collections, rather than against document storage.
     pub(crate) async fn execute_introspection(&self, query: &str) -> Result<JsonValue> {
+        let schema = self.request_schema().await?;
+        introspection::execute_against(&schema, query).await
+    }
+
+    async fn request_schema(&self) -> Result<async_graphql::dynamic::Schema> {
         let provider = self.effective_provider();
         let cache = &self.introspection_cache;
 
@@ -754,7 +810,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             None
         };
         if let Some(schema) = epoch.and_then(|epoch| cache.head_get(epoch)) {
-            return introspection::execute_against(&schema, query).await;
+            return Ok(schema);
         }
 
         let names = provider.list_collections().await?;
@@ -776,7 +832,45 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         );
 
         self.promote_head(&provider, epoch, &schema);
-        introspection::execute_against(&schema, query).await
+        Ok(schema)
+    }
+
+    pub(super) async fn checked_operation(
+        &self,
+        request: &crate::executor::QueryRequest,
+        variables: Option<&RapidHashMap<String, JsonValue>>,
+    ) -> Result<crate::query_parse::ParsedOperation> {
+        if request.parsed.is_some() || !request.query.contains('$') {
+            return request.operation(variables, self.query_limits);
+        }
+        let document = crate::query_parse::parse_document(&request.query)?;
+        use graphql_parser::query::{Definition, OperationDefinition};
+        if document
+            .definitions
+            .iter()
+            .any(|definition| match definition {
+                Definition::Operation(OperationDefinition::Query(operation)) => {
+                    !operation.variable_definitions.is_empty()
+                }
+                Definition::Operation(OperationDefinition::Mutation(operation)) => {
+                    !operation.variable_definitions.is_empty()
+                }
+                Definition::Operation(OperationDefinition::Subscription(operation)) => {
+                    !operation.variable_definitions.is_empty()
+                }
+                _ => false,
+            })
+        {
+            let schema = self.request_schema().await?;
+            crate::query_parse::variable_positions::check(&document, schema.registry())?;
+        }
+        crate::query_parse::parse_request_document(
+            document,
+            &request.query,
+            variables,
+            request.operation_name.as_deref(),
+            self.query_limits,
+        )
     }
 
     /// Install `schema` in the head slot iff the provider's epoch still equals

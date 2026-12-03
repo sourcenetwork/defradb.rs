@@ -6,7 +6,7 @@ use std::time::Instant;
 use db::index::vector::budget::MemoryBudget;
 use db::index::vector::engine::ann::{Neighbor, VectorIndexEngine};
 use db::index::vector::engine::diskann::{CodeCache, CodeCaches, DiskAnn, DiskAnnParams};
-use db::index::vector::store::NodeId;
+use db::index::vector::store::{MemoryNodeStore, NodeId};
 use defra_core::vector::Metric;
 
 use super::diskann_engine::{corpus, params, Counting, K, SEED};
@@ -18,7 +18,13 @@ async fn build(vectors: &[Vec<f32>]) -> DiskAnn<Counting> {
         resident_codes: true,
         ..params()
     };
-    let mut index = DiskAnn::try_new(Counting::new(), Metric::Cosine, params, SEED).unwrap();
+    let mut index = DiskAnn::try_new(
+        Counting::new(MemoryNodeStore::new()),
+        Metric::Cosine,
+        params,
+        SEED,
+    )
+    .unwrap();
     for (offset, vector) in vectors.iter().enumerate() {
         index
             .insert(NodeId(offset as u64 + 1), vector)

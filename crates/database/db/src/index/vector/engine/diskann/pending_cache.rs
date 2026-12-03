@@ -309,8 +309,9 @@ impl PendingCache {
         self.current.load().clone()
     }
 
-    /// Drops the current copy and gives its room back.
-    pub fn clear(&self) {
+    /// Drops the current copy and gives its room back, unless a publish is
+    /// running: that one's copy goes when the cache itself does.
+    pub(super) fn clear(&self) {
         let Some(_update) = self.begin_update() else {
             return;
         };

@@ -1,6 +1,7 @@
 mod add_relation_with_collection;
 mod deterministic_ids;
 mod id_added_alone;
+mod retention;
 mod refresh {
     mod list_actions;
 }
@@ -16,5 +17,6 @@ mod truncate {
     mod other_collections;
     mod parallel;
     mod simple;
+    mod under_writers;
     mod view;
 }

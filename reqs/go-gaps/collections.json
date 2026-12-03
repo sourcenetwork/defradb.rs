@@ -1053,19 +1053,24 @@
   },
   {
     "id": "go.collection.truncate.actions",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/query/index_management.rs::index_management_test"
+      "tools/integration-test/tests/testo/collection/truncate/list_actions.rs::truncate_collection_list_action_does_not_list_completed_truncates",
+      "tools/integration-test/tests/testo/collection/truncate/list_actions.rs::truncate_collection_list_action_lists_uncompleted_truncates"
     ],
-    "evidence": "tools/integration-test/tests/legacy/query/index_management.rs:151 GET /api/v0/actions returns [] after a completed truncate",
-    "note": "Unverified: a truncate is listed while it is still running."
+    "evidence": "Testo checks the in-progress and completed action listings.",
+    "note": ""
   },
   {
     "id": "go.collection.refresh_actions",
-    "verdict": "missing",
-    "rust_tests": [],
-    "evidence": "",
-    "note": "Searched tests for /actions and list_actions; only index_management.rs checks the actions list (after truncate). No test lists an uncompleted or failed view refresh, or checks completed refreshes are dropped."
+    "verdict": "covered",
+    "rust_tests": [
+      "tools/integration-test/tests/testo/collection/refresh/list_actions.rs::refresh_collection_list_action_does_not_list_completed_refreshes",
+      "tools/integration-test/tests/testo/collection/refresh/list_actions.rs::refresh_collection_list_action_lists_uncompleted_refresh",
+      "tools/integration-test/tests/testo/collection/refresh/list_actions.rs::refresh_collection_list_action_records_error_against_refresh_action"
+    ],
+    "evidence": "Testo checks the in-progress and completed action listings and the failed refresh error.",
+    "note": ""
   },
   {
     "id": "go.view.simple",

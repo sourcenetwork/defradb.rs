@@ -1,4 +1,4 @@
-//! Block verify refuses unsigned chunk create blocks (`defra.chunk.access.verify`).
+//! Block verify of a protected parent's chunk answers as the parent's (`defra.chunk.access.verify`).
 
 use integration_test::actions::shared::KeyType;
 use integration_test::actions::{Actions, NewNode, Request, VerifyBlockSignature};
@@ -38,7 +38,7 @@ fn verify(cid: &str, identity: Option<u64>, error: Option<&str>) -> Actions {
 
 #[test]
 #[mantra_macros::req_test("defra.chunk.access.verify")]
-fn block_verify_refuses_unsigned_chunk_create_blocks() {
+fn block_verify_of_a_protected_chunk_answers_as_its_parent() {
     let mut actions: Vec<Actions> = vec![NewNode {
         enable_signing: true,
         key_type: Some(KeyType::Secp256k1),
@@ -81,13 +81,13 @@ fn block_verify_refuses_unsigned_chunk_create_blocks() {
         verify("head", Some(BOB), Some("missing permission")),
         verify("head", None, Some("missing permission")),
     ]);
-    // Create and update chunk blocks are unsigned even on a signing node, so
-    // verify refuses them before any content is returned.
+    // The writer signs a protected parent's chunks, so verifying a chunk's
+    // blocks answers as the parent's head does.
     for cid in ["chunkHead", "chunkText"] {
         actions.extend([
-            verify(cid, Some(ALICE), Some("block has no signature")),
-            verify(cid, Some(BOB), Some("block has no signature")),
-            verify(cid, None, Some("block has no signature")),
+            verify(cid, Some(ALICE), None),
+            verify(cid, Some(BOB), Some("missing permission")),
+            verify(cid, None, Some("missing permission")),
         ]);
     }
     let mut case = TestCase::from_actions(actions);

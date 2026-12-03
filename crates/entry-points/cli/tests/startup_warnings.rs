@@ -12,7 +12,6 @@ use serde_json::{json, Value};
 
 const SHUTDOWN_COMPLETE: &str = "DefraDB node shutdown complete";
 const HOST_FALLBACK: &str = "a worker setting fell back to a weaker one";
-const KADEMLIA_THROTTLE: Duration = Duration::from_millis(500);
 
 struct RunningNode {
     child: ChildGuard,
@@ -61,7 +60,7 @@ impl RunningNode {
                 .args(common::LOG_FLAGS)
                 .arg("--no-log-color")
                 .args(["start", "--store", "memory", "--no-keyring"])
-                .args(["--p2paddr", "/ip4/127.0.0.1/tcp/0"])
+                .args(["--pinc-bind-addr", "127.0.0.1"])
                 .env("RUST_LOG", "info")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -181,7 +180,6 @@ async fn peerless_node_starts_and_stops_without_warnings() {
     node.graphql(r#"mutation { add_User(input: {name: "Ada", age: 36}) { _docID } }"#)
         .await;
 
-    nuclei::time::sleep(KADEMLIA_THROTTLE * 2).await;
     let log = node.stop().await;
     assert!(
         log.contains(SHUTDOWN_COMPLETE),
