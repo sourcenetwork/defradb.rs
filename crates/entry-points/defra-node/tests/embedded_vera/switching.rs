@@ -108,6 +108,7 @@ async fn tuned(
             deployment: identity(),
             device,
             listen,
+            dialable: None,
             start_deadline: PATIENCE,
             stop_deadline: Duration::from_secs(30),
             actor: EmbeddedVeraActor::Secp256k1Key(vec![actor; 32]),
