@@ -8,7 +8,7 @@ use std::marker::PhantomData;
 
 use crate::doc_stream::DocStream;
 use crate::error::{QueryError, Result};
-use crate::fetcher::{CommitsQueryOptions, DocFetcher, FetchByIdsResult};
+use crate::fetcher::{CommitsQueryOptions, DocFetcher, FetchByIdsResult, RawDocEntry};
 use crate::planner::index_selection::IndexScanParams;
 
 /// Wrapper to convert a `&dyn DocFetcher` reference into an owned `DocFetcher`.
@@ -375,5 +375,52 @@ impl DocFetcher for FetcherWrapper {
                     collection_id, e
                 ))
             })
+    }
+
+    async fn scan_raw_collection(
+        &self,
+        collection_name: &str,
+        show_deleted: bool,
+        need_doc_id: bool,
+        limit_hint: Option<usize>,
+    ) -> Result<Option<Vec<RawDocEntry>>> {
+        self.get_fetcher()
+            .scan_raw_collection(collection_name, show_deleted, need_doc_id, limit_hint)
+            .await
+    }
+
+    async fn scan_raw_by_short_ids(
+        &self,
+        collection_name: &str,
+        short_ids: &[u64],
+        show_deleted: bool,
+        need_doc_id: bool,
+    ) -> Result<Option<Vec<RawDocEntry>>> {
+        self.get_fetcher()
+            .scan_raw_by_short_ids(collection_name, short_ids, show_deleted, need_doc_id)
+            .await
+    }
+
+    async fn resolve_doc_ids_by_short_ids(
+        &self,
+        short_ids: &[u64],
+    ) -> Result<Option<Vec<Option<String>>>> {
+        self.get_fetcher()
+            .resolve_doc_ids_by_short_ids(short_ids)
+            .await
+    }
+
+    async fn index_scan_short_ids(
+        &self,
+        collection_name: &str,
+        params: &IndexScanParams,
+        limit_hint: Option<usize>,
+    ) -> Result<Option<Vec<u64>>> {
+        if !self.indexes {
+            return Ok(None);
+        }
+        self.get_fetcher()
+            .index_scan_short_ids(collection_name, params, limit_hint)
+            .await
     }
 }

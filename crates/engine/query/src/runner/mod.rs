@@ -228,6 +228,8 @@ pub struct QueryRunner<F: DocFetcher, R: TransactionRegistry = NoOpTransactionRe
     pub(crate) introspection_cache: Arc<introspection::cache::IntrospectionSchemaCache>,
     /// Parent cuts keyed by text digest and splitter settings.
     pub(crate) chunk_cuts: Arc<crate::plan::ChunkCutCache>,
+    /// Optional embedded `sagax` vectorized/JIT query runtime.
+    pub(crate) sagax: Option<Arc<crate::sagax_bridge::SagaxRuntime>>,
     #[cfg(feature = "testing")]
     plan_ready: Option<Arc<PlanReady>>,
     /// The context of the request this runner serves; `None` for a runner
@@ -265,6 +267,7 @@ where
             write_validator: self.write_validator.clone(),
             introspection_cache: self.introspection_cache.clone(),
             chunk_cuts: self.chunk_cuts.clone(),
+            sagax: self.sagax.clone(),
             context: self.context.clone(),
             #[cfg(feature = "testing")]
             plan_ready: self.plan_ready.clone(),
@@ -300,6 +303,7 @@ impl<F: DocFetcher + 'static> QueryRunner<F, NoOpTransactionRegistry> {
             se_transport: None,
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
+            sagax: None,
             context: None,
         }
     }
@@ -331,6 +335,7 @@ impl<F: DocFetcher + 'static> QueryRunner<F, NoOpTransactionRegistry> {
             se_transport: None,
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
+            sagax: None,
             context: None,
         }
     }
@@ -364,6 +369,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             se_transport: None,
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
+            sagax: None,
             context: None,
         }
     }
@@ -400,6 +406,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             se_transport: None,
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
+            sagax: None,
             context: None,
         }
     }
@@ -435,6 +442,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             se_transport: None,
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
+            sagax: None,
             context: None,
         }
     }
@@ -686,6 +694,22 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
     pub fn with_query_limits(mut self, limits: QueryLimits) -> Self {
         self.query_limits = limits;
         self
+    }
+
+    /// Attach a shared embedded `sagax` vectorized/JIT query runtime.
+    pub fn with_sagax(mut self, runtime: Arc<crate::sagax_bridge::SagaxRuntime>) -> Self {
+        self.sagax = Some(runtime);
+        self
+    }
+
+    /// Enable the embedded `sagax` query engine with default configuration.
+    pub fn with_default_sagax(self) -> Self {
+        self.with_sagax(Arc::new(crate::sagax_bridge::SagaxRuntime::default()))
+    }
+
+    /// Return the attached `sagax` runtime, if configured.
+    pub fn sagax_runtime(&self) -> Option<&Arc<crate::sagax_bridge::SagaxRuntime>> {
+        self.sagax.as_ref()
     }
 
     /// Enable or disable the introspection schema cache.

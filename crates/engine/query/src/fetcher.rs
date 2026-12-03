@@ -14,6 +14,17 @@ use crate::doc_stream::DocStream;
 use crate::error::Result;
 use crate::planner::index_selection::IndexScanParams;
 
+/// Raw storage entry returned by zero-copy `DFV\x01` collection/short-ID scans.
+#[derive(Debug, Clone)]
+pub struct RawDocEntry {
+    /// Node-local document short ID.
+    pub short_id: u64,
+    /// Shared raw value slice (`DFV\x01` or legacy CBOR) directly from storage.
+    pub raw_bytes: Bytes,
+    /// Public `_docID`, resolved only when requested by the query.
+    pub doc_id: Option<String>,
+}
+
 /// Result of fetching documents by ID, including information about missing documents.
 #[derive(Debug, Clone)]
 pub struct FetchByIdsResult {
@@ -720,6 +731,52 @@ pub trait DocFetcher: MaybeSendSync {
     ) -> Result<RapidHashMap<String, f64>> {
         let _ = (collection_name, field_name, query);
         Ok(RapidHashMap::new())
+    }
+
+    /// Scan raw collection blobs without hydrating `Document` objects.
+    ///
+    /// Returns `Ok(None)` when the fetcher does not expose raw storage bytes.
+    async fn scan_raw_collection(
+        &self,
+        collection_name: &str,
+        show_deleted: bool,
+        need_doc_id: bool,
+        limit_hint: Option<usize>,
+    ) -> Result<Option<Vec<RawDocEntry>>> {
+        let _ = (collection_name, show_deleted, need_doc_id, limit_hint);
+        Ok(None)
+    }
+
+    /// Fetch raw document blobs for specific node-local short IDs without hydrating `Document`s.
+    async fn scan_raw_by_short_ids(
+        &self,
+        collection_name: &str,
+        short_ids: &[u64],
+        show_deleted: bool,
+        need_doc_id: bool,
+    ) -> Result<Option<Vec<RawDocEntry>>> {
+        let _ = (collection_name, short_ids, show_deleted, need_doc_id);
+        Ok(None)
+    }
+
+    /// Batch-resolve node-local `u64` short IDs into public `_docID` strings.
+    async fn resolve_doc_ids_by_short_ids(
+        &self,
+        short_ids: &[u64],
+    ) -> Result<Option<Vec<Option<String>>>> {
+        let _ = short_ids;
+        Ok(None)
+    }
+
+    /// Scan an index and return matching deduplicated short IDs without resolving `_docID`s.
+    async fn index_scan_short_ids(
+        &self,
+        collection_name: &str,
+        params: &IndexScanParams,
+        limit_hint: Option<usize>,
+    ) -> Result<Option<Vec<u64>>> {
+        let _ = (collection_name, params, limit_hint);
+        Ok(None)
     }
 }
 
