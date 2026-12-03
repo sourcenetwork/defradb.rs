@@ -22,14 +22,14 @@ async fn inherited_encryption_cid(
             .get(&cid_bytes(head))
             .await
             .map_err(|source| crate::Error::ReadPreviousBlock {
-                head: *head,
-                source: Box::new(source),
+                head: Box::new(*head),
+                source,
             })?
             .ok_or_else(|| crate::Error::PreviousBlockNotFound(*head))?;
         let prev = Block::from_dag_cbor(&block_bytes).map_err(|source| {
             crate::Error::DecodePreviousBlock {
-                head: *head,
-                source: Box::new(source),
+                head: Box::new(*head),
+                source,
             }
         })?;
 

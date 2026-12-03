@@ -10,15 +10,15 @@ pub enum Error {
     CreateGate(#[from] crate::collection::create_gate::CreateGateError),
     #[error("Failed to read previous block {head}: {source}")]
     ReadPreviousBlock {
-        head: cid::Cid,
-        source: Box<datastore::Error>,
+        head: Box<cid::Cid>,
+        source: datastore::Error,
     },
     #[error("Previous block {0} not found")]
     PreviousBlockNotFound(cid::Cid),
     #[error("Failed to decode previous block {head}: {source}")]
     DecodePreviousBlock {
-        head: cid::Cid,
-        source: Box<defra_core::Error>,
+        head: Box<cid::Cid>,
+        source: defra_core::Error,
     },
 
     #[error("{0}")]

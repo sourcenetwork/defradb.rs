@@ -17,7 +17,7 @@ pub enum FollowError {
     #[error("failed to load the parent collection of chunk collection '{chunks}': {source}")]
     ParentCollection {
         chunks: String,
-        source: crate::error::Error,
+        source: Box<crate::error::Error>,
     },
     #[error("failed to read document {doc_short_id} for replication filter: {source}")]
     Read {
@@ -32,7 +32,7 @@ pub enum FollowError {
     #[error("failed to look up parent {parent_id} of a chunk: {source}")]
     ParentLookup {
         parent_id: String,
-        source: crate::error::Error,
+        source: Box<crate::error::Error>,
     },
 }
 
@@ -68,7 +68,7 @@ impl Deciding {
             crate::chunk::access::parent_collection(db, collection.schema()).map_err(|source| {
                 FollowError::ParentCollection {
                     chunks: collection.name().to_string(),
-                    source,
+                    source: Box::new(source),
                 }
             })?;
         Ok(Self {
@@ -180,7 +180,7 @@ where
             .await
             .map_err(|source| FollowError::ParentLookup {
                 parent_id: parent_id.to_string(),
-                source,
+                source: Box::new(source),
             })?
         else {
             // A parent that never reached this node was never sent, so its chunks are not either.
