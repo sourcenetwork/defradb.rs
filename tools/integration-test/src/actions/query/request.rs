@@ -147,9 +147,16 @@ impl Request {
     /// The scope the request runs in: a mutation signs with the acting
     /// identity's key where Go would sign with it ([`State::scope_on`]).
     fn scope(&self, state: &State, identity: Option<u64>) -> crate::node_scope::NodeScope {
-        let scope = match self.request.as_str().trim_start().starts_with("mutation") {
-            true => state.scope_on(self.common.node(), self.txn, identity, None),
-            false => state.scope_as(self.txn, identity),
+        let query = self.request.as_str();
+        let mutation = self
+            .operation_name
+            .as_deref()
+            .and_then(|name| query::selected_operation_is_mutation(query, Some(name)))
+            .unwrap_or_else(|| query.trim_start().starts_with("mutation"));
+        let scope = if mutation {
+            state.scope_on(self.common.node(), self.txn, identity, None)
+        } else {
+            state.scope_as(self.txn, identity)
         };
         scope.with_origin(self.origin.clone())
     }

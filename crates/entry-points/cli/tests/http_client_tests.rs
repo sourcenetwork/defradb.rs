@@ -264,6 +264,45 @@ fn a_graphql_read_keeps_its_retries() {
     assert_eq!(hits.load(Ordering::SeqCst), 4);
 }
 
+#[test]
+fn named_mutation_does_not_retry_after_lost_response() {
+    let (url, hits) = canned_server(None);
+    let edge = edge::testing::edge();
+    let client = HttpClient::new(&url, &edge).unwrap();
+    let error = edge
+        .block_on(client.graphql(
+            "query Read { User { name } } mutation Write($name: String!) { add_User(input: {name: $name}) { _docID } }",
+            Some(serde_json::json!({"name": "Ann"})),
+            Some("Write".to_owned()),
+            None,
+        ))
+        .unwrap()
+        .expect_err("the mutation's response was lost");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        error.commit_outcome(),
+        Some(defra_core::CommitOutcome::Indeterminate)
+    );
+}
+
+#[test]
+fn named_query_can_retry_even_after_a_mutation_definition() {
+    let (url, hits) = canned_server(reply("500 Internal Server Error", r#"{"error":"boom"}"#));
+    let edge = edge::testing::edge();
+    let client = HttpClient::new(&url, &edge).unwrap();
+    let error = edge
+        .block_on(client.graphql(
+            "mutation Write { add_User(input: {}) { _docID } } query Read { User { name } }",
+            None,
+            Some("Read".to_owned()),
+            None,
+        ))
+        .unwrap()
+        .expect_err("the read failed");
+    assert_eq!(hits.load(Ordering::SeqCst), 4);
+    assert_eq!(error.commit_outcome(), None);
+}
+
 /// A commit is sent once, and a failure with no outcome the server vouched
 /// for is `indeterminate`: a 408, a 5xx with no outcome, or a connection
 /// that closed after the request was sent (`defra.txn.commit_outcome.no_resend`,
