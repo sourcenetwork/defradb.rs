@@ -161,8 +161,7 @@ pub(crate) async fn stage_action_start(
     let [status, reason, progress] = action_record_keys(collection_id, action, subject);
     systemstore
         .set(&status, &encode_status(ActionStatus::IN_PROGRESS))
-        .await
-        .map_err(Error::Storage)?;
+        .await?;
     delete_keys(systemstore, &[reason, progress]).await
 }
 

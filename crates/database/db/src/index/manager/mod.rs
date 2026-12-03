@@ -773,8 +773,7 @@ impl IndexManager {
                             &old_value_sets[0],
                             &new_value_sets[0],
                         )
-                        .await
-                        .map_err(Error::Storage)?;
+                        .await?;
                     continue;
                 }
                 for old_values in &old_value_sets {
@@ -882,8 +881,7 @@ impl IndexManager {
                             &old_value_sets[0],
                             &new_value_sets[0],
                         )
-                        .await
-                        .map_err(Error::Storage)?;
+                        .await?;
                     continue;
                 }
                 if let Some(values) = Self::duplicate_value_set(index, &new_value_sets) {
@@ -961,8 +959,7 @@ impl IndexManager {
                         &old_value_sets[0],
                         &new_value_sets[0],
                     )
-                    .await
-                    .map_err(Error::Storage)?;
+                    .await?;
                 continue;
             }
             if let Some(values) = Self::duplicate_value_set(index, &new_value_sets) {

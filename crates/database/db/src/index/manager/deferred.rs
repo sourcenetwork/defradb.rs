@@ -147,10 +147,7 @@ impl IndexManager {
         );
         let old = Self::recorded(
             &Frame::new(&prefix, doc_short_id),
-            datastore
-                .get_parts(&record, &[])
-                .await?
-                .as_deref(),
+            datastore.get_parts(&record, &[]).await?.as_deref(),
         )?;
         let new = Self::entry_keys(index, doc_short_id, value_sets)?;
         for key in old

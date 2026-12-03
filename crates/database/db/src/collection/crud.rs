@@ -125,11 +125,7 @@ impl Collection {
         datastore: &NamespaceView,
         doc_short_id: u64,
     ) -> Result<Option<Document>> {
-        if datastore
-            .has(&self.deleted_key(doc_short_id))
-            .await
-            .map_err(Error::Storage)?
-        {
+        if datastore.has(&self.deleted_key(doc_short_id)).await? {
             return Ok(None);
         }
         self.read_document_unvalidated(datastore, doc_short_id)
