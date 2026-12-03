@@ -83,7 +83,7 @@ impl CollectionManagementOperations for Collections {
         Ok(())
     }
 
-    async fn prune_history(&self, _name: &str) -> Result<usize, String> {
+    async fn prune_history(&self, _name: &str) -> defra_http::Result<usize> {
         Ok(0)
     }
 }

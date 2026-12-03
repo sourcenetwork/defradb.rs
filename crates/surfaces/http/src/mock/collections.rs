@@ -104,6 +104,10 @@ impl CollectionManagementOperations for MockCollectionManagementOperations {
             .await
             .map_err(crate::HttpError::Operation)
     }
+
+    async fn prune_history(&self, _name: &str) -> crate::Result<usize> {
+        Ok(0)
+    }
 }
 impl MockCollectionManagementOperations {
     async fn list_actions_message(&self) -> Result<Vec<defra_core::ActionExecution>, String> {
@@ -145,9 +149,5 @@ impl MockCollectionManagementOperations {
         _active_only: bool,
     ) -> Result<(), String> {
         Ok(())
-    }
-
-    async fn prune_history(&self, _name: &str) -> Result<usize, String> {
-        Ok(0)
     }
 }
