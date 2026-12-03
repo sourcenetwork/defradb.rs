@@ -103,7 +103,7 @@ case "$mode" in
         check_ui
         lint --workspace -- --all-targets --locked
         lint --workspace -- --all-targets --locked \
-            --features cli/release-full,cli/model-trace,cli/embedded-vera,cli/otel,defra-node/otel,ffi/profiling,integration-test/generator
+            --features cli/release-full,cli/model-trace,cli/embedded-vera,cli/otel,cli/profiling,defra-node/otel,ffi/profiling,integration-test/generator
         lint -p defra-node -- --all-targets --locked --features embedded-vera
         lint -p defra-node -- --all-targets --locked --no-default-features --features native
         lint -p defra-node -- --all-targets --locked --no-default-features --features native,p2p
