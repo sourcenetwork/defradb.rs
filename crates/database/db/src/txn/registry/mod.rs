@@ -250,9 +250,7 @@ where
     ) -> Result<T>
     where
         T: MaybeSend + 'static,
-        W: for<'t> FnOnce(&'t mut OwnedTxn<S>) -> LocalBoxFuture<'t, Result<T>>
-            + MaybeSend
-            + 'static,
+        W: InTxnCallback<S, T> + MaybeSend + 'static,
     {
         let not_found = || Error::TransactionNotFound(txn_id.to_string());
         let id = TxnId::parse(txn_id).ok_or_else(not_found)?;

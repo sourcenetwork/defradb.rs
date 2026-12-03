@@ -20,6 +20,12 @@ pub type PincBlockstore<S> = blockstore::DefraBlockstore<S>;
 pub type PincCoordinator<S> = defra_pinc::PincSyncCoordinator<PincBlockstore<S>>;
 pub type PincReplicationStack<S> = db::merge::ReplicationStack<S, PincBlockstore<S>, PincTransport>;
 
+#[cfg(feature = "kms")]
+pub trait KmsBinder: FnOnce(Arc<dyn kms::KmsService>) + Send + 'static {}
+
+#[cfg(feature = "kms")]
+impl<F> KmsBinder for F where F: FnOnce(Arc<dyn kms::KmsService>) + Send + 'static {}
+
 /// The management channel: inbound requests are served once `hooks` is
 /// populated, and `requester` relays outbound ones.
 pub struct PincManageChannel {
@@ -382,7 +388,7 @@ where
     /// What binds the KMS built after the peer: merges decrypt with it, and
     /// a key's arrival wakes the merges parked waiting for it.
     #[cfg(feature = "kms")]
-    pub fn kms_binder(&self) -> impl FnOnce(Arc<dyn kms::KmsService>) + Send + 'static {
+    pub fn kms_binder(&self) -> impl KmsBinder {
         let coordinator = Arc::downgrade(&self.coordinator);
         let merge_handler = Arc::clone(&self.replication.merge_handler_inner);
         move |kms| {
