@@ -7,4 +7,5 @@ mod openapi_document;
 mod storage_checkpoint;
 mod storage_stats;
 mod truncate_validator;
+mod vector_memory_budget;
 mod version;

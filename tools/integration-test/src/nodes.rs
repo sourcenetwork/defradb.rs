@@ -91,6 +91,10 @@ pub struct NodeSpec {
     pub embedding_provider: Option<String>,
     pub embedding_model: Option<String>,
     pub embedding_url: Option<String>,
+    pub deferred_index_sweep: Option<Duration>,
+    /// The bytes the node's vector indexes may keep in memory between
+    /// searches, if not the default.
+    pub vector_memory_budget: Option<u64>,
     /// The node's own searchable-encryption key, as Go's harness gives each
     /// node one under `EnableSearchableEncryption`.
     pub se_key: Option<[u8; 32]>,
@@ -494,6 +498,12 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
     }
     if let Some(url) = &spec.embedding_url {
         builder = builder.with_embedding_url(url.clone());
+    }
+    if let Some(every) = spec.deferred_index_sweep {
+        builder = builder.with_deferred_index_sweep(every);
+    }
+    if let Some(bytes) = spec.vector_memory_budget {
+        builder = builder.with_vector_memory_budget(bytes);
     }
     if let Some(gate) = &spec.action_gate {
         builder = builder.with_action_start_gate(gate.clone());

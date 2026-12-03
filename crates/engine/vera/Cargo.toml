@@ -71,7 +71,7 @@ alloy-sol-types.workspace = true
 alloy-primitives.workspace = true
 
 # Authenticated ACP records and permission evaluation
-acp-light-client = { package = "vera-light-client", git = "https://github.com/sourcenetwork/vera.rs", rev = "f51f4de9c459982c704bf0b95640121dbbca5cba" }
+acp-light-client = { package = "vera-light-client", git = "https://github.com/sourcenetwork/vera.rs", rev = "18d9f25a238e9187b3dcfa72c750281ae544b2ce" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # HTTP for JSON-RPC on nuclei sockets; the browser's fetch on wasm32 (below).

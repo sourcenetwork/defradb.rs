@@ -25,8 +25,9 @@ impl HostedNode {
 
     /// Start the node again as `device`, of this deployment, in the slot a
     /// failed switch left empty, within the start deadline. The host's
-    /// transports reach the new node, which serves JSON-RPC on the address
-    /// the first node bound, if any.
+    /// transports reach the new node, which listens for consensus where the
+    /// first node bound and serves JSON-RPC on the address the first node
+    /// bound, if any.
     ///
     /// Fails with [`HostError::Running`] while a node runs, with
     /// [`HostError::NotRunning`] once a stop began (a stop that begins
@@ -48,8 +49,11 @@ impl HostedNode {
             return Err(HostError::Running);
         }
         let device = device.unwrap_or_else(|| held.device.clone());
+        // The node listens where the first one bound, so the other devices
+        // reach it at the address they were given.
         let config = HostConfig {
             device: device.clone(),
+            listen: self.first_bound,
             ..self.config.clone()
         };
         let (settings, _) = placed(&config, self.rpc_addr, &self.edge)?;
@@ -73,6 +77,7 @@ impl HostedNode {
                 stop,
             });
         }
+        self.bound.store(node.p2p_addr());
         self.link.open(node.rpc());
         held.node = Some(node);
         Ok(())

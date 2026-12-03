@@ -186,3 +186,27 @@ fn generated_mutations_are_refused() {
     })
     .unwrap()
 }
+
+#[test]
+fn a_repeated_chunk_read_reuses_the_parent_cut() {
+    workers::block_on(async {
+        let (runner, _db) = runner().await;
+        create(&runner, &paragraphs(4, "rivers")).await;
+
+        // Through the plan gate.
+        chunk_hashes(&runner).await;
+        let first = runner.chunk_cut_stats();
+        chunk_hashes(&runner).await;
+        let second = runner.chunk_cut_stats();
+        assert_eq!(second.misses, first.misses, "{first:?} then {second:?}");
+        assert!(second.hits > first.hits, "{first:?} then {second:?}");
+
+        // Through `chunk_readable`, which decides the chunk commits a commit query lists.
+        let data = run(&runner, "query { _commits { cid } }").await;
+        assert!(!data["_commits"].as_array().unwrap().is_empty());
+        let third = runner.chunk_cut_stats();
+        assert_eq!(third.misses, second.misses, "{second:?} then {third:?}");
+        assert!(third.hits > second.hits, "{second:?} then {third:?}");
+    })
+    .unwrap();
+}
