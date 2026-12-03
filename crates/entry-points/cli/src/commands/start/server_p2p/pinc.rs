@@ -11,7 +11,7 @@ use tracing::{info, warn};
 use super::super::node::{Node, P2PTasks};
 use super::P2PSetup;
 use crate::config::Config;
-use crate::error::{Error, Result};
+use crate::error::Result;
 
 impl Node {
     #[allow(clippy::too_many_arguments)]

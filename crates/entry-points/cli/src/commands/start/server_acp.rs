@@ -143,7 +143,7 @@ impl Node {
         let on_pool = Arc::clone(&manager);
         let status = workers::run_on(pool, workers::Target::LeastLoaded, move || async move {
             on_pool.initialize(owner.as_ref()).await?;
-            Ok::<_, db::nac::Error>(on_pool.status().await)
+            Ok::<_, db::Error>(on_pool.status().await)
         })
         .await
         .map_err(|e| Error::InvalidConfig(format!("failed to initialize NAC: {}", e)))?
