@@ -290,6 +290,7 @@ impl<S: Store> crate::database::DB<S> {
             subject: lease.subject().to_string(),
             status: ActionStatus::ERRORED,
             reason: reason.to_string(),
+            pending: None,
         });
     }
 
@@ -422,6 +423,7 @@ pub(crate) async fn action_executions(
             subject: key.subject,
             status,
             reason,
+            pending: None,
         });
     }
     Ok(executions)
@@ -473,6 +475,7 @@ pub(crate) async fn index_listing_executions(
                 subject: index_id.to_string(),
                 status: ActionStatus::ERRORED,
                 reason,
+                pending: None,
             });
     }
     Ok(executions)
@@ -524,6 +527,7 @@ async fn index_action_records(
                 subject: key.subject,
                 status,
                 reason,
+                pending: None,
             },
         );
     }

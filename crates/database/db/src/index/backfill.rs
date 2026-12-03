@@ -185,6 +185,7 @@ impl<S: Store> DB<S> {
                 subject: lease.subject().to_string(),
                 status: ActionStatus::ERRORED,
                 reason: reason.to_string(),
+                pending: None,
             },
         };
         match self
@@ -360,6 +361,7 @@ impl<S: Store> DB<S> {
                 subject: lease.subject().to_string(),
                 status: ActionStatus::COMPLETED,
                 reason: String::new(),
+                pending: None,
             },
         };
         match self

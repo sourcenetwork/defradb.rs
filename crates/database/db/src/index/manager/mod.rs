@@ -236,6 +236,18 @@ impl IndexManager {
         self
     }
 
+    /// Marks this manager as maintaining indexes for a peer's writes (a
+    /// merge): a deferred vector index's positive `pendingLimit` refuses none
+    /// of them, since it bounds this node's own writers only.
+    pub fn for_replicated_writes(mut self) -> Self {
+        for index in self.indexes.values_mut() {
+            if let IndexType::Vector(vector) = index {
+                vector.take_replicated_writes();
+            }
+        }
+        self
+    }
+
     /// Lets this manager's DiskANN indexes share their quantizers through
     /// `caches`, so a write does not rebuild one per transaction.
     pub fn with_vector_caches(

@@ -34,6 +34,7 @@ fn vector_index() -> Vec<IndexDescription> {
         ssg: None,
         diskann: None,
         maintenance: Default::default(),
+        deferred: None,
     })]
 }
 

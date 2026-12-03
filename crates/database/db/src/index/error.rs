@@ -38,6 +38,12 @@ pub enum Error {
     #[error("unknown vector pending entry op. NodeID: {node}, Op: {op}")]
     UnknownVectorPendingOp { node: u64, op: u8 },
 
+    /// A write that would add a pending document to a deferred vector index
+    /// whose `pendingLimit` the pending set it sees has reached. It succeeds
+    /// once the drain has applied enough of the set.
+    #[error("deferred vector index pending limit reached. Index: {index}, Limit: {limit}")]
+    DeferredVectorPendingLimit { index: String, limit: u64 },
+
     #[error("{0}")]
     Other(String),
 

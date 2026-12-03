@@ -275,6 +275,12 @@ pub enum QueryError {
     #[error("{0}")]
     UniqueViolation(String),
 
+    /// A write a deferred vector index refused at its `pendingLimit`. The
+    /// write changed nothing; the same write can succeed once the drain has
+    /// applied pending writes. The message is the index's, unchanged.
+    #[error("{0}")]
+    VectorPendingLimit(String),
+
     /// Engine-owned retries reached their limit; this request is final.
     #[error("{0}")]
     TransactionRetryExhausted(String),
@@ -434,6 +440,7 @@ impl QueryError {
             | Self::FullTextIndexNotReady { .. }
             | Self::Execution(_)
             | Self::UniqueViolation(_)
+            | Self::VectorPendingLimit(_)
             | Self::DocumentNotFound(_)
             | Self::Internal(_)
             | Self::WriteAuthorityUnavailable(_)
@@ -452,6 +459,7 @@ impl QueryError {
                 Some(crate::executor::DOCUMENT_ALREADY_EXISTS_ERROR_CODE)
             }
             Self::DocumentDeleted(_) => Some(crate::executor::DOCUMENT_DELETED_ERROR_CODE),
+            Self::VectorPendingLimit(_) => Some(crate::executor::VECTOR_PENDING_LIMIT_ERROR_CODE),
             _ => None,
         }
     }

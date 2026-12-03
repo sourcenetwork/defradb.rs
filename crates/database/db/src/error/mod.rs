@@ -243,6 +243,7 @@ impl From<crate::index::Error> for Error {
             | crate::index::Error::DiskAnnCodeSlots { .. }
             | crate::index::Error::MalformedVectorPending { .. }
             | crate::index::Error::UnknownVectorPendingOp { .. }
+            | crate::index::Error::DeferredVectorPendingLimit { .. }
             | crate::index::Error::DeferredDrain { .. }
             | crate::index::Error::DeferredDrainDocument { .. }) => Error::Other(other.to_string()),
             other @ crate::index::Error::VectorDimensionMismatch { .. } => {
@@ -357,6 +358,10 @@ pub fn commit_query_error(error: Error) -> query::error::QueryError {
 
 fn storage_query_error(error: Error, context: &str) -> query::error::QueryError {
     match error {
+        Error::Storage(storage::Error::VectorPendingLimit(message))
+        | Error::Datastore(datastore::Error::Storage(storage::Error::VectorPendingLimit(
+            message,
+        ))) => query::error::QueryError::VectorPendingLimit(message),
         Error::Storage(storage::Error::ProjectionAcpInput(request))
         | Error::Datastore(datastore::Error::Storage(storage::Error::ProjectionAcpInput(
             request,

@@ -75,6 +75,10 @@ fn refused(error: documents::Error) -> HttpError {
         documents::Error::DocumentNotFound => HttpError::NotFound(message),
         documents::Error::Conflict => HttpError::TransactionConflict,
         documents::Error::UniqueViolation(_) => HttpError::UniqueViolation(message),
+        documents::Error::VectorPendingLimit(_) => HttpError::Refused {
+            message,
+            code: query::executor::VECTOR_PENDING_LIMIT_ERROR_CODE,
+        },
         documents::Error::Request(_)
         | documents::Error::SecondaryRelation(_)
         | documents::Error::CollectionNotFound => http_error_from_backend_message(message),

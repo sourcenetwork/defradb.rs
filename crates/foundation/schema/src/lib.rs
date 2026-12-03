@@ -28,6 +28,7 @@ mod source;
 mod validation;
 mod vector_index_defaults;
 mod vector_maintenance;
+mod vector_pending_limit;
 
 pub mod definition_validation;
 
@@ -76,3 +77,4 @@ pub use source::{
 };
 pub use validation::{validate_schema, SchemaValidator};
 pub use vector_maintenance::VectorIndexMaintenance;
+pub use vector_pending_limit::{DeferredVectorIndexConfig, PendingLimit};

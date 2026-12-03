@@ -34,6 +34,7 @@ fn vector_index(id: u32, field: &str, dimensions: u32) -> IndexDescription {
         ssg: None,
         diskann: None,
         maintenance: Default::default(),
+        deferred: None,
     })
 }
 
@@ -76,6 +77,7 @@ fn vector_index_with_metric(id: u32, field: &str, metric: DistanceMetric) -> Ind
         ssg: None,
         diskann: None,
         maintenance: Default::default(),
+        deferred: None,
     })
 }
 
