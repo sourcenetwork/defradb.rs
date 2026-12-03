@@ -26,6 +26,7 @@ mod collection_block_links;
 mod collection_guard_race;
 mod collection_heads;
 mod collection_predecessor;
+mod deferred_vector_limit;
 mod genesis_access;
 mod governance;
 mod head_failures;

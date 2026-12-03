@@ -32,6 +32,14 @@ impl VectorIndex {
         }
     }
 
+    /// Marks this index as taking a peer's writes, which a positive
+    /// `pendingLimit` never refuses: the limit bounds what this node's own
+    /// writers add, and a merge always lands with its pending entry, so
+    /// replication never stalls on a local admission rule.
+    pub fn take_replicated_writes(&mut self) {
+        self.replicated = true;
+    }
+
     /// Whether the index is declared `maintenance: DEFERRED`.
     pub fn is_deferred(&self) -> bool {
         self.vector.maintenance.is_deferred()
@@ -54,13 +62,16 @@ impl VectorIndex {
     ///
     /// Without a `deferred` object the index keeps Go's rule: it defers until
     /// this node counts [`pending::PENDING_LIMIT`] writes, then writes inline.
-    /// A positive `pendingLimit` is a soft limit read from the stored pending
-    /// set itself, as this transaction sees it, by a scan that validates
-    /// nothing and stops at the limit. Nothing is reserved, so a rolled-back
-    /// statement, an aborted transaction or a crash leaves no count behind;
-    /// writers running at once do not see each other's entries, so the set
-    /// can exceed the limit by what they add
-    /// (`proofs/tla/DeferredVectorPendingLimit.tla`).
+    /// A positive `pendingLimit` is a soft limit on this node's own writers,
+    /// read from the stored pending set itself, as this transaction sees it,
+    /// by a scan that validates nothing and stops at the limit. Nothing is
+    /// reserved, so a rolled-back statement, an aborted transaction or a
+    /// crash leaves no count behind; writers running at once do not see each
+    /// other's entries, so the set can exceed the limit by what they add. A
+    /// write to a node that already has an entry replaces it, and that entry
+    /// is read validated, so a drain that took it first fails the commit. A
+    /// replicated write is never refused, so the set also exceeds the limit
+    /// by what peers send (`proofs/tla/DeferredVectorPendingLimit.tla`).
     pub(super) async fn landing<T>(&self, txn: &mut T, id: NodeId) -> Result<Landing>
     where
         T: Reader + Writer + MaybeSend,
@@ -78,6 +89,7 @@ impl VectorIndex {
         Ok(match config.limit() {
             PendingLimit::Unbounded => Landing::Defer,
             PendingLimit::Inline => Landing::Inline,
+            PendingLimit::Refuse(_) if self.replicated => Landing::Defer,
             PendingLimit::Refuse(limit) => {
                 let store = self.store(txn);
                 if pending::count_pending_up_to(&store, limit).await? < limit

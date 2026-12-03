@@ -57,6 +57,9 @@ pub struct VectorIndex {
     /// The pending writes this index made in the current attempt, added to
     /// the backlog once it commits.
     owed: Arc<AtomicU64>,
+    /// Whether this index takes a peer's writes: a replicated write always
+    /// lands, so a positive `pendingLimit` does not refuse it.
+    replicated: bool,
 }
 
 impl VectorIndex {
@@ -143,6 +146,7 @@ impl VectorIndex {
             shared: None,
             backlog: None,
             owed: Arc::default(),
+            replicated: false,
         })
     }
 
