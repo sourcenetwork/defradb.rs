@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use super::{connect, loopback, run, seed, TestNode, IO_TIMEOUT};
-use crate::{PincEndpointConfig, SERVICE_POINTER_LEN};
+use crate::PincEndpointConfig;
 use p2p::transport::{P2PTransport, PeerId};
 
 #[test]
@@ -18,31 +18,6 @@ fn the_peer_id_is_the_hex_of_the_seed_public_key_and_signatures_verify() {
         let signature = ed25519_dalek::Signature::from_slice(&signature).unwrap();
         expected.verify_strict(b"message", &signature).unwrap();
         node.shutdown().await;
-    });
-}
-
-#[test]
-fn a_peer_reads_the_service_record_pointer_another_published() {
-    run(async {
-        let a = TestNode::spawn().await;
-        let b = TestNode::spawn().await;
-        let pointer = *b"defra/service-records/1:0123456789abcd";
-        assert_eq!(pointer.len(), SERVICE_POINTER_LEN);
-        b.transport.set_service_pointer(pointer).await.unwrap();
-        connect(&a.transport, &b.transport).await;
-        let seen = p2p::rt::time::timeout(IO_TIMEOUT, async {
-            loop {
-                if let Some(seen) = a.transport.service_pointer(&b.id).await.unwrap() {
-                    return seen;
-                }
-                p2p::rt::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("b's record reaches a on the connection");
-        assert_eq!(seen, pointer);
-        a.shutdown().await;
-        b.shutdown().await;
     });
 }
 

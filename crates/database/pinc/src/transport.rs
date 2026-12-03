@@ -231,26 +231,6 @@ impl PincTransport {
         .await
     }
 
-    /// Publish `pointer` (the service-record pointer) in this node's record,
-    /// and hand the record to every connected peer.
-    pub async fn set_service_pointer(
-        &self,
-        pointer: [u8; services::SERVICE_POINTER_LEN],
-    ) -> Result<()> {
-        self.send_command(|reply| Command::SetServicePointer { pointer, reply })
-            .await
-    }
-
-    /// The service-record pointer `peer_id`'s record carries, if this node
-    /// has its record and it carries one.
-    pub async fn service_pointer(&self, peer_id: &PeerId) -> Result<Option<Vec<u8>>> {
-        self.send_command(|reply| Command::ServicePointer {
-            peer_id: peer_id.clone(),
-            reply,
-        })
-        .await
-    }
-
     /// Resolve a peer's Defra identity: it signs a token whose audience is
     /// this node, over the connection pinc authenticated.
     pub async fn get_peer_identity(&self, peer_id: &PeerId) -> Result<Option<identity::Did>> {
