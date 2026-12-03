@@ -239,7 +239,9 @@ impl ProtocolRecvStream {
                 out.extend_from_slice(&chunk);
             }
             if out.len() > limit {
-                return Err(p2p::Error::Codec(format!("stream is longer than {limit} bytes")).into());
+                return Err(
+                    p2p::Error::Codec(format!("stream is longer than {limit} bytes")).into(),
+                );
             }
         }
         Ok(out)
@@ -462,9 +464,9 @@ fn stream_error(source: pinc::Error) -> Error {
         pinc::ErrorKind::Stopped(code) | pinc::ErrorKind::Reset(code) => {
             Error::StreamReset { code, source }
         }
-        pinc::ErrorKind::Closed { .. } | pinc::ErrorKind::Shutdown => {
-            Error::ConnectionClosed { source: Some(source) }
-        }
+        pinc::ErrorKind::Closed { .. } | pinc::ErrorKind::Shutdown => Error::ConnectionClosed {
+            source: Some(source),
+        },
         _ => Error::Stream(source),
     }
 }
@@ -483,7 +485,10 @@ mod tests {
         assert!(finish_outcome(stopped(STOP_HANDLED)).is_ok());
         assert!(matches!(
             finish_outcome(stopped(RESET_CANCELLED)),
-            Err(Error::StreamReset { code: RESET_CANCELLED, .. })
+            Err(Error::StreamReset {
+                code: RESET_CANCELLED,
+                ..
+            })
         ));
     }
 }

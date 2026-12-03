@@ -180,9 +180,9 @@ pub async fn spawn_hub(config: HubConfig, edge: edge::Edge) -> Result<(String, e
             }
         })
         .within(Duration::MAX);
-    let ticket = ready_rx
-        .await
-        .map_err(|_| p2p::Error::Transport("the pinc hub stopped before it was bound".to_owned()))??;
+    let ticket = ready_rx.await.map_err(|_| {
+        p2p::Error::Transport("the pinc hub stopped before it was bound".to_owned())
+    })??;
     Ok((ticket, task))
 }
 

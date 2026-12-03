@@ -183,9 +183,7 @@ async fn run(
                 address: config.bind,
                 source,
             })?;
-        let local = socket
-            .local_addr()
-            .map_err(PincError::LocalAddress)?;
+        let local = socket.local_addr().map_err(PincError::LocalAddress)?;
         let allowlist = Allowlist::from_config(&config.allowlist)?;
         let gate = DisconnectGate::default();
         let directory = PeerDirectory::default();

@@ -184,8 +184,7 @@ where
         return Ok(0);
     };
     let heads: RapidHashSet<Cid> = crate::block::heads::document::live_cids(
-        &crate::block::heads::document::load(&headstore, doc_short_id)
-            .await?,
+        &crate::block::heads::document::load(&headstore, doc_short_id).await?,
     )
     .into_iter()
     .collect();

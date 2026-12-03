@@ -546,7 +546,9 @@ fn a_chunk_is_not_sent_and_keeps_its_marker_when_its_parent_fails_to_send() {
 
         let error = result.unwrap_err();
         assert!(
-            error.to_string().starts_with(p2p::error::TRANSPORT_UNAVAILABLE_PREFIX),
+            error
+                .to_string()
+                .starts_with(p2p::error::TRANSPORT_UNAVAILABLE_PREFIX),
             "a dead peer stays recognisable: {error}"
         );
         let sent: Vec<String> = sent.into_iter().map(|request| request.doc_id).collect();

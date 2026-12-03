@@ -124,7 +124,9 @@ impl AcpRegistrationProjection {
         resource_name: &str,
         doc_id: &str,
     ) -> crate::Result<Option<acp::PendingRegistration>> {
-        Ok(self.owed_registration_acp(policy_id, resource_name, doc_id).await?)
+        Ok(self
+            .owed_registration_acp(policy_id, resource_name, doc_id)
+            .await?)
     }
 
     async fn owed_registration_acp(
