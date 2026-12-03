@@ -183,6 +183,11 @@ pub enum Command {
     Start(StartCommand),
 
     /// Run a pinc hub, which nodes' topics and KMS key exchange run through
+    ///
+    /// The hub is closed: it admits only the nodes listed with `--member`,
+    /// and with none listed it admits no one. Hubs used to admit every node;
+    /// to keep that, list your nodes with `--member <peer-id>`, or pass
+    /// `--open`.
     Hub(HubArgs),
 
     /// Display the version information of DefraDB and its components

@@ -58,15 +58,19 @@ pub struct Allowlist {
 
 impl Allowlist {
     pub fn from_config(config: &PincAllowlistConfig) -> Result<Self> {
+        Self::parse(config, "pinc allowlist entry")
+    }
+
+    /// The allowlist `config` names; an id that is not a pinc peer id fails
+    /// as an invalid `entry`.
+    pub(super) fn parse(config: &PincAllowlistConfig, entry: &str) -> Result<Self> {
         let only = match config {
             PincAllowlistConfig::AcceptAll => None,
             PincAllowlistConfig::Explicit(ids) => Some(
                 ids.iter()
                     .map(|id| {
                         pinc::node_from_str(&id.trim().to_ascii_lowercase()).map_err(|error| {
-                            Error::InvalidConfig(format!(
-                                "invalid pinc allowlist entry {id}: {error}"
-                            ))
+                            Error::InvalidConfig(format!("invalid {entry} {id}: {error}"))
                         })
                     })
                     .collect::<Result<RapidHashSet<_>>>()?,

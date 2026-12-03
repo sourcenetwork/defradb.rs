@@ -10,6 +10,7 @@ mod block_sync;
 mod bridge;
 mod direct_push;
 mod exchange;
+mod hub_members;
 mod identity;
 mod inbound_admission;
 mod mux;
@@ -55,10 +56,12 @@ pub(super) fn loopback() -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)
 }
 
-/// A hub on loopback, with pinc's relay role when `relay`, and its ticket.
+/// An open hub on loopback, with pinc's relay role when `relay`, and its
+/// ticket.
 pub(super) async fn hub_with(relay: bool) -> String {
     let mut config = HubConfig::new(seed(), loopback());
     config.relay = relay;
+    config.members = crate::PincAllowlistConfig::AcceptAll;
     let (ticket, task) = spawn_hub(config, edge::testing::edge()).await.unwrap();
     // ponytail: the hub runs until the test edge closes with the process.
     std::mem::forget(task);

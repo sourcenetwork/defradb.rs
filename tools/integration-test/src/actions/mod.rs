@@ -31,7 +31,7 @@ pub use dac::*;
 pub use document::*;
 pub use embedding::*;
 pub use encrypted_index::*;
-pub use hub::{CliHub, HubSignal, StartCliHub, StopCliHub};
+pub use hub::{CliHub, HubSignal, StartCliHub, StopCliHub, WaitForCliHubRefusal};
 pub use index::*;
 pub use lens::*;
 pub use list_actions::ListActions;
@@ -187,6 +187,7 @@ client_actions! {
         LensFile,
         StartCliHub,
         StopCliHub,
+        WaitForCliHubRefusal,
         ArmCommitFault,
         StorageStats,
         Connect,
