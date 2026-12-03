@@ -301,7 +301,10 @@ fn rekeys_legacy_doc_ids_to_their_genesis_id_with_an_alias() -> Result<()> {
                 for (task_id, old_doc_id, canonical_doc_id) in REKEYED_TASKS {
                     assert_ne!(old_doc_id, canonical_doc_id, "{task_id} needs no re-key");
                     assert!(
-                        datastore.has(&legacy_doc_key(old_doc_id)).await?,
+                        datastore
+                            .has(&legacy_doc_key(old_doc_id))
+                            .await
+                            .map_err(db::Error::from)?,
                         "fixture does not store {task_id} under its v0.15 ID {old_doc_id}"
                     );
                 }
@@ -333,7 +336,10 @@ fn rekeys_legacy_doc_ids_to_their_genesis_id_with_an_alias() -> Result<()> {
                     "{task_id}: the primary ID is not the genesis ID"
                 );
                 assert!(
-                    !datastore.has(&legacy_doc_key(old_doc_id)).await?,
+                    !datastore
+                        .has(&legacy_doc_key(old_doc_id))
+                        .await
+                        .map_err(db::Error::from)?,
                     "{task_id}: the v0.15 document key survived the upgrade"
                 );
             }
