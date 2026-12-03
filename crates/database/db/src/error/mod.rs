@@ -5,6 +5,23 @@ use thiserror::Error;
 #[non_exhaustive]
 pub enum Error {
     #[error("{0}")]
+    ChunkMerge(#[from] crate::chunk::guard::ChunkMergeError),
+    #[error("{0}")]
+    CreateGate(#[from] crate::collection::create_gate::CreateGateError),
+    #[error("Failed to read previous block {head}: {source}")]
+    ReadPreviousBlock {
+        head: cid::Cid,
+        source: Box<datastore::Error>,
+    },
+    #[error("Previous block {0} not found")]
+    PreviousBlockNotFound(cid::Cid),
+    #[error("Failed to decode previous block {head}: {source}")]
+    DecodePreviousBlock {
+        head: cid::Cid,
+        source: Box<defra_core::Error>,
+    },
+
+    #[error("{0}")]
     Merge(#[source] Box<crate::merge::MergeError>),
     #[error("{0}")]
     ReplayPush(#[from] crate::merge::push_docs_replay::ReplayPushSendError),
