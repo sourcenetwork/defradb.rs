@@ -14,6 +14,7 @@ use tracing;
 use crate::document::{document_to_plan_doc, DocumentMapping};
 use crate::error::{QueryError, Result};
 use crate::fetcher::DocFetcher;
+use crate::function_fields::FunctionFields;
 use crate::mapper::Filter;
 use crate::mutator::DocMutator;
 use crate::planner::{Doc, PlanNode};
@@ -173,6 +174,16 @@ impl PlanNode for DeleteNode {
 
         // On first call, perform all deletions
         if !self.did_delete {
+            // The deleted documents carry the function fields the filter
+            // and the response name, and no other.
+            let base = self.fetcher.clone();
+            let names = FunctionFields::of_filter(self.filter.as_ref()).and(FunctionFields::named(
+                self.document_mapping
+                    .indexes_by_name_iter()
+                    .map(|(name, _)| name),
+            ));
+            let scoped = base.computing(&names);
+            let fetcher = scoped.as_deref().unwrap_or(base.as_ref());
             if let Some(ref ids) = self.doc_ids {
                 let mut parsed_ids = Vec::with_capacity(ids.len());
                 for doc_id_str in ids {
@@ -194,8 +205,7 @@ impl PlanNode for DeleteNode {
                     .iter()
                     .map(|(doc_id, _)| doc_id.clone())
                     .collect::<Vec<_>>();
-                let fetch_result = self
-                    .fetcher
+                let fetch_result = fetcher
                     .get_by_ids(&self.collection_name, &valid_ids)
                     .await?;
 
@@ -231,7 +241,7 @@ impl PlanNode for DeleteNode {
                 }
             } else {
                 // No doc_ids - fetch documents and optionally filter
-                let all_docs = self.fetcher.get_all(&self.collection_name).await?;
+                let all_docs = fetcher.get_all(&self.collection_name).await?;
                 let mut docs_to_delete: Vec<document::Document> = Vec::new();
 
                 for doc in all_docs {

@@ -5,29 +5,34 @@ use std::sync::Arc;
 use document::{Document, NormalValue};
 use lens::{TransformId, TransformStore};
 use query::error::QueryError;
+use query::function_fields::FunctionFields;
 use rapidhash::{HashSetExt, RapidHashSet};
 use schema::{CollectionVersion, FieldDescription, FieldKind, ScalarKind};
 use serde_json::Value as JsonValue;
 
 use crate::definition::migration::helpers::json_to_native_value;
 
-/// Apply every `@function` field of `schema` to `doc` without changing stored
-/// state. `doc` must hold every stored field: a transform reads the whole
-/// document.
+/// Compute the `@function` fields of `schema` that `scope` names into `doc`,
+/// without changing stored state. A transform runs only when one of its
+/// fields is named, and sets only named fields, so a field no request
+/// references never runs its transform nor fails a read. `doc` must hold
+/// every stored field: a transform reads the whole document.
 pub(crate) async fn apply_function_fields(
     mut doc: Document,
     schema: &CollectionVersion,
     lens_store: &Arc<dyn TransformStore>,
+    scope: &FunctionFields,
 ) -> query::error::Result<Document> {
     let fields = &schema.fields;
-    if !fields.iter().any(|field| field.function.is_some()) {
+    let named = |field: &&FieldDescription| field.function.is_some() && scope.computes(&field.name);
+    if !fields.iter().any(|field| named(&field)) {
         return Ok(doc);
     }
 
     let input = crate::definition::lens::doc_to_lens_doc(&doc)
         .ok_or_else(|| QueryError::execution("failed to prepare document for function fields"))?;
     let mut applied = RapidHashSet::new();
-    for field in fields {
+    for field in fields.iter().filter(named) {
         let Some(function) = &field.function else {
             continue;
         };
@@ -46,7 +51,7 @@ pub(crate) async fn apply_function_fields(
                 QueryError::execution(format!("function field {} failed: {error}", field.name))
             })?;
 
-        for computed in fields.iter().filter(|candidate| {
+        for computed in fields.iter().filter(named).filter(|candidate| {
             candidate
                 .function
                 .as_ref()
@@ -98,3 +103,7 @@ fn computed_value(
         ))
     })
 }
+
+#[cfg(test)]
+#[path = "../../../tests/read/lensed_functions.rs"]
+mod tests;

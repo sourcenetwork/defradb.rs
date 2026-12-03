@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::error::{QueryError, Result};
 use crate::executor::GqlWarning;
+use crate::function_fields::FunctionFields;
 use crate::mapper::{Filter, Requestable, Select};
 use crate::planner::index_selection::{
     can_be_ordered_by_index, can_or_filter_use_index, filtered_index_order_prefix,
@@ -31,6 +32,9 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         caller_identity: Option<Did>,
         warnings: &mut Vec<GqlWarning>,
     ) -> Result<JsonValue> {
+        let fields = self.function_fields_of(select).await;
+        let scoped = fetcher.computing(&fields);
+        let fetcher = scoped.as_deref().unwrap_or(fetcher);
         let warnings_before = warnings.len();
         match self
             .execute_select_attempt(select, fetcher, caller_identity.clone(), warnings)
@@ -45,6 +49,32 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             }
             outcome => outcome,
         }
+    }
+
+    /// The function fields `select` references. A view's source query is
+    /// not part of the select: a select of a view also references what the
+    /// view's source query names, and so on through views of views.
+    async fn function_fields_of(&self, select: &Select) -> FunctionFields {
+        let mut fields = FunctionFields::of_select(select);
+        let mut pending = vec![select.collection_name.clone()];
+        let mut seen = rapidhash::RapidHashSet::default();
+        while let Some(name) = pending.pop() {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let Ok(collection) = self.get_collection(&name).await else {
+                continue;
+            };
+            for source in [&collection.query, &collection.downsample_source]
+                .into_iter()
+                .flatten()
+            {
+                let named = FunctionFields::of_source(&source.query);
+                pending.extend(named.names().map(str::to_owned));
+                fields = fields.and(named);
+            }
+        }
+        fields
     }
 
     async fn execute_select_attempt(

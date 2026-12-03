@@ -324,6 +324,7 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
             read,
             collection,
             self.db.lens_store(),
+            &self.function_fields,
         )
         .await
     }
@@ -365,6 +366,7 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
                     document,
                     collection,
                     self.db.lens_store(),
+                    &self.function_fields,
                 )
                 .await?,
             );

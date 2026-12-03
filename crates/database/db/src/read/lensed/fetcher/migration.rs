@@ -329,8 +329,13 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
         if !complete {
             return Ok(doc);
         }
-        super::super::functions::apply_function_fields(doc, collection.schema(), &self.lens_store)
-            .await
+        super::super::functions::apply_function_fields(
+            doc,
+            collection.schema(),
+            &self.lens_store,
+            &self.function_fields,
+        )
+        .await
     }
 
     /// Update the datastore with migrated document values.

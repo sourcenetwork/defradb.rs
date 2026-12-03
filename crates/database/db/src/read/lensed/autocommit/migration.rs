@@ -247,6 +247,7 @@ impl<S: Store> LensedAutoCommitFetcher<S> {
                 doc,
                 collection.schema(),
                 self.db.lens_store(),
+                &self.function_fields,
             )
             .await?;
             return Ok(MigrationOutcome {
@@ -280,6 +281,7 @@ impl<S: Store> LensedAutoCommitFetcher<S> {
                 doc,
                 collection.schema(),
                 self.db.lens_store(),
+                &self.function_fields,
             )
             .await?;
             return Ok(MigrationOutcome {
@@ -335,6 +337,7 @@ impl<S: Store> LensedAutoCommitFetcher<S> {
             migrated_doc,
             collection.schema(),
             self.db.lens_store(),
+            &self.function_fields,
         )
         .await?;
         Ok(MigrationOutcome {

@@ -17,6 +17,7 @@ use tracing;
 use crate::document::{document_to_plan_doc, DocumentMapping};
 use crate::error::{QueryError, Result};
 use crate::fetcher::DocFetcher;
+use crate::function_fields::FunctionFields;
 use crate::mapper::{Filter, InputOp};
 use crate::mutator::{DocMutator, UpdateResult};
 use crate::planner::{Doc, PlanNode};
@@ -317,8 +318,11 @@ impl UpdateNode {
         let Some(id) = result.document.id().filter(|_| !selected.is_empty()) else {
             return Ok(());
         };
-        let read = self
-            .fetcher
+        let names = FunctionFields::named(selected.iter().map(|(_, name)| *name));
+        let scoped = self.fetcher.computing(&names);
+        let read = scoped
+            .as_deref()
+            .unwrap_or(self.fetcher.as_ref())
             .get_by_ids(&self.collection_name, &[id.to_string()])
             .await?;
         let current = read.docs().first();
@@ -396,6 +400,11 @@ impl PlanNode for UpdateNode {
         // On first call, perform all updates
         if !self.did_update {
             let decided_on = self.projected_update_fields();
+            // The documents an update decides on carry the function fields
+            // its filter rechecks, and no other.
+            let base = self.fetcher.clone();
+            let scoped = base.computing(&FunctionFields::of_filter(self.filter.as_ref()));
+            let fetcher = scoped.as_deref().unwrap_or(base.as_ref());
             // Get document IDs to update
             let doc_ids_to_update = if let Some(ref ids) = self.doc_ids {
                 // Explicit doc_ids provided
@@ -404,11 +413,11 @@ impl PlanNode for UpdateNode {
                 // No doc_ids - fetch documents and optionally filter
                 let all_docs = match &decided_on {
                     Some(fields) => {
-                        self.fetcher
+                        fetcher
                             .get_all_projected(&self.collection_name, fields)
                             .await?
                     }
-                    None => self.fetcher.get_all(&self.collection_name).await?,
+                    None => fetcher.get_all(&self.collection_name).await?,
                 };
                 let mut matching_ids = Vec::new();
 
@@ -448,7 +457,7 @@ impl PlanNode for UpdateNode {
                 // field values (e.g., SetDefault) are present before the update
                 // patch is applied and the result is returned.
                 let projected_result = if let Some(fields) = &decided_on {
-                    self.fetcher
+                    fetcher
                         .get_by_ids_projected(
                             &self.collection_name,
                             std::slice::from_ref(&doc_id_str),
@@ -461,7 +470,7 @@ impl PlanNode for UpdateNode {
                 let (fetch_result, projected_fields) = match projected_result {
                     Some(result) => (result, decided_on.clone()),
                     None => (
-                        self.fetcher
+                        fetcher
                             .get_by_ids(&self.collection_name, std::slice::from_ref(&doc_id_str))
                             .await?,
                         None,

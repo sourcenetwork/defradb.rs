@@ -29,6 +29,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use document::Document;
 use lens::{TargetedHistoryLink, TransformStore};
+use query::function_fields::FunctionFields;
 use query::runner::{DocFetcher, FetchByIdsResult};
 use storage::corekv::Store;
 
@@ -82,6 +83,9 @@ pub struct LensedDocFetcher<S: Store + 'static> {
     /// are known. General query fetches leave this unset.
     projection: Option<rapidhash::RapidHashSet<String>>,
     prepared_inputs: Option<query::prepared::PreparedInputMemo>,
+    /// The function fields the documents it returns carry: those of the
+    /// request it reads for, none for a fetcher no request scoped.
+    function_fields: FunctionFields,
 }
 
 impl<S: Store + 'static> LensedDocFetcher<S> {
@@ -133,6 +137,7 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
             caches,
             projection: None,
             prepared_inputs: None,
+            function_fields: FunctionFields::None,
         }
     }
 
@@ -167,6 +172,7 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
             caches: self.caches.clone(),
             projection: self.projection.clone(),
             prepared_inputs: self.prepared_inputs.clone(),
+            function_fields: self.function_fields.clone(),
         }
     }
 
@@ -207,6 +213,12 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
+    fn computing<'a>(&'a self, fields: &FunctionFields) -> Option<Box<dyn DocFetcher + 'a>> {
+        let mut scoped = self.stream_clone();
+        scoped.function_fields = fields.clone();
+        Some(Box::new(scoped))
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn change_node_admin_relationship(
         &self,
@@ -758,7 +770,13 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
                 }
                 error => query::error::QueryError::execution(error.to_string()),
             })?;
-        super::functions::apply_function_fields(document, collection, &self.lens_store).await
+        super::functions::apply_function_fields(
+            document,
+            collection,
+            &self.lens_store,
+            &self.function_fields,
+        )
+        .await
     }
 
     async fn get_documents_at_cid(
@@ -794,8 +812,13 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
         let mut documents = Vec::with_capacity(read.len());
         for document in read {
             documents.push(
-                super::functions::apply_function_fields(document, collection, &self.lens_store)
-                    .await?,
+                super::functions::apply_function_fields(
+                    document,
+                    collection,
+                    &self.lens_store,
+                    &self.function_fields,
+                )
+                .await?,
             );
         }
         Ok(documents)
