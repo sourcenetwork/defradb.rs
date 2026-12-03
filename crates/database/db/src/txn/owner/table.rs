@@ -149,6 +149,19 @@ where
     }
 }
 
+pub(super) trait SendAllCallback<T>: FnMut() -> Message<T>
+where
+    T: MaybeSend + 'static,
+{
+}
+
+impl<CallbackImplementation, T> SendAllCallback<T> for CallbackImplementation
+where
+    T: MaybeSend + 'static,
+    CallbackImplementation: FnMut() -> Message<T> + ?Sized,
+{
+}
+
 #[cfg(test)]
 mod admission_tests {
     use super::*;
@@ -186,17 +199,4 @@ mod admission_tests {
         assert!(table.send_request(id, &"owner", Message::Abandon).is_err());
         assert!(kept_inbox.try_recv().is_none());
     }
-}
-
-pub(super) trait SendAllCallback<T>: FnMut() -> Message<T>
-where
-    T: MaybeSend + 'static,
-{
-}
-
-impl<CallbackImplementation, T> SendAllCallback<T> for CallbackImplementation
-where
-    T: MaybeSend + 'static,
-    CallbackImplementation: FnMut() -> Message<T> + ?Sized,
-{
 }
