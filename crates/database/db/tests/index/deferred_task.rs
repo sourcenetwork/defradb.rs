@@ -75,6 +75,8 @@ async fn quiet() {
     workers::sleep(Duration::from_millis(300)).unwrap().await;
 }
 
+type StatusPredicate = fn(&KindStatus) -> bool;
+
 struct Node {
     db: Arc<DB<RegolithStore>>,
     task: db::Background,
@@ -276,7 +278,7 @@ impl Node {
     }
 
     /// Waits until the status of the deferred indexes passes `check`.
-    async fn status_until(&self, check: fn(&KindStatus) -> bool) -> KindStatus {
+    async fn status_until(&self, check: StatusPredicate) -> KindStatus {
         let start = Instant::now();
         loop {
             let status = self.status();
