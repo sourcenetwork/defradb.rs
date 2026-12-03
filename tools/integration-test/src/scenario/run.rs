@@ -116,7 +116,10 @@ where
 {
     for attempt in 0..RETRIES {
         let outcome = call();
-        let first_error = outcome.as_ref().ok().and_then(|value| graphql_messages(value).next());
+        let first_error = outcome
+            .as_ref()
+            .ok()
+            .and_then(|value| graphql_messages(value).next());
         let kind = match &outcome {
             Ok(_) => first_error.map(super::error::operation_kind),
             Err(failure) => Some(failure.failure_kind()),

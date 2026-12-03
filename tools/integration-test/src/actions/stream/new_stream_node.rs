@@ -47,8 +47,7 @@ impl Op for NewStreamNode {
             stream: Some(self.stream.clone()),
             ..NodeSpec::default()
         };
-        state
-            .start_stream_node(self.common.node(), spec)?;
+        state.start_stream_node(self.common.node(), spec)?;
         Ok(json!({}))
     }
 }

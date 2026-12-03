@@ -428,7 +428,10 @@ impl Error {
 
     pub fn is_unique_constraint_violation(&self) -> bool {
         matches!(self, Error::Storage(source) | Error::SeArtifactStorage(source) if source.is_unique_constraint_violation())
-            || matches!(self, Error::UniqueViolation { .. } | Error::RebuildUniqueViolation { .. })
+            || matches!(
+                self,
+                Error::UniqueViolation { .. } | Error::RebuildUniqueViolation { .. }
+            )
             || matches!(self, Error::UpdateIndex { source, .. } if source.is_unique_constraint_violation())
             || self
                 .transaction_storage()
@@ -502,7 +505,10 @@ pub fn index_write_query_error(operation: &str, error: Error) -> query::error::Q
         error => error,
     };
     let error = query_storage_context(error);
-    if matches!(error, Error::UniqueViolation { .. } | Error::UpdateIndex { .. }) {
+    if matches!(
+        error,
+        Error::UniqueViolation { .. } | Error::UpdateIndex { .. }
+    ) {
         query::error::QueryError::UniqueViolation(error.to_string())
     } else if error.is_unique_constraint_violation() {
         query::error::QueryError::UniqueViolation(
