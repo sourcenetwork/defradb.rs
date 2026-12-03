@@ -316,6 +316,7 @@ jobs:
               cargo clippy -p defra-node --no-default-features --features native,p2p --all-targets -- -D warnings
               cargo check -p p2p --no-default-features
               cargo check -p db --no-default-features --features native
+              cargo check -p defra-http --no-default-features --lib
           # The C API builds apart from the node, so it runs in a job of its own
           # rather than after the node's checks.
           - group: minimal-ffi
@@ -689,6 +690,8 @@ jobs:
         run: cargo clippy -p defra-wasm --target wasm32-unknown-unknown --all-targets -- -D warnings
       - name: Clippy (wasm32, no default features)
         run: cargo clippy -p defra-wasm --target wasm32-unknown-unknown --no-default-features --all-targets -- -D warnings
+      - name: Check Vera provider interfaces and delegation (wasm32)
+        run: cargo check -p vera --target wasm32-unknown-unknown --lib
       - name: Install wasm-pack
         run: command -v wasm-pack >/dev/null 2>&1 || cargo install wasm-pack --locked
       - name: Build WASM
