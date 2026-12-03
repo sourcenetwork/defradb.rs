@@ -1861,14 +1861,86 @@ def segmentOk (root : Rule) (start : Option Nat × Rule) (onRoot : Bool) :
     linkOk root start onRoot known x
       && segmentOk root start onRoot (bodyEntry start.2 x :: known) rest
 
+/-- Is every body of a segment named as a head by a body after it or by the block
+on top? Then the segment carries nothing but blocks under that block (Seg in the
+model). Without this a publisher could add an unrelated body that breaks a rule and
+have the signers of a valid finalization convicted for it. -/
+def namedAbove (top : Body) : List Body → Bool
+  -- No bodies left.
+  | [] => true
+  -- This body is a head of one above it; then the rest.
+  | x :: rest =>
+    (rest ++ [top]).any (fun above => above.block.heads.contains x.block.content)
+      && namedAbove top rest
+
+/-- Content `low` is under content `high` through the heads of `bodies`: some body
+with content `high` names `low` as a head, or names a block that `low` is under. -/
+inductive UnderIn (bodies : List Body) : Nat → Nat → Prop
+  -- A body names it as a head.
+  | head (above : Body) (low : Nat) : above ∈ bodies → low ∈ above.block.heads →
+      UnderIn bodies low above.block.content
+  -- It is a head of a body that is under `high`.
+  | step (above : Body) (low high : Nat) : above ∈ bodies → low ∈ above.block.heads →
+      UnderIn bodies above.block.content high → UnderIn bodies low high
+
+/-- Being under a block through some bodies holds through more bodies too. -/
+theorem UnderIn.mono {bodies more : List Body} {low high : Nat}
+    (sub : ∀ x, x ∈ bodies → x ∈ more) (h : UnderIn bodies low high) :
+    UnderIn more low high := by
+  -- Follow the same heads.
+  induction h with
+  | head above low mem named => exact .head above low (sub above mem) named
+  | step above low high mem named _ ih => exact .step above low high (sub above mem) named ih
+
+/-- A segment whose bodies are all named above carries only blocks under the block
+on top: each body is reached from it through the heads of the segment's bodies. -/
+theorem namedAbove_under (top : Body) (segment : List Body)
+    (h : namedAbove top segment = true) :
+    ∀ x, x ∈ segment → UnderIn (segment ++ [top]) x.block.content top.block.content := by
+  induction segment with
+  -- No bodies.
+  | nil => intro x mem; cases mem
+  | cons first rest ih =>
+    -- The first body is named above, and the rest are.
+    simp only [namedAbove, Bool.and_eq_true, List.any_eq_true] at h
+    obtain ⟨⟨above, aboveMem, named⟩, restNamed⟩ := h
+    -- Named heads are members.
+    have named' : first.block.content ∈ above.block.heads := by simpa using named
+    -- The bodies above the first are among all the bodies.
+    have sub : ∀ y, y ∈ rest ++ [top] → y ∈ first :: rest ++ [top] :=
+      fun y mem => List.mem_cons_of_mem first mem
+    -- The rest is under the top through the bodies above the first.
+    have lower := fun y mem => (ih restNamed y mem).mono sub
+    intro x mem
+    rcases List.mem_cons.mp mem with rfl | mem
+    · -- The first body: the one that names it is the top or a body under the top.
+      rcases List.mem_append.mp aboveMem with inRest | isTop
+      · exact .step above _ _ (sub above aboveMem) named' (lower above inRest)
+      · have : above = top := by simpa using isTop
+        subst this
+        exact .head above _ (sub above aboveMem) named'
+    · exact lower x mem
+
 /-- The decision the code makes on a finalization document's segment (SegOK in the
 model): do the bodies it carries, and its own block, hang together from the
 accepted block `hung` (none for the root), all in the one epoch that a child of
-that block belongs to? Every epoch link is checked. Then the committee the
-document names is the committee an accepted block gives. -/
+that block belongs to, and is every body it carries under its own block? Every
+epoch link is checked. Then the committee the document names is the committee an
+accepted block gives, and nothing outside the finalized chain is judged. -/
 def segmentValid (root : Rule) (hung : Option Accepted) (doc : Document) : Bool :=
   -- The start a child of `hung` belongs to; then every body and the block itself.
   segmentOk root (epochStart root hung) hung.isNone hung.toList (doc.segment ++ [doc.body])
+    -- Nothing is carried but blocks under the finalized block.
+    && namedAbove doc.body doc.segment
+
+/-- A valid segment carries only blocks under the finalized block. -/
+theorem segmentValid_only_ancestors (root : Rule) (hung : Option Accepted) (doc : Document)
+    (h : segmentValid root hung doc = true) :
+    ∀ x, x ∈ doc.segment →
+      UnderIn (doc.segment ++ [doc.body]) x.block.content doc.block.content := by
+  -- The second half of the decision.
+  simp only [segmentValid, Bool.and_eq_true] at h
+  exact namedAbove_under doc.body doc.segment h.2
 
 /-- The entries of a body's heads among what is known under it, as the rules look
 at them. -/
@@ -4389,6 +4461,18 @@ theorem worked_evidence :
   -- Run the six verdicts.
   decide
 
+/-- A body that is not under the finalized block cannot be slipped into a segment.
+The founder's valid finalization of block 1 on the root, republished with an
+unrelated root body at a wrong priority, is rejected and convicts nobody. Carrying
+it alone it is evidence against nobody. -/
+theorem unrelated_body_convicts_nobody :
+    judge sampleLog sampleRoot [] (finalizationOf 104 ⟨1, 0, 1, [], none⟩ none
+        founderRule [0] none []) = .evidence none []
+      ∧ judge sampleLog sampleRoot [] (finalizationOf 104 ⟨1, 0, 1, [], none⟩ none
+          founderRule [0] none [⟨⟨9, 0, 5, [], none⟩, none⟩]) = .reject .brokenSegment := by
+  -- Run the two verdicts.
+  decide
+
 /-- What is rejected on its own bytes, with nothing read: a document signed for
 another log; a document that names rules the policy does not allow; any document in
 a log whose root's rules the policy does not allow. -/
@@ -5223,7 +5307,10 @@ def finalizationShapes : List (String × Option Nat
    ("body-too-high", some 1, [(21, 1, 3, [1], none)], (1, 4, [21])),
    ("on-handoff-body", some 1, [(21, 1, 2, [1], some ⟨fourRule, [0, 1]⟩)], (1, 3, [21])),
    ("two-heads", none, [(21, 0, 1, [], none), (22, 0, 1, [], none)], (0, 2, [21, 22])),
-   ("root-segment-on-a-block", none, [], (0, 2, [1]))]
+   ("root-segment-on-a-block", none, [], (0, 2, [1])),
+   ("unrelated-body", none, [(21, 0, 5, [], none)], (0, 1, [])),
+   ("unrelated-valid-body", some 1, [(21, 1, 2, [1], none), (22, 1, 2, [1], none)],
+     (1, 3, [21]))]
 
 /-- The reviewers' inputs and the other adversarial documents, by name, each with
 the log it is judged in, the root, the accepted entries and the document. -/
