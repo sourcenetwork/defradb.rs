@@ -142,7 +142,7 @@ pub fn record_escaped_conflict(surface: &'static str) {
 /// Keys and document identities are deliberately not metric labels.
 pub fn record_storage_conflict(backend: &'static str, access: &'static str, write: &'static str) {
     #[cfg(feature = "otlp")]
-    with_instruments(|metrics| {
+    with_instruments(|metrics: &Instruments| {
         metrics.storage_conflicts.add(
             1,
             &[
@@ -303,7 +303,7 @@ pub fn record_storage_event(event: StorageEvent, bytes: u64) {
 /// static so that recording a poll allocates nothing.
 pub fn record_embedder_handler_hold(protocol: &'static str, hold: std::time::Duration) {
     #[cfg(feature = "otlp")]
-    with_instruments(|metrics| {
+    with_instruments(|metrics: &Instruments| {
         metrics
             .embedder_handler_hold
             .record(hold.as_secs_f64(), &[KeyValue::new("protocol", protocol)]);
@@ -319,7 +319,7 @@ pub fn storage_event_count(event: StorageEvent) -> u64 {
 
 #[cfg(feature = "otlp")]
 fn emit_storage_event(event: StorageEvent, bytes: u64) {
-    with_instruments(|metrics| {
+    with_instruments(|metrics: &Instruments| {
         let labels = [KeyValue::new("event", event.label())];
         metrics.storage_events.add(1, &labels);
         if bytes > 0 {
@@ -333,7 +333,7 @@ fn emit_storage_event(_event: StorageEvent, _bytes: u64) {}
 
 #[cfg(feature = "otlp")]
 fn emit_retry_attempt(layer: RetryLayer) {
-    with_instruments(|metrics| {
+    with_instruments(|metrics: &Instruments| {
         for label in layer.labels() {
             metrics
                 .retry_attempts
@@ -344,7 +344,7 @@ fn emit_retry_attempt(layer: RetryLayer) {
 
 #[cfg(feature = "otlp")]
 fn emit_retry_success(layer: RetryLayer) {
-    with_instruments(|metrics| {
+    with_instruments(|metrics: &Instruments| {
         for label in layer.labels() {
             metrics
                 .retry_successes
@@ -355,7 +355,7 @@ fn emit_retry_success(layer: RetryLayer) {
 
 #[cfg(feature = "otlp")]
 fn emit_retry_exhaustion(layer: RetryLayer) {
-    with_instruments(|metrics| {
+    with_instruments(|metrics: &Instruments| {
         for label in layer.labels() {
             metrics
                 .retry_exhaustions
@@ -366,7 +366,7 @@ fn emit_retry_exhaustion(layer: RetryLayer) {
 
 #[cfg(feature = "otlp")]
 fn emit_escaped_conflict(surface: &'static str) {
-    with_instruments(|metrics| {
+    with_instruments(|metrics: &Instruments| {
         metrics
             .escaped_conflicts
             .add(1, &[KeyValue::new("surface", surface)]);
@@ -375,7 +375,7 @@ fn emit_escaped_conflict(surface: &'static str) {
 
 #[cfg(feature = "otlp")]
 fn emit_storage_background_error(backend: &'static str, reason: &'static str) {
-    with_instruments(|metrics| {
+    with_instruments(|metrics: &Instruments| {
         metrics.storage_background_errors.add(
             1,
             &[
