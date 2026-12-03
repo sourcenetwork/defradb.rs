@@ -50,10 +50,10 @@ impl DelegationSigner for Respelled {
         self.inner.algorithm()
     }
 
-    fn sign<'a>(
-        &'a self,
-        signing_input: &'a [u8],
-    ) -> defra_core::thread_bounds::MaybeBoxFuture<'a, Result<Vec<u8>, vera::vera_rs::SignerError>>
+    fn sign<'input>(
+        &'input self,
+        signing_input: &'input [u8],
+    ) -> defra_core::thread_bounds::MaybeBoxFuture<'input, vera::vera_rs::DelegationResult<Vec<u8>>>
     {
         self.inner.sign(signing_input)
     }

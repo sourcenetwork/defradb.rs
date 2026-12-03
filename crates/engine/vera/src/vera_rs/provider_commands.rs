@@ -4,7 +4,7 @@
 /// delegation can be signed with.
 fn registered_signer(
     signing_config: &defra_core::signing::SigningConfig,
-) -> Option<Result<Box<dyn super::signer::DelegationSigner>, super::signer::SignerError>> {
+) -> Option<vera_delegation::Result<Box<dyn super::signer::DelegationSigner>>> {
     use defra_core::signing::SigningKeyType;
 
     use super::signer::{DelegationSigner, Ed25519Signer, P256Signer, Secp256k1Signer};
