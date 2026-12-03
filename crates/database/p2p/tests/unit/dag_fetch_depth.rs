@@ -1,6 +1,7 @@
 use super::*;
 
-/// The provider holds a 100-block chain and the receiver its oldest `held`
+/// The provider holds a 100-block chain that is no document's (a branchable
+/// collection's blocks name no haves) and the receiver its oldest `held`
 /// blocks. Each round serves only its cut below the frontier: a new head over
 /// held history costs one small round, and an empty receiver widens the cut
 /// without any round re-serving an earlier round's blocks.
@@ -34,15 +35,8 @@ async fn depth_cut_fetch_serves_only_the_cut_below_the_frontier() {
             }
             blocks.push((cid, data));
         }
-        let (head, head_data) = blocks.last().unwrap().clone();
-        let transport = TestTransport::new(
-            receiver.clone(),
-            head,
-            head_data,
-            RapidHashMap::new(),
-            RapidHashMap::new(),
-        );
-        transport.set_force_rooted_sync();
+        let (head, _) = blocks.last().unwrap().clone();
+        let transport = TestTransport::new(receiver.clone(), RapidHashMap::new());
         transport.set_closure_provider(provider);
         let (event_tx, mut event_rx) = mpsc::channel(1);
 
@@ -52,7 +46,7 @@ async fn depth_cut_fetch_serves_only_the_cut_below_the_frontier() {
             event_tx,
             head,
             DagFetchContext::new(
-                "doc-id".to_string(),
+                String::new(),
                 "collection-id".to_string(),
                 "creator-id".to_string(),
                 PeerId::new("remote-peer".to_string()),
@@ -69,7 +63,6 @@ async fn depth_cut_fetch_serves_only_the_cut_below_the_frontier() {
         for (cid, _) in &blocks {
             assert!(receiver.has(cid).await.unwrap());
         }
-        assert_eq!(transport.car_request_count(), 0);
         assert_eq!(transport.closure_rounds(), rounds, "held {held}");
         if held == 99 {
             assert_eq!(transport.sync_batches(), vec![vec![head]]);

@@ -194,7 +194,9 @@ fn a_linked_child_that_reads_as_gone_is_missing() {
         let (_, root_data, child, _) = stored_dag(&blockstore, false).await;
         blockstore.fail(child, Fault::Gone);
 
-        let missing = find_all_missing_links(blockstore.as_ref(), &root_data).await;
+        let missing =
+            find_all_missing_links(blockstore.as_ref(), &root_data, &SyncDiagnostics::default())
+                .await;
 
         assert_eq!(
             missing.unwrap(),
@@ -212,7 +214,9 @@ fn a_child_read_error_fails_the_walk() {
         let (_, root_data, child, _) = stored_dag(&blockstore, false).await;
         blockstore.fail(child, Fault::Storage);
 
-        let walk = find_all_missing_links(blockstore.as_ref(), &root_data).await;
+        let walk =
+            find_all_missing_links(blockstore.as_ref(), &root_data, &SyncDiagnostics::default())
+                .await;
 
         assert!(
             matches!(walk, Err(Error::BlockstoreError(ref msg)) if msg.contains("injected")),
@@ -229,9 +233,10 @@ fn a_child_read_conflict_stays_a_typed_retriable_conflict() {
         let (_, root_data, child, _) = stored_dag(&blockstore, false).await;
         blockstore.fail(child, Fault::Conflict);
 
-        let error = find_all_missing_links(blockstore.as_ref(), &root_data)
-            .await
-            .unwrap_err();
+        let error =
+            find_all_missing_links(blockstore.as_ref(), &root_data, &SyncDiagnostics::default())
+                .await
+                .unwrap_err();
 
         assert!(matches!(error, Error::BlockstoreTxnConflict), "{error:?}");
         assert!(error.is_retriable());
@@ -246,9 +251,10 @@ fn an_absent_child_is_missing_and_each_child_is_read_once() {
         let (_, root_data, _, gone) = stored_dag(&blockstore, true).await;
         blockstore.reset_counts();
 
-        let missing = find_all_missing_links(blockstore.as_ref(), &root_data)
-            .await
-            .unwrap();
+        let missing =
+            find_all_missing_links(blockstore.as_ref(), &root_data, &SyncDiagnostics::default())
+                .await
+                .unwrap();
 
         assert_eq!(missing, vec![gone]);
         assert_eq!(
@@ -272,7 +278,9 @@ fn a_child_whose_bytes_mismatch_its_hash_fails_the_walk() {
             .unwrap();
         blockstore.hash_on_read(true);
 
-        let walk = find_all_missing_links(blockstore.as_ref(), &root_data).await;
+        let walk =
+            find_all_missing_links(blockstore.as_ref(), &root_data, &SyncDiagnostics::default())
+                .await;
 
         assert!(
             matches!(walk, Err(Error::BlockstoreError(ref msg)) if msg.contains("hash mismatch")),
@@ -290,9 +298,9 @@ fn an_unknown_frontier_is_the_root_and_is_counted() {
     let frontier = frontier_or_unknown(root, Err(Error::BlockstoreTxnConflict), &diagnostics);
 
     assert_eq!(frontier, vec![root]);
-    assert_eq!(diagnostics.snapshot().missing_link_walk_errors, 1);
+    assert_eq!(diagnostics.snapshot().missing_link_walks.errors, 1);
     assert!(frontier_or_unknown(root, Ok(Vec::new()), &diagnostics).is_empty());
-    assert_eq!(diagnostics.snapshot().missing_link_walk_errors, 1);
+    assert_eq!(diagnostics.snapshot().missing_link_walks.errors, 1);
 }
 
 // ----- The fetcher -----
@@ -308,12 +316,9 @@ fn context() -> DagFetchContext {
 
 fn transport(
     blockstore: &FaultyBlockstore,
-    root: Cid,
-    root_data: Vec<u8>,
-    car: RapidHashMap<Cid, Vec<u8>>,
     selective: RapidHashMap<Cid, Vec<u8>>,
 ) -> TestTransport {
-    TestTransport::new(blockstore.inner.clone(), root, root_data, car, selective)
+    TestTransport::new(blockstore.inner.clone(), selective)
 }
 
 async fn attempt(
@@ -324,8 +329,13 @@ async fn attempt(
 ) -> FetchAttemptOutcome {
     let context = context();
     let mut providers = ProviderRotation::new(context.providers());
-    let mut state = ProviderFetchState::new(&mut providers, None, diagnostics);
-    fetch_dag_attempt(transport, blockstore, root, &context, &mut state).await
+    let health = crate::sync::coordinator::provider_health::ProviderHealth::default();
+    let mut state = ProviderFetchState::new(&mut providers, &health, diagnostics);
+    let missing = local_missing_links(blockstore.as_ref(), &root, diagnostics)
+        .await
+        .and_then(|(_, missing)| missing)
+        .filter(|missing| !missing.is_empty());
+    fetch_dag_attempt(transport, blockstore, root, &context, &mut state, missing).await
 }
 
 /// Every walk inside the selective loop reads the child, and only the final
@@ -336,13 +346,7 @@ fn a_read_fault_at_final_verification_is_not_complete() {
         let blockstore = FaultyBlockstore::new();
         let (root, root_data, child, child_data) = single_child_dag();
         blockstore.put(&root, &root_data).await.unwrap();
-        let transport = transport(
-            &blockstore,
-            root,
-            root_data,
-            RapidHashMap::new(),
-            RapidHashMap::from_iter([(child, child_data)]),
-        );
+        let transport = transport(&blockstore, RapidHashMap::from_iter([(child, child_data)]));
         // The child is fetched in the loop, read by its next walk, then fails.
         blockstore.fail_some(child, Fault::Storage, 1, usize::MAX);
         let diagnostics = SyncDiagnostics::default();
@@ -354,57 +358,59 @@ fn a_read_fault_at_final_verification_is_not_complete() {
             "final verification fault reported {outcome:?}"
         );
         assert_eq!(transport.sync_batches(), vec![vec![child]]);
-        assert_eq!(diagnostics.snapshot().missing_link_walk_errors, 1);
+        assert_eq!(diagnostics.snapshot().missing_link_walks.errors, 1);
     })
     .unwrap();
 }
 
-/// A rooted CAR delivers the DAG and the walk right after it fails: the
-/// attempt goes on to the selective walk and ends incomplete.
+/// A rooted reply delivers the missing child and the walk right after it
+/// fails: the attempt goes on to the selective walk and ends incomplete.
 #[test]
-fn a_read_fault_after_rooted_car_ingest_is_not_complete() {
+fn a_read_fault_after_a_rooted_reply_is_not_complete() {
     workers::block_on(async {
         let blockstore = FaultyBlockstore::new();
         let (root, root_data, child, child_data) = single_child_dag();
-        let transport = transport(
-            &blockstore,
-            root,
-            root_data,
-            RapidHashMap::from_iter([(child, child_data)]),
-            RapidHashMap::new(),
-        );
-        // Neither block is stored before the CAR lands.
+        blockstore.put(&root, &root_data).await.unwrap();
+        let transport = transport(&blockstore, RapidHashMap::from_iter([(child, child_data)]));
+        // The child reads as absent until the rooted reply stores it, then
+        // every read of it fails.
         blockstore.fail(child, Fault::Storage);
         let diagnostics = SyncDiagnostics::default();
+        let context = context().with_rooted_provider_discovery();
+        let mut providers = ProviderRotation::new(context.providers());
+        let health = crate::sync::coordinator::provider_health::ProviderHealth::default();
+        let mut state = ProviderFetchState::new(&mut providers, &health, &diagnostics);
 
-        let outcome = attempt(&transport, &blockstore, root, &diagnostics).await;
+        let missing = local_missing_links(blockstore.as_ref(), &root, &diagnostics)
+            .await
+            .and_then(|(_, missing)| missing)
+            .filter(|missing| !missing.is_empty());
+        let outcome =
+            fetch_dag_attempt(&transport, &blockstore, root, &context, &mut state, missing).await;
 
-        assert_eq!(transport.car_request_count(), 1);
+        assert_eq!(
+            transport.sync_batches().first(),
+            Some(&vec![child]),
+            "the rooted request asks the publisher for the missing child"
+        );
         assert!(
             matches!(outcome, FetchAttemptOutcome::Incomplete(..)),
-            "a fault after the CAR reported {outcome:?}"
+            "a fault after the rooted reply reported {outcome:?}"
         );
-        assert!(diagnostics.snapshot().missing_link_walk_errors >= 1);
+        assert!(diagnostics.snapshot().missing_link_walks.errors >= 1);
     })
     .unwrap();
 }
 
-/// With cancellable rooted sync and the root held, a child that fails to
-/// read fails the opening walk and the selective walk: the attempt ends
-/// incomplete and both failed walks are counted.
+/// With the root held, a child that fails to read fails the opening walk
+/// and the selective walk: the attempt ends incomplete and both failed walks
+/// are counted.
 #[test]
-fn a_read_fault_under_cancellable_rooted_sync_counts_each_failed_walk() {
+fn a_read_fault_counts_each_failed_walk() {
     workers::block_on(async {
         let blockstore = FaultyBlockstore::new();
-        let (root, root_data, child, _) = stored_dag(&blockstore, false).await;
-        let transport = transport(
-            &blockstore,
-            root,
-            root_data,
-            RapidHashMap::new(),
-            RapidHashMap::new(),
-        );
-        transport.set_force_rooted_sync();
+        let (root, _, child, _) = stored_dag(&blockstore, false).await;
+        let transport = transport(&blockstore, RapidHashMap::new());
         blockstore.fail(child, Fault::Storage);
         let diagnostics = SyncDiagnostics::default();
 
@@ -415,7 +421,7 @@ fn a_read_fault_under_cancellable_rooted_sync_counts_each_failed_walk() {
             "a read fault reported {outcome:?}"
         );
         assert_eq!(
-            diagnostics.snapshot().missing_link_walk_errors,
+            diagnostics.snapshot().missing_link_walks.errors,
             2,
             "the opening walk and the selective walk both failed"
         );
@@ -428,7 +434,7 @@ fn a_read_fault_under_cancellable_rooted_sync_counts_each_failed_walk() {
 fn a_child_gone_between_walks_is_fetched_again() {
     workers::block_on(async {
         let blockstore = FaultyBlockstore::new();
-        let (root, root_data, child, _) = stored_dag(&blockstore, false).await;
+        let (root, _, child, _) = stored_dag(&blockstore, false).await;
         let child_data = blockstore
             .inner
             .get(&child)
@@ -436,13 +442,7 @@ fn a_child_gone_between_walks_is_fetched_again() {
             .unwrap()
             .unwrap()
             .to_vec();
-        let transport = transport(
-            &blockstore,
-            root,
-            root_data,
-            RapidHashMap::new(),
-            RapidHashMap::from_iter([(child, child_data)]),
-        );
+        let transport = transport(&blockstore, RapidHashMap::from_iter([(child, child_data)]));
         // Read at the attempt's first walk, deleted as the next one reads it.
         blockstore.fail_some(child, Fault::Gone, 1, 1);
         let diagnostics = SyncDiagnostics::default();
@@ -494,14 +494,8 @@ async fn fetch_events(
 fn no_provider_and_a_read_fault_is_not_ready() {
     workers::block_on(async {
         let blockstore = FaultyBlockstore::new();
-        let (root, root_data, child, _) = stored_dag(&blockstore, false).await;
-        let transport = transport(
-            &blockstore,
-            root,
-            root_data,
-            RapidHashMap::new(),
-            RapidHashMap::new(),
-        );
+        let (root, _, child, _) = stored_dag(&blockstore, false).await;
+        let transport = transport(&blockstore, RapidHashMap::new());
         transport.set_connected_peers(Vec::new());
         blockstore.fail(child, Fault::Storage);
 
@@ -530,14 +524,8 @@ fn no_provider_and_a_read_fault_is_not_ready() {
 fn a_cancelled_fetch_with_a_read_fault_is_not_ready() {
     workers::block_on(async {
         let blockstore = FaultyBlockstore::new();
-        let (root, root_data, child, _) = stored_dag(&blockstore, false).await;
-        let transport = transport(
-            &blockstore,
-            root,
-            root_data,
-            RapidHashMap::new(),
-            RapidHashMap::new(),
-        );
+        let (root, _, child, _) = stored_dag(&blockstore, false).await;
+        let transport = transport(&blockstore, RapidHashMap::new());
         blockstore.fail(child, Fault::Storage);
         let (manager, _events) = SyncManager::new(
             blockstore.clone(),
@@ -572,14 +560,8 @@ fn a_cancelled_fetch_with_a_read_fault_is_not_ready() {
 fn a_conflicting_read_is_incomplete_and_releases_its_permit() {
     workers::block_on(async {
         let blockstore = FaultyBlockstore::new();
-        let (root, root_data, child, _) = stored_dag(&blockstore, false).await;
-        let transport = transport(
-            &blockstore,
-            root,
-            root_data,
-            RapidHashMap::new(),
-            RapidHashMap::new(),
-        );
+        let (root, _, child, _) = stored_dag(&blockstore, false).await;
+        let transport = transport(&blockstore, RapidHashMap::new());
         blockstore.fail(child, Fault::Conflict);
         let limiter = DagFetchLimiter::new(1);
         let diagnostics = diagnostics();
@@ -603,9 +585,9 @@ fn a_conflicting_read_is_incomplete_and_releases_its_permit() {
             "no DagReady for an unread DAG: {events:?}"
         );
         assert_eq!(
-            diagnostics.snapshot().missing_link_walk_errors,
-            3 * u64::from(MAX_FETCH_ATTEMPTS),
-            "each attempt's opening, post-CAR and selective walks fail and are counted"
+            diagnostics.snapshot().missing_link_walks.errors,
+            2 * u64::from(MAX_FETCH_ATTEMPTS),
+            "each attempt's opening and selective walks fail and are counted"
         );
         let peer = PeerId::new("remote-peer".to_string());
         assert!(
@@ -721,7 +703,7 @@ fn a_push_over_an_unreadable_child_is_acked_and_owned() {
         push(&manager, "doc1", root, &root_bytes).await;
 
         assert_eq!(manager.pending_dag_missing(&root), vec![root]);
-        assert!(manager.diagnostics().snapshot().missing_link_walk_errors >= 1);
+        assert!(manager.diagnostics().snapshot().missing_link_walks.errors >= 1);
         assert!(dag_ready(&mut events).is_empty());
 
         blockstore.heal();
@@ -756,7 +738,7 @@ fn a_pending_retry_over_an_unread_child_is_not_ready() {
             };
             assert_eq!(manager.pending_dag_missing(&root), frontier, "{fault:?}");
             assert_eq!(
-                manager.diagnostics().snapshot().missing_link_walk_errors,
+                manager.diagnostics().snapshot().missing_link_walks.errors,
                 errors,
                 "{fault:?}"
             );
@@ -847,7 +829,7 @@ fn a_restore_walk_over_an_unreadable_child_is_counted() {
         assert_eq!(after.pending_dag_missing(&root), vec![root]);
         assert!(dag_ready(&mut events).is_empty());
         assert_eq!(
-            after.diagnostics().snapshot().missing_link_walk_errors,
+            after.diagnostics().snapshot().missing_link_walks.errors,
             1,
             "the failed restore walk is counted"
         );
@@ -913,7 +895,8 @@ fn doc_sync_remerge_over_an_unreadable_child_fetches_instead() {
                 .manager()
                 .diagnostics()
                 .snapshot()
-                .missing_link_walk_errors,
+                .missing_link_walks
+                .errors,
             1
         );
     })
@@ -989,7 +972,7 @@ fn a_root_read_fault_does_not_stop_the_waiter_sweep() {
                     vec![roots[which]],
                     "{case}"
                 );
-                let walk_errors = manager.diagnostics().snapshot().missing_link_walk_errors;
+                let walk_errors = manager.diagnostics().snapshot().missing_link_walks.errors;
                 match fault {
                     Fault::Gone => assert_eq!(walk_errors, 0, "{case}"),
                     _ => assert!(walk_errors >= 1, "{case}"),
@@ -1028,7 +1011,7 @@ fn a_local_read_fault_in_the_car_size_check_is_not_the_providers_failure() {
             let car = crate::sync::car::encode_car_response(
                 &[root],
                 &[(&root, &root_bytes)],
-                &[(unrelated, crate::sync::car::CAR_MAX_BYTES + 1)],
+                &[(unrelated, crate::sync::car::CAR_MAX_REPLY_BYTES + 1)],
             )
             .unwrap();
 
@@ -1046,7 +1029,8 @@ fn a_local_read_fault_in_the_car_size_check_is_not_the_providers_failure() {
                     .manager()
                     .diagnostics()
                     .snapshot()
-                    .missing_link_walk_errors
+                    .missing_link_walks
+                    .errors
                     >= 1,
                 "{fault:?}"
             );

@@ -9,9 +9,12 @@ use super::super::authorizer::AccessAuthorizer;
 use super::super::dag_context::{block_context_from_data, DagFetchContext};
 use super::super::SyncCoordinator;
 use crate::error::{Error, Result};
-use crate::message::{DocSyncItem, DocSyncReply};
+use crate::message::{DocSyncItem, DocSyncReply, DocSyncRequest, MAX_DOC_IDS};
 use crate::signing::sign_with_transport;
-use crate::sync::doc_sync_ids::{check_doc_id_limit, with_followers};
+use crate::sync::doc_sync_continuation::DocSyncExpectation;
+use crate::sync::doc_sync_ids::{
+    check_doc_id_limit, page_with_followers, snapshot, with_followers, DocIdPage,
+};
 use crate::transport::{P2PTransport, PeerId};
 
 impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
@@ -23,16 +26,14 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
     ) -> Result<()> {
         sign_with_transport(&self.runtime.transport, &mut reply)?;
 
-        let send_result = if let Some(token) = token {
-            self.runtime
-                .transport
-                .send_doc_sync_response_token(token, reply)
-                .await
-        } else {
-            self.runtime
-                .transport
-                .send_doc_sync_response(peer_id, reply)
-                .await
+        let send_result = match token {
+            Some(token) => {
+                self.runtime
+                    .transport
+                    .send_doc_sync_response_token(token, reply)
+                    .await
+            }
+            None => Err(crate::transport::no_reply_stream("doc sync")),
         };
 
         if let Err(e) = send_result {
@@ -130,17 +131,6 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
     ) -> Result<()> {
         self.check_peer_is_replicator(&peer_id).await?;
 
-        let max_doc_ids = self.runtime.max_doc_sync_request_doc_ids;
-        if let Err(error) = check_doc_id_limit(request.doc_ids.len(), max_doc_ids) {
-            tracing::warn!(
-                peer_id = %peer_id,
-                doc_ids_count = request.doc_ids.len(),
-                max = max_doc_ids,
-                "DocSyncRequest exceeds configured doc ID limit, rejecting"
-            );
-            return Err(error);
-        }
-
         tracing::debug!(
             peer_id = %peer_id,
             doc_ids = ?request.doc_ids,
@@ -148,10 +138,64 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             "Received DocSync request"
         );
 
+        let max_doc_ids = self.runtime.max_doc_sync_request_doc_ids;
+        let page_size = max_doc_ids.min(MAX_DOC_IDS);
+        let requested_snapshot = if request.paging {
+            check_doc_id_limit(request.doc_ids.len(), page_size)?;
+            let current = snapshot(self.subscriptions.head_provider.as_ref(), &request.doc_ids)
+                .await
+                .map_err(|error| {
+                    Error::Transport(format!("failed to snapshot DocSync documents: {error}"))
+                })?;
+            if request.page > 0 && request.snapshot.as_deref() != Some(current.as_str()) {
+                let reply = DocSyncReply::error(
+                    &request.message_id,
+                    "DocSync source changed before all follower pages were read",
+                );
+                return self.send_doc_sync_reply(&peer_id, token, reply).await;
+            }
+            Some(current)
+        } else {
+            None
+        };
+
+        let page = if request.paging {
+            page_with_followers(
+                self.subscriptions.head_provider.as_ref(),
+                &request.doc_ids,
+                request.followers_only,
+                request.start_after.as_deref(),
+                page_size,
+            )
+            .await
+        } else {
+            let doc_ids = match with_followers(
+                self.subscriptions.head_provider.as_ref(),
+                &request.doc_ids,
+                max_doc_ids,
+            )
+            .await
+            {
+                Ok(doc_ids) => doc_ids,
+                Err(refusal) => {
+                    tracing::warn!(
+                        peer_id = %peer_id,
+                        doc_ids_count = refusal.count(),
+                        max = max_doc_ids,
+                        error = %refusal,
+                        "DocSyncRequest exceeds configured doc ID limit, rejecting"
+                    );
+                    return Err(refusal.into());
+                }
+            };
+            DocIdPage {
+                doc_ids,
+                next_after: None,
+                next_followers_only: false,
+            }
+        };
         let mut results: Vec<DocSyncItem> = Vec::new();
-        for doc_id in
-            with_followers(self.subscriptions.head_provider.as_ref(), &request.doc_ids).await
-        {
+        for doc_id in page.doc_ids {
             let doc_id = &doc_id;
             tracing::trace!(doc_id = %doc_id, "Looking up heads for document");
             match self
@@ -192,14 +236,16 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             "Sending DocSync response"
         );
 
-        if let Err(e) = self
-            .send_doc_sync_reply(
-                &peer_id,
-                token,
-                DocSyncReply::success(&request.message_id, results),
-            )
-            .await
-        {
+        let mut reply = DocSyncReply::success(&request.message_id, results);
+        if page.next_after.is_some() || page.next_followers_only {
+            reply.next_doc_ids = request.doc_ids.clone();
+        }
+        reply.next_after = page.next_after;
+        reply.next_followers_only = page.next_followers_only;
+        reply.current_after = request.start_after;
+        reply.page = request.page;
+        reply.snapshot = requested_snapshot;
+        if let Err(e) = self.send_doc_sync_reply(&peer_id, token, reply).await {
             tracing::debug!(
                 peer_id = %peer_id,
                 error = %e,
@@ -211,10 +257,57 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         Ok(())
     }
 
+    /// Record a signed DocSync request before it is sent, so its reply is
+    /// checked against the IDs, cursor, page and snapshot this node chose.
+    pub fn track_doc_sync_request(&self, peer_id: &PeerId, request: &DocSyncRequest) {
+        if self.doc_sync_requests.insert(
+            peer_id.clone(),
+            request.message_id.clone(),
+            DocSyncExpectation::from_request(request),
+        ) {
+            self.manager.diagnostics().record_doc_sync_request_evicted();
+        }
+    }
+
     pub(in crate::sync::coordinator) async fn handle_doc_sync_reply(
         &self,
         peer_id: PeerId,
         reply: DocSyncReply,
+    ) -> Result<()> {
+        let expected = self.doc_sync_requests.take(&peer_id, &reply.message_id);
+        let expected = if reply.err_message.is_some() {
+            expected.unwrap_or_else(|| DocSyncExpectation::initial(Vec::new(), false))
+        } else if let Some(expected) = expected {
+            expected
+        } else if reply.next_after.is_none() && !reply.next_followers_only {
+            DocSyncExpectation::initial(
+                reply
+                    .results
+                    .iter()
+                    .map(|item| item.doc_id.clone())
+                    .collect(),
+                false,
+            )
+        } else {
+            self.manager
+                .diagnostics()
+                .record_doc_sync_continuation_dropped();
+            tracing::warn!(
+                peer_id = %peer_id,
+                message_id = %reply.message_id,
+                "Dropping DocSync reply with no tracked request"
+            );
+            return Ok(());
+        };
+        self.handle_doc_sync_reply_with_expectation(peer_id, reply, expected)
+            .await
+    }
+
+    pub(in crate::sync::coordinator) async fn handle_doc_sync_reply_with_expectation(
+        &self,
+        peer_id: PeerId,
+        reply: DocSyncReply,
+        expected: DocSyncExpectation,
     ) -> Result<()> {
         // Error replies (backpressure nacks, access denials) carry no results;
         // without this branch they would read as an empty successful sync.
@@ -248,9 +341,26 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             results_count = reply.results.len(),
             "Processing DocSync reply"
         );
+        let next = match expected.validate(&reply) {
+            Ok(next) => next,
+            Err(error) => {
+                self.manager
+                    .diagnostics()
+                    .record_doc_sync_continuation_dropped();
+                tracing::warn!(
+                    peer_id = %peer_id,
+                    message_id = %reply.message_id,
+                    %error,
+                    "Dropping invalid DocSync reply"
+                );
+                return Ok(());
+            }
+        };
         let mut cids_to_fetch: Vec<(Cid, String)> = Vec::new();
         let mut cids_to_remerge: Vec<(Cid, String)> = Vec::new();
+        let mut docs_already_merged: Vec<(Cid, String)> = Vec::new();
         for item in &reply.results {
+            let mut merged_heads: Vec<Cid> = Vec::new();
             for head_bytes in &item.heads {
                 match Cid::try_from(head_bytes.as_slice()) {
                     Ok(cid) => match self.manager.blockstore().has(&cid).await {
@@ -265,6 +375,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                                         doc_id = %item.doc_id,
                                         "Already have and merged block, skipping"
                                     );
+                                    merged_heads.push(cid);
                                 }
                                 _ => {
                                     tracing::info!(
@@ -302,6 +413,56 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                     }
                 }
             }
+            // A document whose every advertised head is merged here has
+            // nothing left to merge, so no merge would ever report it; a head
+            // still to fetch or re-merge reports the document when it merges.
+            if merged_heads.len() == item.heads.len() && !merged_heads.is_empty() {
+                match self
+                    .subscriptions
+                    .head_provider
+                    .get_document_heads(&item.doc_id)
+                    .await
+                {
+                    Ok(heads) if merged_heads.iter().all(|cid| heads.contains(cid)) => {
+                        docs_already_merged.push((merged_heads[0], item.doc_id.clone()));
+                    }
+                    Ok(_) => {
+                        tracing::warn!(
+                            doc_id = %item.doc_id,
+                            "DocSync reply paired a head with the wrong document"
+                        );
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            doc_id = %item.doc_id,
+                            %error,
+                            "Failed to verify a DocSync head's document"
+                        );
+                    }
+                }
+            }
+        }
+
+        if !docs_already_merged.is_empty() {
+            let event_tx = self.manager.event_sender();
+            for (cid, doc_id) in docs_already_merged {
+                if event_tx
+                    .send(crate::sync::manager::SyncEvent::HeadsAlreadyMerged {
+                        cid,
+                        doc_id: doc_id.clone(),
+                        collection_id: String::new(),
+                    })
+                    .await
+                    .is_err()
+                {
+                    tracing::error!(
+                        cid = %cid,
+                        doc_id = %doc_id,
+                        "Failed to report a DocSync document already merged"
+                    );
+                    return Err(Error::ChannelSend);
+                }
+            }
         }
 
         // Re-merge locally-present but unmerged blocks. Check if the full DAG
@@ -318,6 +479,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                             crate::sync::manager::links::find_all_missing_links(
                                 self.manager.blockstore().as_ref(),
                                 &data,
+                                &self.manager.diagnostics(),
                             )
                             .await,
                             &self.manager.diagnostics(),
@@ -387,6 +549,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             let event_tx = self.manager.event_sender();
             let limiter = self.runtime.dag_fetch_limiter.clone();
             let diagnostics = self.manager.diagnostics();
+            let completions = self.manager.block_sync_completion_tracker();
             let source_peer = peer_id.clone();
             let explicit_replicator_collections =
                 self.access.replicators.get_collections(peer_id.as_str());
@@ -414,6 +577,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                     let explicit_replicator_collections = explicit_replicator_collections.clone();
                     let limiter = limiter.clone();
                     let diagnostics = diagnostics.clone();
+                    let completions = completions.clone();
 
                     async move {
                         let Some(_claim) =
@@ -442,7 +606,8 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                                 .with_alternate_providers(alternate_providers)
                                 .with_explicit_replicator_collections(
                                     explicit_replicator_collections,
-                                ),
+                                )
+                                .with_block_sync_completions(completions),
                             limiter,
                             diagnostics,
                         )
@@ -453,6 +618,35 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             });
         } else {
             tracing::debug!("No blocks to fetch from DocSync reply (all local)");
+        }
+        if let Some(next) = next {
+            let mut request = DocSyncRequest::new(next.doc_ids);
+            request.paging = true;
+            request.followers_only = next.followers_only;
+            request.start_after = next.start_after;
+            request.page = next.page;
+            request.snapshot = Some(next.snapshot);
+            if let Err(error) = sign_with_transport(&self.runtime.transport, &mut request) {
+                tracing::warn!(
+                    peer_id = %peer_id,
+                    %error,
+                    "Failed to sign a DocSync continuation request"
+                );
+            } else {
+                self.track_doc_sync_request(&peer_id, &request);
+                if let Err(error) = self
+                    .runtime
+                    .transport
+                    .send_doc_sync_request(&peer_id, request)
+                    .await
+                {
+                    tracing::warn!(
+                        peer_id = %peer_id,
+                        %error,
+                        "Failed to send a DocSync continuation request"
+                    );
+                }
+            }
         }
         Ok(())
     }

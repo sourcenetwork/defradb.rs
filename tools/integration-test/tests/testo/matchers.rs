@@ -192,6 +192,15 @@ fn all_requires_every_clause() {
 }
 
 #[test]
+fn not_accepts_what_its_value_rejects() {
+    assert!(matches(m::not(json!(DOC_ID)), json!(CID)));
+    assert!(!matches(m::not(json!(DOC_ID)), json!(DOC_ID)));
+    let differs = json!([m::same("a"), m::not(m::same("a"))]);
+    assert!(matches(differs.clone(), json!([1, 2])));
+    assert!(!matches(differs, json!([1, 1])));
+}
+
+#[test]
 fn any_of_takes_the_first_alternative_that_matches() {
     let expected = m::any_of(json!([1, "a", m::nonempty()]));
     assert!(matches(expected.clone(), json!("a")));
@@ -357,6 +366,24 @@ fn explain_scan_reads_the_requested_counters() {
     ));
     assert!(!matches(
         m::explain_scan_at(json!({"iterations": 4}), json!(["root"])),
+        actual
+    ));
+}
+
+#[test]
+fn explain_scan_looks_through_aggregate_and_group_nodes() {
+    let select = json!({"filterMatches": 2, "typeIndexJoin": {"typeJoinOne": {"root": {"scanNode": {"indexFetches": 2}}}}});
+    let actual = json!({"explain": {
+        "executionSuccess": true,
+        "operationNode": [{"selectTopNode": {"sumNode": {"countNode": {"groupNode": {"selectNode": select}}}}}]
+    }});
+    let metrics = json!({"indexFetches": 2, "filterMatches": 2});
+    assert!(matches(
+        m::explain_scan_at(metrics, json!(["root"])),
+        actual.clone()
+    ));
+    assert!(!matches(
+        m::explain_scan_at(json!({"indexFetches": 0}), json!(["root"])),
         actual
     ));
 }

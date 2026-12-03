@@ -68,9 +68,21 @@ pub fn valid_explain_scan(map: &Map<String, Value>) -> bool {
         None => map.len() == 2,
     };
     path_ok
-        && metrics
-            .iter()
-            .all(|(key, value)| SCAN_METRICS.contains(&key.as_str()) && value.as_u64().is_some())
+        && metrics.iter().all(|(key, value)| {
+            SCAN_METRICS.contains(&key.as_str())
+                && (value.as_u64().is_some() || metric_floor(value).is_some())
+        })
+}
+
+/// The least count a metric matcher accepts: `positive` is at least one,
+/// `atLeast` names its floor. `None` when `expected` is a plain count.
+fn metric_floor(expected: &Value) -> Option<u64> {
+    let matcher = expected.as_object()?;
+    match (matcher.get("$match")?.as_str()?, matcher.len()) {
+        ("positive", 1) => Some(1),
+        ("atLeast", 2) => matcher.get("value")?.as_u64(),
+        _ => None,
+    }
 }
 
 pub fn valid_explain_graph(map: &Map<String, Value>) -> bool {
@@ -176,10 +188,8 @@ fn object<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a Map<String, 
 }
 
 fn unwrap_nodes<'a>(mut node: &'a Map<String, Value>, keys: &[&str]) -> &'a Map<String, Value> {
-    for key in keys {
-        if let Some(child) = object(node, key) {
-            node = child;
-        }
+    while let Some(child) = keys.iter().find_map(|key| object(node, key)) {
+        node = child;
     }
     node
 }
@@ -251,9 +261,35 @@ fn metrics_at<'a>(
         .find_map(|key| object(object(object(current, key)?, "root")?, "scanNode"))
 }
 
-fn as_int(value: Option<&Value>) -> i64 {
-    value.and_then(Value::as_i64).unwrap_or_default()
+/// A counter the plan leaves out counts as zero, as it did before floors; a
+/// counter that is there must be an unsigned count.
+fn count_matches(value: Option<&Value>, expected: &Value) -> bool {
+    let count = match value {
+        None => 0,
+        Some(value) => match value.as_u64() {
+            Some(count) => count,
+            None => return false,
+        },
+    };
+    match metric_floor(expected) {
+        Some(floor) => count >= floor,
+        None => expected.as_u64() == Some(count),
+    }
 }
+
+/// Nodes that wrap a request's `selectNode`, in whatever order each runtime
+/// nests them (Go puts `sumNode` above `countNode`, Rust the other way round).
+const WRAPPER_NODES: [&str; 9] = [
+    "limitNode",
+    "orderNode",
+    "similarityNode",
+    "groupNode",
+    "countNode",
+    "sumNode",
+    "averageNode",
+    "minNode",
+    "maxNode",
+];
 
 pub fn match_explain_scan(want: &Map<String, Value>, actual: &Value) -> bool {
     let Some(explain) = actual.get("explain").and_then(Value::as_object) else {
@@ -269,13 +305,16 @@ pub fn match_explain_scan(want: &Map<String, Value>, actual: &Value) -> bool {
     else {
         return false;
     };
-    let Some(mut node) = operation.get("selectTopNode").and_then(Value::as_object) else {
+    let Some(operation) = operation.as_object() else {
         return false;
     };
-    for key in ["limitNode", "orderNode", "similarityNode"] {
-        if let Some(child) = object(node, key) {
-            node = child;
-        }
+    let mut node = operation
+        .get("selectTopNode")
+        .and_then(Value::as_object)
+        .unwrap_or(operation);
+    node = object(node, "permissionFilterNode").unwrap_or(node);
+    while let Some(child) = WRAPPER_NODES.iter().find_map(|key| object(node, key)) {
+        node = child;
     }
     let Some(select) = object(node, "selectNode") else {
         return false;
@@ -299,9 +338,73 @@ pub fn match_explain_scan(want: &Map<String, Value>, actual: &Value) -> bool {
             },
             _ => scan.get(key),
         };
-        if as_int(value) as u64 != as_int(Some(expected)) as u64 {
+        if !count_matches(value, expected) {
             return false;
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{count_matches, match_explain_scan};
+
+    #[test]
+    fn a_permission_filter_reports_the_metrics_of_the_select_it_wraps() {
+        let actual = json!({
+            "explain": {
+                "executionSuccess": true,
+                "operationNode": [{
+                    "selectTopNode": {
+                        "permissionFilterNode": {
+                            "selectNode": {
+                                "filterMatches": 0,
+                                "iterations": 1,
+                                "scanNode": {
+                                    "docFetches": 0,
+                                    "fieldFetches": 0,
+                                    "indexFetches": 0,
+                                    "iterations": 1,
+                                },
+                            },
+                        },
+                    },
+                }],
+                "sizeOfResult": 1,
+            },
+        });
+        let want = json!({
+            "metrics": {
+                "docFetches": 0,
+                "fieldFetches": 0,
+                "filterMatches": 0,
+                "indexFetches": 0,
+                "iterations": 1,
+                "sizeOfResult": 1,
+            },
+        });
+        assert!(match_explain_scan(want.as_object().unwrap(), &actual));
+    }
+
+    #[test]
+    fn count_matcher_requires_an_unsigned_count() {
+        assert!(count_matches(Some(&json!(0)), &json!(0)));
+        assert!(count_matches(
+            Some(&json!(2)),
+            &json!({"$match": "atLeast", "value": 2})
+        ));
+        assert!(count_matches(
+            Some(&json!(1)),
+            &json!({"$match": "positive"})
+        ));
+        assert!(count_matches(None, &json!(0)));
+        assert!(!count_matches(None, &json!({"$match": "positive"})));
+        assert!(!count_matches(Some(&json!(-1)), &json!(0)));
+        assert!(!count_matches(
+            Some(&json!(-1)),
+            &json!({"$match": "positive"})
+        ));
+    }
 }

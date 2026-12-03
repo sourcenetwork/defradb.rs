@@ -21,11 +21,26 @@ use super::directives::{
 };
 use super::field_type_refusal::refusal;
 use super::helpers::{
-    graphql_schema_value_to_json, normalize_datetime_string, parse_governed_directive,
-    parse_graphql_type, parse_policy_directive,
+    graphql_schema_value_to_json, normalize_datetime_string, parse_field_policy_directive,
+    parse_governed_directive, parse_graphql_type, parse_policy_directive,
 };
 use super::parser::{CompositeIndex, ParsedField, ParsedTypeDirectives, SdlParser};
 use super::warnings::{DirectiveLocation, ParseWarning};
+
+/// `@retention(maxDepth: N)`: how many commit heights of each document's
+/// history the collection keeps when its history is pruned.
+fn parse_retention_directive(directive: &Directive<'_, String>) -> Result<u64> {
+    match get_directive_arg(directive, "maxDepth") {
+        Some(graphql_parser::schema::Value::Int(value)) => value
+            .as_i64()
+            .and_then(|value| u64::try_from(value).ok())
+            .filter(|value| *value > 0),
+        _ => None,
+    }
+    .ok_or_else(|| {
+        QueryError::parse("@retention directive requires a positive integer 'maxDepth' argument")
+    })
+}
 
 impl<'a> SdlParser<'a> {
     pub(super) fn parse_field(&mut self, field: &Field<'_, String>) -> Result<ParsedField> {
@@ -99,6 +114,11 @@ impl<'a> SdlParser<'a> {
                         &type_name,
                         Some(field_name),
                     );
+                    #[cfg(target_arch = "wasm32")]
+                    if let Some(language) = &language {
+                        storage::index::english_fulltext::check_language(language)
+                            .map_err(|error| QueryError::parse(error.to_string()))?;
+                    }
                     let k1 =
                         self.get_float_with_warning(directive, "k1", &type_name, Some(field_name));
                     let b =
@@ -131,12 +151,17 @@ impl<'a> SdlParser<'a> {
                     });
                 }
                 "policy" => {
-                    // Known but not yet implemented - emit warning so users know
-                    self.warnings.push(ParseWarning::UnimplementedDirective {
-                        directive_name: directive.name.clone(),
-                        type_name: type_name.clone(),
-                        field_name: Some(field_name.to_string()),
-                    });
+                    let owner = format!("{type_name}.{field_name}");
+                    match parse_field_policy_directive(directive, &owner)? {
+                        Some(relation) => result.policy_relation = Some(relation),
+                        // Without `relation:` the directive does nothing on a
+                        // field, as before bindings existed.
+                        None => self.warnings.push(ParseWarning::UnimplementedDirective {
+                            directive_name: directive.name.clone(),
+                            type_name: type_name.clone(),
+                            field_name: Some(field_name.to_string()),
+                        }),
+                    }
                 }
                 _ => {
                     // Unknown directive - emit warning for forward compatibility
@@ -395,6 +420,9 @@ impl<'a> SdlParser<'a> {
                     result.downsample_interval = Some(interval);
                     result.downsample_time_field = Some(time_field);
                     result.downsample_retention = retention;
+                }
+                "retention" => {
+                    result.retention_max_depth = Some(parse_retention_directive(directive)?);
                 }
                 "branchable" => {
                     result.is_branchable = self
@@ -677,6 +705,7 @@ impl<'a> SdlParser<'a> {
                     };
                     config.algorithm = Some(text.clone());
                 }
+                "maintenance" => config.maintenance = Some(read_maintenance(member_value)?),
                 block if block == schema::VectorAlgorithm::Flat.sdl_block() => {
                     let mut block = FlatConfig::default();
                     for (name, value) in vector_block(member, member_value)? {
@@ -1058,6 +1087,24 @@ fn read_metric(block: &str, value: &SchemaValue<'_>) -> Result<String> {
             "@index vector {block} metric must be a metric"
         ))),
     }
+}
+
+/// Go's GraphQL enum refuses an unknown mode with this text.
+fn read_maintenance(value: &SchemaValue<'_>) -> Result<schema::VectorIndexMaintenance> {
+    let SchemaValue::Enum(name) = value else {
+        return Err(QueryError::parse(
+            "@index vector maintenance must be SYNC or DEFERRED",
+        ));
+    };
+    schema::VectorIndexMaintenance::ALL
+        .iter()
+        .copied()
+        .find(|mode| mode.as_str() == name)
+        .ok_or_else(|| {
+            QueryError::parse(format!(
+                "In field \"maintenance\": Expected type \"VectorIndexMaintenance\", found {name}."
+            ))
+        })
 }
 
 fn read_block_u32(name: &str, value: &SchemaValue<'_>) -> Result<u32> {

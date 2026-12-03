@@ -34,8 +34,12 @@ struct OwedProvider {
     expired: AtomicBool,
     /// Expire the delegation while the write is on its way.
     expires_in_flight: AtomicBool,
+    /// Report a lapsed delegation with the provider's validity window.
+    windowed: AtomicBool,
     /// The tokens the writes were sent with.
     tokens: SegQueue<String>,
+    /// How many registrations were submitted.
+    registrations: std::sync::atomic::AtomicUsize,
 }
 
 impl OwedProvider {
@@ -48,7 +52,9 @@ impl OwedProvider {
             key_vanishes: AtomicBool::new(false),
             expired: AtomicBool::new(false),
             expires_in_flight: AtomicBool::new(false),
+            windowed: AtomicBool::new(false),
             tokens: SegQueue::new(),
+            registrations: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -58,6 +64,10 @@ impl OwedProvider {
 
     fn sent(&self) -> Vec<String> {
         std::iter::from_fn(|| self.tokens.pop()).collect()
+    }
+
+    fn registrations(&self) -> usize {
+        self.registrations.load(Ordering::Relaxed)
     }
 
     fn write(&self, token: &str) -> std::result::Result<bool, ProviderError> {
@@ -156,7 +166,18 @@ impl VeraProvider for OwedProvider {
     ) -> Option<std::result::Result<String, ProviderError>> {
         let (did, names) = token.strip_prefix("request:")?.split_once('|')?;
         Some(if self.expired.load(Ordering::Relaxed) {
-            Err(ProviderError::Config("request delegation: expired".into()))
+            if self.windowed.load(Ordering::Relaxed) {
+                Err(ProviderError::DelegationOutsideWindow(
+                    acp::DelegationWindow {
+                        not_before: 10,
+                        expires_at: 20,
+                        provider_time: 21,
+                        refusal: acp::WindowRefusal::Expired,
+                    },
+                ))
+            } else {
+                Err(ProviderError::Config("request delegation: expired".into()))
+            }
         } else if names != named(command) {
             Err(ProviderError::Config(
                 "request delegation: bound to another request".into(),
@@ -180,7 +201,9 @@ impl VeraProvider for OwedProvider {
         _policy_id: &str,
         _resource: &str,
         _object_id: &str,
+        _relationships: &[acp::DerivedRelationship],
     ) -> std::result::Result<(), ProviderError> {
+        self.registrations.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
@@ -311,10 +334,9 @@ fn named(command: &crate::PolicyCommand<'_>) -> String {
     let object = command.object_id;
     match &command.action {
         PolicyAction::RegisterObject => format!("register {object}"),
-        PolicyAction::RegisterUnderParent {
-            resource,
-            object_id,
-        } => format!("register {object} under {resource}:{object_id}"),
+        PolicyAction::RegisterObjectWithRelationships { relationships } => {
+            format!("register {object} with {}", relationships.len())
+        }
         PolicyAction::SetRelationship {
             relation,
             subject: on,
@@ -324,6 +346,7 @@ fn named(command: &crate::PolicyCommand<'_>) -> String {
             subject: on,
         } => format!("delete {object} {relation} {}", subject(on)),
         PolicyAction::ArchiveObject => format!("archive {object}"),
+        PolicyAction::TransferObject { new_owner } => format!("transfer {object} to {new_owner}"),
     }
 }
 
@@ -384,7 +407,7 @@ fn carrying(acp: &VeraDocumentACP, actor: &str, token: &str) -> Arc<dyn Document
 #[test]
 fn a_change_records_the_nodes_key_before_the_requests_delegation() {
     let provider = OwedProvider::new(true);
-    let acp = VeraDocumentACP::without_access_cache(provider.clone());
+    let acp = VeraDocumentACP::new(provider.clone());
     let unbound = carrying(&acp, "did:key:nobody", "unused");
 
     assert_eq!(
@@ -427,7 +450,7 @@ fn a_change_records_the_nodes_key_before_the_requests_delegation() {
 
 #[test]
 fn a_provider_that_takes_no_delegation_is_passed_its_callers_token() {
-    let acp = VeraDocumentACP::without_access_cache(OwedProvider::new(false));
+    let acp = VeraDocumentACP::new(OwedProvider::new(false));
     assert_eq!(
         carrying(&acp, REMOTE, "a.plain.token")
             .owed_authority(&did(REMOTE))
@@ -441,7 +464,7 @@ fn a_provider_that_takes_no_delegation_is_passed_its_callers_token() {
 #[nuclei::test]
 async fn a_submission_is_read_as_applied_refused_or_not_delivered() {
     let provider = OwedProvider::new(true);
-    let acp = VeraDocumentACP::without_access_cache(provider.clone());
+    let acp = VeraDocumentACP::new(provider.clone());
     // The request a submission runs under lends it nothing.
     let bound = carrying(&acp, HELD, "the.running.requests.token");
     let keyed = change(HELD, OwedAuthority::NodeKey, OwedOp::Add);
@@ -504,7 +527,7 @@ async fn a_submission_is_read_as_applied_refused_or_not_delivered() {
 #[nuclei::test]
 async fn a_change_whose_authority_is_gone_is_not_sent_and_awaits_it() {
     let provider = OwedProvider::new(true);
-    let acp = VeraDocumentACP::without_access_cache(provider.clone());
+    let acp = VeraDocumentACP::new(provider.clone());
     let delegated = change(REMOTE, delegation(REMOTE), OwedOp::Delete);
 
     assert_eq!(
@@ -550,7 +573,7 @@ async fn a_change_whose_authority_is_gone_is_not_sent_and_awaits_it() {
 #[nuclei::test]
 async fn a_key_that_vanishes_before_signing_is_not_replaced_by_the_process_token() {
     let provider = OwedProvider::new(true);
-    let acp = VeraDocumentACP::without_access_cache(provider.clone());
+    let acp = VeraDocumentACP::new(provider.clone());
     defra_core::signing::set_request_bearer_token(HELD, format!("delegation:{HELD}"));
     provider.key_vanishes.store(true, Ordering::Relaxed);
     let submitted = acp
@@ -566,7 +589,7 @@ async fn a_key_that_vanishes_before_signing_is_not_replaced_by_the_process_token
 
 #[nuclei::test]
 async fn a_managing_relation_is_asked_as_a_named_permission() {
-    let acp = VeraDocumentACP::without_access_cache(OwedProvider::new(true));
+    let acp = VeraDocumentACP::new(OwedProvider::new(true));
     let held = |relation: &'static str| {
         let acp = &acp;
         async move {
@@ -589,7 +612,7 @@ async fn a_managing_relation_is_asked_as_a_named_permission() {
 #[nuclei::test]
 async fn a_change_of_a_userset_subject_is_sent_under_its_recorded_authority() {
     let provider = OwedProvider::new(true);
-    let acp = VeraDocumentACP::without_access_cache(provider.clone());
+    let acp = VeraDocumentACP::new(provider.clone());
     let members = OwedSubject::EntitySet {
         resource: "groups".into(),
         object: "team".into(),
@@ -641,7 +664,7 @@ fn a_subject_is_staged_only_where_the_provider_can_be_sent_it() {
         resource: "groups".into(),
     };
     for takes in [true, false] {
-        let acp = VeraDocumentACP::without_access_cache(OwedProvider::new(takes));
+        let acp = VeraDocumentACP::new(OwedProvider::new(takes));
         assert!(acp.submits_subject(&Subject::Entity(did(REMOTE))));
         assert!(acp.submits_subject(&Subject::Wildcard));
         assert_eq!(acp.submits_subject(&members), takes);
@@ -652,8 +675,9 @@ fn a_subject_is_staged_only_where_the_provider_can_be_sent_it() {
 #[test]
 fn a_delegation_bound_to_one_request_counts_for_the_command_it_names_only() {
     let provider = OwedProvider::new(true);
-    let acp = VeraDocumentACP::without_access_cache(provider.clone());
+    let acp = VeraDocumentACP::new(provider.clone());
     let registration = |object| acp::ProviderCommand::RegisterObject {
+        relationships: &[],
         policy_id: "policy-1",
         resource: "users",
         object,
@@ -717,10 +741,104 @@ fn a_delegation_bound_to_one_request_counts_for_the_command_it_names_only() {
     ));
 }
 
+#[test]
+#[mantra_macros::req_test("defra.acp.request_bound_authority")]
+fn a_host_prechecks_the_presented_delegation() {
+    let provider = OwedProvider::new(true);
+    let acp = VeraDocumentACP::new(provider.clone());
+    let registration = |object| acp::ProviderCommand::RegisterObject {
+        relationships: &[],
+        policy_id: "policy-1",
+        resource: "users",
+        object,
+    };
+    let answer = |result: Result<OwedAuthority>| match result {
+        Ok(authority) => format!("accepted: {authority:?}"),
+        Err(error) => format!("refused: {error:?}"),
+    };
+    let compare = |actor: &str, token: &str, object: &'static str| {
+        let sent =
+            presenting(&acp, actor, token).command_authority(&did(actor), registration(object));
+        let checked = acp.request_bound_authority(&did(actor), token, registration(object));
+        assert_eq!(
+            answer(sent),
+            answer(checked),
+            "actor: {actor}, token: {token}"
+        );
+    };
+
+    let accepted = bound_to(REMOTE, "register doc-1");
+    compare(REMOTE, &accepted, "doc-1");
+    compare(REMOTE, &accepted, "doc-2");
+    compare(REMOTE, &bound_to(HELD, "register doc-1"), "doc-1");
+    compare(REMOTE, "delegation:not-a-request-binding", "doc-1");
+    assert!(matches!(
+        acp.request_bound_authority(&did(REMOTE), &accepted, registration("doc-1")),
+        Ok(OwedAuthority::Delegation { .. })
+    ));
+    let held = bound_to(HELD, "register doc-1");
+    assert_eq!(
+        acp.request_bound_authority(&did(HELD), &held, registration("doc-1"))
+            .unwrap(),
+        OwedAuthority::Delegation { token: held }
+    );
+    assert!(matches!(
+        acp.request_bound_authority(&did(HELD), "not-a-delegation-at-all", registration("doc-1")),
+        Err(acp::Error::OwedAuthorityUnavailable { ref actor, .. }) if actor == HELD
+    ));
+
+    provider.expired.store(true, Ordering::Relaxed);
+    compare(REMOTE, &accepted, "doc-1");
+
+    provider.windowed.store(true, Ordering::Relaxed);
+    let sent =
+        presenting(&acp, REMOTE, &accepted).command_authority(&did(REMOTE), registration("doc-1"));
+    let checked = acp.request_bound_authority(&did(REMOTE), &accepted, registration("doc-1"));
+    assert!(matches!(
+        sent,
+        Err(acp::Error::DelegationOutsideWindow { .. })
+    ));
+    let acp::Error::DelegationOutsideWindow { actor, window } = checked.unwrap_err() else {
+        panic!("the precheck reports the delegation outside its window");
+    };
+    assert_eq!(actor, REMOTE);
+    assert_eq!(
+        window,
+        acp::DelegationWindow {
+            not_before: 10,
+            expires_at: 20,
+            provider_time: 21,
+            refusal: acp::WindowRefusal::Expired,
+        }
+    );
+    assert!(provider.sent().is_empty(), "the check sent nothing");
+    assert_eq!(provider.registrations(), 0, "the check registered nothing");
+
+    let gate = acp::ExternalDocumentAcp::new(
+        Arc::new(VeraDocumentACP::new(OwedProvider::new(true))),
+        Arc::new(storage::RegolithStore::in_memory().unwrap()),
+    );
+    assert_eq!(
+        gate.request_bound_authority(&did(REMOTE), &accepted, registration("doc-1"))
+            .unwrap(),
+        OwedAuthority::Delegation {
+            token: accepted.clone()
+        }
+    );
+    assert!(matches!(
+        gate.request_bound_authority(&did(REMOTE), "delegation:not-a-request-binding", registration("doc-1")),
+        Err(acp::Error::OwedAuthorityUnavailable { ref actor, .. }) if actor == REMOTE
+    ));
+    assert!(matches!(
+        gate.request_bound_authority(&did(HELD), "not-a-delegation-at-all", registration("doc-1")),
+        Err(acp::Error::OwedAuthorityUnavailable { ref actor, .. }) if actor == HELD
+    ));
+}
+
 #[nuclei::test]
 async fn a_command_is_not_sent_with_a_delegation_bound_to_another() {
     let provider = OwedProvider::new(true);
-    let acp = VeraDocumentACP::without_access_cache(provider.clone());
+    let acp = VeraDocumentACP::new(provider.clone());
     let granting = bound_to(REMOTE, &format!("set doc-1 reader {REMOTE}"));
     let bound = presenting(&acp, REMOTE, &granting);
     let grant = |object: &'static str, relation: &'static str| {
@@ -762,7 +880,7 @@ async fn a_command_is_not_sent_with_a_delegation_bound_to_another() {
     ));
     assert!(matches!(
         bound
-            .register_doc_object(&did(REMOTE), "policy-1", "users", "doc-1")
+            .register_doc_object(&did(REMOTE), "policy-1", "users", "doc-1", &[])
             .await,
         Err(acp::Error::OwedAuthorityUnavailable { .. })
     ));
@@ -775,7 +893,7 @@ async fn a_command_is_not_sent_with_a_delegation_bound_to_another() {
 #[nuclei::test]
 async fn an_owed_change_under_a_delegation_bound_to_it_is_sent_until_that_lapses() {
     let provider = OwedProvider::new(true);
-    let acp = VeraDocumentACP::without_access_cache(provider.clone());
+    let acp = VeraDocumentACP::new(provider.clone());
     let token = bound_to(REMOTE, &format!("set doc-1 reader {REMOTE}"));
     let owed = change(
         REMOTE,
@@ -813,7 +931,7 @@ async fn an_owed_change_under_a_delegation_bound_to_it_is_sent_until_that_lapses
 #[nuclei::test]
 async fn a_plain_delegation_is_checked_again_as_its_command_is_sent() {
     let provider = OwedProvider::new(true);
-    let acp = VeraDocumentACP::without_access_cache(provider.clone());
+    let acp = VeraDocumentACP::new(provider.clone());
     let token = format!("delegation:{REMOTE}");
     let grant = |acp: Arc<dyn DocumentACP>| async move {
         acp.add_actor_relationship(
@@ -852,7 +970,7 @@ async fn a_plain_delegation_is_checked_again_as_its_command_is_sent() {
     assert!(refused(grant(stale.clone()).await));
     assert!(matches!(
         stale
-            .register_doc_object(&did(REMOTE), "policy-1", "users", "doc-1")
+            .register_doc_object(&did(REMOTE), "policy-1", "users", "doc-1", &[])
             .await,
         Err(acp::Error::OwedAuthorityUnavailable { .. })
     ));
@@ -876,7 +994,7 @@ async fn a_plain_delegation_is_checked_again_as_its_command_is_sent() {
 
 #[test]
 fn a_verified_write_takes_no_delegation_the_node_cannot_verify() {
-    let acp = VeraDocumentACP::without_access_cache(OwedProvider::new(false));
+    let acp = VeraDocumentACP::new(OwedProvider::new(false));
     let verified = acp
         .bind_request(
             &RequestContext::default()
@@ -892,6 +1010,7 @@ fn a_verified_write_takes_no_delegation_the_node_cannot_verify() {
         verified.command_authority(
             &did(REMOTE),
             acp::ProviderCommand::RegisterObject {
+                relationships: &[],
                 policy_id: "policy-1",
                 resource: "users",
                 object: "doc-1",

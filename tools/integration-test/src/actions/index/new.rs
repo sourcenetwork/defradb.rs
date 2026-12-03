@@ -2,7 +2,7 @@ use crate::actions::shared::IndexSpec;
 use crate::clients::{CliRun, HttpRun};
 use crate::scenario::{Common, Failure, Op};
 use crate::test_case::State;
-use schema::IndexedFieldDescription;
+use schema::{IndexedFieldDescription, VectorIndexDescription};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
@@ -51,23 +51,27 @@ impl Op for NewIndex {
             })
             .collect();
         let node = state.node_on(self.common.node())?;
-        let context = state.context_as(self.txn, self.common.identity_seed);
+        let scope = state.scope_as(self.txn, self.common.identity_seed);
+        let vector = self.vector_description()?;
+        let fulltext = self.fulltext_description()?;
         // Go's NewIndex always returns before the build; its harness waits
         // for the build unless the scenario sets `async`.
         let created = match self.r#async {
-            true => state.block_on(node.start_index_as(
-                &context,
+            true => state.block_on(scope.on(&node).start_index(
                 &self.collection,
                 self.index_name(),
                 fields,
                 self.unique(),
+                vector,
+                fulltext,
             )),
-            false => state.block_on(node.create_index_as(
-                &context,
+            false => state.block_on(scope.on(&node).create_index(
                 &self.collection,
                 self.index_name(),
                 fields,
                 self.unique(),
+                vector,
+                fulltext,
             )),
         };
         created
@@ -95,7 +99,35 @@ impl NewIndex {
                 .unwrap_or_default()
     }
 
-    /// Fails on the arguments no client supports yet.
+    fn vector_description(&self) -> Result<Option<VectorIndexDescription>, Failure> {
+        let Some(vector) = self.index.vector.as_ref() else {
+            return Ok(None);
+        };
+        serde_json::from_value(vector.clone())
+            .map(Some)
+            .map_err(|error| Failure::operation(error.to_string()))
+    }
+
+    /// The full-text configuration this index requests, with its field taken
+    /// from the request's fields when the config omits it.
+    fn fulltext_description(&self) -> Result<Option<schema::FullTextIndexDescription>, Failure> {
+        let Some(config) = &self.index.fulltext else {
+            return Ok(None);
+        };
+        let mut fulltext: schema::FullTextIndexDescription = serde_json::from_value(config.clone())
+            .map_err(|error| Failure::operation(error.to_string()))?;
+        if fulltext.field_name.is_empty() {
+            fulltext.field_name = self
+                .index
+                .fields
+                .first()
+                .map(|field| field.name.clone())
+                .unwrap_or_default();
+        }
+        Ok(Some(fulltext))
+    }
+
+    /// Fails arguments every client refuses before sending a request.
     fn check_arguments(&self) -> Result<(), Failure> {
         self.common.client_identity(Self::name_of())?;
         let ordered_unique = self
@@ -110,25 +142,33 @@ impl NewIndex {
                     .to_owned(),
             ));
         }
-        if self.index.ordered.is_some() && self.index.vector.is_some() {
+        let kinds = usize::from(self.index.ordered.is_some())
+            + usize::from(self.index.vector.is_some())
+            + usize::from(self.index.fulltext.is_some());
+        if kinds > 1 {
             return Err(Failure::operation(
                 "index request has more than one kind config".to_owned(),
             ));
         }
-        let unsupported = [("index.vector", self.index.vector.is_some())];
-        unsupported_argument(&unsupported)
+        if self
+            .index
+            .vector
+            .as_ref()
+            .is_some_and(|vector| !vector.is_object())
+        {
+            return Err(Failure::operation(
+                "index.vector must be a JSON object".to_owned(),
+            ));
+        }
+        Ok(())
     }
 
-    /// [`NewIndex::check_arguments`], plus the descending fields the HTTP and
-    /// CLI clients cannot send, and `async`: an index created over HTTP is
-    /// built before the response.
+    /// [`NewIndex::check_arguments`], plus descending fields, which neither
+    /// remote client can send.
     fn check_remote_arguments(&self) -> Result<(), Failure> {
         self.check_arguments()?;
         let descending = self.index.fields.iter().any(|field| field.descending);
-        unsupported_argument(&[
-            ("index.fields.descending", descending),
-            ("async", self.r#async),
-        ])
+        unsupported_argument(&[("index.fields.descending", descending)])
     }
 
     fn name_of() -> &'static str {
@@ -166,30 +206,47 @@ impl HttpRun for NewIndex {
             let fields = action.field_names();
             let name = action.index_name().map(str::to_owned);
             let unique = action.unique();
-            let created = collection.clone();
+            let target = collection.clone();
             let txn = state.txn_id(action.txn);
             let in_txn = txn.is_some();
-            state
+            if state.client_type() == crate::ClientType::GoHttp && action.index.fulltext.is_some() {
+                return Err(Failure::unsupported(
+                    "index.new fulltext under GoHttp".to_owned(),
+                ));
+            }
+            if action.r#async && state.client_type() == crate::ClientType::GoHttp {
+                return Err(Failure::unsupported(
+                    "index.new async under GoHttp".to_owned(),
+                ));
+            }
+            let wait_for_build = !action.r#async && !in_txn;
+            let build_in_background = action.r#async && !in_txn;
+            let vector = action.index.vector.clone();
+            let fulltext = action.fulltext_description()?;
+            let created = state
                 .http_as(
                     action.common.node(),
                     action.common.identity_seed,
                     |client| async move {
                         client
-                            .index_create(
+                            .index_create_vector_with_build_mode(
                                 txn.as_deref(),
-                                &created,
+                                &target,
                                 &fields,
                                 name.as_deref(),
                                 unique,
-                                None,
+                                vector,
+                                fulltext,
+                                build_in_background,
                             )
                             .await
                     },
                 )?
                 .map_err(|e| Failure::operation(e.to_string()))?;
-            // In a transaction the backfill runs once it commits.
-            if !in_txn {
-                wait_until_built(state, action, &collection)?;
+            // In a transaction the backfill runs once it commits; an async
+            // build is left to the scenario's own wait actions.
+            if wait_for_build {
+                wait_until_built(state, action, &collection, &created.name)?;
             }
             Ok(json!({}))
         });
@@ -199,12 +256,16 @@ impl HttpRun for NewIndex {
 /// How long a backfill may take before the wait gives up.
 const BUILD_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Waits until no index of `collection` is still building, as Go's
-/// `NewIndex` action does: Go builds an index in the background, so a
-/// `ListIndexes` straight after the create would see it mid-backfill.
-// ponytail: waits on every index of the collection, not just the new one; the
-// HTTP client refuses `async`, so no other index is left building on purpose.
-fn wait_until_built(state: &State, action: &NewIndex, collection: &str) -> Result<(), Failure> {
+/// Waits until the index `name` of `collection` is no longer building, as
+/// Go's `NewIndex` action does: Go builds an index in the background, so a
+/// `ListIndexes` straight after the create would see it mid-backfill. Another
+/// index of the collection still building in the background does not hold it.
+fn wait_until_built(
+    state: &State,
+    action: &NewIndex,
+    collection: &str,
+    name: &str,
+) -> Result<(), Failure> {
     let deadline = Instant::now() + BUILD_TIMEOUT;
     loop {
         let collection = collection.to_owned();
@@ -221,15 +282,16 @@ fn wait_until_built(state: &State, action: &NewIndex, collection: &str) -> Resul
                 },
             )?
             .map_err(Failure::operation)?;
-        if !indexes
-            .as_array()
-            .is_some_and(|all| all.iter().any(building))
-        {
+        let still_building = indexes.as_array().is_some_and(|all| {
+            all.iter()
+                .any(|index| index["Description"]["Name"] == name && building(index))
+        });
+        if !still_building {
             return Ok(());
         }
         if Instant::now() > deadline {
             return Err(Failure::operation(format!(
-                "{}: an index of {} was still building after {BUILD_TIMEOUT:?}",
+                "{}: index {name} of {} was still building after {BUILD_TIMEOUT:?}",
                 NewIndex::name_of(),
                 action.collection
             )));
@@ -248,7 +310,20 @@ impl CliRun for NewIndex {
     fn execute_cli(&self, state: &mut State) {
         crate::scenario::execute_with(self, state, |action, state| {
             action.check_remote_arguments()?;
+            // `index new` has no background flag, here or in Go's CLI.
+            unsupported_argument(&[
+                ("async", action.r#async),
+                ("index.fulltext", action.index.fulltext.is_some()),
+            ])?;
             let fields = action.field_names().join(",");
+            // Held here so the borrowed flag below outlives the argument list.
+            let as_json = action
+                .index
+                .vector
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|error| Failure::operation(error.to_string()))?;
             let mut args = vec![
                 "index",
                 "new",
@@ -262,6 +337,9 @@ impl CliRun for NewIndex {
             }
             if action.unique() {
                 args.push("--unique");
+            }
+            if let Some(as_json) = &as_json {
+                args.extend(["--vector", as_json.as_str()]);
             }
             state
                 .defra_client_as(

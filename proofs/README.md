@@ -101,36 +101,42 @@ it exactly or check a scaled-down instance of it.
 `constants::every_constant_agrees` fails when the code, a restating model or the
 table disagree.
 
-### Realized status — all 21 families bound
+### Realized status — all 22 families bound
 
-**19 behavioral tests** (driven against fresh `target/debug/defradb`, each break-tested
-for non-vacuity), **2 Lean-axis contract bindings**, **7 honest Boundaries** (one,
-Transaction & merge-queue concurrency, is now both — a Behavioral no-loss/no-double-apply
-storm leg plus a Boundary internal-serialization leg). One
-of these (`partition::convergence_concurrent_same_doc_writes_merge`) found a real
+The multi-node behavioral tests of this harness (the partition, replication,
+replicator-lifecycle, KMS, parity and delivery suites, and the multi-node leg of
+`proofs/tests/behavioral/index.rs`) ran their clusters through `defra-harness`
+on libp2p and were deleted with that transport in #3415. Where a testo test on
+pinc binds the same property, the row names it; the rest are `Pending(3411)` in
+the registry (shown like a Boundary, and
+`matrix::every_pending_tier_names_an_open_port_issue` holds each to #3411) until
+#3411 ports them. One of the deleted tests
+(`partition::convergence_concurrent_same_doc_writes_merge`) found a real
 Rust-specific CRDT convergence bug — divergent materialization on identical DAGs
-after a restart — which is now **fixed** in `crates/database/db (merge)/.../field_state.rs`
+after a restart — which is **fixed** in `crates/database/db/src/merge/merge_handler/field_state.rs`
 (`reseed_from_document` re-seeds the datastore LWW from the authoritative
-headstore); go↔go vs rust↔rust parity (`parity.rs`) localized it to Rust.
+headstore).
 
 | Family | Binding | Where |
 |---|---|---|
-| B3 filtered replication | Behavioral | `replication.rs` |
-| DAG convergence | Boundary | `replication.rs` (live-forward under a configured replicator) + `partition.rs` (converges after an explicit replicator re-set; concurrent same-doc merge — the bug it found+fixed). Head rediscovery is embedder-owned |
-| Replicator lifecycle | Behavioral | `replicator_lifecycle.rs` (backfill no-loss + resume across node restart) |
-| Sync ownership transfer | Boundary + external integration | deterministic full-DAG/head-hint A/B fence; `p2p_admission_restart`; `p2p_backlog` (outbound push backlog with a SIGSTOPped replicator); marker migration/storage tests; mixed Go/Rust PushLog fixture. These run in repository CI, not this conformance binary's `tests/behavioral/` harness. |
+| B3 filtered replication | Behavioral | testo `net::simple::replicator::with_filter` |
+| DAG convergence | Boundary | testo `net::simple::replicator::with_add::p2_p_one_to_one_replicator` (live-forward under a configured replicator) and `net::simple::peer::crdt::lww` (concurrent same-field writes converge). Head rediscovery is embedder-owned |
+| Replicator lifecycle | Pending(3411) | backfill no-loss + resume across node restart; the deleted replicator-lifecycle suite |
+| Sync ownership transfer | Boundary + external integration + Pending(3411) | deterministic full-DAG/head-hint A/B fence; marker migration/storage tests; mixed Go/Rust PushLog fixture. These run in repository CI, not this conformance binary's `tests/behavioral/` harness. `p2p_admission_restart`, `issue1154_repro` and `p2p_backlog` (outbound push backlog with a SIGSTOPped replicator) ran on libp2p and are Pending(3411) |
 | ACP soundness + revocation + commits | Behavioral + Contract | `acp.rs`; `RelationExpression` vocab |
 | Storage transaction validation | Behavioral | `ssi.rs` (real `409 Conflict` on write-skew) |
+| Client transaction isolation | Behavioral + Contract + Boundary | `unique_isolation.rs` (explicit, autocommit and no-index races on the conformance binary, `target/debug/defradb` unless `DEFRA_CONFORMANCE_BINARY` names another); testo `txn::unique_isolation` and `index::unique_refusal_code` (in-process and Rust HTTP clients, not that binary) and `db` `write::conflict_reasons` races; `UniqueRefusal` vocab; regolith's validation of the entry read stays Boundary ([guarantees](../docs/book/src/txn/guarantees.md)) |
+| Transaction collection cache | Boundary | `CollectionCacheLayers.lean`; `crates/database/db/tests/collection/cache.rs` |
 | Management-channel auth (NAC gate) | Behavioral | `nac.rs` |
 | NAC lifecycle priv-escalation | Behavioral | `nac_lifecycle.rs` |
-| Transaction & merge-queue concurrency | Behavioral + Boundary | `partition::{convergence_concurrent_pncounter_signed_deltas_sum,convergence_restart_pncounter_signed_deltas_sum,convergence_concurrent_pncounter_same_doc_merge_storm}` (PNCounter exact signed sum across live, restart, and storm); `partition::convergence_concurrent_same_doc_merge_storm` (no-loss/no-double-apply exact-sum oracle); `partition::{convergence_concurrent_mixed_lww_and_counter_fields_merge,convergence_restart_mixed_lww_and_counter_fields_merge,convergence_mixed_lww_and_counter_3node_full_mesh}` (mixed Counter×LWW exact-state); `MC_MixedFieldMaterialization_{Red_WholeDoc,Green}`; engine OCC and the txn-registry sweep stay Boundary |
-| Document materialization status convergence | Behavioral | `partition::convergence_delete_update_race_preserves_tombstone`; `MC_DocumentMaterialization_{Red_Overwrite,Green}`; `DefraConvergence.DocumentMaterialization` |
+| Transaction & merge-queue concurrency | Behavioral + Boundary | testo `net::simple::peer::crdt::pncounter_convergence` (PNCounter exact sum across nodes updating one doc at once) and `net::simple::peer::crdt::lww`; `MC_MixedFieldMaterialization_{Red_WholeDoc,Green}`; the mixed Counter×LWW legs are Pending(3411); engine OCC and the txn-registry sweep stay Boundary |
+| Document materialization status convergence | Behavioral | testo `net::simple::peer::with_delete::p2_p_with_single_document_concurrent_delete_and_update`; `MC_DocumentMaterialization_{Red_Overwrite,Green}`; `DefraConvergence.DocumentMaterialization` |
 | Deferred-ACP overlay | Behavioral | `deferred_acp.rs` (txn-local gating) |
 | CID determinism | Behavioral | `cid.rs` |
-| Index-maintenance | Behavioral | `index.rs` (single-node create/update/delete + indexed LWW restart/merge reconciliation); `MC_IndexReconciliation_{Red_SaveOnly,Green}` |
-| KMS key distribution | Behavioral | `kms.rs` (node0 denies the DEK to unauthorized node1) |
-| Encrypted LWW restart/replay | Behavioral + Boundary | `partition::convergence_encrypted_lww_restart_merge` binds the decrypted LWW winner after a restart-induced partition; filtered replication binds encrypted-field preservation. Durable acknowledgement-backed retry through a receiver restart remains Boundary; `MC_EncryptedLwwReplay_{Green,Red_*}`; reuses `PriorityReconcile.lwwCM` |
-| CRDT merge laws | Contract | `MergeResult` vocab; `DefraConvergence.MixedField` product proof; `MixedFieldMaterialization.tla` |
+| Index-maintenance | Behavioral + Pending(3411) | `proofs/tests/behavioral/index.rs` (single-node create/update/delete); the indexed LWW restart/merge reconciliation leg is Pending(3411); `MC_IndexReconciliation_{Red_SaveOnly,Green}` |
+| KMS key distribution | Behavioral + Boundary | testo `encryption::peer_node_identity_grant::an_ungranted_peer_receives_the_blocks_but_not_the_key` |
+| Encrypted LWW restart/replay | Pending(3411) + Boundary | the decrypted LWW winner after a restart and encrypted-field preservation under filtered replication ran in the deleted partition suite; durable acknowledgement-backed retry through a receiver restart remains Boundary; `MC_EncryptedLwwReplay_{Green,Red_*}`; reuses `PriorityReconcile.lwwCM` |
+| CRDT merge laws | Contract + Pending(3411) | `MergeResult` vocab; `DefraConvergence.MixedField` product proof; `MixedFieldMaterialization.tla`; the mixed live/restart/storm legs are Pending(3411) |
 | Multi-instance claim | Boundary | gents substrate, not this binary |
 | Block integrity / signatures | Boundary | needs adversarial peer; Rust verify mandatory |
 | P2P capability replay gate | Boundary | P2P-wire internal |
@@ -142,18 +148,18 @@ headstore); go↔go vs rust↔rust parity (`parity.rs`) localized it to Rust.
 | vera.rs embedded transport | Boundary | over the outcome of a call and the moment its answer comes; that the node's method table answers as its network server does is vera.rs's property; unit tests in `crates/engine/vera-embedded/src`, in-process node tests in `crates/engine/vera-embedded/tests/embedded_node.rs` |
 | vera.rs deployment terms | Boundary | over the heights of the journaled confirmations and a takeover's cut, and over the report an embedder receives once per checked term, with the place each replay holds in it (`VeraTakeoverReport`); that a confirmation's height never goes down with its sequence is the worker's one request at a time; unit tests in `crates/engine/vera/src/vera_rs/follow`, the takeover between two embedded devices in `crates/engine/vera-embedded/tests/term_takeover.rs`; the temporal side is `FollowDeployment.tla` and `TakeoverReport.tla` |
 | DiskANN resident code table | Boundary | in-memory search cache, not observable on the wire; `DiskAnnCodes`; unit tests in `crates/database/db/tests/vector/diskann_resident.rs` |
-| P2P delivery liveness | Behavioral (trace) + Boundary | `model_trace.rs` replays recorded runs through `Trace_P2PDelivery.tla`; eventual connectivity, the bounded instance and the restart scenarios stay Boundary |
+| P2P delivery liveness | Boundary | the recorded replays `MC_P2PDelivery_Trace_*` run through `Trace_P2PDelivery.tla` in `run-all.sh`; the test that recorded runs from a live cluster returns with #3411; eventual connectivity, the bounded instance and the restart scenarios stay Boundary |
 | Cursor tokens | Boundary | `CursorToken`; tokens pinned by `crates/foundation/cursor/tests/go_fixtures.rs` |
 | Per-operation signing choice | Boundary | `SigningOverride`; unit tests on each edge and `signature::per_op_signing` (testo) |
 | Backup import write path | Boundary | `BackupImportWritePath.tla`, `BackupImportSigner`; unit tests on each edge and `backup::signed_import`, `backup::import_creator`, `backup::duplicate_alias`, `backup::failed_import` (testo); the drain's deadline is not modelled |
 | vera.rs policy creation | Boundary | over abstract IDs: that vera.rs's SHA-256 derivation separates definitions, nonces and creators is vera.rs's and acp's property (their vectors); in-process node tests in `crates/engine/vera-embedded/tests/policy_ids.rs` |
+| Policy relation binding identity | Boundary | over a field definition's entries, not its bytes; that the CBOR encoder writes an entry list the same way every time is the encoder's; pinned identities in `crates/engine/query/src/sdl_parse/identity_tests.rs`, unit tests in `crates/foundation/schema/tests/policy_binding_tests.rs` |
 | Policy nonce text | Boundary | over digit values; that a character reads back as its digit value in either case is the character table's; unit tests in `crates/engine/acp/tests/policy_nonce_tests.rs` |
 
 ```bash
 proofs/verify-all.sh                 # TLA + Lean + conformance (behavioral if binary present)
 cargo build -p cli                   # produce fresh target/debug/defradb
 cargo test -p conformance            # Lean axis + behavioral; DEFRA_CONFORMANCE_BINARY overrides target
-                                     # iroh families: DEFRA_CONFORMANCE_IROH_BINARY, else built with --features iroh
 ```
 
 ### Trace validation (P2P delivery)
@@ -170,10 +176,10 @@ be a model step from the state the earlier events left, under the fixed
 design's knobs, with the model's invariants holding and the run settled at the
 end. A deadlock names the first event the model forbids.
 
-```bash
-cargo build -p cli --features iroh,model-trace && cp target/debug/defradb target/defra-trace
-DEFRA_TRACE_BINARY=$PWD/target/defra-trace cargo test -p conformance --test tla_conformance -- --ignored model_trace::
-```
+The test that ran a cluster of these binaries and replayed its trace ran its
+nodes through `defra-harness`, which does not start pinc nodes yet; it returns
+with #3411. The recorded replays in `tla/` (`MC_P2PDelivery_Trace_*`) still run
+under `run-all.sh`.
 
 Each run leaves `events.jsonl`, the module, the configuration and `tlc.out` in
 `target/model-trace/<Scenario>/`. A replay is accepted only when TLC starts
@@ -186,9 +192,10 @@ without a binary. Their `\* run-all:` headers say where the replay must end:
 `TRACE:<n>` walks `n` states (events + 1) with no error, `DEADLOCK:<l>` stops
 at event `l`.
 
-To add a trace for a new scenario:
+To add a trace for a new scenario (once #3411 brings back a cluster test that
+starts pinc nodes):
 
-1. Write a test in `tests/behavioral/model_trace.rs` that builds its cluster
+1. Write a test that builds its cluster
    with `cluster(n)`, connects the nodes and sets every replicator before the
    first write (the model's edges exist from the start), writes one document
    and waits until every node the edges lead to has each write.
@@ -278,7 +285,7 @@ Document arrivals use the pinned engine's `Transaction::append`, with the docume
 arrival marker as `once_key`. `crates/database/db/src/event/arrivals.rs` never allocates a
 position itself; rows and their cursor positions appear only after commit. The
 binding in `src/registry/commit_ordered_document_arrivals.rs` is to
-[CommitOrderedAppend.tla](https://github.com/sourcenetwork/regolith/blob/e844baefe838f3af76403afd46c4b42f1a0b98a5/proofs/tla/CommitOrderedAppend.tla).
+[CommitOrderedAppend.tla](https://github.com/sourcenetwork/regolith/blob/055589006356738a31ee3b0e965d8e2a9c5bc057/proofs/tla/CommitOrderedAppend.tla).
 Its GREEN Groups/Pipeline/Faults configurations cover dense numbering, commit
 order, at-most-once keys and snapshot prefixes. Counter, OnceFromView and
 AssignBeforeValidation are negative controls. The engine's model is kept at the
@@ -287,8 +294,10 @@ same revision as Cargo.lock rather than copied into this repository. DefraDB's
 once keys and reopen through the adapter.
 
 `RetryPreparedInputs.tla` models exact-context provider answers resolved outside
-an attempt and reused after a commit conflict; its RED cases run provider work
-inside an attempt or clear the memo and repeat provider work. It does not establish that every remote ACP/Vera/KMS/decrypt call
+an attempt, kept from request preparation, and reused after a commit conflict;
+its RED cases run provider work inside an attempt, clear the memo and repeat
+provider work, or drop the answer preparation got so the first attempt ends
+asking for it. It does not establish that every remote ACP/Vera/KMS/decrypt call
 is lifted out of retry attempts. `RetryMarkerGeneration.tla` models generation
 compare-delete and the peer-incarnation fence on clear across forget/re-add,
 and the sweep over several scopes: a tick reads one probe and at most one page
@@ -314,9 +323,12 @@ Core directly and retains the sibling, pruning, abort and old-snapshot cases.
 It checks that a delayed registration cannot cross forget/re-add or replace a
 newer pending marker. Its negative variants remove the incarnation or ordering
 check. It also models the fan-out caller that registers a committed head with
-each replicator. `INV_FanOutPeerLocal` requires that a gone, re-incarnated,
-covered or failed peer is decided on its own, and that every registered peer
-is queued. `Red_FanOutAbort` aborts the fan-out on the first rejection. This
+every replicator at once and queues once all are decided. `INV_FanOutPeerLocal`
+requires that a gone, re-incarnated, covered or failed peer is decided on its
+own, and that every registered peer is queued. `Red_FanOutAbort` aborts the
+fan-out on the first rejection; `Red_NoJoin` queues before every registration
+is decided. `Red_FallbackRebind` retries against a replacement peer after a
+failed batch. This
 finite model does not verify the Rust implementation.
 
 `RetrySchedule.tla` models the one retry clock a sender keeps per peer. An
@@ -335,6 +347,6 @@ abstract and which marker a bounded pass reaches first is out of scope.
 The adapter-owned `Ssi.tla` and `SsiRange.tla` families and their eight TLC
 configurations are retired. They modeled the removed `ConflictTracker`, including
 its old document-scan carve-out. The real point-read write-skew regression remains
-bound to regolith's pinned `DefraLevel.tla` as an engine boundary; it does not
+bound to regolith's pinned DefraLevel configurations (`RepeatableRead.tla`, `MC_DefraLevel_*`) as an engine boundary; it does not
 claim that every DefraLevel read class provides serializable scans. Historical
 survey material describes the retired implementation and is retained as such.

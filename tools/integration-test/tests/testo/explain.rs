@@ -100,6 +100,11 @@ mod default {
     mod with_sum_join;
 }
 mod execute {
+    mod acp;
+    mod acp_mutation;
+    mod acp_owner;
+    mod acp_support;
+    mod acp_transaction;
     mod add;
     mod dagscan;
     mod delete;
@@ -111,6 +116,7 @@ mod execute {
     mod type_join;
     mod update;
     mod upsert;
+    mod vector_index_fetches;
     mod with_average;
     mod with_count;
     mod with_index;

@@ -55,23 +55,16 @@ mod fetch_failures;
 mod fetch_logs;
 mod fetch_slots;
 pub(crate) mod haves;
-#[cfg(feature = "libp2p-transport")]
-mod held_request;
-#[cfg(all(test, feature = "libp2p-transport"))]
-mod held_request_tests;
 mod merge_state;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod network_tests;
 mod peer_details;
 pub(crate) mod provider_health;
-#[cfg(feature = "libp2p-transport")]
-mod pubsub_client;
-#[cfg(feature = "libp2p-transport")]
-mod pubsub_services;
 mod push_worker;
 mod receive_gate;
 mod replicators;
 mod result_types;
+mod rooted_request;
 mod selective_car_access;
 mod subscriptions;
 
@@ -81,7 +74,7 @@ pub use result_types::{CreateReplicatorResult, LoadReplicatorsResult};
 pub use selective_car_access::{HeadHintCarAuthority, HeadHintCarGrant};
 
 use rapidhash::{HashMapExt, RapidHashMap};
-use std::sync::atomic::{fence, AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -98,9 +91,9 @@ use kovan_map::HopscotchMap;
 use kovan_queue::seg_queue::SegQueue;
 use regolith::sync::{Event, OwnedSemaphorePermit, Semaphore};
 
-use crate::bitswap::{AccessMode, ReplicatorRegistry};
+use crate::access::{AccessMode, ReplicatorRegistry};
 use crate::replicator::ReplicationFilterMatcher;
-use crate::tracked_task::TrackedTask;
+use crate::tracked_task::{TrackedAbort, TrackedTask};
 use crate::transport::{P2PTransport, PeerId};
 use edge::EdgeError;
 
@@ -160,6 +153,8 @@ pub struct PushFailure {
 pub struct SyncStatus {
     /// Live queue occupancy and retry/retirement counters.
     pub push_backlog: crate::sync::push_backlog::PushBacklogSnapshot,
+    /// Lane depth, run sizes and failed runs of the push failure recorder.
+    pub failure_recorder: crate::sync::FailureRecorderSnapshot,
     /// Gossip updates folded into a newer update during the short window.
     pub broadcast_coalesced_total: u64,
     /// Duplicate replicator updates folded by the bounded outgoing queue.
@@ -170,6 +165,10 @@ pub struct SyncStatus {
     /// Document-topic gossip messages dropped because the document is no
     /// longer followed.
     pub gossip_unfollowed_dropped_total: u64,
+    /// DocSync replies rejected because they did not match the pending request.
+    pub doc_sync_continuations_dropped_total: u64,
+    /// Live requests displaced when the pending DocSync table filled.
+    pub doc_sync_requests_evicted_total: u64,
     pub pending_dags: usize,
     pub pending_dag_capacity: usize,
     pub pending_dag_high_water: u64,
@@ -185,6 +184,9 @@ pub struct SyncStatus {
     pub request_dispatch: crate::sync::DispatchSnapshot,
     /// Inbound byte budget use per class; empty for transports without one.
     pub inbound_budget: Vec<crate::transport::InboundClassSnapshot>,
+    /// Peers held away by `DisconnectPeers`; `None` for transports without a
+    /// disconnect gate of their own.
+    pub disconnect_gate: Option<crate::transport::DisconnectGateSnapshot>,
     /// Per-peer measurements of our CAR fetches; empty for transports without them.
     pub peer_fetches: Vec<crate::transport::PeerFetchStats>,
     /// What holds each pending-DAG fetch slot (#2571).
@@ -196,6 +198,9 @@ pub struct SyncStatus {
     pub non_authoritative_broadcast_high_water: usize,
     pub non_authoritative_broadcast_rejected_total: u64,
     pub missing_link_retries: u64,
+    /// Length, pages, time, preemptions and failures of local missing-link
+    /// walks (#2599).
+    pub missing_link_walks: crate::sync::MissingLinkWalkSnapshot,
     pub car_requested_cids: u64,
     pub car_present_cids: u64,
     pub car_served_cids: u64,
@@ -232,7 +237,7 @@ pub struct SyncStatus {
     /// Due roots deferred because none of their qualified providers is
     /// currently connected. The existing per-root clock owns the next try.
     pub pending_dag_fetch_deferred_unavailable: u64,
-    /// Useful CAR responses coalesced behind an existing local storage owner.
+    /// Fetches deferred because a peer permit or local storage owner was busy.
     /// These release the fetch lease without consuming provider-failure attempts.
     pub pending_dag_fetch_deferred_contention: u64,
     /// Fetches deferred to the per-root clock because providers answered busy.
@@ -283,9 +288,10 @@ struct SyncShutdownState {
     /// Every retained handle, pending-DAG fetches included; the registry
     /// below keeps only their reservations and generation-scoped leases.
     background_tasks: SegQueue<TrackedTask>,
-    /// Pruners mid-way through popping and re-pushing live handles; the drain
-    /// waits for zero before it takes the queue.
-    pruning: AtomicUsize,
+    /// Registrations admitted before shutdown began. The drain waits for
+    /// zero before it takes the queue, including work queued on the edge.
+    task_registry_accesses: AtomicUsize,
+    task_registry_idle: Event,
     non_authoritative_broadcast_slots: Arc<regolith::sync::Semaphore>,
     non_authoritative_broadcast_high_water: AtomicUsize,
     non_authoritative_broadcast_rejected: AtomicU64,
@@ -298,6 +304,37 @@ struct SyncShutdownState {
     pending_dag_fetch_tasks: Atom<RapidHashMap<Cid, PendingDagFetchTask>>,
     /// Where the coordinator's network work runs.
     network: crate::network::Network,
+}
+
+struct TaskRegistryAccess(Arc<SyncShutdownState>);
+
+impl TaskRegistryAccess {
+    fn register_task(&self, task: TrackedTask) {
+        self.prune_finished_tasks();
+        self.0.background_tasks.push(task);
+    }
+
+    fn prune_finished_tasks(&self) {
+        let tasks = &self.0.background_tasks;
+        for _ in 0..tasks.len() {
+            let Some(task) = tasks.pop() else {
+                break;
+            };
+            if !task.is_finished() {
+                tasks.push(task);
+            }
+        }
+    }
+}
+
+impl Drop for TaskRegistryAccess {
+    fn drop(&mut self) {
+        if self.0.task_registry_accesses.fetch_sub(1, Ordering::SeqCst) == 1
+            && self.0.is_shutting_down.load(Ordering::SeqCst)
+        {
+            self.0.task_registry_idle.set();
+        }
+    }
 }
 
 /// Blocks served per wanted CID: near 1 when fetches are exact.
@@ -525,7 +562,8 @@ impl SyncShutdownHandle {
                 shutdown_complete: shutdown_complete.shared(),
                 shutdown_complete_tx,
                 background_tasks: SegQueue::new(),
-                pruning: AtomicUsize::new(0),
+                task_registry_accesses: AtomicUsize::new(0),
+                task_registry_idle: Event::new(),
                 non_authoritative_broadcast_slots: Arc::new(regolith::sync::Semaphore::new(
                     NON_AUTHORITATIVE_BROADCAST_TASK_LIMIT,
                 )),
@@ -611,62 +649,40 @@ impl SyncShutdownHandle {
     where
         F: std::future::Future<Output = ()> + MaybeSend + 'static,
     {
-        if self.is_shutting_down() {
+        // The edge handle can submit from a database worker. Register the
+        // returned task here so shutdown also sees work queued on the edge.
+        let Some(access) = self.begin_task_registry_access() else {
             return false;
-        }
-        // A pool worker (a write's broadcast, a merge's follow-up) has no
-        // reactor: the task is registered and run on the network edge.
+        };
+        // A pool worker has no reactor. Spawning there would panic before
+        // the task can run, so registration and execution cross to the edge.
         let network = self.network();
         if let Some(edge) = network.crossing() {
             let handle = self.clone();
             drop(edge.spawn(async move {
-                handle.spawn_here(future);
+                handle.spawn_here(future, access);
             }));
-            return true;
-        }
-        self.spawn_here(future)
-    }
-
-    fn spawn_here<F>(&self, future: F) -> bool
-    where
-        F: std::future::Future<Output = ()> + MaybeSend + 'static,
-    {
-        // Retire completed handles on every registration so retained handles
-        // track live tasks instead of total spawn count (#1099).
-        self.prune_finished_tasks();
-        self.register_task(TrackedTask::spawn(self.network().edge(), future))
-    }
-
-    /// Publish the handle, then re-read the shutdown flag behind a full fence.
-    /// The drain sets the flag, fences, then takes the queue, so either it
-    /// sees this handle or this sees the flag and cancels the task itself.
-    fn register_task(&self, task: TrackedTask) -> bool {
-        let abort = task.abort_handle();
-        self.inner.background_tasks.push(task);
-        fence(Ordering::SeqCst);
-        if self.inner.is_shutting_down.load(Ordering::SeqCst) {
-            abort.abort();
-            return false;
+        } else {
+            self.spawn_here(future, access);
         }
         true
     }
 
-    fn prune_finished_tasks(&self) {
-        let inner = &self.inner;
-        inner.pruning.fetch_add(1, Ordering::SeqCst);
-        if inner.is_shutting_down.load(Ordering::SeqCst) {
-            inner.pruning.fetch_sub(1, Ordering::SeqCst);
-            return;
-        }
-        for _ in 0..inner.background_tasks.len() {
-            let Some(task) = inner.background_tasks.pop() else {
-                break;
-            };
-            if !task.is_finished() {
-                inner.background_tasks.push(task);
-            }
-        }
-        inner.pruning.fetch_sub(1, Ordering::SeqCst);
+    fn spawn_here<F>(&self, future: F, access: TaskRegistryAccess)
+    where
+        F: std::future::Future<Output = ()> + MaybeSend + 'static,
+    {
+        access.register_task(TrackedTask::spawn(self.network().edge(), future));
+    }
+
+    fn begin_task_registry_access(&self) -> Option<TaskRegistryAccess> {
+        // Announce before reading the flag so the drain sees every admitted
+        // access, including a registration that has yet to publish its handle.
+        self.inner
+            .task_registry_accesses
+            .fetch_add(1, Ordering::SeqCst);
+        let access = TaskRegistryAccess(Arc::clone(&self.inner));
+        (!self.inner.is_shutting_down.load(Ordering::SeqCst)).then_some(access)
     }
 
     fn try_acquire_non_authoritative_broadcast_slot(
@@ -840,10 +856,11 @@ impl SyncShutdownHandle {
         count
     }
 
-    fn spawn_pending_dag_fetch<F>(&self, root_cid: Cid, future: F) -> bool
+    fn spawn_pending_dag_fetch<F>(&self, root_cid: Cid, future: F) -> Option<TrackedAbort>
     where
         F: std::future::Future<Output = ()> + MaybeSend + 'static,
     {
+        let access = self.begin_task_registry_access()?;
         let owner = self.pending_dag_work_owner(root_cid);
         let mut claimed = false;
         self.inner.pending_dag_fetch_tasks.rcu(|current| {
@@ -863,7 +880,7 @@ impl SyncShutdownHandle {
             next
         });
         if !claimed {
-            return false;
+            return None;
         }
 
         let shutdown = self.clone();
@@ -875,6 +892,7 @@ impl SyncShutdownHandle {
                 _ = future.fuse() => {}
             }
         });
+        let abort = task.abort_handle();
         self.inner.pending_dag_fetch_tasks.rcu(|current| {
             let mut next = current.clone();
             if matches!(next.get(&root_cid), Some(PendingDagFetchTask::Claimed(generation))
@@ -889,16 +907,18 @@ impl SyncShutdownHandle {
         });
         // Keep the slot live until Running is installed even if the spawned
         // future completes before this thread finishes its registration.
-        let accepted = self.register_task(task);
+        access.register_task(task);
         drop(owner);
-        accepted
+        Some(abort)
     }
 
     /// Number of live retained background task handles. Prunes finished
     /// handles first so a burst of completed tasks does not overstate live
     /// work between registrations.
     pub fn retained_task_count(&self) -> usize {
-        self.prune_finished_tasks();
+        if let Some(access) = self.begin_task_registry_access() {
+            access.prune_finished_tasks();
+        }
         let reservations = self.inner.pending_dag_fetch_tasks.peek(|tasks| {
             tasks
                 .values()
@@ -909,13 +929,12 @@ impl SyncShutdownHandle {
     }
 
     async fn drain_background_tasks(&self, timeout: Duration) {
+        if self.inner.task_registry_accesses.load(Ordering::SeqCst) != 0 {
+            self.inner.task_registry_idle.wait().await;
+        }
         self.inner
             .pending_dag_fetch_tasks
             .store(RapidHashMap::new());
-        fence(Ordering::SeqCst);
-        while self.inner.pruning.load(Ordering::SeqCst) != 0 {
-            crate::rt::yield_now().await;
-        }
         let mut handles = Vec::new();
         while let Some(task) = self.inner.background_tasks.pop() {
             handles.push(task);
@@ -984,6 +1003,9 @@ pub(super) struct SyncRuntime<T: P2PTransport> {
     /// Behind a shared slot so the fixed push workers observe a channel that
     /// is installed after construction (`set_failure_channel`).
     pub(super) failure_tx: Arc<AtomOption<mpsc::Sender<PushFailure>>>,
+
+    /// What the recorder draining `failure_tx` holds and does.
+    pub(super) failure_recorder: Arc<crate::sync::FailureRecorderStats>,
 
     /// Limiter for concurrent DAG fetch tasks (configurable via SyncConfig).
     pub(super) dag_fetch_limiter: DagFetchLimiter,
@@ -1083,16 +1105,19 @@ pub struct SyncCoordinator<B: Blockstore, T: P2PTransport> {
     /// Subscription and doc-sync support state.
     pub(super) subscriptions: SyncSubscriptionState<T>,
 
+    /// Replies this node is waiting for from DocSync requests it sent.
+    pub(super) doc_sync_requests: crate::sync::doc_sync_continuation::DocSyncRequestTable,
+
     /// Shared peer-authorization backend. Used by both the two-stream
     /// access helpers and the `pubsub_rpc` handlers so both paths make
     /// the same decision for the same peer state.
     pub(super) authorizer: Arc<authorizer::RuntimeAuthorizer<T>>,
 
-    /// CID-aware block classifier shared by Bitswap and CAR serve paths.
-    pub(super) classifier: Arc<dyn crate::bitswap::BlockClassifier>,
+    /// CID-aware block classifier the CAR serve path reads blocks through.
+    pub(super) classifier: Arc<dyn crate::access::BlockClassifier>,
 
-    /// Late-bound ACP resolver/gate shared by Bitswap and CAR serve paths.
-    pub(super) serve_acp: Arc<crate::bitswap::LateBoundServeAcp>,
+    /// Late-bound ACP resolver/gate for the CAR serve path.
+    pub(super) serve_acp: Arc<crate::access::LateBoundServeAcp>,
 
     /// Resumable progress for rooted CAR authorization walks that exhausted a
     /// budget, so a retried request continues the traversal (#1727).
@@ -1105,11 +1130,6 @@ pub struct SyncCoordinator<B: Blockstore, T: P2PTransport> {
     /// that supports raw gossip is in use. Left empty otherwise.
     #[cfg(feature = "kms")]
     pub(super) kms_transport: regolith::sync::OnceCell<Arc<crate::kms::PubsubKeyTransport<T>>>,
-
-    /// Pubsub_rpc DocSync/BranchableSync services (#828). `None` on
-    /// transports whose local peer id isn't a libp2p PeerId (e.g. iroh).
-    #[cfg(feature = "libp2p-transport")]
-    pub(super) pubsub_services: Option<pubsub_services::PubsubServices>,
 }
 
 impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
@@ -1154,11 +1174,13 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         ) = self.runtime.shutdown.non_authoritative_broadcast_stats();
         let push_backlog = self.runtime.push_backlog.snapshot().await;
         let inbound_budget = self.transport().inbound_budget().await.unwrap_or_default();
+        let disconnect_gate = self.transport().disconnect_gate().await.ok().flatten();
         let peer_fetches = self.transport().fetch_stats().await.unwrap_or_default();
         let push_updates_coalesced_total = push_backlog.coalesced_total;
         let estimates = self.manager.pending_dag_estimates();
         SyncStatus {
             push_backlog,
+            failure_recorder: self.runtime.failure_recorder.snapshot(),
             broadcast_coalesced_total: self.runtime.broadcast_coalescer.coalesced(),
             push_updates_coalesced_total,
             gossip_direction_filtered_total: self
@@ -1169,6 +1191,8 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                 .access
                 .gossip_unfollowed_dropped
                 .load(Ordering::Relaxed),
+            doc_sync_continuations_dropped_total: diagnostics.doc_sync_continuations_dropped,
+            doc_sync_requests_evicted_total: diagnostics.doc_sync_requests_evicted,
             pending_dags: self.manager.pending_dag_count(),
             pending_dag_capacity: self.manager.max_pending_dags(),
             pending_dag_high_water: diagnostics.pending_dag_high_water,
@@ -1179,12 +1203,14 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             retained_background_tasks: self.runtime.shutdown.retained_task_count(),
             request_dispatch: self.runtime.dispatch_diagnostics.snapshot(),
             inbound_budget,
+            disconnect_gate,
             peer_fetches,
             pending_dag_fetch_slots: self.runtime.shutdown.pending_dag_fetch_slots(),
             non_authoritative_broadcast_tasks,
             non_authoritative_broadcast_high_water,
             non_authoritative_broadcast_rejected_total,
             missing_link_retries: diagnostics.missing_link_retries,
+            missing_link_walks: diagnostics.missing_link_walks,
             car_requested_cids: diagnostics.car_requested_cids,
             car_present_cids: diagnostics.car_present_cids,
             car_served_cids: diagnostics.car_served_cids,
@@ -1444,17 +1470,6 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
     }
 
     pub async fn shutdown(&self) {
-        #[cfg(feature = "libp2p-transport")]
-        if let Some(services) = self.pubsub_services.as_ref() {
-            services.set_ready(false);
-            let cancelled = services.cancel_in_flight();
-            if cancelled > 0 {
-                tracing::debug!(
-                    cancelled,
-                    "Cancelled in-flight pubsub_rpc requests during coordinator shutdown"
-                );
-            }
-        }
         self.runtime.dag_fetch_limiter.close();
         self.runtime.push_backlog.close();
         self.runtime.shutdown.shutdown().await;
@@ -1612,6 +1627,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             .runtime
             .shutdown
             .spawn_pending_dag_fetch(root_cid, future)
+            .is_some()
         {
             true
         } else {
@@ -1694,15 +1710,6 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         self.manager.pending_dag_count()
     }
 }
-
-/// Type alias for SyncCoordinator using the libp2p transport.
-#[cfg(feature = "libp2p-transport")]
-pub type Libp2pSyncCoordinator<B> =
-    SyncCoordinator<B, crate::host::libp2p_transport::Libp2pTransport>;
-
-/// Type alias for SyncCoordinator using the iroh transport.
-#[cfg(feature = "iroh-transport")]
-pub type IrohSyncCoordinator<B> = SyncCoordinator<B, crate::iroh::IrohTransport>;
 
 #[cfg(test)]
 mod access_tests;
@@ -2013,11 +2020,13 @@ mod shutdown_tests {
         let first_release = Arc::new(crate::rt::Notify::new());
         let first_release_for_task = Arc::clone(&first_release);
 
-        assert!(shutdown.spawn_pending_dag_fetch(root, async move {
-            first_release_for_task.notified().await;
-        }));
+        assert!(shutdown
+            .spawn_pending_dag_fetch(root, async move {
+                first_release_for_task.notified().await;
+            })
+            .is_some());
         assert!(
-            !shutdown.spawn_pending_dag_fetch(root, async {}),
+            shutdown.spawn_pending_dag_fetch(root, async {}).is_none(),
             "a live fetch must suppress a second task for the same root"
         );
         assert_eq!(shutdown.retained_task_count(), 1);
@@ -2030,10 +2039,53 @@ mod shutdown_tests {
         }
 
         assert!(
-            shutdown.spawn_pending_dag_fetch(root, async {}),
+            shutdown.spawn_pending_dag_fetch(root, async {}).is_some(),
             "the root must become eligible after its prior fetch finishes"
         );
         shutdown.shutdown().await;
+    }
+
+    /// #3469: a pending-DAG fetch registers its handle too, so it must retire
+    /// finished ones, or a receiving node keeps one handle per fetch.
+    #[nuclei::test(threads = 0)]
+    async fn pending_dag_fetches_retire_finished_handles() {
+        let shutdown = SyncShutdownHandle::new(4, test_network());
+        let active_root = Cid::new_v1(0x55, Code::Sha2_256.digest(b"active-root"));
+        let active = shutdown
+            .spawn_pending_dag_fetch(active_root, std::future::pending())
+            .expect("the long-running fetch is admitted");
+        let completed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        for index in 0..50u32 {
+            let root = Cid::new_v1(0x55, Code::Sha2_256.digest(&index.to_be_bytes()));
+            let completed_by_task = Arc::clone(&completed);
+            let abort = shutdown
+                .spawn_pending_dag_fetch(root, async move {
+                    completed_by_task.fetch_add(1, Ordering::SeqCst);
+                })
+                .expect("the fetch is admitted");
+            let deadline = crate::rt::time::Instant::now() + Duration::from_secs(2);
+            while !abort.is_finished() {
+                assert!(crate::rt::time::Instant::now() < deadline);
+                crate::rt::yield_now().await;
+            }
+        }
+
+        assert_eq!(completed.load(Ordering::SeqCst), 50);
+        let root = Cid::new_v1(0x55, Code::Sha2_256.digest(b"last-root"));
+        assert!(shutdown
+            .spawn_pending_dag_fetch(root, std::future::pending())
+            .is_some());
+
+        assert_eq!(shutdown.inner.background_tasks.len(), 2);
+        assert!(!active.is_finished(), "pruning stopped a live fetch");
+        assert!(shutdown
+            .spawn_pending_dag_fetch(active_root, async {})
+            .is_none());
+        shutdown.shutdown().await;
+        assert!(
+            active.is_finished(),
+            "shutdown returned before the live fetch stopped"
+        );
     }
 
     #[nuclei::test(threads = 0)]
@@ -2046,9 +2098,11 @@ mod shutdown_tests {
         let task_release = Arc::clone(&release);
 
         assert!(shutdown.reserve_pending_dag_fetch(first));
-        assert!(shutdown.spawn_pending_dag_fetch(first, async move {
-            task_release.notified().await;
-        }));
+        assert!(shutdown
+            .spawn_pending_dag_fetch(first, async move {
+                task_release.notified().await;
+            })
+            .is_some());
         assert!(shutdown.reserve_pending_dag_fetch(second));
         assert_eq!(shutdown.available_pending_dag_fetch_slots(), 0);
         assert!(
@@ -2067,7 +2121,9 @@ mod shutdown_tests {
     async fn shutdown_signals_pending_fetches_before_the_drain_timeout() {
         let shutdown = SyncShutdownHandle::new(1, test_network());
         let root = Cid::new_v1(0x55, Code::Sha2_256.digest(b"pending-root"));
-        assert!(shutdown.spawn_pending_dag_fetch(root, std::future::pending()));
+        assert!(shutdown
+            .spawn_pending_dag_fetch(root, std::future::pending())
+            .is_some());
         crate::rt::yield_now().await;
 
         let started = crate::rt::time::Instant::now();

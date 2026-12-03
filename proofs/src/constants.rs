@@ -222,22 +222,10 @@ pub const CONSTANTS: &[Constant] = &[
         models: &[],
     },
     Constant {
-        file: "crates/database/p2p/src/iroh/fetch_stats.rs",
-        name: "SCALE",
-        value: Count(1_000_000),
-        models: &[Exact("proofs/lean/FetchStats/Rolling.lean", "scale")],
-    },
-    Constant {
-        file: "crates/database/p2p/src/iroh/fetch_stats.rs",
-        name: "WEIGHT",
-        value: Count(8),
-        models: &[Exact("proofs/lean/FetchStats/Rolling.lean", "weight")],
-    },
-    Constant {
-        file: "crates/database/p2p/src/iroh/protocols.rs",
-        name: "MAX_STREAM_TAG_LEN",
-        value: Count(64),
-        models: &[Exact("proofs/lean/GossipFrame/Framing.lean", "maxTagLen")],
+        file: "crates/database/p2p/src/sync/car.rs",
+        name: "CAR_MAX_REPLY_BYTES",
+        value: Count(60 * 1024 * 1024),
+        models: &[],
     },
 ];
 

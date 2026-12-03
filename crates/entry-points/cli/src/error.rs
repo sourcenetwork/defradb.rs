@@ -7,6 +7,61 @@ use thiserror::Error;
 /// CLI result type
 pub type Result<T> = std::result::Result<T, Error>;
 
+impl Error {
+    /// The commit outcome the server answered with, or that the client
+    /// concluded for a write it got no answer to (`defra.txn.commit_outcome`).
+    pub fn commit_outcome(&self) -> Option<defra_core::CommitOutcome> {
+        match self {
+            Self::Reply { outcome, .. } => *outcome,
+            Self::Unanswered(_) => Some(defra_core::CommitOutcome::Indeterminate),
+            _ => None,
+        }
+    }
+
+    /// This server answer to a write, `indeterminate` unless the server said
+    /// what the commit did: the write may have committed before the server
+    /// failed (`defra.txn.commit_outcome.indeterminate`).
+    pub fn unless_outcome_known(self) -> Self {
+        let indeterminate = Some(defra_core::CommitOutcome::Indeterminate);
+        match self {
+            Self::Server(message) => Self::Reply {
+                message,
+                code: None,
+                outcome: indeterminate,
+            },
+            Self::Reply {
+                message,
+                code,
+                outcome: None,
+            } => Self::Reply {
+                message,
+                code,
+                outcome: indeterminate,
+            },
+            other => other,
+        }
+    }
+
+    /// This server answer to a request that commits nothing, with any
+    /// commit outcome its body carried dropped: there is no commit for it to
+    /// describe (`defra.txn.commit_outcome.indeterminate`).
+    pub fn without_outcome(self) -> Self {
+        match self {
+            Self::Reply {
+                message,
+                code: None,
+                ..
+            } => Self::Server(message),
+            Self::Reply { message, code, .. } => Self::Reply {
+                message,
+                code,
+                outcome: None,
+            },
+            other => other,
+        }
+    }
+}
+
 /// CLI errors
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -65,9 +120,6 @@ pub enum Error {
     #[error("invalid datastore type: {0}")]
     InvalidDatastore(String),
 
-    #[error("invalid transport type: {0}")]
-    InvalidTransport(String),
-
     #[error("invalid config: {0}")]
     InvalidConfig(String),
 
@@ -92,9 +144,6 @@ pub enum Error {
     #[error("signal handling error: {0}")]
     Signal(String),
 
-    #[error("invalid multiaddr: {0}")]
-    InvalidMultiaddr(String),
-
     #[error("JSON serialization error: {0}")]
     JsonSerialization(#[from] serde_json::Error),
 
@@ -118,12 +167,24 @@ pub enum Error {
     #[error("HTTP request failed: {0}")]
     HttpRequest(#[from] net::http::Error),
 
+    /// A write that was sent and got no answer (a timeout, a connection
+    /// closed mid-reply): it may have committed. The same text as
+    /// [`Error::HttpRequest`].
+    #[error("HTTP request failed: {0}")]
+    Unanswered(net::http::Error),
+
     #[error("server returned error: {0}")]
     Server(String),
 
-    /// A server refusal with the stable code a client classifies it by.
+    /// The server's refusal with the stable code its body carries, and the
+    /// commit outcome when it says what the commit did. Printed as
+    /// [`Self::Server`] is, so the CLI shows Go's text alone.
     #[error("server returned error: {message}")]
-    ServerRefused { message: String, code: String },
+    Reply {
+        message: String,
+        code: Option<String>,
+        outcome: Option<defra_core::CommitOutcome>,
+    },
 
     #[error(transparent)]
     Documents(#[from] query::documents::Error),
@@ -175,11 +236,30 @@ pub enum Error {
 }
 
 impl Error {
-    /// The stable code a server refusal carries, when it carries one.
+    /// The stable code the server or the documents API reported with this
+    /// refusal, when it reported one.
     pub fn code(&self) -> Option<&str> {
         match self {
-            Self::ServerRefused { code, .. } => Some(code),
+            Self::Reply { code, .. } => code.as_deref(),
+            Self::Documents(error) => error.code(),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Error;
+
+    #[test]
+    fn a_typed_unique_refusal_keeps_its_code() {
+        let refused = Error::Documents(query::documents::Error::UniqueViolation(
+            "can not index a doc's field(s) that violates unique index".into(),
+        ));
+
+        assert_eq!(
+            refused.code(),
+            Some(query::executor::UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE)
+        );
     }
 }

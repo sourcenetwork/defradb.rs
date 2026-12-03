@@ -7,6 +7,10 @@ use storage::corekv::Store;
 use crate::{block::builder::DocRef, database::DB};
 use defra_core::encryption::EncryptionConfig;
 
+mod embedding_batches;
+
+use embedding_batches::resolve_embeddings;
+
 #[derive(serde::Deserialize)]
 struct PreparedProjectionStage(
     String,
@@ -127,16 +131,17 @@ pub(crate) async fn prepare_keys_with_stores<S: Store + 'static>(
                 })
         })
         .collect();
-    if modified_fields.is_some() {
-        let all_fields: Vec<_> = doc.values().keys().cloned().collect();
-        let policy = if let Some(prior) = prior {
-            (prior.encrypt_doc, prior.encrypted_fields.clone())
-        } else if let Some((blockstore, headstore)) = stores {
-            crate::block::builder::inherited_encryption_policy(
-                blockstore,
-                headstore,
-                identity,
-                &all_fields,
+    // An update's fields with no heads may take a fresh document key
+    // (`field_encryption_source`), decided on the committed heads plus what
+    // the request's earlier writes prepared; a create has no heads, so only
+    // its explicit config encrypts it.
+    let pending = prior
+        .map(|prior| prior.written_fields.clone())
+        .unwrap_or_default();
+    let (scoped, written) = if modified_fields.is_some() {
+        if let Some((blockstore, headstore)) = stores {
+            crate::block::builder::doc_scope_fields(
+                blockstore, headstore, identity, &fields, config, &pending,
             )
             .await
             .map_err(query::error::QueryError::execution)?
@@ -145,35 +150,43 @@ pub(crate) async fn prepare_keys_with_stores<S: Store + 'static>(
                 .new_txn(true)
                 .await
                 .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
-            let policy = {
+            let decided = {
                 let blockstore = txn
                     .blockstore()
                     .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
                 let headstore = txn
                     .headstore()
                     .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
-                crate::block::builder::inherited_encryption_policy(
+                crate::block::builder::doc_scope_fields(
                     &blockstore,
                     &headstore,
                     identity,
-                    &all_fields,
+                    &fields,
+                    config,
+                    &pending,
                 )
                 .await
                 .map_err(query::error::QueryError::execution)?
             };
             txn.discard()
                 .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
-            policy
-        };
-        prepared.encrypt_doc = policy.0;
-        prepared.encrypted_fields = policy.1;
-    }
-    prepared.encrypt_doc |= config.is_some_and(|config| config.encrypt_doc);
+            decided
+        }
+    } else {
+        let written = fields
+            .iter()
+            .map(|field| {
+                let explicit = config.is_some_and(|config| config.should_encrypt_field(field));
+                (field.clone(), explicit)
+            })
+            .collect();
+        (RapidHashSet::default(), written)
+    };
+    prepared.doc_scope_fields = scoped;
+    prepared.written_fields = pending;
+    prepared.written_fields.extend(written);
     for field in fields {
-        if prepared.encrypt_doc
-            && !prepared.encrypted_fields.contains(&field)
-            && !scopes.iter().any(|(explicit, _)| explicit == &field)
-        {
+        if prepared.doc_scope_fields.contains(&field) {
             scopes.push((field, None));
         }
     }
@@ -329,35 +342,6 @@ where
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
             Ok(std::sync::Arc::from(response))
         }
-        query::prepared::PreparedInputKind::RegistrationParent => {
-            let (actor, policy, child, parent, bearer): (
-                String,
-                String,
-                String,
-                String,
-                Option<String>,
-            ) = serde_json::from_slice(request.exact_request())
-                .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-            if context.creator().or(context.identity()) != Some(actor.as_str())
-                || context.bearer_token_for(&actor) != bearer
-            {
-                return Err(query::error::QueryError::permission_denied(
-                    "parent request differs from its creator",
-                ));
-            }
-            let provider = db
-                .document_acp()
-                .ok_or_else(|| query::error::QueryError::execution("missing document ACP"))?;
-            let actor = identity::Did::new(actor)
-                .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-            let resolved = acp::bound_to_request(provider, context)
-                .authorized_registration_parent(&actor, &policy, &child, &parent)
-                .await
-                .map_err(query::error::QueryError::from_acp)?;
-            let bytes = serde_json::to_vec(&resolved)
-                .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-            Ok(bytes.into())
-        }
         query::prepared::PreparedInputKind::ProjectionAcp => {
             let fields: Vec<serde_json::Value> = serde_json::from_slice(request.exact_request())
                 .map_err(|_| {
@@ -414,6 +398,12 @@ where
             }
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
             Ok(Arc::from(response))
+        }
+        query::prepared::PreparedInputKind::CreateDecision => {
+            super::prepare_create::resolve_create_decision(db, context, request).await
+        }
+        query::prepared::PreparedInputKind::DacPolicy => {
+            super::prepare_create::resolve_dac_policy(db, request).await
         }
         query::prepared::PreparedInputKind::NodePermission => {
             let (identity, permission): (String, String) =
@@ -627,44 +617,6 @@ where
             answer.ok_or_else(|| {
                 query::error::QueryError::execution("an external input went unanswered")
             })
-        })
-        .collect()
-}
-
-/// Every embedding of a wave through the database's embedding service:
-/// each text once, from the cache when it holds it, all in flight at once.
-async fn resolve_embeddings<S>(
-    db: &DB<S>,
-    requests: &[&query::prepared::PreparedInputRequest],
-) -> query::error::Result<Vec<Arc<[u8]>>>
-where
-    S: Store + 'static,
-{
-    if requests.is_empty() {
-        return Ok(Vec::new());
-    }
-    let keys = requests
-        .iter()
-        .map(|request| {
-            crate::search::embedding::EmbeddingInput::decode(request.exact_request())
-                .map(crate::remote_inputs::Embedding::new)
-                .map_err(|error| {
-                    query::error::QueryError::execution(format!("embedding error: {error}"))
-                })
-        })
-        .collect::<query::error::Result<Vec<_>>>()?;
-    db.remote_inputs()
-        .embeddings()
-        .get_many(keys)
-        .await
-        .into_iter()
-        .map(|vector| {
-            let vector = vector.map_err(|error| {
-                query::error::QueryError::execution(format!("embedding error: {error}"))
-            })?;
-            serde_json::to_vec(&*vector)
-                .map(Arc::from)
-                .map_err(|error| query::error::QueryError::execution(error.to_string()))
         })
         .collect()
 }

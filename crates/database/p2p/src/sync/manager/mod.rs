@@ -20,6 +20,7 @@ pub(crate) mod links;
 pub(crate) mod log_throttle;
 pub(crate) mod pending;
 mod process;
+pub(crate) mod walk_stats;
 
 pub use config::{
     default_rate_limit_backoff, SyncConfig, DEFAULT_BROADCAST_PENDING_BYTES,
@@ -29,16 +30,16 @@ pub use config::{
     DEFAULT_PUSH_QUEUE_BYTE_CAPACITY, DEFAULT_PUSH_QUEUE_CAPACITY, DEFAULT_PUSH_SEND_TIMEOUT,
     DEFAULT_RATE_LIMIT_BACKOFF_SECS, DEFAULT_RATE_LIMIT_BURST, DEFAULT_RATE_LIMIT_RATE,
 };
-#[cfg(any(feature = "libp2p-transport", feature = "iroh-transport"))]
-pub(crate) use diagnostics::record_gossip_decode_failure_sample;
 pub use diagnostics::{
-    GossipDecodeFailureSample, GossipTransport, SyncDiagnostics, SyncDiagnosticsSnapshot,
+    record_gossip_decode_failure_sample, GossipDecodeFailureSample, SyncDiagnostics,
+    SyncDiagnosticsSnapshot,
 };
 pub use event_lanes::SyncEventReceiver;
 pub use events::{DagFetchPeerPermit, SyncEvent};
+pub use walk_stats::MissingLinkWalkSnapshot;
 // Coordinator dispatch helper (#1116 stage 2) needs to name this type in its
 // signature; the `pending` module itself stays private.
 pub(crate) use pending::PendingDag;
 pub(crate) use process::PendingDagLease;
 pub use process::SyncManager;
-pub(crate) use process::{BlockSyncCompletionTracker, FetchCompletion, RootedCarCompletionTracker};
+pub(crate) use process::{BlockSyncCompletionTracker, FetchCompletion};

@@ -79,7 +79,10 @@ pub use crate::search::{
     embed_text, hybrid_search_dense, require_query_success, DenseHybridSearchHit,
     DenseHybridSearchRequest, DenseHybridSearchResponse,
 };
-pub use access::dac::{DacPolicies, DacPolicyError};
+pub use access::dac::{
+    settle_owed_changes, DacPolicies, DacPolicyError, DocAcpError, DocRelationship,
+    DocumentRelationships, RelationshipChange, OWED_SETTLE_DEADLINE,
+};
 pub use access::kms::{
     DbBlockDocIDResolver, DbDocCollectionLookup, DbEncBlockStore, DbNodeAcpRead,
 };
@@ -91,14 +94,19 @@ pub use collection::acp::{
     warn_on_unsafe_policy_transition, AcpContext, PolicyTransitionCheck,
 };
 pub use collection::cache::CollectionCache;
+pub use collection::create_gate::{
+    create_gate, create_gate_of, CreateGate, CreateGateError, DerivedRelationship,
+};
 pub use collection::name::CollectionName;
 pub use collection::ops::{AddCollectionError, TruncateError};
 pub use collection::provider::DbCollectionProvider;
 pub use collection::retriever::{resolve_collection_from_doc_id, DocCollectionInfo};
 pub use collection::snapshot::CollectionSnapshot;
+pub use collection::EncryptedIndexError;
 #[allow(deprecated)]
 pub use collection::{collection_short_id, Collection, DbCollectionTruncator};
 pub use collection::{Cached, CollectionMap};
+pub use database::action::{ActionStartGate, ActionStartWait};
 pub use database::{DbOptions, EmbeddingClientConfig, DB, DEFAULT_MAX_TXN_RETRIES};
 pub use definition::loader::{
     get_collection_by_version_id, get_collection_version_ids, get_collections_by_collection_id,
@@ -124,6 +132,7 @@ pub use txn::registry::{
 };
 pub use txn::DbTxn;
 pub use view::ops::is_refreshable_view;
+pub use view::ViewError;
 pub use write::autocommit::AutoCommitMutator;
 pub use write::doc::DbDocMutator;
 

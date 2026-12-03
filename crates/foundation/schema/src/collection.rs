@@ -174,6 +174,15 @@ pub struct CollectionVersion {
     )]
     pub downsample_source: Option<QuerySource>,
 
+    /// How many commit heights of each document's history `@retention`
+    /// keeps when the collection's history is pruned.
+    #[serde(
+        rename = "RetentionMaxDepth",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub retention_max_depth: Option<u64>,
+
     /// Whether the collection history is tracked as a single verifiable entity
     #[serde(rename = "IsBranchable", default)]
     pub is_branchable: bool,
@@ -260,6 +269,7 @@ impl CollectionVersion {
             downsample_time_field: None,
             downsample_retention: None,
             downsample_source: None,
+            retention_max_depth: None,
             is_branchable: false,
             is_embedded_only: false,
             is_placeholder: false,
@@ -283,6 +293,35 @@ impl CollectionVersion {
     /// The `@chunk` settings of `field`, if it has any.
     pub fn chunked_field(&self, field: &str) -> Option<&ChunkedField> {
         self.chunked_fields.iter().find(|c| c.field_name == field)
+    }
+
+    /// The names of the chunk collections this collection's `@chunk` fields generate.
+    pub fn chunk_collection_names(&self) -> impl Iterator<Item = String> + '_ {
+        self.chunked_fields
+            .iter()
+            .map(|chunked| chunked.collection(&self.name))
+    }
+
+    /// The chunk collection among `candidates` holding embedding `field`, when this collection has none.
+    pub fn chunk_embedding<'a, I>(
+        &self,
+        field: &str,
+        candidates: I,
+    ) -> Option<&'a CollectionVersion>
+    where
+        I: IntoIterator<Item = &'a CollectionVersion>,
+    {
+        if self.field_by_name(field).is_some() {
+            return None;
+        }
+        candidates.into_iter().find(|chunks| {
+            chunks.chunk_of.as_ref().is_some_and(|source| {
+                source.collection == self.name && self.chunked_field(&source.field_name).is_some()
+            }) && chunks
+                .vector_embeddings
+                .iter()
+                .any(|embedding| embedding.field_name == field)
+        })
     }
 
     /// Set the previous version source (for migrations).
@@ -396,7 +435,23 @@ impl CollectionVersion {
         self.validate_relation_id_field_kinds()?;
         self.validate_policy()?;
         self.validate_downsample()?;
+        self.validate_retention()?;
         Ok(())
+    }
+
+    fn validate_retention(&self) -> Result<()> {
+        match self.retention_max_depth {
+            None => Ok(()),
+            Some(0) => Err(SchemaError::InvalidRetention(format!(
+                "maxDepth must be a positive integer. Collection: {}",
+                self.name
+            ))),
+            Some(_) if self.is_branchable => Err(SchemaError::InvalidRetention(format!(
+                "a branchable collection keeps its whole history. Collection: {}",
+                self.name
+            ))),
+            Some(_) => Ok(()),
+        }
     }
 
     fn validate_materialization(&self) -> Result<()> {
@@ -455,31 +510,6 @@ impl CollectionVersion {
     fn validate_policy(&self) -> Result<()> {
         if let Some(ref policy) = self.policy {
             policy.validate()?;
-            if let Some(name) = &policy.parent_field {
-                let field = self.field_by_name(name).ok_or_else(|| {
-                    SchemaError::InvalidPolicy(format!(
-                        "parent field '{name}' does not exist on '{}'",
-                        self.name
-                    ))
-                })?;
-                if !matches!(
-                    field.kind,
-                    FieldKind::Scalar(
-                        crate::ScalarKind::DocID
-                            | crate::ScalarKind::String
-                            | crate::ScalarKind::NillableString
-                    )
-                ) {
-                    return Err(SchemaError::InvalidPolicy(format!(
-                        "parent field '{name}' must contain a single document ID"
-                    )));
-                }
-                if field.crdt_type != crate::CType::LwwRegister {
-                    return Err(SchemaError::InvalidPolicy(format!(
-                        "parent field '{name}' must use a last-write-wins register"
-                    )));
-                }
-            }
         }
         Ok(())
     }

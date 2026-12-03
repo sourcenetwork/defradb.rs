@@ -177,7 +177,7 @@ impl WasmTransformStore {
     }
 
     /// Validate a WASM module file path to prevent path traversal.
-    fn validate_wasm_path(path_str: &str) -> Result<()> {
+    pub fn validate_wasm_path(path_str: &str) -> Result<()> {
         let path = Path::new(path_str);
 
         if !path.is_absolute() {

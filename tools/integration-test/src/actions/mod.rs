@@ -3,8 +3,10 @@ mod block;
 mod collection;
 mod dac;
 mod document;
+mod embedding;
 mod encrypted_index;
 mod expect;
+mod hub;
 mod index;
 mod lens;
 mod list_actions;
@@ -16,6 +18,7 @@ mod peer;
 mod query;
 mod replicator;
 pub mod shared;
+mod storage_stats;
 pub mod stream;
 mod txn;
 mod view;
@@ -26,7 +29,9 @@ pub use block::*;
 pub use collection::*;
 pub use dac::*;
 pub use document::*;
+pub use embedding::*;
 pub use encrypted_index::*;
+pub use hub::{CliHub, HubSignal, StartCliHub, StopCliHub};
 pub use index::*;
 pub use lens::*;
 pub use list_actions::ListActions;
@@ -37,7 +42,11 @@ pub use parallel::Parallel;
 pub use peer::*;
 pub use query::*;
 pub use replicator::*;
-pub use stream::{AllowStreamPeer, DenyStreamPeer, NewIrohNode, OpenStream, ReadKeptStream};
+pub use storage_stats::StorageStats;
+pub use stream::{
+    AllowStreamPeer, DenyStreamPeer, NewStreamNode, OpenStream, ReadKeptStream,
+    UnblockStreamHandlers,
+};
 pub use txn::*;
 pub use view::*;
 pub use wait::Wait;
@@ -115,11 +124,13 @@ client_actions! {
         AddDACActorRelationship,
         AddDACPolicy,
         AddDoc,
+        AddDocClientSigned,
         AddDocumentSubscription,
         AddLens,
         AddNACActorRelationship,
         AddReplicator,
         AddView,
+        ChangeNACSourcePermission,
         ConfigureMigration,
         ConnectPeers,
         DeleteCollection,
@@ -134,6 +145,7 @@ client_actions! {
         DeleteWithFilter,
         DisableNAC,
         DisconnectPeers,
+        ExplainNACSubject,
         ExportBackup,
         GetCollections,
         GetNACStatus,
@@ -151,6 +163,8 @@ client_actions! {
         OpenApiDocument,
         PatchCollection,
         PeerInfo,
+        PrintDump,
+        PruneHistory,
         PurgeDocs,
         ReEnableNAC,
         RefreshViews,
@@ -169,21 +183,33 @@ client_actions! {
         VerifyBlockSignature,
     ],
     shared: [
+        ParkedChunkReplay,
+        LensFile,
+        StartCliHub,
+        StopCliHub,
+        ArmCommitFault,
+        StorageStats,
         Connect,
         Parallel,
         AllowStreamPeer,
         DenyStreamPeer,
-        NewIrohNode,
+        NewStreamNode,
         OpenStream,
         ReadKeptStream,
+        UnblockStreamHandlers,
         Await,
         Benchmark,
         ClientSigningSession,
         Close,
+        CrashCommit,
+        EmbeddingModel,
         GetNodeIdentity,
         ListAllEncryptedIndexes,
         NewNode,
+        NodeVersion,
+        ObserveDocumentAccess,
         HoldCommit,
+        Kill,
         ReleaseCommit,
         SaveDocs,
         Restart,
@@ -192,6 +218,7 @@ client_actions! {
         SyncCounters,
         Wait,
         WaitForBlocks,
+        BlocksAbsent,
         WaitForIndexReady,
         WaitForPeersEvents,
         WaitForSESync,

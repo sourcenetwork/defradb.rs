@@ -108,12 +108,20 @@ pub struct CompositeMergeState {
     pub(crate) unique_conflicts: Vec<events::UniqueIndexConflictData>,
     /// The chunks this merge built for the merged text, published after commit.
     pub(crate) rebuilt_chunks: Vec<events::Update>,
+    /// A merged chunked parent and whether it is encrypted, for its chunks after the heads.
+    pub(crate) chunked_parent: Option<(Document, bool)>,
     /// The document before this composite's field merges, read only when the
     /// collection has an index.
     pub(crate) indexed_before: Option<Option<Document>>,
     /// A counter operation on another version was translated onto the active
     /// representation. Its value must be stored there, not migrated again.
     pub(crate) active_result: bool,
+}
+
+impl CompositeMergeState {
+    pub(super) fn is_encrypted(&self, block: &Block) -> bool {
+        block.encryption.is_some() || !self.linked_encryption_cids.is_empty()
+    }
 }
 
 pub(super) enum CompositeMergePreparation {
@@ -343,6 +351,21 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                                 });
                             }
                         }
+                        if let Some(preparation) = self
+                            .prepare_chunk_merge(
+                                super::chunk_signer::ChunkFrame {
+                                    cid,
+                                    block,
+                                    payload,
+                                    metadata,
+                                    doc_id,
+                                },
+                                collection.schema(),
+                            )
+                            .await?
+                        {
+                            return Ok(preparation);
+                        }
                     }
                 }
                 Judgement::Accept => {}
@@ -507,28 +530,20 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         collection_lookup: Option<Collection>,
         replica: ReplicaStep,
     ) -> std::result::Result<MergeOutcome, MergeError> {
-        let mut handler = self.with_merge_keys(block, Some(metadata)).await;
-        loop {
-            match handler
-                .process_composite_delta_keyed(
-                    cid,
-                    block,
-                    payload,
-                    metadata,
-                    from_collection,
-                    is_root,
-                    doc_id_str,
-                    collection_lookup.clone(),
-                    replica.clone(),
-                )
-                .await
-            {
-                Err(MergeError::NeedsRegistration(lookup)) => {
-                    handler.resolve_registration(*lookup).await?
-                }
-                result => return result,
-            }
-        }
+        self.with_merge_keys(block, Some(metadata))
+            .await
+            .process_composite_delta_keyed(
+                cid,
+                block,
+                payload,
+                metadata,
+                from_collection,
+                is_root,
+                doc_id_str,
+                collection_lookup,
+                replica,
+            )
+            .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -630,10 +645,19 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                     .await
                 {
                     Ok(Some(outcome)) => Ok(Some(outcome)),
-                    Ok(None) => self
-                        .update_heads(&headstore, &context, &mut state)
-                        .await
-                        .map(|()| None),
+                    Ok(None) => match self.update_heads(&headstore, &context, &mut state).await {
+                        Ok(()) => self
+                            .reconcile_chunks(
+                                &datastore,
+                                &systemstore,
+                                &headstore,
+                                &context,
+                                &mut state,
+                            )
+                            .await
+                            .map(|()| None),
+                        Err(e) => Err(e),
+                    },
                     Err(MergeError::UniqueConstraintViolation(reason)) => {
                         Ok(Some(MergeOutcome::rejected(reason)))
                     }
@@ -649,7 +673,14 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         match process_result {
             Ok(Some(outcome)) => {
                 txn.force_discard()?;
-                if outcome.is_terminal_skip() && !from_collection {
+                let applied_skip = matches!(
+                    &outcome,
+                    MergeOutcome::Skipped {
+                        reason,
+                        terminal: true,
+                    } if MergeOutcome::skip_reason_is_applied(reason)
+                );
+                if applied_skip && !from_collection {
                     if let Some(bus) = self.db.event_bus() {
                         let merge_complete = MergeCompleteData {
                             doc_id: doc_id_str.to_string(),
@@ -754,9 +785,15 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                         .filter(|collection| !self.is_governed(collection.schema())),
                     self.composite_merge_hook(),
                 ) {
-                    if let Some(action) =
-                        hook.post_commit_action(doc_id_str, collection.schema(), metadata)
-                    {
+                    let relationships = self
+                        .merged_relationships(collection.schema(), &state.field_values)
+                        .await;
+                    if let Some(action) = hook.post_commit_action(
+                        doc_id_str,
+                        collection.schema(),
+                        metadata,
+                        relationships,
+                    ) {
                         if let Err(e) = action.run().await {
                             tracing::warn!(
                                 cid = %cid,
@@ -1105,7 +1142,14 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
 
         let result = match process_result {
             Ok(Some(outcome)) => {
-                if outcome.is_terminal_skip() && !from_collection {
+                let applied_skip = matches!(
+                    &outcome,
+                    MergeOutcome::Skipped {
+                        reason,
+                        terminal: true,
+                    } if MergeOutcome::skip_reason_is_applied(reason)
+                );
+                if applied_skip && !from_collection {
                     let merge_complete = MergeCompleteData {
                         doc_id: doc_id_str.to_string(),
                         subject_doc_id: None,
@@ -1124,6 +1168,8 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             }
             Ok(None) => {
                 self.update_heads(headstore, &context, &mut state).await?;
+                self.reconcile_chunks(datastore, systemstore, headstore, &context, &mut state)
+                    .await?;
                 self.record_block_ownership(
                     systemstore,
                     doc_id_str,
@@ -1150,9 +1196,15 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                         .filter(|collection| !self.is_governed(collection.schema())),
                     self.composite_merge_hook(),
                 ) {
-                    if let Some(action) =
-                        hook.post_commit_action(doc_id_str, collection.schema(), metadata)
-                    {
+                    let relationships = self
+                        .merged_relationships(collection.schema(), &state.field_values)
+                        .await;
+                    if let Some(action) = hook.post_commit_action(
+                        doc_id_str,
+                        collection.schema(),
+                        metadata,
+                        relationships,
+                    ) {
                         pending_post_commit_actions.push(PendingPostCommitAction { action });
                     }
                 }

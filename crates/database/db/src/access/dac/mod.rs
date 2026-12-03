@@ -1,7 +1,9 @@
 //! DAC policies: adding one (Go's `AddDACPolicy`), reading them, and checking
-//! a collection's policy against them. One entry point per operation, which
-//! every edge calls.
+//! a collection's policy against them; and the document actor relationships
+//! those policies define. One entry point per operation, which every edge
+//! calls.
 
+mod client;
 mod error;
 mod policies;
 
@@ -15,6 +17,10 @@ use storage::corekv::Store;
 
 use crate::database::DB;
 
+pub use client::{
+    settle_owed_changes, DocAcpError, DocRelationship, DocumentRelationships, RelationshipChange,
+    OWED_SETTLE_DEADLINE,
+};
 pub use error::DacPolicyError;
 pub use policies::DacPolicies;
 
@@ -208,31 +214,6 @@ where
             .certified_assignments(query)
             .await
             .map_err(DacPolicyError::Assignments)
-    }
-
-    /// Validate the collection's parent field against the resource's registration rule.
-    pub async fn validate_collection_policy(
-        &self,
-        policy: &schema::PolicyDescription,
-    ) -> Result<(), DacPolicyError> {
-        let stored = self
-            .dac_policies()
-            .ok_or(DacPolicyError::AcpNotAvailable)?
-            .get(&policy.id)
-            .await?;
-        acp::validate_resource_interface(&policy.id, &policy.resource_name, stored.as_ref())
-            .map_err(DacPolicyError::ResourceInterface)?;
-        let gated = stored
-            .as_ref()
-            .and_then(|p| p.get_resource(&policy.resource_name))
-            .is_some_and(|r| r.create.is_some());
-        if gated != policy.parent_field.is_some() {
-            return Err(DacPolicyError::ResourceInterface(format!(
-                "parentField must be supplied exactly when resource '{}' declares a create rule",
-                policy.resource_name
-            )));
-        }
-        Ok(())
     }
 
     /// Whether resource `resource_name` of policy `policy_id` can guard a

@@ -17,19 +17,17 @@ fn actor(did: &str) -> RequestContext {
 
 async fn fixture() -> (Node, String) {
     let node = Node::builder().build().await.unwrap();
-    let owner_context = actor(OWNER);
     let policy = node
-        .add_dac_policy_as(&owner_context, POLICY)
+        .with_identity(identity::Did::new(OWNER).unwrap())
+        .add_dac_policy(POLICY, None)
         .await
         .unwrap();
-    node.add_collection(
-        &owner_context,
-        &format!(
+    node.with_identity(identity::Did::new(OWNER).unwrap())
+        .add_collection(&format!(
             "type Record @policy(id: \"{policy}\", resource: \"rows\") {{ pending: Boolean }}"
-        ),
-    )
-    .await
-    .unwrap();
+        ))
+        .await
+        .unwrap();
     let result = node
         .execute_request(
             query::QueryRequest::new("mutation { add_Record(input: {pending: true}) { _docID } }")
@@ -65,7 +63,8 @@ fn relationship_grant_and_revoke_obey_commit_and_discard() {
             .clone()
             .with_txn(Some(handle.as_str().parse().unwrap()));
         assert!(!node
-            .add_dac_actor_relationship_as(&tx, "Record", &doc, "reader", READER)
+            .core()
+            .add_dac_actor_relationship(&tx, "Record", &doc, "reader", READER)
             .await
             .unwrap());
         assert_eq!(visible(&node).await, 0);
@@ -79,7 +78,8 @@ fn relationship_grant_and_revoke_obey_commit_and_discard() {
         let tx = context
             .clone()
             .with_txn(Some(handle.as_str().parse().unwrap()));
-        node.add_dac_actor_relationship_as(&tx, "Record", &doc, "reader", READER)
+        node.core()
+            .add_dac_actor_relationship(&tx, "Record", &doc, "reader", READER)
             .await
             .unwrap();
         assert_eq!(visible(&node).await, 0);
@@ -94,7 +94,8 @@ fn relationship_grant_and_revoke_obey_commit_and_discard() {
             .clone()
             .with_txn(Some(handle.as_str().parse().unwrap()));
         assert!(node
-            .delete_dac_actor_relationship_as(&tx, "Record", &doc, "reader", READER)
+            .core()
+            .delete_dac_actor_relationship(&tx, "Record", &doc, "reader", READER)
             .await
             .unwrap());
         assert_eq!(visible(&node).await, 1);
@@ -121,17 +122,17 @@ fn stale_marker_cannot_restore_revoked_relationship() {
         let request = query::QueryRequest::new(mutation.clone())
             .with_identity(Some(Did::new(OWNER).unwrap()))
             .with_context(context.clone());
-        let result = node.execute_request_in_txn(request, &handle).await;
+        let result = node.with_transaction(handle.parse::<defra_core::TxnId>().unwrap()).execute_request(request).await;
         assert!(!result.has_errors(), "{:?}", result.errors);
         assert_eq!(result.data.unwrap()["update_Record"].as_array().unwrap().len(), 1);
-        node.add_dac_actor_relationship_as(&tx, "Record", &doc, "reader", READER).await.unwrap();
+        node.core().add_dac_actor_relationship(&tx, "Record", &doc, "reader", READER).await.unwrap();
 
         let other = node.execute_request(
             query::QueryRequest::new(mutation).with_identity(Some(Did::new(OWNER).unwrap()))
         ).await;
         assert!(!other.has_errors(), "{:?}", other.errors);
-        node.add_dac_actor_relationship(OWNER, "Record", &doc, "reader", READER).await.unwrap();
-        node.delete_dac_actor_relationship(OWNER, "Record", &doc, "reader", READER).await.unwrap();
+        node.with_identity(identity::Did::new(OWNER).unwrap()).add_dac_actor_relationship("Record", &doc, "reader", READER).await.unwrap();
+        node.with_identity(identity::Did::new(OWNER).unwrap()).delete_dac_actor_relationship("Record", &doc, "reader", READER).await.unwrap();
         assert!(node.runner().commit_txn_as(&context, &handle).await.is_err());
         assert_eq!(visible(&node).await, 0);
         node.shutdown().await.unwrap();
@@ -146,7 +147,8 @@ fn wrong_actor_and_readonly_transactions_cannot_mutate_relationships() {
         let handle = node.runner().begin_txn_as(&owner, false).await.unwrap();
         let wrong = actor(READER).with_txn(Some(handle.as_str().parse().unwrap()));
         assert!(node
-            .add_dac_actor_relationship_as(&wrong, "Record", &doc, "reader", READER)
+            .core()
+            .add_dac_actor_relationship(&wrong, "Record", &doc, "reader", READER)
             .await
             .is_err());
         node.runner().discard_txn_as(&owner, &handle).await.unwrap();
@@ -155,7 +157,8 @@ fn wrong_actor_and_readonly_transactions_cannot_mutate_relationships() {
             .clone()
             .with_txn(Some(handle.as_str().parse().unwrap()));
         assert!(node
-            .add_dac_actor_relationship_as(&readonly, "Record", &doc, "reader", READER)
+            .core()
+            .add_dac_actor_relationship(&readonly, "Record", &doc, "reader", READER)
             .await
             .is_err());
         node.runner().discard_txn_as(&owner, &handle).await.unwrap();
@@ -173,11 +176,9 @@ fn unbound_document_authorization_fails_without_writing() {
             acp::MemoryAcpStore::new(),
         )));
         let ops = super::acp_ops::DbAcpOps::new(
-            node.database.clone(),
+            node.database().clone(),
             node.txn_registry.clone(),
             unbound,
-            node.event_bus.clone(),
-            node.runner.clone(),
         );
         let owner = actor(OWNER);
         let handle = node.runner().begin_txn_as(&owner, false).await.unwrap();
@@ -218,6 +219,14 @@ fn revoking_node_relationship_authority_conflicts_with_pending_grant() {
                 )
                 .await
                 .map_err(crate::Error::NacInit)?;
+            manager
+                .add_permission_grant(
+                    &nac_owner_copy,
+                    &writer_copy,
+                    acp::NodePermission::CollectionGet,
+                )
+                .await
+                .map_err(crate::Error::NacInit)?;
             // The reader whose view the test checks reads documents.
             manager
                 .add_permission_grant(
@@ -236,7 +245,8 @@ fn revoking_node_relationship_authority_conflicts_with_pending_grant() {
         let tx = owner
             .clone()
             .with_txn(Some(handle.as_str().parse().unwrap()));
-        node.add_dac_actor_relationship_as(&tx, "Record", &doc, "reader", READER)
+        node.core()
+            .add_dac_actor_relationship(&tx, "Record", &doc, "reader", READER)
             .await
             .unwrap();
         node.on_acp(move || async move {
@@ -255,25 +265,71 @@ fn revoking_node_relationship_authority_conflicts_with_pending_grant() {
 }
 
 #[test]
+fn a_transaction_checks_get_collection_as_the_autocommit_route_does() {
+    workers::block_on(async {
+        let (node, doc) = fixture().await;
+        let nac = node.nac_manager().clone();
+        let nac_owner = Did::new(NAC_OWNER).unwrap();
+        let writer = Did::new(OWNER).unwrap();
+        node.on_acp(move || async move {
+            nac.enable(&nac_owner)
+                .await
+                .map_err(crate::Error::NacInit)?;
+            nac.add_permission_grant(&nac_owner, &writer, acp::NodePermission::DacRelationAdd)
+                .await
+                .map_err(crate::Error::NacInit)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+        let owner = actor(OWNER);
+        let autocommit = node
+            .with_identity(Did::new(OWNER).unwrap())
+            .add_dac_actor_relationship("Record", &doc, "reader", READER)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            autocommit.contains("Permission: get-collection"),
+            "autocommit refused for another reason: {autocommit}"
+        );
+
+        let handle = node.runner().begin_txn_as(&owner, false).await.unwrap();
+        let tx = owner
+            .clone()
+            .with_txn(Some(handle.as_str().parse().unwrap()));
+        let in_txn = node
+            .core()
+            .add_dac_actor_relationship(&tx, "Record", &doc, "reader", READER)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(in_txn, autocommit);
+        node.runner().discard_txn_as(&owner, &handle).await.unwrap();
+        node.shutdown().await.unwrap();
+    })
+    .unwrap();
+}
+
+#[test]
 fn revoking_a_manager_conflicts_with_its_pending_relationship_grant() {
     workers::block_on(async {
         let node = Node::builder().build().await.unwrap();
-        let owner_context = actor(OWNER);
-        let policy = node.add_dac_policy_as(&owner_context,
-            "name: Rows\nresources:\n  - name: rows\n    relations:\n      - name: reader\n      - name: manager\n        manages: [reader]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n").await.unwrap();
-        node.add_collection(&owner_context, &format!("type Record @policy(id: \"{policy}\", resource: \"rows\") {{ pending: Boolean }}")).await.unwrap();
+        let policy = node.with_identity(identity::Did::new(OWNER).unwrap()).add_dac_policy("name: Rows\nresources:\n  - name: rows\n    relations:\n      - name: reader\n      - name: manager\n        manages: [reader]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n", None).await.unwrap();
+        node.with_identity(identity::Did::new(OWNER).unwrap()).add_collection(&format!("type Record @policy(id: \"{policy}\", resource: \"rows\") {{ pending: Boolean }}")).await.unwrap();
         let result = node.execute_request(
             query::QueryRequest::new("mutation { add_Record(input: {pending: true}) { _docID } }")
                 .with_identity(Some(Did::new(OWNER).unwrap()))
         ).await;
         assert!(!result.has_errors(), "{:?}", result.errors);
         let doc = result.data.unwrap()["add_Record"][0]["_docID"].as_str().unwrap().to_owned();
-        node.add_dac_actor_relationship(OWNER, "Record", &doc, "manager", READER).await.unwrap();
+        node.with_identity(identity::Did::new(OWNER).unwrap()).add_dac_actor_relationship("Record", &doc, "manager", READER).await.unwrap();
         let manager = actor(READER);
         let handle = node.runner().begin_txn_as(&manager, false).await.unwrap();
         let tx = manager.clone().with_txn(Some(handle.as_str().parse().unwrap()));
-        node.add_dac_actor_relationship_as(&tx, "Record", &doc, "reader", READER).await.unwrap();
-        node.delete_dac_actor_relationship(OWNER, "Record", &doc, "manager", READER).await.unwrap();
+        node.core().add_dac_actor_relationship(&tx, "Record", &doc, "reader", READER).await.unwrap();
+        node.with_identity(identity::Did::new(OWNER).unwrap()).delete_dac_actor_relationship("Record", &doc, "manager", READER).await.unwrap();
         assert!(node.runner().commit_txn_as(&manager, &handle).await.is_err());
         assert_eq!(visible(&node).await, 0);
         node.shutdown().await.unwrap();
@@ -290,11 +346,13 @@ fn failed_relationship_statement_does_not_leak_its_writes_or_events() {
         let tx = owner
             .clone()
             .with_txn(Some(handle.as_str().parse().unwrap()));
-        node.add_dac_actor_relationship_as(&tx, "Record", &doc, "reader", READER)
+        node.core()
+            .add_dac_actor_relationship(&tx, "Record", &doc, "reader", READER)
             .await
             .unwrap();
         assert!(node
-            .add_dac_actor_relationship_as(&tx, "Record", &doc, "missing", READER)
+            .core()
+            .add_dac_actor_relationship(&tx, "Record", &doc, "missing", READER)
             .await
             .is_err());
         assert!(updates.try_recv().is_err());
@@ -398,7 +456,8 @@ fn transaction_admission_matches_executed_lean_model() {
                 .with_txn(Some(handle.as_str().parse().unwrap()))
                 .with_authorization_expiration(expired.then_some(0));
             let accepted = node
-                .add_dac_actor_relationship_as(&tx, "Record", &doc, "reader", READER)
+                .core()
+                .add_dac_actor_relationship(&tx, "Record", &doc, "reader", READER)
                 .await
                 .is_ok();
             results.push(json!({
@@ -422,11 +481,9 @@ fn transaction_admission_matches_executed_lean_model() {
         )));
         let unbound_stages_owed = acp::DocumentACP::stages_relationship_changes(&*unbound);
         let ops = super::acp_ops::DbAcpOps::new(
-            node.database.clone(),
+            node.database().clone(),
             node.txn_registry.clone(),
             unbound,
-            node.event_bus.clone(),
-            node.runner.clone(),
         );
         let handle = node.runner().begin_txn_as(&owner, false).await.unwrap();
         let tx = owner
@@ -478,23 +535,27 @@ fn an_observation_in_a_transaction_sees_its_own_relationship_changes() {
     workers::block_on(async {
         let (node, doc) = fixture().await;
         let context = actor(OWNER);
-        node.add_dac_actor_relationship_as(&context, "Record", &doc, "reader", READER)
+        node.with_identity(identity::Did::new(OWNER).unwrap())
+            .add_dac_actor_relationship("Record", &doc, "reader", READER)
             .await
             .unwrap();
         let handle = node.runner().begin_txn_as(&context, false).await.unwrap();
         let tx = context
             .clone()
             .with_txn(Some(handle.as_str().parse().unwrap()));
-        node.delete_dac_actor_relationship_as(&tx, "Record", &doc, "reader", READER)
+        node.core()
+            .delete_dac_actor_relationship(&tx, "Record", &doc, "reader", READER)
             .await
             .unwrap();
 
         assert!(!node
-            .observe_dac_actor_relationship_as(&tx, "Record", &doc, "reader", READER)
+            .core()
+            .observe_dac_actor_relationship(&tx, "Record", &doc, "reader", READER)
             .await
             .unwrap());
         assert!(node
-            .observe_dac_actor_relationship_as(&context, "Record", &doc, "reader", READER)
+            .with_identity(identity::Did::new(OWNER).unwrap())
+            .observe_dac_actor_relationship("Record", &doc, "reader", READER)
             .await
             .unwrap());
         node.runner()
@@ -502,7 +563,8 @@ fn an_observation_in_a_transaction_sees_its_own_relationship_changes() {
             .await
             .unwrap();
         assert!(!node
-            .observe_dac_actor_relationship_as(&context, "Record", &doc, "reader", READER)
+            .with_identity(identity::Did::new(OWNER).unwrap())
+            .observe_dac_actor_relationship("Record", &doc, "reader", READER)
             .await
             .unwrap());
     })
@@ -600,4 +662,58 @@ fn owed_staging_cases() -> Vec<serde_json::Value> {
         results
     })
     .unwrap()
+}
+
+#[test]
+fn relationship_observation_uses_the_named_transactions_schema() {
+    workers::block_on(async {
+        let node = Node::builder().build().await.unwrap();
+        let owner = Did::new(OWNER).unwrap();
+        let caller = node.with_identity(owner.clone());
+        let policy = caller.add_dac_policy(POLICY, None).await.unwrap();
+        let context = actor(OWNER);
+        let handle = node.runner().begin_txn_as(&context, true).await.unwrap();
+        let tx = context
+            .clone()
+            .with_txn(Some(handle.as_str().parse().unwrap()));
+
+        caller
+            .add_collection(&format!(
+                "type Record @policy(id: \"{policy}\", resource: \"rows\") {{ pending: Boolean }}"
+            ))
+            .await
+            .unwrap();
+        let created = node
+            .execute_request(
+                query::QueryRequest::new(
+                    "mutation { add_Record(input: {pending: true}) { _docID } }",
+                )
+                .with_identity(Some(owner)),
+            )
+            .await;
+        assert!(!created.has_errors(), "{:?}", created.errors);
+        let data = created.data.unwrap();
+        let doc = data["add_Record"][0]["_docID"].as_str().unwrap();
+        caller
+            .add_dac_actor_relationship("Record", doc, "reader", READER)
+            .await
+            .unwrap();
+        assert!(caller
+            .observe_dac_actor_relationship("Record", doc, "reader", READER)
+            .await
+            .unwrap());
+
+        let refused = node
+            .core()
+            .observe_dac_actor_relationship(&tx, "Record", doc, "reader", READER)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.to_string(), "collection 'Record' does not exist");
+        node.runner()
+            .discard_txn_as(&context, &handle)
+            .await
+            .unwrap();
+        node.shutdown().await.unwrap();
+    })
+    .unwrap();
 }

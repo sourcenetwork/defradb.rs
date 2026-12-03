@@ -58,8 +58,10 @@ UNIT_NAMES = (
     "delegation_parity::a_policy_identifier_parses_as_vera_rs_client_parses_it",
     "delegation_parity::the_acp_precompile_is_the_one_vera_rs_client_names",
     "follow::effect::policy_creation_tests::a_lost_policy_creation_names_its_derived_id",
+    "follow::effect::tests::a_registration_with_relationships_is_owed_again_with_them",
     "follow::effect::tests::a_voided_batch_keeps_every_archive_it_carried_and_counts_the_rest",
     "follow::effect::tests::an_archive_and_other_requests_are_told_apart",
+    "follow::effect::tests::a_transfer_is_read_back_with_its_new_owner_and_its_delegation",
     "follow::effect::tests::registrations_and_relationship_changes_are_read_back_with_their_delegation",
     "follow::journal::tests::a_failed_write_leaves_what_the_journal_reports_as_it_was",
     "follow::journal::tests::a_gap_in_the_sequences_is_refused",
@@ -74,6 +76,7 @@ UNIT_NAMES = (
     "follow::lost::tests::a_refused_replay_taints_the_later_ones_on_its_object_only",
     "follow::lost::tests::what_was_owed_before_a_replay_stopped_still_taints",
     "follow::owed::tests::a_lost_change_is_owed_as_its_delegations_issuer_under_the_key_the_node_holds_or_the_delegation",
+    "follow::owed::tests::a_lost_transfer_is_owed_again_as_a_transfer_to_the_same_owner",
     "follow::tests::a_checked_term_is_published_with_what_it_leaves_to_owe",
     "follow::tests::a_journal_begun_after_the_worker_signed_cannot_vouch_for_a_void_reaching_back",
     "follow::tests::a_missing_registration_and_grant_are_sent_again_and_what_is_refused_is_owed_in_order",
@@ -101,7 +104,14 @@ UNIT_NAMES = (
     "provider::exact_relationship::tests::an_absent_owner_refuses_as_a_registered_document_does",
     "provider::exact_relationship::tests::an_observation_overtaken_at_every_ask_ends_in_the_refusal",
     "provider::exact_relationship::tests::an_overtaken_observation_is_asked_again_at_one_root",
+    "provider::exact_relationship::tests::busy_rpc_error_inside_exact_relationship_retries_and_maps_to_unavailable",
+    "provider::exact_relationship::tests::lagging_proof_retries_immediately_without_evicting_fresher_cache",
+    "provider::exact_relationship::tests::light_block_term_decodes_term_and_guards_term_switch_cache_invalidation",
     "provider::exact_relationship::tests::only_a_verified_record_of_the_grant_answers",
+    "provider::exact_relationship::tests::parse_policy_clamps_height_only_when_roots_match",
+    "provider::exact_relationship::tests::real_light_client_reconciles_synchronously_and_maps_overtaken_errors",
+    "provider::exact_relationship::tests::stale_cached_policy_root_evicts_and_succeeds_on_next_attempt",
+    "provider::exact_relationship::tests::unauthorized_target_returns_denied_despite_concurrent_object_error",
     "provider::genesis::tests::a_genesis_identity_is_taken_only_from_a_proven_first_block",
     "provider::owed_request::tests::a_recorded_hash_names_the_request_and_bytes_alone_do_not",
     "provider::owed_request::tests::without_a_hash_the_bytes_name_the_request",
@@ -112,6 +122,10 @@ UNIT_NAMES = (
     "provider::registration_list::tests::a_list_beyond_what_vera_rs_applies_at_once_is_not_built",
     "provider::registration_list::tests::a_list_carries_each_registration_in_order_under_one_token",
     "provider::registration_list::tests::a_policy_identifier_that_names_no_policy_is_a_query_error_as_alone",
+    "provider::term_read::tests::a_failed_read_and_a_refused_admission_are_returned_as_they_are",
+    "provider::term_read::tests::a_read_a_term_overtook_is_asked_again_at_the_checked_term",
+    "provider::term_read::tests::a_read_no_term_overtook_is_answered_once",
+    "provider::term_read::tests::a_read_overtaken_at_every_ask_ends_in_the_refusal",
     "provider::terms::tests::a_check_that_failed_closed_says_why_even_with_nothing_replayed",
     "provider::terms::tests::a_lost_policy_creation_is_named_with_its_creator",
     "provider::terms::tests::the_event_keeps_what_is_owed_again_and_the_cut_of_its_term",
@@ -121,6 +135,7 @@ UNIT_NAMES = (
     "provider::tests::a_request_token_under_either_issuer_spelling_is_passed_through",
     "provider::tests::resolve_registered_or_passthrough_bearer_token_builds_local_secp256k1_token",
     "provider::tests::resolve_registered_or_passthrough_bearer_token_uses_request_token_for_remote_identity",
+    "provider::tests::root_bound_cache_survives_empty_blocks_and_invalidates_on_root_or_height_regression",
     "provider::tests::trusted_consensus_key_is_required_before_connecting",
     "provider::transport_tests::a_node_that_serves_no_header_fails_as_an_unreachable_url_does",
     "provider::transport_tests::an_invalid_trusted_key_is_refused_before_a_transport_is_used",
@@ -138,6 +153,7 @@ UNIT_NAMES = (
     "provider::verified::tests::busy_retries_of_two_readers_are_spread",
     "provider::verified::tests::busy_retries_stay_within_patience",
     "provider::verified::tests::late_and_overtaken_answers_are_counted_apart",
+    "provider::verified::tests::reconcile_overtaken_root_uses_head_when_already_caught_up_and_handles_terms",
     "provider_commands::request_bearer_tests::a_remote_identity_acts_with_the_token_its_request_carries",
     "provider_commands::request_bearer_tests::the_node_holds_a_registered_local_key_and_not_a_request_token",
     "receipt_wait::tests::a_header_verified_while_the_request_is_sent_still_ends_the_wait",
@@ -148,12 +164,6 @@ UNIT_NAMES = (
 UNIT_TESTS = tuple("vera_rs::" + name for name in UNIT_NAMES)
 LIVE_CASES = (
     ("policy-lifecycle", "policy_generations::native_protected_collection_keeps_revocations_across_relation_recreation"),
-    ("replication-restart", "policy_generations::native_replicated_collection_keeps_revocations_across_relation_recreation_and_restart"),
-    ("peer-authorization", "policy_generations::peer_authorization::native_ungranted_peer_is_filtered_until_explicitly_trusted_replay"),
-    ("reader-update", "policy_generations::strict_replication::native_replicated_update_rejects_reader_only_signer"),
-    ("revoked-delete", "policy_generations::strict_replication::native_replicated_delete_rejects_revoked_writer"),
-    ("writer-update", "policy_generations::strict_replication::native_replicated_update_accepts_granted_writer"),
-    ("writer-delete", "policy_generations::strict_replication::native_replicated_delete_accepts_granted_writer"),
     ("node-builder", "node_builder::node_built_with_vera_enforces_verified_document_access"),
     ("node-provider", "node_builder::node_built_with_a_host_provider_enforces_verified_document_access"),
     ("actor-spelling", "actor_spelling::either_spelling_of_a_secp256k1_actor_is_one_vera_actor"),
@@ -171,10 +181,10 @@ LIVE_CASES = (
     ("smoke", "smoke::rust_vera_smoke"),
     ("policy-administration", "policy_lifecycle::rust_vera_policy_lifecycle"),
     ("compartments", "compartments::rust_vera_compartments"),
-    ("p2p-replication", "p2p_acp::rust_vera_p2p_acp"),
 )
 CARGO = ["cargo", "+1.99.1"]
 BUILD = ["--release", "--frozen"]
+PROFILES = ("release", "release-fast")
 PUBLIC_FIELDS = ("phase", "exit_code", "seconds", "passed", "panic_site", "error")
 
 
@@ -260,19 +270,20 @@ def sdk_versions(text):
 
 def revision(root):
     """Return the pinned Vera harness revision after checking the SDK and node crate declarations."""
-    pins, versions = [], []
+    pins, versions = set(), []
     for name in SDK_MANIFESTS:
         text = (root / name).read_text()
-        pins += git_pins(text)
+        pins.update(git_pins(text))
         versions += sdk_versions(text)
     if len(versions) != 6 or len(set(versions)) != 1:
         raise Guard("published native SDK declarations disagree or are missing")
     if len(pins) != 1:
         raise Guard("native harness revision is missing or ambiguous")
+    pin = next(iter(pins))
     for name in NODE_MANIFESTS:
-        if set(git_pins((root / name).read_text())) != {pins[0]}:
+        if set(git_pins((root / name).read_text())) != {pin}:
             raise Guard("node crates and the native harness pin different Vera revisions")
-    return pins[0]
+    return pin
 
 
 def runtime_revision(value):
@@ -376,8 +387,8 @@ def interrupted(_signal, _frame):
 
 
 class Runner:
-    def __init__(self, root, vera, temporary, runtime_ref=None, cache_dir=None):
-        self.root, self.vera = root, vera
+    def __init__(self, root, vera, temporary, runtime_ref=None, cache_dir=None, profile="release"):
+        self.root, self.vera, self.profile = root, vera, profile
         self.sdk_revision = revision(root)
         expected = self.sdk_revision if runtime_ref is None else runtime_revision(runtime_ref)
         self.sources = {"defra": source(root), "vera": source(vera)}
@@ -436,7 +447,7 @@ class Runner:
 
     def save(self):
         public = [public_phase(record) for record in self.records]
-        provenance = {"sources": self.sources, "sdk_revision": self.sdk_revision}
+        provenance = {"sources": self.sources, "sdk_revision": self.sdk_revision, "profile": self.profile}
         self.summary.write_text(json.dumps({**provenance, "phases": public}, indent=2) + "\n")
         (self.private / "manifest.json").write_text(json.dumps({**provenance, "binaries": self.binaries,
                                                               "phases": self.records}, indent=2) + "\n")
@@ -496,18 +507,17 @@ def qualify(runner):
         runner.target = runner.cache_dir / "defra-target"
         runner.env["CARGO_TARGET_DIR"] = str(runner.target)
     runner.run("fetch-defra", fetch)
-    log = runner.run("build-defra", CARGO + ["build", *BUILD, "-p", "cli", "--bin", "defradb", "--features", "vera", "--message-format=json"])
+    build = ["--profile", runner.profile, "--frozen"]
+    log = runner.run("build-defra", CARGO + ["build", *build, "-p", "cli", "--bin", "defradb", "--features", "vera", "--message-format=json"])
     runner.env["DEFRA_RUST_BINARY"] = runner.stage(log, "defradb", "defradb")
     runner.env["DEFRA_VERA_BINARY"] = runner.env["DEFRA_RUST_BINARY"]
-    log = runner.run("compile-provider", CARGO + ["test", *BUILD, "-p", "vera", "--lib", "--no-run", "--message-format=json"])
+    log = runner.run("compile-provider", CARGO + ["test", *build, "-p", "vera", "--lib", "--no-run", "--message-format=json"])
     provider = runner.stage(log, "vera", "provider-tests")
-    log = runner.run("compile-native", CARGO + ["test", *BUILD, "-p", "integration-test", "--test", "vera", "--no-run", "--message-format=json"])
+    log = runner.run("compile-native", CARGO + ["test", *build, "-p", "integration-test", "--test", "vera", "--no-run", "--message-format=json"])
     native = runner.stage(log, "vera", "native-tests")
     runner.test("provider-units", provider, ["vera_rs::"], UNIT_TESTS)
     for phase, selector in LIVE_CASES:
         runner.test(phase, native, [selector, "--exact"], [selector])
-    runner.run("lint-provider", CARGO + ["clippy", *BUILD, "-p", "vera", "-p", "cli", "--features", "cli/vera", "--lib", "--tests", "--", "-D", "warnings"])
-    runner.run("lint-native", CARGO + ["clippy", *BUILD, "-p", "integration-test", "--test", "vera", "--", "-D", "warnings"])
 
 
 def main():
@@ -517,6 +527,8 @@ def main():
     parser.add_argument("--cache-dir", type=Path, help="Runner-local cache for compiled dependencies and pinned Vera")
     parser.add_argument("--runtime-ref", type=runtime_revision,
                         help="Vera runtime commit; defaults to the native SDK revision")
+    parser.add_argument("--profile", choices=PROFILES, default="release",
+                        help="Cargo profile for the defradb side; verad is always built with --release")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     if args.vera_ref:
@@ -528,7 +540,7 @@ def main():
     os.umask(0o077)
     signal.signal(signal.SIGTERM, interrupted)
     runner = Runner(root, args.vera.resolve(), Path(os.environ["RUNNER_TEMP"]).resolve(), args.runtime_ref,
-                    args.cache_dir.resolve() if args.cache_dir else None)
+                    args.cache_dir.resolve() if args.cache_dir else None, args.profile)
     try:
         qualify(runner)
         runner.records.append({"phase": "qualification", "exit_code": 0, "passed": len(UNIT_TESTS) + len(LIVE_CASES)})

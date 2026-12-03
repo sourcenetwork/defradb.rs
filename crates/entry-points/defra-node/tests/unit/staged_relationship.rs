@@ -32,13 +32,20 @@ where
     HopscotchMap::with_hasher(rapidhash::fast::RandomState::default())
 }
 
+#[derive(Default)]
+struct ObservationHold {
+    started: regolith::sync::Event,
+    released: regolith::sync::Event,
+}
+
 /// A remote provider kept in memory. It holds [`OWNER`]'s key and those in
 /// `keys`, takes a token `delegation:<did>` as that DID's delegation and a
-/// token `request:<did>|<command>` ([`request_token`]) as that DID's
-/// delegation bound to one command, lets only an object's owner change its
-/// relationships, and rejects any other change with a receipt. It proves
-/// its decisions, as vera.rs does: only an owner or a `writer` updates or
-/// deletes an object, and a `reader` also holds every other permission.
+/// token `request:<did>|<command>` with an optional `|<tag>`
+/// ([`request_token`]) as that DID's delegation bound to one command, lets only
+/// an object's owner change its relationships, and rejects any other change
+/// with a receipt. It proves its decisions, as vera.rs does: only an owner or a
+/// `writer` updates or deletes an object, and a `reader` also holds every other
+/// permission.
 pub(super) struct Remote {
     policies: Map<String, String>,
     pub(super) owners: Map<String, String>,
@@ -48,6 +55,8 @@ pub(super) struct Remote {
     pub(super) keys: Map<String, ()>,
     /// Every delegation bound to one request has expired.
     pub(super) lapsed: AtomicBool,
+    /// Expired request-bound delegations, keyed by the full token.
+    pub(super) expired_requests: Map<String, ()>,
     /// How many access decisions the provider was asked to record.
     pub(super) decisions: std::sync::atomic::AtomicU64,
     pub(super) down: AtomicBool,
@@ -65,6 +74,7 @@ pub(super) struct Remote {
     /// fails as not delivered.
     stalled: AtomicBool,
     released: regolith::sync::Event,
+    observation_hold: Option<Arc<ObservationHold>>,
     /// An owner read waits, once, until `owner_reads_released`, after
     /// setting `owner_read_waiting`.
     pub(super) hold_owner_read: AtomicBool,
@@ -78,6 +88,12 @@ pub(super) struct Remote {
     /// Objects whose access checks fail as unavailable while every other
     /// call answers.
     pub(super) unchecked: Map<String, ()>,
+    /// The provider refuses every transfer of an object's ownership.
+    pub(super) refuse_transfers: AtomicBool,
+    /// The next transfer takes effect and its answer is lost.
+    pub(super) lose_transfer_answer: AtomicBool,
+    /// Transfers that took effect.
+    pub(super) transfers: std::sync::atomic::AtomicU32,
 }
 
 /// The words a delegation bound to one request names `command` by.
@@ -95,10 +111,9 @@ fn named(command: &PolicyCommand<'_>) -> String {
     let object = command.object_id;
     match &command.action {
         PolicyAction::RegisterObject => format!("register {object}"),
-        PolicyAction::RegisterUnderParent {
-            resource,
-            object_id,
-        } => format!("register {object} under {resource}:{object_id}"),
+        PolicyAction::RegisterObjectWithRelationships { relationships } => {
+            format!("register {object} with {}", relationships.len())
+        }
         PolicyAction::SetRelationship {
             relation,
             subject: on,
@@ -108,11 +123,12 @@ fn named(command: &PolicyCommand<'_>) -> String {
             subject: on,
         } => format!("delete {object} {relation} {}", subject(on)),
         PolicyAction::ArchiveObject => format!("archive {object}"),
+        PolicyAction::TransferObject { new_owner } => format!("transfer {object} to {new_owner}"),
     }
 }
 
-/// `did`'s delegation bound to the one command `command` names
-/// (`register <object>`, or `set`/`delete <object> <relation> <subject>`).
+/// `did`'s delegation bound to the named command, optionally followed by
+/// `|<tag>` to distinguish credentials for the same command.
 pub(super) fn request_token(did: &str, command: &str) -> String {
     format!("request:{did}|{command}")
 }
@@ -126,6 +142,7 @@ impl Remote {
             writes: SegQueue::new(),
             keys: map(),
             lapsed: AtomicBool::new(false),
+            expired_requests: map(),
             decisions: std::sync::atomic::AtomicU64::new(0),
             down: AtomicBool::new(false),
             cut_off: map(),
@@ -133,12 +150,16 @@ impl Remote {
             unverifying: AtomicBool::new(false),
             stalled: AtomicBool::new(false),
             released: regolith::sync::Event::new(),
+            observation_hold: None,
             hold_owner_read: AtomicBool::new(false),
             owner_read_waiting: regolith::sync::Event::new(),
             owner_reads_released: regolith::sync::Event::new(),
             hold_registrations: AtomicBool::new(false),
             registrations_released: regolith::sync::Event::new(),
             unchecked: map(),
+            refuse_transfers: AtomicBool::new(false),
+            lose_transfer_answer: AtomicBool::new(false),
+            transfers: std::sync::atomic::AtomicU32::new(0),
         })
     }
 
@@ -330,7 +351,10 @@ impl VeraProvider for Remote {
         command: &PolicyCommand<'_>,
     ) -> Option<Result<String, ProviderError>> {
         let (did, names) = token.strip_prefix("request:")?.split_once('|')?;
-        Some(if self.lapsed.load(Ordering::SeqCst) {
+        let names = names.split_once('|').map_or(names, |(command, _)| command);
+        let expired =
+            self.lapsed.load(Ordering::SeqCst) || self.expired_requests.contains_key(token);
+        Some(if expired {
             Err(ProviderError::Config("the delegation has expired".into()))
         } else if names != named(command) {
             Err(ProviderError::Config(
@@ -372,6 +396,7 @@ impl VeraProvider for Remote {
         policy_id: &str,
         resource: &str,
         object_id: &str,
+        _relationships: &[acp::DerivedRelationship],
     ) -> Result<(), ProviderError> {
         self.reachable()?;
         self.executes(
@@ -398,6 +423,47 @@ impl VeraProvider for Remote {
         _resource: &str,
         _object_id: &str,
     ) -> Result<(), ProviderError> {
+        Ok(())
+    }
+
+    /// Only the owner gives an object away; the write is told as
+    /// `owner <new owner>`.
+    async fn transfer_object(
+        &self,
+        bearer_token: &str,
+        policy_id: &str,
+        resource: &str,
+        object_id: &str,
+        new_owner: &str,
+    ) -> Result<(), ProviderError> {
+        self.reachable()?;
+        if self.cut_off.contains_key(object_id) {
+            return Err(ProviderError::Unavailable(format!(
+                "stub provider is cut off from {object_id}"
+            )));
+        }
+        self.executes(
+            bearer_token,
+            &PolicyCommand {
+                policy_id,
+                resource,
+                object_id,
+                action: PolicyAction::TransferObject { new_owner },
+            },
+        )?;
+        if self.refuse_transfers.load(Ordering::SeqCst)
+            || self.owners.get(object_id).as_deref() != Some(Self::actor(bearer_token))
+        {
+            return Err(ProviderError::Transaction("submission was rejected".into()));
+        }
+        self.writes
+            .push((true, object_id.to_string(), format!("owner {new_owner}")));
+        self.owners
+            .insert(object_id.to_string(), new_owner.to_string());
+        self.transfers.fetch_add(1, Ordering::SeqCst);
+        if self.lose_transfer_answer.swap(false, Ordering::SeqCst) {
+            return Err(ProviderError::Unavailable("the answer was lost".into()));
+        }
         Ok(())
     }
 
@@ -466,6 +532,22 @@ impl VeraProvider for Remote {
             "{subject_resource}:{subject_object_id}#{subject_relation}"
         ));
         self.write(true, bearer_token, object_id, relation, &subject)
+    }
+
+    async fn query_actor_relationship(
+        &self,
+        query: vera::ActorRelationshipQuery<'_>,
+    ) -> Result<bool, ProviderError> {
+        let Some(hold) = &self.observation_hold else {
+            return Err(ProviderError::Unsupported(
+                "exact relationship observation".into(),
+            ));
+        };
+        self.reachable()?;
+        let present = self.holds_as(query.object, query.relation, query.actor);
+        hold.started.set();
+        hold.released.wait().await;
+        Ok(present)
     }
 
     async fn query_object_owner(
@@ -587,21 +669,21 @@ pub(super) async fn start(
 }
 
 pub(super) async fn provision(node: &Node) {
-    let owner_context = actor(OWNER);
     let policy = node
-        .add_dac_policy_as(&owner_context, POLICY)
+        .with_identity(identity::Did::new(OWNER).unwrap())
+        .add_dac_policy(POLICY, None)
         .await
         .unwrap();
-    node.add_collection(
-        &owner_context,
-        &format!("type Record @policy(id: \"{policy}\", resource: \"rows\") {{ name: String }}"),
-    )
-    .await
-    .unwrap();
+    node.with_identity(identity::Did::new(OWNER).unwrap())
+        .add_collection(&format!(
+            "type Record @policy(id: \"{policy}\", resource: \"rows\") {{ name: String }}"
+        ))
+        .await
+        .unwrap();
 }
 
 /// A node with a policy-bound collection, on local ACP or on `remote`.
-async fn node_on(remote: Option<&Arc<Remote>>) -> Node {
+pub(super) async fn node_on(remote: Option<&Arc<Remote>>) -> Node {
     let node = start(&node_identity(), remote, None).await;
     provision(&node).await;
     node
@@ -611,7 +693,23 @@ fn as_identity(query: impl Into<String>, did: &str) -> query::QueryRequest {
     query::QueryRequest::new(query).with_identity(Some(Did::new(did).unwrap()))
 }
 
-fn created(response: query::QueryResponse) -> String {
+/// The document ACP's refusal of `answer`, whether it came bare or, from a
+/// relationship change, wrapped in Go's `failed to <verb> document actor
+/// relationship with acp`.
+pub(super) fn acp_refusal<T>(answer: &crate::Result<T>) -> Option<&acp::Error> {
+    match answer {
+        Err(crate::Error::Acp(error)) => Some(error),
+        Err(crate::Error::DocAcp(db::DocAcpError::RelationshipAcp { source, .. })) => {
+            match source.as_ref() {
+                db::DocAcpError::Acp(error) => Some(error),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn created(response: query::QueryResponse) -> String {
     assert!(!response.has_errors(), "{:?}", response.errors);
     response.data.unwrap()["add_Record"][0]["_docID"]
         .as_str()
@@ -619,7 +717,7 @@ fn created(response: query::QueryResponse) -> String {
         .to_owned()
 }
 
-fn create(name: &str) -> query::QueryRequest {
+pub(super) fn create(name: &str) -> query::QueryRequest {
     as_identity(
         format!("mutation {{ add_Record(input: {{name: \"{name}\"}}) {{ _docID }} }}"),
         OWNER,
@@ -636,7 +734,7 @@ fn names(response: query::QueryResponse) -> Vec<String> {
         .collect()
 }
 
-async fn reads(node: &Node, did: &str) -> Vec<String> {
+pub(super) async fn reads(node: &Node, did: &str) -> Vec<String> {
     names(
         node.execute_request(as_identity("{ Record { name } }", did))
             .await,
@@ -651,22 +749,22 @@ fn a_local_provider_applies_in_the_transaction_and_a_remote_one_stages() {
 
         let local = node_on(None).await;
         let doc = created(local.execute_request(create("local")).await);
-        let transaction = local.begin_transaction_guard(false).await.unwrap();
-        let handle = transaction.handle().clone();
+        let transaction = local.new_txn(false).await.unwrap();
+        let handle = transaction.id();
         let change = |delete: bool| {
-            let (local, handle, owner, doc) = (&local, &handle, &owner, &doc);
+            let (local, handle, doc) = (&local, &handle, &doc);
             async move {
                 if delete {
                     local
-                        .delete_dac_actor_relationship_change_for_in_txn(
-                            handle, owner, "Record", doc, "reader", READER,
-                        )
+                        .with_transaction(*handle)
+                        .acting_for(identity::Did::new(OWNER).unwrap())
+                        .change_dac_actor_relationship("Record", doc, "reader", READER, true)
                         .await
                 } else {
                     local
-                        .add_dac_actor_relationship_change_for_in_txn(
-                            handle, owner, "Record", doc, "reader", READER,
-                        )
+                        .with_transaction(*handle)
+                        .acting_for(identity::Did::new(OWNER).unwrap())
+                        .change_dac_actor_relationship("Record", doc, "reader", READER, false)
                         .await
                 }
                 .unwrap()
@@ -681,9 +779,9 @@ fn a_local_provider_applies_in_the_transaction_and_a_remote_one_stages() {
             RelationshipChange::Applied { existed: true }
         );
         assert!(local
-            .add_dac_actor_relationship_for_in_txn(
-                &handle, &owner, "Record", &doc, "reader", READER
-            )
+            .with_transaction(handle)
+            .acting_for(identity::Did::new(OWNER).unwrap())
+            .add_dac_actor_relationship("Record", &doc, "reader", READER)
             .await
             .unwrap());
         assert_eq!(
@@ -695,9 +793,9 @@ fn a_local_provider_applies_in_the_transaction_and_a_remote_one_stages() {
             RelationshipChange::Applied { existed: false }
         );
         assert!(!local
-            .delete_dac_actor_relationship_for_in_txn(
-                &handle, &owner, "Record", &doc, "reader", READER
-            )
+            .with_transaction(handle)
+            .acting_for(identity::Did::new(OWNER).unwrap())
+            .delete_dac_actor_relationship("Record", &doc, "reader", READER)
             .await
             .unwrap());
         transaction.discard().await.unwrap();
@@ -706,12 +804,12 @@ fn a_local_provider_applies_in_the_transaction_and_a_remote_one_stages() {
         let remote = Remote::new();
         let node = node_on(Some(&remote)).await;
         let doc = created(node.execute_request(create("remote")).await);
-        let transaction = node.begin_transaction_guard(false).await.unwrap();
-        let handle = transaction.handle().clone();
+        let transaction = node.new_txn(false).await.unwrap();
+        let handle = transaction.id();
         let first = node
-            .add_dac_actor_relationship_change_for_in_txn(
-                &handle, &owner, "Record", &doc, "reader", READER,
-            )
+            .with_transaction(handle)
+            .acting_for(identity::Did::new(OWNER).unwrap())
+            .change_dac_actor_relationship("Record", &doc, "reader", READER, false)
             .await
             .unwrap();
         let RelationshipChange::Staged {
@@ -724,15 +822,15 @@ fn a_local_provider_applies_in_the_transaction_and_a_remote_one_stages() {
         // The booleans report a staged add as new and a staged delete as found.
         assert!(!first.existed_already());
         assert!(!node
-            .add_dac_actor_relationship_for_in_txn(
-                &handle, &owner, "Record", &doc, "reader", READER
-            )
+            .with_transaction(handle)
+            .acting_for(identity::Did::new(OWNER).unwrap())
+            .add_dac_actor_relationship("Record", &doc, "reader", READER)
             .await
             .unwrap());
         let deleted = node
-            .delete_dac_actor_relationship_change_for_in_txn(
-                &handle, &owner, "Record", &doc, "reader", READER,
-            )
+            .with_transaction(handle)
+            .acting_for(identity::Did::new(OWNER).unwrap())
+            .change_dac_actor_relationship("Record", &doc, "reader", READER, true)
             .await
             .unwrap();
         assert!(
@@ -741,16 +839,17 @@ fn a_local_provider_applies_in_the_transaction_and_a_remote_one_stages() {
         );
         assert!(deleted.record_found());
         assert!(node
-            .delete_dac_actor_relationship_for_in_txn(
-                &handle, &owner, "Record", &doc, "reader", READER
-            )
+            .with_transaction(handle)
+            .acting_for(identity::Did::new(OWNER).unwrap())
+            .delete_dac_actor_relationship("Record", &doc, "reader", READER)
             .await
             .unwrap());
         // A caller stages in a transaction of its own through its context.
         let own = node.runner().begin_txn_as(&owner, false).await.unwrap();
         let in_own = owner.clone().with_txn(own.as_str().parse().ok());
         assert!(matches!(
-            node.change_dac_actor_relationship_as(&in_own, "Record", &doc, "reader", READER, false)
+            node.core()
+                .change_dac_actor_relationship(&in_own, "Record", &doc, "reader", READER, false)
                 .await,
             Ok(RelationshipChange::Staged { .. })
         ));
@@ -763,7 +862,8 @@ fn a_local_provider_applies_in_the_transaction_and_a_remote_one_stages() {
         assert!(remote.take_writes().is_empty(), "a rollback owes nothing");
         // Outside a transaction the provider is asked at once.
         assert_eq!(
-            node.change_dac_actor_relationship_as(&owner, "Record", &doc, "reader", READER, false)
+            node.with_identity(identity::Did::new(OWNER).unwrap())
+                .change_dac_actor_relationship("Record", &doc, "reader", READER, false)
                 .await
                 .unwrap(),
             RelationshipChange::Applied { existed: false }
@@ -775,21 +875,102 @@ fn a_local_provider_applies_in_the_transaction_and_a_remote_one_stages() {
 }
 
 #[test]
+fn a_remote_observation_rechecks_its_binding_and_owed_changes() {
+    use query::txn::{txn_job, TransactionRegistry as _};
+
+    workers::block_on(async {
+        let _serial = super::tests::SIGNING_STORE_GUARD.lock().await;
+        for change_binding in [false, true] {
+            let hold = Arc::new(ObservationHold::default());
+            let mut remote = Remote::new();
+            Arc::get_mut(&mut remote).unwrap().observation_hold = Some(hold.clone());
+            let node = node_on(Some(&remote)).await;
+            let doc = created(node.execute_request(create("remote observation")).await);
+            remote.finalize(&doc, "reader", READER, true);
+            let owner = actor(OWNER);
+            let handle = node.runner().begin_txn_as(&owner, false).await.unwrap();
+            let context = owner.clone().with_txn(handle.as_str().parse().ok());
+
+            let observe = async {
+                node.core()
+                    .observe_dac_actor_relationship(&context, "Record", &doc, "reader", READER)
+                    .await
+            };
+            let change = async {
+                hold.started.wait().await;
+                if change_binding {
+                    let collection = node.database().get_collection("Record").unwrap().unwrap();
+                    let mut version = collection.schema().clone();
+                    version.policy.as_mut().unwrap().id = "other-policy".to_owned();
+                    node.txn_registry()
+                        .run_as(
+                            &context,
+                            &handle,
+                            None,
+                            txn_job(move |turn| {
+                                Box::pin(async move { turn.pin_collection(Some(version)) })
+                            }),
+                        )
+                        .await
+                        .unwrap()
+                        .unwrap();
+                } else {
+                    let change = node
+                        .core()
+                        .change_dac_actor_relationship(
+                            &context, "Record", &doc, "reader", READER, true,
+                        )
+                        .await
+                        .unwrap();
+                    assert!(matches!(change, RelationshipChange::Staged { .. }));
+                }
+                hold.released.set();
+            };
+            let (observed, ()) = workers::timeout(
+                std::time::Duration::from_secs(5),
+                futures::future::join(observe, change),
+            )
+            .await
+            .expect("a remote observation must leave the transaction available");
+            let error = observed.unwrap_err();
+            let expected = if change_binding {
+                "collection policy changed during observation"
+            } else {
+                "relationship change is unsettled"
+            };
+            assert!(error.to_string().contains(expected), "{error}");
+            node.runner().discard_txn_as(&owner, &handle).await.unwrap();
+
+            assert!(node
+                .with_identity(Did::new(OWNER).unwrap())
+                .observe_dac_actor_relationship("Record", &doc, "reader", READER)
+                .await
+                .unwrap());
+            node.shutdown().await.unwrap();
+        }
+    })
+    .unwrap();
+}
+
+#[test]
 fn a_staged_grant_waits_for_the_provider_and_a_staged_revocation_does_not() {
     workers::block_on(async {
         let _serial = super::tests::SIGNING_STORE_GUARD.lock().await;
         let remote = Remote::new();
         let node = node_on(Some(&remote)).await;
-        let owner = actor(OWNER);
 
         // A grant on a document created in the same transaction.
-        let transaction = node.begin_transaction_guard(false).await.unwrap();
-        let handle = transaction.handle().clone();
-        let doc = created(node.execute_request_in_txn(create("fresh"), &handle).await);
+        let transaction = node.new_txn(false).await.unwrap();
+        let handle = transaction.id();
+        let doc = created(
+            node.with_transaction(handle)
+                .execute_request(create("fresh"))
+                .await,
+        );
         let granted = node
-            .add_dac_actor_relationship_change_for_in_txn(
-                &handle, &owner, "Record", &doc, "reader", READER,
-            )
+            .with_transaction(handle)
+            .acting_for(identity::Did::new(OWNER).unwrap())
+            .change_dac_actor_relationship("Record", &doc, "reader", READER, false)
             .await
             .unwrap();
         assert!(matches!(
@@ -803,7 +984,8 @@ fn a_staged_grant_waits_for_the_provider_and_a_staged_revocation_does_not() {
             let (node, handle) = (&node, &handle);
             async move {
                 names(
-                    node.execute_request_in_txn(as_identity("{ Record { name } }", did), handle)
+                    node.with_transaction(*handle)
+                        .execute_request(as_identity("{ Record { name } }", did))
                         .await,
                 )
             }
@@ -824,23 +1006,24 @@ fn a_staged_grant_waits_for_the_provider_and_a_staged_revocation_does_not() {
         assert_eq!(reads(&node, READER).await, ["fresh"]);
 
         // A revocation denies its subject from the statement that staged it.
-        let transaction = node.begin_transaction_guard(false).await.unwrap();
-        let handle = transaction.handle().clone();
+        let transaction = node.new_txn(false).await.unwrap();
+        let handle = transaction.id();
         let read_in_txn = |did: &'static str| {
             let (node, handle) = (&node, &handle);
             async move {
                 names(
-                    node.execute_request_in_txn(as_identity("{ Record { name } }", did), handle)
+                    node.with_transaction(*handle)
+                        .execute_request(as_identity("{ Record { name } }", did))
                         .await,
                 )
             }
         };
         assert_eq!(read_in_txn(READER).await, ["fresh"]);
-        node.delete_dac_actor_relationship_change_for_in_txn(
-            &handle, &owner, "Record", &doc, "reader", READER,
-        )
-        .await
-        .unwrap();
+        node.with_transaction(handle)
+            .acting_for(identity::Did::new(OWNER).unwrap())
+            .change_dac_actor_relationship("Record", &doc, "reader", READER, true)
+            .await
+            .unwrap();
         assert!(read_in_txn(READER).await.is_empty());
         assert_eq!(read_in_txn(OWNER).await, ["fresh"]);
         assert_eq!(reads(&node, READER).await, ["fresh"], "not committed yet");
@@ -860,17 +1043,12 @@ fn a_staged_grant_waits_for_the_provider_and_a_staged_revocation_does_not() {
         // A commit submits what is owed on the documents its own
         // transaction staged on, and is not held by what is owed elsewhere.
         let other = created(node.execute_request(create("other")).await);
-        let transaction = node.begin_transaction_guard(false).await.unwrap();
-        node.add_dac_actor_relationship_change_for_in_txn(
-            transaction.handle(),
-            &owner,
-            "Record",
-            &other,
-            "reader",
-            READER,
-        )
-        .await
-        .unwrap();
+        let transaction = node.new_txn(false).await.unwrap();
+        node.with_transaction(transaction.id())
+            .acting_for(identity::Did::new(OWNER).unwrap())
+            .change_dac_actor_relationship("Record", &other, "reader", READER, false)
+            .await
+            .unwrap();
         transaction.commit().await.unwrap();
         assert_eq!(
             remote.take_writes(),
@@ -882,17 +1060,12 @@ fn a_staged_grant_waits_for_the_provider_and_a_staged_revocation_does_not() {
         // A change committed on the first document after the revocation
         // goes after it: once the provider takes writes there again, the
         // revocation is submitted first.
-        let transaction = node.begin_transaction_guard(false).await.unwrap();
-        node.add_dac_actor_relationship_change_for_in_txn(
-            transaction.handle(),
-            &owner,
-            "Record",
-            &doc,
-            "reader",
-            CALLER,
-        )
-        .await
-        .unwrap();
+        let transaction = node.new_txn(false).await.unwrap();
+        node.with_transaction(transaction.id())
+            .acting_for(identity::Did::new(OWNER).unwrap())
+            .change_dac_actor_relationship("Record", &doc, "reader", CALLER, false)
+            .await
+            .unwrap();
         transaction.commit().await.unwrap();
         assert!(remote.take_writes().is_empty());
         remote.cut_off(&doc, false);
@@ -923,34 +1096,39 @@ fn a_change_is_staged_only_with_authority_to_submit_it_later() {
         // The caller's key never reaches the node; it owns one object.
         remote.owners.insert("bae-callers".into(), CALLER.into());
 
-        let transaction = node.begin_transaction_guard(false).await.unwrap();
-        let handle = transaction.handle().clone();
+        let transaction = node.new_txn(false).await.unwrap();
+        let handle = transaction.id();
         let stage = |context: RequestContext| {
             let (node, handle) = (&node, &handle);
             async move {
-                node.add_dac_actor_relationship_change_for_in_txn(
-                    handle,
-                    &context,
-                    "Record",
-                    "bae-callers",
-                    "reader",
-                    READER,
-                )
-                .await
+                node.core()
+                    .change_dac_actor_relationship_for(
+                        *handle,
+                        &context,
+                        "Record",
+                        "bae-callers",
+                        "reader",
+                        READER,
+                        false,
+                    )
+                    .await
             }
         };
         for context in [actor(CALLER), carrying(CALLER, "an.identity.token")] {
             assert!(matches!(
                 stage(context).await,
-                Err(crate::Error::Acp(acp::Error::OwedAuthorityUnavailable { actor, .. }))
-                    if actor == CALLER
+                Err(crate::Error::DocAcp(db::DocAcpError::RelationshipAcp { verb: "add", source }))
+                    if matches!(source.as_ref(), db::DocAcpError::Acp(
+                        acp::Error::OwedAuthorityUnavailable { actor, .. }
+                    ) if actor == CALLER)
             ));
         }
         assert!(matches!(
             stage(carrying(CALLER, &format!("delegation:{OWNER}"))).await,
-            Err(crate::Error::Acp(
-                acp::Error::OwedAuthorityUnavailable { .. }
-            ))
+            Err(crate::Error::DocAcp(db::DocAcpError::RelationshipAcp { verb: "add", source }))
+                if matches!(source.as_ref(), db::DocAcpError::Acp(
+                    acp::Error::OwedAuthorityUnavailable { .. }
+                ))
         ));
         let delegation = format!("delegation:{CALLER}");
         assert!(matches!(
@@ -959,16 +1137,12 @@ fn a_change_is_staged_only_with_authority_to_submit_it_later() {
         ));
         // A change by someone the provider would refuse fails as with local ACP.
         assert!(matches!(
-            node.add_dac_actor_relationship_change_for_in_txn(
-                &handle,
-                &actor(OWNER),
-                "Record",
-                "bae-callers",
-                "reader",
-                READER,
-            )
-            .await,
-            Err(crate::Error::Acp(acp::Error::NotOwner { .. }))
+            node.with_transaction(handle)
+                .acting_for(identity::Did::new(OWNER).unwrap())
+                .change_dac_actor_relationship("Record", "bae-callers", "reader", READER, false)
+                .await,
+            Err(crate::Error::DocAcp(db::DocAcpError::RelationshipAcp { verb: "add", source }))
+                if matches!(source.as_ref(), db::DocAcpError::Acp(acp::Error::NotOwner { .. }))
         ));
         transaction.commit().await.unwrap();
 
@@ -994,16 +1168,11 @@ fn a_restart_submits_what_the_provider_could_not_take_at_the_commit() {
         provision(&first).await;
         let doc = created(first.execute_request(create("kept")).await);
         remote.down.store(true, Ordering::SeqCst);
-        let transaction = first.begin_transaction_guard(false).await.unwrap();
+        let transaction = first.new_txn(false).await.unwrap();
         let staged = first
-            .add_dac_actor_relationship_change_for_in_txn(
-                transaction.handle(),
-                &actor(OWNER),
-                "Record",
-                &doc,
-                "reader",
-                READER,
-            )
+            .with_transaction(transaction.id())
+            .acting_for(identity::Did::new(OWNER).unwrap())
+            .change_dac_actor_relationship("Record", &doc, "reader", READER, false)
             .await
             .unwrap();
         assert!(matches!(
@@ -1047,28 +1216,27 @@ fn a_revocation_is_not_staged_while_nobody_can_check_its_actor() {
         let remote = Remote::new();
         let node = node_on(Some(&remote)).await;
         let doc = created(node.execute_request(create("shared")).await);
-        node.add_dac_actor_relationship(OWNER, "Record", &doc, "reader", READER)
+        node.with_identity(identity::Did::new(OWNER).unwrap())
+            .add_dac_actor_relationship("Record", &doc, "reader", READER)
             .await
             .unwrap();
         remote.take_writes();
         assert_eq!(reads(&node, READER).await, ["shared"]);
         remote.down.store(true, Ordering::SeqCst);
 
-        let transaction = node.begin_transaction_guard(false).await.unwrap();
+        let transaction = node.new_txn(false).await.unwrap();
         let revoked = node
-            .delete_dac_actor_relationship_change_for_in_txn(
-                transaction.handle(),
-                &actor(OWNER),
-                "Record",
-                &doc,
-                "reader",
-                "*",
-            )
+            .with_transaction(transaction.id())
+            .acting_for(identity::Did::new(OWNER).unwrap())
+            .change_dac_actor_relationship("Record", &doc, "reader", "*", true)
             .await;
         assert!(
             matches!(
                 revoked,
-                Err(crate::Error::Acp(acp::Error::OwedCheckUnavailable { .. }))
+                Err(crate::Error::DocAcp(db::DocAcpError::RelationshipAcp { verb: "delete", ref source }))
+                    if matches!(source.as_ref(), db::DocAcpError::Acp(
+                        acp::Error::OwedCheckUnavailable { .. }
+                    ))
             ),
             "{revoked:?}"
         );
@@ -1079,17 +1247,12 @@ fn a_revocation_is_not_staged_while_nobody_can_check_its_actor() {
         // from this commit on, and the next commit on the document would
         // submit it.
         assert_eq!(reads(&node, READER).await, ["shared"]);
-        let transaction = node.begin_transaction_guard(false).await.unwrap();
-        node.add_dac_actor_relationship_change_for_in_txn(
-            transaction.handle(),
-            &actor(OWNER),
-            "Record",
-            &doc,
-            "reader",
-            CALLER,
-        )
-        .await
-        .unwrap();
+        let transaction = node.new_txn(false).await.unwrap();
+        node.with_transaction(transaction.id())
+            .acting_for(identity::Did::new(OWNER).unwrap())
+            .change_dac_actor_relationship("Record", &doc, "reader", CALLER, false)
+            .await
+            .unwrap();
         transaction.commit().await.unwrap();
         assert_eq!(
             remote.take_writes(),
@@ -1112,17 +1275,12 @@ fn a_commit_returns_at_the_deadline_with_the_change_still_staged() {
         let doc = created(node.execute_request(create("shared")).await);
         let deadline = crate::acp_ops::transactional::OWED_SETTLE_DEADLINE;
 
-        let transaction = node.begin_transaction_guard(false).await.unwrap();
-        node.add_dac_actor_relationship_change_for_in_txn(
-            transaction.handle(),
-            &actor(OWNER),
-            "Record",
-            &doc,
-            "reader",
-            READER,
-        )
-        .await
-        .unwrap();
+        let transaction = node.new_txn(false).await.unwrap();
+        node.with_transaction(transaction.id())
+            .acting_for(identity::Did::new(OWNER).unwrap())
+            .change_dac_actor_relationship("Record", &doc, "reader", READER, false)
+            .await
+            .unwrap();
         remote.stalled.store(true, Ordering::SeqCst);
         let committing = std::time::Instant::now();
         transaction.commit().await.unwrap();
@@ -1139,17 +1297,12 @@ fn a_commit_returns_at_the_deadline_with_the_change_still_staged() {
         remote.cut_off(&doc, true);
         remote.stalled.store(false, Ordering::SeqCst);
         remote.released.set();
-        let transaction = node.begin_transaction_guard(false).await.unwrap();
-        node.add_dac_actor_relationship_change_for_in_txn(
-            transaction.handle(),
-            &actor(OWNER),
-            "Record",
-            &doc,
-            "reader",
-            CALLER,
-        )
-        .await
-        .unwrap();
+        let transaction = node.new_txn(false).await.unwrap();
+        node.with_transaction(transaction.id())
+            .acting_for(identity::Did::new(OWNER).unwrap())
+            .change_dac_actor_relationship("Record", &doc, "reader", CALLER, false)
+            .await
+            .unwrap();
         transaction.commit().await.unwrap();
         assert!(!remote.holds(&doc, READER));
         remote.cut_off(&doc, false);
@@ -1184,15 +1337,17 @@ fn a_userset_grant_is_decided_under_its_own_actors_authority() {
         let stage = |context: RequestContext| {
             let (node, doc) = (&node, &doc);
             async move {
-                let transaction = node.begin_transaction_guard(false).await.unwrap();
+                let transaction = node.new_txn(false).await.unwrap();
                 let staged = node
-                    .add_dac_actor_relationship_change_for_in_txn(
-                        transaction.handle(),
+                    .core()
+                    .change_dac_actor_relationship_for(
+                        transaction.id(),
                         &context,
                         "Record",
                         doc,
                         "reader",
                         members,
+                        false,
                     )
                     .await;
                 transaction.commit().await.unwrap();
@@ -1205,7 +1360,8 @@ fn a_userset_grant_is_decided_under_its_own_actors_authority() {
         let delegation = format!("delegation:{CALLER}");
         assert!(matches!(
             stage(carrying(CALLER, &delegation)).await,
-            Err(crate::Error::Acp(acp::Error::NotOwner { .. }))
+            Err(crate::Error::DocAcp(db::DocAcpError::RelationshipAcp { verb: "add", source }))
+                if matches!(source.as_ref(), db::DocAcpError::Acp(acp::Error::NotOwner { .. }))
         ));
         // With the provider down its add is staged unchecked, submitted
         // under its own delegation, refused by the provider and discarded.
@@ -1220,9 +1376,9 @@ fn a_userset_grant_is_decided_under_its_own_actors_authority() {
         remote.down.store(false, Ordering::SeqCst);
         // The node's drainer submits it once the provider is back; the
         // owner stages after that, so neither commit races the other.
-        let caller = actor(CALLER);
         eventually("the drainer did not submit the caller's change", || async {
-            node.owed_acp_as(&caller, CALLER)
+            node.with_identity(identity::Did::new(CALLER).unwrap())
+                .owed_acp(CALLER)
                 .await
                 .unwrap()
                 .iter()
@@ -1247,17 +1403,12 @@ fn a_userset_grant_is_decided_under_its_own_actors_authority() {
         remote
             .tuples
             .remove(&(doc.clone(), "reader".into(), members.into()));
-        let transaction = node.begin_transaction_guard(false).await.unwrap();
-        node.add_dac_actor_relationship_change_for_in_txn(
-            transaction.handle(),
-            &actor(OWNER),
-            "Record",
-            &doc,
-            "reader",
-            READER,
-        )
-        .await
-        .unwrap();
+        let transaction = node.new_txn(false).await.unwrap();
+        node.with_transaction(transaction.id())
+            .acting_for(identity::Did::new(OWNER).unwrap())
+            .change_dac_actor_relationship("Record", &doc, "reader", READER, false)
+            .await
+            .unwrap();
         transaction.commit().await.unwrap();
         assert_eq!(
             remote.take_writes(),

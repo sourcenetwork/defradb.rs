@@ -20,7 +20,6 @@ use std::sync::Arc;
 use storage::corekv::{Key, Store};
 
 pub mod action;
-pub(crate) mod dump;
 pub mod replication;
 pub(crate) mod spawn;
 pub mod storage_stats;
@@ -61,6 +60,8 @@ pub struct DbOptions {
     /// The gate every index backfill passes before each batch. `None` lets
     /// every batch run.
     pub index_build_gate: Option<Arc<dyn crate::index::build_gate::IndexBuildGate>>,
+    /// Optional hook after a collection action's start record commits.
+    pub action_start_gate: Option<Arc<dyn action::ActionStartGate>>,
     /// The gate explicit transaction commits pass before they are handed to
     /// their owner. `None` lets every commit run.
     pub commit_gate: Option<Arc<dyn crate::txn::commit_gate::CommitGate>>,
@@ -92,6 +93,7 @@ impl std::fmt::Debug for DbOptions {
             .field("replication_filter", &self.replication_filter.is_some())
             .field("deferred_index_sweep", &self.deferred_index_sweep)
             .field("index_build_gate", &self.index_build_gate.is_some())
+            .field("action_start_gate", &self.action_start_gate.is_some())
             .field("commit_gate", &self.commit_gate.is_some())
             .field("backfill_batch_size", &self.backfill_batch_size)
             .finish()
@@ -154,6 +156,12 @@ impl DbOptions {
         gate: Arc<dyn crate::index::build_gate::IndexBuildGate>,
     ) -> Self {
         self.index_build_gate = Some(gate);
+        self
+    }
+
+    /// Holds collection actions at `gate` after their start records commit.
+    pub fn with_action_start_gate(mut self, gate: Arc<dyn action::ActionStartGate>) -> Self {
+        self.action_start_gate = Some(gate);
         self
     }
 
@@ -255,8 +263,12 @@ pub struct DB<S: Store> {
     projection_binding: regolith::sync::OnceCell<ProjectionBinding>,
     /// Event bus for subscription notifications.
     event_bus: Option<Arc<dyn Bus>>,
-    /// Lens transform store for schema migrations.
-    pub lens_store: Arc<dyn TransformStore>,
+    /// Lens transform store for schema migrations: `committed_lenses`, as a
+    /// [`TransformStore`]. Only [`Self::set_lens_store`] replaces either, and
+    /// it replaces both, so they stay one store.
+    lens_store: Arc<dyn TransformStore>,
+    /// The same store, typed, for the commits that owe it a lens.
+    committed_lenses: Arc<crate::definition::migration::committed_lenses::CommittedLensStore>,
     /// Pending migrations registered before their destination version exists.
     /// Maps dest_version_id -> (source_version_id, transform_id_string).
     pub(crate) pending_migrations: HopscotchMap<String, (String, String), RandomState>,
@@ -269,6 +281,10 @@ pub struct DB<S: Store> {
     /// Go's collection repository forbids these immediately, including for
     /// transactions that started before the deletion committed.
     pub(crate) forbidden_collection_ids: HopscotchMap<String, (), RandomState>,
+    /// Policies activated by a binding whose cache publication is still in
+    /// flight. A committed binding must be visible to read authorization before
+    /// its new collection entry replaces the policy-less cached version.
+    pub(crate) binding_policies: Arc<HopscotchMap<String, schema::PolicyDescription, RandomState>>,
     /// Optional KMS service. When set, the document write path generates
     /// encrypted-field DEKs through the KMS (which persists them in its
     /// KeyStore for cross-peer serving) instead of inline-and-blockstore.
@@ -338,7 +354,8 @@ impl<S: Store> DB<S> {
     /// This creates a DB with an empty collection cache. Use `open_with_options()`
     /// to load existing collections from the store.
     pub fn with_options(store: S, options: DbOptions) -> Result<Self> {
-        let lens_store: Arc<dyn TransformStore> = Self::create_lens_store(options.pool.as_ref())?;
+        let committed_lenses = Self::create_lens_store(options.pool.as_ref())?;
+        let lens_store: Arc<dyn TransformStore> = committed_lenses.clone();
         let store = Arc::new(store);
         Ok(Self {
             doc_short_id_allocator: crate::docid::map::DocShortIdAllocator::new(store.clone()),
@@ -358,9 +375,11 @@ impl<S: Store> DB<S> {
             projection_binding: regolith::sync::OnceCell::new(),
             event_bus: None,
             lens_store,
+            committed_lenses,
             pending_migrations: HopscotchMap::with_hasher(RandomState::default()),
             schema_heads: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             forbidden_collection_ids: HopscotchMap::with_hasher(RandomState::default()),
+            binding_policies: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             document_acp: regolith::sync::OnceCell::new(),
             kms: regolith::sync::OnceCell::new(),
             remote_inputs: Default::default(),
@@ -390,9 +409,7 @@ impl<S: Store> DB<S> {
     where
         S: 'static,
     {
-        let db = Self::with_options(store, options)?;
-        db.finish_open().await?;
-        Ok(db)
+        Self::with_options(store, options)?.opened().await
     }
 
     /// Create a new database from an Arc-wrapped store.
@@ -416,7 +433,8 @@ impl<S: Store> DB<S> {
     /// **Warning:** When multiple DB instances share a store via `from_arc()`,
     /// transaction IDs may collide if both instances create transactions concurrently.
     pub fn from_arc_with_options(store: Arc<S>, options: DbOptions) -> Result<Self> {
-        let lens_store: Arc<dyn TransformStore> = Self::create_lens_store(options.pool.as_ref())?;
+        let committed_lenses = Self::create_lens_store(options.pool.as_ref())?;
+        let lens_store: Arc<dyn TransformStore> = committed_lenses.clone();
         Ok(Self {
             doc_short_id_allocator: crate::docid::map::DocShortIdAllocator::new(store.clone()),
             store,
@@ -435,9 +453,11 @@ impl<S: Store> DB<S> {
             projection_binding: regolith::sync::OnceCell::new(),
             event_bus: None,
             lens_store,
+            committed_lenses,
             pending_migrations: HopscotchMap::with_hasher(RandomState::default()),
             schema_heads: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             forbidden_collection_ids: HopscotchMap::with_hasher(RandomState::default()),
+            binding_policies: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             document_acp: regolith::sync::OnceCell::new(),
             kms: regolith::sync::OnceCell::new(),
             remote_inputs: Default::default(),
@@ -475,9 +495,33 @@ impl<S: Store> DB<S> {
     where
         S: 'static,
     {
-        let db = Self::from_arc_with_options(store, options)?;
-        db.finish_open().await?;
-        Ok(db)
+        Self::from_arc_with_options(store, options)?.opened().await
+    }
+
+    /// Runs [`Self::finish_open`] on the database's worker pool, where its
+    /// reads and commits belong, and hands the database back.
+    async fn opened(self) -> Result<Self>
+    where
+        S: 'static,
+    {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let pool = self.options.pool.clone();
+            workers::run_on(
+                pool.as_ref(),
+                workers::Target::LeastLoaded,
+                move || async move { self.finish_open().await.map(|()| self) },
+            )
+            .await
+            .map_err(Error::OpenOffPool)?
+        }
+        // A browser's one worker is the page's thread: the open runs where
+        // it is asked for.
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.finish_open().await?;
+            Ok(self)
+        }
     }
 
     /// The startup sequence every open path runs once the store is attached.
@@ -613,10 +657,26 @@ impl<S: Store> DB<S> {
         self.active_actions.is_empty()
     }
 
+    /// Get a reference to the lens transform store.
+    ///
+    /// The lens store manages schema migration transforms that can be applied
+    /// when documents are fetched from older schema versions.
+    pub fn lens_store(&self) -> &Arc<dyn TransformStore> {
+        &self.lens_store
+    }
+
+    /// The lens store, typed, for the commits that owe it a lens.
+    pub(crate) fn committed_lenses(
+        &self,
+    ) -> &Arc<crate::definition::migration::committed_lenses::CommittedLensStore> {
+        &self.committed_lenses
+    }
+
     /// Replace the transform store backing lens migrations.
     pub fn set_lens_store(&mut self, store: Arc<dyn TransformStore>) {
-        self.lens_store =
+        self.committed_lenses =
             crate::definition::migration::committed_lenses::CommittedLensStore::wrap(store);
+        self.lens_store = self.committed_lenses.clone();
     }
 
     pub fn set_kms(&self, kms: std::sync::Arc<dyn kms::KmsService>) {
@@ -892,6 +952,15 @@ impl<S: Store> DB<S> {
     /// committed.
     pub fn evict_index_caches(&self, collection_short_id: u32, index_id: u32) {
         self.vector_codes.evict(collection_short_id, index_id);
+        self.deferred_drains
+            .backlogs()
+            .forget(collection_short_id, index_id);
+    }
+
+    /// The drains this database owes, and the pending counts of its deferred
+    /// vector indexes.
+    pub fn deferred_drains(&self) -> &crate::index::deferred::DrainRequests {
+        &self.deferred_drains
     }
 
     /// Execute a function within a transaction.
@@ -1057,7 +1126,9 @@ impl<S: Store> DB<S> {
     /// The lens transform store this database runs its migrations on.
     /// The database's lens store: its epoch ticks run on `pool`'s deadline
     /// queue, or on a thread of their own without one.
-    fn create_lens_store(pool: Option<&workers::Pool>) -> Result<Arc<dyn TransformStore>> {
+    fn create_lens_store(
+        pool: Option<&workers::Pool>,
+    ) -> Result<Arc<crate::definition::migration::committed_lenses::CommittedLensStore>> {
         #[cfg(not(target_arch = "wasm32"))]
         let store = match pool {
             Some(pool) => lens::default_store_on(pool),

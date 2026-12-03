@@ -22,34 +22,29 @@ rows() {
   for manifest in "${manifests[@]}"; do
     IFS='|' read -r artifact platform features < "$manifest"
 
-    local transports=""
-    has_feature "$features" libp2p && transports="libp2p"
-    has_feature "$features" iroh && transports="${transports:+$transports + }iroh"
-    transports="${transports:-none}"
+    local transports="none"
+    has_feature "$features" p2p && transports="pinc"
 
     local lens="no"
     has_feature "$features" wasmtime-runtime && lens="yes"
 
-    local acp="no"
-    has_feature "$features" vera && acp="yes"
-
-    printf '%s\t%s\t%s\t%s\t%s\n' "$artifact" "$platform" "$transports" "$lens" "$acp"
+    printf '%s\t%s\t%s\t%s\n' "$artifact" "$platform" "$transports" "$lens"
   done
 }
 
 echo '## Capability matrix'
 echo
-echo '| Artifact | Platforms | Transports | Lens migrations | Vera ACP |'
-echo '|---|---|---|---|---|'
+echo '| Artifact | Platforms | Transports | Lens migrations |'
+echo '|---|---|---|---|'
 
 rows | awk -F'\t' '
-  !seen[$1]++ { order[++count] = $1; transports[$1] = $3; lens[$1] = $4; acp[$1] = $5 }
+  !seen[$1]++ { order[++count] = $1; transports[$1] = $3; lens[$1] = $4 }
   { platforms[$1] = platforms[$1] == "" ? $2 : platforms[$1] ", " $2 }
   END {
     for (i = 1; i <= count; i++) {
       artifact = order[i]
-      printf "| `%s_*` | %s | %s | %s | %s |\n",
-        artifact, platforms[artifact], transports[artifact], lens[artifact], acp[artifact]
+      printf "| `%s_*` | %s | %s | %s |\n",
+        artifact, platforms[artifact], transports[artifact], lens[artifact]
     }
   }
 '

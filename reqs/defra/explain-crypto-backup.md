@@ -1,11 +1,11 @@
 # `go.explain.errors`: Invalid explain requests are rejected by GraphQL validation
 
 - **Parents:** ["go.explain"]
-- **Scenarios:** ["explain.debug.debug-explain-mutation-request-with-delete-having-no-sub-selection", "explain.debug.debug-explain-request-where-parent-is-ordered-by-its-related-child", "explain.default.default-explain-mutation-request-with-delete-having-no-sub-selection", "explain.default.default-explain-on-wrong-field-directive-bad-usage", "explain.default.default-explain-request-where-parent-is-ordered-by-its-related-child", "explain.default.invalid-explain-request-type-returns-error", "explain.execute.execute-explain-request-where-parent-field-is-ordered-by-child-field"]
+- **Scenarios:** ["explain.debug.debug-explain-mutation-request-with-delete-having-no-sub-selection", "explain.debug.debug-explain-request-where-parent-is-ordered-by-its-related-child", "explain.default.default-explain-mutation-request-with-delete-having-no-sub-selection", "explain.default.default-explain-on-wrong-field-directive-bad-usage", "explain.default.default-explain-request-where-parent-is-ordered-by-its-related-child", "explain.default.invalid-explain-request-type-returns-error", "explain.execute.execute-explain-request-where-parent-field-is-ordered-by-child-field", "explain::simple::with_invalid_request::execute_explain_reports_a_run_time_failure_in_execution_errors"]
 
 `@explain` on a field instead of the operation fails with `Directive "explain" may not be used on FIELD.`; `@explain(type: invalid)` fails with `Argument "type" has invalid value invalid.\nExpected type "ExplainType", found invalid.`; an explained `delete_Author(docID: [...])` with no sub-selection fails with `Field "delete_Author" of type "[Author]" must have a sub selection.`; ordering a parent by a one-to-many child (`order: {articles: {name: ASC}}`) fails with `Argument "order" has invalid value {articles: {name: ASC}}.\nIn field "articles": Unknown field.` in default, debug and execute modes.
 
-An explained request is validated exactly as the request would be when run, in every explain type, and fails with the same top-level error instead of returning a plan (or, for `execute`, an `executionErrors` entry): an unknown filter field such as `Book(filter: {author: {name: {_like: "%vid%"}}})` fails with `Argument "filter" has invalid value {author: {name: {_like: "%vid%"}}}.\nIn field "author": Unknown field.`, also as an explained `update_Book` filter; an unknown filter operator fails with `In field "genre": In field "_eqq": Unknown field.`; selecting a field the collection does not define fails with `Cannot query field "author" on type "Book".`; and a sub-selection on a scalar fails with `Field "title" of type "String!" must not have a sub selection.`.
+An explained request is validated exactly as the request would be when run, in every explain type, and fails with the same top-level error instead of returning a plan (or, for `execute`, an `executionErrors` entry): an unknown filter field such as `Book(filter: {author: {name: {_like: "%vid%"}}})` fails with `Argument "filter" has invalid value {author: {name: {_like: "%vid%"}}}.\nIn field "author": Unknown field.`, also as an explained `update_Book` filter; an unknown filter operator fails with `In field "genre": In field "_eqq": Unknown field.`; selecting a field the collection does not define fails with `Cannot query field "author" on type "Book".`; a sub-selection on a scalar fails with `Field "title" of type "String!" must not have a sub selection.`; and an aggregate argument naming no field of the type, such as `COUNT(missing: {})` on `Publisher`, fails with `Unknown argument "missing" on field "COUNT" of type "Publisher".`. An `execute` explain reports in `executionErrors` only a failure of a request that passed validation and then ran: `Users(filter: {Custom: {_gt: false}})` on a `JSON` field validates and then fails while its plan scans, returning `executionSuccess: false`, an empty `operationNode`, and `unexpected type. Property: condition, Actual: bool` as the only `executionErrors` entry.
 
 # `go.explain.execute.scan`: Scan counters
 
@@ -57,12 +57,26 @@ One-to-one joins (single, two in parallel, two levels deep, and from the seconda
 
 With `@index` on `age`, filtering `age: {_eq: 30}` over three docs reports `scanNode{iterations: 3, docFetches: 2, fieldFetches: 4, indexFetches: 2}`; ordering by the indexed field, by an indexed relation field with `@exhaustive`, and a child ordered by an indexed related field report index fetches instead of a sort.
 
+# `defra.explain.execute.permission`: Execute explain counts documents after filtering and document ACP
+
+- **Parents:** ["go.explain.execute"]
+- **Scenarios:** ["explain.execute.acp.execute_explain_counts_only_documents_the_caller_may_read", "explain.execute.acp.execute_explain_filtered_empty_keeps_the_scan_counters", "explain.execute.acp_mutation.execute_explain_refuses_unpermitted_updates_and_deletes", "explain.execute.acp_mutation.execute_explain_bypass_admin_updates_the_document", "explain.execute.acp_mutation.plain_mutation_bypass_admin_updates_and_deletes_the_document", "explain.execute.acp_owner.execute_explain_owner_keeps_ordinary_scan_counters", "explain.execute.acp_transaction.execute_explain_bypass_admin_updates_in_its_transaction", "explain.execute.acp_transaction.execute_explain_mutation_stays_in_its_discarded_transaction", "explain.execute.acp_transaction.execute_explain_query_bypass_admin_keeps_its_counters"]
+
+For a policy-backed collection, `@explain(type: execute)` reports `filterMatches`, `docFetches`, `fieldFetches`, `indexFetches` and scan `iterations` after the permission filter drops documents that matched the request filter and that document ACP hides. A caller with no relation to the only matching document sees zero matches and fetches; a caller whose request filter rejects every document still reports what the scan read. An authenticated caller with the request's DAC bypass sees the document, its ordinary counters, and may read it or update or delete it through both plain and explained operations. An autocommit explained mutation runs as one batch attempt, so its DAC bypass and document checks use the attempt's transaction; an explained query or mutation in an explicit transaction uses that transaction and its bypass, and a mutation is discarded with it.
+
 # `defra.explain.index_name`: Index scans name their index in Rust plans
 
 - **Parents:** ["defra"]
 - **Scenarios:** ["explain.execute.index_name.a_rust_index_scan_names_its_index", "explain.execute.index_name.a_rust_direct_relation_lookup_names_its_index"]
 
 The Rust execution explain includes `indexName` on an index-backed `scanNode`. A direct foreign-key lookup names the index it uses; otherwise the child scan retains its index name. This is a deliberate Rust-only addition to the Go execute-explain shape.
+
+# `defra.explain.execute.vector_index_fetches`: A routed vector search counts the index entries it reads
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["explain.execute.vector_index_fetches.hnsw_search_counts_its_reads", "explain.execute.vector_index_fetches.flat_search_counts_its_reads", "explain.execute.vector_index_fetches.ivfflat_search_counts_its_reads", "explain.execute.vector_index_fetches.ivfpq_search_counts_its_reads", "explain.execute.vector_index_fetches.ssg_search_counts_its_reads", "explain.execute.vector_index_fetches.diskann_search_counts_its_reads", "query.simple.query-simple-with-similarity-on-vector-index-returns-k-nearest"]
+
+For a query routed to a vector index (`User(order: {_alias: {sim: DESC}}, limit: k)` selecting `sim: SIMILARITY(vector: {...})` on a field with `@index(vector: ...)`), `@explain(type: execute)` reports on the routed `scanNode` an `indexFetches` equal to the number of vector-index entries the search read from storage (graph nodes, inverted-list entries, codebooks, the index's metadata and pending entries), summed over every widening pass, the way a scalar index counts each entry it reads. With eight indexed documents and `limit: 2` it is at least 2 for every algorithm (`hnsw`, `flat`, `ivfflat`, `ivfpq`, `ssg`, `diskann`), and a larger page that needs more widening passes reports the reads from every pass. An empty index's failed advisory-metadata read and ordinary-metadata fallback count two fetches even though the scan falls back and does not name the index as serving the page. Go reports 1 for the whole search; the count is a measurement only and changes no query result. Plan explain (default and `simple`) does not report `indexFetches`.
 
 # `go.explain.execute.orphan`: Orphan node counters
 
@@ -324,6 +338,29 @@ With `@exhaustive`, ordering a primary-side parent by a related field (`Publishe
 
 Querying an encrypted document returns its plaintext fields, including a `pcounter` field that sums correctly after an update (5 then +3 gives 8), and related documents resolve when either, both or only the primary or secondary side are encrypted.
 
+# `go.encryption.doc.doc_id`: An encrypted document gets Go's docID
+
+- **Parents:** ["go.encryption.doc"]
+- **Scenarios:** ["encryption::doc_id::doc_encryption_doc_id_matches_go", "encryption::doc_id::doc_encryption_update_and_delete_composites_match_go"]
+
+A document created with `encrypt: true` gets the docID Go assigns to the same document. Only field commits link an encryption block: the `_C` commit of a create, an update or a delete links none, so its CID, and the docID derived from it, equal Go's. With Go's test key and nonce, `{"name": "John", "age": 21}` in `Users { name: String, age: Int @crdt(type: lww), verified: Boolean }` gets `bae-e1226eb9-e7dc-5185-986b-6236af58b1ed`, and its `_C` commit is `bafyreiagbtfpc23gmdiycsdfkzcks544xe7ud4i7joxwj47bdmmwhdlclm`.
+
+# `go.encryption.doc.new_field`: Encryption of a field an update writes without config
+
+- **Parents:** ["go.encryption.doc"]
+- **Scenarios:** ["encryption::new_field::doc_encryption_new_field_on_encrypted_doc_is_encrypted", "encryption::new_field::doc_encryption_new_field_on_partly_encrypted_doc_is_plaintext", "encryption::new_field::doc_encryption_new_field_when_every_written_field_was_listed_is_encrypted", "encryption::new_field::doc_encryption_new_field_on_unencrypted_doc_is_plaintext"]
+
+An update that carries no encryption config encrypts each field it writes the way the field's own history says. A field that already has commits follows its heads: it reuses the key of its first encrypted head, and stays plaintext when none of its heads is encrypted. A field the update writes for the first time is encrypted under a fresh document key only when the document already has at least one field and every one of its fields is encrypted; otherwise it is plaintext. An explicit `encrypt` or `encryptFields` on the update wins over both.
+
+This differs from Go in one way: Go writes a field that has no commits in plaintext (`internal/core/block/store.go`, `addDelta` and `determineBlockEncryption`), so in Go a field an update adds to an `encrypt: true` document is plaintext. Rust encrypts it, and for the same reason encrypts a field an update adds to a document created with `encryptFields` that listed every field it was created with.
+
+# `go.encryption.doc.field_level_update`: An unlisted field stays plaintext on update
+
+- **Parents:** ["go.encryption.doc"]
+- **Scenarios:** ["encryption::new_field::doc_encryption_field_level_update_keeps_unlisted_field_plaintext"]
+
+A document created with `encryptFields: [age]` and a plaintext `name` keeps `name` plaintext when an update without config writes it: `_commits(filter: {fieldName: {_eq: "name"}}) { delta }` returns both deltas as plaintext CBOR, and `age` stays encrypted.
+
 # `go.encryption.peer.diverged_versions`: KMS authorisation across diverged branchable versions
 
 - **Parents:** ["go.encryption.peer"]
@@ -338,6 +375,13 @@ Two peers whose `@branchable` collection versions have diverged each create an e
 - **Scenarios:** ["searchable_encryption.patch-collection-modify-encrypted-index-should-error", "searchable_encryption.patch-collection-new-encrypted-index-should-error", "searchable_encryption.patch-collection-remove-encrypted-index-should-error"]
 
 A collection patch that adds, removes or modifies `/Users/EncryptedIndexes` fails with `collection encrypted indexes cannot be mutated`.
+
+# `defra.searchable_encryption.index.one_answer`: Every client manages encrypted indexes through the same checks
+
+- **Parents:** ["go.searchable_encryption.index"]
+- **Scenarios:** ["searchable_encryption::missing_collection::encrypted_index_on_a_missing_collection_is_refused_in_and_outside_a_transaction", "searchable_encryption::missing_collection::a_transaction_cannot_list_encrypted_indexes_for_a_deleted_collection", "searchable_encryption::caller_identity::an_anonymous_caller_cannot_use_the_signing_nodes_identity_in_a_transaction"]
+
+`NewEncryptedIndex`, `ListEncryptedIndexes`, `ListAllEncryptedIndexes` and `DeleteEncryptedIndex` answer the same through the embedded node, FFI, the CLI, the embedded node's HTTP server and the HTTP server `defradb start` runs. In a transaction each runs there, with node access checked in it for the request's caller identity, never the signing node's transaction-owner identity; with none, the caller must hold `get-collection` and then the operation's own permission (`new-encrypted-index`, `list-encrypted-index`, `delete-encrypted-index`), or `list-all-encrypted-index` alone for every collection's listing, and a change commits in a transaction of its own. An anonymous caller inside a transaction owned by the signing node is refused with `not authorized to perform operation. Permission: get-collection` for `NewEncryptedIndex`, `ListEncryptedIndexes` and `DeleteEncryptedIndex`, and with `not authorized to perform operation. Permission: list-all-encrypted-index` for `ListAllEncryptedIndexes`. A collection the node does not hold fails with `collection not found. Name: <name>` (Go's `collection not found`, naming the collection), inside a transaction and outside one alike, including a collection deleted after a transaction opened; and a transaction that is not open fails with `transaction not found`.
 
 # `defra.signature`: Block signing
 
@@ -401,19 +445,19 @@ On a DAC-protected collection, verifying a doc's block as an identity without ac
 
 A node can take its node identity from the process's signing registry, where the embedding host registered it before starting the node (the FFI's `identity_ptr`, defradb.rs's `NodeBuilder::with_node_identity_did`), instead of loading it from a key it is given. The key-holding node needs no node identity of its own (started with signing disabled and no key) to serve it, and its KMS authenticates that peer's key request against the registered DID exactly as against a loaded one: on a private `@branchable` collection whose owner grants `reader` on the collection to the peer's node identity, a document the key-holding node creates anonymously with `encrypt: true` reaches the subscribed peer, and the owner reads `{name: "Fred"}` there.
 
-# `defra.encryption.peer.iroh_grant`: A granted iroh peer obtains a policy-bound document's key
+# `defra.encryption.peer.node_identity_grant`: A granted peer obtains a policy-bound document's key
 
 - **Parents:** ["go.encryption.peer"]
-- **Scenarios:** ["encryption::peer_iroh_acp_branchable::a_granted_iroh_peer_obtains_the_key"]
+- **Scenarios:** ["encryption::peer_node_identity_grant::a_granted_peer_obtains_the_key"]
 
-Over iroh, the key-holding node's KMS releases a document's key to the node identity the iroh handshake authenticated. With two iroh nodes, the key holder started with no node identity and the peer with one the host registered, a private `@branchable` collection whose owner grants `reader` on the collection to the peer's node identity, and both nodes subscribed to it: a document the key holder creates anonymously with `encrypt: true` reaches the peer, and the owner reads `{name: "Fred"}` there.
+The key-holding node's KMS releases a document's key to the node identity the pinc handshake authenticated. With two nodes, the key holder started with no node identity and the peer with one the host registered, a private `@branchable` collection whose owner grants `reader` on the collection to the peer's node identity, and both nodes subscribed to it: a document the key holder creates anonymously with `encrypt: true` reaches the peer, and the owner reads `{name: "Fred"}` there.
 
-# `defra.encryption.peer.iroh_no_grant`: An ungranted iroh peer receives the blocks but not the key
+# `defra.encryption.peer.node_identity_no_grant`: An ungranted peer receives the blocks but not the key
 
 - **Parents:** ["go.encryption.peer"]
-- **Scenarios:** ["encryption::peer_iroh_acp_branchable::an_ungranted_iroh_peer_receives_the_blocks_but_not_the_key"]
+- **Scenarios:** ["encryption::peer_node_identity_grant::an_ungranted_peer_receives_the_blocks_but_not_the_key"]
 
-The same two iroh nodes and collection with no `reader` grant to the peer: the encrypted document's blocks still replicate to the subscribed peer, but the key holder's KMS withholds the key, so the owner querying `Users { name }` on the peer gets `[]`, and still gets `[]` after the peer has had time to fetch the key.
+The same two nodes and collection with no `reader` grant to the peer: the encrypted document's blocks still replicate to the subscribed peer, but the key holder's KMS withholds the key, so the owner querying `Users { name }` on the peer gets `[]`, and still gets `[]` after the peer has had time to fetch the key.
 
 # `defra.encryption.peer.pending_key_arrival`: A pending merge appears when its key arrives
 
@@ -421,6 +465,13 @@ The same two iroh nodes and collection with no `reader` grant to the peer: the e
 - **Scenarios:** ["encryption::peer_pending_key::an_encrypted_doc_appears_after_its_key_arrives", "p2p_tests::remote_key_arrival_wakes_a_parked_encrypted_merge"]
 
 After a subscribed peer receives an encrypted document's blocks but not yet its key, the document can wait as a pending merge. When the KMS delivers the key, that pending merge wakes, the document becomes queryable, and its plaintext fields are returned.
+
+# `defra.encryption.peer.kms_batch_split`: A key batch larger than one topic message is split
+
+- **Parents:** ["go.encryption.peer"]
+- **Scenarios:** ["encryption::peer_kms_batch::a_peer_gets_the_keys_of_more_encrypted_documents_than_one_topic_message_holds", "tests::topics::an_oversized_raw_publish_fails_its_caller_and_is_counted", "tests::topics::a_raw_publish_of_one_whole_topic_message_is_delivered", "kms::request_keys::tests::a_request_and_its_reply_fit_one_pinc_topic_message"]
+
+A peer that receives more encrypted documents at once than one 64 KiB pinc topic message holds keys for (470) gets every key, and every document becomes queryable: the KMS sends its key request in chunks whose request and reply each fit one topic message. A raw topic publish over 64 KiB fails its caller with `GossipTooLarge` before anything is sent, and is counted and logged at warn; a publish that fails after its caller was answered is also counted and logged at warn.
 
 # `defra.backup.import.signed_and_replicated`: An imported document is signed and replicated as a created one is
 
@@ -449,3 +500,26 @@ A backup file in which two documents carry the same `_docID` (or `_docIDNew`) fa
 - **Scenarios:** ["backup::failed_import::a_failed_import_keeps_every_document_before_the_one_refused", "backup::failed_import::an_import_refusing_a_value_keeps_every_document_before_it"]
 
 An import that cannot create one of its documents fails with that document's error and stops there. Every document of the file before it is imported, and none after it is: a file of `{"name":"Alice"}`, `{"name":"John"}`, `{"name":"John"}`, `{"name":"Zed"}`, whose second John has the first one's content and so its ID, fails with `a document with the given ID already exists` and leaves Alice and the first John. A value the schema refuses stops it the same way: a file of `{"name":"Alice","points":1}`, `{"name":"Bob","points":"many"}` into a `pcounter` field `points` fails with `failed to create document in 'User': …` and leaves Alice.
+
+# `defra.backup.checkpoint`: An offline Regolith checkpoint preserves signed document history
+
+- **Parents:** ["defra.document.id"]
+- **Scenarios:** ["node::storage_checkpoint::checkpoint_preserves_configuration_and_signed_history"]
+
+With the source node stopped, `defradb storage checkpoint <destination>` opens its configured on-disk Regolith store and creates a checkpoint in a new directory on the same filesystem. On Unix, the new directory is accessible only to its owner. Starting a Rust node with that directory as its datastore path exposes the same collection definitions and index configuration, document IDs, current values, commit CIDs, and signatures. Opening the source uses the normal read-write store open: it may upgrade a legacy value-wrapped store in place or reseal its manifest under the current at-rest key, even if checkpoint creation later fails. The checkpoint contains datastore files. External keys and node configuration needed to open and run the store are supplied separately.
+
+An existing destination is refused with `storage checkpoint destination already exists: <path>`. A source with no manifest is refused with `storage checkpoint source has no manifest: <path>`, and an in-memory source fails with `storage checkpoint requires an on-disk database`. On Unix and Windows, the datastore lock refuses a running source before the command creates the destination. A destination created by a failed checkpoint may contain incomplete files. Use a new destination when retrying.
+
+# `defra.backup.export.node_access`: An export needs the read-document node permission
+
+- **Parents:** ["go.backup.export"]
+- **Scenarios:** ["backup::node_access::an_export_by_the_node_owner_returns_the_documents", "backup::node_access::an_export_by_another_identity_is_not_authorized", "backup::node_access::an_export_with_no_identity_is_not_authorized"]
+
+With node ACP enabled, a backup export is checked for the `read-document` node permission before it reads anything, through every client (the embedded node, HTTP, the CLI and FFI alike), as Go's export checks it on each document it reads. The node owner's export returns the documents; an export with another identity, or with none, fails with `not authorized to perform operation. Permission: read-document`.
+
+# `defra.backup.dump`: A dump lists the node's store
+
+- **Parents:** ["go.backup"]
+- **Scenarios:** ["backup::print_dump::a_dump_lists_the_keys_of_the_store"]
+
+`dump` (Go's `PrintDump`, `GET /api/v0/debug/dump`) lists every key of the node's store, one line each naming its namespace, the key and its value's size, through the embedded node, its HTTP server and the CLI. After a collection and a document are added the list is not empty. The HTTP API answers it only in development mode, and with node ACP enabled only for a caller with the `read-document` node permission, since it hands the store's keys to the caller where Go only logs them.

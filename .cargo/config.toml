@@ -10,8 +10,8 @@ git-fetch-with-cli = true
 # must not set RUSTFLAGS for this target — that is what these live here for.
 #
 # getrandom 0.3 refuses to build for wasm32-unknown-unknown until a backend is
-# named, and it is reached transitively (rand, via iroh), so no crate's feature
-# list can supply it. simd128 turns on the query engine's wasm SIMD kernels,
-# which only ever execute in this target.
+# named, and it is reached transitively (ahash, via cached under bm25 in the
+# query crate), so no crate's feature list can supply it. simd128 turns on the
+# query engine's wasm SIMD kernels, which only ever execute in this target.
 [target.wasm32-unknown-unknown]
 rustflags = ["--cfg", 'getrandom_backend="wasm_js"', "-C", "target-feature=+simd128"]

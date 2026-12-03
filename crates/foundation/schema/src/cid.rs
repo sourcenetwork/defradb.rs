@@ -34,7 +34,8 @@ pub struct BlockWithCid {
 /// A schema opts into carrying them by declaring a governance root. Without
 /// one, nothing here but the `@chunk` settings reaches the delta, and every
 /// identity is byte-identical to what it was before any of this existed,
-/// whatever `@immutable` or `@branchable` the schema carries. The gate is the root because identity is
+/// whatever `@immutable`, `@policy(relation:)` or `@branchable` the schema
+/// carries. The gate is the root because identity is
 /// derived from the schema: an opt-in that lived in node configuration would
 /// let two nodes running the same schema disagree about what a collection is,
 /// which is the failure the commitment exists to rule out.
@@ -333,7 +334,7 @@ fn generate_cid_from_bytes(cbor_bytes: &[u8]) -> crate::Result<Cid> {
 /// Generate a field definition block with CID and bytes for storage.
 ///
 /// Unlike `generate_field_cid_with_priority_and_heads`, this returns the serialized block
-/// bytes so they can be stored in the blockstore for Bitswap retrieval.
+/// bytes so they can be stored in the blockstore for block sync.
 pub fn generate_field_block_with_priority_and_heads(
     field: &FieldDescription,
     priority: u64,
@@ -349,7 +350,7 @@ pub fn generate_field_block_with_priority_and_heads(
 /// Generate a collection definition block with CID and bytes for storage.
 ///
 /// Unlike `generate_collection_cid_full`, this returns the serialized block bytes
-/// so they can be stored in the blockstore for Bitswap retrieval.
+/// so they can be stored in the blockstore for block sync.
 pub fn generate_collection_block_full(
     name: Option<&str>,
     field_cids: &[Cid],
@@ -370,7 +371,7 @@ pub fn generate_collection_block_full(
 /// Generate a collection definition block (CID + bytes) with optional query data.
 ///
 /// For view collections, includes `query_select` and `query_transform` in the delta
-/// so peers can identify the collection as a view after Bitswap sync.
+/// so peers can identify the collection as a view after block sync.
 #[allow(clippy::too_many_arguments)]
 pub fn generate_collection_block_full_with_query(
     name: Option<&str>,
@@ -423,7 +424,8 @@ fn field_to_delta_with_priority(
     let mut delta = FieldDefinitionDeltaPayload::new(priority)
         .with_name(&field.name)
         .with_crdt(field.crdt_type.to_u8())
-        .with_immutable(governed && field.immutable);
+        .with_immutable(governed && field.immutable)
+        .with_policy_relation(field.policy_relation.clone().filter(|_| governed));
     if let Some(name) = field.crdt_type.custom_name() {
         delta = delta.with_custom_crdt(name.as_str());
     }

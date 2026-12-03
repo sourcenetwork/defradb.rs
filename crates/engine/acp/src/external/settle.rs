@@ -53,6 +53,7 @@
 //! journals them: the journal that held its request is not there to ask.
 
 use datastore::BasicTxn;
+use identity::Did;
 use rapidhash::{HashSetExt, RapidHashSet};
 use storage::corekv::Store;
 use zanzibar::types::Subject;
@@ -61,7 +62,8 @@ use super::{storage_error, ExternalDocumentAcp};
 use crate::error::{Error, Result};
 use crate::outbox::record::of_this_run;
 use crate::outbox::{
-    InFlight, OwedAuthority, OwedChange, OwedState, OwedSubject, OwedTuple, StagedCount, Submission,
+    InFlight, OwedAuthority, OwedChange, OwedOp, OwedState, OwedSubject, OwedTuple, StagedCount,
+    Submission, MAX_UNSETTLED_OWED_CHANGES_PER_ACTOR,
 };
 use crate::pending::PendingRegistration;
 use crate::recovery::RecoveryLedger;
@@ -72,14 +74,29 @@ use crate::recovery::RecoveryLedger;
 /// neither is an error of the node's own.
 pub const MAX_FAILED_SUBMISSIONS: u32 = 5;
 
+/// The most objects a pass for one transaction or one actor submits on,
+/// the first in queue order. What a transaction or an actor stages is
+/// bounded ([`MAX_OWED_CHANGES_PER_TRANSACTION`],
+/// [`MAX_UNSETTLED_OWED_CHANGES_PER_ACTOR`]), but archives count against
+/// neither: there is one per deleted document. Changes on objects past this
+/// wait for the next pass over everything owed.
+///
+/// [`MAX_OWED_CHANGES_PER_TRANSACTION`]: crate::outbox::MAX_OWED_CHANGES_PER_TRANSACTION
+pub const MAX_SCOPED_PASS_OBJECTS: usize = MAX_UNSETTLED_OWED_CHANGES_PER_ACTOR as usize;
+
 /// Which owed changes a pass submits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OwedScope {
+pub enum OwedScope<'a> {
     /// Everything owed.
     All,
     /// What is owed on the objects the transaction with this ID staged
-    /// changes on: its own changes and those that precede them there.
+    /// changes on: its own changes and those that precede them there. At
+    /// most [`MAX_SCOPED_PASS_OBJECTS`] objects.
     Transaction(u64),
+    /// What is owed on the objects this actor staged changes on: its own
+    /// changes and those that precede them there. At most
+    /// [`MAX_SCOPED_PASS_OBJECTS`] objects.
+    Actor(&'a Did),
 }
 
 /// What one pass over the owed relationship changes did.
@@ -199,13 +216,13 @@ where
     /// Submit the owed relationship changes `scope` names once, from the
     /// head of the queue. One pass runs at a time; a second waits for the
     /// first.
-    pub async fn settle_owed_changes_once(&self, scope: OwedScope) -> Result<OwedSettlement> {
+    pub async fn settle_owed_changes_once(&self, scope: OwedScope<'_>) -> Result<OwedSettlement> {
         self.owed_layout().await?;
         let _pass = self.settling.lock().await;
         let objects = match scope {
             OwedScope::All => None,
-            OwedScope::Transaction(txn) => {
-                let objects = self.objects_staged_by(txn).await?;
+            OwedScope::Transaction(_) | OwedScope::Actor(_) => {
+                let objects = self.objects_staged_by(scope).await?;
                 if objects.is_empty() {
                     return Ok(OwedSettlement::default());
                 }
@@ -215,8 +232,18 @@ where
         self.pass(objects.as_ref()).await
     }
 
-    /// The objects the changes transaction `txn` staged are on.
-    async fn objects_staged_by(&self, txn: u64) -> Result<RapidHashSet<ObjectKey>> {
+    /// The objects the changes `scope` names are on, the first
+    /// [`MAX_SCOPED_PASS_OBJECTS`] in queue order.
+    async fn objects_staged_by(&self, scope: OwedScope<'_>) -> Result<RapidHashSet<ObjectKey>> {
+        let actor = match scope {
+            OwedScope::Actor(actor) => Some(self.provider.canonical_actor(actor)),
+            OwedScope::All | OwedScope::Transaction(_) => None,
+        };
+        let staged = |change: &OwedChange| match scope {
+            OwedScope::All => true,
+            OwedScope::Transaction(txn) => of_this_run(change.txn, change.epoch, txn),
+            OwedScope::Actor(_) => actor.as_ref() == Some(&change.actor),
+        };
         let mut objects = RapidHashSet::new();
         let mut after = None;
         loop {
@@ -225,11 +252,12 @@ where
                 return Ok(objects);
             };
             after = Some(last.seq);
-            objects.extend(
-                page.iter()
-                    .filter(|change| of_this_run(change.txn, change.epoch, txn))
-                    .map(|change| object_of(&change.tuple)),
-            );
+            for change in page.iter().filter(|change| staged(change)) {
+                if objects.len() == MAX_SCOPED_PASS_OBJECTS {
+                    return Ok(objects);
+                }
+                objects.insert(object_of(&change.tuple));
+            }
         }
     }
 
@@ -427,19 +455,27 @@ where
         Ok(passed)
     }
 
-    /// `change` as committed now, when it is staged, not in flight and the
-    /// oldest unsettled change of its tuple.
+    /// `change` as committed now, when it is staged, not in flight, the
+    /// oldest unsettled change of its tuple, and not held back by the order
+    /// around a transfer on its object
+    /// ([`super::transfer_order::held_by_transfer`]).
     pub(super) async fn submittable(&self, change: &OwedChange) -> Result<Option<OwedChange>> {
         let txn = self.begin(true).await?;
         let changes = self.owed_changes(&txn.acpstore(), StagedCount::new());
         let current = changes.get(change.seq).await;
         let tuple = changes.tuple(&change.tuple).await;
+        let earlier = super::transfer_order::earlier_on_object(&changes, change).await;
         drop(changes);
         txn.discard()
             .map_err(|error| Error::Storage(error.to_string()))?;
         let head = tuple?.is_some_and(|state| state.oldest == change.seq);
+        let held = super::transfer_order::held_by_transfer(
+            change.op == OwedOp::Transfer,
+            &earlier?,
+            &RapidHashSet::new(),
+        );
         Ok(current?.filter(|current| {
-            head && current.state == OwedState::Staged && current.in_flight.is_none()
+            head && !held && current.state == OwedState::Staged && current.in_flight.is_none()
         }))
     }
 
@@ -520,6 +556,7 @@ where
     /// it, and say what became of it.
     pub(super) async fn conclude(&self, change: &OwedChange, answer: Submission) -> Result<Step> {
         let attempts = change.attempts.saturating_add(1);
+        let answer = self.confirmed_transfer(change, answer, attempts).await;
         // Not a refusal: the provider was asked nothing.
         let unsupported = matches!(answer, Submission::Unsupported { .. });
         let (write, step) = match answer {
@@ -592,6 +629,43 @@ where
         } else {
             Step::Left
         })
+    }
+
+    /// What `answer`, a refusal of `change`, comes to when `change` is a
+    /// transfer whose new owner the provider already names: the transfer
+    /// took effect, sent before by a request whose outcome this node did
+    /// not keep (a provider without a journal, after a crash), and the
+    /// provider refuses the second one because its actor owns nothing any
+    /// more. It is applied, never reported refused
+    /// (`proofs/tla/OwnerTransfer.tla`, `OwnerConfirms`).
+    async fn confirmed_transfer(
+        &self,
+        change: &OwedChange,
+        answer: Submission,
+        attempts: u32,
+    ) -> Submission {
+        let declines = match &answer {
+            Submission::Refused { .. } => true,
+            Submission::Failed { .. } => attempts >= MAX_FAILED_SUBMISSIONS,
+            _ => false,
+        };
+        let tuple = &change.tuple;
+        let (true, Some(new_owner)) =
+            (declines && change.op == OwedOp::Transfer, tuple.new_owner())
+        else {
+            return answer;
+        };
+        match self
+            .provider
+            .get_doc_owner(&tuple.policy_id, &tuple.resource, &tuple.object)
+            .await
+        {
+            Ok(Some(owner)) if self.provider.canonical_actor(&owner) == *new_owner => {
+                Submission::Applied
+            }
+            Err(Error::ProviderUnavailable(reason)) => Submission::Unavailable { reason },
+            _ => answer,
+        }
     }
 
     /// The delegation that lets the node send the registration `owed` when

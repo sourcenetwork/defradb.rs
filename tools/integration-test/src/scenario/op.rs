@@ -19,8 +19,13 @@ pub enum FailureKind {
 pub struct Failure {
     pub kind: FailureKind,
     pub message: String,
-    /// The stable code the failure carried, when it carried one.
+    /// The stable code the client reported with the error, when it reports one.
     pub code: Option<String>,
+    /// The commit outcome the client was told (`aborted`, `indeterminate`),
+    /// when the failure carried one.
+    pub outcome: Option<String>,
+    /// The CLI's exit status, when the failure came from the CLI.
+    pub exit_code: Option<i32>,
 }
 
 impl Failure {
@@ -32,6 +37,8 @@ impl Failure {
             kind: FailureKind::Unsupported,
             message: what.into(),
             code: None,
+            outcome: None,
+            exit_code: None,
         }
     }
 
@@ -44,6 +51,8 @@ impl Failure {
             kind,
             message,
             code: None,
+            outcome: None,
+            exit_code: None,
         }
     }
 
@@ -54,6 +63,38 @@ impl Failure {
     {
         self.code = code.map(Into::into);
         self
+    }
+
+    /// An operation failure with the stable code its client reported.
+    pub fn coded(message: String, code: Option<&str>) -> Self {
+        Self {
+            code: code.map(str::to_owned),
+            ..Self::operation(message)
+        }
+    }
+
+    /// The failure with the commit outcome its client reported.
+    pub fn with_outcome(mut self, outcome: Option<defra_core::CommitOutcome>) -> Self {
+        self.outcome = outcome.map(|outcome| match outcome {
+            defra_core::CommitOutcome::Committed => "committed".to_owned(),
+            defra_core::CommitOutcome::NotCommitted => "aborted".to_owned(),
+            defra_core::CommitOutcome::Indeterminate => "indeterminate".to_owned(),
+        });
+        self
+    }
+
+    /// A failed CLI run: its stderr, and the outcome its exit status names.
+    pub fn cli(failure: crate::clients::CliFailure) -> Self {
+        let outcome = match failure.status {
+            Some(3) => Some("aborted".to_owned()),
+            Some(4) => Some("indeterminate".to_owned()),
+            _ => None,
+        };
+        Self {
+            outcome,
+            exit_code: failure.status,
+            ..Self::operation(failure.stderr)
+        }
     }
 }
 
@@ -83,8 +124,16 @@ pub trait Op:
 
     /// The stable code the error matching `expected_error` must carry: a
     /// GraphQL error's `extensions.code`, or the code a failed op carried.
+    /// Checked on the clients that report codes, in-process and rust-http;
+    /// cli and go-http print Go's text only.
     fn expected_error_code(&self) -> Option<&str> {
         None
+    }
+
+    /// The whole `extensions` object the error matching `expected_error`
+    /// must carry.
+    fn expected_error_extensions(&self) -> &Value {
+        &Value::Null
     }
 
     /// The response's `extensions` when the action checks them.
@@ -95,6 +144,16 @@ pub trait Op:
     /// The op once its captures are resolved, before it runs.
     fn resolved(self) -> Self {
         self
+    }
+
+    /// The commit outcome the failure must carry (`aborted`, `indeterminate`).
+    fn expected_commit_outcome(&self) -> Option<&str> {
+        None
+    }
+
+    /// The CLI exit status the failure must have; checked only under the CLI.
+    fn expected_exit_code(&self) -> Option<i32> {
+        None
     }
 
     fn run(&self, _state: &State) -> Result<Value, Failure> {

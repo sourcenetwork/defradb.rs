@@ -34,17 +34,18 @@ property about the missing gate, not about CRDT merge details.
 - The query runner routes `_commits` away from regular collection selects in
   `crates/engine/query/src/runner/query/select.rs:30`.
 - `_commits` fetches commit history, then applies a separate per-commit ACP filter in
-  `crates/engine/query/src/runner/commits.rs:654`, calling
-  `check_doc_access_with_overlay(..., DocumentPermission::Read, ...)` at
-  `crates/engine/query/src/runner/commits.rs:792`.
+  `execute_commits_query` (`crates/engine/query/src/runner/commits.rs`), which resolves
+  each commit's collection by its version id (`resolve_commit_collection`, failing closed
+  on an unresolvable version) and calls `crate::txn::check_commit_read_access_as`
+  with `DocumentPermission::Read`.
 - P2P merge-side ACP filtering is in `crates/database/db/src/merge/acp_merge_handler.rs:71`: with
   strict replicated-doc access enabled, protected composites require local
   `DocumentPermission::Read` before merge.
 - Embedded setup wires that strict merge-side mode for Vera-backed ACP in
   `crates/entry-points/defra-node/src/assemble.rs`.
-- P2P egress also installs a Bitswap peer-block request filter in
-  `crates/database/p2p/src/behaviour.rs:287`, implemented in
-  `crates/database/p2p/src/bitswap/filter.rs:45`.
+- P2P egress passes every served block through the read gate
+  (`BlockReadGate` in `crates/database/p2p/src/access/read_gate.rs`), which
+  the CAR serve path consults before it hands a block to a peer.
 
 ## Model
 

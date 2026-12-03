@@ -31,6 +31,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         caller_identity: Option<Did>,
         variables: Option<&RapidHashMap<String, JsonValue>>,
         warnings: &mut Vec<GqlWarning>,
+        fetcher: &dyn DocFetcher,
     ) -> Result<JsonValue> {
         let mut selects = parse_query_with_limits(query, variables, self.query_limits)?;
         if query.contains("@exhaustive") {
@@ -46,9 +47,18 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         for select in selects {
             let is_top_level_aggregate = Self::is_top_level_aggregate(&select);
 
-            // Execute the select and collect metrics
+            // A request that fails validation never runs, so its error is the
+            // request's error, as in simple explain, not an `executionErrors` entry.
+            let collection = self.validated_root_collection(&select).await?;
+
             match self
-                .execute_select_with_metrics(&select, caller_identity.clone(), warnings)
+                .execute_validated_select_with_metrics(
+                    &select,
+                    collection,
+                    fetcher,
+                    caller_identity.clone(),
+                    warnings,
+                )
                 .await
             {
                 Ok((explanation, _doc_count, _exec_count)) => {
@@ -130,19 +140,56 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         Ok(serde_json::json!({ "explain": JsonValue::Object(explain_result) }))
     }
 
-    /// Execute a select and return the explain output with metrics.
-    /// Format matches Go DefraDB's collectExecuteExplainInfo output.
-    pub(crate) async fn execute_select_with_metrics(
+    /// Execute a select over `fetcher` and return its execute-explain metrics.
+    pub(crate) async fn execute_select_with_metrics_on(
         &self,
         select: &Select,
+        fetcher: &dyn DocFetcher,
         caller_identity: Option<Did>,
         warnings: &mut Vec<GqlWarning>,
     ) -> Result<(JsonValue, usize, u64)> {
-        // Handle _commits system collection (no real collection exists)
+        let collection = self.validated_root_collection(select).await?;
+        self.execute_validated_select_with_metrics(
+            select,
+            collection,
+            fetcher,
+            caller_identity,
+            warnings,
+        )
+        .await
+    }
+
+    /// The collection a root select reads, checked as a run of the request
+    /// would check it; `None` for `_commits`, which has no collection.
+    async fn validated_root_collection(
+        &self,
+        select: &Select,
+    ) -> Result<Option<Arc<CollectionVersion>>> {
         if select.collection_name == "_commits" {
+            return Ok(None);
+        }
+        let collection = self
+            .effective_provider()
+            .get_collection(&select.collection_name)
+            .await?
+            .ok_or_else(|| QueryError::collection_not_found(&select.collection_name))?;
+        plan::validate_root_select(select, &collection)?;
+        Ok(Some(collection))
+    }
+
+    /// Execute a select that [`Self::validated_root_collection`] accepted.
+    async fn execute_validated_select_with_metrics(
+        &self,
+        select: &Select,
+        collection: Option<Arc<CollectionVersion>>,
+        fetcher: &dyn DocFetcher,
+        caller_identity: Option<Did>,
+        warnings: &mut Vec<GqlWarning>,
+    ) -> Result<(JsonValue, usize, u64)> {
+        let Some(collection) = collection else {
             // Actually execute the commits query to get real metrics
             let results = self
-                .execute_commits_query(select, self.fetcher.as_ref(), caller_identity)
+                .execute_commits_query(select, fetcher, caller_identity)
                 .await?;
             let doc_count = results.as_array().map(|a| a.len()).unwrap_or(0);
 
@@ -161,18 +208,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                 }
             });
             return Ok((explanation, doc_count, 1));
-        }
-
-        // Get collection schema
-        let collection = self
-            .effective_provider()
-            .get_collection(&select.collection_name)
-            .await?
-            .ok_or_else(|| QueryError::collection_not_found(&select.collection_name))?;
-
-        plan::validate_root_select(select, &collection)?;
-
-        let fetcher = self.fetcher.as_ref();
+        };
 
         // Check if we can use an index (filter-based or ordering-based)
         let can_use_filter_index = select.doc_ids.is_none()
@@ -305,6 +341,8 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                             strict: self.context().strict_access_reads(),
                             policy_id: policy.id.clone(),
                             resource_name: policy.resource_name.clone(),
+                            collection_id: collection.collection_id.clone(),
+                            is_branchable: collection.is_branchable,
                         }),
                     app_read,
                     self.acp_registration_projection.clone(),
@@ -314,7 +352,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
 
             // Execute the plan and count iterations
             let outcome = async {
-                plan.init().await?;
+                self.init_query_plan(plan.as_mut()).await?;
                 plan.start().await?;
 
                 // Go counts ALL next() calls (including the final false) for planExecutions
@@ -392,7 +430,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
 
             // Execute the plan and count iterations
             let outcome = async {
-                plan.init().await?;
+                self.init_query_plan(plan.as_mut()).await?;
                 plan.start().await?;
 
                 // Go counts ALL next() calls (including the final false) for planExecutions

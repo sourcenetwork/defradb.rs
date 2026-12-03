@@ -119,7 +119,7 @@ impl DocFetcher for FetcherWrapper {
         query_vector: &[f64],
         k: usize,
         effort: Option<usize>,
-    ) -> Result<Vec<u64>> {
+    ) -> Result<crate::fetcher::VectorCandidates> {
         self.get_fetcher()
             .vector_search(collection_name, index_id, query_vector, k, effort)
             .await
@@ -254,8 +254,30 @@ impl DocFetcher for FetcherWrapper {
             })
     }
 
+    async fn get_by_index_prefix_with_values(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        prefix_values: &[document::NormalValue],
+    ) -> Result<Option<Vec<crate::fetcher::IndexScanEntry>>> {
+        self.get_fetcher()
+            .get_by_index_prefix_with_values(collection_name, index_name, prefix_values)
+            .await
+    }
+
     fn supports_index_queries(&self) -> bool {
         self.indexes && self.get_fetcher().supports_index_queries()
+    }
+
+    async fn index_prefix_entries(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        prefixes: &[Vec<document::NormalValue>],
+    ) -> Result<Option<Vec<Vec<crate::fetcher::IndexEntryValues>>>> {
+        self.get_fetcher()
+            .index_prefix_entries(collection_name, index_name, prefixes)
+            .await
     }
 
     async fn get_document_arrivals(
@@ -322,11 +344,12 @@ impl DocFetcher for FetcherWrapper {
         self.get_fetcher()
             .search_fulltext_scored(collection_name, field_name, query)
             .await
-            .map_err(|e| {
-                QueryError::execution(format!(
+            .map_err(|error| match error {
+                QueryError::FullTextIndexNotReady { .. } => error,
+                other => QueryError::execution(format!(
                     "fetcher error during fulltext search for collection '{}' field '{}': {}",
-                    collection_name, field_name, e
-                ))
+                    collection_name, field_name, other
+                )),
             })
     }
 

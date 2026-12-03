@@ -37,53 +37,6 @@ pub enum DispatchClass {
     Completion,
 }
 
-/// Keep the libp2p host and transport-agnostic event enums on one exhaustive
-/// scheduling contract.  Both enums intentionally share these variant names;
-/// adding a variant to either enum now fails to compile until its ownership
-/// class is chosen here.
-macro_rules! classify_p2p_event {
-    (
-        $event:expr,
-        $event_type:ident,
-        $block_sync_progress:ident,
-        $block_sync_complete:ident,
-        $block_sync_block_received:ident
-    ) => {
-        match $event {
-            $event_type::CarFetchRequest { .. } => $crate::sync::DispatchClass::Recovery,
-
-            $event_type::PushLogRequest { .. }
-            | $event_type::GossipMessage { .. }
-            | $event_type::GossipRawMessage { .. }
-            | $event_type::TwoStreamRequest { .. }
-            | $event_type::DocSyncRequest { .. }
-            | $event_type::BranchableSyncRequest { .. }
-            | $event_type::SEArtifactsReceived { .. }
-            | $event_type::SEQueryRequest { .. }
-            | $event_type::ManageRequest { .. }
-            | $event_type::ManageQueryRequest { .. } => $crate::sync::DispatchClass::Admission,
-
-            $event_type::PeerConnected(_)
-            | $event_type::PeerDisconnected(_)
-            | $event_type::$block_sync_progress { .. }
-            | $event_type::$block_sync_complete { .. }
-            | $event_type::$block_sync_block_received { .. }
-            | $event_type::DocSyncReply { .. }
-            | $event_type::BranchableSyncReply { .. }
-            | $event_type::CarFetchResponse { .. }
-            | $event_type::SEQueryReply { .. }
-            | $event_type::ManageReply { .. }
-            | $event_type::ManageQueryReply { .. } => $crate::sync::DispatchClass::Completion,
-
-            $event_type::PeerSubscribed { .. }
-            | $event_type::PeerUnsubscribed { .. }
-            | $event_type::Listening(_) => $crate::sync::DispatchClass::Inline,
-        }
-    };
-}
-
-pub(crate) use classify_p2p_event;
-
 /// Classifies an event once at the shared transport boundary.
 pub trait DispatchEvent {
     fn dispatch_class(&self) -> DispatchClass;
@@ -103,17 +56,6 @@ impl<ResponseToken> DispatchEvent for TransportEvent<ResponseToken> {
 
     fn kept_when_refused(&self) -> bool {
         matches!(self, TransportEvent::GossipMessage { .. })
-    }
-}
-
-#[cfg(feature = "libp2p-transport")]
-impl DispatchEvent for crate::host::HostEvent {
-    fn dispatch_class(&self) -> DispatchClass {
-        self.dispatch_class()
-    }
-
-    fn kept_when_refused(&self) -> bool {
-        matches!(self, crate::host::HostEvent::GossipMessage { .. })
     }
 }
 

@@ -50,7 +50,7 @@ After adding one or several fields (in one or successive patches) the new versio
 # `go.collection_version.patch.add_field.atomicity`: A failing patch changes nothing
 
 - **Parents:** ["go.collection_version.patch.add_field"]
-- **Scenarios:** ["collection_version.updates.add.field.collection-version-updates-add-field-introspection-does-not-amend-gql-types-given-bad-patch", "collection_version.updates.add.field.collection-version-updates-add-field-multiple-in-patch-partial-success"]
+- **Scenarios:** ["collection_version.updates.add.field.collection-version-updates-add-field-introspection-does-not-amend-gql-types-given-bad-patch", "collection_version.updates.add.field.collection-version-updates-add-field-multiple-in-patch-partial-success", "txn::patch_collection::txn_failed_patch_rolls_back_only_its_own_changes"]
 
 When one operation in a patch fails (`no type found for given name. Type: 111`), none of its operations apply: the valid field is not queryable, the original definition remains and the GraphQL types are not amended.
 
@@ -253,9 +253,9 @@ Filters are evaluated against migrated values (also when the migration sits betw
 # `go.collection_version.migrations.query.txn`: Migrations inside transactions
 
 - **Parents:** ["go.collection_version.migrations.query"]
-- **Scenarios:** ["collection_version.migrations.query.collection-migration-query-with-txn", "collection_version.migrations.query.collection-migration-query-with-txn-and-commit"]
+- **Scenarios:** ["collection_version.migrations.query.collection-migration-query-with-txn", "collection_version.migrations.query.collection-migration-query-with-txn-and-commit", "txn::patch_collection::txn_patch_collection_uses_its_lens_before_commit"]
 
-A migration configured in a transaction applies to queries in that transaction, and after commit to queries outside it.
+A migration configured in a transaction applies to queries in that transaction, and after commit to queries outside it. The same rule applies to a lens attached by a collection patch in that transaction.
 
 # `go.collection_version.migrations.query.update`: Migrations and updates
 
@@ -263,6 +263,13 @@ A migration configured in a transaction applies to queries in that transaction, 
 - **Scenarios:** ["collection_version.migrations.query.collection-migration-query-with-migration-registered-after-update", "collection_version.migrations.query.collection-migration-query-with-update-request"]
 
 An `update_` mutation on a document written at an older version returns migrated values, and a migration registered after the document was updated still applies.
+
+# `defra.collection_version.migrations.transform_with_version`: A visible version's transform is never missing
+
+- **Parents:** ["go.collection_version.migrations"]
+- **Scenarios:** ["collection_version::migrations::query::with_concurrent_update::collection_migration_updates_during_a_lens_patch_find_the_transform", "collection_version::migrations::query::with_txn_concurrent_read::collection_migration_reads_during_a_txn_migration_commit_find_the_transform"]
+
+A collection version whose `PreviousVersion.Transform` names a lens, committed by `PATCH /api/v0/collections` with a lens or by a migration set in an explicit transaction, has its transform available to every request that sees the version, from the moment the commit lands: reads, `update_` mutations, deferred index drains and P2P merges that read the version from storage or from the collection cache while the patch or commit is still returning migrate documents through the lens, and none fails with `transform not found: <lens id>` or `lens migration failed for document <docID>: transform not found: <lens id>`. A commit that fails leaves its lens unknown.
 
 # `go.collection_version.define.scalar_kinds`: Every scalar kind is accepted and introspected
 
@@ -403,6 +410,21 @@ A document re-added after truncate gets the same docID and the same head CID as 
 
 A truncate limited to certain documents removes only those (idempotently on retry), matches large integers exactly (2^53 vs 2^53+1), works through plain and unique secondary indexes, and frees a unique value so a document with it can be created again.
 
+For GraphQL requests on an embedded Rust node, the node-local write validator
+may refuse the operation before removal (`defra.write_validator.truncate`).
+Acceptance leaves the effective selection unchanged, including intersected
+document-ID and filter constraints.
+
+# `defra.collection.truncate.filter_branchable`: A filtered truncate of a branchable collection keeps its history
+
+- **Parents:** ["go.collection.truncate"]
+- **Scenarios:** ["collection::truncate::branchable_filter::filtered_truncate_of_a_branchable_collection_removes_only_the_matches", "collection::truncate::branchable_filter::filtered_truncate_of_a_branchable_collection_keeps_its_history", "collection::truncate::branchable_filter::a_document_truncated_from_a_branchable_collection_can_be_added_again", "collection::truncate::branchable_filter::a_peer_update_restores_a_document_truncated_from_a_branchable_collection", "collection::truncate::branchable_filter::a_fresh_peer_sync_restores_a_document_truncated_from_a_branchable_collection", "db::collection::purge::purge_keeps_a_branchable_collections_history"]
+- **Scope:** "all clients except go-http, which follows `.github/testo/divergences.txt`: Go's parity pin refuses it with `filtered truncate is not supported for branchable collections`"
+
+A filtered truncate of a `@branchable` collection is not refused. It removes the matching documents as a purge does (`defra.purge.history`): with `Users @branchable { name: String @index(unique: true) }` holding John and Jane, truncating with `{name: {_eq: "John"}}` leaves only Jane. Every block of John's history stays stored, since the collection DAG links it, and no longer names John as an owner; both collection blocks stay listed. `_commits` lists six blocks before the truncate and four after: John's field and composite blocks are no longer listed, as no document holds them. Querying `_commits(cid: <John's composite CID>)` finds the kept block, while `_commits(docID: <John>)` is empty. John can be added again with the same DocID because the unique value was freed, and `_commits(docID: <John>)` lists his field and composite blocks again.
+
+A peer that still holds John may update him after the truncate. Pulling the article back from that peer restores John with both fields and the new age rather than leaving a partial document with a null field. A fresh peer that syncs the branchable collection also gets John back whole from that history.
+
 # `defra.collection.truncate.other_collections`: Truncate leaves other collections intact
 
 - **Parents:** ["go.collection.truncate"]
@@ -416,3 +438,61 @@ Truncating a collection removes only its own documents and index entries: anothe
 - **Scenarios:** ["collection_version::updates::remove::removed_transform_reindex::remove_source_transform_reindexes_an_indexed_collection", "collection_version::updates::remove::removed_transform_reindex::removing_transform_preserves_old_and_new_documents", "collection_version::updates::remove::removed_transform_reindex::removing_an_inactive_versions_transform_reindexes_the_active_version"]
 
 Removing a collection's source transform by patch (`{"op": "remove", "path": "/Users/PreviousVersion/Transform"}`) reindexes its indexed fields from the stored values, so a filter on an indexed field returns the values reads return, not values the removed transform produced: with `Users { name: String @index }` holding `{name: "Shahzad"}` and a patch whose `set-default` lens sets `name` to `"Fred"`, removing the transform makes `Users(filter: {name: {_eq: "Shahzad"}})` return that document. A document created at the active version keeps its value: with `age: Int @index`, an `increment` lens adding 5, `{name: "old", age: 20}` written before the lens and `{name: "new", age: 40}` after it, removing the transform makes a filter on `age: 20` return `old` and one on `age: 40` return `new`. The transform removed may be an inactive version's that the active version's history passes through: with the `increment` lens on the version that added `level`, and a later version adding `rank` without a lens, removing the `level` version's transform by its version ID makes a filter on `age: 20` return `old`. A value already materialized through the removed transform is retained, because its stored version alone does not tell it from a document created at the active version and a lens need not be reversible.
+
+# `defra.collection_version.migrations.query.index.unique_clash`: A migration that gives two documents one unique value
+
+- **Parents:** ["go.collection_version.migrations.query.index"]
+- **Scenarios:** ["collection_version::migrations::query::with_unique_index::migration_giving_two_documents_one_unique_value_fails_the_index", "collection_version::migrations::query::with_unique_index::switching_back_after_a_unique_clash_rebuilds_the_index", "collection_version::migrations::query::with_unique_index::migration_keeping_unique_values_distinct_keeps_the_index"]
+
+A migration whose lens gives two documents the same value of a unique index still commits, and the index lists as a failed build: with `Users { name: String, age: Int @index(unique: true) }` holding `{name: "Andy", age: 20}` and `{name: "John", age: 30}`, a patch whose `set-default` lens sets `age` to 5 makes the listing of `Users_age_ASC` show `Action` 3 (index backfill), `Status` 2 (errored) and the `Reason` `can not index a doc's field(s) that violates unique index. DocID: <docID>, age: 5`. Reads return the migrated values (`Users(filter: {age: {_eq: 5}})` returns both documents) by scanning (0 index fetches), and the failed index is not maintained by writes, as Go abandons a failed index, so it refuses no write: `{name: "Fred", age: 5}` and then `{name: "Gina", age: 5}` can both be created, the index still lists as failed, and `age: 5` returns all four documents. Switching the active version back to the first one while the index lists as failed rebuilds the index from the old values: it lists as completed (`Status` 3, empty `Reason`) and `Users(filter: {age: {_eq: 20}})` returns `Andy` through 1 index fetch. A migration that keeps the values distinct (an `increment` lens adding 5) leaves the index completed and used (`age: 25` returns `Andy` through 1 index fetch).
+
+# `defra.view.unique_clash`: A lensed view whose items share a unique value
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["view::simple::with_unique_index::view_materialized_transform_giving_two_items_one_unique_value", "view::simple::with_unique_index::view_transform_giving_two_items_one_unique_value"]
+
+A view's items are not indexed, so a unique index a view declares refuses nothing: with `User { name: String }` holding `John` and `Fred`, a view `UserView { name: String, age: Int @index(unique: true) }` over `User { name }` whose `set-default` lens sets `age` to 23 returns both items for `UserView(filter: {age: {_eq: 23}})`, whether or not the view is materialized, and `RefreshViews` succeeds. A materialized view's cache holds every field the view declares, including fields only its lens produces, so the materialized view returns `age: 23` for both items as the non-materialized one does.
+
+# `defra.view.add_checks`: Every client adds a view through the same checks
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["view::simple::with_policy::add_view_with_an_unknown_policy_fails_and_creates_no_view", "view::simple::with_multiple_sources::add_view_with_two_source_selections_fails_and_creates_no_view"]
+
+`AddView`, `RefreshViews` and the downsample GC answer the same through the embedded node, FFI, the CLI, the embedded node's HTTP server and the HTTP server `defradb start` runs. `AddView` checks, in this order, and stops at the first refusal: the caller holds `add-view`; the SDL parses against the known collections, those the transaction created included (`view SDL parse error: <reason>`); the source query parses and selects exactly one source (`view query parse error: <reason>`, `invalid view query: no selections found`, `invalid view query: multiple selections found`); a lens CID, when given, is not blank (`cid too short`); no view field is a chunk; each downsample definition is valid (`invalid downsample definition: <reason>`); on a node with document ACP, each `@policy` names a policy and resource the node holds (`schema policy validation error: policyID specified does not exist with acp` for an unknown policy); and the acting identity is a DID (`malformed acting identity: <reason>`). It then creates every view of the SDL or none (`create view collection error: <reason>`; a lens CID the node holds no lens for fails with `lens CID not found: <cid>`), and builds the materialized views and bootstraps the downsamples once that commit lands (`refresh materialized views error: <reason>`, `bootstrap downsample collections error: <reason>`). `RefreshViews` checks `refresh-view` and fails with `refresh materialized views error: <reason>`; the GC checks `gc-view`.
+
+# `defra.view.refresh.atomic_cache`: Replace a materialized cache atomically
+
+- **Scenarios:** ["view::simple::refresh_atomic::failed_refresh_preserves_previous_rows", "view::simple::refresh_atomic::refresh_replaces_previous_rows"]
+
+A materialized view continues serving its previous rows until a refresh
+publishes the complete replacement. A smaller result removes obsolete rows,
+and a result with no rows empties the cache. If the source
+collection `ReceiptSource` has been removed, refresh fails with `failed to execute view query: collection not found: ReceiptSource`
+and leaves the previous rows visible.
+
+Concurrent refreshes can evaluate different source snapshots. An older
+evaluation can still publish after a newer one, including when its cache write
+retries. Preserving source snapshot order at publication is follow-up work.
+
+# `defra.wasm.collection_objects`: The wasm client returns Go-shaped collection version objects
+
+- **Parents:** ["go.collection_version"]
+- **Scenarios:** ["collection_js_tests::a_plain_collection_is_gos_js_object", "collection_js_tests::relation_kinds_are_gos_object_kinds", "collection_js_tests::every_optional_value_is_gos_encoding", "collection_js_tests::index_kinds_are_gos_kind_descriptions", "collection_js_tests::every_vector_algorithm_keeps_its_parameters", "client::tests::test_get_collections_returns_gos_js_collection_objects"]
+- **Scope:** "wasm client only; this requirement is exempt from testo because no testo client runs the published browser client, and the serializer and real JavaScript object are checked by crate tests"
+
+The browser client's `getCollections()` returns data-only `client.CollectionVersion` objects with the JavaScript shape Go produces by `json.Marshal` on the untagged struct. This is deliberately different from Go's `getCollections()`, which returns collection handles with methods. The wasm client returns the same version-object shape Go uses in `addCollection` and `version` responses. Its keys are, in this order: `Name`, `VersionID`, `CollectionID`, `CollectionSet`, `Query`, `PreviousVersion`, `Fields`, `Indexes`, `EncryptedIndexes`, `Policy`, `IsActive`, `IsMaterialized`, `IsBranchable`, `IsEmbeddedOnly`, `IsPlaceholder`, `VectorEmbeddings`, and no others. An unset `CollectionSet`, `Query`, `PreviousVersion` or `Policy` is `null`, never missing or `undefined`. Each entry of `Fields` has the keys `FieldID`, `Name`, `Kind`, `Typ`, `RelationName`, `IsPrimary`, `DefaultValue`, `Size`, in that order. `Kind` is the scalar kind's number (`Int` is `4`, `String` is `11`, `[Float32!]` is `9`) or, for a relation, `{"Array": false, "CollectionID": "<id>"}` or `{"RelativeID": "<id>", "Array": true}`. `Typ` is the CRDT type's number (`0` none, `1` lww, `4` pncounter, `5` pcounter), not its name. `RelationName` and `DefaultValue` are `null` when unset. Integer defaults use JavaScript Number with the same rounding as parsing the Go JSON response, including integers outside the safe-integer range. Each entry of `Indexes` is `{Name, ID, Fields, Kind, KindDescription, Unique}`, with `Kind` `0` and `KindDescription` `{Unique}` for an ordered index, and `Kind` `1` and `KindDescription` `{Fields, Algorithm, Metric, Dimensions}` plus the selected algorithm's `HNSW`, `IVFPQ`, `IVFFLAT`, `SSG` or `DISKANN` block for a vector index. Unselected algorithm blocks are absent, and `Fields` there is the list of field names. `Policy` is `{ID, ResourceName}`, `CollectionSet` `{CollectionSetID, RelativeID}`, `PreviousVersion` `{SourceCollectionID, Transform}`, `Query` `{Query, Transform}`, each `Transform` `null` when unset. A wasm client is not a testo client, so the shape is checked by the crate's native unit tests over the serializer and a browser test over the JavaScript object.
+
+# `go.collection.truncate.actions`: Truncate in the actions list
+
+- **Parents:** ["go.collection.truncate"]
+- **Scenarios:** ["collection.truncate.list_actions.truncate_collection_list_action_does_not_list_completed_truncates", "collection.truncate.list_actions.truncate_collection_list_action_lists_uncompleted_truncates"]
+
+`ListActions` shows a truncate with status 1 and its collection ID after its action record is written and before the truncate completes and no longer lists it once complete.
+
+# `go.collection.refresh_actions`: View refresh in the actions list
+
+- **Parents:** ["go.collection"]
+- **Scenarios:** ["collection.refresh.list_actions.refresh_collection_list_action_does_not_list_completed_refreshes", "collection.refresh.list_actions.refresh_collection_list_action_lists_uncompleted_refresh", "collection.refresh.list_actions.refresh_collection_list_action_records_error_against_refresh_action"]
+- **Scope:** "the uncompleted and failed refresh tests run only with materialized views"
+
+`ListActions` shows a materialized view refresh with status 1 and its collection ID after its action record is written and before the refresh completes, records a failed refresh with its error (`collection not found`) and no longer lists completed refreshes.

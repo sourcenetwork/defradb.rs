@@ -6,9 +6,11 @@ use axum::{
     Json,
 };
 use db::Error as DbError;
+use defra_core::CommitOutcome;
 use query::error::{QueryError, TransactionError};
 use query::executor::TXN_CONFLICT_MESSAGE;
 use query::rest::RestError;
+use query::txn::WriteOutcome;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -27,6 +29,10 @@ pub enum HttpError {
 
     #[error("{TXN_CONFLICT_MESSAGE}")]
     TransactionConflict,
+
+    /// A unique index refused the write: a 409 carrying the unique code.
+    #[error("conflict: {0}")]
+    UniqueViolation(String),
 
     #[error("unprocessable entity: {0}")]
     UnprocessableEntity(String),
@@ -58,6 +64,41 @@ pub enum HttpError {
     /// A bad request whose refusal has a stable code a client classifies it by.
     #[error("{message}")]
     Refused { message: String, code: &'static str },
+
+    /// A create whose document ID is stored: Go's 409, with its code.
+    #[error("{0}")]
+    DocumentAlreadyExists(String),
+
+    /// A create or upsert of a deleted document: Go's 400, with its code.
+    #[error("{0}")]
+    DocumentDeleted(String),
+
+    /// A write failure whose commit outcome the server decided: the typed
+    /// outcome, not the variant's own mapping, decides the wire value.
+    #[error("{0}")]
+    Commit(Box<HttpError>, CommitOutcome),
+}
+
+impl HttpError {
+    /// Mark a write refusal whose commit the server knows did not run. Full
+    /// storage and an internal failure may follow a commit, and a failure
+    /// whose commit already decided its outcome keeps it.
+    pub(crate) fn write_aborted(self) -> Self {
+        match self {
+            Self::StorageFull(_) | Self::Internal(_) | Self::Commit(..) => self,
+            other => other.with_commit_outcome(CommitOutcome::NotCommitted),
+        }
+    }
+
+    /// Mark a write failure with the outcome its commit decided. A typed
+    /// outcome wins over the variant's own mapping, so a commit failure is
+    /// classified once, where it was decided.
+    pub(crate) fn with_commit_outcome(self, outcome: CommitOutcome) -> Self {
+        match (self, outcome) {
+            (Self::Commit(inner, _), outcome) => Self::Commit(inner, outcome),
+            (other, outcome) => Self::Commit(Box::new(other), outcome),
+        }
+    }
 }
 
 /// Error response body matching Go DefraDB format.
@@ -66,14 +107,40 @@ pub struct ErrorResponse {
     pub error: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<WriteOutcome>,
 }
 
 impl IntoResponse for HttpError {
     fn into_response(self) -> Response {
-        let (status, message) = match &self {
+        let (status, message, code, outcome) = self.wire_parts();
+        (
+            status,
+            Json(ErrorResponse {
+                error: message,
+                code,
+                outcome,
+            }),
+        )
+            .into_response()
+    }
+}
+
+impl HttpError {
+    fn wire_parts(
+        &self,
+    ) -> (
+        StatusCode,
+        String,
+        Option<&'static str>,
+        Option<WriteOutcome>,
+    ) {
+        let (status, message) = match self {
             HttpError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg.clone()),
             HttpError::NotFound(msg) => (StatusCode::NOT_FOUND, msg.clone()),
-            HttpError::Conflict(msg) => (StatusCode::CONFLICT, msg.clone()),
+            HttpError::Conflict(msg) | HttpError::UniqueViolation(msg) => {
+                (StatusCode::CONFLICT, msg.clone())
+            }
             HttpError::TransactionConflict => {
                 (StatusCode::CONFLICT, TXN_CONFLICT_MESSAGE.to_owned())
             }
@@ -87,21 +154,34 @@ impl IntoResponse for HttpError {
             HttpError::NotImplemented(msg) => (StatusCode::NOT_IMPLEMENTED, msg.clone()),
             HttpError::QueryExecution(msg) => (StatusCode::BAD_REQUEST, msg.clone()),
             HttpError::Refused { message, .. } => (StatusCode::BAD_REQUEST, message.clone()),
+            HttpError::DocumentAlreadyExists(msg) => (StatusCode::CONFLICT, msg.clone()),
+            HttpError::DocumentDeleted(msg) => (StatusCode::BAD_REQUEST, msg.clone()),
+            // A carried outcome wins over the variant's mapping: it was
+            // decided where the commit answered
+            // (`defra.txn.commit_outcome`).
+            HttpError::Commit(inner, outcome) => {
+                let (status, message, code, _) = inner.wire_parts();
+                return (status, message, code, WriteOutcome::of_commit(*outcome));
+            }
         };
 
         let code = match self {
             Self::StorageFull(_) => Some(query::executor::STORAGE_FULL_ERROR_CODE),
-            Self::Refused { code, .. } => Some(code),
+            Self::Refused { code, .. } => Some(*code),
+            Self::UniqueViolation(_) => {
+                Some(query::executor::UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE)
+            }
+            Self::DocumentAlreadyExists(_) => {
+                Some(query::executor::DOCUMENT_ALREADY_EXISTS_ERROR_CODE)
+            }
+            Self::DocumentDeleted(_) => Some(query::executor::DOCUMENT_DELETED_ERROR_CODE),
             _ => None,
         };
-        (
-            status,
-            Json(ErrorResponse {
-                error: message,
-                code,
-            }),
-        )
-            .into_response()
+        let outcome = match self {
+            Self::StorageFull(_) => Some(WriteOutcome::Indeterminate),
+            _ => None,
+        };
+        (status, message, code, outcome)
     }
 }
 
@@ -225,7 +305,6 @@ fn classify_backend_message(message: &str) -> Option<ErrorStatus> {
             "invalid collection name",
             "invalid document",
             "invalid entityset",
-            "filtered truncate is not supported",
             "no sets or deletes are allowed in a read-only transaction",
             "invalid lens configuration",
             "invalid patch",
@@ -255,14 +334,17 @@ fn http_error_from_query_error(err: &QueryError) -> HttpError {
         QueryError::Storage(source) if source.is_storage_full() => HttpError::StorageFull(message),
         QueryError::Storage(source) if source.is_txn_conflict() => HttpError::TransactionConflict,
         QueryError::Storage(source) if source.is_unique_constraint_violation() => {
-            HttpError::Conflict(message)
+            HttpError::UniqueViolation(message)
         }
         QueryError::TransactionConflict(_) => HttpError::TransactionConflict,
+        QueryError::UniqueViolation(_) => HttpError::UniqueViolation(message),
         QueryError::PermissionDenied(_)
         | QueryError::AcpRegistrationFailed { .. }
         | QueryError::AcpCheckFailed { .. }
         | QueryError::AcpRegistrationCheckFailed { .. } => HttpError::Unauthorized(message),
         QueryError::Execution(message) => http_error_from_backend_message(message.clone()),
+        QueryError::DocumentAlreadyExists(_) => HttpError::DocumentAlreadyExists(message),
+        QueryError::DocumentDeleted(_) => HttpError::DocumentDeleted(message),
         _ => HttpError::BadRequest(message),
     }
 }
@@ -279,7 +361,7 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
         error if error.is_storage_full() => HttpError::StorageFull(message),
         DbError::CollectionAlreadyExists(_) => HttpError::Conflict(message),
         DbError::Storage(source) if source.is_txn_conflict() => HttpError::TransactionConflict,
-        error if error.is_unique_constraint_violation() => HttpError::Conflict(message),
+        error if error.is_unique_constraint_violation() => HttpError::UniqueViolation(message),
         DbError::InvalidPatch(_)
         | DbError::InvalidDocument(_)
         | DbError::InvalidCollectionName(_)
@@ -336,15 +418,20 @@ impl From<DbError> for HttpError {
 }
 
 impl From<TransactionError> for HttpError {
+    /// A transaction error that ended a commit carries its typed outcome; it
+    /// decides the wire value, so a commit failure is classified once, where
+    /// the commit answered (`defra.txn.commit_outcome`). Every other variant
+    /// keeps the status its own kind names.
     fn from(err: TransactionError) -> Self {
+        let outcome = err.commit_outcome();
         let message = err.to_string();
-
-        match err {
+        let mapped = match err {
             TransactionError::NotFound(_) => HttpError::NotFound(message),
             TransactionError::AlreadyFinalized(_) => HttpError::Conflict(message),
-            TransactionError::Execution(message) | TransactionError::Operation(message) => {
-                http_error_from_backend_message(message)
-            }
+            TransactionError::Execution(message)
+            | TransactionError::CommitRefused(message)
+            | TransactionError::CommitUncertain(message)
+            | TransactionError::Operation(message) => http_error_from_backend_message(message),
             TransactionError::Storage(cause) if cause.is_storage_full() => {
                 HttpError::StorageFull(message)
             }
@@ -355,6 +442,10 @@ impl From<TransactionError> for HttpError {
             }
             TransactionError::NotSupported(_) => HttpError::BadRequest(message),
             TransactionError::UnsupportedFieldType(refusals) => collection_refused(refusals.into()),
+        };
+        match outcome.map(WriteOutcome::of_commit) {
+            Some(Some(_)) => mapped.with_commit_outcome(outcome.expect("checked above")),
+            _ => mapped,
         }
     }
 }
@@ -635,6 +726,7 @@ mod storage_failure_tests {
         let response = ErrorResponse {
             error: "failed".into(),
             code: None,
+            outcome: None,
         };
         assert_eq!(
             serde_json::to_value(response).unwrap(),
@@ -648,11 +740,163 @@ mod storage_failure_tests {
         ));
     }
 
+    /// The status, `error` and `code` an error answers with.
+    fn wire(error: HttpError) -> (StatusCode, serde_json::Value) {
+        workers::block_on(async {
+            let response = error.into_response();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            (status, serde_json::from_slice(&bytes).unwrap())
+        })
+        .unwrap()
+    }
+
+    const VIOLATION: &str = "can not index a doc's field(s) that violates unique index";
+
     #[test]
-    fn a_unique_violation_naming_its_writer_is_a_conflict() {
-        let error = DbError::UniqueViolation(
-            "can not index a doc's field(s) that violates unique index".into(),
+    fn a_unique_violation_naming_its_writer_is_a_conflict_with_its_code() {
+        let (status, body) = wire(HttpError::from(DbError::UniqueViolation(VIOLATION.into())));
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"], VIOLATION);
+        assert_eq!(
+            body["code"],
+            query::executor::UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE
         );
-        assert!(matches!(HttpError::from(error), HttpError::Conflict(_)));
+    }
+
+    #[test]
+    fn a_query_unique_violation_is_a_conflict_with_its_code() {
+        let error = DbError::Query(QueryError::UniqueViolation(VIOLATION.into()));
+        let (status, body) = wire(HttpError::from(error));
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"], VIOLATION);
+        assert_eq!(
+            body["code"],
+            query::executor::UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE
+        );
+    }
+
+    #[test]
+    fn a_collection_conflict_carries_no_code() {
+        let (status, body) = wire(HttpError::Conflict("collection already exists".into()));
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(body.get("code").is_none(), "{body}");
+    }
+
+    #[test]
+    fn a_known_write_refusal_carries_aborted() {
+        let (status, body) =
+            wire(HttpError::ServiceUnavailable("database is closed".into()).write_aborted());
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "error": "database is closed",
+                "outcome": "aborted",
+            })
+        );
+    }
+
+    #[test]
+    fn an_uncertain_write_failure_does_not_claim_an_abort() {
+        let (_, body) = wire(HttpError::StorageFull("disk full".into()).write_aborted());
+        assert_eq!(body["outcome"], "indeterminate", "{body}");
+        let (_, body) = wire(HttpError::Internal("worker failed".into()).write_aborted());
+        assert!(body.get("outcome").is_none(), "{body}");
+    }
+
+    /// A commit failure carries its typed outcome, which decides the wire
+    /// value instead of the variant's own mapping: `aborted` for a refusal,
+    /// `indeterminate` for a storage failure at commit
+    /// (`defra.txn.commit_outcome`).
+    #[test]
+    fn a_carried_commit_outcome_wins_over_the_variant_mapping() {
+        let (status, body) = wire(
+            HttpError::from(TransactionError::Storage(storage::Error::Backend(
+                "commit failed".into(),
+            )))
+            .with_commit_outcome(CommitOutcome::Indeterminate),
+        );
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body["outcome"], "indeterminate", "{body}");
+        let (status, body) = wire(
+            HttpError::from(TransactionError::conflict("lost"))
+                .with_commit_outcome(CommitOutcome::NotCommitted),
+        );
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["outcome"], "aborted", "{body}");
+    }
+
+    /// A unique refusal decided before any commit keeps `aborted`, the class
+    /// #3587's variant mapping gave it.
+    #[test]
+    fn a_pre_commit_unique_refusal_is_aborted() {
+        let (status, body) = wire(HttpError::UniqueViolation(VIOLATION.into()).write_aborted());
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["outcome"], "aborted", "{body}");
+    }
+}
+
+#[cfg(test)]
+mod document_collision_tests {
+    use super::*;
+
+    const ID: &str = "bae-e761da93-66da-577d-a503-54047c4cf3ea";
+
+    fn answer(error: HttpError) -> (StatusCode, serde_json::Value) {
+        let response = error.into_response();
+        let status = response.status();
+        let body = workers::block_on(async {
+            axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap()
+        })
+        .unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    #[test]
+    fn an_existing_document_is_a_409_with_its_code_and_go_text() {
+        let error = DbError::Query(QueryError::DocumentAlreadyExists(ID.into()));
+        let (status, body) = answer(HttpError::from(error));
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            body["error"],
+            format!("a document with the given ID already exists. DocID: {ID}")
+        );
+        assert_eq!(
+            body["code"],
+            query::executor::DOCUMENT_ALREADY_EXISTS_ERROR_CODE
+        );
+    }
+
+    #[test]
+    fn a_deleted_document_is_a_400_with_its_code_and_go_text() {
+        let error = DbError::Query(QueryError::DocumentDeleted(ID.into()));
+        let (status, body) = answer(HttpError::from(error));
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body["error"],
+            format!("a document with the given ID has been deleted. DocID: {ID}")
+        );
+        assert_eq!(body["code"], query::executor::DOCUMENT_DELETED_ERROR_CODE);
+    }
+
+    /// The statuses the uncoded text got before the typed refusals, which the
+    /// typed ones keep.
+    #[test]
+    fn the_untyped_texts_kept_the_same_statuses() {
+        let existing = format!("a document with the given ID already exists. DocID: {ID}");
+        let deleted = format!("a document with the given ID has been deleted. DocID: {ID}");
+        assert_eq!(
+            answer(http_error_from_backend_message(existing)).0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            answer(http_error_from_backend_message(deleted)).0,
+            StatusCode::BAD_REQUEST
+        );
     }
 }

@@ -115,10 +115,22 @@
 \*   the owed registration and its key      crates/engine/acp/src/pending.rs
 \*                                          (PendingRegistration,
 \*                                          PendingRegistrations::record);
-\*   recording it in the create transaction crates/database/db/src/write/autocommit/
-\*                                          helpers.rs register_created_doc;
+\*   recording it in the create transaction crates/database/db/src/write/autocommit/helpers.rs
+\*                                          register_created_doc;
 \*   creator-only until settled             crates/engine/acp/src/external.rs
-\*                                          ExternalDocumentAcp::check_doc_access;
+\*                                          ExternalDocumentAcp::check_doc_access,
+\*                                          for a collection that does not gate
+\*                                          creates. A gated one is hidden from
+\*                                          its creator too until settled, a
+\*                                          refusal of its create is final and
+\*                                          never resent, and a replica refused
+\*                                          as a create is parked after a bound:
+\*                                          proofs/tla/CreateGate.tla models
+\*                                          those (PendingRegistration::hidden,
+\*                                          create_refused, note_failure,
+\*                                          parked_create). Hidden is narrower
+\*                                          than creator-only, so
+\*                                          INV_OwedDocumentNarrow holds for it;
 \*   register, then clear                   settle, clear in crates/engine/acp/src/
 \*                                          external/registration.rs;
 \*   settling after the commit              DbTxn::owe_acp_registration in
@@ -133,9 +145,9 @@
 \*   staging a change in its transaction    crates/engine/acp/src/outbox/staging.rs
 \*                                          TransactionOutbox::stage, over
 \*                                          crates/engine/acp/src/outbox/ops.rs stage,
-\*                                          called by relationship_in_txn in
-\*                                          crates/entry-points/defra-node/src/acp_ops/
-\*                                          transactional.rs;
+\*                                          called by DocumentRelationships::in_txn in
+\*                                          crates/database/db/src/access/dac/
+\*                                          client/in_txn.rs;
 \*   the deny overlay on committed state    crates/engine/acp/src/outbox/deny.rs
 \*                                          owed_denial, read by
 \*                                          ExternalDocumentAcp::revoked;
@@ -160,10 +172,21 @@
 \*                                          crates/engine/acp/src/outbox/ops.rs
 \*                                          reauthorize and settle, behind the
 \*                                          node calls in
-\*                                          crates/entry-points/defra-node/src/owed.rs;
-\*   the drainer task, woken by commits     crates/entry-points/defra-node/src/
-\*   and backing off while the provider     owed_drainer.rs drain, started by
-\*   is away                                gate_external_acp;
+\*                                          crates/entry-points/defra-node/src/node_core/owed.rs;
+\*   the settlement loop on demand: a       crates/entry-points/defra-node/src/node_core/
+\*   host's call, and the node once its     owed.rs send_owed_acp (a pass over the
+\*   embedded Vera device is active         objects one actor staged changes on,
+\*                                          the first MAX_SCOPED_PASS_OBJECTS,
+\*                                          OwedScope::Actor) and send_all_owed_acp
+\*                                          (redrive_owed_registrations, then a
+\*                                          pass over all), called by
+\*                                          crates/entry-points/defra-node/src/
+\*                                          embedded_vera_switch.rs;
+\*   the drainer task, woken by commits     crates/engine/acp/src/external/
+\*   and backing off while the provider     drainer.rs drain_owed_changes,
+\*   is away                                started by the node's
+\*                                          gate_external_acp and `defradb
+\*                                          start`'s owed_drainer;
 \*   the journaled request and its marks    crates/engine/acp/src/external/drain.rs
 \*                                          send_request, recover_marked, batch,
 \*                                          over crates/engine/acp/src/outbox/
@@ -251,7 +274,9 @@
 \*       creator read, by the owed-registration rule, a document the
 \*       provider now gives to the new owner alone, until the record is
 \*       cleared. INV_NoWidening holds only under this assumption once the
-\*       owner can change.
+\*       owner can change. A transfer this node owes itself is never sent
+\*       while the registration is held, and denies the creator from its
+\*       commit: OwnerTransfer.tla.
 \* Assumed without a switch:
 \*   * one request sent twice is executed once (the worker journal and the
 \*     provider's sequence, PendingSubmission.tla). A second effect here is a

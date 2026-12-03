@@ -176,7 +176,7 @@ impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport + 'static>
     ) -> query::error::Result<FollowedParent> {
         Ok(FollowedParent {
             collection_id: self.get_collection_id(collection_name)?,
-            document,
+            document: document.map(Arc::new),
         })
     }
 
@@ -487,6 +487,16 @@ impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport> DocMutator
     ) -> query::error::Result<Option<query::prepared::PreparedInputRequest>> {
         self.inner
             .prepared_embedding_request(collection_name, field_name, doc)
+            .await
+    }
+
+    async fn chunk_embedding_requests(
+        &self,
+        collection_name: &str,
+        docs: &[Document],
+    ) -> query::error::Result<Vec<query::prepared::PreparedInputRequest>> {
+        self.inner
+            .chunk_embedding_requests(collection_name, docs)
             .await
     }
 

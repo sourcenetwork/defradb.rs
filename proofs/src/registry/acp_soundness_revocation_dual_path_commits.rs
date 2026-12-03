@@ -6,6 +6,24 @@ pub(super) const CRATES: &str = "acp, zanzibar, vera, query, db";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "ACP soundness + revocation + dual-path commits",
+        name: "AuthorityOnly and DisclosureOnly scope negative access observations",
+        axis: Tla,
+        anchor: "crates/engine/query/src/runner/owners.rs observe_access",
+        model_ref: "MC_AuthoritativeAbsence_Green.cfg / MC_AuthoritativeAbsence_Red_*.cfg",
+        tiers: &[Contract],
+        bound_by: "tools/integration-test/tests/testo/acp/dac/authoritative_absence.rs local_write_authority_discloses_absence_only_to_entitled_actors, peer_document_is_unknown_until_replication_makes_it_visible",
+    },
+    Property {
+        family: "ACP soundness + revocation + dual-path commits",
+        name: "AuthoritativeAbsence.hidden, replica_missing, authority_distinguishes and public_live_row_visible",
+        axis: Lean,
+        anchor: "crates/engine/query/src/runner/owners.rs observe_access",
+        model_ref: "AuthoritativeAbsence",
+        tiers: &[Contract],
+        bound_by: "crates/entry-points/defra-node/src/owner_observation_tests.rs modeled_authoritative_absence via unified_access_matches_lean_and_validates_authority_at_commit; tools/integration-test/tests/testo/acp/dac/authoritative_absence.rs peer_document_is_unknown_until_replication_makes_it_visible",
+    },
+    Property {
+        family: "ACP soundness + revocation + dual-path commits",
         name: "INV_NoStale / INV_SameHash / INV_AcceptValid: certified assignments honor the caller's position floor",
         axis: Tla,
         anchor: "crates/engine/vera/src/vera_rs/provider/assignments.rs check_position",
@@ -50,12 +68,12 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "ACP soundness + revocation + dual-path commits",
-        name: "Acp.OwnerObservation.accessDecision preserves delegated and named access gates",
+        name: "Acp.OwnerObservation.accessDecision preserves delegated and named gates and masks hidden denials",
         axis: Lean,
         anchor: "crates/engine/query/src/runner/owners.rs",
         model_ref: "Acp.OwnerObservation",
         tiers: &[Contract],
-        bound_by: "crates/engine/query/src/runner/owners_tests.rs unified_access_rejects_or_reports_unavailable_without_bound_acp; crates/database/db/tests/read/owner_observation.rs owner_observation_rejects_a_claim_without_a_bound_transaction_view",
+        bound_by: "crates/entry-points/defra-node/src/owner_observation_tests.rs unified_access_matches_lean_and_validates_authority_at_commit; crates/engine/query/src/runner/owners_tests.rs unified_access_rejects_or_reports_unavailable_without_bound_acp; crates/database/db/tests/read/owner_observation.rs owner_observation_rejects_a_claim_without_a_bound_transaction_view",
     },
     Property {
         family: "ACP soundness + revocation + dual-path commits",
@@ -116,7 +134,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_RevocationConsistent + both User and _commits paths gated",
         axis: Tla,
         anchor: "crates/engine/acp; crates/building-blocks/zanzibar; crates/engine/query dag-scan",
-        model_ref: "MC_Acp_Green.cfg / MC_Commits_Green.cfg",
+        model_ref: "MC_Acp_{Green,StaleStore_Red}.cfg / MC_Commits_{Green,Red_ReplicationUngated,Red_UserOnly}.cfg",
         tiers: &[Behavioral, Contract],
         bound_by: "proofs/tests/behavioral/acp.rs acp_dual_path_gating_and_revocation; proofs/tests/lean_conformance.rs lean_relation_expression_vocab_matches_rust",
     },
@@ -139,6 +157,20 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "",
     },
     Property {
+        // When a direct proof RPC returns a root that disagrees with an
+        // earlier or cached proof, `reconcile_overtaken_root` evicts stale
+        // cache entries synchronously before the retry, while guarding
+        // fresher head cache against voided earlier terms, lagging heights,
+        // and proofs behind an already caught-up header chain.
+        family: "ACP soundness + revocation + dual-path commits",
+        name: "INV_VoidedTermPreservesHeadCache / INV_NewerTermEvictsStaleCache / INV_LaggingProofPreservesCache / INV_CaughtUpHeadPreservesHeadCache / INV_OvertakenEvictsStaleCache: reconciling an overtaken root evicts stale cache on newer terms or strictly newer heights ahead of the header chain without letting voided terms, lagging heights, or behind-head proofs evict valid head cache",
+        axis: Tla,
+        anchor: "crates/engine/vera/src/vera_rs/provider/verified.rs reconcile_overtaken_root, RootCacheSync, ObservedHead; crates/engine/vera/src/vera_rs/provider/exact_relationship.rs at_policy_root_synced; crates/engine/vera/src/vera_rs/provider/assignments.rs group_member",
+        model_ref: "MC_ReconcileOvertakenRoot_{Green,Red_VoidedTermEvicts,Red_NewerTermKeepsStale,Red_VoidedHeadKeepsStale,Red_LaggingEvicts,Red_CaughtUpEvictsHead,Red_NoEvict}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/engine/vera/src/vera_rs/provider/verified/tests.rs reconcile_overtaken_root_uses_head_when_already_caught_up_and_handles_terms; crates/engine/vera/src/vera_rs/provider/exact_relationship.rs stale_cached_policy_root_evicts_and_succeeds_on_next_attempt, lagging_proof_retries_immediately_without_evicting_fresher_cache, light_block_term_decodes_term_and_guards_term_switch_cache_invalidation",
+    },
+    Property {
         // A document deleted on a node whose provider archives on delete
         // (vera.rs) owes the archive of its object in the delete's
         // transaction. Whoever the policy lets delete may delete; the archive
@@ -155,7 +187,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "ACP soundness + revocation + dual-path commits",
         name: "INV_DeletedGrantsNothing / INV_NoGrantAfterArchive / INV_DeletedByPermitted / INV_ArchiveAsOwner / INV_HistoryOnlyToDeleter / INV_DeleteChargesNobody / LIVE_Retired: a deleted document grants nothing, no grant outlives its archive, only whom the policy lets delete deletes it, its archive is owed and sent only as its owner, only its deleter reads its commit history, its archive counts against no actor's admission of new changes, nor the node's, nor what its transaction may stage, and its object ends archived",
         axis: Tla,
-        anchor: "crates/engine/acp/src/outbox/staging.rs TransactionOutbox::stage_archive; crates/engine/acp/src/outbox/changes.rs OwedChanges::drop_unsent_on, OwedChanges::stage_archive; crates/engine/acp/src/outbox/deny.rs owed_denial, archive_actor; crates/engine/acp/src/outbox/ops.rs account, live_on; crates/engine/acp/src/outbox/changes.rs OwedChanges::stage; crates/engine/acp/src/outbox/submission.rs relationship_call; crates/database/db/src/write/autocommit/helpers.rs unregister_deleted_doc; crates/engine/query/src/txn/context.rs decided_by_owed, spared_by_owed_archive, decided_by_owed_archive; crates/engine/query/src/txn/read_access.rs OverlayChecker::object_access; crates/engine/acp/src/external.rs ExternalDocumentAcp::check_doc_access",
+        anchor: "crates/engine/acp/src/outbox/staging.rs TransactionOutbox::stage_archive; crates/engine/acp/src/outbox/changes.rs OwedChanges::drop_unsent_on, OwedChanges::stage_archive; crates/engine/acp/src/outbox/deny.rs owed_denial, archive_actor; crates/engine/acp/src/outbox/ops.rs account, live_on; crates/engine/acp/src/outbox/changes.rs OwedChanges::stage; crates/engine/acp/src/outbox/submission.rs relationship_call; crates/database/db/src/write/autocommit/helpers.rs archive_deleted_doc; crates/engine/query/src/txn/context.rs decided_by_owed, spared_by_owed_archive, decided_by_owed_archive; crates/engine/query/src/txn/read_access.rs OverlayChecker::object_access; crates/engine/acp/src/external.rs ExternalDocumentAcp::check_doc_access",
         model_ref: "MC_ArchiveOnDelete_{Green,Green_NoDrop,Red_GrantAfterArchive,Red_DeleteWithoutPermission,Red_ArchiveAsDeleter,Red_ArchiveChargesOwner,Red_ArchiveChargesNode,Red_ArchiveChargesTxn,Red_HistoryForTheOwner,Red_NoOverlay,Red_HistoryForAll,Red_OwedRegistrationFirst,Red_UnregisteredFirst}.cfg",
         tiers: &[Boundary, Contract],
         bound_by: "crates/database/db/tests/access/external_archive.rs an_owed_archive_leaves_its_actor_the_commit_history_and_nothing_else, an_owed_archive_denies_before_an_owed_registration_or_an_unregistered_object_could_grant, a_permitted_non_owners_delete_commits_and_denies_the_document_to_everyone_at_once, a_non_owners_delete_parks_the_archive_until_the_owners_authority_appears; crates/engine/acp/src/external/archive_tests.rs a_non_owners_deletes_leave_the_owners_admission_untouched, a_node_full_of_parked_archives_still_admits_new_changes, a_transactions_deletes_leave_its_own_staging_bound_untouched",
@@ -172,13 +204,14 @@ pub(super) const PROPERTIES: &[Property] = &[
         // term may have voided more than the journal keeps. Where a replay
         // starts is written down before it begins, so one cut short is run
         // again from there; what it leaves to owe is published with the
-        // checked term and blocks admission until the outbox holds it. The
+        // checked term and blocks admission until the outbox holds it. A
+        // read a term overtook is not served and is asked again once. The
         // embedder is also told once what each replay came to.
         family: "ACP soundness + revocation + dual-path commits",
-        name: "INV_NoVoidDecision / INV_RevocationDenies / INV_NothingLost / LIVE_ResubmittedSettles: no decision is served from a voided revision, a revocation confirmed on a void block still denies, nothing a term voided is taken as kept, and what is owed again settles",
+        name: "INV_NoVoidDecision / INV_RevocationDenies / INV_NothingLost / INV_ReadAtOneTerm / INV_ReadRefusedOnlyOvertaken / LIVE_ResubmittedSettles / LIVE_ReadEnds: no decision is served from a voided revision, a revocation confirmed on a void block still denies, nothing a term voided is taken as kept, a read is served only at the checked term it was admitted at and refused only when two terms overtook it, what is owed again settles, and a read ends",
         axis: Tla,
-        anchor: "crates/engine/vera/src/vera_rs/follow/mod.rs Follow::admit, Follow::still, Follow::epoch, reconcile, scan, uncovered; crates/engine/vera/src/vera_rs/follow/journal.rs Journal::record, Journal::begin_replay, Journal::handled, MAX_CONFIRMATIONS, MAX_CONFIRMATION_BYTES; crates/engine/vera/src/vera_rs/follow/lost.rs lost_effects, tainted_by; crates/engine/vera/src/vera_rs/follow/report.rs TakeoverReport, Applied, Unrestorable; crates/engine/vera/src/vera_rs/provider/terms.rs Follower::check_with, Follower::publish; crates/engine/vera/src/vera_rs/provider.rs decision_state, admitted_read; crates/engine/vera/src/vera_rs/provider/owed_request.rs locked_worker; crates/engine/acp/src/external/voided.rs OweAgain, VoidedEffect; backbone:acp-light-client HeaderChain::voided",
-        model_ref: "MC_FollowDeployment_{Green,Green_Window,Red_KeepsCache,Red_ForgetsRevocation,Red_NoGate,Red_NoTaint,Red_AssumesWindow,Red_NoMark,Red_NoDeliveryGate,Red_CollapsesBatch}.cfg",
+        anchor: "crates/engine/vera/src/vera_rs/follow/mod.rs Follow::admit, Follow::still, Follow::epoch, reconcile, scan, uncovered; crates/engine/vera/src/vera_rs/follow/journal.rs Journal::record, Journal::begin_replay, Journal::handled, MAX_CONFIRMATIONS, MAX_CONFIRMATION_BYTES; crates/engine/vera/src/vera_rs/follow/lost.rs lost_effects, tainted_by; crates/engine/vera/src/vera_rs/follow/report.rs TakeoverReport, Applied, Unrestorable; crates/engine/vera/src/vera_rs/provider/terms.rs Follower::check_with, Follower::publish; crates/engine/vera/src/vera_rs/provider.rs decision_state, admitted_read; crates/engine/vera/src/vera_rs/provider/term_read.rs at_one_term, ASKED_AGAIN; crates/engine/vera/src/vera_rs/provider/owed_request.rs locked_worker; crates/engine/acp/src/external/voided.rs OweAgain, VoidedEffect; backbone:acp-light-client HeaderChain::voided",
+        model_ref: "MC_FollowDeployment_{Green,Green_Window,Red_KeepsCache,Red_ForgetsRevocation,Red_NoGate,Red_NoTaint,Red_AssumesWindow,Red_NoMark,Red_NoDeliveryGate,Red_CollapsesBatch,Red_NoReask,Red_NoStillCheck}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
@@ -227,5 +260,29 @@ pub(super) const PROPERTIES: &[Property] = &[
         model_ref: "MC_RegisterDocOnce_{Green,Red_NoValidation,Red_Sentinel}.cfg",
         tiers: &[Boundary],
         bound_by: "",
+    },
+    Property {
+        // A delete keeps the document's ACP object, so the history the node
+        // retains reads under the same decision as before; a purge removes
+        // the object with the history, and a deleted DocID cannot be added
+        // again until then. Truncate is outside this model: it keeps the
+        // object and grants for Go parity and is covered by
+        // go.collection.truncate.acp.
+        family: "ACP soundness + revocation + dual-path commits",
+        name: "INV_NoUnintendedRead: nobody reads a document's history whom its current owner has not let read it, across delete, revocation, purge and re-creation",
+        axis: Tla,
+        anchor: "crates/database/db/src/write/autocommit/helpers.rs archive_deleted_doc, register_created_doc; crates/database/db/src/write/autocommit/mod.rs register_deleted_doc_with_acp_as; crates/engine/query/src/runner/mutation.rs execute_single_mutation; crates/database/db/src/merge/merge_handler/composite_persist.rs handle_deletion; crates/database/db/src/collection/acp.rs release_purged_doc_objects; crates/engine/acp/src/read_access.rs DirectChecker",
+        model_ref: "MC_DeletedHistory_{Green,Red_UnregisterOnDelete,Red_KeepOnPurge,Red_NoFence}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/acp/dac/deleted_history.rs a_deleted_documents_history_stays_hidden_from_an_actor_without_access, a_delete_committed_in_a_transaction_keeps_the_history_hidden, a_reader_keeps_a_deleted_documents_history_until_revoked, a_purged_document_added_again_takes_no_earlier_grant, a_deleted_documents_history_stays_hidden_after_peer_replication",
+    },
+    Property {
+        family: "ACP soundness + revocation + dual-path commits",
+        name: "DeletedHistory.delete_keeps_access / deleted_history_hidden_from_foreign / owner_reads_deleted_history / reader_keeps_grant_after_delete / revoke_after_delete_denies_reader / unregister_on_delete_leaks / recreate_refused_while_deleted / purged_then_recreated_has_no_reader / purged_document_recreated_by_another_denies_previous_owner / kept_object_carries_the_grant",
+        axis: Lean,
+        anchor: "crates/database/db/src/write/autocommit/helpers.rs archive_deleted_doc, register_created_doc; crates/database/db/src/collection/acp.rs release_purged_doc_objects; crates/engine/acp/src/read_access.rs DirectChecker",
+        model_ref: "DeletedHistory (lake build)",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/acp/dac/deleted_history.rs a_deleted_documents_history_stays_hidden_from_an_actor_without_access, a_reader_keeps_a_deleted_documents_history_until_revoked, a_purged_document_added_again_takes_no_earlier_grant",
     },
 ];

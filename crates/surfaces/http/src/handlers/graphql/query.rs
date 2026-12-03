@@ -25,8 +25,8 @@ where
 }
 use query::subscription::{
     is_subscription_operation_with_limits, response_has_data, subscription_accepts_doc_id,
-    subscription_doc_ids_with_limits, subscription_to_scoped_query_with_limits,
-    validate_subscription_with_limits,
+    subscription_accepts_origin, subscription_doc_ids_with_limits,
+    subscription_to_scoped_query_with_limits, validate_subscription_with_limits,
 };
 use query::{parse_request_with_limits, ParsedOperation, QueryLimits};
 
@@ -114,19 +114,82 @@ fn wants_sse(headers: &HeaderMap) -> bool {
 /// - Other mutations → `DocumentUpdate`
 /// - Subscriptions → `DocumentRead`
 /// - Introspection → `DocumentRead`
-pub(crate) fn graphql_required_permission(query: &str, limits: QueryLimits) -> NodePermission {
-    match parse_request_with_limits(query, None, None, limits) {
+pub(crate) fn graphql_required_permission(
+    query: &str,
+    operation_name: Option<&str>,
+    limits: QueryLimits,
+) -> NodePermission {
+    graphql_operation(query, operation_name, limits).0
+}
+
+/// Whether the operation a GraphQL request selects is a mutation, which may
+/// commit; a malformed one that starts as a mutation counts as one.
+pub(crate) fn graphql_is_write(
+    query: &str,
+    operation_name: Option<&str>,
+    limits: QueryLimits,
+) -> bool {
+    graphql_operation(query, operation_name, limits).1
+}
+
+/// The permission and write flag of the operation the request selects: a
+/// document holding several operations runs the one `operationName` names.
+fn graphql_operation(
+    query: &str,
+    operation_name: Option<&str>,
+    limits: QueryLimits,
+) -> (NodePermission, bool) {
+    match parse_request_with_limits(query, None, operation_name, limits) {
         Ok(ParsedOperation::Mutation { mutations, .. }) => {
             if mutations
                 .iter()
                 .any(|m| m.mutation_type == query::MutationType::Delete)
             {
-                NodePermission::DocumentDelete
+                (NodePermission::DocumentDelete, true)
             } else {
-                NodePermission::DocumentUpdate
+                (NodePermission::DocumentUpdate, true)
             }
         }
-        _ => NodePermission::DocumentRead,
+        Err(_) if query.trim_start().starts_with("mutation") => {
+            (NodePermission::DocumentRead, true)
+        }
+        _ => (NodePermission::DocumentRead, false),
+    }
+}
+
+pub(crate) fn mark_write_error_outcome(response: &mut QueryResponse, is_write: bool) {
+    if !is_write {
+        return;
+    }
+    for error in &mut response.errors {
+        let outcome = match error.code() {
+            Some(
+                query::executor::TXN_CONFLICT_ERROR_CODE
+                | query::executor::TXN_RETRY_EXHAUSTED_ERROR_CODE
+                | query::executor::PERMISSION_DENIED_ERROR_CODE
+                | query::executor::DELEGATION_OUTSIDE_WINDOW_ERROR_CODE
+                | query::executor::WRITE_AUTHORITY_UNAVAILABLE_ERROR_CODE
+                | query::executor::SECONDARY_RELATION_ERROR_CODE
+                | query::executor::UNKNOWN_MUTATION_COLLECTION_ERROR_CODE
+                | query::executor::DOCUMENT_ALREADY_EXISTS_ERROR_CODE
+                | query::executor::DOCUMENT_DELETED_ERROR_CODE
+                | query::executor::UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE,
+            ) => Some(query::txn::WriteOutcome::Aborted),
+            Some(query::executor::STORAGE_FULL_ERROR_CODE) => {
+                Some(query::txn::WriteOutcome::Indeterminate)
+            }
+            Some(_) => None,
+            None if error.is_invalid_request() => Some(query::txn::WriteOutcome::Aborted),
+            None => None,
+        };
+        let Some(outcome) = outcome else {
+            continue;
+        };
+        let extensions = error.extensions.take().unwrap_or_default();
+        error.extensions = Some(query::executor::QueryResponseErrorExtensions {
+            outcome: Some(outcome),
+            ..extensions
+        });
     }
 }
 
@@ -153,12 +216,22 @@ pub async fn graphql(
     check_encrypted_fields(&state, &request.query)?;
 
     // Enforce NAC permission before executing the query
-    let permission = graphql_required_permission(&request.query, state.query_limits);
-    require_permission(&state, &identity, permission).await?;
+    let (permission, is_write) = graphql_operation(
+        &request.query,
+        request.operation_name.as_deref(),
+        state.query_limits,
+    );
+    require_permission(&state, &identity, permission)
+        .await
+        .map_err(|error| match is_write {
+            true => error.write_aborted(),
+            false => error,
+        })?;
 
     // Wire identity from Authorization header into the request
     request.identity = identity.did().cloned();
-    let response = execute_with_context(&state, &identity, request).await;
+    let mut response = execute_with_context(&state, &identity, request).await;
+    mark_write_error_outcome(&mut response, is_write);
     record_response_metrics(&response);
     if response.has_errors() {
         tracing::warn!(errors = ?response.errors, "GraphQL POST query returned errors");
@@ -214,6 +287,7 @@ pub async fn graphql_get(
         context: Default::default(),
         parsed: None,
         filter_origin: Default::default(),
+        known_inputs: None,
     };
 
     let response = execute_with_context(&state, &identity, request).await;
@@ -273,7 +347,11 @@ pub async fn graphql_transactional(
     check_encrypted_fields(&state, &request.query)?;
 
     // Enforce NAC permission before executing the query
-    let permission = graphql_required_permission(&request.query, state.query_limits);
+    let (permission, is_write) = graphql_operation(
+        &request.query,
+        request.operation_name.as_deref(),
+        state.query_limits,
+    );
 
     // Check if this is a subscription query.
     // Fast path: skip the full GraphQL parse for mutations/queries (the common case).
@@ -312,6 +390,7 @@ pub async fn graphql_transactional(
         context: Default::default(),
         parsed: None,
         filter_origin: Default::default(),
+        known_inputs: None,
     };
 
     // Check for transaction ID in header first (Go-compatible), then body
@@ -321,17 +400,26 @@ pub async fn graphql_transactional(
         .map(|s| s.to_string())
         .or(request.txn_id);
 
-    let response = match txn_id {
+    let mut response = match txn_id {
         Some(txn_id_str) => {
-            require_permission(&state, &identity, permission).await?;
+            require_permission(&state, &identity, permission)
+                .await
+                .map_err(|error| match is_write {
+                    true => error.write_aborted(),
+                    false => error,
+                })?;
             let handle = match txn_id_str.parse() {
                 Ok(h) => h,
                 Err(_) => {
-                    return Ok(Json(QueryResponse::error(format!(
-                        "Invalid transaction ID: {}",
-                        txn_id_str
-                    )))
-                    .into_response());
+                    let error = query::executor::QueryResponseError::new(format!(
+                        "Invalid transaction ID: {txn_id_str}"
+                    ));
+                    let error = match is_write {
+                        true => error.with_outcome(query::txn::WriteOutcome::Aborted),
+                        false => error,
+                    };
+                    let response = QueryResponse::error(error);
+                    return Ok(Json(response).into_response());
                 }
             };
             execute_in_txn_with_context(&state, &identity, query_request, handle).await
@@ -349,6 +437,7 @@ pub async fn graphql_transactional(
             ran.map_err(|error| pool_failure("graphql", error))??
         }
     };
+    mark_write_error_outcome(&mut response, is_write);
 
     if subscription
         && response
@@ -372,7 +461,9 @@ pub async fn graphql_transactional(
 ///
 /// Streams subscription results as Server-Sent Events, matching Go DefraDB's
 /// `/graphql` SSE behavior. Each update event triggers the subscription query
-/// to be re-executed against the current database state.
+/// to be re-executed against the current database state. A subscription sent
+/// with the `x-defradb-origin` header skips, before any query, the updates
+/// made by requests sent with the same tag (Go has no such header).
 ///
 /// SSE event format:
 /// - `event: next` + `data: {json}` for each result
@@ -392,6 +483,8 @@ async fn graphql_sse(
     let operation_name = request.operation_name;
     let variables = request.variables;
     let did = identity.did().cloned();
+    // Updates the subscriber's own tagged requests made are skipped.
+    let origin = identity.context().origin().map(str::to_owned);
     let acting_did = did.as_ref().map(|d| d.as_str().to_string());
     // Every per-event query presents the subscriber's bearer.
     let bearer = defra_core::RequestContext::default().with_bearer(
@@ -464,6 +557,9 @@ async fn graphql_sse(
                 break;
             }
             if let Some(update) = message.as_update() {
+                if !subscription_accepts_origin(origin.as_deref(), update.origin.as_deref()) {
+                    continue;
+                }
                 let event_doc_id = update.doc_id.clone();
 
                 if !subscription_accepts_doc_id(
@@ -600,6 +696,84 @@ mod tests {
         assert_eq!(
             escaped_conflict_surface(&QueryResponse::transaction_conflict("conflict")),
             Some("graphql")
+        );
+    }
+
+    #[test]
+    fn write_errors_carry_only_the_outcome_the_server_knows() {
+        let mut response = QueryResponse {
+            data: None,
+            errors: vec![
+                query::executor::QueryResponseError::from_query_error(
+                    query::error::QueryError::InvalidMutationInput("x".into()),
+                ),
+                query::executor::QueryResponseError::new("conflict")
+                    .with_code(query::executor::TXN_CONFLICT_ERROR_CODE),
+                query::executor::QueryResponseError::new("disk full")
+                    .with_code(query::executor::STORAGE_FULL_ERROR_CODE),
+                query::executor::QueryResponseError::new("untyped"),
+            ],
+            extensions: None,
+        };
+
+        mark_write_error_outcome(&mut response, true);
+
+        assert_eq!(
+            response.errors[0]
+                .extensions
+                .as_ref()
+                .and_then(|extensions| extensions.outcome),
+            Some(query::txn::WriteOutcome::Aborted)
+        );
+        assert_eq!(
+            response.errors[1]
+                .extensions
+                .as_ref()
+                .and_then(|extensions| extensions.outcome),
+            Some(query::txn::WriteOutcome::Aborted)
+        );
+        assert_eq!(
+            response.errors[2]
+                .extensions
+                .as_ref()
+                .and_then(|extensions| extensions.outcome),
+            Some(query::txn::WriteOutcome::Indeterminate)
+        );
+        assert!(response.errors[3].extensions.is_none());
+    }
+
+    #[test]
+    fn read_errors_are_not_given_a_write_outcome() {
+        let mut response = QueryResponse::transaction_conflict("conflict");
+        mark_write_error_outcome(&mut response, false);
+        assert_eq!(
+            response.errors[0]
+                .extensions
+                .as_ref()
+                .and_then(|extensions| extensions.outcome),
+            None
+        );
+    }
+
+    #[test]
+    fn a_malformed_mutation_is_still_a_write() {
+        assert_eq!(
+            graphql_operation("mutation { add_User(", None, QueryLimits::default()),
+            (NodePermission::DocumentRead, true)
+        );
+    }
+
+    #[test]
+    fn the_operation_a_request_names_decides_its_permission() {
+        let document =
+            "query Read { User { name } } mutation Write { add_User(input: {}) { _docID } }";
+        assert_eq!(
+            graphql_operation(document, Some("Write"), QueryLimits::default()),
+            (NodePermission::DocumentUpdate, true)
+        );
+        assert_eq!(
+            graphql_operation(document, Some("Read"), QueryLimits::default()),
+            (NodePermission::DocumentRead, false)
         );
     }
 }

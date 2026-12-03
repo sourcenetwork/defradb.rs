@@ -1,13 +1,14 @@
 //! `@chunk`: adds the generated chunk collection.
 //!
 //! For `body: String @chunk` on `Article`, it adds a type `Article__body_chunk`
-//! with `source`, `text` and `hash`. This runs before relations are resolved,
-//! so it is built like any other type.
+//! with `source`, `text`, `hash` and `sourceCID`. An `@embedding` of `body`
+//! moves to the chunk type, embedding each chunk's text. This runs before
+//! relations are resolved, so it is built like any other type.
 
 use graphql_parser::schema::Directive;
 use schema::{
-    chunk_collection_name, CType, ChunkSource, ChunkedField, CHUNK_HASH_FIELD, CHUNK_SOURCE_FIELD,
-    CHUNK_TEXT_FIELD,
+    chunk_collection_name, template_reads, CType, ChunkSource, ChunkedField, CHUNK_HASH_FIELD,
+    CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_FIELD, CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD,
 };
 
 use crate::error::{QueryError, Result};
@@ -82,6 +83,37 @@ fn field(name: &str, field_type: ParsedType) -> ParsedField {
     }
 }
 
+/// Moves the parent's `@embedding` fields over `chunked`, with their indexes, onto the chunks.
+fn take_embedded_fields(parent: &mut ParsedTypeDef, chunked: &str) -> Result<Vec<ParsedField>> {
+    let (embedded, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut parent.fields)
+        .into_iter()
+        .partition(|f| {
+            f.directives.embedding.as_ref().is_some_and(|embedding| {
+                embedding.fields.iter().any(|source| source == chunked)
+                    || template_reads(&embedding.template, chunked)
+            })
+        });
+    parent.fields = kept;
+    embedded
+        .into_iter()
+        .map(|mut moved| {
+            let embedding = moved
+                .directives
+                .embedding
+                .as_mut()
+                .expect("partitioned on it");
+            if embedding.fields.len() != 1 || !embedding.template.is_empty() {
+                return Err(QueryError::parse(format!(
+                    "@embedding over a @chunk field must embed only that field. Field: {}.{}",
+                    parent.name, moved.name
+                )));
+            }
+            embedding.fields = vec![CHUNK_TEXT_FIELD.to_string()];
+            Ok(moved)
+        })
+        .collect()
+}
+
 impl SdlParser<'_> {
     /// Adds the generated chunk type for every `@chunk` field,
     /// with the settings both sides record. They are set before IDs are
@@ -96,10 +128,30 @@ impl SdlParser<'_> {
                 let Some(config) = f.directives.chunk else {
                     continue;
                 };
-                let lww = matches!(f.directives.crdt_type, None | Some(CType::LwwRegister));
-                if f.field_type.base_type != "String" || f.field_type.is_list || !lww {
+                let chunkable = matches!(
+                    f.directives.crdt_type,
+                    None | Some(CType::LwwRegister | CType::Text)
+                );
+                if f.field_type.base_type != "String" || f.field_type.is_list || !chunkable {
                     return Err(QueryError::parse(format!(
-                        "@chunk is only allowed on a last-writer-wins String field. Field: {}.{}",
+                        "@chunk is only allowed on a String field with the LWW or Text CRDT. Field: {}.{}",
+                        parent, f.name
+                    )));
+                }
+                let text_is_embedded = f.directives.crdt_type == Some(CType::Text)
+                    && type_def.fields.iter().any(|embedding| {
+                        embedding
+                            .directives
+                            .embedding
+                            .as_ref()
+                            .is_some_and(|embedding| {
+                                embedding.fields.iter().any(|source| source == &f.name)
+                                    || template_reads(&embedding.template, &f.name)
+                            })
+                    });
+                if text_is_embedded {
+                    return Err(QueryError::parse(format!(
+                        "@chunk on a Text CRDT field cannot have an @embedding. Field: {}.{}",
                         parent, f.name
                     )));
                 }
@@ -121,9 +173,9 @@ impl SdlParser<'_> {
             let chunk_type = chunk_collection_name(&spec.parent, &spec.field);
             // Re-adding an existing parent fails later as "collection already exists",
             // the same as for a plain type.
-            let readded = self.known_external_types.contains(&spec.parent);
+            let readded = self.known_collections.contains_key(&spec.parent);
             if self.type_defs.contains_key(&chunk_type)
-                || (!readded && self.known_external_types.contains(&chunk_type))
+                || (!readded && self.known_collections.contains_key(&chunk_type))
             {
                 return Err(QueryError::parse(format!(
                     "@chunk needs the type name {chunk_type}, which is already taken"
@@ -132,6 +184,7 @@ impl SdlParser<'_> {
             let Some(parent) = self.type_defs.get_mut(&spec.parent) else {
                 continue;
             };
+            let embedded = take_embedded_fields(parent, &spec.field)?;
             parent.directives.chunked_fields.push(ChunkedField {
                 field_name: spec.field.clone(),
                 max_chars: spec.config.max_chars,
@@ -139,12 +192,15 @@ impl SdlParser<'_> {
                 splitter_version: chunk_split::split::SplitterVersion::CURRENT.number(),
             });
 
-            // One index on `_sourceID` and `hash` lists a parent's chunks with
-            // their hashes, which is all writes need.
+            // One index on `_sourceID`, `hash` and `sourceCID` lists a parent's
+            // chunks with all a write decides on, so it reads no chunk.
             let mut source = field(CHUNK_SOURCE_FIELD, scalar(&spec.parent, false));
             source.directives.is_primary = true;
             source.directives.index.push(IndexConfig {
-                includes: vec![(CHUNK_HASH_FIELD.to_string(), false)],
+                includes: vec![
+                    (CHUNK_HASH_FIELD.to_string(), false),
+                    (CHUNK_SOURCE_CID_FIELD.to_string(), false),
+                ],
                 ..IndexConfig::default()
             });
             let position = self
@@ -153,15 +209,34 @@ impl SdlParser<'_> {
                 .position(|name| *name == spec.parent)
                 .map_or(self.definition_order.len(), |i| i + 1);
             self.definition_order.insert(position, chunk_type.clone());
+            let mut fields = vec![
+                source,
+                field(CHUNK_TEXT_FIELD, scalar("String", false)),
+                field(CHUNK_HASH_FIELD, scalar("String", false)),
+                field(CHUNK_SOURCE_CID_FIELD, scalar("String", false)),
+            ];
+            for moved in embedded {
+                if [
+                    CHUNK_SOURCE_ID_FIELD,
+                    CHUNK_SOURCE_FIELD,
+                    CHUNK_TEXT_FIELD,
+                    CHUNK_HASH_FIELD,
+                    CHUNK_SOURCE_CID_FIELD,
+                ]
+                .contains(&moved.name.as_str())
+                {
+                    return Err(QueryError::parse(format!(
+                        "@chunk needs the field name {chunk_type}.{}, which is already taken",
+                        moved.name
+                    )));
+                }
+                fields.push(moved);
+            }
             self.type_defs.insert(
                 chunk_type.clone(),
                 ParsedTypeDef {
                     name: chunk_type,
-                    fields: vec![
-                        source,
-                        field(CHUNK_TEXT_FIELD, scalar("String", false)),
-                        field(CHUNK_HASH_FIELD, scalar("String", false)),
-                    ],
+                    fields,
                     directives: ParsedTypeDirectives {
                         chunk_of: Some(ChunkSource {
                             collection: spec.parent.clone(),

@@ -130,7 +130,7 @@ impl TransportDocPusher for ScriptedPusher {
         &self,
         _peer_id: &PeerId,
         _collections: &[String],
-        _filters: &p2p::ReplicationFilters,
+        _replicator: &p2p::ReplicatorInfo,
         _se_key: Option<&[u8]>,
         _se_identity_pubkey: Option<&[u8]>,
         _install_incarnation: u64,
@@ -155,7 +155,7 @@ impl TransportDocPusher for ScriptedPusher {
     fn list_collections(&self) -> P2PResult<Vec<String>> {
         unreachable!()
     }
-    async fn persist_replicator(&self, _p: &str, _c: &[String]) -> P2PResult<()> {
+    async fn remove_persisted_collections(&self, _p: &str, _c: &[String]) -> P2PResult<()> {
         unreachable!()
     }
     async fn delete_persisted_replicator(&self, _p: &str) -> P2PResult<()> {
@@ -204,9 +204,7 @@ impl p2p::P2PTransport for ConnectedTransport {
     async fn disconnect(&self, _peer_id: &PeerId) -> p2p::Result<()> {
         unreachable!()
     }
-    async fn listen(&self, _addr: PeerAddr) -> p2p::Result<()> {
-        unreachable!()
-    }
+
     async fn connected_peers(&self) -> p2p::Result<Vec<PeerId>> {
         Ok(self.connected.clone())
     }
@@ -241,15 +239,11 @@ impl p2p::P2PTransport for ConnectedTransport {
     ) -> p2p::Result<PushLogReply> {
         unreachable!()
     }
-    async fn send_two_stream_response(&self, _p: &PeerId, _r: PushLogReply) -> p2p::Result<()> {
-        unreachable!()
-    }
+
     async fn send_doc_sync_request(&self, _p: &PeerId, _r: DocSyncRequest) -> p2p::Result<()> {
         unreachable!()
     }
-    async fn send_doc_sync_response(&self, _p: &PeerId, _r: DocSyncReply) -> p2p::Result<()> {
-        unreachable!()
-    }
+
     async fn send_branchable_sync_request(
         &self,
         _p: &PeerId,
@@ -257,19 +251,7 @@ impl p2p::P2PTransport for ConnectedTransport {
     ) -> p2p::Result<()> {
         unreachable!()
     }
-    async fn send_branchable_sync_response(
-        &self,
-        _p: &PeerId,
-        _r: BranchableSyncReply,
-    ) -> p2p::Result<()> {
-        unreachable!()
-    }
-    async fn send_car_request(&self, _p: &PeerId, _c: Cid) -> p2p::Result<()> {
-        unreachable!()
-    }
-    async fn send_car_response(&self, _p: &PeerId, _d: Vec<u8>) -> p2p::Result<()> {
-        unreachable!()
-    }
+
     async fn send_car_response_token(&self, _t: (), _d: Vec<u8>) -> p2p::Result<()> {
         unreachable!()
     }
@@ -418,6 +400,7 @@ impl Sweep {
         let (durable_tx, recorded) = nuclei::sync::oneshot::channel();
         super::record_failure(
             &self.peerstore,
+            &p2p::sync::FailureRecorderStats::default(),
             p2p::sync::PushFailure {
                 peer_id: PEER.to_string(),
                 doc_id: doc.to_string(),

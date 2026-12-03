@@ -63,7 +63,7 @@ export PATH := tooling_bin + ":" + go_root + "/bin" + ":" + go_defradb_dir + ":"
 
 # Integration areas: the top-level modules of the testo and legacy test binaries
 # in tools/integration-test. An area in both runs in both.
-integration_suites := "acp backup collection collection_version encryption explain export index issues matchers mutation net node query searchable_encryption signature subscription txn view basic cursor fts identity nac p2p p2p_iroh vector vera"
+integration_suites := "acp backup collection collection_version encryption explain export index issues matchers mutation net node query searchable_encryption signature subscription txn view basic cursor fts identity nac vector vera"
 
 # Cargo profile for the build and test recipes. `dev` is the stock debug
 # profile and the default; `just profile=super-dev test` opts into the lean
@@ -90,7 +90,7 @@ _sha256 file:
 # Install core development tools. Browser tools install best-effort: the
 # browser suites name what they need when it is missing.
 [group('setup')]
-setup: setup-rust setup-jq setup-cargo-tools setup-protoc setup-go setup-go-defradb setup-jdk setup-lean setup-tla setup-browser
+setup: setup-rust setup-jq setup-cargo-tools setup-protoc setup-go setup-go-action-gate setup-go-defradb setup-jdk setup-lean setup-tla setup-browser
     @echo
     @just doctor
 
@@ -423,6 +423,11 @@ setup-go-defradb:
     "$bin" version --format json
     echo "go defradb: $bin"
 
+[doc("Build the Go fixture for action-listing scenarios at the pinned baseline.")]
+[group('setup')]
+setup-go-action-gate:
+    bash tools/integration-test/go-action-gate/build.sh target/go/defradb-action-gate
+
 # A JDK, required by TLC. proofs/README.md asks for Java 11+; Temurin 21 is LTS.
 [doc("A Temurin JDK, required by TLC.")]
 [group('setup')]
@@ -553,6 +558,11 @@ build-wasm:
     CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
         wasm-pack build crates/surfaces/wasm --release --target web --out-dir ../../../pkg/wasm
 
+[doc("Build the browser client and serve the local playground.")]
+[group('build')]
+playground: build-wasm
+    node tools/playground/serve.mjs
+
 # Regenerate the C header for the FFI surface.
 [group('build')]
 build-ffi-header:
@@ -624,19 +634,6 @@ test-wasm:
     export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner
     cargo test -p defra-wasm --target wasm32-unknown-unknown --lib --tests
 
-[doc("A browser peer replicating with a native node through its hosted relay (needs `just setup-browser`).")]
-[group('test')]
-test-browser-p2p:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    firefox="$(bash tools/find-firefox.sh "{{ tooling }}")" || { echo "error: no firefox; run: just setup-browser" >&2; exit 1; }
-    # Same rule as test-wasm: only a Firefox found outside PATH is exported,
-    # and .tooling/bin stays first either way.
-    if ! command -v firefox >/dev/null 2>&1; then
-        export PATH="{{ tooling_bin }}:$(dirname "$firefox"):$PATH"
-    fi
-    tools/browser-p2p-e2e.sh
-
 # Unit tests for one crate: `just test-crate crdt`.
 [group('test')]
 test-crate crate *args:
@@ -663,7 +660,7 @@ build-lenses:
 integration: build-lenses
     cargo nextest run -p integration-test --cargo-profile {{ profile }}
 
-# One integration area: `just integration-suite acp`, `just integration-suite p2p`.
+# One integration area: `just integration-suite acp`, `just integration-suite net`.
 [group('test')]
 integration-suite suite *args: build-lenses
     cargo nextest run -p integration-test -E 'test(/^{{ suite }}::/) | binary({{ suite }})' --cargo-profile {{ profile }} {{ args }}
@@ -673,19 +670,6 @@ integration-suite suite *args: build-lenses
 [group('test')]
 integration-one-worker *args:
     DEFRA_WORKERS=1 cargo nextest run -p integration-test --test legacy -E 'test(/^(basic|query)::/)' --cargo-profile {{ profile }} {{ args }}
-
-# The pure-Rust half of the P2P topologies, serialized. The `::go_` filter drops the
-# dual-runtime variants; the harness port allocator has a bind race in parallel
-# (see the P2P Integration job's comment in ci.yml).
-[doc("Pure-Rust P2P topologies, serialized (skips the go_ variants).")]
-[group('test')]
-integration-p2p:
-    cargo nextest run -p integration-test --test legacy -E 'test(/^p2p::/) & not test(/^[a-z0-9_]+::.*::go_/)' --cargo-profile {{ profile }}
-
-# The go_* half, which needs a Go DefraDB binary on PATH.
-[group('test')]
-integration-go:
-    cargo nextest run -p integration-test --test legacy -E 'test(/^p2p::/) & test(/^[a-z0-9_]+::.*::go_/)' --cargo-profile {{ profile }}
 
 # The ffi-test tool's own unit tests. No Go checkout or generated header needed.
 [group('test')]
@@ -721,10 +705,10 @@ integration-all:
 proofs: check-anchors
     proofs/verify-all.sh
 
-# Every *.rs filename named in proofs/ or SURVEY.md resolves to a tracked file.
+# Every registry anchor, and every source file the models and docs name, resolves.
 [group('proofs')]
 check-anchors:
-    bash .github/scripts/check-proof-anchors.sh
+    cargo nextest run -p conformance --lib anchor::
 
 # TLC over every model, checked against the expected red/green oracle.
 [group('proofs')]
@@ -782,14 +766,12 @@ lint:
     cargo clippy -p cli --features otel --all-targets -- -D warnings
     cargo clippy -p defra-node --features otel --all-targets -- -D warnings
     cargo clippy -p defra-node --features p2p --all-targets -- -D warnings
-    cargo clippy -p db --features p2p --all-targets -- -D warnings
     cargo clippy -p defra-node --no-default-features --features regolith,redb,native --all-targets -- -D warnings
     cargo clippy -p defra-node --no-default-features --features regolith,redb,native,p2p --all-targets -- -D warnings
-    cargo clippy -p ffi --no-default-features --features native,libp2p --all-targets -- -D warnings
+    cargo clippy -p ffi --no-default-features --features native,p2p --all-targets -- -D warnings
     cargo clippy -p ffi --no-default-features --features native --all-targets -- -D warnings
-    cargo check -p ffi --no-default-features --features native,iroh
     cargo test -p ffi --no-default-features --features native --lib
-    cargo check -p p2p --no-default-features --features iroh-transport
+    cargo check -p p2p --no-default-features
     cargo check -p db --no-default-features --features native
     just check-node-graph
 

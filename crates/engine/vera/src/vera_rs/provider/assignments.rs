@@ -60,7 +60,7 @@ pub(super) async fn read(
     Ok(CertifiedAssignments {
         object_ids: records
             .into_iter()
-            .map(|record| record.relationship.object_id)
+            .map(|record| record.relationship.object.id.to_string())
             .collect(),
         position,
         timestamp: revision.timestamp,
@@ -107,8 +107,17 @@ pub(super) async fn group_member(
             .proof_client()
             .read_current_object_owner(&policy, &object, revision.height)
             .await
-            .map_err(|e| ProviderError::Query(e.to_string()))?;
+            .map_err(|e| {
+                Box::new(super::verified::BoxedCause(e)) as Box<dyn std::error::Error + Send + Sync>
+            })?;
         if at.term != revision.term || at.module_state_root != revision.module_state_root {
+            super::verified::reconcile_overtaken_root(
+                client.as_ref(),
+                revision.height,
+                at.module_state_root,
+                at.height,
+                Some(at.term),
+            );
             return Err(ProviderError::ProofsOvertaken("group ownership").into());
         }
         if !owner.is_some_and(|owner| vera_modules::actor::canonical(&owner.0) == issuer.0) {
@@ -131,7 +140,7 @@ pub(super) async fn group_member(
                         vera_permission::RECORD_PROOF_BYTES,
                     )?
                     .iter()
-                    .any(|row| row.relationship.object_id == group.object),
+                    .any(|row| row.relationship.object.id.as_str() == group.object),
             )
         };
         if !holds(&receiver)? {

@@ -15,6 +15,8 @@ pub struct ListLenses {
     pub expected_count: Value,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_module_source: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_error: Option<String>,
     #[serde(flatten)]
@@ -39,12 +41,12 @@ impl Op for ListLenses {
 
     fn run(&self, state: &State) -> Result<Value, Failure> {
         let identity = self.common.client_identity(Self::name())?;
+        let (node, scope) = (
+            state.node_on(self.common.node())?,
+            state.scope_as(self.txn, identity),
+        );
         let lenses = state
-            .block_on(
-                state
-                    .node_on(self.common.node())?
-                    .list_lenses_as(&state.context_as(self.txn, identity)),
-            )
+            .block_on(async { scope.on(&node).list_lenses().await })
             .map_err(|e| Failure::operation(e.to_string()))?;
         Ok(self.shape(lenses))
     }
@@ -66,10 +68,24 @@ impl ListLenses {
                     .into_iter()
                     .flatten()
                     .map(|module| {
-                        json!({
-                            "Inverse": module.get("Inverse").cloned().unwrap_or(json!(false)),
-                            "Arguments": module.get("Arguments").cloned().unwrap_or(Value::Null),
-                        })
+                        let mut fields = Map::from_iter([
+                            (
+                                "Inverse".into(),
+                                module.get("Inverse").cloned().unwrap_or(json!(false)),
+                            ),
+                            (
+                                "Arguments".into(),
+                                module.get("Arguments").cloned().unwrap_or(Value::Null),
+                            ),
+                        ]);
+                        if self.include_module_source {
+                            for key in ["Path", "Module"] {
+                                if let Some(value) = module.get(key) {
+                                    fields.insert(key.into(), value.clone());
+                                }
+                            }
+                        }
+                        Value::Object(fields)
                     })
                     .collect();
                 json!({ "lensID": id, "modules": modules })

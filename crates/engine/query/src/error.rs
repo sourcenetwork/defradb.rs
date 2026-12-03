@@ -14,7 +14,7 @@ pub type Result<T> = std::result::Result<T, QueryError>;
 pub enum TransactionError {
     /// The transaction was not found (may have been committed/rolled back).
     #[error("transaction not found")]
-    NotFound(String),
+    NotFound(Missing),
 
     /// The transaction was already finalized (double commit/discard).
     #[error("transaction already finalized: {0}")]
@@ -35,6 +35,20 @@ pub enum TransactionError {
     /// The commit lost a write conflict; re-running the transaction may succeed.
     #[error("transaction conflict: {0}")]
     Conflict(String),
+
+    /// The commit was refused before anything of it was durable, for a
+    /// reason other than a conflict, so it is `aborted`
+    /// (`defra.txn.commit_outcome.not_committed`). The same text as
+    /// [`Self::Execution`].
+    #[error("transaction error: {0}")]
+    CommitRefused(String),
+
+    /// The commit's task ended without an answer after it may have started,
+    /// so it may have landed: `indeterminate`
+    /// (`defra.txn.commit_outcome.indeterminate`). The same text as
+    /// [`Self::Execution`].
+    #[error("transaction error: {0}")]
+    CommitUncertain(String),
 
     /// An operation inside the transaction was refused; the message is the
     /// reason, in Go's words, with no prefix.
@@ -59,7 +73,10 @@ pub enum TransactionError {
 impl TransactionError {
     /// Create a not found error.
     pub fn not_found(msg: impl Into<String>) -> Self {
-        Self::NotFound(msg.into())
+        Self::NotFound(Missing {
+            message: msg.into(),
+            outcome: None,
+        })
     }
 
     /// Create an already finalized error.
@@ -87,6 +104,11 @@ impl TransactionError {
         Self::Conflict(msg.into())
     }
 
+    /// Create the error of a commit refused before anything was durable.
+    pub fn commit_refused(msg: impl Into<String>) -> Self {
+        Self::CommitRefused(msg.into())
+    }
+
     /// Create a lock poisoned error.
     pub fn lock_poisoned(msg: impl Into<String>) -> Self {
         Self::LockPoisoned(msg.into())
@@ -110,6 +132,9 @@ impl TransactionError {
     /// - `Storage`: Uses the storage owner's classification; a full disk or
     ///   uncertain WAL does not authorize replay.
     /// - `Conflict`: Retryable - another commit won a write conflict.
+    /// - `CommitRefused`: Retryable, as `Execution` - nothing of the commit is
+    ///   durable.
+    /// - `CommitUncertain`: Not retryable - the commit may have landed.
     /// - `LockPoisoned`: Not retryable - indicates a panic occurred and the system
     ///   may be in a corrupted state.
     /// - `NeedsInput`: Not retryable as it is - the turn runs again only once
@@ -120,13 +145,49 @@ impl TransactionError {
             Self::AlreadyFinalized(_) => false,
             Self::NotSupported(_) => false,
             Self::Operation(_) | Self::UnsupportedFieldType(_) => false,
-            Self::Execution(_) => true,
+            Self::Execution(_) | Self::CommitRefused(_) => true,
             Self::Storage(source) => source.is_retriable(),
             Self::Conflict(_) => true,
-            Self::LockPoisoned(_) => false,
+            Self::LockPoisoned(_) | Self::CommitUncertain(_) => false,
             Self::NeedsInput(_) => false,
         }
     }
+
+    /// Whether the commit this error ended landed, when it says
+    /// (`defra.txn.commit_outcome`): not, for a lost conflict or another
+    /// refusal; unknown, for a failure while the engine made it durable; what
+    /// the registry retained, for a transaction it no longer holds.
+    pub fn commit_outcome(&self) -> Option<defra_core::CommitOutcome> {
+        match self {
+            Self::NotFound(missing) => missing.outcome,
+            Self::Conflict(_) | Self::CommitRefused(_) => {
+                Some(defra_core::CommitOutcome::NotCommitted)
+            }
+            Self::CommitUncertain(_) => Some(defra_core::CommitOutcome::Indeterminate),
+            Self::Storage(source) => source.commit_outcome(),
+            _ => None,
+        }
+    }
+
+    /// A missing transaction's error, carrying what a commit of it did.
+    pub fn with_commit_outcome(self, outcome: defra_core::CommitOutcome) -> Self {
+        match self {
+            Self::NotFound(missing) => Self::NotFound(Missing {
+                outcome: Some(outcome),
+                ..missing
+            }),
+            other => other,
+        }
+    }
+}
+
+/// A transaction the registry does not hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Missing {
+    /// Which transaction, for logs; the client sees `transaction not found`.
+    pub message: String,
+    /// For a commit: what the registry retained about the transaction.
+    pub outcome: Option<defra_core::CommitOutcome>,
 }
 
 /// Query error types
@@ -188,6 +249,15 @@ pub enum QueryError {
     #[error("{0}")]
     InvalidArgument(String),
 
+    /// A create's document ID, derived from its genesis block, is already
+    /// stored. Go's text; the ID is the create's own.
+    #[error("a document with the given ID already exists. DocID: {0}")]
+    DocumentAlreadyExists(String),
+
+    /// A create or save named a document that has been deleted. Go's text.
+    #[error("a document with the given ID has been deleted. DocID: {0}")]
+    DocumentDeleted(String),
+
     /// A subscription sent as a plain request: it is served only over SSE.
     #[error("parse error: {}", crate::subscription::SUBSCRIPTION_NEEDS_SSE)]
     SubscriptionNeedsSse,
@@ -199,6 +269,11 @@ pub enum QueryError {
     /// An auto-commit transaction conflicted and may be retried.
     #[error("{0}")]
     TransactionConflict(String),
+
+    /// A write a unique index refused: another document holds the value.
+    /// The message is the index's, unchanged.
+    #[error("{0}")]
+    UniqueViolation(String),
 
     /// Engine-owned retries reached their limit; this request is final.
     #[error("{0}")]
@@ -229,6 +304,14 @@ pub enum QueryError {
     #[error("collection '{0}' owes a reindex since this query planned its index")]
     IndexOwed(String),
 
+    /// A dynamic full-text index is unavailable while its entries are incomplete.
+    #[error("fulltext index for field '{field}' is not ready on collection '{collection}'")]
+    FullTextIndexNotReady { field: String, collection: String },
+
+    #[cfg(target_arch = "wasm32")]
+    #[error("fulltext search error: {0}")]
+    FullTextAnalyzerUnavailable(storage::corekv::Error),
+
     /// Schema validation error
     #[error("schema error: {0}")]
     Schema(#[from] schema::SchemaError),
@@ -240,6 +323,13 @@ pub enum QueryError {
     /// Document not found
     #[error("document not found: {0}")]
     DocumentNotFound(String),
+
+    /// A version read names a commit whose history a retention prune removed.
+    #[error(
+        "document {doc_id} cannot be read at a commit: its history was pruned to the \
+         collection's @retention depth (commit {cid} is gone); read it without a cid"
+    )]
+    HistoryPruned { doc_id: String, cid: String },
 
     /// Invalid document ID format
     #[error("invalid document id: {0}")]
@@ -308,6 +398,8 @@ impl QueryError {
     /// budget is not: the same request may succeed later.
     pub fn is_invalid_request(&self) -> bool {
         match self {
+            #[cfg(target_arch = "wasm32")]
+            Self::FullTextAnalyzerUnavailable(_) => true,
             Self::Parse(_)
             | Self::UnknownMutationCollection(_)
             | Self::UnsupportedFieldType(_)
@@ -326,9 +418,12 @@ impl QueryError {
             | Self::InvalidDocId(_)
             | Self::RequiredFieldMissing(_)
             | Self::InvalidMutationInput(_)
+            | Self::HistoryPruned { .. }
             | Self::PermissionDenied(_)
             | Self::DelegationOutsideWindow { .. }
-            | Self::Introspection(_) => true,
+            | Self::Introspection(_)
+            | Self::DocumentAlreadyExists(_)
+            | Self::DocumentDeleted(_) => true,
             Self::Storage(_)
             | Self::TransactionConflict(_)
             | Self::TransactionRetryExhausted(_)
@@ -336,7 +431,9 @@ impl QueryError {
             | Self::AccessCheckUnavailable { .. }
             | Self::NeedsInput(_)
             | Self::IndexOwed(_)
+            | Self::FullTextIndexNotReady { .. }
             | Self::Execution(_)
+            | Self::UniqueViolation(_)
             | Self::DocumentNotFound(_)
             | Self::Internal(_)
             | Self::WriteAuthorityUnavailable(_)
@@ -344,6 +441,33 @@ impl QueryError {
             | Self::AcpCheckFailed { .. }
             | Self::CommitAccessCheckFailed(_)
             | Self::AcpRegistrationCheckFailed { .. } => false,
+        }
+    }
+
+    /// The stable code of a document refusal: what `extensions.code` and the
+    /// documents API carry beside Go's text.
+    pub fn code(&self) -> Option<&'static str> {
+        match self {
+            Self::DocumentAlreadyExists(_) => {
+                Some(crate::executor::DOCUMENT_ALREADY_EXISTS_ERROR_CODE)
+            }
+            Self::DocumentDeleted(_) => Some(crate::executor::DOCUMENT_DELETED_ERROR_CODE),
+            _ => None,
+        }
+    }
+}
+
+impl QueryError {
+    /// Whether the write this error ended committed, when it says
+    /// (`defra.txn.commit_outcome`): not, for a lost conflict; unknown, for a
+    /// failure while the engine made the commit durable.
+    pub fn commit_outcome(&self) -> Option<defra_core::CommitOutcome> {
+        match self {
+            Self::Storage(source) => source.commit_outcome(),
+            Self::TransactionConflict(_) | Self::TransactionRetryExhausted(_) => {
+                Some(defra_core::CommitOutcome::NotCommitted)
+            }
+            _ => None,
         }
     }
 
@@ -376,6 +500,14 @@ impl QueryError {
     /// Create an unknown field error
     pub fn unknown_field(name: impl Into<String>) -> Self {
         Self::UnknownField(name.into())
+    }
+
+    /// A selection names a field its type does not define, in graphql-go's
+    /// FieldsOnCorrectType words.
+    pub fn undefined_field(field: &str, type_name: &str) -> Self {
+        Self::UnknownField(format!(
+            "Cannot query field \"{field}\" on type \"{type_name}\"."
+        ))
     }
 
     /// Create a sub-selection-on-scalar error

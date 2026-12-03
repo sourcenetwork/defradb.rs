@@ -131,8 +131,9 @@ fn remote_edge(network: Option<&edge::Edge>) -> Result<edge::Edge> {
 }
 
 /// Document ACP over a provider whose reads are verified: access decisions
-/// run on `edge` and are not cached, the provider's policies are mirrored into
-/// `store`, and owed registrations are gated and redriven.
+/// run on `edge` and are reused only with a fresh verified state key. The
+/// provider's policies are mirrored into `store`, and owed registrations
+/// are gated and redriven.
 #[cfg(feature = "vera")]
 pub(crate) fn verified_acp_setup<S>(
     provider: Arc<dyn vera::VeraProvider>,
@@ -144,8 +145,7 @@ where
     S: storage::corekv::Store + 'static,
 {
     let vera_acp = Arc::new(
-        vera::VeraDocumentACP::without_access_cache(Arc::clone(&provider))
-            .on_network(edge, request_timeout),
+        vera::VeraDocumentACP::new(Arc::clone(&provider)).on_network(edge, request_timeout),
     );
     let dac_policies = vera_policies(&vera_acp, &store);
     let (gate, redrive) = gate_external_acp(vera_acp.clone(), store);
@@ -211,7 +211,7 @@ where
                     "Could not read owed ACP registrations; their documents stay readable only by their creators"
                 ),
             }
-            crate::owed_drainer::drain(redrive).await;
+            acp::drain_owed_changes(redrive).await;
         })
     });
     (gate, start)
@@ -364,7 +364,7 @@ resources:
             let viewer = did("did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR");
 
             document_acp
-                .register_doc_object(&owner, &policy.id, "users", "doc1")
+                .register_doc_object(&owner, &policy.id, "users", "doc1", &[])
                 .await
                 .unwrap();
             document_acp

@@ -35,13 +35,12 @@ jobs:
               ? [[/./, 'ci:macos']]
               : [
                   [/^Feature checks /, 'ci:feature-checks'],
-                  [/^Feature tests$/, 'ci:feature-tests'],
+                  [/^Feature tests( |$)/, 'ci:feature-tests'],
                   [/^WASM Build Check$/, 'ci:wasm'],
                   [/^Lean Conformance$/, 'ci:lean'],
                   [/^Conformance/, 'ci:conformance'],
                   [/^Integration \(/, 'ci:integration'],
-                  [/^P2P Integration \(Linux\)/, 'ci:p2p'],
-                  [/^(Conformance|P2P Integration \(Linux\)) \(/, 'ci:io-variants'],
+                  [/^Conformance \(/, 'ci:io-variants'],
                   [/^Testo \(rust-http\)$/, 'ci:testo-rust-http'],
                   [/^Testo \(go-http\)$/, 'ci:testo-go-http'],
                   [/^Testo \(cli\)$/, 'ci:testo-cli'],

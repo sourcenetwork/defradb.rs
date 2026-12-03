@@ -104,7 +104,12 @@ pub enum PreparedInputKind {
     Encryption,
     AcpDecision,
     ProjectionAcp,
-    RegistrationParent,
+    /// Whether an actor may create a document in a collection whose policy
+    /// gates creates, decided on the provider's certified state.
+    CreateDecision,
+    /// A document policy a remote provider owns, fetched for a create that
+    /// reads it.
+    DacPolicy,
     WriteValidation,
     NodePermission,
     ReadValidation,
@@ -112,6 +117,10 @@ pub enum PreparedInputKind {
     /// A value an attempt drew locally (a created document's short ID) that
     /// every later attempt of the request reuses. Never asked for as a miss.
     Allocation,
+    /// The DAC bypass a write's attempt decided in its own transaction, when
+    /// preparation chose the write's documents under the other one. Never
+    /// held in the memo: the request is prepared again under it.
+    DacBypass,
 }
 
 /// Exact-request memo shared by all attempts of one logical request.
@@ -138,7 +147,12 @@ pub enum PreparedInputKind {
 pub struct PreparedInputMemo {
     answers: Arc<HopscotchMap<PreparedInputRequest, Arc<[u8]>, RandomState>>,
     wanted: Arc<Wanted>,
+    known: Option<KnownInputs>,
 }
+
+/// Answers a caller already holds, such as a backup's chunk vectors, shared
+/// by many requests. A request copies only the ones it reads.
+pub type KnownInputs = Arc<rapidhash::RapidHashMap<PreparedInputRequest, Arc<[u8]>>>;
 
 /// The misses a pass recorded, and the projection authorities prepared for
 /// the request. The authorities' map is made only when a projection asks for
@@ -162,6 +176,7 @@ impl Default for PreparedInputMemo {
                 queue: SegQueue::new(),
                 projection_authorities: regolith::sync::OnceCell::new(),
             }),
+            known: None,
         }
     }
 }
@@ -177,30 +192,6 @@ impl std::fmt::Debug for PreparedInputMemo {
 }
 
 impl PreparedInputMemo {
-    /// The certified parent permission for this actor and this exact create rule.
-    pub fn registration_parent(
-        &self,
-        actor: &identity::Did,
-        context: &defra_core::RequestContext,
-        policy: &str,
-        child: &str,
-        parent: &str,
-    ) -> Result<acp::RegistrationParent> {
-        let key = serde_json::to_vec(&(
-            actor.as_str(),
-            policy,
-            child,
-            parent,
-            context.bearer_token_for(actor.as_str()),
-        ))
-        .map_err(|error| QueryError::execution(error.to_string()))?;
-        let request = PreparedInputRequest::new(PreparedInputKind::RegistrationParent, key);
-        let bytes = self
-            .get_or_want(&request)
-            .ok_or(QueryError::NeedsInput(request))?;
-        serde_json::from_slice(&bytes).map_err(|error| QueryError::execution(error.to_string()))
-    }
-
     pub fn projection_authority(
         &self,
         request: &PreparedInputRequest,
@@ -219,7 +210,17 @@ impl PreparedInputMemo {
             .get_or_insert(request, authority);
     }
     pub fn get(&self, request: &PreparedInputRequest) -> Option<Arc<[u8]>> {
-        self.answers.get(request)
+        if let Some(answer) = self.answers.get(request) {
+            return Some(answer);
+        }
+        let known = self.known.as_ref()?.get(request)?;
+        Some(self.insert(request.clone(), Arc::clone(known)))
+    }
+
+    /// Lets `get` answer from `known` before asking for a wave.
+    pub fn with_known(mut self, known: KnownInputs) -> Self {
+        self.known = Some(known);
+        self
     }
 
     /// The answer to `request`, or, when the memo holds none, a note that the
@@ -326,6 +327,34 @@ impl PreparedInputMemo {
     }
 }
 
+/// The first input miss of a pass over several documents. The pass carries on
+/// past a miss, so the documents after it note their misses too and one
+/// wave answers them all.
+#[derive(Debug, Default)]
+pub struct FirstMiss(Option<PreparedInputRequest>);
+
+impl FirstMiss {
+    /// The value of `result`, or `None` when it ended on a miss, which is kept.
+    pub fn keep<T>(&mut self, result: Result<T>) -> Result<Option<T>> {
+        match result {
+            Ok(value) => Ok(Some(value)),
+            Err(QueryError::NeedsInput(request)) => {
+                self.0.get_or_insert(request);
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// `value`, unless the pass met a miss: then the attempt ends asking for it.
+    pub fn finish<T>(self, value: T) -> Result<T> {
+        match self.0 {
+            Some(request) => Err(QueryError::NeedsInput(request)),
+            None => Ok(value),
+        }
+    }
+}
+
 /// Immutable write inputs shared by attempts of one mutation request.
 #[derive(Debug, Clone)]
 pub struct PreparedMutations {
@@ -337,6 +366,8 @@ pub struct PreparedMutations {
     /// The request this capsule was prepared from, parsed once: each
     /// execution of the request uses a copy instead of parsing it again.
     pub parsed: Option<Arc<crate::query_parse::ParsedOperation>>,
+    /// The DAC bypass the documents in `mutations` were chosen under.
+    pub dac_bypass: PreparedDacBypass,
 }
 
 impl Default for PreparedMutations {
@@ -347,6 +378,40 @@ impl Default for PreparedMutations {
             inputs: PreparedInputMemo::default(),
             engine_managed_retry: false,
             parsed: None,
+            dac_bypass: PreparedDacBypass::default(),
+        }
+    }
+}
+
+/// The DAC bypass a write's preparation chose its documents under. Each
+/// attempt decides the bypass again in its own transaction, for the same
+/// caller; when it decides the other one, the attempt ends and the request
+/// is prepared again under the attempt's decision.
+#[derive(Debug, Clone, Default)]
+pub struct PreparedDacBypass {
+    /// The request's own caller, never the node's default identity: node
+    /// access control grants the bypass to the identity that made the
+    /// request, as it decides the request's node permissions.
+    pub caller: Option<identity::Did>,
+    /// Whether the documents were chosen past document access control.
+    pub bypassed: bool,
+}
+
+impl PreparedDacBypass {
+    /// The input an attempt that decided `bypassed` asks for when it differs
+    /// from this one: the request prepared again under the attempt's bypass.
+    pub fn stale(&self, bypassed: bool) -> Option<PreparedInputRequest> {
+        (bypassed != self.bypassed).then(|| {
+            PreparedInputRequest::new(PreparedInputKind::DacBypass, vec![u8::from(bypassed)])
+        })
+    }
+
+    /// The bypass an attempt decided, from the input [`stale`](Self::stale)
+    /// asked for.
+    pub fn decided(request: &PreparedInputRequest) -> Option<bool> {
+        match (request.kind(), request.exact_request()) {
+            (PreparedInputKind::DacBypass, [decided]) => Some(*decided != 0),
+            _ => None,
         }
     }
 }
@@ -405,9 +470,57 @@ pub(crate) fn prepared_doc_id(write: &WritePreparation) -> document::DocID {
     ))
 }
 
+#[path = "prepared_create.rs"]
+mod create;
+pub use create::CreateDecisionRequest;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn miss(name: &str) -> PreparedInputRequest {
+        PreparedInputRequest::new(PreparedInputKind::Embedding, name.as_bytes())
+    }
+
+    fn missed_on(error: QueryError) -> Vec<u8> {
+        match error {
+            QueryError::NeedsInput(request) => request.exact_request().to_vec(),
+            other => panic!("expected a miss, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_pass_with_no_miss_returns_its_values() {
+        let mut misses = FirstMiss::default();
+        let kept = misses.keep(Ok(1)).unwrap();
+        assert_eq!(misses.finish(kept).unwrap(), Some(1));
+    }
+
+    #[test]
+    fn a_pass_with_two_misses_ends_on_the_first() {
+        let mut misses = FirstMiss::default();
+        assert!(misses
+            .keep::<()>(Err(QueryError::NeedsInput(miss("first"))))
+            .unwrap()
+            .is_none());
+        assert!(misses
+            .keep::<()>(Err(QueryError::NeedsInput(miss("second"))))
+            .unwrap()
+            .is_none());
+        assert_eq!(missed_on(misses.finish(()).unwrap_err()), b"first");
+    }
+
+    #[test]
+    fn a_real_error_after_a_miss_ends_the_pass_with_that_error() {
+        let mut misses = FirstMiss::default();
+        misses
+            .keep::<()>(Err(QueryError::NeedsInput(miss("first"))))
+            .unwrap();
+        let error = misses
+            .keep::<()>(Err(QueryError::execution("broken")))
+            .unwrap_err();
+        assert!(error.to_string().contains("broken"), "{error}");
+    }
 
     #[test]
     fn prepared_input_memo_reuses_only_identical_wire_requests() {

@@ -3,3 +3,4 @@
 pub mod autocommit;
 pub mod fetcher;
 mod generation_cache;
+mod index_prefix;

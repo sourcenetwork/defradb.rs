@@ -43,7 +43,7 @@ fn hook_with_acp(strict: bool, acp: Arc<LocalDocumentACP>) -> AcpCompositeMergeH
 
 async fn registered_acp() -> Arc<LocalDocumentACP> {
     let acp = Arc::new(LocalDocumentACP::new(Arc::new(MemoryAcpStore::new())));
-    acp.register_doc_object(&Did::new(OWNER).unwrap(), "policy-1", "users", "doc1")
+    acp.register_doc_object(&Did::new(OWNER).unwrap(), "policy-1", "users", "doc1", &[])
         .await
         .unwrap();
     acp
@@ -282,12 +282,12 @@ fn strict_acp_registers_owner_only_for_a_did_creator() {
     let peer_id = BlockMetadata::normal(
         "doc1",
         protected_collection_id(),
-        "12D3KooWPeer",
+        "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
         Some("peer"),
         false,
     );
     assert!(hook
-        .post_commit_action("doc1", &collection, &peer_id)
+        .post_commit_action("doc1", &collection, &peer_id, Vec::new())
         .is_none());
 
     let did = BlockMetadata::normal(
@@ -297,7 +297,9 @@ fn strict_acp_registers_owner_only_for_a_did_creator() {
         Some("peer"),
         false,
     );
-    assert!(hook.post_commit_action("doc1", &collection, &did).is_some());
+    assert!(hook
+        .post_commit_action("doc1", &collection, &did, Vec::new())
+        .is_some());
 }
 
 // These tests exercise strict merge semantics without a running Vera:
@@ -383,6 +385,38 @@ fn strict_acp_retries_updates_until_registration_is_visible() {
 }
 
 #[test]
+fn branchable_merge_accepts_the_registered_document_before_collection_fallback() {
+    workers::block_on(async {
+        let acp = registered_acp().await;
+        grant(&acp, NODE, "reader").await;
+        let hook = hook_with_acp(true, acp);
+        let mut collection = protected_collection();
+        collection.is_branchable = true;
+        let metadata = BlockMetadata::normal(
+            "doc1",
+            &collection.collection_id,
+            OWNER,
+            Some("peer"),
+            false,
+        );
+
+        assert_eq!(
+            hook.on_protected_composite("doc1", &collection, &metadata)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            hook.on_encrypted_link("doc1", &collection, &metadata)
+                .await
+                .unwrap(),
+            None
+        );
+    })
+    .unwrap()
+}
+
+#[test]
 fn strict_acp_writer_permission_does_not_replace_receiver_read_permission() {
     workers::block_on(async {
         let hook = hook_with_acp(true, registered_acp().await);
@@ -405,6 +439,128 @@ fn strict_acp_writer_permission_does_not_replace_receiver_read_permission() {
                 "replicated protected document is not yet readable by local node"
             ))
         );
+    })
+    .unwrap()
+}
+
+#[test]
+fn an_already_registered_replica_is_not_registered_again() {
+    workers::block_on(async {
+        let hook = hook_with_acp(true, registered_acp().await);
+        let action = hook
+            .post_commit_action(
+                "doc1",
+                &protected_collection(),
+                &BlockMetadata::normal(
+                    "doc1",
+                    protected_collection_id(),
+                    OWNER,
+                    Some("peer"),
+                    false,
+                ),
+                Vec::new(),
+            )
+            .expect("a protected replica registration");
+
+        action.run().await.unwrap();
+    })
+    .unwrap()
+}
+
+/// A provider that keeps the relationships each registration carries.
+#[derive(Default)]
+struct Recording {
+    registered: regolith::sync::SegQueue<(String, Vec<acp::DerivedRelationship>)>,
+}
+
+impl Recording {
+    /// The registrations made since the last call, in order.
+    fn take_registered(&self) -> Vec<(String, Vec<acp::DerivedRelationship>)> {
+        std::iter::from_fn(|| self.registered.pop()).collect()
+    }
+}
+
+#[async_trait::async_trait]
+impl DocumentACP for Recording {
+    async fn register_doc_object(
+        &self,
+        identity: &Did,
+        _: &str,
+        _: &str,
+        _: &str,
+        relationships: &[acp::DerivedRelationship],
+    ) -> acp::Result<()> {
+        self.registered
+            .push((identity.to_string(), relationships.to_vec()));
+        Ok(())
+    }
+
+    async fn is_doc_registered(&self, _: &str, _: &str, _: &str) -> acp::Result<bool> {
+        Ok(false)
+    }
+
+    async fn check_doc_access(
+        &self,
+        _: &Identity,
+        _: acp::DocumentPermission,
+        _: &str,
+        _: &str,
+        _: &str,
+    ) -> acp::Result<bool> {
+        Ok(false)
+    }
+
+    async fn add_actor_relationship(
+        &self,
+        _: &Did,
+        _: &Did,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &[String],
+    ) -> acp::Result<bool> {
+        Ok(false)
+    }
+
+    async fn delete_actor_relationship(
+        &self,
+        _: &Did,
+        _: &Did,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &[String],
+    ) -> acp::Result<bool> {
+        Ok(false)
+    }
+
+    async fn unregister_doc_object(&self, _: &str, _: &str, _: &str) -> acp::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn strict_acp_registers_a_replicated_document_with_its_derived_relationships() {
+    workers::block_on(async {
+        let acp = Arc::new(Recording::default());
+        let hook =
+            AcpCompositeMergeHook::new(Some(Identity::Authenticated(Did::new(NODE).unwrap())));
+        hook.set_document_acp(acp.clone());
+        hook.set_strict_replicated_doc_access(true);
+        let derived = vec![acp::DerivedRelationship {
+            relation: "author".into(),
+            target_resource: "author".into(),
+            target_doc_id: "bae-mike".into(),
+        }];
+        let creator = BlockMetadata::normal("doc1", "col1", OWNER, Some("peer"), false);
+        hook.post_commit_action("doc1", &protected_collection(), &creator, derived.clone())
+            .expect("a registration")
+            .run()
+            .await
+            .expect("registered");
+        assert_eq!(acp.take_registered(), vec![(OWNER.to_owned(), derived)]);
     })
     .unwrap()
 }

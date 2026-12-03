@@ -1,7 +1,8 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "defra-node, embedded, edge, vera-embedded, acp, http, query, db, storage";
+pub(super) const CRATES: &str =
+    "defra-node, embedded, edge, vera-embedded, acp, http, query, db, storage";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
@@ -15,7 +16,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Node shutdown order",
         name: "INV_NoStorageAfterClose / INV_NothingDetached / INV_CallerNeverJoinsExporter / INV_AdmittedWritesMarked / INV_CloseWaitsForNoTransaction / LIVE_ShutdownTerminates: no task reaches storage after regolith closes, none outlives shutdown, every admitted write is marked, the close waits for no transaction left open, shutdown returns",
         axis: Tla,
-        anchor: "crates/entry-points/defra-node/src/lib.rs Node::shutdown, Node::as_request; crates/entry-points/defra-node/src/ops/request.rs Node::txn_begin, Node::txn_commit; crates/entry-points/defra-node/src/network.rs NodeEdge::drain_requests; crates/surfaces/http/src/server.rs Server::router; crates/entry-points/defra-node/src/node_acp.rs gate_external_acp; crates/entry-points/defra-node/src/managed_p2p.rs ShutdownHandle::stop, stop_services; crates/foundation/edge/src/task.rs Service::stopped; crates/foundation/edge/src/handle.rs Scope::drain; crates/building-blocks/net/src/server.rs serve, until_closing",
+        anchor: "crates/entry-points/defra-node/src/lib.rs Node::shutdown, Node::as_request; crates/entry-points/defra-node/src/node_core/transaction.rs NodeCore::begin, NodeCore::commit, NodeCore::commit_begun; crates/entry-points/defra-node/src/network.rs NodeEdge::drain_requests; crates/surfaces/http/src/server.rs Server::router; crates/entry-points/defra-node/src/node_acp.rs gate_external_acp; crates/entry-points/defra-node/src/managed_p2p.rs ShutdownHandle::stop; crates/foundation/edge/src/task.rs Service::stopped; crates/foundation/edge/src/handle.rs Scope::drain; crates/building-blocks/net/src/server.rs serve, until_closing",
         model_ref: "MC_NodeShutdown_{Green,Red_RedriveDetached,Red_ServicesNotAwaited,Red_NoDrainDeadline,Red_FlushOnCaller,Red_RequestsDuringP2P,Red_CommitNotAdmitted,Red_OpenTransaction}.cfg",
         tiers: &[Boundary],
         bound_by: "",
@@ -48,6 +49,26 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "crates/engine/vera-embedded/tests/hosted_node.rs once_the_node_stops_the_provider_verifies_no_new_decision; crates/engine/vera-embedded/tests/stopped_node_decisions.rs a_remembered_decision_is_not_given_past_the_freshness_limit",
     },
     Property {
+        // A device's Vera node is replaced by a switch while the host
+        // watches it, reads it and may stop it: a watch lets go when a
+        // switch or the stop asks for the node, a stop drops a switch in
+        // progress at its next poll, returns success only once every node
+        // thread released the directory, and leaves a bounded reaper at its
+        // deadline or when its caller drops it, a switch that left the node
+        // halted empties the slot and a restart with keys Vera takes starts
+        // it again, the slot records the device its node runs as and a
+        // refused certificate records nothing, a switch that finds no node
+        // leaves the device a failed switch recorded, and a closed link
+        // stays closed.
+        family: "Node shutdown order",
+        name: "INV_ClosedAfterStop / INV_NoStartAfterStop / INV_SlotRuns / INV_StoppedMeansEnded / INV_DeviceNamesNode / INV_CommittedLink / INV_EmptyKeepsTarget / LIVE_NoNodeAfterStop / LIVE_DropStops / LIVE_SwitchEnds / LIVE_WatchWakes / LIVE_StopReturns / LIVE_Recovers: once the hosted Vera node's stop returned no transport reaches a Vera node, no poll of a switch or restart that begins after the stop began launches a node (one already running may spawn a node, which a successful stop waits for), an unwritten slot never holds a halted node, a stop that reports success leaves no Vera node thread holding the directory (a stop deadline does not establish it), an unwritten slot records the device its node runs as, including after a refused switch, and the open link reaches the replacement, a slot a switch emptied keeps the device that switch was heading to, no node runs on after the stop unless the reaper gave up and none after the host dropped it, a switch ends, a watch parked for writers wakes once they are gone, the stop returns, and a switch that left no node is undone by a restart with keys Vera takes",
+        axis: Tla,
+        anchor: "crates/engine/vera-embedded/src/host/held.rs Held::replace, Held::watch, Asking; crates/engine/vera-embedded/src/host/switch.rs HostedNode::switch, Settling::settle, Settling::drop, settle, committed; crates/engine/vera-embedded/src/host/restart.rs HostedNode::start_again, HostedNode::stop_foreign; crates/engine/vera-embedded/src/host.rs HostedNode::stop, Reaper::drop, HostedNode::unless_stopped; crates/engine/vera-embedded/src/host/release.rs released; crates/engine/vera-embedded/src/link.rs Link::open; crates/entry-points/defra-node/src/lib.rs Node::shutdown",
+        model_ref: "MC_EmbeddedVeraSwitch_{Green,Green_ReportFails,Red_WatchHolds,Red_AskStays,Red_NoReaper,Red_NoAbort,Red_NoSwitchDeadline,Red_KeepsHalted,Red_NoRestart,Red_LinkReopens,Red_NoReleaseWait,Red_KeepsDevice,Red_ReportForgetsCommit,Red_DropKeepsHalted,Red_ReportKeepsLink,Red_EmptyRewritesDevice,Red_RecognizesByTerm}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/entry-points/defra-node/tests/embedded_vera/switching.rs two_devices_switch_the_active_role_and_settle_what_the_backup_owed; crates/entry-points/defra-node/tests/embedded_vera/switch_recovery.rs a_stop_during_a_switch_starts_no_node, a_stop_during_a_switch_waits_for_the_node, a_failed_take_over_is_completed_in_place, a_failed_follow_report_leaves_the_started_backup_running, a_dropped_switch_leaves_a_recoverable_slot; crates/engine/vera-embedded/src/host/tests.rs a_stop_dropped_while_a_call_reads_the_node_still_stops_it; crates/engine/vera-embedded/src/host/switch/tests.rs a_refused_certificate_of_an_earlier_term_is_no_commit",
+    },
+    Property {
         // A signed query or transformed route keeps a request-scope permit
         // while its started worker writes, so P2P cannot stop first.
         family: "Node shutdown order",
@@ -64,7 +85,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Node shutdown order",
         name: "INV_CommitNotAbandoned: cancelling the waiter does not abandon an edge-admitted commit in flight",
         axis: Tla,
-        anchor: "crates/entry-points/defra-node/src/transaction.rs NodeTransaction::commit; crates/engine/query/src/txn/guard.rs TransactionGuard::drop; crates/database/db/src/txn/owner/table.rs Table::abandon",
+        anchor: "crates/entry-points/defra-node/src/node_core/transaction.rs NodeCore::commit_begun; crates/engine/query/src/txn/guard.rs TransactionGuard::drop; crates/database/db/src/txn/owner/table.rs Table::abandon",
         model_ref: "MC_GuardedCommit_{Green,Red_CallerOwns}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/entry-points/defra-node/src/transaction/cancellation_tests.rs cancelling_a_commit_waiter_does_not_abandon_the_running_commit",
@@ -75,7 +96,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Node shutdown order",
         name: "start_keeps_permit / finish_keeps_permit / dropped_waiter_keeps_permit / expired_task_loses_permit / task_guard_survives_cancellation / caller_guard_is_abandoned / begin_open_has_owner / abandoned_begin_is_closed",
         axis: Lean,
-        anchor: "crates/entry-points/defra-node/src/signed_query/mod.rs execute_with_signing_context; crates/entry-points/defra-node/src/transaction.rs NodeTransaction::commit; crates/foundation/workers/src/pool/detached.rs run_on",
+        anchor: "crates/entry-points/defra-node/src/signed_query/mod.rs execute_with_signing_context; crates/entry-points/defra-node/src/node_core/transaction.rs NodeCore::commit_begun; crates/foundation/workers/src/pool/detached.rs run_on",
         model_ref: "RequestDrain (lake build)",
         tiers: &[Boundary],
         bound_by: "crates/entry-points/defra-node/src/signed_query/tests.rs a_signed_query_remains_admitted_past_the_edge_deadline; crates/surfaces/http/tests/request_admission.rs a_route_added_by_router_transform_stays_admitted_until_it_ends; crates/entry-points/defra-node/src/transaction/cancellation_tests.rs cancelling_a_commit_waiter_does_not_abandon_the_running_commit, cancelling_a_begin_waiter_abandons_the_unreturned_transaction",
@@ -86,7 +107,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Node shutdown order",
         name: "INV_OpenHasOwner: an edge-admitted begin cannot leave an unowned transaction open",
         axis: Tla,
-        anchor: "crates/entry-points/defra-node/src/lib.rs Node::begin_transaction; crates/entry-points/defra-node/src/ops/request.rs Node::txn_begin; crates/engine/query/src/txn/guard.rs TransactionGuard::drop",
+        anchor: "crates/entry-points/defra-node/src/node_core/transaction.rs NodeCore::begin; crates/engine/query/src/txn/guard.rs TransactionGuard::drop",
         model_ref: "MC_DetachedBegin_{Green,Red_NoResultGuard}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/entry-points/defra-node/src/transaction/cancellation_tests.rs cancelling_a_begin_waiter_abandons_the_unreturned_transaction",

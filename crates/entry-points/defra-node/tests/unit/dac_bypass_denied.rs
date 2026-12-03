@@ -6,11 +6,9 @@
 //! denial belongs to the request: a transaction begun with it does not deny
 //! a later request in that transaction.
 //!
-//! In-process, the identity-based bypass reaches only a query and a commits
-//! query. An administrator without the denial already counts 0, reads nothing
-//! from a subscription's scoped query and changes nothing by a mutation, so
-//! there the denied 0 is what document access control gives either way, not
-//! a sign of the denial.
+//! The bypass reaches every path: a query, a commits query, an aggregate, a
+//! subscription's scoped query and a mutation, so on each the denied 0
+//! contrasts with what an administrator without the denial gets.
 
 use defra_core::RequestContext;
 use query::QueryRequest;
@@ -42,7 +40,8 @@ async fn fixture() -> (Node, String, String) {
         .await
         .unwrap();
     let owner = actor(NAC_OWNER);
-    node.add_nac_actor_relationship_as(&owner, "admin", ADMIN)
+    node.with_identity(identity::Did::new(NAC_OWNER).unwrap())
+        .add_nac_actor_relationship("admin", ADMIN)
         .await
         .unwrap();
     for permission in [
@@ -51,19 +50,22 @@ async fn fixture() -> (Node, String, String) {
         acp::NodePermission::DocumentUpdate,
         acp::NodePermission::DocumentDelete,
     ] {
-        node.add_nac_actor_relationship_as(&owner, permission.as_str(), READER)
+        node.with_identity(identity::Did::new(NAC_OWNER).unwrap())
+            .add_nac_actor_relationship(permission.as_str(), READER)
             .await
             .unwrap();
     }
-    let policy = node.add_dac_policy_as(&owner, POLICY).await.unwrap();
-    node.add_collection(
-        &owner,
-        &format!(
+    let policy = node
+        .with_identity(identity::Did::new(NAC_OWNER).unwrap())
+        .add_dac_policy(POLICY, None)
+        .await
+        .unwrap();
+    node.with_identity(identity::Did::new(NAC_OWNER).unwrap())
+        .add_collection(&format!(
             "type Record @policy(id: \"{policy}\", resource: \"rows\") {{ pending: Boolean }}"
-        ),
-    )
-    .await
-    .unwrap();
+        ))
+        .await
+        .unwrap();
     let added = run(
         &node,
         &owner,
@@ -81,7 +83,8 @@ async fn fixture() -> (Node, String, String) {
 
 async fn run(node: &Node, context: &RequestContext, query: &str) -> Value {
     let response = node
-        .execute_request_as(context, QueryRequest::new(query))
+        .core()
+        .execute_request(context, QueryRequest::new(query))
         .await
         .unwrap();
     assert!(response.errors.is_empty(), "{query}: {:?}", response.errors);
@@ -144,8 +147,6 @@ fn an_administrator_denied_the_bypass_reads_and_writes_nothing_dac_hides() {
     workers::block_on(async {
         let (node, doc, cid) = fixture().await;
 
-        // Only the query and the commits query contrast with an administrator
-        // without the denial; the other paths give 0 to both.
         assert_eq!(reads(&node, &denied(ADMIN), &doc, &cid).await, [0; 4]);
         assert_eq!(writes(&node, &denied(ADMIN), &doc).await, (0, 0));
         let kept = run(&node, &actor(NAC_OWNER), "{ Record { pending } }").await;
@@ -175,11 +176,8 @@ fn an_administrator_without_the_denial_keeps_the_bypass() {
         let [query, commits, count, subscribed] = reads(&node, &actor(ADMIN), &doc, &cid).await;
         assert_eq!(query, 1);
         assert!(commits >= 1);
-        // The identity-based bypass does not reach an aggregate, a
-        // subscription's scoped query or a mutation, so an administrator
-        // without the denial gets there what document access control gives.
-        assert_eq!((count, subscribed), (0, 0));
-        assert_eq!(writes(&node, &actor(ADMIN), &doc).await, (0, 0));
+        assert_eq!((count, subscribed), (1, 1));
+        assert_eq!(writes(&node, &actor(ADMIN), &doc).await, (1, 1));
         node.shutdown().await.unwrap();
 
         let (node, doc, _) = fixture().await;
@@ -236,7 +234,8 @@ fn an_identity_without_bypass_dac_is_unaffected_by_the_denial() {
         assert_eq!(reads(&node, &actor(READER), &doc, &cid).await, [0; 4]);
         assert_eq!(reads(&node, &denied(READER), &doc, &cid).await, [0; 4]);
 
-        node.add_dac_actor_relationship_as(&actor(NAC_OWNER), "Record", &doc, "reader", READER)
+        node.with_identity(identity::Did::new(NAC_OWNER).unwrap())
+            .add_dac_actor_relationship("Record", &doc, "reader", READER)
             .await
             .unwrap();
         let [query, commits, count, subscribed] = reads(&node, &denied(READER), &doc, &cid).await;

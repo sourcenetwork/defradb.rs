@@ -1,8 +1,7 @@
 //! Transport-agnostic types and trait for P2P networking.
 //!
 //! This module defines the `P2PTransport` trait that abstracts the sync engine
-//! from the concrete libp2p transport, enabling alternative implementations
-//! (e.g., iroh) without modifying the coordinator.
+//! from the concrete transport (pinc), so tests can drive it with a mock.
 
 use std::fmt;
 use std::time::Duration;
@@ -21,10 +20,18 @@ use crate::replicator::ReplicatorInfo;
 use crate::topics::DefraTopic;
 use crate::QueryId;
 
+/// Every reply goes on its request's stream, which every request carries; a
+/// reply without one has nowhere to go.
+pub fn no_reply_stream(kind: &str) -> crate::error::Error {
+    crate::error::Error::Transport(format!(
+        "a pinc {kind} reply goes on its request's stream, and this one has none"
+    ))
+}
+
 /// Transport-agnostic peer identifier.
 ///
 /// Wraps a string representation of a peer ID, allowing conversion from
-/// both `libp2p::PeerId` and iroh node IDs.
+/// any transport's peer ID text.
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub struct PeerId(String);
 
@@ -41,27 +48,6 @@ impl PeerId {
 impl fmt::Display for PeerId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
-    }
-}
-
-#[cfg(feature = "libp2p-transport")]
-impl From<libp2p::PeerId> for PeerId {
-    fn from(peer_id: libp2p::PeerId) -> Self {
-        Self(peer_id.to_string())
-    }
-}
-
-#[cfg(feature = "libp2p-transport")]
-impl From<&libp2p::PeerId> for PeerId {
-    fn from(peer_id: &libp2p::PeerId) -> Self {
-        Self(peer_id.to_string())
-    }
-}
-
-#[cfg(feature = "iroh-transport")]
-impl From<iroh::EndpointId> for PeerId {
-    fn from(id: iroh::EndpointId) -> Self {
-        Self(id.to_string())
     }
 }
 
@@ -85,13 +71,6 @@ impl fmt::Display for PeerAddr {
     }
 }
 
-#[cfg(feature = "libp2p-transport")]
-impl From<libp2p::Multiaddr> for PeerAddr {
-    fn from(addr: libp2p::Multiaddr) -> Self {
-        Self(addr.to_string())
-    }
-}
-
 /// Transport-agnostic message identifier.
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub struct MessageId(String);
@@ -109,13 +88,6 @@ impl MessageId {
 impl fmt::Display for MessageId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
-    }
-}
-
-#[cfg(feature = "libp2p-transport")]
-impl From<libp2p::gossipsub::MessageId> for MessageId {
-    fn from(id: libp2p::gossipsub::MessageId) -> Self {
-        Self(id.to_string())
     }
 }
 
@@ -138,7 +110,7 @@ pub enum FetchFailureCause {
 
 /// Events from the transport layer, consumed by the sync coordinator.
 ///
-/// This mirrors `HostEvent` but uses transport-agnostic types.
+/// Every transport reports these transport-agnostic types.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum TransportEvent<ResponseToken> {
@@ -155,7 +127,7 @@ pub enum TransportEvent<ResponseToken> {
         topic: String,
         message: PushLogBroadcast,
     },
-    /// Raw gossipsub message on a topic registered as `pubsub_rpc`-owned
+    /// Raw topic message on a topic registered as `pubsub_rpc`-owned
     /// (#828). The payload is an opaque CBOR-encoded DocSync/Branchable
     /// request or an `InternalResponse` envelope; the coordinator feeds
     /// it into a `pubsub_rpc::TopicHandler` for decoding.
@@ -176,6 +148,17 @@ pub enum TransportEvent<ResponseToken> {
     PeerUnsubscribed {
         peer_id: PeerId,
         topic: String,
+    },
+    /// A hub says messages of `topic` may not have reached this node.
+    TopicMissed {
+        topic: String,
+        hub: PeerId,
+    },
+    /// pinc: a peer list `peer_id` sent was read, and every discovery dial
+    /// it scheduled has landed, failed or been skipped. A test waits on it
+    /// instead of a window long enough for the dials.
+    PeersLearned {
+        peer_id: PeerId,
     },
     BlockSyncProgress {
         query_id: QueryId,
@@ -281,6 +264,8 @@ impl<ResponseToken> TransportEvent<ResponseToken> {
             Self::GossipRawMessage { .. } => "gossip_raw_message",
             Self::PeerSubscribed { .. } => "peer_subscribed",
             Self::PeerUnsubscribed { .. } => "peer_unsubscribed",
+            Self::TopicMissed { .. } => "topic_missed",
+            Self::PeersLearned { .. } => "peers_learned",
             Self::BlockSyncProgress { .. } => "block_sync_progress",
             Self::BlockSyncComplete { .. } => "block_sync_complete",
             Self::BlockSyncBlockReceived { .. } => "block_sync_block_received",
@@ -302,15 +287,43 @@ impl<ResponseToken> TransportEvent<ResponseToken> {
         }
     }
 
-    /// Assign every transport event to the shared bounded scheduler.
+    /// Assign every transport event to the shared bounded scheduler. The match
+    /// has no wildcard, so a new variant fails to compile until its class is
+    /// chosen here.
     pub fn dispatch_class(&self) -> crate::sync::DispatchClass {
-        crate::sync::classify_p2p_event!(
-            self,
-            TransportEvent,
-            BlockSyncProgress,
-            BlockSyncComplete,
-            BlockSyncBlockReceived
-        )
+        use crate::sync::DispatchClass;
+        match self {
+            Self::CarFetchRequest { .. } => DispatchClass::Recovery,
+
+            Self::PushLogRequest { .. }
+            | Self::GossipMessage { .. }
+            | Self::GossipRawMessage { .. }
+            | Self::TwoStreamRequest { .. }
+            | Self::DocSyncRequest { .. }
+            | Self::BranchableSyncRequest { .. }
+            | Self::SEArtifactsReceived { .. }
+            | Self::SEQueryRequest { .. }
+            | Self::ManageRequest { .. }
+            | Self::ManageQueryRequest { .. } => DispatchClass::Admission,
+
+            Self::PeerConnected(_)
+            | Self::PeerDisconnected(_)
+            | Self::BlockSyncProgress { .. }
+            | Self::BlockSyncComplete { .. }
+            | Self::BlockSyncBlockReceived { .. }
+            | Self::DocSyncReply { .. }
+            | Self::BranchableSyncReply { .. }
+            | Self::CarFetchResponse { .. }
+            | Self::SEQueryReply { .. }
+            | Self::ManageReply { .. }
+            | Self::ManageQueryReply { .. }
+            | Self::TopicMissed { .. }
+            | Self::PeersLearned { .. } => DispatchClass::Completion,
+
+            Self::PeerSubscribed { .. } | Self::PeerUnsubscribed { .. } | Self::Listening(_) => {
+                DispatchClass::Inline
+            }
+        }
     }
 }
 
@@ -325,6 +338,22 @@ pub struct InboundClassSnapshot {
     pub busy_resets: u64,
     /// Streams reset because their message exceeded the tag's limit.
     pub oversized_resets: u64,
+}
+
+/// What a transport's disconnect gate holds (#3510): the peers a
+/// `DisconnectPeers` keeps away on each side.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct DisconnectGateSnapshot {
+    /// Peers this node disconnected and refuses.
+    pub blocked: usize,
+    /// Peers that disconnected this node, which it does not dial.
+    pub quiet: usize,
+    /// How many peers each set keeps.
+    pub capacity: usize,
+    /// Blocked peers a full set forgot.
+    pub blocked_evicted_total: u64,
+    /// Quiet peers a full set forgot.
+    pub quiet_evicted_total: u64,
 }
 
 /// Point-in-time measurements of the CAR fetches we made to one peer.
@@ -374,7 +403,7 @@ pub struct PeerConnectionInfo {
 /// Trait abstracting the P2P transport layer.
 ///
 /// The sync coordinator is generic over this trait, allowing different transport
-/// implementations (libp2p, iroh) without modifying coordinator logic.
+/// implementations (pinc, test mocks) without modifying coordinator logic.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait P2PTransport: Clone + Send + Sync + 'static {
@@ -400,10 +429,10 @@ pub trait P2PTransport: Clone + Send + Sync + 'static {
     async fn disconnect(&self, peer_id: &PeerId) -> Result<()>;
 
     /// Parse a peer address string into a transport-agnostic peer id and dial
-    /// hints. The accepted string format is transport-specific (libp2p
-    /// multiaddrs vs iroh tickets/endpoint ids), which is why this lives on the
-    /// transport rather than as a free function. Used by callers that need to
-    /// dial a peer given only its shareable address string (e.g. the outbound
+    /// hints. The accepted string format is the transport's (pinc:
+    /// `<peer id>@<ip>:<port>`), which is why this lives on the transport
+    /// rather than as a free function. Used by callers that need to dial a
+    /// peer given only its shareable address string (e.g. the outbound
     /// management requester).
     ///
     /// The default implementation returns an error; concrete transports
@@ -413,8 +442,6 @@ pub trait P2PTransport: Clone + Send + Sync + 'static {
             "parse_dial_addr is not supported on this transport".to_string(),
         ))
     }
-
-    async fn listen(&self, addr: PeerAddr) -> Result<()>;
 
     async fn connected_peers(&self) -> Result<Vec<PeerId>>;
 
@@ -428,6 +455,11 @@ pub trait P2PTransport: Clone + Send + Sync + 'static {
     /// bodies against one.
     async fn inbound_budget(&self) -> Result<Vec<InboundClassSnapshot>> {
         Ok(Vec::new())
+    }
+
+    /// The disconnect gate's occupancy, for transports that keep one.
+    async fn disconnect_gate(&self) -> Result<Option<DisconnectGateSnapshot>> {
+        Ok(None)
     }
 
     /// Per-peer measurements of our CAR fetches, for transports that keep them.
@@ -461,9 +493,8 @@ pub trait P2PTransport: Clone + Send + Sync + 'static {
     /// `PushLogBroadcast`-shaped and whose topic names are not
     /// [`DefraTopic`] variants.
     ///
-    /// Default implementation returns `Error::Transport("not supported")` —
-    /// transports that don't implement gossipsub (iroh, mocks) can rely on
-    /// it; libp2p overrides.
+    /// Default implementation returns `Error::Transport("not supported")`,
+    /// which mocks without raw topics rely on; pinc overrides it.
     async fn publish_raw(&self, _topic: String, _data: Vec<u8>) -> Result<MessageId> {
         Err(crate::error::Error::Transport(
             "publish_raw is not supported on this transport".to_string(),
@@ -487,18 +518,18 @@ pub trait P2PTransport: Clone + Send + Sync + 'static {
     }
 
     /// Register `topic` as owned by the pubsub_rpc layer. Future inbound
-    /// gossipsub messages on `topic` (or any sub-topic matching
+    /// messages on `topic` (or any sub-topic matching
     /// `<topic>/<peer>/_response`) arrive as
     /// [`TransportEvent::GossipRawMessage`] rather than being decoded as
     /// PushLog broadcasts. Idempotent.
     ///
     /// Default implementation is a no-op so callers can register
-    /// unconditionally on transports without a gossipsub dispatcher.
+    /// unconditionally on transports without raw topics.
     async fn register_pubsub_rpc_topic(&self, _topic: String) -> Result<()> {
         Ok(())
     }
 
-    /// Get all peers known to GossipSub for a topic (mesh + non-mesh).
+    /// Get all peers known to be on a topic.
     async fn topic_peers(&self, topic: DefraTopic) -> Result<Vec<PeerId>>;
 
     // ---- Messaging ----
@@ -515,39 +546,13 @@ pub trait P2PTransport: Clone + Send + Sync + 'static {
         req: PushLogRequest,
     ) -> Result<PushLogReply>;
 
-    async fn send_two_stream_response(&self, peer_id: &PeerId, reply: PushLogReply) -> Result<()>;
-
     async fn send_doc_sync_request(&self, peer_id: &PeerId, req: DocSyncRequest) -> Result<()>;
-
-    async fn send_doc_sync_response(&self, peer_id: &PeerId, reply: DocSyncReply) -> Result<()>;
 
     async fn send_branchable_sync_request(
         &self,
         peer_id: &PeerId,
         req: BranchableSyncRequest,
     ) -> Result<()>;
-
-    async fn send_branchable_sync_response(
-        &self,
-        peer_id: &PeerId,
-        reply: BranchableSyncReply,
-    ) -> Result<()>;
-
-    async fn send_car_request(&self, peer_id: &PeerId, root_cid: Cid) -> Result<()>;
-
-    /// [`send_car_request`](Self::send_car_request) naming merged blocks held
-    /// here, so the provider leaves their closures out. Transports that cannot
-    /// carry them keep the default and ask for the whole DAG.
-    async fn send_car_request_with_haves(
-        &self,
-        peer_id: &PeerId,
-        root_cid: Cid,
-        _haves: Vec<Cid>,
-    ) -> Result<()> {
-        self.send_car_request(peer_id, root_cid).await
-    }
-
-    async fn send_car_response(&self, peer_id: &PeerId, car_data: Vec<u8>) -> Result<()>;
 
     async fn send_car_response_token(
         &self,
@@ -656,13 +661,6 @@ pub trait P2PTransport: Clone + Send + Sync + 'static {
         _haves: Vec<Cid>,
     ) -> Result<QueryId> {
         self.sync_blocks(root, providers, missing).await
-    }
-
-    /// Whether `sync_blocks(root, providers, [])` is a cancellable recursive
-    /// CAR request.  The iroh transport provides that contract; libp2p's
-    /// implementation is exact-CID Bitswap, where an empty set is a no-op.
-    fn supports_cancellable_rooted_sync(&self) -> bool {
-        false
     }
 
     async fn cancel_sync(&self, query_id: QueryId) -> Result<bool>;

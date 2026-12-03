@@ -193,6 +193,29 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
         Ok(self.owners.as_ref().map_or(0, Owners::len))
     }
 
+    /// Make the next commit of `txn_id` fail in its before-commit pass.
+    ///
+    /// The callback runs before the storage commit, so nothing can be durable
+    /// when it refuses the commit. Testo uses this to exercise a non-conflict
+    /// `not_committed` outcome.
+    #[cfg(feature = "testing")]
+    pub async fn arm_next_commit_refusal_as(
+        &self,
+        context: &RequestContext,
+        txn_id: &str,
+    ) -> Result<()> {
+        self.in_txn(context, txn_id, |owned| {
+            Box::pin(async move {
+                owned.alone()?.before_commit(Box::new(|| {
+                    Err(storage::corekv::Error::Other(
+                        "injected before-commit refusal".into(),
+                    ))
+                }))
+            })
+        })
+        .await
+    }
+
     fn owners(&self) -> std::result::Result<&Owners<OwnedTxn<S>, Caller>, Unavailable> {
         self.owners
             .as_ref()
@@ -209,13 +232,31 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
             + MaybeSend
             + 'static,
     {
+        self.in_txn_for(context, context, txn_id, work).await
+    }
+
+    /// [`Self::in_txn`] where `owner` admits the turn and `context` is the
+    /// caller whose access the work checks.
+    async fn in_txn_for<T, W>(
+        &self,
+        owner: &RequestContext,
+        context: &RequestContext,
+        txn_id: &str,
+        work: W,
+    ) -> Result<T>
+    where
+        T: MaybeSend + 'static,
+        W: for<'t> FnOnce(&'t mut OwnedTxn<S>) -> LocalBoxFuture<'t, Result<T>>
+            + MaybeSend
+            + 'static,
+    {
         let not_found = || Error::TransactionNotFound(txn_id.to_string());
         let id = TxnId::parse(txn_id).ok_or_else(not_found)?;
         let scope = context.clone();
         let ran = self
             .owners()
             .map_err(|error| Error::Other(error.to_string()))?
-            .run(id, &self.caller(context), move |owned| {
+            .run(id, &self.caller(owner), move |owned| {
                 Box::pin(async move { scope.mirror(work(owned)).await })
             })
             .await;

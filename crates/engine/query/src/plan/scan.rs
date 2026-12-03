@@ -1,5 +1,9 @@
 //! ScanNode for scanning collection documents
 
+mod chunk_scope;
+
+use chunk_scope::open_chunk_scope;
+
 use async_trait::async_trait;
 use rapidhash::{HashSetExt, RapidHashSet};
 use std::sync::Arc;
@@ -15,6 +19,10 @@ use crate::fetcher::DocFetcher;
 use crate::mapper::Filter;
 use crate::planner::vector_routing::VectorRoute;
 use crate::planner::{Doc, ExecInfo, PlanNode};
+
+/// The most candidates a routed similarity query asks a vector index for
+/// before it falls back to scoring the whole collection.
+pub(crate) const MAX_VECTOR_CANDIDATES: usize = 4096;
 
 /// ScanNode scans documents from a collection.
 ///
@@ -49,6 +57,8 @@ pub struct ScanNode {
     /// narrowed by a vector index, costs what it asked for rather than the
     /// size of the collection.
     doc_short_ids: Option<Vec<u64>>,
+    chunk_source_index: Option<String>,
+    chunk_source_ids: Option<Vec<String>>,
     /// Whether the restriction came from a vector index search.
     vector_indexed: bool,
     /// The vector index this scan draws its candidates from, when routed.
@@ -113,6 +123,8 @@ impl ScanNode {
             filter: None,
             doc_ids: None,
             doc_short_ids: None,
+            chunk_source_index: None,
+            chunk_source_ids: None,
             vector_indexed: false,
             vector_route: None,
             parent_vector_route: None,
@@ -157,8 +169,8 @@ impl ScanNode {
         self
     }
 
-    /// Marks the restriction as coming from a vector index, which explain
-    /// reports as one index fetch.
+    /// Marks the restriction as coming from a vector index searched
+    /// elsewhere, which explain reports as one index fetch.
     pub fn as_vector_indexed(mut self) -> Self {
         self.vector_indexed = true;
         self
@@ -179,11 +191,13 @@ impl ScanNode {
     /// Ask the index for the next, larger batch of candidates and stream the
     /// ones not already seen.
     ///
-    /// A filter is applied to documents, not to the graph walk, so the nearest
-    /// `k` overall can contain fewer than `k` matches. Asking for a wider `k`
-    /// and continuing is what makes a filtered similarity query return a full
-    /// page instead of whatever survived filtering the first `k`. Widening
-    /// stops at a fixed candidate budget, or when the index has nothing new.
+    /// The scan drops some candidates: a deleted document, one outside a
+    /// `docID` argument, and, on a nested child route, one outside the join's
+    /// parent scope or one the child select's scalar filter rejects. So the
+    /// nearest `k` overall can hold fewer than `k` rows. Asking for a wider `k`
+    /// and continuing is what returns a full page instead of whatever survived
+    /// the first `k`. Widening stops at a fixed candidate budget or when the
+    /// index has nothing new.
     /// A short page then falls back to one exhaustive scan. This bounds graph
     /// search effort and deduplication state independently of collection size.
     async fn open_vector_stream(&mut self) -> Result<bool> {
@@ -200,7 +214,6 @@ impl ScanNode {
             self.vector_k.saturating_mul(2)
         };
 
-        const MAX_VECTOR_CANDIDATES: usize = 4096;
         if next_k > MAX_VECTOR_CANDIDATES {
             self.vector_exhausted = true;
             return Ok(false);
@@ -216,10 +229,14 @@ impl ScanNode {
             )
             .await?;
 
-        self.vector_exhausted = candidates.len() < next_k;
+        // Every pass's reads count, including one that finds nothing new: the
+        // index was read either way.
+        self.exec_info.indexes_fetched += candidates.index_reads;
+        self.vector_exhausted = candidates.short_ids.len() < next_k;
         self.vector_k = next_k;
 
         let fresh: Vec<u64> = candidates
+            .short_ids
             .into_iter()
             .filter(|id| self.vector_seen.insert(*id))
             .collect();
@@ -256,7 +273,6 @@ impl ScanNode {
         // Only once a stream is actually open, so an explain never names an
         // index for a scan that fell through to reading the whole collection.
         self.vector_indexed = true;
-        self.exec_info.indexes_fetched += 1;
         Ok(true)
     }
 
@@ -386,6 +402,11 @@ impl ScanNode {
             .as_str()
     }
 
+    pub(crate) fn with_chunk_source_index(mut self, index_name: String) -> Self {
+        self.chunk_source_index = Some(index_name);
+        self
+    }
+
     /// Get the collection
     pub fn collection(&self) -> &CollectionVersion {
         &self.collection
@@ -412,6 +433,14 @@ impl PlanNode for ScanNode {
         self.vector_route = Some(route.clone());
         self.vector_parent = Some((field_index, doc_id.to_string()));
         true
+    }
+
+    fn accepts_chunk_source_ids(&self) -> bool {
+        self.chunk_source_index.is_some()
+    }
+
+    fn set_chunk_source_ids(&mut self, ids: Vec<String>) {
+        self.chunk_source_ids = Some(ids);
     }
 
     async fn init(&mut self) -> Result<()> {
@@ -449,6 +478,23 @@ impl PlanNode for ScanNode {
                         self.stream = Some(Box::new(crate::doc_stream::VecStream::new(
                             docs.into_iter().map(|doc| (doc, false)).collect(),
                         )));
+                        self.initialized = true;
+                        return Ok(());
+                    }
+                }
+                if let (Some(index), Some(ids)) =
+                    (&self.chunk_source_index, self.chunk_source_ids.take())
+                {
+                    if let Some(stream) = open_chunk_scope(
+                        fetcher.as_ref(),
+                        &self.collection.name,
+                        index,
+                        ids,
+                        &mut self.exec_info.indexes_fetched,
+                    )
+                    .await?
+                    {
+                        self.stream = Some(stream);
                         self.initialized = true;
                         return Ok(());
                     }
@@ -711,9 +757,9 @@ impl PlanNode for ScanNode {
             "fieldFetches".to_string(),
             serde_json::json!(self.exec_info.fields_fetched),
         );
-        // A vector-index hit counts as one fetch. Unlike a scalar index, which
-        // counts each entry read, this does not reflect the graph search's real
-        // node reads; matching the reference, which tracks the same gap.
+        // A routed search already counted every index entry it read. A scan
+        // narrowed by a search run elsewhere did not see those reads, so it
+        // reports the search as one fetch.
         let index_fetches = self.exec_info.indexes_fetched
             + u64::from(self.vector_indexed && self.vector_route.is_none());
         obj.insert("indexFetches".to_string(), serde_json::json!(index_fetches));

@@ -133,10 +133,6 @@ impl P2PTransport for TestTransport {
         Ok(())
     }
 
-    async fn listen(&self, _addr: PeerAddr) -> P2PResult<()> {
-        Ok(())
-    }
-
     async fn connected_peers(&self) -> P2PResult<Vec<PeerId>> {
         Ok(Vec::new())
     }
@@ -204,26 +200,10 @@ impl P2PTransport for TestTransport {
             .unwrap_or_else(|| PushLogReply::success("ok")))
     }
 
-    async fn send_two_stream_response(
-        &self,
-        _peer_id: &PeerId,
-        _reply: PushLogReply,
-    ) -> P2PResult<()> {
-        Ok(())
-    }
-
     async fn send_doc_sync_request(
         &self,
         _peer_id: &PeerId,
         _req: DocSyncRequest,
-    ) -> P2PResult<()> {
-        Ok(())
-    }
-
-    async fn send_doc_sync_response(
-        &self,
-        _peer_id: &PeerId,
-        _reply: DocSyncReply,
     ) -> P2PResult<()> {
         Ok(())
     }
@@ -233,22 +213,6 @@ impl P2PTransport for TestTransport {
         _peer_id: &PeerId,
         _req: BranchableSyncRequest,
     ) -> P2PResult<()> {
-        Ok(())
-    }
-
-    async fn send_branchable_sync_response(
-        &self,
-        _peer_id: &PeerId,
-        _reply: BranchableSyncReply,
-    ) -> P2PResult<()> {
-        Ok(())
-    }
-
-    async fn send_car_request(&self, _peer_id: &PeerId, _root_cid: Cid) -> P2PResult<()> {
-        Ok(())
-    }
-
-    async fn send_car_response(&self, _peer_id: &PeerId, _car_data: Vec<u8>) -> P2PResult<()> {
         Ok(())
     }
 
@@ -436,7 +400,7 @@ async fn head_hint_timeout_is_terminal_for_the_live_attempt() {
 #[nuclei::test]
 async fn fanout_registration_failure_is_peer_local() {
     use super::super::access_tests::NoopTransport;
-    use crate::bitswap::{AccessMode, ReplicatorRegistry};
+    use crate::access::{AccessMode, ReplicatorRegistry};
     use crate::replicator::EqOnlyFilterMatcher;
     use crate::sync::collection_store::MemoryCollectionStorage;
     use crate::sync::head_provider::DocumentHeadProvider;
@@ -574,6 +538,92 @@ async fn fanout_registration_failure_is_peer_local() {
     recorder.abort();
 }
 
+/// A write asks for every replicator's marker at once (#3471): this recorder
+/// answers no registration until it holds all three, which a write that
+/// waits for each registration before asking for the next never reaches.
+#[nuclei::test]
+async fn fanout_registrations_run_at_once() {
+    use super::super::access_tests::NoopTransport;
+    use crate::access::{AccessMode, ReplicatorRegistry};
+    use crate::replicator::EqOnlyFilterMatcher;
+    use crate::sync::collection_store::MemoryCollectionStorage;
+    use defra_core::{Block, CompositeDeltaPayload, CrdtDelta};
+
+    const PEERS: [&str; 3] = ["together-a", "together-b", "together-c"];
+
+    let block = Block::new(
+        CrdtDelta::Composite(CompositeDeltaPayload {
+            collection_version_id: "collection1".to_string(),
+            priority: 1,
+            status: 1,
+        }),
+        vec![],
+        vec![],
+    );
+    let data = block.to_dag_cbor().unwrap();
+    let cid = block.generate_cid().unwrap();
+
+    let transport = NoopTransport::new();
+    let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+    let blockstore = Arc::new(blockstore::DefraBlockstore::new(store, true));
+    let (mut coordinator, _events) = SyncCoordinator::with_head_provider(
+        transport.clone(),
+        blockstore,
+        crate::network::test_network(),
+        crate::sync::SyncConfig::default(),
+        AccessMode::Open,
+        Arc::new(ReplicatorRegistry::new()),
+        Arc::new(MemoryCollectionStorage::default()),
+        Arc::new(crate::sync::head_provider::NoOpHeadProvider),
+        Arc::new(EqOnlyFilterMatcher),
+    )
+    .await
+    .unwrap();
+    let (failure_tx, mut failure_rx) = crate::rt::mpsc::channel::<crate::sync::PushFailure>(16);
+    coordinator.set_failure_channel(failure_tx);
+    let recorder = crate::rt::spawn(async move {
+        let mut held = Vec::new();
+        while let Some(mut event) = failure_rx.recv().await {
+            let Some(reply) = event.durable_tx.take() else {
+                continue;
+            };
+            if event.admission_only || event.acknowledged || event.create_retry {
+                let _ = reply.send(event.marker_generation);
+                continue;
+            }
+            held.push(reply);
+            if held.len() == PEERS.len() {
+                for (generation, reply) in held.drain(..).enumerate() {
+                    let _ = reply.send(Some(generation as u64 + 1));
+                }
+            }
+        }
+    });
+    for peer in PEERS {
+        coordinator.peer_state().peer_connected(peer);
+        transport
+            .create_replicator(
+                &PeerId::new(peer.to_string()),
+                vec!["collection1".to_string()],
+            )
+            .await
+            .unwrap();
+    }
+
+    crate::rt::time::timeout(
+        Duration::from_secs(5),
+        coordinator.push_to_replicators(&cid, &data, "doc1", "collection1"),
+    )
+    .await
+    .expect("a write must not wait for one registration before asking for the next")
+    .expect("every replicator registered");
+    let snapshot = coordinator.sync_status().await.push_backlog;
+    assert_eq!(snapshot.enqueued_total, PEERS.len() as u64);
+
+    coordinator.shutdown().await;
+    recorder.abort();
+}
+
 /// Go pushes an update only to the replicators of its collection
 /// (internal/db/p2p/p2p.go pushLogToReplicators), so a replicator added with
 /// no collections receives nothing. Registries now keep such a replicator
@@ -582,7 +632,7 @@ async fn fanout_registration_failure_is_peer_local() {
 #[test]
 fn a_replicator_with_no_collections_gets_no_push_job() {
     use super::super::access_tests::NoopTransport;
-    use crate::bitswap::{AccessMode, ReplicatorRegistry};
+    use crate::access::{AccessMode, ReplicatorRegistry};
     use crate::replicator::EqOnlyFilterMatcher;
     use crate::sync::collection_store::MemoryCollectionStorage;
     use crate::sync::head_provider::DocumentHeadProvider;
@@ -648,6 +698,83 @@ fn a_replicator_with_no_collections_gets_no_push_job() {
             vec!["member".to_string()],
             "a replicator with no collections must not be pushed to"
         );
+
+        coordinator.shutdown().await;
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_filtered_replicator_reads_a_merged_head_its_node_received() {
+    use super::super::access_tests::NoopTransport;
+    use crate::access::{AccessMode, ReplicatorRegistry};
+    use crate::replicator::EqOnlyFilterMatcher;
+    use crate::sync::collection_store::MemoryCollectionStorage;
+    use crate::sync::head_provider::DocumentHeadProvider;
+
+    struct MergedDocument;
+
+    #[async_trait]
+    impl DocumentHeadProvider for MergedDocument {
+        async fn get_document_heads(&self, _doc_id: &str) -> P2PResult<Vec<Cid>> {
+            Ok(Vec::new())
+        }
+
+        async fn get_collection_heads(&self, _collection_id: &str) -> P2PResult<Vec<Cid>> {
+            Ok(Vec::new())
+        }
+
+        async fn get_document_json(
+            &self,
+            collection_id: &str,
+            doc_id: &str,
+        ) -> P2PResult<Option<serde_json::Value>> {
+            assert_eq!(collection_id, "collection1");
+            assert_eq!(doc_id, "doc1");
+            Ok(Some(serde_json::json!({ "status": "keep" })))
+        }
+    }
+
+    workers::block_on(async {
+        let transport = NoopTransport::new();
+        let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(blockstore::DefraBlockstore::new(store, true));
+        let (coordinator, _events) = SyncCoordinator::with_head_provider(
+            transport.clone(),
+            blockstore,
+            crate::network::test_network(),
+            crate::sync::SyncConfig::default(),
+            AccessMode::Open,
+            Arc::new(ReplicatorRegistry::new()),
+            Arc::new(MemoryCollectionStorage::default()),
+            Arc::new(MergedDocument),
+            Arc::new(EqOnlyFilterMatcher),
+        )
+        .await
+        .unwrap();
+        let mut filters = crate::ReplicationFilters::new();
+        filters.insert(
+            "collection1".to_string(),
+            crate::ReplicationFilter::new("status", serde_json::json!("keep")),
+        );
+        let peer = PeerId::new("filtered-relay".to_string());
+        transport.create_filtered_replicator(&peer, vec!["collection1".to_string()], filters);
+
+        let cid = Cid::new_v1(0x71, Code::Sha2_256.digest(b"received-head"));
+        let jobs = coordinator
+            .push_jobs(&PendingPush {
+                cid,
+                block: Bytes::from_static(b"block"),
+                doc_id: "doc1".to_string(),
+                collection_id: "collection1".to_string(),
+                decided_in: "collection1".to_string(),
+                creator: "creator".to_string(),
+                document: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].peer_id, peer);
 
         coordinator.shutdown().await;
     })

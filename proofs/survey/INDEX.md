@@ -1,6 +1,6 @@
 # Formal-Modelability Survey — Coverage Index
 
-Consolidated map of all 34 per-crate surveys in `proofs/survey/`. Three sections:
+Consolidated map of all 41 per-crate surveys in `proofs/survey/`. Three sections:
 already-modeled candidates (cross-check), the proposed-new backlog (prioritized),
 and out-of-scope crates (covered by integration tests).
 
@@ -11,12 +11,11 @@ and out-of-scope crates (covered by integration tests).
 Candidates with `already_modeled=true`, grouped by the existing proof slice they
 map onto. This is a sanity cross-check that the surveys agree with what is built.
 
-### Acp slice (Zanzibar soundness + stale-revocation cache)
+### Acp slice (Zanzibar soundness + revocation reach)
 - **acp** — Zanzibar check soundness / no-escalation (Lean)
-- **acp** — Tuple revocation + stale positive cache (TLA+)
+- **acp** — Tuple revocation reaches every replicated tuple view (TLA+)
 - **acp** — NAC management-channel auth gate (TLA+)
 - **db-nac** — NAC lifecycle auth gate, live-vs-persisted admin asymmetry (TLA+)
-- **vera** — Access-decision cache stale-revocation (TLA+) — `MC_Acp_StaleCache_Red`
 - **zanzibar** — Check soundness / no-escalation (Lean) — `Acp/Soundness.lean`
 - **zanzibar** — Cycle-detection safety (Lean)
 
@@ -73,6 +72,14 @@ map onto. This is a sanity cross-check that the surveys agree with what is built
 - **schema** — Schema-def CID determinism (Lean)
 - **schema** — collection-set CID order-invariance (Lean)
 
+### pinc transport slices (`crates/database/pinc`)
+- **pinc** — Reply bridge: one answer per stream, bounded table (TLA+ `PincReplyBridge`, Lean `PincReplyTable`)
+- **pinc** — Inbound admission: byte budgets, per-peer share, deadlines (TLA+ `InboundAdmission`, `EmbedderStream`, `EmbedderStreamOpen`; Lean `StreamProtocols`, `ByteBudget`)
+- **pinc** — Topic delivery, join confirmation, missed-topic resync (TLA+ `PincTopicDelivery`, `PincJoinConfirm`, `MissedTopicResync`)
+- **pinc** — Dial answered, peer exchange (TLA+ `PincDialAnswered`, `PincPeerExchange`)
+- **pinc** — Sticky disconnect (TLA+ `PincStickyDisconnect`, Lean `DisconnectGate`)
+- **pinc** — Per-peer fetch stats (Lean `FetchStats`)
+
 ---
 
 ## 2. PROPOSED NEW (backlog)
@@ -101,6 +108,7 @@ high → low priority.
 | Encoding round-trip / determinism | storage | Lean | decode(encode(x))==x for all types; decode consumes exactly the encoded bytes (injective deterministic encoding) | low |
 | EncryptedStore key-binding soundness | storage | either | AES-256-GCM with storage key as AAD: wrong-key or relocated value always surfaces a decrypt error, never silent plaintext/garbage | low |
 | capability rate-limiter fairness/liveness | p2p | TLA+ | Rate-obeying peer never permanently starved (liveness); flooding peer bounded to capacity+refill per interval (safety) | low |
+| pinc admission gate | pinc | TLA+ | A revoked peer is refused in both directions whatever the allowlist says, until a lift | low |
 | Merkle batch-root determinism | defra-core | Lean | compute_merkle_root invariant under input permutation (CIDs sorted); distinct CID sets → distinct roots modulo SHA256 | low |
 | DocID parse/format round-trip | defra-core | Lean | from_string∘to_string=id, from_bytes∘to_bytes=id; version≠V0 always rejected; uvarint encode/decode total and invertible | low |
 | Token temporal validity under clock skew | identity | TLA+ | With skew S, token accepted iff nbf≤now+S and exp+S≥now; under bounded clock divergence no expired token accepted, no fresh one spuriously rejected at boundaries | low |
@@ -140,7 +148,7 @@ integration tests, Go FFI parity, or unit tests. One line each on why.
 - **pg-compat** — stateless SQL→GraphQL transpiler + pgwire IO; auth check is a one-line DID==username guard; translation pinned by integration tests.
 - **query** — deterministic single-node dataflow + trait-seam glue; every security/replication concern delegated to already-modeled crates.
 - **schema** — pure deterministic definition logic; content-addressing core lives in defra-core; validation = "matches Go" via FFI parity.
-- **vera** — on-chain ACP client plumbing; the security-critical cache state machine is already in the Acp slice; light-client trust is external.
+- **vera** — on-chain ACP client plumbing; decision reuse is keyed by the verified root and modelled in the Acp slice; light-client trust is external.
 - **telemetry** — OpenTelemetry exporter glue; only a once-per-process latch + dedup string filter, covered by unit tests.
 - **wasm** — wasm-bindgen JS-boundary shim; only a 2-state open/closed lifecycle; substantive logic re-exported from already-modeled crates.
 - **zanzibar** — entire correctness surface already proven by the acp Lean slice (`Acp/Soundness.lean`); remaining modules are deterministic glue.

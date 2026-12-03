@@ -21,16 +21,14 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
     ) -> Result<()> {
         sign_with_transport(&self.runtime.transport, &mut reply)?;
 
-        let send_result = if let Some(token) = token {
-            self.runtime
-                .transport
-                .send_branchable_sync_response_token(token, reply)
-                .await
-        } else {
-            self.runtime
-                .transport
-                .send_branchable_sync_response(peer_id, reply)
-                .await
+        let send_result = match token {
+            Some(token) => {
+                self.runtime
+                    .transport
+                    .send_branchable_sync_response_token(token, reply)
+                    .await
+            }
+            None => Err(crate::transport::no_reply_stream("branchable sync")),
         };
 
         if let Err(e) = send_result {
@@ -163,6 +161,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                                 match find_all_missing_links(
                                     self.manager.blockstore().as_ref(),
                                     &data,
+                                    &self.manager.diagnostics(),
                                 )
                                 .await
                                 {
@@ -282,6 +281,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             let event_tx = self.manager.event_sender();
             let limiter = self.runtime.dag_fetch_limiter.clone();
             let diagnostics = self.manager.diagnostics();
+            let completions = self.manager.block_sync_completion_tracker();
 
             for root_cid in cids_to_fetch {
                 let transport = transport.clone();
@@ -290,6 +290,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                 let collection_id = reply.collection_id.clone();
                 let limiter = limiter.clone();
                 let diagnostics = diagnostics.clone();
+                let completions = completions.clone();
                 let source_peer = peer_id.clone();
                 let is_explicit_replicator =
                     self.is_registered_replicator(peer_id.as_str(), &collection_id);
@@ -323,7 +324,8 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                             source_peer,
                         )
                         .with_alternate_providers(alternate_providers)
-                        .with_explicit_replicator(is_explicit_replicator),
+                        .with_explicit_replicator(is_explicit_replicator)
+                        .with_block_sync_completions(completions),
                         limiter,
                         diagnostics,
                     )

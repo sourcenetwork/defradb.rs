@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use acp::{DocumentACP, DocumentPermission, Identity};
+use acp::{check_doc_read_access, DirectChecker, DocumentACP, DocumentPermission, Identity};
 use async_trait::async_trait;
 use cid::Cid;
 use defra_core::merge::{
@@ -20,24 +20,61 @@ use crate::merge::replica::{ReplicaRegistration, ReplicaStep};
 
 pub type AcpMergeError = MergeError;
 
+async fn registration_exists(
+    acp: &dyn DocumentACP,
+    collection: &CollectionVersion,
+    policy: &schema::PolicyDescription,
+    doc_id: &str,
+) -> Result<bool, MergeError> {
+    let collection_id = (collection.is_branchable && collection.collection_id != doc_id)
+        .then_some(collection.collection_id.as_str());
+    for object_id in std::iter::once(doc_id).chain(collection_id) {
+        let registered = acp
+            .is_doc_registered(&policy.id, &policy.resource_name, object_id)
+            .await
+            .map_err(|error| {
+                MergeError::MergeFailed(format!("ACP registration lookup failed: {error}"))
+            })?;
+        if registered {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 struct RegisterReplicatedDocAction {
     acp: Arc<dyn DocumentACP>,
     did: identity::Did,
     policy_id: String,
     resource_name: String,
     doc_id: String,
+    /// What the document carries through its `@policy(relation:)` fields,
+    /// derived from its merged genesis: the provider checks the
+    /// collection's `create` over them, as it did for the creating node.
+    relationships: Vec<acp::DerivedRelationship>,
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl CompositePostCommitAction for RegisterReplicatedDocAction {
     async fn run(self: Box<Self>) -> Result<(), MergeError> {
+        if self
+            .acp
+            .is_doc_registered(&self.policy_id, &self.resource_name, &self.doc_id)
+            .await
+            .map_err(|e| {
+                MergeError::MergeFailed(format!("ACP registration lookup failed: {}", e))
+            })?
+        {
+            return Ok(());
+        }
         self.acp
             .register_doc_object(
                 &self.did,
                 &self.policy_id,
                 &self.resource_name,
                 &self.doc_id,
+                &self.relationships,
             )
             .await
             .map_err(|e| MergeError::MergeFailed(format!("ACP registration failed: {}", e)))
@@ -110,15 +147,20 @@ impl AcpCompositeMergeHook {
         &self,
         acp: &dyn DocumentACP,
         identity: &Identity,
+        collection: &CollectionVersion,
         policy: &schema::PolicyDescription,
         doc_id: &str,
     ) -> Result<bool, MergeError> {
         let reads = |who: Identity| async move {
-            acp.check_doc_access(
-                &who,
-                DocumentPermission::Read,
+            check_doc_read_access(
+                &DirectChecker {
+                    acp,
+                    identity: &who,
+                },
                 &policy.id,
                 &policy.resource_name,
+                &collection.collection_id,
+                collection.is_branchable,
                 doc_id,
             )
             .await
@@ -375,24 +417,21 @@ impl CompositeMergeHook for AcpCompositeMergeHook {
             return Ok(ReplicaStep::Gate);
         };
         if !registered {
-            // A gated command binds the parent from the signed body. Check its
-            // authority when staging that exact command in the merge transaction.
-            if policy.parent_field.is_none() {
-                if let Err(error) = acp.command_authority(
-                    &registrant,
-                    acp::ProviderCommand::RegisterObject {
-                        policy_id: &policy.id,
-                        resource: &policy.resource_name,
-                        object: doc_id,
-                    },
-                ) {
-                    tracing::warn!(
-                        %doc_id,
-                        %error,
-                        "The node cannot register a replicated document as its own actor; it waits for a registration"
-                    );
-                    return Ok(ReplicaStep::Gate);
-                }
+            if let Err(error) = acp.command_authority(
+                &registrant,
+                acp::ProviderCommand::RegisterObject {
+                    policy_id: &policy.id,
+                    resource: &policy.resource_name,
+                    object: doc_id,
+                    relationships: &[],
+                },
+            ) {
+                tracing::warn!(
+                    %doc_id,
+                    %error,
+                    "The node cannot register a replicated document as its own actor; it waits for a registration"
+                );
+                return Ok(ReplicaStep::Gate);
             }
             let grants = ownership.creator_grants(&collection.name, &creator, doc_id);
             return Ok(ReplicaStep::Register {
@@ -458,12 +497,7 @@ impl CompositeMergeHook for AcpCompositeMergeHook {
             return Ok(None);
         };
 
-        let is_registered = acp
-            .is_doc_registered(&policy.id, &policy.resource_name, doc_id)
-            .await
-            .map_err(|e| {
-                MergeError::MergeFailed(format!("ACP registration lookup failed: {}", e))
-            })?;
+        let is_registered = registration_exists(acp.as_ref(), collection, policy, doc_id).await?;
         if !is_registered {
             return Ok(Some(MergeOutcome::retryable_skip(
                 "replicated protected document is not yet registered in local ACP",
@@ -471,7 +505,7 @@ impl CompositeMergeHook for AcpCompositeMergeHook {
         }
 
         if self
-            .node_reads(acp.as_ref(), identity, policy, doc_id)
+            .node_reads(acp.as_ref(), identity, collection, policy, doc_id)
             .await?
         {
             return Ok(None);
@@ -513,12 +547,7 @@ impl CompositeMergeHook for AcpCompositeMergeHook {
             return Ok(None);
         }
 
-        let is_registered = acp
-            .is_doc_registered(&policy.id, &policy.resource_name, doc_id)
-            .await
-            .map_err(|e| {
-                MergeError::MergeFailed(format!("ACP registration lookup failed: {}", e))
-            })?;
+        let is_registered = registration_exists(acp.as_ref(), collection, policy, doc_id).await?;
 
         if is_registered {
             return Ok(None);
@@ -534,6 +563,7 @@ impl CompositeMergeHook for AcpCompositeMergeHook {
         doc_id: &str,
         collection: &CollectionVersion,
         metadata: &BlockMetadata<'_>,
+        relationships: Vec<acp::DerivedRelationship>,
     ) -> Option<Box<dyn CompositePostCommitAction>> {
         // Only register a replicated document's owner on the receiving node under
         // strict (Vera) ACP, where cross-node access control is authoritative
@@ -554,9 +584,6 @@ impl CompositeMergeHook for AcpCompositeMergeHook {
                 doc_id: doc_id.to_string(),
             }));
         }
-        if policy.parent_field.is_some() {
-            return None;
-        }
         let creator = metadata
             .explicit_replay_authorizer_for(&collection.collection_id)
             .or_else(|| metadata.effective_creator())?;
@@ -568,6 +595,7 @@ impl CompositeMergeHook for AcpCompositeMergeHook {
             policy_id: policy.id.clone(),
             resource_name: policy.resource_name.clone(),
             doc_id: doc_id.to_string(),
+            relationships,
         }))
     }
 }

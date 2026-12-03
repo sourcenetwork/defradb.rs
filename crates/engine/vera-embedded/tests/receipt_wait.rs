@@ -43,6 +43,7 @@ fn config(directory: &Path) -> HostConfig {
                 .as_secs(),
             policies: Vec::new(),
         },
+        device: vera_embedded::HostDevice::Alone,
         listen: "127.0.0.1:0".parse().expect("address"),
         start_deadline: Duration::from_secs(60),
         stop_deadline: Duration::from_secs(30),
@@ -88,7 +89,7 @@ async fn writes_are_confirmed_at_their_blocks_header_and_not_at_the_fallback() {
         .expect("delegation");
     for document in ["first", "second", "third"] {
         provider
-            .register_object(&delegation, &policy, "document", document)
+            .register_object(&delegation, &policy, "document", document, &[])
             .await
             .expect("registration");
     }

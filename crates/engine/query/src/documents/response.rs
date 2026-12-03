@@ -2,8 +2,11 @@ use super::{Error, Result};
 use serde_json::Value;
 
 use crate::executor::{
-    QueryResponse, SECONDARY_RELATION_ERROR_CODE, TXN_CONFLICT_ERROR_CODE,
-    UNKNOWN_MUTATION_COLLECTION_ERROR_CODE,
+    QueryResponse, QueryResponseError, DELEGATION_OUTSIDE_WINDOW_ERROR_CODE,
+    DOCUMENT_ALREADY_EXISTS_ERROR_CODE, DOCUMENT_DELETED_ERROR_CODE, PERMISSION_DENIED_ERROR_CODE,
+    SECONDARY_RELATION_ERROR_CODE, STORAGE_FULL_ERROR_CODE, TXN_CONFLICT_ERROR_CODE,
+    TXN_RETRY_EXHAUSTED_ERROR_CODE, UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE,
+    UNKNOWN_MUTATION_COLLECTION_ERROR_CODE, WRITE_AUTHORITY_UNAVAILABLE_ERROR_CODE,
 };
 
 /// The `_docID` of each document mutation `op` on `collection` returned, or
@@ -47,18 +50,54 @@ pub(super) fn deleted(response: QueryResponse, collection: &str) -> Result<bool>
         }))
 }
 
-/// The request's first error, with its text unchanged.
+/// The request's first error, with its text unchanged. A commit that
+/// decided the write's outcome where it answered keeps it beside the
+/// error's own kind, so a commit failure is classified once and keeps its
+/// status and code: a full store at commit is still `STORAGE_FULL`
+/// (`defra.txn.commit_outcome`).
 fn refused(response: &QueryResponse) -> Result<()> {
-    match response.errors.first() {
-        None => Ok(()),
-        Some(error) => Err(match error.code() {
-            Some(TXN_CONFLICT_ERROR_CODE) => Error::Conflict,
-            Some(SECONDARY_RELATION_ERROR_CODE) => {
-                Error::SecondaryRelation(quoted_field(&error.message))
-            }
-            Some(UNKNOWN_MUTATION_COLLECTION_ERROR_CODE) => Error::CollectionNotFound,
-            _ => Error::Request(error.message.clone()),
-        }),
+    let Some(error) = response.errors.first() else {
+        return Ok(());
+    };
+    let kind = kind(error);
+    Err(
+        match error
+            .extensions
+            .as_ref()
+            .and_then(|extensions| extensions.outcome)
+            .and_then(crate::txn::WriteOutcome::to_commit_outcome)
+        {
+            Some(outcome) => Error::Commit(Box::new(kind), outcome),
+            None => kind,
+        },
+    )
+}
+
+/// The refusal a response error names by its code.
+fn kind(error: &QueryResponseError) -> Error {
+    match error.code() {
+        Some(TXN_CONFLICT_ERROR_CODE) => Error::Conflict,
+        Some(UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE) => {
+            Error::UniqueViolation(error.message.clone())
+        }
+        Some(SECONDARY_RELATION_ERROR_CODE) => {
+            Error::SecondaryRelation(quoted_field(&error.message))
+        }
+        Some(UNKNOWN_MUTATION_COLLECTION_ERROR_CODE) => Error::CollectionNotFound,
+        Some(DOCUMENT_ALREADY_EXISTS_ERROR_CODE) => {
+            Error::AlreadyExists(named_doc_id(&error.message))
+        }
+        Some(DOCUMENT_DELETED_ERROR_CODE) => Error::Deleted(named_doc_id(&error.message)),
+        Some(STORAGE_FULL_ERROR_CODE) => Error::StorageFull(error.message.clone()),
+        Some(
+            TXN_RETRY_EXHAUSTED_ERROR_CODE
+            | PERMISSION_DENIED_ERROR_CODE
+            | DELEGATION_OUTSIDE_WINDOW_ERROR_CODE
+            | WRITE_AUTHORITY_UNAVAILABLE_ERROR_CODE,
+        ) => Error::Request(error.message.clone()),
+        Some(_) => Error::Backend(error.message.clone()),
+        None if error.is_invalid_request() => Error::Request(error.message.clone()),
+        None => Error::Backend(error.message.clone()),
     }
 }
 
@@ -84,6 +123,15 @@ pub(super) fn saved_doc_ids(response: QueryResponse, count: usize) -> Result<Vec
                 .ok_or(Error::DocumentNotFound)
         })
         .collect()
+}
+
+/// The ID a collision refusal names after `DocID: `, so the typed error
+/// prints the same text.
+fn named_doc_id(message: &str) -> String {
+    message
+        .rsplit_once("DocID: ")
+        .map(|(_, id)| id.to_owned())
+        .unwrap_or_default()
 }
 
 /// The field a GraphQL input error names in `In field "<name>"`.

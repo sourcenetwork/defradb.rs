@@ -19,17 +19,19 @@ mod field;
 mod field_kind;
 mod index;
 mod policy;
+mod policy_binding;
 mod relation;
 mod selector;
 mod source;
 mod validation;
 mod vector_index_defaults;
+mod vector_maintenance;
 
 pub mod definition_validation;
 
 pub use chunk::{
-    chunk_collection_name, ChunkSource, ChunkedField, CHUNK_HASH_FIELD, CHUNK_SOURCE_FIELD,
-    CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD,
+    chunk_collection_name, ChunkSource, ChunkedField, CHUNK_HASH_FIELD, CHUNK_SOURCE_CID_FIELD,
+    CHUNK_SOURCE_FIELD, CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD,
 };
 pub use chunk_rules::{
     chunk_settings_change, chunk_settings_errors, ensure_chunk_max_chars, ensure_chunk_parent,
@@ -49,7 +51,7 @@ pub use collection::{
 };
 pub use crdt_name::CrdtName;
 pub use ctype::CType;
-pub use embedding::VectorEmbeddingDescription;
+pub use embedding::{template_reads, VectorEmbeddingDescription};
 pub use error::{Result, SchemaError};
 pub use field::FieldDescription;
 pub use field_kind::{FieldKind, ScalarArrayKind, ScalarKind};
@@ -60,8 +62,13 @@ pub use index::{
     VectorIndexDescription,
 };
 pub use policy::PolicyDescription;
+pub use policy_binding::{
+    check_policy_bindings, check_synced_policy_bindings, related_collection, BoundRelation,
+    PolicyBinding,
+};
 pub use selector::CollectionSelector;
 pub use source::{
     query_select_json_bytes, CollectionSetDescription, CollectionSource, QuerySource,
 };
 pub use validation::{validate_schema, SchemaValidator};
+pub use vector_maintenance::VectorIndexMaintenance;

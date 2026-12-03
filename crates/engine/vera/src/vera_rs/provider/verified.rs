@@ -34,13 +34,16 @@ use std::fmt::Display;
 use std::future::Future;
 use std::time::{Duration, Instant};
 
-use acp_light_client::{HeaderChain, TransportError};
+use acp_light_client::{AcpLightClient, HeaderChain, TransportError};
+use alloy_primitives::B256;
 use inputs::Jitter;
 use regolith::sync::Lazy;
 
 /// How many times one read is asked. A block has to finalize during every
-/// round trip for a read to use them all.
-const ATTEMPTS: usize = 4;
+/// round trip for a read to use them all. Eight attempts keep multi-proof
+/// observations resilient on clusters finalizing 7–10 blocks/s without
+/// adding meaningful worst-case latency.
+pub(super) const ATTEMPTS: usize = 8;
 
 /// How long, from its first ask, a read is asked again while the node
 /// answers it is busy: the light client's freshness limit, past which the
@@ -60,14 +63,16 @@ const BUSY: i64 = -32002;
 
 /// How the light client's refusal of an overtaken answer starts, both from
 /// `HeaderChain::accept_response` and from
-/// `AcpLightClient::verify_access_decision` (acp-light-client at backbone
-/// 5ca42c8, whose errors carry no type to match). A bump of the light client
-/// rechecks this wording.
+/// `AcpLightClient::verify_access_decision` (`vera-light-client:src/header_sync.rs`
+/// and `vera-light-client:src/lib.rs` at the vera.rs rev Cargo.lock pins, whose
+/// errors carry no type to match). A bump of the light client rechecks this
+/// wording.
 const OVERTAKEN: &str = "ACP state changed during";
 
 /// The light client's refusal to read while its newest revision is older
-/// than its freshness limit (acp-light-client `freshness.rs` at backbone
-/// 5ca42c8). A bump of the light client rechecks this wording.
+/// than its freshness limit (`vera-light-client:src/freshness.rs` at the
+/// vera.rs rev Cargo.lock pins). A bump of the light client rechecks this
+/// wording.
 const STALE: &str = "verified revision is stale";
 
 /// One jitter for every read in the process: reads that draw from it
@@ -169,11 +174,61 @@ where
     }
 }
 
+/// Wraps an error implementing `AsRef<dyn Error + Send + Sync + 'static>`
+/// (such as `eyre::Report` from `acp-light-client`) as a `std::error::Error`
+/// whose `source()` exposes the inner concrete error (e.g., `TransportError`
+/// or `std::io::Error`), so `verified::busy` and `reach::read_error` see the
+/// full cause chain.
+#[derive(Debug)]
+pub(super) struct BoxedCause<E>(pub E);
+
+impl<E> Display for BoxedCause<E>
+where
+    E: Display,
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Display::fmt(&self.0, f)
+    }
+}
+
+impl<E> Error for BoxedCause<E>
+where
+    E: AsRef<dyn Error + Send + Sync + 'static> + Display + std::fmt::Debug,
+{
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(self.0.as_ref())
+    }
+}
+
+fn has_rpc_transport_error(error: &(dyn Error + 'static)) -> bool {
+    let mut link = Some(error);
+    while let Some(error) = link {
+        if matches!(
+            error.downcast_ref::<TransportError>(),
+            Some(TransportError::Rpc { .. })
+        ) {
+            return true;
+        }
+        link = error.source();
+    }
+    false
+}
+
+/// Whether `error` is a genuine light-client overtaken refusal (from
+/// `HeaderChain::accept_response` or `AcpLightClient::verify_access_decision`),
+/// never a server-controlled JSON-RPC error payload.
+pub(super) fn is_light_client_overtaken<E>(error: &E) -> bool
+where
+    E: AsRef<dyn Error + Send + Sync + 'static> + Display,
+{
+    !has_rpc_transport_error(error.as_ref()) && error.to_string().starts_with(OVERTAKEN)
+}
+
 fn overtaken<E>(error: &E) -> bool
 where
     E: AsRef<dyn Error + Send + Sync + 'static> + Display,
 {
-    error.to_string().starts_with(OVERTAKEN)
+    is_light_client_overtaken(error)
         || matches!(
             error.as_ref().downcast_ref::<crate::ProviderError>(),
             Some(crate::ProviderError::ProofsOvertaken(_))
@@ -209,6 +264,113 @@ fn busy(error: &(dyn Error + 'static)) -> bool {
         link = error.source();
     }
     false
+}
+
+/// Snapshot of the header chain's head used to reconcile an overtaken direct
+/// proof against cached light-client state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ObservedHead {
+    pub height: u64,
+    pub term: u64,
+    pub module_state_root: B256,
+}
+
+/// Minimal light-client surface needed to reconcile a root mismatch before
+/// retrying a multi-proof read.
+pub(super) trait RootCacheSync {
+    fn head(&self) -> Option<ObservedHead>;
+    fn certified_term(&self) -> u64;
+    fn invalidate_stale(&self, current_root: B256);
+}
+
+impl RootCacheSync for AcpLightClient {
+    fn head(&self) -> Option<ObservedHead> {
+        self.header_chain().state().map(|state| ObservedHead {
+            height: state.height,
+            term: state.term,
+            module_state_root: state.module_state_root,
+        })
+    }
+
+    fn certified_term(&self) -> u64 {
+        self.header_chain()
+            .term_certificate()
+            .map_or(0, |certificate| certificate.change.term)
+    }
+
+    fn invalidate_stale(&self, current_root: B256) {
+        self.cache().invalidate_stale(current_root);
+    }
+}
+
+/// Reconcile a light client's cache when a direct `proof_client` proof
+/// (`found_root` at `found_height`, optionally in `found_term`) disagrees with
+/// an earlier/cached proof at `expected_height`.
+///
+/// Direct `proof_client` reads bypass `AcpLightClient::accept_response`, so
+/// when a newer finalized block arrives before the WebSocket header stream,
+/// retrying without evicting the cache would keep reading the stale cached
+/// policy at the old root. Evicting stale cache entries synchronously (without
+/// blocking on `wait_for_height`, which can stall if header sync rejects a
+/// stale header) lets the next retry fetch a live policy proof concurrently
+/// with the other proofs and advance `HeaderChain` via `accept_response`,
+/// while lagging or voided-term proofs never evict fresher cache entries
+/// (`proofs/tla/ReconcileOvertakenRoot.tla`).
+pub(super) fn reconcile_overtaken_root<S>(
+    sync: &S,
+    expected_height: u64,
+    found_root: B256,
+    found_height: u64,
+    found_term: Option<u64>,
+) where
+    S: RootCacheSync,
+{
+    let head = sync.head();
+    let certified_term = sync.certified_term();
+
+    // A proof from an earlier (voided) term is strictly stale: never evict
+    // entries valid at the newer term's head.
+    if found_term.is_some_and(|term| term < certified_term) {
+        if let Some(head) = head {
+            sync.invalidate_stale(head.module_state_root);
+        }
+        return;
+    }
+
+    // A proof from a newer term than the header chain currently holds—or any
+    // admitted term > 0 while the head is voided (`head.is_none()` after
+    // `term::adopt` drops a voided head)—may have a height at or below the
+    // voided head (a new term starts above its cut). Evict stale entries now.
+    if found_term.is_some_and(|term| match head {
+        Some(h) => term > h.term,
+        None => term > 0,
+    }) {
+        sync.invalidate_stale(found_root);
+        return;
+    }
+
+    // Same or unknown term: if the proof is not strictly newer than the
+    // expected revision (for example, a lagging replica returned an older
+    // height, or a term switch already moved the head to a lower height),
+    // preserve entries valid at the current head.
+    if found_height <= expected_height {
+        if let Some(head) = head {
+            sync.invalidate_stale(head.module_state_root);
+        }
+        return;
+    }
+
+    // Strictly newer than the expected revision: if the header chain has
+    // already reached or passed `found_height`, evict against the current head;
+    // otherwise evict stale entries against `found_root` so the next retry
+    // misses cache and fetches a live proof at the newer root.
+    if let Some(head) = head {
+        if head.height >= found_height {
+            sync.invalidate_stale(head.module_state_root);
+            return;
+        }
+    }
+    sync.invalidate_stale(found_root);
 }
 
 #[cfg(test)]
