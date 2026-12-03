@@ -12,7 +12,7 @@ use schema::{ChunkedField, CollectionVersion};
 use super::chunk_once::{
     all_copies, shown_copy, shown_copy_from_candidates, source_index, CopiesByHash,
 };
-use super::chunk_parent::{chunk_fields, parent_fields, parent_hashes, ChunkFields};
+use super::chunk_parent::{chunk_fields, parent_fields, parent_hashes, ChunkCutCache, ChunkFields};
 use super::permission_filter::AcpReadCheck;
 use crate::access_hooks::AppReadCheck;
 use crate::error::Result;
@@ -57,6 +57,8 @@ pub(crate) struct ChunkGate {
     parent: Option<(String, ChunkedField)>,
     parent_acp: Option<AcpReadCheck>,
     parent_app: Option<AppReadCheck>,
+    // The node's cut cache; a planner given none cuts each parent afresh.
+    cuts: Option<Arc<ChunkCutCache>>,
     // Chunks of one parent share its decision, so it is made once per query.
     decided: Arc<HopscotchMap<String, ParentDecision, RandomState>>,
     // The copy of each chunk this query shows, picked once.
@@ -75,6 +77,7 @@ impl ChunkGate {
         parent: Option<&CollectionVersion>,
         parent_acp: Option<AcpReadCheck>,
         parent_app: Option<AppReadCheck>,
+        cuts: Option<Arc<ChunkCutCache>>,
     ) -> Self {
         let gate = Self {
             fetcher,
@@ -91,15 +94,26 @@ impl ChunkGate {
                 }),
             parent_acp,
             parent_app,
+            cuts,
             decided: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             shown: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             copies: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             seen: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
         };
-        if gate.fetcher.is_none() || gate.parent.is_none() {
+        let missing = match (gate.fetcher.is_none(), gate.parent.is_none()) {
+            (true, true) => Some("document fetcher and parent collection"),
+            (true, false) => Some("document fetcher"),
+            (false, true) => Some("parent collection"),
+            (false, false) => None,
+        };
+        if let Some(missing) = missing {
+            let source = chunks_col.chunk_of.as_ref();
             tracing::warn!(
                 chunks = %gate.chunk_collection,
-                "chunk read gate has no fetcher or parent collection; every chunk is hidden"
+                parent = source.map_or("", |source| source.collection.as_str()),
+                field = source.map_or("", |source| source.field_name.as_str()),
+                missing,
+                "chunk read gate has no {missing}; every chunk is hidden"
             );
         }
         gate
@@ -109,6 +123,7 @@ impl ChunkGate {
     /// scan carried them; otherwise they are read again.
     pub(crate) async fn allows(&self, doc_id: &str, row: Option<ChunkFields>) -> Result<bool> {
         let (Some(fetcher), Some((parent, chunked))) = (&self.fetcher, &self.parent) else {
+            tracing::debug!(chunks = %self.chunk_collection, %doc_id, "chunk read gate is incomplete; hidden");
             return Ok(false);
         };
         let chunk = match row {
@@ -231,6 +246,9 @@ impl ChunkGate {
                 return Ok(None);
             }
         }
-        Ok(parent_hashes(&doc, chunked).map(Arc::new))
+        Ok(match &self.cuts {
+            Some(cuts) => cuts.get_or_cut(&doc, chunked),
+            None => parent_hashes(&doc, chunked).map(Arc::new),
+        })
     }
 }

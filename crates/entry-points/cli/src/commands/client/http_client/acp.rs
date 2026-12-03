@@ -48,6 +48,22 @@ pub struct AcpPolicy {
     pub creation_time: Option<String>,
 }
 
+/// A document relationship request in Go's field names, which both servers
+/// read.
+fn doc_relationship_body(
+    collection: &str,
+    doc_id: &str,
+    relation: &str,
+    actor: &str,
+) -> Result<String> {
+    Ok(serde_json::to_string(&serde_json::json!({
+        "CollectionName": collection,
+        "DocID": doc_id,
+        "Relation": relation,
+        "TargetActor": actor,
+    }))?)
+}
+
 /// NAC relationship request
 #[derive(Debug, Serialize)]
 pub struct NacRelationshipRequest {
@@ -111,15 +127,23 @@ impl HttpClient {
         doc_id: &str,
         relation: &str,
         actor: &str,
+        txn: Option<&str>,
     ) -> Result<JsonValue> {
-        let url = format!("{}/api/v0/acp/document/relationship", self.base_url);
-        let body = serde_json::to_string(&serde_json::json!({
-            "collection": collection,
-            "docID": doc_id,
-            "relation": relation,
-            "actor": actor,
-        }))?;
-        self.request_json("POST", &url, Some(&body)).await
+        let body = doc_relationship_body(collection, doc_id, relation, actor)?;
+        if txn.is_none() {
+            let url = format!("{}/api/v0/acp/document/relationship", self.base_url);
+            return self.request_json("POST", &url, Some(&body)).await;
+        }
+        self.send(
+            net::http::Method::POST,
+            "acp/document/relationship",
+            &[],
+            Some(body),
+            txn,
+        )
+        .await?
+        .json()
+        .await
     }
 
     pub async fn acp_doc_relationship_delete(
@@ -128,15 +152,23 @@ impl HttpClient {
         doc_id: &str,
         relation: &str,
         actor: &str,
+        txn: Option<&str>,
     ) -> Result<JsonValue> {
-        let url = format!("{}/api/v0/acp/document/relationship", self.base_url);
-        let body = serde_json::to_string(&serde_json::json!({
-            "collection": collection,
-            "docID": doc_id,
-            "relation": relation,
-            "actor": actor,
-        }))?;
-        self.request_json("DELETE", &url, Some(&body)).await
+        let body = doc_relationship_body(collection, doc_id, relation, actor)?;
+        if txn.is_none() {
+            let url = format!("{}/api/v0/acp/document/relationship", self.base_url);
+            return self.request_json("DELETE", &url, Some(&body)).await;
+        }
+        self.send(
+            net::http::Method::DELETE,
+            "acp/document/relationship",
+            &[],
+            Some(body),
+            txn,
+        )
+        .await?
+        .json()
+        .await
     }
 
     pub async fn nac_add_relationship(&self, relation: &str, actor: &str) -> Result<JsonValue> {

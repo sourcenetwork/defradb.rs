@@ -157,7 +157,7 @@ serde_ipld_dagcbor = "0.7"
 ipld-core = { version = "0.4", features = ["codec", "serde"] }
 
 # Full-text search
-bm25 = "2.3"
+bm25 = { version = "2.3", default-features = false }
 unicode-segmentation = "1.13"
 
 # GraphQL
@@ -303,9 +303,9 @@ opt-level = "z"
 
 [patch.crates-io]
 # Temporary: the unreleased Vera 0.2.0 crates, from vera.rs main.
-vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "faf4a4f094c1b4f5786bce0cbeb6567966e27999" }
-vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "faf4a4f094c1b4f5786bce0cbeb6567966e27999" }
-vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "faf4a4f094c1b4f5786bce0cbeb6567966e27999" }
-vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "faf4a4f094c1b4f5786bce0cbeb6567966e27999" }
-vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "faf4a4f094c1b4f5786bce0cbeb6567966e27999" }
-vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "faf4a4f094c1b4f5786bce0cbeb6567966e27999" }
+vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "18d9f25a238e9187b3dcfa72c750281ae544b2ce" }
+vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "18d9f25a238e9187b3dcfa72c750281ae544b2ce" }
+vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "18d9f25a238e9187b3dcfa72c750281ae544b2ce" }
+vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "18d9f25a238e9187b3dcfa72c750281ae544b2ce" }
+vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "18d9f25a238e9187b3dcfa72c750281ae544b2ce" }
+vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "18d9f25a238e9187b3dcfa72c750281ae544b2ce" }

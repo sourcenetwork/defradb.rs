@@ -16,8 +16,11 @@ mod substitute_slop;
 mod validate;
 mod version;
 
-use store::VersionWriteOptions;
+#[cfg(test)]
+#[path = "../../../tests/definition/patch_publication.rs"]
+mod patch_publication;
 
+use self::store::VersionWriteOptions;
 use crate::collection::Collection;
 use crate::error::{Error, Result};
 use crate::txn::DbTxn;
@@ -70,13 +73,14 @@ where
         patch: &str,
         migration: Option<lens::LensConfig>,
     ) -> Result<()> {
-        self.check_node_access_as(context, acp::nac::NodePermission::CollectionPatch)
-            .await?;
-
-        let raw = validate::operations(patch)?;
-        // Every read and write of the patch runs in this one transaction, so
-        // the patch commits whole or not at all.
         let mut txn = self.new_txn(false).await?;
+        self.check_node_access_in_txn(
+            context,
+            txn.acpstore()?,
+            acp::nac::NodePermission::CollectionPatch,
+        )
+        .await?;
+        let raw = validate::operations(patch)?;
         let lens_store = std::sync::Arc::new(crate::txn::lenses::TxnLensStore::new(
             self.lens_store().clone(),
         ));
@@ -84,7 +88,8 @@ where
             .patch_collection_with_txn(&mut txn, context, &raw, migration, lens_store)
             .await?;
         txn.commit().await?;
-        self.after_patch(patched, None).await
+        self.after_patch(patched, None).await;
+        Ok(())
     }
 
     /// [`Self::patch_collection`]'s reads and writes, in `txn`, for the

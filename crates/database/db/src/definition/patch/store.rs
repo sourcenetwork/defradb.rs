@@ -293,6 +293,7 @@ impl<S: Store> crate::database::DB<S> {
                 self.pool(),
             )
             .await?;
+            let config = lens.config.clone();
             lens_store
                 .add_with_id(lens.id.clone(), config.clone())
                 .await?;
@@ -511,6 +512,14 @@ impl<S: Store> crate::database::DB<S> {
         } else {
             None
         };
+        if txn.is_explicit() {
+            if let Some(collection) = &cached_collection {
+                if new_schema.name != actual_name {
+                    txn.uncache_collection(actual_name);
+                }
+                txn.cache_collection(collection.clone());
+            }
+        }
         let published_binding = pending_binding;
         txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
             if let Some(collection) = cached_collection {
@@ -766,7 +775,7 @@ impl<S: Store> crate::database::DB<S> {
 /// committed, for the follow-up once its transaction commits.
 pub(crate) struct StoredVersion {
     schema: CollectionVersion,
-    migration: Option<crate::definition::migration::committed_lenses::PreparedLens>,
+    pub(crate) migration: Option<crate::definition::migration::committed_lenses::PreparedLens>,
 }
 
 /// The patch-controlled choices a new collection version is stored with.

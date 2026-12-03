@@ -5,6 +5,24 @@ pub(super) const CRATES: &str = "crdt, schema, db-merge, p2p (#2183)";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
+        family: "Custom CRDT types",
+        name: "INV_ChangedRefused / INV_EqualMerged: a changed chunk rolls back; an equal checked value can publish a head",
+        axis: Tla,
+        anchor: "crates/database/db/src/merge/merge_handler/parked.rs replay_in_txn, replay_page; crates/database/db/src/chunk/guard.rs check_chunk_merge",
+        model_ref: "MC_ParkedChunkGuard_Green.cfg / MC_ParkedChunkGuard_Red_NoGuard.cfg",
+        tiers: &[Contract],
+        bound_by: "tools/integration-test/tests/testo/chunk/parked_replay.rs a_parked_custom_chunk_cannot_change_after_registration, an_encrypted_partial_chunk_replays_when_checked_fields_agree",
+    },
+    Property {
+        family: "Custom CRDT types",
+        name: "changed_refused / absent_pair / matched_pair / invalid_pair: immutable-field and encrypted shape outcomes for an existing chunk",
+        axis: Lean,
+        anchor: "crates/database/db/src/chunk/guard.rs check_chunk_merge",
+        model_ref: "ParkedChunkGuard (lake build)",
+        tiers: &[Contract],
+        bound_by: "crates/database/db/tests/chunk/guard.rs; tools/integration-test/tests/testo/chunk/parked_replay.rs a_parked_custom_chunk_cannot_change_after_registration, an_encrypted_partial_chunk_replays_when_checked_fields_agree",
+    },
+    Property {
         // Custom CRDT types (#2183). A node without a registered type merges
         // the rest of each block, keeps the custom block and a record of it,
         // and acknowledges it; built again with the type, it merges each

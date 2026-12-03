@@ -1,7 +1,7 @@
 ---- MODULE CoreDispatch ----
 \* The story, in plain words.
 \*
-\* Every edge (HTTP, the CLI through HTTP, FFI, the node) asks the
+\* Every edge (HTTP, the CLI through HTTP, FFI, the node and WASM) asks the
 \* core for the same schema-evolution operations: add a collection, patch a
 \* collection, set the active version, set a migration, add a lens, list
 \* lenses, list collections. Each request carries a context: who is asking,
@@ -19,6 +19,8 @@
 \*     are then.
 \*   - A patch is no exception: inside a transaction it is held by that
 \*     transaction like every other operation (PatchInTxn models the rest).
+\*   - A failed patch or set-active statement rolls back and leaves earlier
+\*     writes alone.
 \*
 \* The node owner may revoke a caller's grant at any time; the revoke commits
 \* on its own. A transaction that read a grant a revoke has since changed
@@ -41,6 +43,7 @@
 \*      grants allow its caller: the bug the HTTP edge had when it checked
 \*      the committed grants for a patch that named a transaction.
 \*      (INV_TxnDecidesAtItsSnapshot)
+\*   4. A failed statement leaves writes behind. (INV_FailedStatementRollsBack)
 \*
 \* The Rust code this models:
 \*   - NodeCore's patch_collection, set_active_collection_version,
@@ -61,7 +64,8 @@
 \*     crates/surfaces/http/src/route_table.rs row_txn, crates/surfaces/http/src/route_permissions.rs decided_in_txn
 \*   - the edges that call it                      crates/entry-points/defra-node/src/node_core/collection.rs,
 \*     crates/surfaces/http/src/handlers/{collections,lens,schema}.rs, crates/entry-points/ffi/src/{lens,schema}.rs,
-\*     crates/entry-points/ffi/src/collection/{write,migration}.rs
+\*     crates/entry-points/ffi/src/collection/{patch,select,set_active}.rs,
+\*     crates/surfaces/wasm/src/client/collection_ops.rs
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
@@ -72,15 +76,18 @@ CONSTANTS
 
 \* A request carries no transaction when its txn is NoTxn.
 NoTxn == "none"
-\* The operations: a patch, and every other write-shaped operation as one.
-Ops == {"patch", "other"}
+\* The operations with statement savepoints, and every other write as one.
+Ops == {"patch", "setActive", "other"}
 
 \* RED NoNac: the core skips the check. RED IgnoreTxn: the edge drops the
 \* transaction from the context. RED EdgeOutsideTxn: the HTTP edge checks the
 \* committed grants for a request that names a transaction. RED CommittedRead:
 \* the core checks a transaction's request on the committed grants, outside
-\* the transaction, so its commit validates nothing.
-ASSUME Bug \in {"None", "NoNac", "IgnoreTxn", "EdgeOutsideTxn", "CommittedRead"}
+\* the transaction, so its commit validates nothing. RED KeepFailed: a failed
+\* statement is not rolled back. RED KeepFailedSetActive: a failed set-active
+\* statement is not.
+ASSUME Bug \in {"None", "NoNac", "IgnoreTxn", "EdgeOutsideTxn", "CommittedRead",
+                "KeepFailed", "KeepFailedSetActive"}
 
 VARIABLES
   allowed,     \* the committed grants: who may do these operations now
@@ -92,9 +99,11 @@ VARIABLES
   sent,        \* how many requests have been sent, to keep the model finite
   leaked,      \* TRUE once a request that named a transaction wrote the store
   unpermitted, \* TRUE once a write landed for a caller the grants refused
-  overRefused  \* TRUE once a transaction's request was refused its grants allow
+  overRefused, \* TRUE once a transaction's request was refused its grants allow
+  keptFailed   \* TRUE once a failed statement leaves writes behind
 
-vars == <<allowed, snap, reads, store, private, done, sent, leaked, unpermitted, overRefused>>
+vars == <<allowed, snap, reads, store, private, done, sent, leaked, unpermitted, overRefused,
+          keptFailed>>
 
 TypeOK ==
   /\ allowed \subseteq Callers                             \* the grants name callers
@@ -107,6 +116,7 @@ TypeOK ==
   /\ leaked \in BOOLEAN                                    \* the flags are truth values
   /\ unpermitted \in BOOLEAN
   /\ overRefused \in BOOLEAN
+  /\ keptFailed \in BOOLEAN
 
 Init ==
   /\ allowed = Allowed                                     \* the starting grants
@@ -119,6 +129,7 @@ Init ==
   /\ leaked = FALSE                                        \* nothing leaked
   /\ unpermitted = FALSE                                   \* nothing landed unpermitted
   /\ overRefused = FALSE                                   \* nothing refused wrongly
+  /\ keptFailed = FALSE                                    \* no failed writes kept
 
 \* Whether the core lets caller c through in transaction t (or NoTxn).
 CoreGrants(c, t) ==
@@ -132,10 +143,11 @@ EdgeRefuses(c, t) == t # NoTxn /\ Bug = "EdgeOutsideTxn" /\ c \notin allowed
 Revoke(c) ==
   /\ c \in allowed
   /\ allowed' = allowed \ {c}
-  /\ UNCHANGED <<snap, reads, store, private, done, sent, leaked, unpermitted, overRefused>>
+  /\ UNCHANGED <<snap, reads, store, private, done, sent, leaked, unpermitted, overRefused,
+                 keptFailed>>
 
 \* Caller c sends operation op, carrying transaction t (or NoTxn).
-Request(c, op, t) ==
+Request(c, op, t, fails) ==
   /\ sent < 3                                              \* keep the run finite
   /\ t = NoTxn \/ t \notin done                            \* a finished transaction takes nothing
   /\ sent' = sent + 1                                      \* count it
@@ -147,16 +159,21 @@ Request(c, op, t) ==
        \* Refused: nothing changes, and a transaction that grants c says the
        \* refusal was not its own.
        THEN /\ overRefused' = (overRefused \/ (t # NoTxn /\ c \in snap[t]))
-            /\ UNCHANGED <<store, private, leaked, unpermitted>>
+            /\ UNCHANGED <<store, private, leaked, unpermitted, keptFailed>>
      ELSE IF t = NoTxn \/ Bug = "IgnoreTxn"
        \* No transaction (or, under RED IgnoreTxn, a transaction the edge
        \* dropped): the operation commits on its own.
        THEN /\ store' = store \cup {<<c, op>>}
             /\ leaked' = (leaked \/ t # NoTxn)              \* a named transaction was bypassed
             /\ unpermitted' = (unpermitted \/ c \notin allowed)
-            /\ UNCHANGED <<private, overRefused>>
+            /\ UNCHANGED <<private, overRefused, keptFailed>>
+     ELSE IF fails /\ (Bug \notin {"KeepFailed", "KeepFailedSetActive"}
+                       \/ (Bug = "KeepFailedSetActive" /\ op # "setActive"))
+       \* The failed statement rolls back to its savepoint.
+       THEN UNCHANGED <<store, private, leaked, unpermitted, overRefused, keptFailed>>
      ELSE /\ private' = [private EXCEPT ![t] = @ \cup {<<c, op>>}]  \* held by its transaction
           /\ unpermitted' = (unpermitted \/ c \notin snap[t])
+          /\ keptFailed' = (keptFailed \/ fails)           \* a failed write escaped rollback
           /\ UNCHANGED <<store, leaked, overRefused>>
 
 \* Transaction t commits: a grant it read that a revoke has since changed
@@ -169,11 +186,14 @@ Commit(t) ==
        THEN UNCHANGED <<store, unpermitted>>
        ELSE /\ store' = store \cup private[t]
             /\ unpermitted' = (unpermitted \/ \E w \in private[t] : w[1] \notin allowed)
-  /\ UNCHANGED <<allowed, snap, reads, sent, leaked, overRefused>>
+  /\ UNCHANGED <<allowed, snap, reads, sent, leaked, overRefused, keptFailed>>
 
 Next ==
   \/ \E c \in Callers : Revoke(c)
-  \/ \E c \in Callers, op \in Ops, t \in Txns \cup {NoTxn} : Request(c, op, t)
+  \* Failed patch and set-active statements run in explicit transactions.
+  \/ \E c \in Callers, op \in Ops, t \in Txns \cup {NoTxn}, fails \in BOOLEAN :
+       /\ (fails => op \in {"patch", "setActive"} /\ t # NoTxn)
+       /\ Request(c, op, t, fails)
   \/ \E t \in Txns : Commit(t)
 
 Spec == Init /\ [][Next]_vars
@@ -189,4 +209,7 @@ INV_TxnNeverAutocommits == ~leaked
 \* INV_TxnDecidesAtItsSnapshot: a request in a transaction is refused only
 \* when the transaction's own grants refuse its caller.
 INV_TxnDecidesAtItsSnapshot == ~overRefused
+
+\* A failed statement leaves none of its writes in the enclosing transaction.
+INV_FailedStatementRollsBack == ~keptFailed
 ====

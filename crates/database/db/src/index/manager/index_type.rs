@@ -16,6 +16,13 @@ use crate::index::vector::index::VectorIndex;
 /// the manager that dispatches on it rather than in `storage` with the
 /// implementations, so a kind whose engine lives here can be a variant.
 #[non_exhaustive]
+#[cfg_attr(
+    target_arch = "wasm32",
+    expect(
+        clippy::large_enum_variant,
+        reason = "The browser tokenizer is smaller. Keep all indexes inline to avoid an allocation."
+    )
+)]
 pub enum IndexType {
     Simple(SimpleIndex),
     Unique(UniqueIndex),

@@ -28,6 +28,11 @@ pub struct PincPeerConfig {
     pub rebroadcast_on_merge: bool,
     pub max_merge_depth: usize,
     pub retry_schedule: RetrySchedule,
+    /// Per-peer burst capacity of a new replicator's initial replay.
+    pub replay_rate_limit_burst: u32,
+    /// Per-peer refill rate (documents per second) of a new replicator's
+    /// initial replay.
+    pub replay_rate_limit_rate: f64,
     /// Reload collection subscriptions persisted in the local store.
     pub load_persisted_collections: bool,
     /// Shared replicator push options, for callers that change them at runtime.
@@ -50,6 +55,8 @@ impl PincPeerConfig {
             rebroadcast_on_merge: false,
             max_merge_depth: db::merge::DEFAULT_MAX_MERGE_DEPTH,
             retry_schedule: RetrySchedule::default(),
+            replay_rate_limit_burst: db::merge::push_docs_replay::DEFAULT_REPLAY_RATE_LIMIT_BURST,
+            replay_rate_limit_rate: db::merge::push_docs_replay::DEFAULT_REPLAY_RATE_LIMIT_RATE,
             load_persisted_collections: true,
             replicator_push_options: None,
         }

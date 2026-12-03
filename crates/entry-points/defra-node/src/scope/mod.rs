@@ -3,8 +3,9 @@
 //!
 //! [`Node`] acts as the node's own principal outside any transaction.
 //! [`Node::with_identity`], [`Node::anonymous`], [`Node::with_bearer`],
-//! [`Node::with_signing`] and [`Node::with_dac_bypass`] give a [`ScopedNode`]
-//! acting as a caller; [`Node::with_transaction`] and [`Node::new_txn`] give a
+//! [`Node::with_signing`], [`Node::with_dac_bypass`] and [`Node::with_origin`]
+//! give a [`ScopedNode`] acting as a caller; [`Node::with_transaction`] and
+//! [`Node::new_txn`] give a
 //! [`TxnNode`] running in an explicit transaction, which offers only the
 //! operations that run in one. [`TxnNode::acting_for`] gives an [`ActingFor`]
 //! for a trusted embedder's actor in a node-owned transaction. Each scope
@@ -30,8 +31,8 @@ use identity::Did;
 use crate::Node;
 
 /// What a scope curries into every call: the caller, the bearer token it
-/// presents, the key it signs with and whether it reads past document access
-/// control.
+/// presents, the key it signs with, whether it reads past document access
+/// control and the origin tag its requests carry.
 #[derive(Clone, Default)]
 pub(crate) struct Scope {
     caller: Caller,
@@ -41,6 +42,7 @@ pub(crate) struct Scope {
     bearer_names_request: bool,
     signing: Option<SigningConfig>,
     dac_bypass: Option<bool>,
+    origin: Option<String>,
 }
 
 /// Who a call acts as.
@@ -95,6 +97,10 @@ impl Scope {
         }
     }
 
+    fn with_origin(self, origin: Option<String>) -> Self {
+        Self { origin, ..self }
+    }
+
     /// Whether this is the node's own scope with nothing added: a request
     /// run in it keeps the context the request carries.
     fn is_node_default(&self) -> bool {
@@ -102,6 +108,7 @@ impl Scope {
             && self.bearer.is_none()
             && self.signing.is_none()
             && self.dac_bypass.is_none()
+            && self.origin.is_none()
     }
 
     /// The context a call in this scope runs in, outside any transaction.
@@ -124,6 +131,9 @@ impl Scope {
         }
         if self.signing.is_some() {
             context = context.with_signing(self.signing.clone());
+        }
+        if self.origin.is_some() {
+            context = context.with_origin(self.origin.clone());
         }
         match self.dac_bypass {
             Some(bypass) => context.with_dac_bypass(bypass),

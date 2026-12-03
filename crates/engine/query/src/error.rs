@@ -308,6 +308,10 @@ pub enum QueryError {
     #[error("fulltext index for field '{field}' is not ready on collection '{collection}'")]
     FullTextIndexNotReady { field: String, collection: String },
 
+    #[cfg(target_arch = "wasm32")]
+    #[error("fulltext search error: {0}")]
+    FullTextAnalyzerUnavailable(storage::corekv::Error),
+
     /// Schema validation error
     #[error("schema error: {0}")]
     Schema(#[from] schema::SchemaError),
@@ -319,6 +323,13 @@ pub enum QueryError {
     /// Document not found
     #[error("document not found: {0}")]
     DocumentNotFound(String),
+
+    /// A version read names a commit whose history a retention prune removed.
+    #[error(
+        "document {doc_id} cannot be read at a commit: its history was pruned to the \
+         collection's @retention depth (commit {cid} is gone); read it without a cid"
+    )]
+    HistoryPruned { doc_id: String, cid: String },
 
     /// Invalid document ID format
     #[error("invalid document id: {0}")]
@@ -387,6 +398,8 @@ impl QueryError {
     /// budget is not: the same request may succeed later.
     pub fn is_invalid_request(&self) -> bool {
         match self {
+            #[cfg(target_arch = "wasm32")]
+            Self::FullTextAnalyzerUnavailable(_) => true,
             Self::Parse(_)
             | Self::UnknownMutationCollection(_)
             | Self::UnsupportedFieldType(_)
@@ -405,6 +418,7 @@ impl QueryError {
             | Self::InvalidDocId(_)
             | Self::RequiredFieldMissing(_)
             | Self::InvalidMutationInput(_)
+            | Self::HistoryPruned { .. }
             | Self::PermissionDenied(_)
             | Self::DelegationOutsideWindow { .. }
             | Self::Introspection(_)

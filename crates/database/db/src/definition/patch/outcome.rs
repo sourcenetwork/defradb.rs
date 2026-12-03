@@ -1,6 +1,5 @@
 use super::store::StoredVersion;
 use crate::collection::ops::DeletedVersion;
-use crate::error::Result;
 use crate::txn::fence::CommitToken;
 use crate::txn::DbTxn;
 use storage::corekv::Store;
@@ -19,29 +18,24 @@ where
     /// The follow-up to a committed patch: forbid the collections it left
     /// without a version, register the lenses it committed, and rebuild the
     /// indexes its activations owe.
-    pub(crate) async fn after_patch(
-        &self,
-        patched: Patched,
-        commit: Option<CommitToken>,
-    ) -> Result<()> {
+    pub(crate) async fn after_patch(&self, patched: Patched, commit: Option<CommitToken>) {
         let Patched { deleted, stored } = patched;
         if stored.is_empty() {
             self.settle_owed_reindexes_with_commit(commit.as_ref())
                 .await;
             for deleted in &deleted {
-                self.after_version_deleted(deleted)?;
+                self.after_version_deleted(deleted);
             }
-            return Ok(());
+            return;
         }
         for deleted in &deleted {
-            self.after_version_deleted(deleted)?;
+            self.after_version_deleted(deleted);
         }
         for stored in stored {
             self.after_version_stored(stored, commit.as_ref()).await;
         }
         self.settle_owed_reindexes_with_commit(commit.as_ref())
             .await;
-        Ok(())
     }
 }
 

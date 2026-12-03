@@ -22,7 +22,8 @@ map (`SyncConfig::max_pending_dags`) and **success-acked**; the pusher then dele
 persisted retry record (terminal — it never re-pushes unless an unrelated later update
 arrives). The ack is honest exactly as long as the registration outlives the process.
 The fix persists the registration at admission time; on restart the durable set is
-restored into the pending map and re-driven to completion by Bitswap.
+restored into the pending map and re-driven to completion by the DAG fetch (a CAR
+fetch over pinc).
 
 One knob:
 

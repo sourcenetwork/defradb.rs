@@ -22,6 +22,7 @@ mod new_index;
 mod outcome;
 mod patch_collection;
 mod patch_collection_scope;
+mod query_snapshot;
 mod refresh_view;
 mod relation_join_read;
 mod request;

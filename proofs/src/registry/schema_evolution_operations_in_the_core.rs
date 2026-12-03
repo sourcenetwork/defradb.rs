@@ -1,7 +1,7 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "client, db, lens, query, http, cli, ffi, defra-node";
+pub(super) const CRATES: &str = "client, db, lens, query, http, cli, ffi, defra-node, defra-wasm";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
@@ -27,15 +27,16 @@ pub(super) const PROPERTIES: &[Property] = &[
         // add/list lens and get collections each have one core function
         // every edge calls: it checks NAC before any effect, runs in the
         // transaction the context carries (a patch included) or else
-        // autocommits. In a transaction it reads the grants in it, and the
+        // autocommits, and rolls back a failed patch or set-active
+        // statement. In a transaction it reads the grants in it, and the
         // HTTP edge leaves that check to it.
         family: "Schema-evolution operations in the core",
-        name: "INV_NoEffectWithoutPermission / INV_TxnNeverAutocommits / INV_TxnDecidesAtItsSnapshot",
+        name: "INV_NoEffectWithoutPermission / INV_TxnNeverAutocommits / INV_TxnDecidesAtItsSnapshot / INV_FailedStatementRollsBack",
         axis: Tla,
-        anchor: "crates/database/db/src/txn/registry/lifecycle.rs add_collection_as, get_collections_as, patch_collection_as, set_active_collection_version_as, set_migration_as, add_lens_as, list_lenses_as; crates/database/db/src/txn/registry/schemas.rs add_collection, set_migration_in_txn_as; crates/database/db/src/txn/registry/collections.rs set_collection_active_in_txn_as, delete_collections_in_txn_as; crates/database/db/src/txn/registry/patches.rs patch_collection_in_txn_as; crates/surfaces/http/src/auth_middleware.rs auth_middleware; crates/surfaces/http/src/route_permissions.rs decided_in_txn; crates/entry-points/defra-node/src/node_core/collection.rs; crates/surfaces/http/src/handlers/{collections,lens}.rs",
-        model_ref: "MC_CoreDispatch_{Green,Red_NoNac,Red_IgnoreTxn,Red_EdgeOutsideTxn,Red_CommittedRead}.cfg",
+        anchor: "crates/database/db/src/txn/registry/lifecycle.rs add_collection_as, get_collections_as, patch_collection_as, set_active_collection_version_as, set_migration_as, add_lens_as, list_lenses_as; crates/database/db/src/txn/registry/schemas.rs add_collection, set_migration_in_txn_as; crates/database/db/src/txn/registry/collections.rs set_collection_active_in_txn_as, delete_collections_in_txn_as; crates/database/db/src/txn/registry/patches.rs patch_collection_in_txn_as; crates/surfaces/http/src/auth_middleware.rs auth_middleware; crates/surfaces/http/src/route_permissions.rs decided_in_txn; crates/entry-points/defra-node/src/node_core/collection.rs; crates/surfaces/http/src/handlers/{collections,lens}.rs; crates/surfaces/wasm/src/client/collection_ops.rs",
+        model_ref: "MC_CoreDispatch_{Green,Red_NoNac,Red_IgnoreTxn,Red_EdgeOutsideTxn,Red_CommittedRead,Red_KeepFailed,Red_KeepFailedSetActive}.cfg",
         tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/txn/definition_nac_scope.rs txn_add_collection_after_permission_revocation_conflicts, txn_set_active_collection_version_after_permission_revocation_conflicts, txn_set_migration_after_permission_revocation_conflicts, txn_delete_collection_after_permission_revocation_conflicts; tools/integration-test/tests/testo/txn/patch_collection_scope.rs txn_patch_collection_after_permission_revocation_conflicts; crates/surfaces/http/tests/edge_nac_checks.rs definition_routes_in_a_txn_leave_their_permission_to_the_operation",
+        bound_by: "tools/integration-test/tests/testo/txn/definition_nac_scope.rs txn_add_collection_after_permission_revocation_conflicts, txn_set_active_collection_version_after_permission_revocation_conflicts, txn_set_migration_after_permission_revocation_conflicts, txn_delete_collection_after_permission_revocation_conflicts; tools/integration-test/tests/testo/txn/patch_collection_scope.rs txn_patch_collection_after_permission_revocation_conflicts; crates/surfaces/http/tests/edge_nac_checks.rs definition_routes_in_a_txn_leave_their_permission_to_the_operation; tools/integration-test/tests/testo/txn/patch_collection.rs txn_patch_collection_with_commit_succeeds, txn_patch_collection_without_commit_patch_not_applied, txn_failed_patch_rolls_back_only_its_own_changes",
     },
     Property {
         // Listing lenses returns every module of every lens, in order, as
@@ -78,7 +79,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Schema-evolution operations in the core",
         name: "INV_KindPreserved / INV_SyncWaits",
         axis: Tla,
-        anchor: "crates/surfaces/http/src/handlers/index/go_api.rs go_create_index; crates/surfaces/http/src/index_adapter.rs IndexAdapter::create_index; crates/database/db/src/index/create.rs create_index, start_index",
+        anchor: "crates/surfaces/http/src/handlers/index/go_api.rs go_create_index; crates/surfaces/http/src/index_adapter.rs IndexAdapter::create_index; crates/database/db/src/index/client.rs DB::create_index_as; crates/database/db/src/index/create.rs create_index, start_index",
         model_ref: "MC_HttpIndexBuild_{Green,Green_Sync,Red_Vector,Red_Early}.cfg",
         tiers: &[Boundary],
         bound_by: "tools/integration-test/tests/testo/index/async_backfill_migration.rs async_backfill_restart_after_non_zero_watermark_resumes_to_ready",
@@ -88,7 +89,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Schema-evolution operations in the core",
         name: "IndexBuildMode.kind_independent / background_ordered / background_vector",
         axis: Lean,
-        anchor: "crates/surfaces/http/src/handlers/index/go_api.rs go_create_index; crates/surfaces/http/src/index_adapter.rs IndexAdapter::create_index",
+        anchor: "crates/surfaces/http/src/handlers/index/go_api.rs go_create_index; crates/surfaces/http/src/index_adapter.rs IndexAdapter::create_index; crates/database/db/src/index/client.rs DB::create_index_as",
         model_ref: "IndexBuildMode (lake build)",
         tiers: &[Boundary],
         bound_by: "crates/surfaces/http/src/handlers/index/go_api.rs background_build_and_vector_configuration_are_independent",

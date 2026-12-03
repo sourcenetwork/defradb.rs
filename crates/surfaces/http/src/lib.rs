@@ -63,6 +63,9 @@
 //! - `GET /api/v1/collections/indexes` - List every collection's indexes
 //! - `DELETE /api/v1/collections/{name}/indexes/{index}` - Drop index
 //!
+//! ## Storage
+//! - `GET /api/v1/storage/stats` - Logical storage usage (Rust only)
+//!
 //! ## Backup (requires BackupOperations)
 //! - `POST /api/v1/backup/export` - Export database
 //! - `POST /api/v1/backup/import` - Import database

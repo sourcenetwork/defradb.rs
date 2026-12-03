@@ -82,7 +82,7 @@ impl PincTransport {
         if failed.is_empty() {
             return Ok(MessageId::new(request.message_id));
         }
-        Err(Error::GossipSubPublish(format!(
+        Err(Error::TopicPublish(format!(
             "direct push of a {size} byte broadcast failed for {} of {} peers: {}",
             failed.len(),
             peers.len(),
@@ -99,7 +99,7 @@ impl PincTransport {
         let reply: PushLogReply = wire::decode(bytes)?;
         match reply.err_message {
             Some(error) if error.starts_with(NOT_SUBSCRIBED) => Ok(()),
-            Some(error) => Err(Error::GossipSubPublish(error)),
+            Some(error) => Err(Error::TopicPublish(error)),
             None => Ok(()),
         }
     }

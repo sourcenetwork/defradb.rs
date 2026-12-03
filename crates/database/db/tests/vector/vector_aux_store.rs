@@ -1,5 +1,7 @@
 //! The index's private blob space, over both store implementations.
 
+use std::ops::ControlFlow;
+
 use bytes::Bytes;
 use db::index::vector::store::KvNodeStore;
 use db::index::vector::store::MemoryNodeStore;
@@ -128,6 +130,30 @@ fn a_prefix_scan_yields_exactly_its_prefix() {
             }
 
             assert_eq!(collect(store, LIST, b"").await.len(), 12);
+        }
+        for_both_stores!(body);
+    })
+    .unwrap()
+}
+
+#[test]
+fn an_aux_scan_stops_at_the_first_break() {
+    workers::block_on(async {
+        async fn body<S: VectorNodeStore>(store: &mut S) {
+            store.put_aux(LIST, b"a", b"first").await.unwrap();
+            store.put_aux(LIST, b"b", b"second").await.unwrap();
+
+            let mut visits = 0;
+            store
+                .iterate_aux_while(LIST, b"", |key, value| {
+                    visits += 1;
+                    assert_eq!(key, b"a");
+                    assert_eq!(value, b"first");
+                    Ok(ControlFlow::Break(()))
+                })
+                .await
+                .unwrap();
+            assert_eq!(visits, 1);
         }
         for_both_stores!(body);
     })
