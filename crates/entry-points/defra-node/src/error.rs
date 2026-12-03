@@ -40,6 +40,10 @@ pub enum Error {
     #[cfg(feature = "p2p")]
     #[error(transparent)]
     P2p(#[from] p2p::Error),
+    /// The Pinc endpoint or protocol stream failed.
+    #[cfg(feature = "p2p")]
+    #[error(transparent)]
+    Pinc(#[from] defra_pinc::Error),
     /// The HTTP server failed.
     #[cfg(feature = "http")]
     #[error(transparent)]

@@ -22,6 +22,9 @@ pub enum P2PError {
     #[error("transport error: pinc peer did not start on the network runtime: {0}")]
     PeerStart(#[source] edge::EdgeError),
     #[cfg(feature = "pinc")]
+    #[error(transparent)]
+    Pinc(crate::CapturedCause<defra_pinc::Error>),
+    #[cfg(feature = "pinc")]
     #[error("transport error: failed to create KMS transport: {0}")]
     KmsTransport(#[source] crate::CapturedCause<p2p::Error>),
     #[error("{0}")]
@@ -73,6 +76,13 @@ impl P2PError {
 impl From<p2p::Error> for P2PError {
     fn from(source: p2p::Error) -> Self {
         Self::Network(crate::CapturedCause::new(source))
+    }
+}
+
+#[cfg(feature = "pinc")]
+impl From<defra_pinc::Error> for P2PError {
+    fn from(source: defra_pinc::Error) -> Self {
+        Self::Pinc(crate::CapturedCause::new(source))
     }
 }
 

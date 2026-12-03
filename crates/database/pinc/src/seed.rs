@@ -2,13 +2,13 @@
 
 use std::path::Path;
 
-use p2p::{Error, Result};
 use zeroize::Zeroizing;
+
+use super::{Error, Result};
 
 /// A fresh Ed25519 seed.
 pub fn generate_seed() -> Result<Zeroizing<[u8; 32]>> {
-    let key = crypto::generate_ed25519()
-        .map_err(|error| Error::SecretKey(format!("failed to generate a peer key: {error}")))?;
+    let key = crypto::generate_ed25519().map_err(Error::GenerateSeed)?;
     Ok(Zeroizing::new(key.underlying().to_bytes()))
 }
 
@@ -22,11 +22,13 @@ pub fn generate_seed() -> Result<Zeroizing<[u8; 32]>> {
 ///   world-readable key file.
 /// - If `path` is `None`, generates an ephemeral seed (not persisted).
 pub async fn load_or_generate_seed(path: Option<&Path>) -> Result<Zeroizing<[u8; 32]>> {
-    let fail = |what: &str, path: &Path| {
-        let what = what.to_owned();
-        let path = path.display().to_string();
-        move |e: std::io::Error| Error::SecretKey(format!("{what} '{path}': {e}"))
-    };
+    fn fail(operation: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
+        move |source| Error::SeedIo {
+            operation,
+            path: path.to_owned(),
+            source,
+        }
+    }
 
     match path {
         Some(path) if path.exists() => {
@@ -36,7 +38,7 @@ pub async fn load_or_generate_seed(path: Option<&Path>) -> Result<Zeroizing<[u8;
                     .map_err(fail("failed to read peer key", path))?,
             );
             let seed: [u8; 32] = bytes.as_slice().try_into().map_err(|_| {
-                Error::SecretKey("peer key file must contain exactly 32 bytes".into())
+                p2p::Error::SecretKey("peer key file must contain exactly 32 bytes".into())
             })?;
             Ok(Zeroizing::new(seed))
         }
@@ -71,10 +73,11 @@ pub async fn load_or_generate_seed(path: Option<&Path>) -> Result<Zeroizing<[u8;
             match written.map_err(fail("failed to write peer key", &tmp))? {
                 32 => {}
                 n => {
-                    return Err(Error::SecretKey(format!(
+                    return Err(p2p::Error::SecretKey(format!(
                         "short write of peer key '{}': {n} of 32 bytes",
                         tmp.display()
-                    )))
+                    ))
+                    .into())
                 }
             }
             file.sync_all()

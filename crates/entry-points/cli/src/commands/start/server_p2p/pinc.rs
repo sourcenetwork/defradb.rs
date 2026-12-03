@@ -33,7 +33,7 @@ impl Node {
         }
         let seed = match peer_seed {
             Some(seed) => seed,
-            None => defra_pinc::generate_seed().map_err(Error::P2P)?,
+            None => defra_pinc::generate_seed()?,
         };
         let mut endpoint = defra_pinc::PincEndpointConfig::new(seed, bind);
         endpoint.public_addrs = config.net.pinc_public_addrs.clone();

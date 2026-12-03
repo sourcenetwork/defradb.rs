@@ -136,6 +136,9 @@ pub enum Error {
     P2P(#[from] p2p::Error),
 
     #[error("P2P error: {0}")]
+    Pinc(#[from] defra_pinc::Error),
+
+    #[error("P2P error: {0}")]
     P2PAdapter(#[from] defra_p2p_adapter::Error),
 
     #[error("crypto error: {0}")]
