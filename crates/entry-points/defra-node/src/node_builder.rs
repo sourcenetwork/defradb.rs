@@ -231,6 +231,19 @@ impl NodeBuilder {
         self
     }
 
+    /// Set the maintenance sweep interval independently of commit-triggered work.
+    pub fn with_deferred_index_sweep(mut self, every: Duration) -> Self {
+        self.config.deferred_index_sweep = Some(every);
+        self
+    }
+
+    /// Set the bytes vector indexes may keep in memory between searches,
+    /// across every index on the node.
+    pub fn with_vector_memory_budget(mut self, bytes: u64) -> Self {
+        self.config.vector_memory_budget = Some(bytes);
+        self
+    }
+
     /// Set the fallback OpenAI-compatible embedding base URL.
     pub fn with_embedding_url(mut self, url: impl Into<String>) -> Self {
         self.embedding_url = Some(url.into());
@@ -277,7 +290,7 @@ impl NodeBuilder {
     /// Requires the `embedded-vera` feature.
     #[cfg(feature = "embedded-vera")]
     pub fn with_embedded_vera(mut self, config: crate::EmbeddedVeraConfig) -> Self {
-        self.config.document_acp = DocumentAcpConfig::EmbeddedVera(config);
+        self.config.document_acp = DocumentAcpConfig::EmbeddedVera(Box::new(config));
         self
     }
 

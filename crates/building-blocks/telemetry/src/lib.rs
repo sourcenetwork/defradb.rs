@@ -35,8 +35,9 @@ pub use metrics::{
     conflict_metrics_snapshot, record_embedder_handler_hold, record_escaped_conflict,
     record_retry_attempt, record_retry_exhaustion, record_retry_success,
     record_storage_background_error, record_storage_conflict, record_storage_event,
-    storage_background_error_count, storage_event_count, ConflictMetricsSnapshot,
-    EngineRetrySnapshot, RetryLayer, RetryLayerSnapshot, StorageEvent,
+    register_vector_memory_budget, storage_background_error_count, storage_event_count,
+    ConflictMetricsSnapshot, EngineRetrySnapshot, RetryLayer, RetryLayerSnapshot, StorageEvent,
+    VectorMemoryBudgetSnapshot, VectorMemoryBudgetSource,
 };
 
 #[cfg(feature = "otlp")]
