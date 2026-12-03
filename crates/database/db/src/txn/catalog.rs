@@ -145,6 +145,26 @@ impl Catalog {
         })
     }
 
+    /// The downsample collections this transaction created.
+    pub(super) fn created_downsamples(&self) -> Vec<Collection> {
+        self.collections.peek(|collections| {
+            let Some(created) = &collections.created else {
+                return Vec::new();
+            };
+            collections
+                .cache
+                .names()
+                .iter()
+                .filter_map(|name| collections.cache.get(name))
+                .filter(|collection| {
+                    collection.schema().downsample_interval.is_some()
+                        && created.contains(collection.collection_id())
+                })
+                .cloned()
+                .collect()
+        })
+    }
+
     pub(super) fn owe(&self, registration: OwedAcpRegistration) {
         self.owed.push(registration);
     }

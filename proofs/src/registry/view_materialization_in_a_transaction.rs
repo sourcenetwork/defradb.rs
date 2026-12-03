@@ -39,4 +39,13 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "crates/database/db/tests/access/external_view_cleanup.rs a_view_list_refused_part_way_undoes_the_registrations_before_it, a_losing_add_view_keeps_the_object_its_committed_twin_uses, an_add_view_whose_commit_is_unknown_keeps_its_registration",
     },
+    Property {
+        family: "View materialization in a transaction",
+        name: "INV_NoLateSample",
+        axis: Tla,
+        anchor: "crates/database/db/src/downsample/validate.rs DB::validate_downsample_write; crates/database/db/src/downsample/plan.rs DB::staged_downsample_plans; crates/database/db/src/txn/catalog.rs Catalog::created_downsamples",
+        model_ref: "MC_DownsampleWriteInTxn_{Green,Red_*}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/txn/view_materialization.rs a_downsample_added_in_the_transaction_checks_its_later_source_writes",
+    },
 ];

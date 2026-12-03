@@ -312,6 +312,52 @@ impl<S: Store> crate::database::DB<S> {
             .is_empty())
     }
 
+    /// [`Self::is_downsample_source`], counting the downsamples in `staged`,
+    /// which the writing transaction created.
+    pub(crate) fn is_downsample_source_with(
+        &self,
+        source: &crate::Collection,
+        staged: &[crate::Collection],
+    ) -> Result<bool> {
+        Ok(self.is_downsample_source(source.name())?
+            || !self.staged_downsample_plans(source, staged)?.is_empty())
+    }
+
+    /// The plans of the downsamples in `staged` that read `source`. `staged`
+    /// holds collections the writing transaction created, so a source is
+    /// looked up among them and `source` before the committed catalog.
+    pub(super) fn staged_downsample_plans(
+        &self,
+        source: &crate::Collection,
+        staged: &[crate::Collection],
+    ) -> Result<Vec<DownsamplePlan>> {
+        let lookup = |name: &str| -> Result<Option<CollectionVersion>> {
+            if let Some(target) = staged.iter().find(|target| target.name() == name) {
+                return Ok(Some(target.schema().clone()));
+            }
+            if source.name() == name {
+                return Ok(Some(source.schema().clone()));
+            }
+            Ok(self
+                .get_collection(name)?
+                .map(|collection| collection.schema().clone()))
+        };
+        let mut plans = Vec::new();
+        for target in staged {
+            let reads = target
+                .schema()
+                .downsample_source
+                .as_ref()
+                .map(parse_downsample_source_query)
+                .transpose()?
+                .is_some_and(|parsed| parsed.collection_name == source.name());
+            if reads {
+                plans.push(Self::build_downsample_plan_with(target.schema(), &lookup)?);
+            }
+        }
+        Ok(plans)
+    }
+
     pub(super) fn downsample_plans(
         &self,
         names_filter: Option<&RapidHashSet<String>>,

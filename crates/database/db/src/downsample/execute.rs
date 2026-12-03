@@ -115,7 +115,7 @@ impl<S: Store + 'static> crate::database::DB<S> {
         Self::load_series_target(datastore, systemstore, &target_collection, series_doc_id).await
     }
 
-    async fn load_series_target(
+    pub(super) async fn load_series_target(
         datastore: &datastore::NamespaceView,
         systemstore: &datastore::NamespaceView,
         target_collection: &crate::Collection,

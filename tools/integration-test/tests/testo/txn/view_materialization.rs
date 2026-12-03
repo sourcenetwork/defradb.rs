@@ -1,11 +1,12 @@
 use integration_test::actions::shared::ExpectedAction;
 use integration_test::actions::{
     AddCollection, AddDoc, AddView, ListActions, PatchCollection, RefreshViews, Request, Truncate,
-    TxnBegin, TxnCommit, TxnDiscard, Wait,
+    TxnBegin, TxnCommit, TxnDiscard, UpdateDoc, Wait,
 };
 use integration_test::m;
+use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
-use integration_test::{scenario::Common, ClientType};
+use integration_test::ClientType;
 use serde_json::json;
 
 fn source() -> AddCollection {
@@ -435,6 +436,94 @@ fn downsample_bootstrap_sees_a_source_created_in_the_transaction() {
             Request {
                 request: "{ AutoRollup { count sum } }".into(),
                 expected_data: json!({"AutoRollup": [{"count": 1, "sum": 7}]}),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.atomic_materialization")]
+fn a_downsample_added_in_the_transaction_checks_its_later_source_writes() {
+    let update = |ts: &str, value: i64| UpdateDoc {
+        txn: Some(0),
+        collection: "Metric".into(),
+        doc_id: Text::reference("sample"),
+        doc_map: json!({"ts": ts, "value": value}),
+        ..Default::default()
+    };
+
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
+        actions: vec![
+            AddCollection {
+                sdl: "type Metric { ts: DateTime value: Int }".into(),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Metric".into(),
+                doc_map: Some(json!({"ts": "2020-01-01T00:00:00.100Z", "value": 7})),
+                common: Common {
+                    capture: captures([("sample", "/docID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            TxnBegin::default().into(),
+            AddView {
+                txn: Some(0),
+                query: "Metric { ts value }".into(),
+                sdl: r#"type Rollup @downsample(interval: "1s", timeField: "ts") {
+                    source_doc_id: String source_height: Int
+                    window_start: DateTime window_end: DateTime count: Int sum: Int
+                }"#
+                .into(),
+                ..Default::default()
+            }
+            .into(),
+            UpdateDoc {
+                expected_error: Some(
+                    "late data is not accepted for downsample source 'Metric'".into(),
+                ),
+                ..update("2020-01-01T00:00:00.200Z", 9)
+            }
+            .into(),
+            UpdateDoc {
+                expected_error: Some(
+                    "downsample source 'Metric': 'ts' and 'value' must be updated together".into(),
+                ),
+                txn: Some(0),
+                collection: "Metric".into(),
+                doc_id: Text::reference("sample"),
+                doc_map: json!({"value": 11}),
+                ..Default::default()
+            }
+            .into(),
+            update("2020-01-01T00:00:02Z", 9).into(),
+            Request {
+                txn: Some(0),
+                request: "{ Metric { value } Rollup { count sum } }".into(),
+                expected_data: json!({
+                    "Metric": [{"value": 9}],
+                    "Rollup": [{"count": 1, "sum": 7}],
+                }),
+                ..Default::default()
+            }
+            .into(),
+            TxnCommit {
+                txn: 0,
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "{ Metric { value } }".into(),
+                expected_data: json!({"Metric": [{"value": 9}]}),
                 ..Default::default()
             }
             .into(),

@@ -387,6 +387,7 @@ impl<S: Store + 'static> DocMutator for DbDocMutator<S> {
             let headstore = txn.headstore().map_err(|e| {
                 query::error::QueryError::execution(format!("failed to get headstore: {}", e))
             })?;
+            let staged_downsamples = txn.created_downsamples();
             pipeline::persist(
                 &self.db,
                 &WriteStores {
@@ -394,6 +395,7 @@ impl<S: Store + 'static> DocMutator for DbDocMutator<S> {
                     systemstore: &systemstore,
                     blockstore: &blockstore,
                     headstore: &headstore,
+                    staged_downsamples: &staged_downsamples,
                 },
                 collection_name,
                 &collection,
@@ -501,10 +503,11 @@ impl<S: Store + 'static> DocMutator for DbDocMutator<S> {
             })?;
         doc.set_id(canonical_doc_id.clone());
 
+        let staged_downsamples = self.shared_txn()?.created_downsamples();
         if context.encryption().is_none()
             && !self
                 .db
-                .is_downsample_source(collection_name)
+                .is_downsample_source_with(&collection, &staged_downsamples)
                 .map_err(|error| query::error::QueryError::execution(error.to_string()))?
             && collection
                 .retain_changed_fields(
@@ -539,6 +542,7 @@ impl<S: Store + 'static> DocMutator for DbDocMutator<S> {
             systemstore: &systemstore,
             blockstore: &blockstore,
             headstore: &headstore,
+            staged_downsamples: &staged_downsamples,
         };
         let doc_id_text = canonical_doc_id.to_string();
         let target = update_pipeline::Target {

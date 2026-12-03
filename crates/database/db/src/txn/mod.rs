@@ -1024,6 +1024,12 @@ impl<S: Store> DbTxn<S> {
         self.catalog.was_created(collection_id)
     }
 
+    /// The downsample collections created inside this transaction, which the
+    /// database's own catalog does not hold until the commit.
+    pub(crate) fn created_downsamples(&self) -> Vec<Collection> {
+        self.catalog.created_downsamples()
+    }
+
     /// Load the collection and its index-action state from this transaction's
     /// snapshot for an engine-owned write attempt. The expected schema version
     /// keeps a retry from applying a previously prepared document to a changed
