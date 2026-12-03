@@ -336,6 +336,7 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
                 systemstore: &systemstore,
                 blockstore: &blockstore,
                 headstore: &headstore,
+                staged_downsamples: &[],
             };
             let mut created = Vec::with_capacity(attempt.docs.len());
             for (doc, computed) in &attempt.docs {

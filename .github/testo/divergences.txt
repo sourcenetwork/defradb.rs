@@ -178,6 +178,16 @@ testo explain::execute::vector_index_fetches::ivfflat_search_counts_its_reads
 testo explain::execute::vector_index_fetches::ivfpq_search_counts_its_reads
 testo explain::execute::vector_index_fetches::ssg_search_counts_its_reads
 testo explain::execute::vector_index_fetches::diskann_search_counts_its_reads
+# Go clears the previous cache on a failed refresh. Rust restores it.
+testo txn::view_materialization::failed_autocommit_refresh_keeps_the_previous_cache
+# Go clears the previous cache outside the explicit transaction and can conflict at commit. Rust restores the statement savepoint.
+testo txn::view_materialization::failed_refresh_in_txn_keeps_the_cache_and_earlier_writes
+# Go rejects the missing source during query validation before starting a refresh.
+# Rust reaches the build, rolls back the view and records the failed refresh action.
+testo txn::view_materialization::failed_autocommit_add_view_leaves_a_visible_action
+# Go's autocommit refresh waits on the collection lock the open transaction holds, so the request times out after 30s.
+# Rust refreshes from committed state at once, and the transaction's commit then conflicts and keeps the newer cache.
+testo txn::view_materialization::explicit_refresh_conflict_preserves_the_newer_cache
 # Go has no origin tag: it ignores the x-defradb-origin header, so a tagged subscription also receives the updates its own
 # tagged requests made. Rust skips them before running the subscription's query.
 testo subscription::with_origin::a_subscription_skips_the_updates_its_own_origin_made

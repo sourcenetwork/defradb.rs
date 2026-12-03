@@ -7,6 +7,7 @@ use db::is_refreshable_view;
 use db::CollectionSelector;
 use schema::CollectionVersion;
 use schema::QuerySource;
+use std::sync::Arc;
 
 /// The collection the views read.
 const ORDERS_SDL: &str = "type Orders { total: Int }";
@@ -33,10 +34,16 @@ fn materialized(name: &str) -> CollectionVersion {
 }
 
 /// A database holding `Orders` and the materialized view `name` over it.
-async fn with_view(name: &str) -> db::DB<storage::backends::RegolithStore> {
-    let db = db::DB::open(storage::backends::RegolithStore::in_memory().unwrap())
-        .await
-        .expect("open");
+async fn open() -> Arc<db::DB<storage::RegolithStore>> {
+    Arc::new(
+        db::DB::open(storage::RegolithStore::in_memory().unwrap())
+            .await
+            .expect("open"),
+    )
+}
+
+async fn with_view(name: &str) -> Arc<db::DB<storage::RegolithStore>> {
+    let db = open().await;
     db.add_collection(&defra_core::RequestContext::ambient(), ORDERS_SDL)
         .await
         .expect("store the source");
@@ -92,9 +99,7 @@ fn an_embedded_only_view_is_never_refreshed() {
 #[test]
 fn an_unknown_version_id_is_an_error_not_a_silent_success() {
     workers::block_on(async {
-        let db = db::DB::open(storage::backends::RegolithStore::in_memory().unwrap())
-            .await
-            .expect("open");
+        let db = open().await;
 
         let error = db
             .refresh_views(CollectionSelector {
@@ -131,9 +136,7 @@ fn a_name_precedes_an_unknown_version_id() {
 #[test]
 fn an_unknown_collection_id_is_an_error() {
     workers::block_on(async {
-        let db = db::DB::open(storage::backends::RegolithStore::in_memory().unwrap())
-            .await
-            .expect("open");
+        let db = open().await;
 
         let error = db
             .refresh_views(CollectionSelector {
@@ -151,9 +154,7 @@ fn an_unknown_collection_id_is_an_error() {
 #[test]
 fn get_inactive_is_allowed_when_no_inactive_view_is_selected() {
     workers::block_on(async {
-        let db = db::DB::open(storage::backends::RegolithStore::in_memory().unwrap())
-            .await
-            .expect("open");
+        let db = open().await;
 
         db.refresh_views(CollectionSelector {
             get_inactive: true,
@@ -195,4 +196,48 @@ fn refreshing_a_selected_inactive_view_is_refused() {
         );
     })
     .unwrap()
+}
+
+#[test]
+fn refresh_registration_failure_preserves_previous_action() {
+    workers::block_on(async {
+        let db = with_view("FirstView").await;
+        let context = defra_core::RequestContext::ambient();
+        db.create_view_collections_as(&context, vec![materialized("SecondView")], None, None)
+            .await
+            .unwrap();
+        let ids: Vec<_> = db
+            .get_collections_as(&context, &CollectionSelector::all())
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(is_refreshable_view)
+            .map(|view| view.collection_id)
+            .collect();
+        assert_eq!(ids.len(), 2);
+
+        // Try both claim orders so one refresh reaches the held claim second.
+        let refresh = db::Action::REFRESH_DATASTORE;
+        for (previous, busy) in [(&ids[0], &ids[1]), (&ids[1], &ids[0])] {
+            let action = db.register_action(previous, refresh).await.unwrap();
+            db.fail_action(action, "previous error").await.unwrap();
+            let held = db.register_action(busy, refresh).await.unwrap();
+
+            let error = db
+                .refresh_views(CollectionSelector::all())
+                .await
+                .unwrap_err();
+            assert!(matches!(error, db::Error::ActionInProgress { .. }));
+            let actions = db.list_actions().await.unwrap();
+            assert_eq!(actions.len(), 2);
+            let record = actions
+                .iter()
+                .find(|action| &action.collection_id == previous)
+                .unwrap();
+            assert_eq!(record.status, db::ActionStatus::ERRORED);
+            assert_eq!(record.reason, "previous error");
+            db.complete_action(held).await.unwrap();
+        }
+    })
+    .unwrap();
 }

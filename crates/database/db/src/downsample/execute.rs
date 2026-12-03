@@ -4,11 +4,13 @@ use super::parse::*;
 use super::types::*;
 use crate::block::builder::decode_priority_varint;
 use crate::error::{Error, Result};
+use crate::txn::{DbTxn, LentTxn};
 use chrono::Utc;
 use defra_core::RequestContext;
 use document::{DocID, Document, NormalValue};
 use query::fetcher::CommitsQueryOptions;
 use query::mutator::{DocMutator, MutationBatchController};
+use query::prepared::PreparedInputMemo;
 use query::runner::DocFetcher;
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use schema::CollectionVersion;
@@ -17,12 +19,32 @@ use std::sync::Arc;
 use storage::corekv::{IterOptions, Store};
 use storage::keys::headstore::HeadstoreDocKey;
 
+#[derive(Clone)]
+pub(crate) struct BootstrapInputs {
+    pub(crate) memo: PreparedInputMemo,
+    through: chrono::DateTime<chrono::FixedOffset>,
+}
+
+impl BootstrapInputs {
+    pub(crate) fn new() -> Self {
+        Self {
+            memo: PreparedInputMemo::default(),
+            through: Utc::now().fixed_offset(),
+        }
+    }
+}
+
+type WindowAttempt<'attempt, S> = (&'attempt LentTxn<S>, &'attempt dyn DocMutator);
+
 impl<S: Store + 'static> crate::database::DB<S> {
     pub(super) async fn latest_doc_priority(&self, doc_id: &str) -> Result<u64> {
         let txn = self.new_txn(true).await?;
+        Self::latest_doc_priority_in(&txn, doc_id).await
+    }
+
+    async fn latest_doc_priority_in(txn: &DbTxn<S>, doc_id: &str) -> Result<u64> {
         let systemstore = txn.systemstore()?;
         let Some(doc_ref) = crate::docid::map::get_doc_ref(&systemstore, doc_id).await? else {
-            let _ = txn.discard();
             return Ok(0);
         };
 
@@ -40,7 +62,6 @@ impl<S: Store + 'static> crate::database::DB<S> {
         }
         iter.close().await.map_err(Error::Storage)?;
 
-        let _ = txn.discard();
         Ok(max_priority)
     }
 
@@ -91,6 +112,15 @@ impl<S: Store + 'static> crate::database::DB<S> {
         let Some(target_collection) = self.get_collection(target_name)? else {
             return Ok(None);
         };
+        Self::load_series_target(datastore, systemstore, &target_collection, series_doc_id).await
+    }
+
+    pub(super) async fn load_series_target(
+        datastore: &datastore::NamespaceView,
+        systemstore: &datastore::NamespaceView,
+        target_collection: &crate::Collection,
+        series_doc_id: &str,
+    ) -> Result<Option<Document>> {
         let Some(doc_id) = datastore
             .get(&target_collection.series_key(series_doc_id))
             .await
@@ -390,10 +420,7 @@ impl<S: Store + 'static> crate::database::DB<S> {
                 result => break result.map_err(Error::Query)?,
             }
         };
-        let id = written.as_str().ok_or_else(|| {
-            Error::Other("downsample window write returned no document ID".into())
-        })?;
-        Ok(DocID::from_string(id)?)
+        window_doc_id(written)
     }
 
     async fn process_source_doc_for_plan(
@@ -402,21 +429,39 @@ impl<S: Store + 'static> crate::database::DB<S> {
         plan: &DownsamplePlan,
         source_doc: &Document,
         complete_through: chrono::DateTime<chrono::FixedOffset>,
+        attempt: Option<WindowAttempt<'_, S>>,
     ) -> Result<()> {
         let Some(source_doc_id) = source_doc.id() else {
             return Ok(());
         };
         let source_doc_id = source_doc_id.to_string();
-        let latest_source_priority = self.latest_doc_priority(&source_doc_id).await?;
+        let txn = attempt.map(|(txn, _)| txn);
+        let latest_source_priority = match txn {
+            Some(txn) => Self::latest_doc_priority_in(txn, &source_doc_id).await?,
+            None => self.latest_doc_priority(&source_doc_id).await?,
+        };
         if latest_source_priority == 0 {
             return Ok(());
         }
 
         let series_doc_id = self.series_doc_id(source_doc)?;
 
-        let current_target = self
-            .find_downsample_target(&plan.target.name, &series_doc_id)
-            .await?;
+        let current_target = match txn {
+            Some(txn) => {
+                let (target, datastore, systemstore) =
+                    crate::collection::loader::get_collection_with_lazy_load(
+                        txn,
+                        &plan.target.name,
+                    )
+                    .await
+                    .map_err(Error::Query)?;
+                Self::load_series_target(&datastore, &systemstore, &target, &series_doc_id).await?
+            }
+            None => {
+                self.find_downsample_target(&plan.target.name, &series_doc_id)
+                    .await?
+            }
+        };
         let mut target_doc_id = current_target.as_ref().and_then(|doc| doc.id().cloned());
         let processed_height = current_target
             .as_ref()
@@ -433,16 +478,25 @@ impl<S: Store + 'static> crate::database::DB<S> {
             return Ok(());
         }
 
-        let fetcher = crate::LensedAutoCommitFetcher::new(self.clone());
-        let commits = fetcher
-            .get_commits(&CommitsQueryOptions {
-                doc_id: Some(source_doc_id.clone()),
-                height_start: Some(processed_height + 1),
-                height_end: Some(latest_source_priority + 1),
-                ..Default::default()
-            })
-            .await
-            .map_err(Error::Query)?;
+        let options = CommitsQueryOptions {
+            doc_id: Some(source_doc_id.clone()),
+            height_start: Some(processed_height + 1),
+            height_end: Some(latest_source_priority + 1),
+            ..Default::default()
+        };
+        let commits = match txn {
+            Some(txn) => {
+                crate::read::doc::DbDocFetcher::lent(txn)
+                    .get_commits(&options)
+                    .await
+            }
+            None => {
+                crate::LensedAutoCommitFetcher::new(self.clone())
+                    .get_commits(&options)
+                    .await
+            }
+        }
+        .map_err(Error::Query)?;
 
         let samples = self.build_source_samples(plan, commits)?;
         if samples.is_empty() {
@@ -466,8 +520,20 @@ impl<S: Store + 'static> crate::database::DB<S> {
         }
 
         for aggregate in windows {
-            let persisted_id = self
-                .persist_window_update_as(
+            let persisted_id = if let Some((_, mutator)) = attempt {
+                let window = WindowWrite {
+                    db: self.clone(),
+                    context: context.clone(),
+                    plan: plan.clone(),
+                    source_doc: source_doc.clone(),
+                    series_doc_id: series_doc_id.clone(),
+                    target: target_doc_id,
+                    aggregate,
+                    created: Arc::new(AtomicBool::new(false)),
+                };
+                window_doc_id(window.write(mutator).await.map_err(Error::Query)?)?
+            } else {
+                self.persist_window_update_as(
                     context,
                     plan,
                     source_doc,
@@ -475,7 +541,8 @@ impl<S: Store + 'static> crate::database::DB<S> {
                     target_doc_id.as_ref(),
                     &aggregate,
                 )
-                .await?;
+                .await?
+            };
             target_doc_id = Some(persisted_id);
         }
 
@@ -489,10 +556,64 @@ impl<S: Store + 'static> crate::database::DB<S> {
     ) -> Result<()> {
         let now = Utc::now().fixed_offset();
         for source_doc in self.load_source_documents(&plan.source).await? {
-            self.process_source_doc_for_plan(context, plan, &source_doc, now)
+            self.process_source_doc_for_plan(context, plan, &source_doc, now, None)
                 .await?;
         }
         Ok(())
+    }
+
+    pub(crate) async fn bootstrap_downsamples_with_txn(
+        self: &Arc<Self>,
+        txn: &LentTxn<S>,
+        context: &RequestContext,
+        created: &[CollectionVersion],
+        inputs: &BootstrapInputs,
+    ) -> Result<()> {
+        let versions = self.get_all_collection_versions_with_txn(txn).await?;
+        let lookup = |name: &str| {
+            Ok(versions
+                .iter()
+                .find(|col| col.is_active && col.name == name)
+                .cloned())
+        };
+        let fetcher = crate::read::doc::DbDocFetcher::lent(txn);
+        let mutator =
+            crate::write::doc::DbDocMutator::lent_with_broadcaster(self.clone(), txn, None)
+                .with_prepared_inputs_value(inputs.memo.clone());
+        let mut first_miss = None;
+        for target in created {
+            if target.downsample_interval.is_none() {
+                continue;
+            }
+            let plan = Self::build_downsample_plan_with(target, &lookup)?;
+            for source in fetcher
+                .get_all(&plan.source.name)
+                .await
+                .map_err(Error::Query)?
+            {
+                if let Err(error) = self
+                    .process_source_doc_for_plan(
+                        context,
+                        &plan,
+                        &source,
+                        inputs.through,
+                        Some((txn, &mutator)),
+                    )
+                    .await
+                {
+                    match error {
+                        Error::Query(query::error::QueryError::NeedsInput(request)) => {
+                            first_miss.get_or_insert(request);
+                        }
+                        error => return Err(error),
+                    }
+                }
+            }
+        }
+        match first_miss {
+            Some(request) => Err(Error::Query(query::error::QueryError::NeedsInput(request))),
+            None => Ok(()),
+        }
     }
 
     /// [`Self::bootstrap_downsamples_as`] in [`RequestContext::ambient`].
@@ -564,12 +685,19 @@ impl<S: Store + 'static> crate::database::DB<S> {
         let context = RequestContext::default();
         let now = Utc::now().fixed_offset();
         for plan in plans {
-            self.process_source_doc_for_plan(&context, &plan, &source_doc, now)
+            self.process_source_doc_for_plan(&context, &plan, &source_doc, now, None)
                 .await?;
         }
 
         Ok(())
     }
+}
+
+fn window_doc_id(written: serde_json::Value) -> Result<DocID> {
+    let id = written
+        .as_str()
+        .ok_or_else(|| Error::Other("downsample window write returned no document ID".into()))?;
+    Ok(DocID::from_string(id)?)
 }
 
 /// One window persisted by one engine attempt: the target's current state

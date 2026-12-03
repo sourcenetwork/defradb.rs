@@ -8,7 +8,9 @@ use std::sync::Arc;
 use db::{CollectionSelector, DbTransactionRegistry, DB};
 use defra_core::RequestContext;
 use query::txn::TransactionRegistry;
+use query::{mutator::DocMutator, DocFetcher};
 use storage::corekv::Key;
+use storage::keys::datastore::ViewCacheKey;
 use storage::keys::systemstore::CollectionNameKey;
 use storage::RegolithStore;
 
@@ -30,28 +32,24 @@ fn an_add_view_that_fails_part_way_leaves_nothing_in_the_transaction() {
             }));
         let db = Arc::new(DB::new(store).unwrap());
         let context = RequestContext::default();
+        db.add_collection(&context, "type Source { name: String }")
+            .await
+            .unwrap();
         let registry = DbTransactionRegistry::new(Arc::clone(&db));
         let handle = registry.begin_as(&context, false).await.unwrap();
-        let collections = query::parse_sdl_with_known_collections(
-            "type First { name: String } type Second { name: String }",
-            Default::default(),
-        )
-        .unwrap();
-
         armed.store(true, Ordering::SeqCst);
         let added = registry
-            .add_view_in_txn(
-                &context,
-                handle.as_str(),
-                collections,
+            .add_view(
+                &context.with_txn(Some(handle.as_str().parse().unwrap())),
+                "Source { name }",
+                "type First { name: String } type Second { name: String }",
                 None,
-                None,
-                Vec::new(),
-                Vec::new(),
+                Default::default(),
             )
             .await;
         armed.store(false, Ordering::SeqCst);
-        assert!(added.is_err(), "the refused name key fails the add");
+        let error = added.expect_err("the refused name key fails the add");
+        assert!(error.to_string().contains("name key refused"));
 
         registry.commit(&handle).await.unwrap();
         let left: Vec<_> = db
@@ -59,6 +57,7 @@ fn an_add_view_that_fails_part_way_leaves_nothing_in_the_transaction() {
             .await
             .unwrap()
             .into_iter()
+            .filter(|version| version.query.is_some())
             .map(|version| version.name)
             .collect();
         assert!(
@@ -67,6 +66,112 @@ fn an_add_view_that_fails_part_way_leaves_nothing_in_the_transaction() {
         );
     })
     .unwrap();
+}
+
+#[test]
+fn a_failed_cache_write_restores_every_view_and_can_be_retried() {
+    workers::block_on(async {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let writes = calls.clone();
+        let cache_prefix = ViewCacheKey::view_cache_prefix();
+        let store = FailingWriteStore::in_memory(Arc::new(move |key, value| {
+            let is_cache = key.strip_prefix(b"d").is_some_and(|key| key.starts_with(&cache_prefix));
+            if value.is_some() && is_cache && writes.load(Ordering::SeqCst) != 0
+                && writes.fetch_sub(1, Ordering::SeqCst) == 1
+            {
+                return Err(storage::Error::Other("cache write refused".into()));
+            }
+            Ok(())
+        }));
+        let db = Arc::new(DB::new(store).unwrap());
+        let context = RequestContext::ambient();
+        let registry = DbTransactionRegistry::new(db.clone());
+        let schema = db.add_collection(&context, "type Source { name: String }").await.unwrap().remove(0);
+        let mutator = db::AutoCommitMutator::new(db.clone());
+        let mut first = document::Document::new(schema.clone());
+        first.set("name", document::NormalValue::String("first".into())).unwrap();
+        mutator.create_as(&context, "Source", first).await.unwrap();
+        for explicit in [false, true] {
+            let handle = if explicit { Some(registry.begin_as(&context, false).await.unwrap()) } else { None };
+            let request = context.clone().with_txn(handle.as_ref().map(|id| id.as_str().parse().unwrap()));
+            if let Some(handle) = &handle {
+                registry.add_collection(&request, handle.as_str(), "type Kept { name: String }").await.unwrap();
+            }
+            calls.store(1, Ordering::SeqCst);
+            let error = registry.add_view(
+                &request,
+                "Source { name }",
+                "type Unbuilt @materialized(if: true) { name: String }",
+                None,
+                Default::default(),
+            ).await.unwrap_err();
+            assert!(error.to_string().starts_with("refresh materialized views error:"));
+            assert!(error.to_string().contains("cache write refused"));
+            let actions = db.list_actions().await.unwrap();
+            assert_eq!(actions.len(), 1);
+            assert_eq!(actions[0].action, db::Action::REFRESH_DATASTORE);
+            assert_eq!(actions[0].status, db::ActionStatus::ERRORED);
+            assert!(actions[0].reason.contains("cache write refused"));
+            if let Some(handle) = handle {
+                registry.commit(&handle).await.unwrap();
+                assert!(db.get_collection("Kept").unwrap().is_some());
+            }
+            assert!(db.get_collection("Unbuilt").unwrap().is_none());
+        }
+        let views = registry.add_view(
+            &context, "Source { name }",
+            "type First @materialized(if: true) { name: String } type Second @materialized(if: true) { name: String }",
+            None, Default::default(),
+        ).await.unwrap();
+        let mut second = document::Document::new(schema.clone());
+        second.set("name", document::NormalValue::String("second".into())).unwrap();
+        mutator.create_as(&context, "Source", second).await.unwrap();
+
+        for explicit in [false, true] {
+            calls.store(3, Ordering::SeqCst);
+            let result = if explicit {
+                let txn = registry.begin_as(&context, false).await.unwrap();
+                let result = registry.refresh_views_in_txn(&context, txn.as_str(), CollectionSelector::all()).await;
+                registry.commit(&txn).await.unwrap();
+                result
+            } else {
+                db.refresh_views(CollectionSelector::all()).await
+            };
+            assert!(result.unwrap_err().to_string().contains("cache write refused"));
+            let fetcher = db::DbDocFetcher::new(db.new_txn(true).await.unwrap());
+            for view in &views {
+                let rows = fetcher.get_view_cache_items(view.root_id).await.unwrap();
+                assert_eq!(rows.len(), 1);
+                assert_eq!(serde_json::from_slice::<serde_json::Value>(&rows[0]).unwrap()["name"], "first");
+            }
+        }
+
+        db.refresh_views(CollectionSelector::all()).await.unwrap();
+        let fetcher = db::DbDocFetcher::new(db.new_txn(true).await.unwrap());
+        for view in &views {
+            assert_eq!(fetcher.get_view_cache_items(view.root_id).await.unwrap().len(), 2);
+        }
+
+        let mut third = document::Document::new(schema.clone());
+        third.set("name", document::NormalValue::String("third".into())).unwrap();
+        mutator.create_as(&context, "Source", third).await.unwrap();
+        let stale = registry.begin_as(&context, false).await.unwrap();
+        registry.refresh_views_in_txn(&context, stale.as_str(), CollectionSelector::all()).await.unwrap();
+        let outside = db::DbDocFetcher::new(db.new_txn(true).await.unwrap());
+        for view in &views {
+            assert_eq!(outside.get_view_cache_items(view.root_id).await.unwrap().len(), 2);
+        }
+        let mut fourth = document::Document::new(schema);
+        fourth.set("name", document::NormalValue::String("fourth".into())).unwrap();
+        mutator.create_as(&context, "Source", fourth).await.unwrap();
+        db.refresh_views(CollectionSelector::all()).await.unwrap();
+        let conflict = registry.commit(&stale).await.unwrap_err();
+        assert!(conflict.to_string().contains("transaction conflict"), "{conflict}");
+        let fetcher = db::DbDocFetcher::new(db.new_txn(true).await.unwrap());
+        for view in &views {
+            assert_eq!(fetcher.get_view_cache_items(view.root_id).await.unwrap().len(), 4);
+        }
+    }).unwrap();
 }
 
 #[test]
@@ -108,6 +213,68 @@ fn a_refresh_in_a_read_only_transaction_is_refused() {
         assert!(
             refreshed.is_err(),
             "a read-only transaction may not ask for the rebuild's writes"
+        );
+    })
+    .unwrap();
+}
+
+/// An explicit refresh's source reads are validated: a source document
+/// deleted outside the transaction before it commits makes the commit
+/// conflict instead of writing the deleted document's row, even when the
+/// refresh that follows the delete finds no row to remove.
+#[test]
+fn a_source_delete_before_commit_conflicts_an_explicit_refresh() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        let context = RequestContext::ambient();
+        let registry = DbTransactionRegistry::new(db.clone());
+        let schema = db
+            .add_collection(&context, "type Source { name: String }")
+            .await
+            .unwrap()
+            .remove(0);
+        let view = registry
+            .add_view(
+                &context,
+                "Source { name }",
+                "type Cached @materialized(if: true) { name: String }",
+                None,
+                Default::default(),
+            )
+            .await
+            .unwrap()
+            .remove(0);
+        // Created after the view was built, so the cache range holds no row
+        // until a refresh writes one.
+        let mutator = db::AutoCommitMutator::new(db.clone());
+        let mut only = document::Document::new(schema);
+        only.set("name", document::NormalValue::String("only".into()))
+            .unwrap();
+        let created = mutator.create_as(&context, "Source", only).await.unwrap();
+
+        let stale = registry.begin_as(&context, false).await.unwrap();
+        registry
+            .refresh_views_in_txn(&context, stale.as_str(), CollectionSelector::all())
+            .await
+            .unwrap();
+        mutator
+            .delete_as(&context, "Source", &created.doc_id)
+            .await
+            .unwrap();
+        db.refresh_views(CollectionSelector::all()).await.unwrap();
+        let conflict = registry.commit(&stale).await.unwrap_err();
+        assert!(
+            conflict.to_string().contains("transaction conflict"),
+            "{conflict}"
+        );
+        let fetcher = db::DbDocFetcher::new(db.new_txn(true).await.unwrap());
+        assert!(
+            fetcher
+                .get_view_cache_items(view.root_id)
+                .await
+                .unwrap()
+                .is_empty(),
+            "the deleted document's row came back"
         );
     })
     .unwrap();

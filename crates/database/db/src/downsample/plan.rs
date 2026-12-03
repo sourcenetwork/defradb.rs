@@ -5,6 +5,8 @@ use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
 use schema::{CollectionVersion, ScalarKind};
 use storage::corekv::Store;
 
+type CollectionLookup<'catalog> = dyn Fn(&str) -> Result<Option<CollectionVersion>> + 'catalog;
+
 impl<S: Store> crate::database::DB<S> {
     pub(super) fn downsample_depth(
         &self,
@@ -38,7 +40,11 @@ impl<S: Store> crate::database::DB<S> {
         Ok(depth)
     }
 
-    fn validate_downsample_cycle(&self, target_name: &str, source_name: &str) -> Result<()> {
+    fn validate_downsample_cycle(
+        target_name: &str,
+        source_name: &str,
+        lookup: &CollectionLookup<'_>,
+    ) -> Result<()> {
         let mut seen = RapidHashSet::new();
         let mut current_name = source_name.to_string();
 
@@ -50,10 +56,10 @@ impl<S: Store> crate::database::DB<S> {
                 )));
             }
 
-            let Some(collection) = self.get_collection(&current_name)? else {
+            let Some(collection) = lookup(&current_name)? else {
                 break;
             };
-            let Some(query_source) = &collection.schema().downsample_source else {
+            let Some(query_source) = &collection.downsample_source else {
                 break;
             };
 
@@ -66,6 +72,17 @@ impl<S: Store> crate::database::DB<S> {
     pub(super) fn build_downsample_plan(
         &self,
         target: &CollectionVersion,
+    ) -> Result<DownsamplePlan> {
+        Self::build_downsample_plan_with(target, &|name| {
+            Ok(self
+                .get_collection(name)?
+                .map(|collection| collection.schema().clone()))
+        })
+    }
+
+    pub(super) fn build_downsample_plan_with(
+        target: &CollectionVersion,
+        lookup: &CollectionLookup<'_>,
     ) -> Result<DownsamplePlan> {
         let interval_raw = target.downsample_interval.clone().ok_or_else(|| {
             Error::Other(format!(
@@ -93,12 +110,10 @@ impl<S: Store> crate::database::DB<S> {
             ))
         })?;
         let parsed_source = parse_downsample_source_query(query_source)?;
-        self.validate_downsample_cycle(&target.name, &parsed_source.collection_name)?;
+        Self::validate_downsample_cycle(&target.name, &parsed_source.collection_name, lookup)?;
 
-        let source_collection = self
-            .get_collection(&parsed_source.collection_name)?
+        let source = lookup(&parsed_source.collection_name)?
             .ok_or_else(|| Error::CollectionNotFound(parsed_source.collection_name.clone()))?;
-        let source = source_collection.schema().clone();
 
         if !parsed_source.selected_fields.contains(time_field.as_str()) {
             return Err(Error::Other(format!(
@@ -297,6 +312,52 @@ impl<S: Store> crate::database::DB<S> {
             .is_empty())
     }
 
+    /// [`Self::is_downsample_source`], counting the downsamples in `staged`,
+    /// which the writing transaction created.
+    pub(crate) fn is_downsample_source_with(
+        &self,
+        source: &crate::Collection,
+        staged: &[crate::Collection],
+    ) -> Result<bool> {
+        Ok(self.is_downsample_source(source.name())?
+            || !self.staged_downsample_plans(source, staged)?.is_empty())
+    }
+
+    /// The plans of the downsamples in `staged` that read `source`. `staged`
+    /// holds collections the writing transaction created, so a source is
+    /// looked up among them and `source` before the committed catalog.
+    pub(super) fn staged_downsample_plans(
+        &self,
+        source: &crate::Collection,
+        staged: &[crate::Collection],
+    ) -> Result<Vec<DownsamplePlan>> {
+        let lookup = |name: &str| -> Result<Option<CollectionVersion>> {
+            if let Some(target) = staged.iter().find(|target| target.name() == name) {
+                return Ok(Some(target.schema().clone()));
+            }
+            if source.name() == name {
+                return Ok(Some(source.schema().clone()));
+            }
+            Ok(self
+                .get_collection(name)?
+                .map(|collection| collection.schema().clone()))
+        };
+        let mut plans = Vec::new();
+        for target in staged {
+            let reads = target
+                .schema()
+                .downsample_source
+                .as_ref()
+                .map(parse_downsample_source_query)
+                .transpose()?
+                .is_some_and(|parsed| parsed.collection_name == source.name());
+            if reads {
+                plans.push(Self::build_downsample_plan_with(target.schema(), &lookup)?);
+            }
+        }
+        Ok(plans)
+    }
+
     pub(super) fn downsample_plans(
         &self,
         names_filter: Option<&RapidHashSet<String>>,
@@ -330,6 +391,32 @@ impl<S: Store> crate::database::DB<S> {
 
     pub fn validate_downsample_collection(&self, collection: &CollectionVersion) -> Result<()> {
         let _ = self.build_downsample_plan(collection)?;
+        Ok(())
+    }
+
+    pub(crate) async fn validate_downsamples_with_txn(
+        &self,
+        txn: &crate::txn::DbTxn<S>,
+        collections: &[CollectionVersion],
+    ) -> Result<()> {
+        if collections
+            .iter()
+            .all(|col| col.downsample_interval.is_none())
+        {
+            return Ok(());
+        }
+        let versions = self.get_all_collection_versions_with_txn(txn).await?;
+        for collection in collections {
+            if collection.downsample_interval.is_some() {
+                Self::build_downsample_plan_with(collection, &|name| {
+                    Ok(versions
+                        .iter()
+                        .find(|col| col.is_active && col.name == name)
+                        .cloned())
+                })
+                .map_err(|error| Error::InvalidViewDownsample(Box::new(error)))?;
+            }
+        }
         Ok(())
     }
 

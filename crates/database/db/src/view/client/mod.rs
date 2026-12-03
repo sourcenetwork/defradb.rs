@@ -21,9 +21,8 @@ where
 {
     /// Go's `AddView`: the views `target_sdl` defines over the one source
     /// `source_query` selects, read through lens `transform` when it names
-    /// one. In the transaction `context` carries if it carries one. Once the
-    /// views commit, the materialized ones are built and the downsamples
-    /// bootstrapped, before this returns.
+    /// one. The definitions, caches and bootstrap windows are written in
+    /// the same transaction, using the one in `context` when supplied.
     pub async fn add_view(
         &self,
         context: &RequestContext,
@@ -60,13 +59,6 @@ where
         }
         schema::definition_validation::validate_no_chunk_in_view(&collections)
             .map_err(|e| ViewError::Create(crate::Error::Other(e)))?;
-        for collection in collections
-            .iter()
-            .filter(|c| c.downsample_interval.is_some())
-        {
-            db.validate_downsample_collection(collection)
-                .map_err(ViewError::InvalidDownsample)?;
-        }
         // As for a collection, a node with no policy lookup checks no `@policy`.
         let policies = collections
             .iter()
@@ -83,47 +75,9 @@ where
             .transpose()
             .map_err(ViewError::InvalidIdentity)?;
 
-        let materialized: Vec<String> = collections
-            .iter()
-            .filter(|c| crate::is_refreshable_view(c))
-            .map(|c| c.name.clone())
-            .collect();
-        let downsample: Vec<String> = collections
-            .iter()
-            .filter(|c| c.downsample_interval.is_some())
-            .map(|c| c.name.clone())
-            .collect();
-        let document_acp = db.document_acp().cloned();
-
-        if let Some(txn) = &txn {
-            return self
-                .add_view_in_txn(
-                    context,
-                    txn,
-                    collections,
-                    document_acp,
-                    creator,
-                    materialized,
-                    downsample,
-                )
-                .await
-                .map_err(ViewError::create);
-        }
-        let created = db
-            .create_view_collections_as(context, collections, document_acp, creator)
+        self.add_view_collections(context, collections, creator)
             .await
-            .map_err(ViewError::create)?;
-        if !materialized.is_empty() {
-            db.refresh_views(crate::CollectionSelector::with_names(materialized))
-                .await
-                .map_err(ViewError::Refresh)?;
-        }
-        if !downsample.is_empty() {
-            db.bootstrap_downsamples_as(context, Some(&downsample))
-                .await
-                .map_err(ViewError::DownsampleBootstrap)?;
-        }
-        Ok(created)
+            .map_err(ViewError::create)
     }
 }
 
