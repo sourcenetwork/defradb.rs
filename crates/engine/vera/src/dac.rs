@@ -1073,9 +1073,11 @@ mod owed_journal;
 mod registration_batch;
 mod request_bound;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use owed_journal::MAX_OWED_REQUEST_BYTES;
 
-#[async_trait::async_trait]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl acp::PolicyLookup for VeraDocumentACP {
     async fn get_policy(&self, policy_id: &str) -> acp::Result<Option<acp::Policy>> {
         VeraDocumentACP::get_policy(self, policy_id)
@@ -1099,5 +1101,5 @@ where
 {
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

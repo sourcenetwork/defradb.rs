@@ -9,10 +9,7 @@ use vera_domain::{ConsensusPublicKey, NativeTx, ReceiptResponse, RECEIPT_RESPONS
 
 use super::transport::RpcTransport;
 
-#[cfg(not(target_arch = "wasm32"))]
 use net::http as http_client;
-#[cfg(target_arch = "wasm32")]
-use reqwest as http_client;
 
 pub struct VeraRsClient {
     transport: Arc<dyn RpcTransport>,
@@ -31,13 +28,7 @@ impl HttpTransport {
         request_timeout: Duration,
         edge: &edge::Edge,
     ) -> crate::Result<Self> {
-        #[cfg(not(target_arch = "wasm32"))]
         let http = http_client::Client::builder(edge.clone());
-        #[cfg(target_arch = "wasm32")]
-        let http = {
-            let _ = edge;
-            http_client::Client::builder()
-        };
         Ok(Self {
             url,
             http: http
