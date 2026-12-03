@@ -93,7 +93,7 @@ where
         limit: usize,
     ) -> query::error::Result<Option<Vec<query::fetcher::IndexEntryValues>>> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
         let index_manager = IndexManager::from_indexes(
             collection.resolved_root_id(),
             collection.schema(),

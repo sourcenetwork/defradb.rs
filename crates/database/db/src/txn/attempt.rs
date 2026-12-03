@@ -31,7 +31,7 @@ where
 impl<S, F, T, E> RetryAttemptFn for DbAttempt<S, F, E>
 where
     S: Store + 'static,
-    F: MaybeSend + DbAttemptCallback<S, E, Value = T>,
+    F: MaybeSend + DbAttemptCallback<DbTxn<S>, E, Value = T>,
     T: Send + 'static,
     E: MaybeSend + 'static,
 {
@@ -60,7 +60,7 @@ where
 impl<S, F, T> RetryAttemptFn for DbAttemptWithTxn<S, F>
 where
     S: Store + 'static,
-    F: MaybeSend + DbAttemptCallback<LentTxn<S>, Value = T>,
+    F: MaybeSend + DbAttemptCallback<LentTxn<S>, Error, Value = T>,
     T: Send + 'static,
 {
     fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
@@ -94,7 +94,7 @@ where
     /// policy, and return what the attempt that committed returned.
     pub(crate) async fn transact_db<T, F>(self: &Arc<Self>, run: F) -> Result<T>
     where
-        F: MaybeSend + 'static + DbAttemptCallback<S, Error, Value = T>,
+        F: MaybeSend + 'static + DbAttemptCallback<DbTxn<S>, Error, Value = T>,
         T: Send + 'static,
     {
         self.transact_db_or_end(run).await
@@ -107,9 +107,7 @@ where
         run: F,
     ) -> std::result::Result<T, E>
     where
-        F: MaybeSend
-            + 'static
-            + for<'t> FnMut(&'t DbTxn<S>) -> MaybeBoxFuture<'t, std::result::Result<T, E>>,
+        F: MaybeSend + 'static + DbAttemptCallback<DbTxn<S>, E, Value = T>,
         T: Send + 'static,
         E: From<Error> + MaybeSend + 'static,
     {
@@ -137,7 +135,7 @@ where
     /// gone, so the engine can commit the attempt it read and wrote in.
     pub(crate) async fn transact_db_with_txn<T, F>(self: &Arc<Self>, run: F) -> Result<T>
     where
-        F: MaybeSend + 'static + DbAttemptCallback<LentTxn<S>, Value = T>,
+        F: MaybeSend + 'static + DbAttemptCallback<LentTxn<S>, Error, Value = T>,
         T: Send + 'static,
     {
         let attempt = DbAttemptWithTxn {
@@ -159,22 +157,21 @@ where
     }
 }
 
-pub(crate) trait DbAttemptCallback<S, E>:
+pub(crate) trait DbAttemptCallback<Txn, E>:
     for<'transaction> FnMut(
-        &'transaction DbTxn<S>,
-    ) -> MaybeBoxFuture<'transaction, std::result::Result<Self::Value, E>>
-where
-    S: Store + 'static,
+    &'transaction Txn,
+) -> MaybeBoxFuture<'transaction, std::result::Result<Self::Value, E>>
 {
     type Value: Send + 'static;
 }
 
-impl<Callback, S, Value, E> DbAttemptCallback<S, E> for Callback
+impl<Callback, Txn, Value, E> DbAttemptCallback<Txn, E> for Callback
 where
     Value: Send + 'static,
     Callback: for<'transaction> FnMut(
-            &'transaction DbTxn<S>,
-        ) -> MaybeBoxFuture<'transaction, std::result::Result<Value, E>>
+            &'transaction Txn,
+        )
+            -> MaybeBoxFuture<'transaction, std::result::Result<Value, E>>
         + ?Sized,
 {
     type Value = Value;

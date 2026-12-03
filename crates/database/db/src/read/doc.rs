@@ -652,7 +652,7 @@ where
         limit: usize,
     ) -> query::error::Result<Option<Vec<query::fetcher::IndexEntryValues>>> {
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
         crate::read::index_entries::entries_outside(
             &index_manager,
             &datastore,

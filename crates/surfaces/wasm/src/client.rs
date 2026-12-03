@@ -112,7 +112,8 @@ impl DefraClient {
     /// ```
     #[wasm_bindgen(js_name = addCollection)]
     pub async fn add_collection(&mut self, sdl: &str) -> crate::Result<JsValue> {
-        self.add_collection_impl(sdl, schema::IfExists::Refuse).await
+        self.add_collection_impl(sdl, schema::IfExists::Refuse)
+            .await
     }
 
     /// [`addCollection`](Self::add_collection), for a page that adds its
@@ -121,7 +122,8 @@ impl DefraClient {
     /// a different definition rejects.
     #[wasm_bindgen(js_name = addCollectionIfMissing)]
     pub async fn add_collection_if_missing(&mut self, sdl: &str) -> crate::Result<JsValue> {
-        self.add_collection_impl(sdl, schema::IfExists::KeepSame).await
+        self.add_collection_impl(sdl, schema::IfExists::KeepSame)
+            .await
     }
 
     /// Execute a GraphQL request, a query or a mutation, as Go's `execRequest`

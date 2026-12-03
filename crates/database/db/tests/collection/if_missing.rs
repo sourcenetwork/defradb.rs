@@ -101,7 +101,10 @@ fn a_different_definition_fails_and_changes_nothing() {
                 .await
                 .unwrap_err();
             assert!(
-                matches!(err, db::Error::AddCollection(AddCollectionError::DefinitionDiffers(_))),
+                matches!(
+                    err,
+                    db::Error::AddCollection(AddCollectionError::DefinitionDiffers(_))
+                ),
                 "{again}: {err:?}"
             );
             assert!(
