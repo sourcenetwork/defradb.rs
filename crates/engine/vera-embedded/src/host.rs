@@ -28,7 +28,7 @@ use std::time::Duration;
 use commonware_codec::Encode as _;
 use edge::Edge;
 use futures::future::{select, Either};
-use regolith::sync::Event;
+use regolith::sync::{Atom, Event};
 use vera_node::{EmbeddedConfig, EmbeddedNode, SoloGenesis, ThreadSetup};
 
 pub use device::HostDevice;
@@ -275,7 +275,12 @@ pub struct HostedNode {
     edge: Edge,
     threads: ThreadBudget,
     rpc_addr: Option<SocketAddr>,
-    consensus_addr: SocketAddr,
+    /// Where the first node bound its consensus listener, which a restart
+    /// binds again.
+    first_bound: SocketAddr,
+    /// Where the node in the slot bound it, recorded each time a start, a
+    /// switch or a restart leaves a node there.
+    bound: Atom<SocketAddr>,
     start_deadline: Duration,
     stop_deadline: Duration,
 }
@@ -320,7 +325,8 @@ impl HostedNode {
             consensus_key: hex::encode(node.consensus_key().encode()),
             chain_id: node.genesis().chain_id,
             rpc_addr: node.rpc_addr(),
-            consensus_addr: node.p2p_addr(),
+            first_bound: node.p2p_addr(),
+            bound: Atom::new(node.p2p_addr()),
             held: Arc::new(Held::new(node, config.device.clone())),
             stopping: Event::new(),
             edge: edge.clone(),
@@ -376,10 +382,12 @@ impl HostedNode {
     /// The address the node's consensus listener is bound to, with the port
     /// the system chose when [`HostConfig::listen`] asked for port 0: the
     /// address the account's other devices dial, unless
-    /// [`HostConfig::dialable`] announces another. A switch and a restart
-    /// bind it again, so it does not change while the host runs.
+    /// [`HostConfig::dialable`] announces another. It is the address of the
+    /// node a start, a switch or a restart last left in the slot: a switch
+    /// and a restart bind the first node's address again, so it does not
+    /// change while the host runs.
     pub fn consensus_addr(&self) -> SocketAddr {
-        self.consensus_addr
+        self.bound.load_clone()
     }
 
     /// The threads this node runs.
