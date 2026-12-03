@@ -16,9 +16,10 @@ use crate::block::builder::{
     compute_document_blocks_with_inputs, BuildError, ComputedBlocks, DocRef,
 };
 
-/// Documents per run at most: a few milliseconds of compute, so a run never
-/// holds a worker near its stuck limit.
-const RUN: usize = 32;
+/// Documents per run at most: stays under the 10ms worker stuck limit even with
+/// Ed25519 block signing enabled on a single core (32 signed 16-field documents
+/// exceed 10ms per poll in release builds; 16 stay ~6ms with zero long polls).
+const RUN: usize = 16;
 
 /// Documents every lane must be given before any run leaves this task: a run
 /// handed to a worker costs a wake and a hand-off each way. Measured on

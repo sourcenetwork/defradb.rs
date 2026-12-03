@@ -41,12 +41,15 @@ pub(super) async fn delete_prefix(store: &NamespaceView, prefix: Vec<u8>) -> Res
     let opts = IterOptions::new().with_prefix(prefix);
     let mut iter = store.iterator(opts).await.map_err(Error::Storage)?;
     let mut keys_to_delete = Vec::new();
+    let mut budget = workers::Budget::new(64);
     while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
         keys_to_delete.push(pair.key.to_vec());
+        budget.spend(1).await;
     }
     iter.close().await.map_err(Error::Storage)?;
     for key in keys_to_delete {
         store.delete(&key).await.map_err(Error::Storage)?;
+        budget.spend(1).await;
     }
     Ok(())
 }

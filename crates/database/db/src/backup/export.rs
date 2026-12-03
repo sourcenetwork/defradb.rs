@@ -106,15 +106,6 @@ where
     name_cid_pairs.sort_by(|a, b| a.1.cmp(&b.1));
     let collection_names: Vec<String> = name_cid_pairs.into_iter().map(|(n, _)| n).collect();
 
-    struct DocEntry {
-        doc_map: Map<String, JsonValue>,
-    }
-
-    struct CollectionData {
-        name: String,
-        docs: Vec<DocEntry>,
-    }
-
     let mut all_collections: Vec<CollectionData> = Vec::new();
 
     // Phase 1: Query all docs
@@ -180,20 +171,25 @@ where
             return Err(format!("query errors for '{}': {}", name, errs.join("; ")));
         }
 
-        let response_json = serde_json::to_value(&response.data)
-            .map_err(|e| format!("failed to serialize response: {}", e))?;
-
-        let docs = response_json
-            .get(name.as_str())
-            .and_then(|v| v.as_array())
-            .cloned()
+        let docs = response
+            .data
+            .and_then(|mut data| {
+                data.as_object_mut()
+                    .and_then(|obj| obj.remove(name.as_str()))
+            })
+            .and_then(|v| match v {
+                JsonValue::Array(arr) => Some(arr),
+                _ => None,
+            })
             .unwrap_or_default();
 
-        let mut doc_entries = Vec::new();
+        let mut doc_entries = Vec::with_capacity(docs.len());
+        let mut budget = workers::Budget::new(64);
         for doc in docs {
-            let mut doc_map = match doc.as_object() {
-                Some(m) => m.clone(),
-                None => continue,
+            budget.spend(1).await;
+            let mut doc_map = match doc {
+                JsonValue::Object(m) => m,
+                _ => continue,
             };
 
             // Transform relation fields: {author: {_docID: "..."}} → {_authorID: "..."}
@@ -245,36 +241,96 @@ where
         });
     }
 
-    // Phase 2: Build export output
-    let mut collection_json_parts: Vec<String> = Vec::new();
-    for col_data in all_collections {
-        let export_docs: Vec<JsonValue> = col_data
-            .docs
-            .into_iter()
-            .map(|entry| JsonValue::Object(entry.doc_map))
-            .collect();
-        let docs_json = serde_json::to_string(&export_docs)
-            .map_err(|e| format!("failed to serialize docs: {}", e))?;
-        collection_json_parts.push(format!("\"{}\":{}", col_data.name, docs_json));
-    }
-
-    let json_output = if pretty {
-        let mut pretty_parts: Vec<String> = Vec::new();
-        for part in &collection_json_parts {
-            let val: JsonValue = serde_json::from_str(&format!("{{{}}}", part))
-                .map_err(|e| format!("failed to parse for pretty print: {}", e))?;
-            let pretty_str = serde_json::to_string_pretty(&val)
-                .map_err(|e| format!("failed to pretty print: {}", e))?;
-            let inner = pretty_str.trim().strip_prefix('{').unwrap_or(&pretty_str);
-            let inner = inner.strip_suffix('}').unwrap_or(inner);
-            pretty_parts.push(inner.trim_end().to_string());
-        }
-        format!("{{\n{}\n}}", pretty_parts.join(",\n"))
-    } else {
-        format!("{{{}}}", collection_json_parts.join(","))
-    };
+    // Phase 2: Build export output directly into a single buffer to avoid
+    // intermediate per-collection strings and final whole-output copies.
+    let json_output = format_export_collections(all_collections, pretty).await?;
 
     Ok(json_output)
+}
+
+struct DocEntry {
+    doc_map: Map<String, JsonValue>,
+}
+
+struct CollectionData {
+    name: String,
+    docs: Vec<DocEntry>,
+}
+
+/// Serialize `all_collections` into the backup JSON string, yielding
+/// cooperatively across documents while matching the exact compact and pretty
+/// formatting of the backup format (for 0, 1, or many collections).
+async fn format_export_collections(
+    all_collections: Vec<CollectionData>,
+    pretty: bool,
+) -> Result<String, String> {
+    let mut out = Vec::new();
+    let mut doc_buf = Vec::new();
+    let mut budget = workers::Budget::new(64);
+
+    if pretty {
+        out.extend_from_slice(b"{\n");
+    } else {
+        out.push(b'{');
+    }
+
+    for (col_idx, col_data) in all_collections.into_iter().enumerate() {
+        if pretty {
+            if col_idx > 0 {
+                out.extend_from_slice(b",\n");
+            }
+            out.extend_from_slice(b"\n  ");
+            serde_json::to_writer(&mut out, &col_data.name)
+                .map_err(|e| format!("failed to serialize collection name: {}", e))?;
+            out.extend_from_slice(b": [");
+            if !col_data.docs.is_empty() {
+                out.push(b'\n');
+                for (index, entry) in col_data.docs.into_iter().enumerate() {
+                    budget.spend(1).await;
+                    if index > 0 {
+                        out.extend_from_slice(b",\n");
+                    }
+                    doc_buf.clear();
+                    serde_json::to_writer_pretty(&mut doc_buf, &JsonValue::Object(entry.doc_map))
+                        .map_err(|e| format!("failed to pretty print: {}", e))?;
+                    for (line_idx, line) in doc_buf.split(|&b| b == b'\n').enumerate() {
+                        if line_idx > 0 {
+                            out.push(b'\n');
+                        }
+                        out.extend_from_slice(b"    ");
+                        out.extend_from_slice(line);
+                    }
+                }
+                out.extend_from_slice(b"\n  ]");
+            } else {
+                out.push(b']');
+            }
+        } else {
+            if col_idx > 0 {
+                out.push(b',');
+            }
+            serde_json::to_writer(&mut out, &col_data.name)
+                .map_err(|e| format!("failed to serialize collection name: {}", e))?;
+            out.extend_from_slice(b":[");
+            for (index, entry) in col_data.docs.into_iter().enumerate() {
+                budget.spend(1).await;
+                if index > 0 {
+                    out.push(b',');
+                }
+                serde_json::to_writer(&mut out, &JsonValue::Object(entry.doc_map))
+                    .map_err(|e| format!("failed to serialize docs: {}", e))?;
+            }
+            out.push(b']');
+        }
+    }
+
+    if pretty {
+        out.extend_from_slice(b"\n}");
+    } else {
+        out.push(b'}');
+    }
+
+    String::from_utf8(out).map_err(|e| format!("export JSON is not valid UTF-8: {}", e))
 }
 
 /// `names` with the chunk collection of every chunked field they hold, so a
@@ -335,17 +391,21 @@ async fn chunk_vectors(
         let errs: Vec<String> = response.errors.iter().map(|e| e.message.clone()).collect();
         return Err(format!("query errors for '{}': {}", name, errs.join("; ")));
     }
-    let response_json = serde_json::to_value(&response.data)
-        .map_err(|e| format!("failed to serialize response: {}", e))?;
     let mut seen = rapidhash::RapidHashSet::default();
     let mut docs = Vec::new();
-    for doc in response_json
-        .get(name)
-        .and_then(JsonValue::as_array)
+    let mut budget = workers::Budget::new(64);
+    for doc in response
+        .data
+        .and_then(|mut data| data.as_object_mut().and_then(|obj| obj.remove(name)))
+        .and_then(|v| match v {
+            JsonValue::Array(arr) => Some(arr),
+            _ => None,
+        })
         .into_iter()
         .flatten()
     {
-        let Some(mut doc_map) = doc.as_object().cloned() else {
+        budget.spend(1).await;
+        let JsonValue::Object(mut doc_map) = doc else {
             continue;
         };
         doc_map.retain(|_, v| !v.is_null());
@@ -378,4 +438,123 @@ async fn chunk_vectors(
         )
     });
     Ok(docs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn doc(fields: JsonValue) -> DocEntry {
+        let JsonValue::Object(doc_map) = fields else {
+            panic!("expected object");
+        };
+        DocEntry { doc_map }
+    }
+
+    #[test]
+    fn format_export_matches_exact_compact_and_pretty_bytes() {
+        workers::block_on(async {
+            // 0 collections
+            assert_eq!(
+                format_export_collections(vec![], false).await.unwrap(),
+                "{}"
+            );
+            assert_eq!(
+                format_export_collections(vec![], true).await.unwrap(),
+                "{\n\n}"
+            );
+
+            // 1 empty collection
+            assert_eq!(
+                format_export_collections(
+                    vec![CollectionData {
+                        name: "Alpha".into(),
+                        docs: vec![],
+                    }],
+                    false,
+                )
+                .await
+                .unwrap(),
+                r#"{"Alpha":[]}"#
+            );
+            assert_eq!(
+                format_export_collections(
+                    vec![CollectionData {
+                        name: "Alpha".into(),
+                        docs: vec![],
+                    }],
+                    true,
+                )
+                .await
+                .unwrap(),
+                "{\n\n  \"Alpha\": []\n}"
+            );
+
+            // 1 populated collection
+            assert_eq!(
+                format_export_collections(
+                    vec![CollectionData {
+                        name: "Alpha".into(),
+                        docs: vec![doc(json!({ "_docID": "bae-1", "name": "a" }))],
+                    }],
+                    false,
+                )
+                .await
+                .unwrap(),
+                r#"{"Alpha":[{"_docID":"bae-1","name":"a"}]}"#
+            );
+            assert_eq!(
+                format_export_collections(
+                    vec![CollectionData {
+                        name: "Alpha".into(),
+                        docs: vec![doc(json!({ "_docID": "bae-1", "name": "a" }))],
+                    }],
+                    true,
+                )
+                .await
+                .unwrap(),
+                "{\n\n  \"Alpha\": [\n    {\n      \"_docID\": \"bae-1\",\n      \"name\": \"a\"\n    }\n  ]\n}"
+            );
+
+            // 2 collections (one populated, one empty)
+            assert_eq!(
+                format_export_collections(
+                    vec![
+                        CollectionData {
+                            name: "Alpha".into(),
+                            docs: vec![doc(json!({ "_docID": "bae-1" }))],
+                        },
+                        CollectionData {
+                            name: "Beta".into(),
+                            docs: vec![],
+                        },
+                    ],
+                    false,
+                )
+                .await
+                .unwrap(),
+                r#"{"Alpha":[{"_docID":"bae-1"}],"Beta":[]}"#
+            );
+            assert_eq!(
+                format_export_collections(
+                    vec![
+                        CollectionData {
+                            name: "Alpha".into(),
+                            docs: vec![doc(json!({ "_docID": "bae-1" }))],
+                        },
+                        CollectionData {
+                            name: "Beta".into(),
+                            docs: vec![],
+                        },
+                    ],
+                    true,
+                )
+                .await
+                .unwrap(),
+                "{\n\n  \"Alpha\": [\n    {\n      \"_docID\": \"bae-1\"\n    }\n  ],\n\n  \"Beta\": []\n}"
+            );
+        })
+        .unwrap()
+    }
 }

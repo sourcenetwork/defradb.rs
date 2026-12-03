@@ -104,6 +104,8 @@ pub struct ScanNode {
     /// Number of fields per document (for fieldFetches calculation)
     #[allow(dead_code)]
     fields_per_doc: usize,
+    /// Cooperative yield budget across filtered scan iterations.
+    budget: workers::Budget,
 }
 
 impl ScanNode {
@@ -145,6 +147,7 @@ impl ScanNode {
             docs_provided: false,
             exec_info: ExecInfo::default(),
             fields_per_doc,
+            budget: workers::Budget::new(64),
         }
     }
 
@@ -631,6 +634,7 @@ impl PlanNode for ScanNode {
             if self.position >= self.docs.len() {
                 return Ok(false);
             }
+            self.budget.spend(1).await;
 
             let doc = &self.docs[self.position];
             self.position += 1;

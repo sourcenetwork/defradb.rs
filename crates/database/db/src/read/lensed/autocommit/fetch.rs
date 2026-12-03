@@ -69,12 +69,14 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
         );
 
         let mut processed_docs = Vec::with_capacity(docs.len());
+        let mut budget = workers::Budget::new(64);
         for doc in docs {
             let processed = self
                 .process_document(doc, &collection, has_migrations, &preloaded_history)
                 .await?
                 .document;
             processed_docs.push(processed);
+            budget.spend(1).await;
         }
 
         if !processed_docs.is_empty() {
@@ -128,12 +130,14 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
         })?;
         let docs_with_status = read_result?;
         let mut processed_docs = Vec::with_capacity(docs_with_status.len());
+        let mut budget = workers::Budget::new(64);
         for (doc, is_deleted) in docs_with_status {
             let processed = self
                 .process_document(doc, &collection, has_migrations, &preloaded_history)
                 .await?
                 .document;
             processed_docs.push((processed, is_deleted));
+            budget.spend(1).await;
         }
 
         Ok(processed_docs)
@@ -167,8 +171,10 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
         let read_result: query::error::Result<(Vec<Document>, Vec<String>)> = async {
             let mut docs = Vec::new();
             let mut missing_ids = Vec::new();
+            let mut budget = workers::Budget::new(64);
 
             for id_str in doc_ids {
+                budget.spend(1).await;
                 let doc_id = match document::DocID::from_string(id_str) {
                     Ok(id) => id,
                     Err(_) => {
@@ -202,12 +208,14 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
         })?;
         let (docs, missing_ids) = read_result?;
         let mut processed_docs = Vec::with_capacity(docs.len());
+        let mut budget = workers::Budget::new(64);
         for doc in docs {
             let processed = self
                 .process_document(doc, &collection, has_migrations, &preloaded_history)
                 .await?
                 .document;
             processed_docs.push(processed);
+            budget.spend(1).await;
         }
 
         Ok(FetchByIdsResult::partial(processed_docs, missing_ids))
