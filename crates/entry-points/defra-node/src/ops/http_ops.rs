@@ -48,7 +48,9 @@ impl HttpNodeOps {
         if context.identity() == requestor.map(identity::Did::as_str) {
             Ok(context)
         } else {
-            Err(HttpError::BadRequest("request identity mismatch".to_owned()))
+            Err(HttpError::BadRequest(
+                "request identity mismatch".to_owned(),
+            ))
         }
     }
 }
@@ -495,7 +497,11 @@ impl BlockOperations for HttpNodeOps {
             "ed25519" => crypto::KeyType::Ed25519,
             "secp256k1" => crypto::KeyType::Secp256k1,
             "secp256r1" => crypto::KeyType::Secp256r1,
-            other => return Err(HttpError::BadRequest(format!("unsupported key type: {other}"))),
+            other => {
+                return Err(HttpError::BadRequest(format!(
+                    "unsupported key type: {other}"
+                )))
+            }
         };
         self.ops
             .verify_block_signature(&self.context(), cid, public_key, key_type)

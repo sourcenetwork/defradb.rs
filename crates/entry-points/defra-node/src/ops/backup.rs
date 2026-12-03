@@ -89,8 +89,10 @@ impl NodeOps {
     #[cfg(feature = "http")]
     pub(crate) async fn print_dump(&self) -> Result<Vec<String>> {
         let database = self.database.clone();
-        self.on_pool(move || async move { database.print_dump().await.map_err(crate::Error::Backup) })
-            .await
+        self.on_pool(
+            move || async move { database.print_dump().await.map_err(crate::Error::Backup) },
+        )
+        .await
     }
 
     /// [`crate::Node::print_dump`] for `context`'s caller, checked before the

@@ -278,8 +278,7 @@ where
 
 pub(super) trait EachEdgeCallback: FnMut(NodeId, Cow<'_, [u8]>) {}
 
-impl<CallbackImplementation> EachEdgeCallback for CallbackImplementation
-where
-    CallbackImplementation: FnMut(NodeId, Cow<'_, [u8]>) + ?Sized,
+impl<CallbackImplementation> EachEdgeCallback for CallbackImplementation where
+    CallbackImplementation: FnMut(NodeId, Cow<'_, [u8]>) + ?Sized
 {
 }

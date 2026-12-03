@@ -126,7 +126,12 @@ impl CliRun for ListActions {
             }
             action.list(state, || {
                 state
-                    .defra_client_as_harness(action.common.node(), None, identity, &["action", "list"])
+                    .defra_client_as_harness(
+                        action.common.node(),
+                        None,
+                        identity,
+                        &["action", "list"],
+                    )
                     .map(|actions| json!({ "actions": actions }))
                     .map_err(Failure::operation)
             })

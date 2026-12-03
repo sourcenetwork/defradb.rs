@@ -45,14 +45,10 @@ where
                     source,
                 })?;
 
-            while let Some(kv) = iter
-                .next()
-                .await
-                .map_err(|source| BackupError::Dump {
-                    action: "iteration error",
-                    source,
-                })?
-            {
+            while let Some(kv) = iter.next().await.map_err(|source| BackupError::Dump {
+                action: "iteration error",
+                source,
+            })? {
                 let key_display = String::from_utf8_lossy(&kv.key);
                 lines.push(format!(
                     "[{:?}] {} ({} bytes)",
@@ -62,12 +58,10 @@ where
                 ));
             }
 
-            iter.close()
-                .await
-                .map_err(|source| BackupError::Dump {
-                    action: "close error",
-                    source,
-                })?;
+            iter.close().await.map_err(|source| BackupError::Dump {
+                action: "close error",
+                source,
+            })?;
         }
 
         Ok(lines)

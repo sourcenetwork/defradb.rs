@@ -123,10 +123,14 @@ where
             .owners()
             .ok()
             .and_then(|owners| owners.outcome(id, &self.caller(context)));
-        error.with_commit_outcome(match retained {
-            Some(crate::txn::owner::Outcome::Aborted) => defra_core::CommitOutcome::NotCommitted,
-            _ => defra_core::CommitOutcome::Indeterminate,
-        }).into()
+        error
+            .with_commit_outcome(match retained {
+                Some(crate::txn::owner::Outcome::Aborted) => {
+                    defra_core::CommitOutcome::NotCommitted
+                }
+                _ => defra_core::CommitOutcome::Indeterminate,
+            })
+            .into()
     }
 }
 
@@ -886,16 +890,16 @@ fn commit_error(handle: &str, error: crate::error::Error) -> query::QueryError {
         TransactionError::conflict(message)
     } else {
         match crate::error::transaction_error(error) {
-            query::QueryError::Transaction(TransactionError::Storage(storage::Error::Io(cause))) => {
-                TransactionError::Storage(storage::Error::Io(
-                    cause
-                        .before_commit()
-                        .with_context(format!("commit error for transaction '{handle}'")),
-                ))
-            }
-            query::QueryError::Transaction(indeterminate @ TransactionError::Storage(
-                storage::Error::CommitIndeterminate(_),
-            )) => indeterminate,
+            query::QueryError::Transaction(TransactionError::Storage(storage::Error::Io(
+                cause,
+            ))) => TransactionError::Storage(storage::Error::Io(
+                cause
+                    .before_commit()
+                    .with_context(format!("commit error for transaction '{handle}'")),
+            )),
+            query::QueryError::Transaction(
+                indeterminate @ TransactionError::Storage(storage::Error::CommitIndeterminate(_)),
+            ) => indeterminate,
             _ => TransactionError::commit_refused(message),
         }
     }

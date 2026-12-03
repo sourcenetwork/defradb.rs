@@ -326,7 +326,8 @@ impl IndexType {
             IndexType::Simple(idx) => Ok(idx.scan_prefix_validated(txn, prefix_values).await?),
             _ => Err(storage::corekv::Error::Other(
                 "a validated prefix scan needs an ordered, non-unique index".to_string(),
-            ).into()),
+            )
+            .into()),
         }
     }
 

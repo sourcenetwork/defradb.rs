@@ -476,7 +476,6 @@ fn decode_shared(pq: &ProductQuantizer, code: &[u8]) -> Arc<[f32]> {
     vector
 }
 
-
 trait SnapshotPendingCallback: FnMut(NodeId, &[u8]) {}
 
 impl<CallbackImplementation> SnapshotPendingCallback for CallbackImplementation where

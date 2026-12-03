@@ -31,10 +31,10 @@ impl CollectionOperations for BoundCollectionOperations {
     }
 
     async fn add_collection(&self, _sdl: &str) -> defra_http::Result<Vec<CollectionVersion>> {
-        Err(CollectionRefusal::from(
-            self.0.clone().unwrap_or_else(|| "anonymous".to_string()),
+        Err(
+            CollectionRefusal::from(self.0.clone().unwrap_or_else(|| "anonymous".to_string()))
+                .into(),
         )
-        .into())
     }
 }
 
