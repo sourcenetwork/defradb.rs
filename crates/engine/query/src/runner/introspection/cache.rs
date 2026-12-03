@@ -9,7 +9,9 @@
 //! schema changes that no committed epoch describes. Its build is kept with
 //! the exact collections it was built from, and served again only for an
 //! equal list: the schema is a function of that list alone, so a reuse is
-//! the build it saves.
+//! the build it saves. A provider that stamps its view (`view_stamp`) also
+//! keeps the build under the stamp it read before listing, and an equal
+//! stamp serves it without listing or loading a collection.
 //!
 //! Identity is not part of the key because introspection takes no identity
 //! and its output is not ACP-filtered. If that changes, identity must join
@@ -21,15 +23,22 @@ use async_graphql::dynamic::Schema;
 use kovan::Atom;
 use schema::CollectionVersion;
 
-/// A schema and the collections it was built from, in build order.
-type ViewBuild = Arc<(Vec<Arc<CollectionVersion>>, Schema)>;
+use crate::collection_provider::ViewStamp;
+
+/// A schema, the collections it was built from, in build order, and the
+/// stamp of the view they were listed from, when it is still that view's.
+struct ViewBuild {
+    stamp: Option<ViewStamp>,
+    collections: Vec<Arc<CollectionVersion>>,
+    schema: Schema,
+}
 
 /// One built schema keyed by the epoch it was built for, and one keyed by
 /// the collections it was built from.
 pub(crate) struct IntrospectionSchemaCache {
     enabled: bool,
     head: Atom<Option<(u64, Schema)>>,
-    view: Atom<Option<ViewBuild>>,
+    view: Atom<Option<Arc<ViewBuild>>>,
     #[cfg(test)]
     builds: std::sync::atomic::AtomicU64,
 }
@@ -66,17 +75,37 @@ impl IntrospectionSchemaCache {
         });
     }
 
-    /// The schema built from exactly `collections`, in this order.
-    pub(crate) fn view_get(&self, collections: &[Arc<CollectionVersion>]) -> Option<Schema> {
+    /// The schema kept for the view stamped `stamp`.
+    pub(crate) fn view_stamped(&self, stamp: ViewStamp) -> Option<Schema> {
         self.view.peek(|view| match view {
-            Some(build) if build.0.as_slice() == collections => Some(build.1.clone()),
+            Some(build) if build.stamp == Some(stamp) => Some(build.schema.clone()),
             _ => None,
         })
     }
 
-    /// Keeps `schema`, built from `collections`, in place of the last one.
-    pub(crate) fn view_put(&self, collections: Vec<Arc<CollectionVersion>>, schema: Schema) {
-        self.view.store(Some(Arc::new((collections, schema))));
+    /// The schema built from exactly `collections`, in this order.
+    pub(crate) fn view_get(&self, collections: &[Arc<CollectionVersion>]) -> Option<Schema> {
+        self.view.peek(|view| match view {
+            Some(build) if build.collections.as_slice() == collections => {
+                Some(build.schema.clone())
+            }
+            _ => None,
+        })
+    }
+
+    /// Keeps `schema`, built from `collections`, which were listed from the
+    /// view stamped `stamp`, in place of the last one.
+    pub(crate) fn view_put(
+        &self,
+        stamp: Option<ViewStamp>,
+        collections: Vec<Arc<CollectionVersion>>,
+        schema: Schema,
+    ) {
+        self.view.store(Some(Arc::new(ViewBuild {
+            stamp,
+            collections,
+            schema,
+        })));
     }
 
     pub(crate) fn note_build(&self) {

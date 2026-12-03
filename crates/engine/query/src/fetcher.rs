@@ -743,7 +743,7 @@ pub struct CommitsQueryOptions {
 /// Provides collection schemas on-demand.
 ///
 /// This trait abstracts collection resolution, allowing the QueryRunner to
-pub use crate::collection_provider::{CollectionProvider, StaticCollectionProvider};
+pub use crate::collection_provider::{CollectionProvider, StaticCollectionProvider, ViewStamp};
 
 #[cfg(test)]
 mod tests {
