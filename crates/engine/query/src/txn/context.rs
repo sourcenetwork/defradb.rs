@@ -123,6 +123,15 @@ impl AcpRegistrationProjection {
         policy_id: &str,
         resource_name: &str,
         doc_id: &str,
+    ) -> crate::Result<Option<acp::PendingRegistration>> {
+        Ok(self.owed_registration_acp(policy_id, resource_name, doc_id).await?)
+    }
+
+    async fn owed_registration_acp(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
     ) -> AcpResult<Option<acp::PendingRegistration>> {
         let Some(pending) = &self.pending else {
             return Ok(None);
@@ -148,11 +157,8 @@ impl AcpRegistrationProjection {
         resource_name: &str,
         doc_id: &str,
     ) -> AcpResult<Option<Did>> {
-        let Some(pending) = &self.pending else {
-            return Ok(None);
-        };
-        Ok(pending
-            .get(policy_id, resource_name, doc_id)
+        Ok(self
+            .owed_registration_acp(policy_id, resource_name, doc_id)
             .await?
             .map(|owed| owed.creator))
     }
@@ -207,7 +213,7 @@ async fn owed_reader(
 ) -> AcpResult<Option<Option<Did>>> {
     match projection {
         Some(projection) if !acp.supports_transactions() => Ok(projection
-            .owed_registration(policy_id, resource_name, doc_id)
+            .owed_registration_acp(policy_id, resource_name, doc_id)
             .await?
             .map(|owed| (!owed.hidden()).then_some(owed.creator))),
         _ => Ok(None),

@@ -196,7 +196,10 @@ where
         let txn = self.take()?;
         if let Err(changed) = txn.observed_owners().confirm(confirmations) {
             txn.force_discard()?;
-            return Err(changed.into());
+            return Err(match changed {
+                query::QueryError::OwnerChanged(source) => source.into(),
+                error => error.into(),
+            });
         }
         txn.force_commit().await
     }
