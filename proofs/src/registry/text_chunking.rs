@@ -208,7 +208,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Text chunking",
-        name: "INV_Checked / INV_Bounded / INV_TiesReached / INV_WholeExclusion (fixed trace)",
+        name: "INV_Checked / INV_Bounded / INV_TiesReached / INV_WholeExclusion / INV_NoReread (fixed trace)",
         axis: Tla,
         anchor: "crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::run, ChunkSearch::exclude_found; crates/engine/query/src/plan/chunk_similarity/best.rs passed_kth",
         model_ref: "MC_ChunkCandidateScope_Green.cfg / MC_ChunkCandidateScope_Green_CutShort.cfg / MC_ChunkCandidateScope_Red_ReadFound.cfg / MC_ChunkCandidateScope_Red_AcceptInvalid.cfg / MC_ChunkCandidateScope_Red_StopAtK.cfg / MC_ChunkCandidateScope_Red_PartialScope.cfg",
