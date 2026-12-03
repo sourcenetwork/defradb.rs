@@ -22,10 +22,9 @@ impl DelegationSigner for Named {
         DelegationAlgorithm::Es256k
     }
 
-    fn sign<'a>(&'a self, _: &'a [u8]) -> MaybeBoxFuture<'a, Result<Vec<u8>, SignerError>> {
-        Box::pin(std::future::ready(Err(SignerError::Failed(
-            "this signer holds no key".into(),
-        ))))
+    fn sign<'a>(&'a self, _: &'a [u8]) -> MaybeBoxFuture<'a, crate::Result<Vec<u8>>> {
+        let error = SignerError::Failed("this signer holds no key".into());
+        Box::pin(std::future::ready(Err(error.into())))
     }
 }
 
@@ -115,7 +114,7 @@ fn a_signer_must_name_a_secp256k1_key() {
         (off_curve, "its key is not a secp256k1 point"),
     ] {
         let refused = actor_key(&Named(did)).expect_err("not a secp256k1 key");
-        assert!(matches!(refused, SignerError::Did { .. }));
+        assert!(matches!(refused, crate::Error::Signer(SignerError::Did { .. })));
         let said = refused.to_string();
         assert!(said.starts_with(&format!(
             "{did} does not name a key an ES256K delegation is signed with"

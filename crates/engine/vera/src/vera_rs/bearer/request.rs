@@ -97,7 +97,7 @@ mod tests {
         binding: &RequestBinding,
         lifetime_secs: u64,
         now: u64,
-    ) -> Result<String, BearerError> {
+    ) -> vera_delegation::Result<String> {
         request_delegation_at(
             signer,
             audience,
@@ -278,7 +278,7 @@ mod tests {
         };
         assert!(matches!(
             RequestBinding::for_command(&unknown, &command, [5; 24]),
-            Err(BearerError::NoGenesisIdentity)
+            Err(vera_delegation::Error::Bearer(BearerError::NoGenesisIdentity))
         ));
         let unparsable = PolicyCommand {
             policy_id: "not a policy",
@@ -286,7 +286,7 @@ mod tests {
         };
         assert!(matches!(
             RequestBinding::for_command(&audience(), &unparsable, [5; 24]),
-            Err(BearerError::Command(_))
+            Err(vera_delegation::Error::Bearer(BearerError::Command(_)))
         ));
     }
 
@@ -298,7 +298,7 @@ mod tests {
         for lifetime in [0, longest_secs + 1, DEFAULT_OPERATION_LEAD] {
             assert!(matches!(
                 issue_request_at(&signer, &audience(), &binding(1), lifetime, NOW).await,
-                Err(BearerError::RequestLifetime)
+                Err(vera_delegation::Error::Bearer(BearerError::RequestLifetime))
             ));
         }
         let longest = issue_request_at(&signer, &audience(), &binding(1), longest_secs, NOW)
@@ -320,7 +320,7 @@ mod tests {
         ] {
             assert!(matches!(
                 issue_request_at(&signer, &audience(), &unbound, 60, NOW).await,
-                Err(BearerError::Claims(_))
+                Err(vera_delegation::Error::Bearer(BearerError::Claims(_)))
             ));
         }
     }

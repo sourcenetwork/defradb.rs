@@ -13,8 +13,8 @@ pub struct Secp256k1Signer {
 
 impl Secp256k1Signer {
     /// A signer for the 32-byte private key `private_key`.
-    pub fn from_slice(private_key: &[u8]) -> Result<Self, SignerError> {
-        let key = SigningKey::from_slice(private_key)?;
+    pub fn from_slice(private_key: &[u8]) -> crate::Result<Self> {
+        let key = SigningKey::from_slice(private_key).map_err(SignerError::from)?;
         let did = bearer::did_from_key(key.verifying_key(), false);
         Ok(Self { key, did })
     }
@@ -38,7 +38,7 @@ impl DelegationSigner for Secp256k1Signer {
     fn sign<'request>(
         &'request self,
         signing_input: &'request [u8],
-    ) -> MaybeBoxFuture<'request, Result<Vec<u8>, SignerError>> {
+    ) -> MaybeBoxFuture<'request, crate::Result<Vec<u8>>> {
         let digest = Sha256::digest(signing_input);
         let (signature, _) = self.key.sign_prehash_recoverable(digest.as_ref());
         Box::pin(std::future::ready(Ok(signature.to_bytes().to_vec())))
