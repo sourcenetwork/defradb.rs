@@ -47,7 +47,7 @@ where
                 requests.request_reindex(collection_id);
             })))
             .await
-            .map_err(Error::Storage)
+            .map_err(Error::from)
     }
 
     pub(crate) async fn take_reindex_turns(

@@ -125,10 +125,10 @@ pub trait VectorNodeStore: MaybeSendSync {
     /// Visits entries until `visit` asks to stop.
     async fn iterate_aux_while<F>(&self, kind: u8, key_prefix: &[u8], mut visit: F) -> Result<()>
     where
-        F: FnMut(&[u8], &[u8]) -> Result<ControlFlow<()>> + MaybeSend,
+        F: IterateAuxWhileCallback + MaybeSend,
     {
         let mut stopped = false;
-        self.iterate_aux(kind, key_prefix, |key, value| {
+        self.iterate_aux(kind, key_prefix, |key: &[u8], value: &[u8]| {
             if !stopped && visit(key, value)?.is_break() {
                 stopped = true;
             }
@@ -186,6 +186,13 @@ pub trait IterateAuxCallback: FnMut(&[u8], &[u8]) -> Result<()> {}
 
 impl<CallbackImplementation> IterateAuxCallback for CallbackImplementation where
     CallbackImplementation: FnMut(&[u8], &[u8]) -> Result<()> + ?Sized
+{
+}
+
+pub trait IterateAuxWhileCallback: FnMut(&[u8], &[u8]) -> Result<ControlFlow<()>> {}
+
+impl<CallbackImplementation> IterateAuxWhileCallback for CallbackImplementation where
+    CallbackImplementation: FnMut(&[u8], &[u8]) -> Result<ControlFlow<()>> + ?Sized
 {
 }
 

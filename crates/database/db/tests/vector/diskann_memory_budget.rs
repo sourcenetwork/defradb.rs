@@ -230,7 +230,7 @@ fn a_reload_stops_reading_codes_when_the_budget_is_full() {
         let mut id = 0;
         index
             .store()
-            .iterate_aux_while(codec::CODE, b"", |_key, code| {
+            .iterate_aux_while(codec::CODE, b"", |_key: &[u8], code: &[u8]| {
                 id += 1;
                 reload.insert(NodeId(id), code, None)
             })
