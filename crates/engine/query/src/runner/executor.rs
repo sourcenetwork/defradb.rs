@@ -598,6 +598,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         let mut cached_gql_hit: Option<std::sync::Arc<crate::sagax_bridge::CachedGraphQlEntry>> =
             None;
         let parsed = if prepared.is_none()
+            && request.operation_name.is_none()
             && request.variables.is_none()
             && request.parsed.is_none()
             && !request.checks_filter_shapes()
@@ -726,6 +727,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         }
 
         let cacheable_gql = prepared.is_none()
+            && request.operation_name.is_none()
             && request.variables.is_none()
             && request.parsed.is_none()
             && !request.checks_filter_shapes();
@@ -801,7 +803,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                                                             lowered: std::sync::Arc::new(lowered),
                                                         },
                                                     );
-                                                    sagax.graphql_cache.insert(request.query.clone(), entry);
+                                                    sagax.insert_graphql_cache(request.query.clone(), entry);
                                                 }
                                             }
                                         }

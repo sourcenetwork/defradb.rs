@@ -5,12 +5,12 @@ pub mod exec;
 pub mod lower;
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use kovan_map::HopscotchMap;
-use kovan_queue::seg_queue::SegQueue;
 use rapidhash::fast::RandomState;
+use regolith::sync::ArrayQueue;
 use sagax::{
     ArtifactOrigin, CacheConfig, Catalog, CollectionId, CollectionSchema, Dialect, Digest32,
     EngineBuilder, FieldEncoding, FieldId, FieldSchema, LayoutEncoding, LayoutField, LayoutId,
@@ -27,6 +27,21 @@ use crate::error::{QueryError, Result};
 /// per-collection `sagax` engine so compiled plan artifacts and [`PlanKey`]s
 /// are portable across peers sharing the same [`CollectionVersion`].
 pub(crate) const SAGAX_COLLECTION_ID: CollectionId = CollectionId(1);
+
+/// Maximum buffered PINC plan events kept in memory awaiting drain.
+pub const MAX_PINC_EVENT_QUEUE_ITEMS: usize = 64;
+
+/// Maximum buffered PINC plan event payload bytes kept in memory awaiting drain.
+pub const MAX_PINC_EVENT_QUEUE_BYTES: usize = 256 * 1024;
+
+/// Maximum cached parameterless GraphQL query entries in [`SagaxRuntime`].
+pub const MAX_GRAPHQL_CACHE_ENTRIES: usize = 512;
+
+/// Maximum estimated byte footprint of [`SagaxRuntime::graphql_cache`].
+pub const MAX_GRAPHQL_CACHE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Maximum cached prepared plans per [`CollectionEngine`].
+pub const MAX_PREPARED_CACHE_ENTRIES: usize = 512;
 
 /// Configuration knobs for [`SagaxRuntime`].
 #[derive(Clone, Debug)]
@@ -59,18 +74,34 @@ pub struct PincDisseminationStats {
     pub compiled_count: u64,
     pub loaded_count: u64,
     pub imported_count: u64,
+    pub dropped_events: u64,
 }
 
 type PlanEventHook = Arc<dyn Fn(PlanEvent) + Send + Sync>;
 
+fn plan_event_bytes(event: &PlanEvent) -> usize {
+    std::mem::size_of::<PlanEvent>()
+        + event.artifact.plan_bytes.len()
+        + event.artifact.bytecode_bytes.as_ref().map_or(0, Vec::len)
+}
+
+fn sub_saturating(counter: &AtomicUsize, delta: usize) {
+    let _ = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+        Some(cur.saturating_sub(delta))
+    });
+}
+
 /// Thread-safe, lock-free PINC plan dissemination bridge capturing `sagax`
-/// background compilation events and providing portable artifact export/import.
+/// background compilation events with a strictly bounded buffer and providing
+/// portable artifact export/import.
 pub struct PincPlanDisseminator {
-    events: SegQueue<PlanEvent>,
+    events: ArrayQueue<PlanEvent>,
+    event_bytes: AtomicUsize,
     lowered_count: AtomicU64,
     compiled_count: AtomicU64,
     loaded_count: AtomicU64,
     imported_count: AtomicU64,
+    dropped_events: AtomicU64,
     hook: HopscotchMap<u8, PlanEventHook, RandomState>,
 }
 
@@ -84,11 +115,13 @@ impl PincPlanDisseminator {
     /// Create an empty disseminator with no initial hook.
     pub fn new() -> Self {
         Self {
-            events: SegQueue::new(),
+            events: ArrayQueue::new(MAX_PINC_EVENT_QUEUE_ITEMS),
+            event_bytes: AtomicUsize::new(0),
             lowered_count: AtomicU64::new(0),
             compiled_count: AtomicU64::new(0),
             loaded_count: AtomicU64::new(0),
             imported_count: AtomicU64::new(0),
+            dropped_events: AtomicU64::new(0),
             hook: HopscotchMap::with_hasher(RandomState::default()),
         }
     }
@@ -103,9 +136,15 @@ impl PincPlanDisseminator {
     pub fn drain_events(&self) -> Vec<PlanEvent> {
         let mut drained = Vec::new();
         while let Some(ev) = self.events.pop() {
+            sub_saturating(&self.event_bytes, plan_event_bytes(&ev));
             drained.push(ev);
         }
         drained
+    }
+
+    /// Current estimated buffered bytes in the pending event queue.
+    pub fn buffered_bytes(&self) -> usize {
+        self.event_bytes.load(Ordering::Relaxed)
     }
 
     /// Read cumulative lifecycle counters.
@@ -115,7 +154,40 @@ impl PincPlanDisseminator {
             compiled_count: self.compiled_count.load(Ordering::Relaxed),
             loaded_count: self.loaded_count.load(Ordering::Relaxed),
             imported_count: self.imported_count.load(Ordering::Relaxed),
+            dropped_events: self.dropped_events.load(Ordering::Relaxed),
         }
+    }
+
+    fn push_bounded(&self, mut event: PlanEvent) {
+        let ev_bytes = plan_event_bytes(&event);
+        if ev_bytes > MAX_PINC_EVENT_QUEUE_BYTES {
+            self.dropped_events.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        for _ in 0..MAX_PINC_EVENT_QUEUE_ITEMS {
+            while self.event_bytes.load(Ordering::Relaxed).saturating_add(ev_bytes)
+                > MAX_PINC_EVENT_QUEUE_BYTES
+            {
+                let Some(old) = self.events.pop() else {
+                    break;
+                };
+                sub_saturating(&self.event_bytes, plan_event_bytes(&old));
+                self.dropped_events.fetch_add(1, Ordering::Relaxed);
+            }
+            self.event_bytes.fetch_add(ev_bytes, Ordering::Relaxed);
+            match self.events.push(event) {
+                Ok(()) => return,
+                Err(returned) => {
+                    sub_saturating(&self.event_bytes, ev_bytes);
+                    event = returned;
+                    if let Some(old) = self.events.pop() {
+                        sub_saturating(&self.event_bytes, plan_event_bytes(&old));
+                        self.dropped_events.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+        }
+        self.dropped_events.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -142,7 +214,7 @@ impl PlanDisseminationCallback for PincPlanDisseminator {
         if let Some(hook) = self.hook.get(&0) {
             hook(event.clone());
         }
-        self.events.push(event);
+        self.push_bounded(event);
     }
 }
 
@@ -158,6 +230,7 @@ pub struct CollectionEngine {
     pub(crate) field_ids: rapidhash::RapidHashMap<String, FieldId>,
     /// Lock-free prepared plan cache keyed by canonical `plan_bytes`.
     pub(crate) prepared_cache: HopscotchMap<Vec<u8>, Arc<PreparedPlan>, RandomState>,
+    prepared_cache_entries: AtomicUsize,
 }
 
 impl CollectionEngine {
@@ -245,6 +318,7 @@ impl CollectionEngine {
             fields,
             field_ids,
             prepared_cache: HopscotchMap::with_hasher(RandomState::default()),
+            prepared_cache_entries: AtomicUsize::new(0),
         })
     }
 
@@ -275,7 +349,12 @@ impl CollectionEngine {
         }
         let prep = with_thread_workspace(|ws| self.engine.prepare(ws, plan_bytes))?;
         let arc = Arc::new(prep);
-        self.prepared_cache.insert(plan_bytes.to_vec(), arc.clone());
+        if self.prepared_cache_entries.load(Ordering::Relaxed) < MAX_PREPARED_CACHE_ENTRIES {
+            let prev = self.prepared_cache.insert(plan_bytes.to_vec(), arc.clone());
+            if prev.is_none() {
+                self.prepared_cache_entries.fetch_add(1, Ordering::Relaxed);
+            }
+        }
         Ok(arc)
     }
 
@@ -312,6 +391,8 @@ pub struct SagaxRuntime {
     disseminator: Arc<PincPlanDisseminator>,
     engines: HopscotchMap<String, Arc<CollectionEngine>, RandomState>,
     pub(crate) graphql_cache: HopscotchMap<String, Arc<CachedGraphQlEntry>, RandomState>,
+    graphql_cache_entries: AtomicUsize,
+    graphql_cache_bytes: AtomicUsize,
 }
 
 static NEXT_RUNTIME_ID: AtomicU64 = AtomicU64::new(1);
@@ -331,7 +412,44 @@ impl SagaxRuntime {
             disseminator: Arc::new(PincPlanDisseminator::new()),
             engines: HopscotchMap::with_hasher(RandomState::default()),
             graphql_cache: HopscotchMap::with_hasher(RandomState::default()),
+            graphql_cache_entries: AtomicUsize::new(0),
+            graphql_cache_bytes: AtomicUsize::new(0),
         }
+    }
+
+    /// Insert a cached parameterless GraphQL entry if within bounded count and byte limits.
+    pub(crate) fn insert_graphql_cache(
+        &self,
+        query_text: String,
+        entry: Arc<CachedGraphQlEntry>,
+    ) -> bool {
+        if self.graphql_cache.get(&query_text).is_some() {
+            return true;
+        }
+        let entry_bytes = std::mem::size_of::<CachedGraphQlEntry>()
+            + query_text.len()
+            + entry.version_id.len()
+            + entry.collection_name.len()
+            + entry.output_key.len()
+            + entry.lowered.plan_bytes.len();
+        if self.graphql_cache_entries.load(Ordering::Relaxed) >= MAX_GRAPHQL_CACHE_ENTRIES {
+            return false;
+        }
+        if self
+            .graphql_cache_bytes
+            .load(Ordering::Relaxed)
+            .saturating_add(entry_bytes)
+            > MAX_GRAPHQL_CACHE_BYTES
+        {
+            return false;
+        }
+        let prev = self.graphql_cache.insert(query_text, entry);
+        if prev.is_none() {
+            self.graphql_cache_entries.fetch_add(1, Ordering::Relaxed);
+            self.graphql_cache_bytes
+                .fetch_add(entry_bytes, Ordering::Relaxed);
+        }
+        true
     }
 
     /// Return the runtime configuration.

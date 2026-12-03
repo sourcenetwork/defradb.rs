@@ -405,3 +405,163 @@ proptest! {
         }).unwrap()?;
     }
 }
+
+#[test]
+fn sagax_show_deleted_preserves_live_and_deleted_flags() {
+    workers::block_on(async {
+        let (db, version, mutator, ids) = setup_users(12, false, false).await;
+        for id in ids.iter().step_by(3) {
+            mutator.delete("User", id).await.unwrap();
+        }
+
+        let volcano = QueryRunner::new(db::AutoCommitFetcher::new(db.clone()), vec![version.clone()]);
+        let sagax =
+            QueryRunner::new(db::AutoCommitFetcher::new(db), vec![version]).with_default_sagax();
+
+        for q in [
+            "query { User { name _deleted } }",
+            "query { User(showDeleted: true) { name _deleted } }",
+            "query { User(showDeleted: true) { _docID name _deleted } }",
+            "query { User(showDeleted: true, order: [{name: ASC}]) { _deleted name age } }",
+        ] {
+            let v = canonicalize_unordered(&run_json(&volcano, q).await);
+            let s = canonicalize_unordered(&run_json(&sagax, q).await);
+            assert_eq!(v, s, "showDeleted mismatch for {q}");
+        }
+
+        // Explicitly confirm live records stay `_deleted: false` even without `_docID`.
+        let sagax_only = run_json(&sagax, "query { User(showDeleted: true) { name _deleted } }").await;
+        let rows = sagax_only["User"].as_array().unwrap();
+        assert_eq!(rows.len(), 12);
+        let deleted_count = rows.iter().filter(|r| r["_deleted"] == true).count();
+        let live_count = rows.iter().filter(|r| r["_deleted"] == false).count();
+        assert_eq!(deleted_count, 4);
+        assert_eq!(live_count, 8);
+    })
+    .unwrap();
+}
+
+#[test]
+fn sagax_streaming_multi_page_collection_and_index() {
+    workers::block_on(async {
+        // Exceed RAW_PAGE_MAX_DOCS (256) to force multi-page streaming + worker yields.
+        let count = 320;
+
+        // 1. Unindexed multi-page streaming (collection scan + filter + sort/limit + late _docID)
+        let (db_flat, ver_flat, _, _) = setup_users(count, false, true).await;
+        let v_flat = QueryRunner::new(
+            db::AutoCommitFetcher::new(db_flat.clone()),
+            vec![ver_flat.clone()],
+        );
+        let s_flat = QueryRunner::new(db::AutoCommitFetcher::new(db_flat), vec![ver_flat])
+            .with_default_sagax();
+
+        for q in [
+            "query { User { _docID name age } }",
+            "query { User(filter: {age: {_gt: 50}}) { name age score } }",
+            "query { User(order: [{name: DESC}], limit: 15, offset: 5) { _docID name } }",
+            "query { User(groupBy: [city]) { city cnt: COUNT(GROUP: {}) } }",
+        ] {
+            assert_eq!(
+                canonicalize_unordered(&run_json(&v_flat, q).await),
+                canonicalize_unordered(&run_json(&s_flat, q).await),
+                "multi-page flat parity mismatch for {q}"
+            );
+        }
+
+        // 2. Indexed multi-page streaming + early limit cutoff
+        let (db_idx, ver_idx, _, _) = setup_users(count, true, true).await;
+        let v_idx =
+            QueryRunner::new(db::AutoCommitFetcher::new(db_idx.clone()), vec![ver_idx.clone()]);
+        let s_idx = QueryRunner::new(db::AutoCommitFetcher::new(db_idx), vec![ver_idx])
+            .with_default_sagax();
+
+        for q in [
+            r#"query { User(filter: {city: {_eq: "city-2"}}) { _docID name city } }"#,
+            "query { User(filter: {age: {_gte: 30}}, order: [{age: ASC}, {name: ASC}], limit: 270) { _docID name age } }",
+            "query { User(order: [{age: DESC}], limit: 12) { _docID name age } }",
+        ] {
+            assert_eq!(
+                run_json(&v_idx, q).await,
+                run_json(&s_idx, q).await,
+                "multi-page indexed parity mismatch for {q}"
+            );
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn sagax_multi_operation_graphql_cache_respects_operation_name() {
+    workers::block_on(async {
+        let (db, version, _, _) = setup_users(10, false, false).await;
+        let sagax =
+            QueryRunner::new(db::AutoCommitFetcher::new(db), vec![version]).with_default_sagax();
+        let doc = r#"
+            query Young { User(filter: {age: {_lt: 22}}, order: [{name: ASC}]) { name age } }
+            query Old { User(filter: {age: {_gte: 22}}, order: [{name: ASC}]) { name age } }
+        "#;
+
+        let mut req_young = QueryRequest::new(doc);
+        req_young.operation_name = Some("Young".to_owned());
+        let resp_young = sagax.execute(req_young).await;
+        assert!(!resp_young.has_errors(), "{:?}", resp_young.errors);
+        let young_rows = resp_young.data.unwrap()["User"].as_array().unwrap().clone();
+
+        let mut req_old = QueryRequest::new(doc);
+        req_old.operation_name = Some("Old".to_owned());
+        let resp_old = sagax.execute(req_old).await;
+        assert!(!resp_old.has_errors(), "{:?}", resp_old.errors);
+        let old_rows = resp_old.data.unwrap()["User"].as_array().unwrap().clone();
+
+        assert_eq!(young_rows.len() + old_rows.len(), 10);
+        assert_ne!(young_rows, old_rows);
+    })
+    .unwrap();
+}
+
+#[test]
+fn sagax_pinc_disseminator_event_queue_is_bounded() {
+    workers::block_on(async {
+        let (db, version, _, _) = setup_users(5, false, false).await;
+        let rt = Arc::new(SagaxRuntime::new(SagaxConfig::default()));
+        let runner = QueryRunner::new(db::AutoCommitFetcher::new(db), vec![version]).with_sagax(rt.clone());
+
+        let fields = ["name", "city", "age", "score", "active", "_docID"];
+        for ordered in [false, true] {
+            for mask in 1..40u8 {
+                let mut selected = Vec::new();
+                for (bit, field) in fields.iter().enumerate() {
+                    if (mask & (1u8 << bit)) != 0 {
+                        selected.push(*field);
+                    }
+                }
+                let order_arg = if ordered {
+                    "(order: [{name: ASC}])"
+                } else {
+                    ""
+                };
+                let gql = format!("query {{ User{order_arg} {{ {} }} }}", selected.join(" "));
+                let _ = run_json(&runner, &gql).await;
+            }
+        }
+        rt.drain_all_jobs();
+
+        let stats = rt.disseminator().stats();
+        assert!(
+            stats.lowered_count > query::sagax_bridge::MAX_PINC_EVENT_QUEUE_ITEMS as u64,
+            "expected > {} lowered plans, got {}",
+            query::sagax_bridge::MAX_PINC_EVENT_QUEUE_ITEMS,
+            stats.lowered_count
+        );
+        assert!(stats.dropped_events > 0);
+        assert!(
+            rt.disseminator().buffered_bytes()
+                <= query::sagax_bridge::MAX_PINC_EVENT_QUEUE_BYTES
+        );
+        let drained = rt.disseminator().drain_events();
+        assert!(drained.len() <= query::sagax_bridge::MAX_PINC_EVENT_QUEUE_ITEMS);
+        assert_eq!(rt.disseminator().buffered_bytes(), 0);
+    })
+    .unwrap();
+}

@@ -12,7 +12,9 @@ use serde_json::{Map, Value as JsonValue};
 use super::lower::{DocIdMode, LoweredQuery, OutputField, OutputFieldKind, OutputKind};
 use super::{with_thread_workspace, SagaxRuntime, SAGAX_COLLECTION_ID};
 use crate::error::{QueryError, Result};
-use crate::fetcher::{DocFetcher, RawDocEntry};
+use crate::fetcher::{
+    DocFetcher, RawDocEntry, RawDocStream, RAW_PAGE_MAX_BYTES, RAW_PAGE_MAX_DOCS,
+};
 use crate::mapper::AggregateType;
 
 const WORK_BUDGET: usize = 1_000_000;
@@ -426,17 +428,20 @@ fn format_top_level_aggregate(
     }
 }
 
-/// Execute `prep` synchronously over borrowed `raw_entries` using thread-local `Workspace`.
-/// Guaranteed synchronous with no `.await` while `Workspace` is borrowed.
-pub(crate) fn run_prepared_sync(
-    prep: &PreparedPlan,
-    params: &[ScalarValue],
-    raw_entries: &[RawDocEntry],
+enum StreamDriveStep {
+    NeedPage,
+    Yield,
+    Done,
+}
+
+fn step_run_with_page(
+    run: &mut sagax::QueryRun,
+    page: &[RawDocEntry],
+    page_id: u64,
     doc_id_mode: DocIdMode,
-    show_deleted: bool,
     sink: &mut JsonRowSink<'_>,
-) -> Result<()> {
-    let entries: Vec<RowEntry<'_>> = raw_entries
+) -> Result<StreamDriveStep> {
+    let entries: Vec<RowEntry<'_>> = page
         .iter()
         .map(|raw| RowEntry {
             key: &[],
@@ -445,51 +450,118 @@ pub(crate) fn run_prepared_sync(
                 DocIdMode::Eager => raw.doc_id.as_deref().map(str::as_bytes),
                 _ => None,
             },
-            deleted: show_deleted && raw.doc_id.is_none(),
+            deleted: raw.deleted,
             version: raw.short_id,
         })
         .collect();
+    let step = run
+        .resume(
+            Some(ResumeInput::Page(RowPage {
+                page_id,
+                entries: &entries,
+            })),
+            WORK_BUDGET,
+            sink,
+        )
+        .map_err(|e| QueryError::execution(format!("sagax execution error: {e}")))?;
+    Ok(match step {
+        Step::NeedPage(_) => StreamDriveStep::NeedPage,
+        Step::Yield => StreamDriveStep::Yield,
+        Step::Done => StreamDriveStep::Done,
+        Step::NeedKeys(_) | Step::Host(_) => {
+            return Err(QueryError::execution(
+                "unexpected NeedKeys/Host step in flat collection scan",
+            ));
+        }
+    })
+}
 
-    let mut local_prep = prep.clone();
-    with_thread_workspace(|ws| {
-        with_param_refs(params, |param_refs| {
-            let mut run = local_prep
-                .start_in_workspace(ws, param_refs)
-                .map_err(|e| QueryError::execution(format!("sagax start error: {e}")))?;
+fn step_run_continue(
+    run: &mut sagax::QueryRun,
+    sink: &mut JsonRowSink<'_>,
+) -> Result<StreamDriveStep> {
+    let step = run
+        .resume(None, WORK_BUDGET, sink)
+        .map_err(|e| QueryError::execution(format!("sagax execution error: {e}")))?;
+    Ok(match step {
+        Step::NeedPage(_) => StreamDriveStep::NeedPage,
+        Step::Yield => StreamDriveStep::Yield,
+        Step::Done => StreamDriveStep::Done,
+        Step::NeedKeys(_) | Step::Host(_) => {
+            return Err(QueryError::execution(
+                "unexpected NeedKeys/Host step in flat collection scan",
+            ));
+        }
+    })
+}
 
-            let mut fed = false;
-            let exec_res = (|| -> sagax::Result<()> {
-                let mut input: Option<ResumeInput<'_>> = None;
-                loop {
-                    match run.resume(input.take(), WORK_BUDGET, sink)? {
-                        Step::NeedPage(_) => {
-                            let page_entries: &[RowEntry<'_>] = if !fed {
-                                fed = true;
-                                &entries
+/// Execute `prep` over bounded pages pulled from `stream`, yielding between
+/// pages and `Step::Yield` pauses and never holding `Workspace` across `.await`.
+async fn run_prepared_stream(
+    prep: &PreparedPlan,
+    params: &[ScalarValue],
+    stream: &mut dyn RawDocStream,
+    doc_id_mode: DocIdMode,
+    sink: &mut JsonRowSink<'_>,
+) -> Result<()> {
+    let mut run = {
+        let mut local_prep = prep.clone();
+        with_thread_workspace(|ws| {
+            with_param_refs(params, |param_refs| {
+                local_prep
+                    .start_in_workspace(ws, param_refs)
+                    .map_err(|e| QueryError::execution(format!("sagax start error: {e}")))
+            })
+        })?
+    };
+
+    let mut page_id: u64 = 1;
+    let mut eof = false;
+    let mut next_step = step_run_continue(&mut run, sink);
+    loop {
+        match next_step {
+            Ok(StreamDriveStep::Done) => break,
+            Ok(StreamDriveStep::Yield) => {
+                workers::yield_now().await;
+                next_step = step_run_continue(&mut run, sink);
+            }
+            Ok(StreamDriveStep::NeedPage) => {
+                let page = if eof {
+                    Vec::new()
+                } else {
+                    match stream
+                        .next_page(RAW_PAGE_MAX_DOCS, RAW_PAGE_MAX_BYTES)
+                        .await
+                    {
+                        Ok(p) => {
+                            if p.is_empty() {
+                                eof = true;
                             } else {
-                                &[]
-                            };
-                            input = Some(ResumeInput::Page(RowPage {
-                                page_id: 1,
-                                entries: page_entries,
-                            }));
+                                workers::yield_now().await;
+                            }
+                            p
                         }
-                        Step::Yield => {}
-                        Step::Done => break,
-                        Step::NeedKeys(_) | Step::Host(_) => {
-                            return Err(sagax::SagaxError::Protocol(
-                                "unexpected NeedKeys/Host step in flat collection scan".to_owned(),
-                            ));
+                        Err(err) => {
+                            next_step = Err(err);
+                            break;
                         }
                     }
-                }
-                Ok(())
-            })();
+                };
+                let cur_page_id = page_id;
+                page_id = page_id.saturating_add(1);
+                next_step = step_run_with_page(&mut run, &page, cur_page_id, doc_id_mode, sink);
+            }
+            Err(err) => {
+                next_step = Err(err);
+                break;
+            }
+        }
+    }
 
-            run.recycle_into(ws);
-            exec_res.map_err(|e| QueryError::execution(format!("sagax execution error: {e}")))
-        })
-    })
+    with_thread_workspace(|ws| {
+        run.recycle_into(ws);
+    });
+    next_step.map(|_| ())
 }
 
 /// Evaluate a filter-only prepared query plan against a single raw `DFV\x01` document slice
@@ -573,40 +645,32 @@ pub fn compile_collection_filter(
     Ok(buf)
 }
 
-/// Execute `lowered` against `fetcher`. Returns `Ok(None)` when `fetcher` does not support
-/// raw zero-copy scanning (e.g., lens-migrated collection or mock test fetcher).
+/// Execute `lowered` against `fetcher` using bounded streaming pages.
+/// Returns `Ok(None)` when `fetcher` does not support raw zero-copy scanning
+/// (e.g., lens-migrated collection, owed index, or mock test fetcher).
 pub(crate) async fn execute_lowered(
     lowered: &LoweredQuery,
     fetcher: &dyn DocFetcher,
 ) -> Result<Option<JsonValue>> {
     let need_eager_doc_id = matches!(lowered.doc_id_mode, DocIdMode::Eager);
 
-    let raw_entries = if let Some(ref ip) = lowered.index_scan {
-        let Some(short_ids) = fetcher
-            .index_scan_short_ids(&lowered.collection_name, &ip.params, ip.limit_hint)
+    let mut stream = if let Some(ref ip) = lowered.index_scan {
+        let Some(s) = fetcher
+            .open_raw_index_stream(
+                &lowered.collection_name,
+                &ip.params,
+                lowered.show_deleted,
+                need_eager_doc_id,
+                ip.limit_hint,
+            )
             .await?
         else {
             return Ok(None);
         };
-        if short_ids.is_empty() {
-            Vec::new()
-        } else {
-            let Some(entries) = fetcher
-                .scan_raw_by_short_ids(
-                    &lowered.collection_name,
-                    &short_ids,
-                    lowered.show_deleted,
-                    need_eager_doc_id,
-                )
-                .await?
-            else {
-                return Ok(None);
-            };
-            entries
-        }
+        s
     } else {
-        let Some(entries) = fetcher
-            .scan_raw_collection(
+        let Some(s) = fetcher
+            .open_raw_collection_stream(
                 &lowered.collection_name,
                 lowered.show_deleted,
                 need_eager_doc_id,
@@ -616,20 +680,24 @@ pub(crate) async fn execute_lowered(
         else {
             return Ok(None);
         };
-        entries
+        s
     };
 
     let mut sink = JsonRowSink::new(&lowered.output, lowered.doc_id_mode);
-    run_prepared_sync(
+    if let Err(err) = run_prepared_stream(
         &lowered.prepared,
         &lowered.params,
-        &raw_entries,
+        stream.as_mut(),
         lowered.doc_id_mode,
-        lowered.show_deleted,
         &mut sink,
-    )?;
+    )
+    .await
+    {
+        let _ = stream.close().await;
+        return Err(err);
+    }
 
-    match &lowered.output {
+    let result = match &lowered.output {
         OutputKind::TopLevelAggregate { empty_zero, .. } => {
             if let Some(val) = sink.top_agg_value {
                 Ok(Some(val))
@@ -647,19 +715,27 @@ pub(crate) async fn execute_lowered(
                     .map(|f| f.key.as_str())
                     .collect();
                 if !doc_id_keys.is_empty() {
-                    let Some(resolved) = fetcher
-                        .resolve_doc_ids_by_short_ids(&sink.late_short_ids)
-                        .await?
-                    else {
-                        return Ok(None);
-                    };
-                    for (row_map, doc_id_opt) in sink.rows.iter_mut().zip(resolved) {
-                        let json_id = doc_id_opt
-                            .map(JsonValue::String)
-                            .unwrap_or(JsonValue::Null);
-                        for key in &doc_id_keys {
-                            row_map.insert((*key).to_owned(), json_id.clone());
+                    let mut offset = 0;
+                    for chunk in sink.late_short_ids.chunks(RAW_PAGE_MAX_DOCS) {
+                        let resolved = match stream.resolve_doc_ids(chunk).await {
+                            Ok(r) => r,
+                            Err(err) => {
+                                let _ = stream.close().await;
+                                return Err(err);
+                            }
+                        };
+                        for (i, doc_id_opt) in resolved.into_iter().enumerate() {
+                            let Some(row_map) = sink.rows.get_mut(offset + i) else {
+                                break;
+                            };
+                            let json_id = doc_id_opt
+                                .map(JsonValue::String)
+                                .unwrap_or(JsonValue::Null);
+                            for key in &doc_id_keys {
+                                row_map.insert((*key).to_owned(), json_id.clone());
+                            }
                         }
+                        offset += chunk.len();
                     }
                 }
             }
@@ -667,5 +743,8 @@ pub(crate) async fn execute_lowered(
                 sink.rows.into_iter().map(JsonValue::Object).collect(),
             )))
         }
-    }
+    };
+
+    stream.close().await?;
+    result
 }

@@ -763,15 +763,15 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
         Ok(items)
     }
 
-    async fn scan_raw_collection(
+    async fn open_raw_collection_stream(
         &self,
         collection_name: &str,
         show_deleted: bool,
         need_doc_id: bool,
         limit_hint: Option<usize>,
-    ) -> query::error::Result<Option<Vec<query::fetcher::RawDocEntry>>> {
+    ) -> query::error::Result<Option<Box<dyn query::fetcher::RawDocStream>>> {
         let txn = self.shared_txn()?;
-        crate::read::sagax_raw::txn_scan_raw_collection(
+        crate::read::sagax_raw::open_txn_raw_collection_stream(
             &txn,
             collection_name,
             show_deleted,
@@ -779,54 +779,29 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
             limit_hint,
         )
         .await
-        .map(Some)
     }
 
-    async fn scan_raw_by_short_ids(
-        &self,
-        collection_name: &str,
-        short_ids: &[u64],
-        show_deleted: bool,
-        need_doc_id: bool,
-    ) -> query::error::Result<Option<Vec<query::fetcher::RawDocEntry>>> {
-        let txn = self.shared_txn()?;
-        crate::read::sagax_raw::txn_scan_raw_by_short_ids(
-            &txn,
-            collection_name,
-            short_ids,
-            show_deleted,
-            need_doc_id,
-        )
-        .await
-        .map(Some)
-    }
-
-    async fn resolve_doc_ids_by_short_ids(
-        &self,
-        short_ids: &[u64],
-    ) -> query::error::Result<Option<Vec<Option<String>>>> {
-        let txn = self.shared_txn()?;
-        crate::read::sagax_raw::txn_resolve_doc_ids(&txn, short_ids)
-            .await
-            .map(Some)
-    }
-
-    async fn index_scan_short_ids(
+    async fn open_raw_index_stream(
         &self,
         collection_name: &str,
         params: &IndexScanParams,
+        show_deleted: bool,
+        need_doc_id: bool,
         limit_hint: Option<usize>,
-    ) -> query::error::Result<Option<Vec<u64>>> {
+    ) -> query::error::Result<Option<Box<dyn query::fetcher::RawDocStream>>> {
         let txn = self.shared_txn()?;
-        crate::read::sagax_raw::txn_index_scan_short_ids(
+        crate::read::sagax_raw::open_txn_raw_index_stream(
             &txn,
             collection_name,
             params,
-            limit_hint,
-            None,
-            false,
+            crate::read::sagax_raw::RawIndexStreamOpts {
+                show_deleted,
+                need_doc_id,
+                limit_hint,
+                lens_store: None,
+                check_owed: false,
+            },
         )
         .await
-        .map(Some)
     }
 }

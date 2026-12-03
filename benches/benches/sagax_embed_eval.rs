@@ -445,11 +445,27 @@ fn bench_suite_5() {
     let ver_arc = Arc::new(version.clone());
     let fetcher = db::AutoCommitFetcher::new(db);
     let raw_docs = workers::block_on(async {
-        fetcher
-            .scan_raw_collection("User", false, false, None)
+        let mut stream = fetcher
+            .open_raw_collection_stream("User", false, false, None)
             .await
             .unwrap()
-            .unwrap()
+            .unwrap();
+        let mut all = Vec::new();
+        loop {
+            let page = stream
+                .next_page(
+                    query::fetcher::RAW_PAGE_MAX_DOCS,
+                    query::fetcher::RAW_PAGE_MAX_BYTES,
+                )
+                .await
+                .unwrap();
+            if page.is_empty() {
+                break;
+            }
+            all.extend(page);
+        }
+        stream.close().await.unwrap();
+        all
     })
     .unwrap();
 
