@@ -185,11 +185,14 @@ impl UniqueIndex {
     /// the exact key range aborts it at commit, even when this read finds the
     /// range empty. Unlike [`Self::conflicting_doc_id`], this opens an index
     /// iterator rather than a point read.
-    pub async fn conflicting_entry_validated<R: Reader + MaybeSend>(
+    pub async fn conflicting_entry_validated<R>(
         &self,
         txn: &R,
         values: &[NormalValue],
-    ) -> Result<Option<u64>> {
+    ) -> Result<Option<u64>>
+    where
+        R: Reader + MaybeSend,
+    {
         if Self::has_never_unique_field(values) {
             return Ok(None);
         }
