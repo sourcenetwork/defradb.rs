@@ -155,13 +155,21 @@ async fn install_with_failed_doc_keeps_incarnation() {
     let mut events = h.bus.subscribe(&[EventName::ReplicatorCompleted]);
     let plan = h.prepare(&request("peer", &["Note"])).await.unwrap();
     let peer = p2p::transport::PeerId::new("peer".to_owned());
-    db::merge::push_docs_replay::persist_replay_failures(
+    let generation = h
+        .store
+        .observe_push_head_for_incarnation("peer", "doc", "cid-Note", plan.id)
+        .await
+        .unwrap()
+        .generation()
+        .unwrap();
+    db::merge::push_docs_replay::persist_owned_replay_failures(
         &h.store,
         &peer,
         plan.id,
-        &[db::merge::push_docs_replay::ReplayDocumentFailure {
+        &[db::merge::push_docs_replay::OwnedReplayDocumentFailure {
             doc_id: "doc".to_owned(),
             collection_id: "cid-Note".to_owned(),
+            marker_generation: generation,
         }],
     )
     .await

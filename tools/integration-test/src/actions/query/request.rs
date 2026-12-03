@@ -26,6 +26,10 @@ pub struct Request {
     /// The transaction to run it in, by the order it began.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub txn: Option<usize>,
+    /// The client origin tag the request carries (the `x-defradb-origin`
+    /// header over HTTP). Go has no such tag and ignores the header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -143,10 +147,11 @@ impl Request {
     /// The scope the request runs in: a mutation signs with the acting
     /// identity's key where Go would sign with it ([`State::scope_on`]).
     fn scope(&self, state: &State, identity: Option<u64>) -> crate::node_scope::NodeScope {
-        match self.request.as_str().trim_start().starts_with("mutation") {
+        let scope = match self.request.as_str().trim_start().starts_with("mutation") {
             true => state.scope_on(self.common.node(), self.txn, identity, None),
             false => state.scope_as(self.txn, identity),
-        }
+        };
+        scope.with_origin(self.origin.clone())
     }
 
     fn query_request(&self) -> QueryRequest {
@@ -277,9 +282,13 @@ impl HttpRun for Request {
             let request = action.request.as_str().to_owned();
             let variables = action.variables.clone();
             let txn = state.txn_id(action.txn);
+            let origin = action.origin.clone();
             state
                 .http_as(action.common.node(), identity, |client| async move {
-                    client.graphql(&request, variables, txn).await
+                    client
+                        .with_origin(origin)
+                        .graphql(&request, variables, txn)
+                        .await
                 })?
                 .map(|response| {
                     envelope(
@@ -308,6 +317,12 @@ impl CliRun for Request {
     fn execute_cli(&self, state: &mut State) {
         crate::scenario::execute_with(self, state, |action, state| {
             let identity = action.check_arguments(state)?;
+            if action.origin.is_some() {
+                return Err(Failure::unsupported(format!(
+                    "{} argument origin over the CLI",
+                    Self::name()
+                )));
+            }
             let variables = action.variables.as_ref().map(Value::to_string);
             let mut args = vec!["query", action.request.as_str()];
             if let Some(variables) = &variables {

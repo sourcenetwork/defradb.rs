@@ -205,6 +205,10 @@ fn check_similarity(
                 }
             }
             Requestable::Select(sub) if has_similarity(&sub.fields) => {
+                if sub.field.name == "GROUP" && collection.chunk_of.is_some() {
+                    check_similarity(&sub.fields, collection, collections)?;
+                    continue;
+                }
                 let related = collection
                     .field_by_name(&sub.collection_name)
                     .and_then(|relation| relation.kind.relation_collection_id())

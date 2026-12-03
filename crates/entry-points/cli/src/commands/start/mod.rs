@@ -79,6 +79,11 @@ pub struct StartArgs {
     #[arg(long)]
     pub valuelogfilesize: Option<u64>,
 
+    /// Bytes vector indexes may keep in memory between searches, across every
+    /// index on the node (default: 268435456, 256 MiB)
+    #[arg(long)]
+    pub vector_memory_budget: Option<u64>,
+
     /// Disable the peer-to-peer network synchronization system
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = crate::cli::bool_value_parser())]
     pub no_p2p: Option<bool>,
@@ -238,7 +243,7 @@ pub struct StartArgs {
     #[arg(long)]
     pub p2p_max_doc_sync_request_doc_ids: Option<usize>,
 
-    /// Max pending-DAG registrations awaiting Bitswap completion; overflow is
+    /// Max pending-DAG registrations awaiting block sync completion; overflow is
     /// nacked back to the pusher. Each source peer may use at most one quarter.
     /// Default: 1000.
     #[arg(long, env = "DEFRA_P2P_MAX_PENDING_DAGS")]
@@ -532,6 +537,9 @@ impl StartArgs {
         }
         if let Some(size) = self.valuelogfilesize {
             config.datastore.valuelogfilesize = Some(size);
+        }
+        if let Some(bytes) = self.vector_memory_budget {
+            config.datastore.vector_memory_budget = bytes;
         }
         if let Some(no_p2p) = self.no_p2p {
             config.net.p2p_disabled = no_p2p;

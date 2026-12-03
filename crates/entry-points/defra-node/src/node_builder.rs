@@ -231,6 +231,19 @@ impl NodeBuilder {
         self
     }
 
+    /// Set the maintenance sweep interval independently of commit-triggered work.
+    pub fn with_deferred_index_sweep(mut self, every: Duration) -> Self {
+        self.config.deferred_index_sweep = Some(every);
+        self
+    }
+
+    /// Set the bytes vector indexes may keep in memory between searches,
+    /// across every index on the node.
+    pub fn with_vector_memory_budget(mut self, bytes: u64) -> Self {
+        self.config.vector_memory_budget = Some(bytes);
+        self
+    }
+
     /// Set the fallback OpenAI-compatible embedding base URL.
     pub fn with_embedding_url(mut self, url: impl Into<String>) -> Self {
         self.embedding_url = Some(url.into());
@@ -277,7 +290,7 @@ impl NodeBuilder {
     /// Requires the `embedded-vera` feature.
     #[cfg(feature = "embedded-vera")]
     pub fn with_embedded_vera(mut self, config: crate::EmbeddedVeraConfig) -> Self {
-        self.config.document_acp = DocumentAcpConfig::EmbeddedVera(config);
+        self.config.document_acp = DocumentAcpConfig::EmbeddedVera(Box::new(config));
         self
     }
 
@@ -339,6 +352,12 @@ impl NodeBuilder {
         filter: Arc<dyn db::replication_filter::ReplicationFilter>,
     ) -> Self {
         self.config.replication_filter = Some(crate::ReplicationFilterHandle(filter));
+        self
+    }
+
+    /// Pause a collection action once its in-progress record is visible.
+    pub fn with_action_start_gate(mut self, gate: Arc<dyn crate::ActionStartGate>) -> Self {
+        self.config.action_start_gate = Some(crate::ActionStartGateHandle(gate));
         self
     }
 
@@ -420,9 +439,16 @@ impl NodeBuilder {
     /// The type belongs to this node alone: another node in the process has
     /// only the types its own builder registers. A node without the type
     /// keeps and replicates definitions naming it, leaves the field out of
-    /// its queries, and parks the field's replicated blocks; a later build
-    /// with the type merges them. Registering two types under one name fails
-    /// [`build`](Self::build).
+    /// its queries, and parks the field's blocks it receives; a later build
+    /// with the type merges them. Parking covers received blocks only: once
+    /// a write on this store has stored a value of the type, the store
+    /// records it, and [`build`](Self::build) without the type fails with
+    /// [`Error::DatabaseOpen`](crate::Error::DatabaseOpen) holding
+    /// [`db::Error::UnregisteredStoredCrdt`] (checked by
+    /// `DB::check_stored_crdts`), because the node could neither merge two
+    /// such values nor rewrite the document without dropping the field's
+    /// part. Building again with the type opens the store unchanged.
+    /// Registering two types under one name fails [`build`](Self::build).
     pub fn with_crdt<T>(mut self, crdt: T) -> Self
     where
         T: crdt::FieldCrdt + 'static,
@@ -521,9 +547,10 @@ impl NodeBuilder {
     }
 
     /// Serve `protocol` on the node's pinc connections: a stream a peer opens
-    /// with its tag is admitted as Defra's own are, then handed to `handler`
-    /// on the endpoint's thread at the network edge. The handler reaches the
-    /// database through the node's request path ([`Node::execute_request`]);
+    /// with its tag is admitted as Defra's own are, then handed to `handler`,
+    /// which runs on the edge runtime's pool, off the endpoint's thread. The
+    /// handler reaches the database through the node's request path
+    /// ([`Node::execute_request`]);
     /// see [`defra_pinc::StreamHandler`]. A handler made before the node holds
     /// a `Weak<Node>` set once `build` returns, and resets streams that arrive
     /// before then by dropping them. `build` fails without a P2P transport,

@@ -1,5 +1,5 @@
 //! A migration's reindex that stops part way stays owed: the next open
-//! settles it, and so does the next schema change. Where the open resumes
+//! settles it, and so do maintenance and the next schema change. Where open resumes
 //! (after the last committed page) is pinned by
 //! `db::index::reindex_resume`, since starting over builds the same index.
 //!
@@ -10,19 +10,159 @@
 
 use integration_test::actions::shared::{Lens, LensModule};
 use integration_test::actions::{
-    AddCollection, AddDoc, NewNode, PatchCollection, PurgeDocs, Request, Restart,
+    AddCollection, AddDoc, AddReplicator, NewNode, PatchCollection, PurgeDocs, Request, Restart,
 };
 use integration_test::m;
-use integration_test::scenario::{captures, Common, Text};
+use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::{json, Value};
 use testo::action::ActionInstance;
 
 const RUST_CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
+const SWEEP_OUTSIDE_SCENARIO_MS: u64 = 3_600_000;
+
+#[test]
+#[mantra_macros::req_test("defra.collection_version.merge_reindex_settlement")]
+fn off_version_merge_settles_indexes() {
+    let replicated_names: Vec<Value> = (0..64)
+        .map(|user| json!({ "name": format!("lagging-{user}") }))
+        .collect();
+    let on = |node: &str| Common {
+        node: Some(node.into()),
+        ..Default::default()
+    };
+    let mut actions: Vec<ActionInstance<integration_test::actions::Actions>> = Vec::new();
+    for node in ["db0", "db1"] {
+        actions.push(
+            NewNode {
+                network: true,
+                deferred_index_sweep_ms: Some(SWEEP_OUTSIDE_SCENARIO_MS),
+                common: on(node),
+                ..Default::default()
+            }
+            .into(),
+        );
+        actions.push(
+            AddCollection {
+                sdl: "type Users { name: String age: Int @index }".into(),
+                common: on(node),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    actions.extend([
+        PatchCollection {
+            patch:
+                r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"level","Kind":"Int"}}]"#
+                    .into(),
+            lens: Some(Lens {
+                lenses: Some(vec![LensModule {
+                    arguments: json!({ "field": "age", "value": 5 }),
+                    path: "bin/lenses/increment.wasm".into(),
+                }]),
+            }),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        AddReplicator {
+            target: "db1".into(),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Users".into(),
+            docs: Some(
+                (0..64)
+                    .map(|user| json!({ "name": format!("lagging-{user}"), "age": user + 20 }))
+                    .collect(),
+            ),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { Users { name } }".into(),
+            expected_data: json!({ "Users": m::unordered(json!(replicated_names)) }),
+            common: Common {
+                eventually: Some(Eventually {
+                    timeout_millis: Some(30_000),
+                    ..Default::default()
+                }),
+                ..on("db1")
+            },
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: FILTER_BY_AGE.into(),
+            expected_data: json!({ "Users": [{ "name": "lagging-0", "age": 25 }] }),
+            common: Common {
+                eventually: Some(Eventually::default()),
+                ..on("db1")
+            },
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: EXPLAIN_FILTER_BY_AGE.into(),
+            expected_data: m::explain_scan(json!({ "indexFetches": 1 })),
+            common: Common {
+                eventually: Some(Eventually {
+                    timeout_millis: Some(10_000),
+                    ..Default::default()
+                }),
+                ..on("db1")
+            },
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    TestCase {
+        id: integration_test::scenario_id!(),
+        without_db: true,
+        client_types: Some(RUST_CLIENTS),
+        actions,
+        ..Default::default()
+    }
+    .execute();
+}
 
 /// More documents than one rebuild page holds.
 const USERS: usize = 300;
+
+#[test]
+#[mantra_macros::req_test("defra.collection_version.merge_reindex_settlement")]
+#[mantra_macros::req_test("defra.index.owed_reindex.resume")]
+fn maintenance_retries_a_failed_rebuild_without_another_schema_change() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        actions: [
+            stopped_rebuild(None),
+            vec![Request {
+                request: EXPLAIN_FILTER_BY_AGE.into(),
+                expected_data: m::explain_scan(json!({ "indexFetches": 1 })),
+                common: Common {
+                    eventually: Some(Eventually {
+                        timeout_millis: Some(30_000),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into()],
+            settled(),
+        ]
+        .concat(),
+        ..Default::default()
+    }
+    .execute();
+}
 
 const FILTER_BY_AGE: &str = "query { Users(filter: {age: {_eq: 25}}) { name age } }";
 
@@ -43,10 +183,13 @@ fn users() -> Vec<Value> {
 /// A collection indexed on `age`, its users, the last one without an `age`,
 /// and a migration whose lens adds 5 to `age`, which the rebuild fails on at
 /// that last user, who is then purged.
-fn stopped_rebuild() -> Vec<ActionInstance<integration_test::actions::Actions>> {
+fn stopped_rebuild(
+    sweep_ms: Option<u64>,
+) -> Vec<ActionInstance<integration_test::actions::Actions>> {
     vec![
         NewNode {
             database_dir: Some("".into()),
+            deferred_index_sweep_ms: sweep_ms,
             ..Default::default()
         }
         .into(),
@@ -88,25 +231,6 @@ fn stopped_rebuild() -> Vec<ActionInstance<integration_test::actions::Actions>> 
             collection: "Users".into(),
             doc_ids: vec![Text::reference("ageless")],
             expected_count: Some(1),
-            ..Default::default()
-        }
-        .into(),
-    ]
-}
-
-/// While the reindex is owed, the index answers no query: the filter scans,
-/// and returns the migrated value.
-fn owed() -> Vec<ActionInstance<integration_test::actions::Actions>> {
-    vec![
-        Request {
-            request: EXPLAIN_FILTER_BY_AGE.into(),
-            expected_data: m::explain_scan(json!({ "indexFetches": 0 })),
-            ..Default::default()
-        }
-        .into(),
-        Request {
-            request: FILTER_BY_AGE.into(),
-            expected_data: json!({ "Users": [{ "name": "u020", "age": 25 }] }),
             ..Default::default()
         }
         .into(),
@@ -156,9 +280,22 @@ fn a_stopped_rebuild_stays_owed_and_the_next_open_settles_it() {
         id: integration_test::scenario_id!(),
         client_types: Some(RUST_CLIENTS),
         actions: [
-            stopped_rebuild(),
-            owed(),
-            vec![Restart::default().into()],
+            stopped_rebuild(Some(SWEEP_OUTSIDE_SCENARIO_MS)),
+            vec![
+                Request {
+                    request: EXPLAIN_FILTER_BY_AGE.into(),
+                    expected_data: m::explain_scan(json!({ "indexFetches": 0 })),
+                    ..Default::default()
+                }
+                .into(),
+                Request {
+                    request: FILTER_BY_AGE.into(),
+                    expected_data: json!({ "Users": [{ "name": "u020", "age": 25 }] }),
+                    ..Default::default()
+                }
+                .into(),
+                Restart::default().into(),
+            ],
             settled(),
         ]
         .concat(),
@@ -174,8 +311,7 @@ fn a_stopped_rebuild_stays_owed_and_the_next_schema_change_settles_it() {
         id: integration_test::scenario_id!(),
         client_types: Some(RUST_CLIENTS),
         actions: [
-            stopped_rebuild(),
-            owed(),
+            stopped_rebuild(Some(SWEEP_OUTSIDE_SCENARIO_MS)),
             vec![PatchCollection {
                 patch: r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"rank","Kind":"Int"}}]"#
                     .into(),

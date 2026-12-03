@@ -90,7 +90,7 @@ _sha256 file:
 # Install core development tools. Browser tools install best-effort: the
 # browser suites name what they need when it is missing.
 [group('setup')]
-setup: setup-rust setup-jq setup-cargo-tools setup-protoc setup-go setup-go-defradb setup-jdk setup-lean setup-tla setup-browser
+setup: setup-rust setup-jq setup-cargo-tools setup-protoc setup-go setup-go-action-gate setup-go-defradb setup-jdk setup-lean setup-tla setup-browser
     @echo
     @just doctor
 
@@ -423,6 +423,11 @@ setup-go-defradb:
     "$bin" version --format json
     echo "go defradb: $bin"
 
+[doc("Build the Go fixture for action-listing scenarios at the pinned baseline.")]
+[group('setup')]
+setup-go-action-gate:
+    bash tools/integration-test/go-action-gate/build.sh target/go/defradb-action-gate
+
 # A JDK, required by TLC. proofs/README.md asks for Java 11+; Temurin 21 is LTS.
 [doc("A Temurin JDK, required by TLC.")]
 [group('setup')]
@@ -553,6 +558,11 @@ build-wasm:
     CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
         wasm-pack build crates/surfaces/wasm --release --target web --out-dir ../../../pkg/wasm
 
+[doc("Build the browser client and serve the local playground.")]
+[group('build')]
+playground: build-wasm
+    node tools/playground/serve.mjs
+
 # Regenerate the C header for the FFI surface.
 [group('build')]
 build-ffi-header:
@@ -650,7 +660,7 @@ build-lenses:
 integration: build-lenses
     cargo nextest run -p integration-test --cargo-profile {{ profile }}
 
-# One integration area: `just integration-suite acp`, `just integration-suite p2p`.
+# One integration area: `just integration-suite acp`, `just integration-suite net`.
 [group('test')]
 integration-suite suite *args: build-lenses
     cargo nextest run -p integration-test -E 'test(/^{{ suite }}::/) | binary({{ suite }})' --cargo-profile {{ profile }} {{ args }}

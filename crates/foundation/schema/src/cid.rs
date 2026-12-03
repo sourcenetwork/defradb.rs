@@ -334,7 +334,7 @@ fn generate_cid_from_bytes(cbor_bytes: &[u8]) -> crate::Result<Cid> {
 /// Generate a field definition block with CID and bytes for storage.
 ///
 /// Unlike `generate_field_cid_with_priority_and_heads`, this returns the serialized block
-/// bytes so they can be stored in the blockstore for Bitswap retrieval.
+/// bytes so they can be stored in the blockstore for block sync.
 pub fn generate_field_block_with_priority_and_heads(
     field: &FieldDescription,
     priority: u64,
@@ -350,7 +350,7 @@ pub fn generate_field_block_with_priority_and_heads(
 /// Generate a collection definition block with CID and bytes for storage.
 ///
 /// Unlike `generate_collection_cid_full`, this returns the serialized block bytes
-/// so they can be stored in the blockstore for Bitswap retrieval.
+/// so they can be stored in the blockstore for block sync.
 pub fn generate_collection_block_full(
     name: Option<&str>,
     field_cids: &[Cid],
@@ -371,7 +371,7 @@ pub fn generate_collection_block_full(
 /// Generate a collection definition block (CID + bytes) with optional query data.
 ///
 /// For view collections, includes `query_select` and `query_transform` in the delta
-/// so peers can identify the collection as a view after Bitswap sync.
+/// so peers can identify the collection as a view after block sync.
 #[allow(clippy::too_many_arguments)]
 pub fn generate_collection_block_full_with_query(
     name: Option<&str>,
