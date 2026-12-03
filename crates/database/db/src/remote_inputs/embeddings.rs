@@ -129,7 +129,7 @@ impl Embeddings {
         self.client
             .get_or_init_racy(|| match &self.edge {
                 Some(edge) => Ok(inputs::embeddings::client(edge)),
-                None => inputs::embeddings::shared_client(),
+                None => inputs::embeddings::shared_client().map_err(embedding_error),
             })
             .as_ref()
             .map_err(Clone::clone)

@@ -76,8 +76,10 @@ where
     pub fn caller_of_delegation(
         &self,
         token: &str,
-    ) -> Option<std::result::Result<acp::AuthenticatedCaller, String>> {
-        self.provider.caller_of_delegation(token)
+    ) -> Option<crate::Result<acp::AuthenticatedCaller>> {
+        self.provider
+            .caller_of_delegation(token)
+            .map(|caller| caller.map_err(crate::Error::DocumentAcp))
     }
 
     /// Give `relationship.target` the relation, `identity` asking. Go's
