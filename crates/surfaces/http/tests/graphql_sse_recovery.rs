@@ -264,7 +264,7 @@ const UNKNOWN_FIELD: &str =
 /// have ended it.
 #[test]
 fn a_transient_failure_at_open_keeps_the_stream() {
-    let transient: [fn() -> QueryError; 3] = [
+    let transient: [StreamOpeningError; 3] = [
         || QueryError::execution("failed to read the collection definitions"),
         || QueryError::AcpProviderUnavailable("the ACP provider did not answer in time".into()),
         || QueryError::transaction_retry_exhausted("transaction retries exhausted"),
