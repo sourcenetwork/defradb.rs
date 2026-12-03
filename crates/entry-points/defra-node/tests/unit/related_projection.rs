@@ -61,7 +61,6 @@ impl db::DocumentMutationProjector for RelatedProjector {
             )
             .await
             .map(|_| ())
-            .map_err(db::Error::from)
     }
 }
 

@@ -67,7 +67,6 @@ impl RelatedReader {
             )
             .await
             .map(|_| ())
-            .map_err(db::Error::from)
     }
 }
 
