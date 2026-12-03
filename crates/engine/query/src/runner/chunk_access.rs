@@ -10,7 +10,7 @@ use schema::{ChunkedField, CollectionVersion};
 
 use super::{DocFetcher, QueryRunner};
 use crate::error::Result;
-use crate::plan::{chunk_fields, get_projected, parent_fields, parent_hashes, ChunkFields};
+use crate::plan::{chunk_fields, get_projected, parent_fields, ChunkFields};
 use crate::txn::TransactionRegistry;
 
 type Parent = Option<(Arc<CollectionVersion>, ChunkedField)>;
@@ -19,7 +19,7 @@ type Parent = Option<(Arc<CollectionVersion>, ChunkedField)>;
 #[derive(Default)]
 pub(crate) struct ChunkReads {
     parents: RapidHashMap<String, Parent>,
-    decided: RapidHashMap<(String, String), Option<RapidHashSet<String>>>,
+    decided: RapidHashMap<(String, String), Option<Arc<RapidHashSet<String>>>>,
 }
 
 impl<F, R> QueryRunner<F, R>
@@ -125,10 +125,10 @@ where
         parent: &CollectionVersion,
         chunked: &ChunkedField,
         parent_id: &str,
-    ) -> Result<Option<RapidHashSet<String>>> {
+    ) -> Result<Option<Arc<RapidHashSet<String>>>> {
         let Some(hashes) = get_projected(fetcher, &parent.name, parent_id, &parent_fields(chunked))
             .await?
-            .and_then(|doc| parent_hashes(&doc, chunked))
+            .and_then(|doc| self.chunk_cuts.get_or_cut(&doc, chunked))
         else {
             return Ok(None);
         };
