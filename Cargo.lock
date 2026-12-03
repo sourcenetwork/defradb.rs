@@ -3306,6 +3306,7 @@ dependencies = [
  "kovan-map",
  "kovan-queue",
  "lens",
+ "mantra-macros",
  "nuclei",
  "p2p",
  "query",
@@ -4949,6 +4950,7 @@ name = "identity"
 version = "0.5.0"
 dependencies = [
  "base64 0.23.1",
+ "blst",
  "crypto",
  "defra-core",
  "hex",
@@ -7036,6 +7038,7 @@ dependencies = [
  "futures",
  "identity",
  "kovan",
+ "mantra-macros",
  "nuclei",
  "pgwire",
  "query",

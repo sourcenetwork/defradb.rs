@@ -181,3 +181,5 @@ testo explain::execute::vector_index_fetches::diskann_search_counts_its_reads
 # Go has no origin tag: it ignores the x-defradb-origin header, so a tagged subscription also receives the updates its own
 # tagged requests made. Rust skips them before running the subscription's query.
 testo subscription::with_origin::a_subscription_skips_the_updates_its_own_origin_made
+# Go's acp/identity only signs and verifies EdDSA and ES256K, so a BLS_AUG_V1 bearer is refused.
+testo acp::dac::bls_identity::a_bls_identity_token_reads_its_own_document

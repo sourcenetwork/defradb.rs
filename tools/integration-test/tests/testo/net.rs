@@ -6,6 +6,7 @@ mod nac_bootstrap;
 mod pinc_bind;
 mod pinc_relay;
 mod pinc_sticky_disconnect;
+mod receive_gate;
 mod replay_overlap;
 mod sticky_disconnect;
 mod stream_protocols;

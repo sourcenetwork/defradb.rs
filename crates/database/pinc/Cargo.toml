@@ -44,6 +44,7 @@ if-addrs = "0.15"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 edge = { path = "../../foundation/edge", features = ["testing"] }
+identity = { path = "../../building-blocks/identity", features = ["testing"] }
 mantra-macros = "0.9"
 
 [lints]

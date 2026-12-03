@@ -1,4 +1,4 @@
-use crate::actions::shared::{IndexGate, KeyType, NodeClient, RefuseWrites};
+use crate::actions::shared::{IndexGate, KeyType, NodeClient, RefuseReplication, RefuseWrites};
 use crate::client_type::ClientType;
 use std::sync::Arc;
 use std::time::Duration;
@@ -170,6 +170,11 @@ pub struct NewNode {
     /// it is not networked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub write_validator: Option<RefuseWrites>,
+    /// A Rust node whose embedder's replication filter refuses the
+    /// replicated documents this describes. Boxed to keep `Actions` within
+    /// clippy's `large_enum_variant` bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replication_filter: Option<Box<RefuseReplication>>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -235,6 +240,7 @@ impl Op for NewNode {
         probe.query_timeout_secs = None;
         probe.own_process = false;
         probe.write_validator = None;
+        probe.replication_filter = None;
         if probe != Self::default() {
             let options = serde_json::to_string(&probe).unwrap_or_default();
             return Err(Failure::unsupported(format!("{} {options}", Self::name())));
@@ -369,6 +375,9 @@ impl Op for NewNode {
             fault,
             write_validator: self.write_validator.clone().map(|validator| {
                 Arc::new(validator) as Arc<dyn query::access_hooks::WriteValidator>
+            }),
+            replication_filter: self.replication_filter.clone().map(|filter| {
+                Arc::new(*filter) as Arc<dyn db::replication_filter::ReplicationFilter>
             }),
             ..Default::default()
         };

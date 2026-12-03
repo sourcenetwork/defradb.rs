@@ -49,7 +49,7 @@ thiserror.workspace = true
 
 # BLS12-381 threshold signature verification (Orbis ring signing) — native only
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-blst = "0.3"
+blst.workspace = true
 
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
 sha2 = { workspace = true, features = ["asm"] }

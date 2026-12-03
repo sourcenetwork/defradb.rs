@@ -246,3 +246,17 @@ Patching a policy onto an active, governed collection that has none creates a ne
 - **Scenarios:** ["acp::dac::create_gate::not_encrypted::encrypting_a_bound_field_is_refused"]
 
 A document create that would encrypt a bound field, the whole document or the field itself, fails with `field <field> is bound to policy relation <relation> and cannot be encrypted`, and nothing is created: the relationship is derived from the field's plaintext. Encryption is chosen per request, so this is checked at create, not when the collection is added.
+
+# `defra.acp.bls_identity`: A BLS12-381 identity token acts as its did:key
+
+- **Parents:** ["defra.acp"]
+- **Scenarios:** ["acp::dac::bls_identity::a_bls_identity_token_reads_its_own_document"]
+
+An HTTP request accepts an identity token whose JWT header algorithm is `BLS_AUG_V1` and whose `key_type` claim is `bls12381`, and the node acts as the `did:key` of the public key the `sub` claim names. On a collection with a document access policy, that identity can add a document and then read it; another identity reads nothing. A token whose signature does not verify is refused before the request runs, and reads and writes nothing: a signature whose bytes were altered, and a signature made by a different key from the one `sub` names. Over HTTP that refusal is 403 `Invalid token: token decoding failed: …`.
+
+# `defra.acp.bls_identity.other_verifiers`: A BLS12-381 token is refused outside HTTP
+
+- **Parents:** ["defra.acp.bls_identity"]
+- **Scenarios:** ["handler::auth::tests::a_bls_password_is_invalid", "tests::peer_identity::a_bls_identity_token_is_a_transport_error", "manage::auth::tests::a_bls_actor_token_is_refused"]
+
+An identity token whose JWT header algorithm is `BLS_AUG_V1` and whose `key_type` claim is `bls12381` is refused everywhere it would authenticate a caller except an HTTP request, with `Bls12381 is not supported for identity operations`: a Postgres cleartext password, a pinc peer-identity challenge, and a P2P management actor token. The Postgres client sees an invalid password. The challenge and the management token fail before a DID is accepted.
