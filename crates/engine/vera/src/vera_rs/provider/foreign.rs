@@ -222,17 +222,22 @@ impl ForeignProvider {
         F: FnMut() -> Fut,
         Fut: Future<Output = Result<(T, Revision), ReadError>>,
     {
-        self.serves_given().await?;
-        let mut asked = 1;
-        loop {
-            let (value, revision) = verified(self.light_client.header_chain(), &mut read)
-                .await
-                .map_err(|error| self.unreached(what, error))?;
-            match self.descends(revision).await {
-                Err(ProviderError::ProofsOvertaken(_)) if asked < TERM_ATTEMPTS => asked += 1,
-                outcome => return outcome.map(|()| value),
+        // The lineage proofs are round trips to the home as the read is: a
+        // caller off the network's threads has no reactor of its own.
+        edge::compat(async {
+            self.serves_given().await?;
+            let mut asked = 1;
+            loop {
+                let (value, revision) = verified(self.light_client.header_chain(), &mut read)
+                    .await
+                    .map_err(|error| self.unreached(what, error))?;
+                match self.descends(revision).await {
+                    Err(ProviderError::ProofsOvertaken(_)) if asked < TERM_ATTEMPTS => asked += 1,
+                    outcome => return outcome.map(|()| value),
+                }
             }
-        }
+        })
+        .await
     }
 
     /// The height a read asks the home's evidence to be at least at.

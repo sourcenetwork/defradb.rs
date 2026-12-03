@@ -16,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use acp::DocumentACP as _;
 use defra_node::{DocumentPermission, ForeignHome};
+use identity::Did;
 
 use super::actor::Actor;
 use super::assembly::{seed, POLICY};
@@ -210,6 +211,33 @@ impl Peer {
             .expect("disconnected");
     }
 
+    /// Whether `target` holds `relation` on `doc` as this peer's Vera node
+    /// reads it for `requester`, asked again while the provider is
+    /// unavailable.
+    async fn holds(&self, requester: &Did, target: &Did, relation: &str, doc: &str) -> bool {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let observed = self
+                .node
+                .vera_acp()
+                .expect("vera.rs document ACP")
+                .observe_actor_relationship(acp::ActorRelationshipObservation {
+                    requester,
+                    target,
+                    policy: &self.policy,
+                    resource: "users",
+                    document: doc,
+                    relation,
+                })
+                .await;
+            match observed {
+                Ok(held) => return held,
+                Err(error) if retryable(&error) && Instant::now() < deadline => pause().await,
+                Err(error) => panic!("{relation} on {doc} for {target}: {error}"),
+            }
+        }
+    }
+
     /// How many parked objects of the `Users` policy this peer released
     /// because the owner's home reached a new state.
     fn released_under_policy(&self) -> usize {
@@ -317,6 +345,33 @@ fn a_guests_change_merges_on_both_while_the_owners_home_grants_it_and_registers_
             !b.registers_on_own_deployment(doc).await,
             "the guest's deployment holds no registration of the owner's document"
         );
+        shared.stop().await;
+    })
+    .unwrap();
+}
+
+/// The guest's node reads a relationship on the owner's document from the
+/// owner's home: the grant the home holds, none for an actor it never
+/// granted, and none again once the owner revoked it.
+#[test]
+#[mantra_macros::req_test("defra.acp.foreign_policy")]
+fn the_guests_node_reads_a_relationship_from_the_owners_home() {
+    workers::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let shared = Shared::new(directory.path(), (9471, 9472), None).await;
+        let (a, b, doc) = (&shared.a, &shared.b, &shared.doc);
+        let (owner, guest) = (&shared.owner.did, &shared.guest.did);
+        let stranger = Actor::new(63).did;
+
+        assert!(b.holds(owner, guest, "writer", doc).await);
+        assert!(!b.holds(owner, &stranger, "writer", doc).await);
+
+        a.revoke(doc, "writer", guest).await;
+        eventually("the guest's node reads the revocation", || async {
+            !b.holds(owner, guest, "writer", doc).await
+        })
+        .await;
+        assert!(b.holds(owner, guest, "reader", doc).await);
         shared.stop().await;
     })
     .unwrap();
