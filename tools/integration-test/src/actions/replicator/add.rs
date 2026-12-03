@@ -64,18 +64,18 @@ impl Op for AddReplicator {
             state.node(self.common.node())?,
             state.node_on(self.common.node())?,
         );
-        test_node
-            .replicator_completed(
-                || {
-                    state.block_on(state.scope_as(None, identity).scoped(&node).add_replicator(
+        test_node.replicator_completed(
+            || {
+                state
+                    .block_on(state.scope_as(None, identity).scoped(&node).add_replicator(
                         &addresses,
                         &self.collections,
                         self.filters(),
                     ))
-                },
-                REPLICATOR_COMPLETED,
-            )
-            .map_err(failed)?;
+                    .map_err(failed)
+            },
+            REPLICATOR_COMPLETED,
+        )?;
         Ok(json!({}))
     }
 }

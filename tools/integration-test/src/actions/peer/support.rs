@@ -24,12 +24,7 @@ where
 pub fn addresses_of(state: &State, targets: &[&str]) -> crate::Result<Vec<String>> {
     let mut addresses = Vec::new();
     for target in targets {
-        addresses.extend(
-            state
-                .node(target)?
-                .peer_info_harness()
-                .map_err(Failure::operation)?,
-        );
+        addresses.extend(state.node(target)?.peer_info()?);
     }
     Ok(addresses)
 }

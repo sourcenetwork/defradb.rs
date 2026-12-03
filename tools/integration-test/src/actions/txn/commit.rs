@@ -124,7 +124,6 @@ impl CliRun for TxnCommit {
                     &["tx", "commit", &id],
                 )
                 .map(|_| json!({}))
-                .map_err(Failure::cli)
         });
     }
 }

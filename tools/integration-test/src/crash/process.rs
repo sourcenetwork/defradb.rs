@@ -12,6 +12,8 @@ use regolith::sync::{unbounded, UnboundedReceiver};
 use super::host::{DIR_VAR, PREFIX};
 use super::{CrashPoint, HOST_TEST};
 
+use crate::Error;
+
 /// How long the node takes to start, answer a command, or exit.
 const DEADLINE: Duration = Duration::from_secs(60);
 
@@ -33,8 +35,8 @@ pub struct NodeProcess {
 
 impl NodeProcess {
     /// Start a node on `dir` and wait for its HTTP API.
-    pub fn start(dir: &Path) -> Result<Self, String> {
-        let exe = std::env::current_exe().map_err(|e| format!("this test binary: {e}"))?;
+    pub fn start(dir: &Path) -> crate::Result<Self> {
+        let exe = std::env::current_exe().map_err(Error::CrashExecutable)?;
         let mut child = Command::new(exe)
             .args([HOST_TEST, "--exact", "--ignored", "--nocapture"])
             .args(["--test-threads", "1"])
@@ -42,7 +44,7 @@ impl NodeProcess {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("start the node's process: {e}"))?;
+            .map_err(Error::CrashSpawn)?;
         let pid = child.id();
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
@@ -68,10 +70,10 @@ impl NodeProcess {
             exited,
         };
         let line = process.line()?;
-        process.url = line
-            .strip_prefix("url ")
-            .ok_or_else(|| format!("the node's process said {line:?}, not its URL"))?
-            .to_owned();
+        process.url = match line.strip_prefix("url ") {
+            Some(url) => url.to_owned(),
+            None => return Err(Error::CrashUrl(line)),
+        };
         Ok(process)
     }
 
@@ -80,62 +82,63 @@ impl NodeProcess {
     }
 
     /// Arm `point`: the node's next commit kills its process there.
-    pub fn arm(&self, point: CrashPoint) -> Result<(), String> {
+    pub fn arm(&self, point: CrashPoint) -> crate::Result<()> {
         self.send(&format!("arm {}", point.name()))?;
-        match self.line()?.as_str() {
+        let line = self.line()?;
+        match line.as_str() {
             "armed" => Ok(()),
-            other => Err(format!("the node answered {other:?} to arm")),
+            _ => Err(Error::CrashArm(line)),
         }
     }
 
     /// Stop the node in order and wait for its process to exit.
-    pub fn stop(&self) -> Result<(), String> {
+    pub fn stop(&self) -> crate::Result<()> {
         self.send("stop")?;
         let status = self.exit()?;
         match status.success() {
             true => Ok(()),
-            false => Err(format!("the node's process stopped with {status}")),
+            false => Err(Error::CrashStop(status)),
         }
     }
 
     /// Kill the node's process with SIGKILL and wait for it to exit.
-    pub fn kill(&self) -> Result<(), String> {
+    pub fn kill(&self) -> crate::Result<()> {
         self.signal_kill();
         self.killed()
     }
 
     /// Wait for the node's process to exit, and check SIGKILL ended it.
-    pub fn killed(&self) -> Result<(), String> {
+    pub fn killed(&self) -> crate::Result<()> {
         let status = self.exit()?;
         match killed_by_sigkill(&status) {
             true => Ok(()),
-            false => Err(format!(
-                "the node's process ended with {status}, not SIGKILL"
-            )),
+            false => Err(Error::CrashNotKilled(status)),
         }
     }
 
-    fn send(&self, command: &str) -> Result<(), String> {
+    fn send(&self, command: &str) -> crate::Result<()> {
         (&self.stdin)
             .write_all(format!("{command}\n").as_bytes())
-            .map_err(|e| format!("send {command:?} to the node's process: {e}"))
+            .map_err(|source| Error::CrashSend {
+                command: command.to_owned(),
+                source,
+            })
     }
 
-    fn next(&self) -> Result<Said, String> {
-        workers::block_on(workers::timeout(DEADLINE, self.said.recv_async()))
-            .map_err(|e| e.to_string())?
-            .map_err(|_| format!("the node's process said nothing for {DEADLINE:?}"))?
-            .ok_or_else(|| "the node's process is gone".to_owned())
+    fn next(&self) -> crate::Result<Said> {
+        workers::block_on(workers::timeout(DEADLINE, self.said.recv_async()))?
+            .map_err(|_| Error::CrashTimeout(DEADLINE))?
+            .ok_or(Error::CrashGone)
     }
 
-    fn line(&self) -> Result<String, String> {
+    fn line(&self) -> crate::Result<String> {
         match self.next()? {
             Said::Line(line) => Ok(line),
-            Said::Exited(status) => Err(format!("the node's process exited with {status}")),
+            Said::Exited(status) => Err(Error::CrashExited(status)),
         }
     }
 
-    fn exit(&self) -> Result<ExitStatus, String> {
+    fn exit(&self) -> crate::Result<ExitStatus> {
         loop {
             if let Said::Exited(status) = self.next()? {
                 return Ok(status);

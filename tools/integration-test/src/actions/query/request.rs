@@ -338,13 +338,11 @@ impl CliRun for Request {
             if action.expected_exit_code.is_some() {
                 return state
                     .defra_client_status_as(action.common.node(), action.txn, identity, &args)
-                    .map_err(Failure::cli)
                     .and_then(|response| action.typed(action.printed(response)));
             }
             state
                 .defra_query_as(action.common.node(), action.txn, identity, &args)
                 .map(|response| action.printed(response))
-                .map_err(Failure::operation)
                 .and_then(|envelope| action.typed(envelope))
         });
     }

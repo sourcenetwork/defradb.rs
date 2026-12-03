@@ -271,7 +271,7 @@ impl State {
         if let Some(node) = slot.node {
             if keep && spec.network {
                 spec.listen = node
-                    .peer_info_harness()
+                    .peer_info()
                     .unwrap_or_default()
                     .iter()
                     .map(|address| address.split("/p2p/").next().unwrap_or(address).to_owned())
@@ -305,8 +305,7 @@ impl State {
                      ownProcess)"
                 )))
             }
-        }
-        .map_err(Failure::operation)?;
+        }?;
         if let Some(slot) = self.nodes.0.get_mut(name) {
             slot.node = None;
         }

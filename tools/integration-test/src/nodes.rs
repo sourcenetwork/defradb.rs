@@ -179,7 +179,7 @@ impl TestNode {
             return Self::start_stream(spec);
         }
         if spec.own_process && matches!(client_type, ClientType::RustHttp | ClientType::Cli) {
-            return Self::start_process(spec).map_err(crate::Error::operation);
+            return Self::start_process(spec);
         }
         let listen = match spec.listen.first() {
             Some(address) => address.clone(),
@@ -191,7 +191,7 @@ impl TestNode {
         };
         match client_type {
             ClientType::InProcess => {
-                let node = Arc::new(build(&spec, &listen, None).map_err(crate::Error::operation)?);
+                let node = Arc::new(build(&spec, &listen, None)?);
                 Ok(Self::new(
                     Some(node.clone()),
                     None,
@@ -224,8 +224,7 @@ impl TestNode {
                 if let Some(bound) = spec.commit_timeout {
                     config = config.with_commit_timeout(bound);
                 }
-                let node =
-                    Arc::new(build(&spec, &listen, Some(config)).map_err(crate::Error::operation)?);
+                let node = Arc::new(build(&spec, &listen, Some(config))?);
                 Ok(Self::new(None, Some(url), spec, Some(node), Vec::new()))
             }
             ClientType::GoHttp => {
@@ -251,8 +250,7 @@ impl TestNode {
                         .and_then(crate::action_gate::TestActionGate::go_dir)
                         .map(std::path::Path::to_owned),
                 };
-                let node = GoNode::start(&binary, &options)
-                    .map_err(|error| crate::Error::operation(error.to_string()))?;
+                let node = GoNode::start(&binary, &options)?;
                 let url = node.api_url().to_owned();
                 Ok(Self::new(None, Some(url), spec, None, vec![Arc::new(node)]))
             }
@@ -260,11 +258,11 @@ impl TestNode {
     }
 
     /// Start a Rust node in a process of its own, on `spec.dir`.
-    fn start_process(spec: NodeSpec) -> Result<Self, String> {
+    fn start_process(spec: NodeSpec) -> crate::Result<Self> {
         let dir = spec
             .dir
             .clone()
-            .ok_or("a node in its own process keeps its data in a directory")?;
+            .ok_or(crate::Error::CrashDirectory)?;
         let process = Arc::new(NodeProcess::start(dir.path())?);
         let mut node = Self::new(None, Some(process.url().to_owned()), spec, None, Vec::new());
         node.process = Some(process);
@@ -382,9 +380,9 @@ impl TestNode {
 
     /// Wait for the next `ReplicatorCompleted` after `action`, up to
     /// `deadline`, as Go's harness does after adding a replicator.
-    pub fn replicator_completed<F, T, E>(&self, action: F, deadline: Duration) -> Result<T, E>
+    pub fn replicator_completed<F, T>(&self, action: F, deadline: Duration) -> crate::Result<T>
     where
-        F: ReplicatorCompletedCallback<T, E>,
+        F: ReplicatorCompletedCallback<T>,
     {
         let Some(node) = &self.embedded else {
             return action();
@@ -410,24 +408,18 @@ impl TestNode {
     /// The node's P2P addresses, as Go's `PeerInfo` lists them: the test's
     /// own view of the node, whichever client the test runs through.
     pub fn peer_info(&self) -> crate::Result<Vec<String>> {
-        self.peer_info_harness().map_err(crate::Error::operation)
-    }
-
-    pub(crate) fn peer_info_harness(&self) -> Result<Vec<String>, String> {
         // The node's NAC owner may read it once NAC is on.
         let owner = self.spec.nac_owner;
         match (&self.embedded, &self.url) {
             (Some(node), _) => {
                 let scoped = match owner {
                     Some(seed) => node.with_identity(
-                        ::identity::Did::new(crate::scenario::identity::did(seed))
-                            .map_err(|e| e.to_string())?,
+                        ::identity::Did::new(crate::scenario::identity::did(seed))?,
                     ),
                     None => node.anonymous(),
                 };
-                workers::block_on(scoped.peer_info())
-                    .map_err(|e| e.to_string())?
-                    .map_err(|e| e.to_string())
+                workers::block_on(scoped.peer_info())?
+                    .map_err(|error| crate::Error::PeerNode(Box::new(error)))
             }
             (None, Some(url)) => {
                 let token = owner.map(|seed| {
@@ -438,19 +430,17 @@ impl TestNode {
                     .expect("a token for a test identity")
                 });
                 let client = HttpClient::new(url, &network_edge())
-                    .map_err(|e| e.to_string())?
+                    .map_err(|error| crate::Error::PeerHttp(Box::new(error)))?
                     .with_auth_token(token);
-                workers::block_on(network_edge().spawn(async move { client.peer_info().await }))
-                    .map_err(|e| e.to_string())?
-                    .map_err(|e| e.to_string())?
-                    .map_err(|e| e.to_string())
+                workers::block_on(network_edge().spawn(async move { client.peer_info().await }))??
+                    .map_err(|error| crate::Error::PeerHttp(Box::new(error)))
             }
             (None, None) => Ok(Vec::new()),
         }
     }
 }
 
-fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node, String> {
+fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Result<Node> {
     // Every Rust node runs in this process. Go's test binary encrypts with its
     // fixed test nonce and test key, so expected `_commits` ciphertexts only
     // match with both, as the FFI's `defra_init` sets them for Go's suite.
@@ -517,7 +507,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
         builder = builder.with_commit_gate(gate.clone());
     }
     if spec.registered_identity {
-        builder = builder.with_node_identity_did(register_node_identity(spec)?);
+        builder = builder.with_node_identity_did(
+            register_node_identity(spec).map_err(crate::Error::operation)?,
+        );
     } else if spec.node_identity.is_some() || spec.signing.is_some() {
         builder = builder.with_signing_key(signing_key(spec));
     }
@@ -541,22 +533,22 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
     }
     if let Some(seed) = spec.default_identity {
         let did = identity::Did::new(crate::scenario::identity::did(seed))
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| crate::Error::operation(error.to_string()))?;
         builder = builder.with_default_identity(did);
     }
     let node = workers::block_on(builder.build())
         .expect("run builder")
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| crate::Error::operation(error.to_string()))?;
     if let Some(key) = spec.se_key {
-        let system = node
-            .p2p_system()
-            .ok_or("searchable encryption needs a node with P2P")?;
+        let system = node.p2p_system().ok_or_else(|| {
+            crate::Error::operation("searchable encryption needs a node with P2P".to_owned())
+        })?;
         system
             .set_replicator_push_options(defra_node::ReplicatorPushOptions {
                 se_encryption_key: Some(defra_node::Zeroizing::new(key.to_vec())),
                 se_identity_pubkey: None,
             })
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| crate::Error::operation(error.to_string()))?;
     }
     Ok(node)
 }
@@ -766,6 +758,15 @@ pub struct Events {
     log: Atom<EventLog>,
 }
 
+/// Why a wait for the next node event failed.
+#[derive(Debug, thiserror::Error)]
+pub enum EventWaitError {
+    #[error("the node's event stream closed")]
+    Closed,
+    #[error("no event within {0:?}")]
+    Timeout(Duration),
+}
+
 impl Events {
     fn new(receiver: async_channel::Receiver<Message>) -> Self {
         Self {
@@ -784,11 +785,11 @@ impl Events {
     }
 
     /// Receive one event within `deadline` and record it.
-    async fn receive(&self, deadline: Duration) -> Result<(), String> {
+    async fn receive(&self, deadline: Duration) -> Result<(), EventWaitError> {
         let message = match workers::timeout(deadline, self.receiver.recv()).await {
             Ok(Ok(message)) => message,
-            Ok(Err(_)) => return Err("the node's event stream closed".into()),
-            Err(_) => return Err(format!("no event within {deadline:?}")),
+            Ok(Err(_)) => return Err(EventWaitError::Closed),
+            Err(_) => return Err(EventWaitError::Timeout(deadline)),
         };
         match message.data {
             MessageData::Update(update) if !update.is_relay => {
@@ -873,7 +874,9 @@ impl Events {
         while heads.len() < keys.len() {
             let mut log = self.log.load_clone();
             let Some((key, head)) = log.updates.pop_front() else {
-                self.receive(deadline).await?;
+                self.receive(deadline)
+                    .await
+                    .map_err(|error| error.to_string())?;
                 continue;
             };
             self.log.store(log);
@@ -982,7 +985,7 @@ impl Events {
         &self,
         mut wanted: RapidHashSet<String>,
         deadline: Duration,
-    ) -> Result<(), String> {
+    ) -> crate::Result<()> {
         let end = std::time::Instant::now() + deadline;
         loop {
             let mut log = self.log.load_clone();
@@ -994,9 +997,12 @@ impl Events {
                 return Ok(());
             }
             let left = end.saturating_duration_since(std::time::Instant::now());
-            self.receive(left)
-                .await
-                .map_err(|reason| format!("missing disconnections {wanted:?}: {reason}"))?;
+            if let Err(reason) = self.receive(left).await {
+                return Err(crate::Error::MissingDisconnections {
+                    peers: wanted,
+                    reason,
+                });
+            }
         }
     }
 
@@ -1007,7 +1013,7 @@ impl Events {
         &self,
         mut peers: Vec<String>,
         deadline: Duration,
-    ) -> Result<(), String> {
+    ) -> crate::Result<()> {
         let end = std::time::Instant::now() + deadline;
         loop {
             let mut log = self.log.load_clone();
@@ -1023,15 +1029,15 @@ impl Events {
                 return Ok(());
             }
             let left = end.saturating_duration_since(std::time::Instant::now());
-            self.receive(left)
-                .await
-                .map_err(|reason| format!("no peer list learned from {peers:?}: {reason}"))?;
+            if let Err(reason) = self.receive(left).await {
+                return Err(crate::Error::MissingPeerLists { peers, reason });
+            }
         }
     }
 
     /// Wait until the initial replay to replicator `peer` finished,
     /// consuming that completion.
-    pub async fn replicator_completed(&self, peer: &str, deadline: Duration) -> Result<(), String> {
+    pub async fn replicator_completed(&self, peer: &str, deadline: Duration) -> crate::Result<()> {
         let end = std::time::Instant::now() + deadline;
         loop {
             let mut log = self.log.load_clone();
@@ -1043,7 +1049,10 @@ impl Events {
             let left = end.saturating_duration_since(std::time::Instant::now());
             self.receive(left)
                 .await
-                .map_err(|reason| format!("replay to {peer} did not finish: {reason}"))?;
+                .map_err(|reason| crate::Error::IncompleteReplay {
+                    peer: peer.to_owned(),
+                    reason,
+                })?;
         }
     }
 
@@ -1093,10 +1102,10 @@ pub fn peer_id(address: &str) -> &str {
     id.split('@').next().unwrap_or(id)
 }
 
-pub trait ReplicatorCompletedCallback<T, E>: FnOnce() -> Result<T, E> {}
+pub trait ReplicatorCompletedCallback<T>: FnOnce() -> crate::Result<T> {}
 
-impl<CallbackImplementation, T, E> ReplicatorCompletedCallback<T, E> for CallbackImplementation where
-    CallbackImplementation: FnOnce() -> Result<T, E> + ?Sized
+impl<CallbackImplementation, T> ReplicatorCompletedCallback<T> for CallbackImplementation where
+    CallbackImplementation: FnOnce() -> crate::Result<T> + ?Sized
 {
 }
 

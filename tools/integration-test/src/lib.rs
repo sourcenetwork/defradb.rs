@@ -28,6 +28,7 @@ pub mod wasm_lens;
 
 pub use cli_command::cli_command;
 pub use client_type::ClientType;
+pub use go_node::GoNodeError;
 pub use scenario::m;
 pub use scenario::ScenarioError as Error;
 

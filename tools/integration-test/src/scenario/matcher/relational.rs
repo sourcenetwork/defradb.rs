@@ -22,7 +22,7 @@ pub fn match_relational(
     actual: &Value,
     options: Options<'_>,
     bindings: &mut Bindings,
-) -> Result<bool, ScenarioError> {
+) -> crate::Result<bool> {
     let engine = Engine {
         options,
         visits: Cell::new(0),
