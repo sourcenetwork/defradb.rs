@@ -2421,6 +2421,40 @@
         "x-defra-permission": "CollectionGet"
       }
     },
+    "/collections/{name}/history/prune": {
+      "post": {
+        "description": "Served by this node. No description or request body is derived yet (#3263).",
+        "operationId": "post_collections_name_history_prune",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/error"
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "collection"
+        ],
+        "x-defra-permission": "CollectionTruncate"
+      }
+    },
     "/collections/{name}/indexes": {
       "get": {
         "description": "List secondary indexes",
@@ -3742,6 +3776,41 @@
         "x-defra-permission": "CollectionGet"
       }
     },
+    "/storage/stats": {
+      "get": {
+        "description": "Return logical key and value byte counts by store, collection, field and index from one read-only snapshot. One scan runs at a time; a request while one runs answers 503.",
+        "operationId": "get_storage_stats",
+        "parameters": [
+          {
+            "description": "Include document and field version counts.",
+            "in": "query",
+            "name": "versions",
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/error"
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "storage"
+        ],
+        "x-defra-permission": "DocumentRead"
+      }
+    },
     "/tx": {
       "post": {
         "description": "Create a new transaction",
@@ -4121,6 +4190,9 @@
     },
     {
       "name": "server"
+    },
+    {
+      "name": "storage"
     },
     {
       "name": "truncate"
