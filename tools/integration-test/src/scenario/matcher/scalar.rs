@@ -34,6 +34,19 @@ pub fn valid_doc_id(value: &Value) -> bool {
         .is_some_and(|text| ParsedDocId::from_string(text).is_ok())
 }
 
+/// A pinc address of one socket, `<peer id>@<ip>:<port>`: the peer ID is the
+/// lowercase hex of a 32-byte Ed25519 public key.
+pub fn match_pinc_address(value: &Value) -> bool {
+    let Some((id, socket)) = value.as_str().and_then(|text| text.split_once('@')) else {
+        return false;
+    };
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        && socket.parse::<std::net::SocketAddr>().is_ok()
+}
+
 pub fn match_current_timestamp(value: &Value, now: DateTime<Utc>) -> bool {
     let Some(timestamp) = value
         .as_str()
