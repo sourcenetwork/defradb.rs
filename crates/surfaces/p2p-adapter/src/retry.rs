@@ -1396,6 +1396,115 @@ pub(crate) mod tests {
         assert!(probes.is_empty());
     }
 
+    #[cfg(feature = "pinc")]
+    mod pinc_probe {
+        use std::future::Future;
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+        use defra_pinc::{generate_seed, spawn_endpoint, PincEndpointConfig, PincTransport};
+
+        use super::*;
+
+        /// Run `body` on the test edge and wait for it here.
+        fn run<F>(body: F)
+        where
+            F: Future<Output = ()> + Send + 'static,
+        {
+            let edge = edge::testing::edge();
+            workers::block_on(edge.spawn(body))
+                .expect("the test thread waits")
+                .expect("the test body runs to its end");
+        }
+
+        /// A pinc endpoint on loopback and its task.
+        async fn endpoint() -> (PincTransport, edge::Task<()>) {
+            let config = PincEndpointConfig::new(
+                generate_seed().unwrap(),
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            );
+            let (transport, _events, _replicators, task) =
+                spawn_endpoint(config, edge::testing::edge()).await.unwrap();
+            (transport, task)
+        }
+
+        #[test]
+        fn a_stopped_pinc_endpoint_reads_as_observation_failure() {
+            run(async {
+                let peerstore = in_memory_peerstore();
+                for index in 0..4 {
+                    seed_retry_peer(&peerstore, &format!("peer-{index}"), "addr").await;
+                }
+                let (transport, task) = endpoint().await;
+                transport.shutdown().await.unwrap();
+                task.await.unwrap();
+
+                let mut probes = RapidHashMap::new();
+                run_reconnect_pass(&peerstore, &transport, &mut probes).await;
+
+                assert!(
+                    probes.is_empty(),
+                    "a stopped pinc endpoint is not a disconnected fleet"
+                );
+            });
+        }
+
+        #[test]
+        fn an_unreachable_pinc_peer_is_probed_off_the_replay_ladder() {
+            run(async {
+                let peerstore = in_memory_peerstore();
+                // A peer that stopped: its id and address are real, and
+                // what listens there now is a plain socket that never
+                // answers, so it sees whether pinc dialled the address.
+                let (remote, remote_task) = endpoint().await;
+                let remote_id = remote.local_peer_id().to_string();
+                let remote_addr = remote.listen_addresses().await.unwrap()[0].clone();
+                remote.shutdown().await.unwrap();
+                remote_task.await.unwrap();
+                let stand_in =
+                    std::net::UdpSocket::bind(remote_addr.as_str().parse::<SocketAddr>().unwrap())
+                        .unwrap();
+                stand_in.set_nonblocking(true).unwrap();
+                seed_retry_peer(
+                    &peerstore,
+                    &remote_id,
+                    &format!("{remote_id}@{}", remote_addr.as_str()),
+                )
+                .await;
+                let before = next_retry_unix(&peerstore, &remote_id).await;
+                let (transport, task) = endpoint().await;
+                let local_addr = transport.listen_addresses().await.unwrap()[0].clone();
+
+                let mut probes = RapidHashMap::new();
+                run_reconnect_pass(&peerstore, &transport, &mut probes).await;
+
+                // The pass returns only after its dial failed or timed out,
+                // so the dial's first packet is already in the socket.
+                let mut packet = [0u8; 2048];
+                let (_, from) = stand_in
+                    .recv_from(&mut packet)
+                    .expect("redial_replicator dialled the replicator's address through pinc");
+                assert_eq!(
+                    from.to_string(),
+                    local_addr.as_str(),
+                    "the dial came from the probing endpoint"
+                );
+
+                assert_eq!(
+                    probes[remote_id.as_str()].backoff,
+                    RECONNECT_BACKOFF_MIN * 2,
+                    "the probe fired and charged its own backoff"
+                );
+                assert_eq!(
+                    next_retry_unix(&peerstore, &remote_id).await,
+                    before,
+                    "the pinc probe must not rewrite the configured replay deadline"
+                );
+                transport.shutdown().await.unwrap();
+                task.await.unwrap();
+            });
+        }
+    }
+
     #[test]
     fn capacity_nack_uses_the_paced_sweep_without_becoming_a_push_failure() {
         let error = "peer rejected replay after 0 successful block(s): at capacity: receiver is saturated, back off";

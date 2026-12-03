@@ -793,7 +793,7 @@ impl PincPeerIdentityResolver {
 }
 
 /// How long a serve-boundary identity check waits for the peer.
-const IDENTITY_DEADLINE: Duration = Duration::from_secs(10);
+pub(crate) const IDENTITY_DEADLINE: Duration = Duration::from_secs(10);
 
 #[async_trait]
 impl p2p::peer_identity::PeerIdentityResolver for PincPeerIdentityResolver {
