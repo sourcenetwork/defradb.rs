@@ -54,8 +54,7 @@ pub struct Config {
     /// The worker pool the data path runs on.
     #[serde(default)]
     pub workers: WorkersConfig,
-    /// One message per key `config.yaml` set that defradb.rs ignores, a Go
-    /// key or a removed one of its own, logged once logging is up.
+    /// Warnings about ignored or migrated config keys, logged once logging is up.
     #[serde(skip)]
     pub ignored_keys: Vec<String>,
 }
@@ -170,7 +169,7 @@ impl Config {
         };
         let mut value: serde_yaml::Value = serde_yaml::from_str(&contents).map_err(parse_error)?;
         let mut ignored_keys = go_layout::apply(&mut value);
-        removed_keys::apply(&mut value, &mut ignored_keys);
+        removed_keys::apply(&mut value, &mut ignored_keys).map_err(parse_error)?;
         let config: Self = serde_yaml::from_value(value).map_err(parse_error)?;
         Ok(Self {
             ignored_keys,

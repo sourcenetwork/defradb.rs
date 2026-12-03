@@ -136,9 +136,8 @@ pub struct NewNode {
     /// authenticates as a node.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub without_node_identity: bool,
-    /// A Rust node started from this Go-written `config.yaml` body, loaded
-    /// through the CLI's config loader: its `net` section decides whether the
-    /// node runs P2P and where it listens.
+    /// A Rust node started from this `config.yaml` body, loaded through the
+    /// CLI. Its `net` section configures the node's pinc endpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub go_config: Option<String>,
     /// A Rust node started on a data directory that already holds the
@@ -318,24 +317,30 @@ impl Op for NewNode {
             };
             state.check_p2p_peers(self.common.node(), &rust)?;
         }
-        let (network, pinc_bind, pinc_public_addrs, bootstrap_peers) = match cli_config {
-            true => {
-                let args: Vec<&str> = self.start_args.iter().map(Text::as_str).collect();
-                cli_config_network(self.go_config.as_deref(), &args)?
-            }
-            false => (
-                self.network,
-                self.default_pinc_bind
+        let CliNetwork {
+            network,
+            pinc_bind,
+            pinc_public_addrs,
+            bootstrap_peers,
+            pinc_allowed_peers,
+        } = if cli_config {
+            let args: Vec<&str> = self.start_args.iter().map(Text::as_str).collect();
+            cli_config_network(self.go_config.as_deref(), &args)?
+        } else {
+            CliNetwork {
+                network: self.network,
+                pinc_bind: self
+                    .default_pinc_bind
                     .then(|| defra_node::PincConfig::default().bind),
-                Vec::new(),
-                Vec::new(),
-            ),
+                ..Default::default()
+            }
         };
         let spec = NodeSpec {
             network,
             dir,
             pinc_bind,
             pinc_public_addrs,
+            pinc_allowed_peers,
             go_config: cli_config,
             bootstrap_peers,
             relay_hub: self.relay_hub,
@@ -387,20 +392,20 @@ const GO_BADGER_MANIFEST: [u8; 32] = [
     0x00, 0x00, 0x00, 0x08, 0xb1, 0xdb, 0xb0, 0x99, 0x0a, 0x06, 0x08, 0x01, 0x20, 0x01, 0x30, 0x01,
 ];
 
-/// Whether a node runs P2P, its pinc bind, the public addresses it lists and
-/// the peers it dials at start.
-type CliNetwork = (
-    bool,
-    Option<std::net::SocketAddr>,
-    Vec<std::net::SocketAddr>,
-    Vec<String>,
-);
+#[derive(Default)]
+struct CliNetwork {
+    network: bool,
+    pinc_bind: Option<std::net::SocketAddr>,
+    pinc_public_addrs: Vec<std::net::SocketAddr>,
+    bootstrap_peers: Vec<String>,
+    pinc_allowed_peers: Vec<String>,
+}
 
 /// Loads a Go-written `config.yaml` (when given) and `defradb start` flags
 /// (when given) through the CLI's loader, as `defradb --rootdir <dir> start
 /// <flags>` does, and answers whether the node runs P2P, where `defradb
 /// start` binds its pinc endpoint for it, the public addresses it lists
-/// first and the peers (`net.peers`, `--peers`) it dials once started. Go's
+/// first, the peers it dials once started, and the peers it admits. Go's
 /// listen addresses are libp2p's, which a pinc node has no use for, so the
 /// bind is the CLI's own: loopback unless `net.pinc_bind_addr` names another.
 fn cli_config_network(body: Option<&str>, start_args: &[&str]) -> Result<CliNetwork, Failure> {
@@ -430,12 +435,13 @@ fn cli_config_network(body: Option<&str>, start_args: &[&str]) -> Result<CliNetw
             .and_then(|()| config.validate())
             .map_err(|e| Failure::operation(format!("invalid start flags: {e}")))?;
     }
-    Ok((
-        !config.net.p2p_disabled,
-        Some(config.net.pinc_bind()),
-        config.net.pinc_public_addrs.clone(),
-        config.net.peers.clone(),
-    ))
+    Ok(CliNetwork {
+        network: !config.net.p2p_disabled,
+        pinc_bind: Some(config.net.pinc_bind()),
+        pinc_public_addrs: config.net.pinc_public_addrs,
+        bootstrap_peers: config.net.peers,
+        pinc_allowed_peers: config.net.pinc_allowed_peers,
+    })
 }
 
 impl NewNode {

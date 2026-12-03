@@ -322,9 +322,8 @@ impl Default for DatastoreConfig {
     }
 }
 
-/// Network configuration. An unknown key fails the load, naming it: a stale
-/// `net.iroh_allowed_peers` or a misspelt `net.pinc_allowed_peers` would
-/// otherwise leave the node accepting every peer without a word.
+/// Network configuration. After migration, unknown keys fail the load so
+/// a misspelt allowlist cannot leave the node accepting every peer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NetConfig {

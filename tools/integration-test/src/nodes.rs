@@ -66,6 +66,8 @@ pub struct NodeSpec {
     /// The addresses a node started from a Go config lists first, from its
     /// `net.pinc_public_addrs`.
     pub pinc_public_addrs: Vec<std::net::SocketAddr>,
+    /// Inbound peer IDs from `net.pinc_allowed_peers`.
+    pub pinc_allowed_peers: Vec<String>,
     /// The node names `RELAY_HUB` in place of `PINC_HUB`: a Rust node
     /// under every client.
     pub relay_hub: bool,
@@ -128,7 +130,7 @@ pub struct NodeSpec {
 impl NodeSpec {
     /// Admission limits, replay pacing, a loaded Go config, a refused-reads hook, a write
     /// validator, a Badger datastore, a relaying hub, a pinc bind and
-    /// bootstrap peers are a Rust node's options: under go-http such a node
+    /// peer settings are a Rust node's options: under go-http such a node
     /// is a Rust node reached over HTTP, as rust-http does.
     pub fn needs_rust_node(&self) -> bool {
         self.admission.is_some()
@@ -141,6 +143,7 @@ impl NodeSpec {
             || self.relay_hub
             || self.pinc_bind.is_some()
             || !self.bootstrap_peers.is_empty()
+            || !self.pinc_allowed_peers.is_empty()
     }
 }
 
@@ -573,6 +576,13 @@ fn pinc_transport(
     let mut config = defra_node::PincConfig {
         bind,
         public_addrs: spec.pinc_public_addrs.clone(),
+        allowlist: if spec.pinc_allowed_peers.is_empty() {
+            defra_pinc::PincAllowlistConfig::AcceptAll
+        } else {
+            defra_pinc::PincAllowlistConfig::Explicit(
+                spec.pinc_allowed_peers.iter().cloned().collect(),
+            )
+        },
         peer_key: defra_node::PeerKeySource::Store,
         max_connections: 16,
         hubs: vec![hub],

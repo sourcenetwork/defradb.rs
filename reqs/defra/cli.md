@@ -14,7 +14,18 @@ A Rust key that is present in the same section wins over its Go spelling. Keys o
 - **Parents:** ["defra.cli.config.go_layout"]
 - **Scenarios:** ["node::go_config::an_unknown_net_key_fails_the_load"]
 
-A `config.yaml` whose `net` section holds a key the node has no setting for (once Go's own keys are read or ignored as above) fails to load with `failed to parse config file <path>: unknown field `<key>`, expected one of …`, naming the key and every key the section takes. A stale `net.iroh_allowed_peers` or a misspelt `net.pinc_allowed_peers` therefore stops the start rather than leave the node accepting every peer.
+A `config.yaml` whose `net` section holds a key the node has no setting for (after known Go and legacy Rust keys are handled) fails to load with `failed to parse config file <path>: unknown field `<key>`, expected one of …`, naming the key and every key the section takes. A misspelt `net.pinc_allowed_peers` stops the start.
+
+# `defra.cli.config.legacy_rust_net`: Load pre-pinc-only Rust config files
+
+- **Parents:** ["defra.cli.pinc"]
+- **Scenarios:** ["node::go_config::a_legacy_rust_config_starts", "node::go_config::a_legacy_allowlist_must_be_migratable", "node::go_config::a_legacy_allowlist_restricts_inbound_peers", "node::go_config::an_empty_legacy_allowlist_preserves_the_current_restriction", "node::go_config::legacy_bind_settings_migrate", "node::go_config::conflicting_legacy_bind_settings_fail_the_load"]
+
+A Rust `config.yaml` written before #3415 warns for each removed `net` key it handles. An ignored key's warning names the replacement setting when one exists and explains when pinc has no equivalent.
+
+A valid nonempty `net.iroh_allowed_peers` list supplies `net.pinc_allowed_peers` if the latter is absent. An empty legacy list preserves the current setting. Both a migrated restriction and a preserved current restriction refuse unlisted inbound peers until they are allowed. Warnings distinguish migration, an empty legacy list, and an identical current list. A malformed legacy list fails with `cannot migrate net.iroh_allowed_peers: expected a list`. A non-string entry reports `entry <position> must be a string`. An invalid peer ID reports `entry <position> (<quoted ID>): <pinc parse error>`. Positions are one-based. A nonempty list that conflicts with the current list fails with `cannot migrate net.iroh_allowed_peers: the lists differ`. All migration errors are prefixed by `failed to parse config file <path>:`. Allowlist errors end with `set net.pinc_allowed_peers to the intended pinc peer IDs and remove net.iroh_allowed_peers`.
+
+Non-null `net.iroh_bind_addr` and `net.iroh_bind_port` supply `net.pinc_bind_addr` and `net.pinc_bind_port` when absent. A null legacy setting leaves the current setting intact. Equal typed values keep the current setting. A different explicit current setting, including null, fails with `cannot migrate net.<legacy key>: conflicts with net.<current key>` and ends with `set net.<current key> to the intended bind value and remove net.<legacy key>`. A malformed bind value fails the load with `invalid net.<key>: <parse error>`.
 
 # `defra.cli.pinc`: A CLI node's pinc settings
 
