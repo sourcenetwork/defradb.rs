@@ -594,13 +594,22 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         // Convert variables from JSON to RapidHashMap format for the parser
         let variables = convert_variables(&request.variables);
 
-        // A prepared request was parsed when it was prepared: a copy runs.
-        let parsed = match prepared
-            .as_ref()
-            .and_then(|prepared| prepared.parsed.as_deref())
+        // Fast path: check `sagax` GraphQL text cache for repeated parameterless root selects.
+        let mut cached_gql_hit: Option<std::sync::Arc<crate::sagax_bridge::CachedGraphQlEntry>> =
+            None;
+        let parsed = if prepared.is_none()
+            && request.variables.is_none()
+            && request.parsed.is_none()
+            && !request.checks_filter_shapes()
         {
-            Some(parsed) => Ok(parsed.clone()),
-            None if prepared.is_none() => {
+            if let Some(ref sagax) = self.sagax {
+                if sagax.config().enable_graphql_cache {
+                    cached_gql_hit = sagax.graphql_cache.get(&request.query);
+                }
+            }
+            if let Some(ref cached) = cached_gql_hit {
+                Ok(cached.parsed.clone())
+            } else {
                 await_with_timeout(
                     self.checked_operation(&request, variables.as_ref()),
                     self.deadline(),
@@ -608,7 +617,22 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                 )
                 .await
             }
-            None => request.operation(variables.as_ref(), self.query_limits),
+        } else {
+            match prepared
+                .as_ref()
+                .and_then(|prepared| prepared.parsed.as_deref())
+            {
+                Some(parsed) => Ok(parsed.clone()),
+                None if prepared.is_none() => {
+                    await_with_timeout(
+                        self.checked_operation(&request, variables.as_ref()),
+                        self.deadline(),
+                        self.deadline_pool.as_ref(),
+                    )
+                    .await
+                }
+                None => request.operation(variables.as_ref(), self.query_limits),
+            }
         };
         let parsed = match parsed {
             Ok(parsed) => parsed,
@@ -641,6 +665,45 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             }
         }
 
+        // Fast-path cache execution when transaction registry is NoOp (standalone/embedded).
+        if let Some(ref cached) = cached_gql_hit {
+            if let Some(denial) = check_nac(self, &request.identity, &parsed).await {
+                return denial;
+            }
+            if let Ok(collection) = self.get_collection(&cached.collection_name).await {
+                if collection.version_id == cached.version_id
+                    && collection.policy.is_none()
+                    && self.read_validator.is_none()
+                    && collection.query.is_none()
+                    && collection.chunk_of.is_none()
+                {
+                    let exec_fut = Box::pin(async {
+                        match crate::sagax_bridge::exec::execute_lowered(
+                            &cached.lowered,
+                            self.fetcher.as_ref(),
+                        )
+                        .await
+                        {
+                            Ok(Some(val)) => {
+                                let mut map = serde_json::Map::with_capacity(1);
+                                map.insert(cached.output_key.clone(), val);
+                                Ok(JsonValue::Object(map))
+                            }
+                            Ok(None) => Err(QueryError::execution("sagax cache miss")),
+                            Err(e) => Err(e),
+                        }
+                    });
+                    if let Ok(Ok(data)) =
+                        await_with_timeout(exec_fut, self.deadline(), self.deadline_pool.as_ref())
+                            .await
+                            .map(Ok::<_, QueryError>)
+                    {
+                        return QueryResponse::success(data);
+                    }
+                }
+            }
+        }
+
         // Validate that all referenced collections exist before execution
         let graphql_text = request.parsed.is_none();
         if let Err(e) = validate_operation(
@@ -661,6 +724,11 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         if let Some(denial) = check_nac(self, &request.identity, &parsed).await {
             return denial;
         }
+
+        let cacheable_gql = prepared.is_none()
+            && request.variables.is_none()
+            && request.parsed.is_none()
+            && !request.checks_filter_shapes();
 
         // Resolve effective identity: request identity takes precedence over default
         let identity = self.resolve_identity(request.identity);
@@ -694,6 +762,53 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                             )
                             .await
                     } else {
+                        // Populate `sagax` GraphQL fast-path cache lazily for clean parameterless selects.
+                        if cacheable_gql
+                            && selects.len() == 1
+                            && !exhaustive
+                            && runner.read_validator.is_none()
+                        {
+                            if let Some(ref sagax) = runner.sagax {
+                                if sagax.config().enable_graphql_cache
+                                    && sagax.graphql_cache.get(&request.query).is_none()
+                                {
+                                    let sel = &selects[0];
+                                    if let Ok(col) = runner.get_collection(&sel.collection_name).await {
+                                        if col.policy.is_none()
+                                            && col.query.is_none()
+                                            && col.chunk_of.is_none()
+                                        {
+                                            if let Ok(engine) = sagax.collection_engine(&col) {
+                                                if let Ok(Some(lowered)) =
+                                                    crate::sagax_bridge::lower::lower_select(
+                                                        sel,
+                                                        &col,
+                                                        &engine,
+                                                        runner.fetcher.supports_index_queries(),
+                                                    )
+                                                {
+                                                    let output_key = sel.field.output_name().to_owned();
+                                                    let entry = std::sync::Arc::new(
+                                                        crate::sagax_bridge::CachedGraphQlEntry {
+                                                            version_id: col.version_id.clone(),
+                                                            collection_name: sel.collection_name.clone(),
+                                                            output_key,
+                                                            parsed: ParsedOperation::Query {
+                                                                selects: selects.clone(),
+                                                                explain: None,
+                                                                exhaustive: false,
+                                                            },
+                                                            lowered: std::sync::Arc::new(lowered),
+                                                        },
+                                                    );
+                                                    sagax.graphql_cache.insert(request.query.clone(), entry);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         runner
                             .execute_selects_internal(
                                 selects,

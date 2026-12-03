@@ -52,6 +52,9 @@ serde.workspace = true
 serde_json.workspace = true
 ciborium.workspace = true
 
+# Accelerated compiled query engine
+sagax.workspace = true
+
 # Error handling
 thiserror.workspace = true
 
@@ -84,6 +87,9 @@ sha2 = { workspace = true, features = ["asm"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 bm25 = { workspace = true, features = ["default_tokenizer"] }
+
+[target.'cfg(all(not(target_arch = "wasm32"), any(target_arch = "x86_64", target_arch = "aarch64"), any(target_os = "linux", target_os = "macos", target_os = "windows")))'.dependencies]
+sagax = { workspace = true, features = ["jit"] }
 
 [dev-dependencies]
 defra-core = { path = "../../foundation/defra-core", features = ["ambient"] }

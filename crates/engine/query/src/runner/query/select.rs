@@ -117,6 +117,28 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
 
         plan::validate_root_select(select, &collection)?;
 
+        if let Some(ref sagax) = self.sagax {
+            if collection.policy.is_none()
+                && self.read_validator.is_none()
+                && collection.query.is_none()
+                && collection.chunk_of.is_none()
+            {
+                let engine = sagax.collection_engine(&collection)?;
+                if let Some(lowered) = crate::sagax_bridge::lower::lower_select(
+                    select,
+                    &collection,
+                    &engine,
+                    fetcher.supports_index_queries(),
+                )? {
+                    if let Some(val) =
+                        crate::sagax_bridge::exec::execute_lowered(&lowered, fetcher).await?
+                    {
+                        return Ok(val);
+                    }
+                }
+            }
+        }
+
         // Check if this query has nested selections (relations)
         let has_nested = select
             .fields

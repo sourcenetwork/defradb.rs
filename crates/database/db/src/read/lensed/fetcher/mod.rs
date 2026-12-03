@@ -795,4 +795,92 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
     async fn get_view_cache_items(&self, collection_id: u32) -> query::error::Result<Vec<Bytes>> {
         self.get_view_cache_items_impl(collection_id).await
     }
+
+    async fn scan_raw_collection(
+        &self,
+        collection_name: &str,
+        show_deleted: bool,
+        need_doc_id: bool,
+        limit_hint: Option<usize>,
+    ) -> query::error::Result<Option<Vec<query::fetcher::RawDocEntry>>> {
+        let txn = self.shared_txn()?;
+        let (collection, _, _) =
+            crate::collection::loader::get_collection_with_lazy_load(&*txn, collection_name)
+                .await?;
+        let (_, has_migrations) = self.load_versions_and_check_migrations(&collection).await?;
+        if has_migrations {
+            return Ok(None);
+        }
+        crate::read::sagax_raw::txn_scan_raw_collection(
+            &txn,
+            collection_name,
+            show_deleted,
+            need_doc_id,
+            limit_hint,
+        )
+        .await
+        .map(Some)
+    }
+
+    async fn scan_raw_by_short_ids(
+        &self,
+        collection_name: &str,
+        short_ids: &[u64],
+        show_deleted: bool,
+        need_doc_id: bool,
+    ) -> query::error::Result<Option<Vec<query::fetcher::RawDocEntry>>> {
+        let txn = self.shared_txn()?;
+        let (collection, _, _) =
+            crate::collection::loader::get_collection_with_lazy_load(&*txn, collection_name)
+                .await?;
+        let (_, has_migrations) = self.load_versions_and_check_migrations(&collection).await?;
+        if has_migrations {
+            return Ok(None);
+        }
+        crate::read::sagax_raw::txn_scan_raw_by_short_ids(
+            &txn,
+            collection_name,
+            short_ids,
+            show_deleted,
+            need_doc_id,
+        )
+        .await
+        .map(Some)
+    }
+
+    async fn resolve_doc_ids_by_short_ids(
+        &self,
+        short_ids: &[u64],
+    ) -> query::error::Result<Option<Vec<Option<String>>>> {
+        let txn = self.shared_txn()?;
+        crate::read::sagax_raw::txn_resolve_doc_ids(&txn, short_ids)
+            .await
+            .map(Some)
+    }
+
+    async fn index_scan_short_ids(
+        &self,
+        collection_name: &str,
+        params: &query::planner::index_selection::IndexScanParams,
+        limit_hint: Option<usize>,
+    ) -> query::error::Result<Option<Vec<u64>>> {
+        let txn = self.shared_txn()?;
+        let (collection, _, _) =
+            crate::collection::loader::get_collection_with_lazy_load(&*txn, collection_name)
+                .await?;
+        let (_, has_migrations) = self.load_versions_and_check_migrations(&collection).await?;
+        if has_migrations {
+            return Ok(None);
+        }
+        crate::read::sagax_raw::txn_index_scan_short_ids(
+            &txn,
+            collection_name,
+            params,
+            limit_hint,
+            Some(&self.lens_store),
+            true,
+        )
+        .await
+        .map(Some)
+    }
 }

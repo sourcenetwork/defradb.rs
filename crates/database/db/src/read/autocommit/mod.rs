@@ -477,6 +477,69 @@ impl<S: Store + 'static> DocFetcher for AutoCommitFetcher<S> {
 
         Ok(items)
     }
+
+    async fn scan_raw_collection(
+        &self,
+        collection_name: &str,
+        show_deleted: bool,
+        need_doc_id: bool,
+        limit_hint: Option<usize>,
+    ) -> query::error::Result<Option<Vec<query::fetcher::RawDocEntry>>> {
+        crate::read::sagax_raw::autocommit_scan_raw_collection(
+            &self.db,
+            collection_name,
+            show_deleted,
+            need_doc_id,
+            limit_hint,
+        )
+        .await
+        .map(Some)
+    }
+
+    async fn scan_raw_by_short_ids(
+        &self,
+        collection_name: &str,
+        short_ids: &[u64],
+        show_deleted: bool,
+        need_doc_id: bool,
+    ) -> query::error::Result<Option<Vec<query::fetcher::RawDocEntry>>> {
+        crate::read::sagax_raw::autocommit_scan_raw_by_short_ids(
+            &self.db,
+            collection_name,
+            short_ids,
+            show_deleted,
+            need_doc_id,
+        )
+        .await
+        .map(Some)
+    }
+
+    async fn resolve_doc_ids_by_short_ids(
+        &self,
+        short_ids: &[u64],
+    ) -> query::error::Result<Option<Vec<Option<String>>>> {
+        crate::read::sagax_raw::autocommit_resolve_doc_ids(&self.db, short_ids)
+            .await
+            .map(Some)
+    }
+
+    async fn index_scan_short_ids(
+        &self,
+        collection_name: &str,
+        params: &query::planner::index_selection::IndexScanParams,
+        limit_hint: Option<usize>,
+    ) -> query::error::Result<Option<Vec<u64>>> {
+        crate::read::sagax_raw::autocommit_index_scan_short_ids(
+            &self.db,
+            collection_name,
+            params,
+            limit_hint,
+            None,
+            false,
+        )
+        .await
+        .map(Some)
+    }
 }
 
 /// Pulls documents from storage, owning the read-only transaction opened for

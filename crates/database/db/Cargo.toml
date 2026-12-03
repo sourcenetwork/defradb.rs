@@ -31,6 +31,7 @@ serde.workspace = true
 serde_json.workspace = true
 serde_bytes.workspace = true
 ciborium.workspace = true
+sagax.workspace = true
 chrono = { version = "0.4", features = ["serde"] }
 
 # Bytes (zero-copy block data on hot path)
@@ -98,6 +99,9 @@ p2p = { path = "../../database/p2p", default-features = false }
 # A transaction's actor on the page's executor when the page is not driving
 # the pool.
 n0-future.workspace = true
+
+[target.'cfg(all(not(target_arch = "wasm32"), any(target_arch = "x86_64", target_arch = "aarch64"), any(target_os = "linux", target_os = "macos", target_os = "windows")))'.dependencies]
+sagax = { workspace = true, features = ["jit"] }
 
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
 sha2 = { workspace = true, features = ["asm"] }
