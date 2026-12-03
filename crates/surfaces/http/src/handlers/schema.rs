@@ -15,7 +15,6 @@ use rapidhash::RapidHashMap;
 use crate::error::{collection_refused, HttpError};
 use crate::handlers::txn_header::txn_context;
 use crate::identity_extractor::ExtractIdentity;
-use crate::request_scope::bound;
 use crate::router::AppState;
 use schema::CollectionVersion;
 
@@ -50,12 +49,11 @@ pub async fn add_collection(
         return Ok(Json(collections));
     }
 
-    let schema_ops = bound(state.require_schema()?, &identity.context());
-
-    let collections = schema_ops
-        .add_collection(&body, if_exists)
+    let collections = state
+        .require_schema()?
+        .add_collection(&identity.context(), &body, if_exists)
         .await
-        .map_err(collection_refused)?;
+        .map_err(|error| collection_refused(error.into()))?;
 
     Ok(Json(collections))
 }

@@ -689,18 +689,12 @@ impl NodeBuilder {
             .with_storage_stats(Arc::clone(node.database()))
             .with_pool(node.pool.clone())
             .with_dev_mode(http_cfg.dev_mode)
-            .with_schema_arc(Arc::new(crate::HttpSchemaOps {
-                schema_ops: node.schema_ops.clone(),
-                context: None,
-            }));
-            let ops = crate::ops::HttpNodeOps::new(node.ops());
-            let server = server
-                .with_view_arc(ops.clone())
-                .with_backup_arc(ops.clone())
-                .with_dump_arc(ops.clone())
-                .with_doc_acp_arc(ops.clone())
-                .with_encrypted_index_arc(ops.clone())
-                .with_block_arc(ops);
+            .with_client_arc(Arc::new(db::DbClient::new(
+                Arc::clone(&node.txn_registry),
+                node.runner.clone(),
+                Arc::clone(&node.document_acp),
+                query_limits,
+            )));
 
             #[cfg(not(target_arch = "wasm32"))]
             let server = server.with_index_arc(defra_http::index_adapter::IndexAdapter::new_arc(

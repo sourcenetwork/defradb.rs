@@ -36,7 +36,7 @@
 \*     in_txn and AutocommitTxn
 \*   crates/database/db/src/access/dac/client/settle.rs publish_document_update
 \*   crates/entry-points/defra-node/src/acp_ops.rs DbAcpOps and
-\*     crates/entry-points/cli/src/doc_acp_adapter.rs DocumentAcpAdapter
+\*     crates/database/db/src/client/db_client.rs DbClient
 EXTENDS Naturals, Sequences
 
 CONSTANTS
