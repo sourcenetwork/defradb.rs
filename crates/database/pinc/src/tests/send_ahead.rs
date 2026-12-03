@@ -12,6 +12,7 @@ use p2p::error::Error;
 /// A handler's write returns before the pump answered it, and one that
 /// would leave more than the limit unanswered waits for an answer first.
 #[test]
+#[mantra_macros::req_test("defra.stream_protocols.handler_thread")]
 fn a_handler_write_returns_once_queued_within_its_byte_bound() {
     run(async {
         let (mut half, pump) = send_half(HANDLER_SEND_AHEAD);
@@ -32,6 +33,7 @@ fn a_handler_write_returns_once_queued_within_its_byte_bound() {
 /// A handler's half leaves at most four ops unanswered, so its pump never
 /// waits to hand back an answer.
 #[test]
+#[mantra_macros::req_test("defra.stream_protocols.handler_thread")]
 fn a_handler_half_leaves_at_most_four_ops_unanswered() {
     run(async {
         let (mut half, mut pump) = send_half(HANDLER_SEND_AHEAD);
@@ -55,6 +57,7 @@ fn a_handler_half_leaves_at_most_four_ops_unanswered() {
 /// An opener's half has no send-ahead: each write returns once the stream
 /// took it.
 #[test]
+#[mantra_macros::req_test("defra.stream_protocols.handler_thread")]
 fn an_opener_write_waits_for_its_own_answer() {
     run(async {
         let (mut half, pump) = send_half(0);
@@ -71,6 +74,7 @@ fn an_opener_write_waits_for_its_own_answer() {
 /// A write queued ahead fails at the pump while the finish waits: the
 /// finish reports that failure rather than reading as delivered.
 #[test]
+#[mantra_macros::req_test("defra.stream_protocols.handler_thread")]
 fn a_queued_write_that_fails_fails_the_finish_waiting_on_it() {
     run(async {
         let (mut half, mut pump) = send_half(HANDLER_SEND_AHEAD);
@@ -95,6 +99,7 @@ fn a_queued_write_that_fails_fails_the_finish_waiting_on_it() {
 /// sent: the finish reports the failure that ended the pump, not only that
 /// the stream closed.
 #[test]
+#[mantra_macros::req_test("defra.stream_protocols.handler_thread")]
 fn a_finish_after_the_pump_failed_reports_why() {
     run(async {
         let (mut half, mut pump) = send_half(HANDLER_SEND_AHEAD);
