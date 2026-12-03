@@ -591,3 +591,44 @@ fn collection_version_update_kind_with_an_empty_lens_registered_in_the_txn_is_re
     }
     .execute();
 }
+
+#[test]
+#[mantra_macros::req_test("defra.collection_version.patch.field_migration")]
+fn collection_version_update_making_list_elements_non_nillable_is_refused() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        actions: vec![
+            users_with("scores: [Int]").into(),
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({ "scores": [1, null] })),
+                ..Default::default()
+            }
+            .into(),
+            PatchCollection {
+                patch: r#"
+                    [
+                        { "op": "replace", "path": "/Users/Fields/scores/Kind", "value": "[Int!]" }
+                    ]
+                "#
+                .into(),
+                lens: Some(Lens {
+                    lenses: Some(vec![LensModule {
+                        arguments: json!({ "src": "scores", "dst": "scores" }),
+                        path: "bin/lenses/copy.wasm".into(),
+                    }]),
+                }),
+                expected_error: Some(
+                    "making an existing nillable field non-nillable is not supported, since \
+                     documents without a value would read null from it. Field: scores"
+                        .into(),
+                ),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
