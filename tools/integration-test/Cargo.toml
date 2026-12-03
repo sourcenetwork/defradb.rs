@@ -69,7 +69,7 @@ base64 = "0.23"
 hex = "0.4"
 # Holds a stopped Go node's P2P port with SO_REUSEPORT until it restarts.
 socket2 = { version = "0.6", features = ["all"] }
-identity = { path = "../../crates/building-blocks/identity" }
+identity = { path = "../../crates/building-blocks/identity", features = ["testing"] }
 # The Vera node a remote-DAC scenario's nodes share, its tuning, the keyring
 # each node's worker signs with, and the delegation audience a client
 # identity signs its Vera delegation for.
