@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use rapidhash::RapidHashSet;
 use regolith::sync::{Atom, SegQueue};
+use schema::CollectionVersion;
 
 use super::OwedAcpRegistration;
 use crate::collection::cache::CollectionCache;
@@ -30,6 +31,10 @@ use crate::collection::Collection;
 struct Collections {
     cache: CollectionCache,
     created: Option<Arc<RapidHashSet<String>>>,
+    /// The created collections that are downsamples, by collection id. It is
+    /// absent until the transaction creates one, which is what lets a write
+    /// skip the search for them.
+    created_downsamples: Option<Arc<RapidHashSet<String>>>,
 }
 
 pub(super) struct Catalog {
@@ -129,10 +134,16 @@ impl Catalog {
             .peek(|collections| collections.cache.names())
     }
 
-    pub(super) fn mark_created(&self, collection_id: String) {
+    pub(super) fn mark_created(&self, collection: &CollectionVersion) {
+        let collection_id = &collection.collection_id;
+        let is_downsample = collection.downsample_interval.is_some();
         self.update(|collections| {
             Arc::make_mut(collections.created.get_or_insert_default())
                 .insert(collection_id.clone());
+            if is_downsample {
+                Arc::make_mut(collections.created_downsamples.get_or_insert_default())
+                    .insert(collection_id.clone());
+            }
         });
     }
 
@@ -145,10 +156,12 @@ impl Catalog {
         })
     }
 
-    /// The downsample collections this transaction created.
+    /// The downsample collections this transaction created. A transaction
+    /// that created none, whatever else it created, answers without reading
+    /// the cache.
     pub(super) fn created_downsamples(&self) -> Vec<Collection> {
         self.collections.peek(|collections| {
-            let Some(created) = &collections.created else {
+            let Some(created) = &collections.created_downsamples else {
                 return Vec::new();
             };
             collections
@@ -156,10 +169,7 @@ impl Catalog {
                 .names()
                 .iter()
                 .filter_map(|name| collections.cache.get(name))
-                .filter(|collection| {
-                    collection.schema().downsample_interval.is_some()
-                        && created.contains(collection.collection_id())
-                })
+                .filter(|collection| created.contains(collection.collection_id()))
                 .cloned()
                 .collect()
         })
@@ -205,13 +215,20 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use schema::CollectionVersion;
+
+    fn version(name: &str) -> CollectionVersion {
+        CollectionVersion::new(name, name, name, vec![])
+    }
+
+    fn downsample(name: &str) -> CollectionVersion {
+        CollectionVersion {
+            downsample_interval: Some("1s".into()),
+            ..version(name)
+        }
+    }
 
     fn collection(name: &str) -> Collection {
-        Collection::new(
-            CollectionVersion::new(name, name, name, vec![]),
-            crdt::Crdts::default(),
-        )
+        Collection::new(version(name), crdt::Crdts::default())
     }
 
     #[test]
@@ -223,7 +240,7 @@ mod tests {
             second.get("users").map(|c| c.name().to_owned()),
             Some("users".into())
         );
-        second.mark_created("users".into());
+        second.mark_created(&version("users"));
         assert!(first.was_created("users"));
         first.remove("users");
         assert!(second.get("users").is_none());
@@ -252,12 +269,46 @@ mod tests {
         catalog.add(collection("kept"));
         let snapshot = catalog.snapshot();
         catalog.add(collection("undone"));
-        catalog.mark_created("undone".into());
+        catalog.mark_created(&version("undone"));
         catalog.remove("kept");
         catalog.restore(snapshot);
         assert!(catalog.get("kept").is_some());
         assert!(catalog.get("undone").is_none());
         assert!(!catalog.was_created("undone"));
         assert!(!catalog.owes());
+    }
+
+    #[test]
+    fn only_a_created_downsample_is_tracked_as_one() {
+        let catalog = Catalog::new();
+        catalog.add(collection("plain"));
+        catalog.mark_created(&version("plain"));
+        catalog.add(Collection::new(
+            downsample("loaded"),
+            crdt::Crdts::default(),
+        ));
+        assert!(catalog.created_downsamples().is_empty());
+        assert!(
+            catalog
+                .collections
+                .peek(|collections| collections.created_downsamples.is_none()),
+            "a transaction that created no downsample keeps no list to search"
+        );
+
+        let snapshot = catalog.snapshot();
+        catalog.add(Collection::new(
+            downsample("rollup"),
+            crdt::Crdts::default(),
+        ));
+        catalog.mark_created(&downsample("rollup"));
+        let names: Vec<_> = catalog
+            .created_downsamples()
+            .iter()
+            .map(|collection| collection.name().to_owned())
+            .collect();
+        assert_eq!(names, ["rollup"]);
+
+        catalog.restore(snapshot);
+        assert!(catalog.created_downsamples().is_empty());
     }
 }

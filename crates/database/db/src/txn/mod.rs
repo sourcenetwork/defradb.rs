@@ -1015,8 +1015,8 @@ impl<S: Store> DbTxn<S> {
     }
 
     /// Mark a collection as created inside this transaction.
-    pub fn mark_collection_created(&self, collection_id: impl Into<String>) {
-        self.catalog.mark_created(collection_id.into());
+    pub fn mark_collection_created(&self, collection: &CollectionVersion) {
+        self.catalog.mark_created(collection);
     }
 
     /// Check whether a collection was created inside this transaction.
