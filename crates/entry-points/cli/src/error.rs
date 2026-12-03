@@ -144,6 +144,8 @@ pub enum Error {
     #[error("signal handling error: {0}")]
     Signal(String),
 
+    #[error("purge stopped the node without wiping it: {0}")]
+    PurgeTeardown(String),
     #[error("JSON serialization error: {0}")]
     JsonSerialization(#[from] serde_json::Error),
 

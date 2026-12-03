@@ -211,6 +211,7 @@ client_actions! {
         HoldCommit,
         Kill,
         ReleaseCommit,
+        Purge,
         SaveDocs,
         Restart,
         Start,

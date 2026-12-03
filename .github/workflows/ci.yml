@@ -615,6 +615,15 @@ jobs:
           DEFRA_RUST_BINARY=/usr/bin/false DEFRA_VERA_BINARY=/usr/bin/false \
             cargo nextest run --cargo-profile super-dev -p integration-test --test vera -E 'test(/^create_gate::/)'
           cargo nextest run --cargo-profile super-dev -p defra-node --features embedded-vera,p2p --test embedded_vera_replication
+      - if: matrix.group == 'vera'
+        # A purge of `defradb start` resets the embedded Vera node too; the
+        # testo test skips under a defradb built without the feature.
+        run: |
+          cargo build --profile super-dev -p cli --features embedded-vera --bin defradb --target-dir target/embedded-vera
+          cargo nextest run --cargo-profile super-dev -p integration-test --test testo -E 'test(=node::purge::purge_removes_the_embedded_vera_state)'
+        env:
+          DEFRA_RUST_BINARY: ${{ github.workspace }}/target/embedded-vera/super-dev/defradb
+          DEFRA_CLIENT: rust-http
       - if: matrix.group == 'p2p'
         run: |
           cargo nextest run --cargo-profile super-dev -p defra-node --features p2p
