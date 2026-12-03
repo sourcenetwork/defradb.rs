@@ -314,6 +314,23 @@ impl TransportDocPusher for PooledDocPusher {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+trait OnPoolCallback<T, Fut>: FnOnce(Arc<dyn TransportDocPusher>) -> Fut
+where
+    Fut: Future<Output = P2PResult<T>> + 'static,
+    T: Send + 'static,
+{
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<CallbackImplementation, T, Fut> OnPoolCallback<T, Fut> for CallbackImplementation
+where
+    Fut: Future<Output = P2PResult<T>> + 'static,
+    T: Send + 'static,
+    CallbackImplementation: FnOnce(Arc<dyn TransportDocPusher>) -> Fut + ?Sized,
+{
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -409,21 +426,4 @@ mod tests {
         assert!(inner.0.load(Ordering::SeqCst), "so does its persistence");
         pool.shutdown_blocking().unwrap();
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-trait OnPoolCallback<T, Fut>: FnOnce(Arc<dyn TransportDocPusher>) -> Fut
-where
-    Fut: Future<Output = P2PResult<T>> + 'static,
-    T: Send + 'static,
-{
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl<CallbackImplementation, T, Fut> OnPoolCallback<T, Fut> for CallbackImplementation
-where
-    Fut: Future<Output = P2PResult<T>> + 'static,
-    T: Send + 'static,
-    CallbackImplementation: FnOnce(Arc<dyn TransportDocPusher>) -> Fut + ?Sized,
-{
 }

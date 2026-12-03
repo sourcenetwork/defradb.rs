@@ -209,6 +209,15 @@ impl From<workers::Error> for MergeError {
     }
 }
 
+impl From<crate::Error> for MergeError {
+    fn from(error: crate::Error) -> Self {
+        match error {
+            crate::Error::Merge(error) => *error,
+            error => Self::Database(error),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,14 +259,5 @@ mod tests {
         );
         assert!(!error.to_string().contains("secret"));
         assert_eq!(error.disposition(), MergeErrorDisposition::Retryable);
-    }
-}
-
-impl From<crate::Error> for MergeError {
-    fn from(error: crate::Error) -> Self {
-        match error {
-            crate::Error::Merge(error) => *error,
-            error => Self::Database(error),
-        }
     }
 }

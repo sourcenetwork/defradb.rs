@@ -293,23 +293,6 @@ impl Error {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::Error;
-
-    #[test]
-    fn a_typed_unique_refusal_keeps_its_code() {
-        let refused = Error::Documents(query::documents::Error::UniqueViolation(
-            "can not index a doc's field(s) that violates unique index".into(),
-        ));
-
-        assert_eq!(
-            refused.code(),
-            Some(query::executor::UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE)
-        );
-    }
-}
-
 impl From<schema::SchemaError> for Error {
     fn from(error: schema::SchemaError) -> Self {
         match error {
@@ -325,5 +308,22 @@ impl From<query::QueryError> for Error {
             query::QueryError::Documents(source) => Self::Documents(source),
             source => Self::Query(source),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Error;
+
+    #[test]
+    fn a_typed_unique_refusal_keeps_its_code() {
+        let refused = Error::Documents(query::documents::Error::UniqueViolation(
+            "can not index a doc's field(s) that violates unique index".into(),
+        ));
+
+        assert_eq!(
+            refused.code(),
+            Some(query::executor::UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE)
+        );
     }
 }
