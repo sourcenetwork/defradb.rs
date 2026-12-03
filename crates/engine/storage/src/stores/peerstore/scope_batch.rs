@@ -273,9 +273,7 @@ where
                 self.get_replicator_incarnation(peer_id).await?,
             )
         };
-        let initial = super::super::RetryInfo::new_initial()
-            .to_bytes()
-            .map_err(Error::Other)?;
+        let initial = super::super::RetryInfo::new_initial().to_bytes()?;
 
         Ok(ScopeObservations {
             generations,
