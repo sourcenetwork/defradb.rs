@@ -85,6 +85,13 @@ pub(super) type Ep<H> = pinc::Endpoint<H, Discovery>;
 /// Spawn the endpoint on a thread of `edge` and return its facade, the
 /// transport events, the replicator registry the coordinator shares, and the
 /// task, which ends after `shutdown` or once the edge closes.
+#[cfg_attr(
+    all(dylint_lib = "defra_code_shape", not(test)),
+    expect(
+        crate_result,
+        reason = "the returned edge task retains its edge-owned join and cancellation contract"
+    )
+)]
 pub async fn spawn_endpoint(
     config: PincEndpointConfig,
     edge: edge::Edge,

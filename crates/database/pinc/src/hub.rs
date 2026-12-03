@@ -111,6 +111,13 @@ impl std::fmt::Debug for HubConfig {
 /// which runs until the edge closes. A hub bound to a wildcard on a host
 /// with no address but loopback, and named no public address, fails: its
 /// ticket would name no address another host can reach.
+#[cfg_attr(
+    all(dylint_lib = "defra_code_shape", not(test)),
+    expect(
+        crate_result,
+        reason = "the returned edge task retains its edge-owned join and cancellation contract"
+    )
+)]
 pub async fn spawn_hub(config: HubConfig, edge: edge::Edge) -> Result<(String, edge::Task<()>)> {
     let (ready_tx, ready_rx) = oneshot::channel::<Result<String>>();
     let closing = edge.clone();

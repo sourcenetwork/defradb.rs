@@ -22,8 +22,8 @@ pub fn generate_seed() -> Result<Zeroizing<[u8; 32]>> {
 ///   world-readable key file.
 /// - If `path` is `None`, generates an ephemeral seed (not persisted).
 pub async fn load_or_generate_seed(path: Option<&Path>) -> Result<Zeroizing<[u8; 32]>> {
-    fn fail(operation: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
-        move |source| Error::SeedIo {
+    fn fail(operation: &'static str, path: &Path, source: std::io::Error) -> Error {
+        Error::SeedIo {
             operation,
             path: path.to_owned(),
             source,
@@ -35,7 +35,7 @@ pub async fn load_or_generate_seed(path: Option<&Path>) -> Result<Zeroizing<[u8;
             let bytes = Zeroizing::new(
                 nuclei::fs::read(path)
                     .await
-                    .map_err(fail("failed to read peer key", path))?,
+                    .map_err(|error| fail("failed to read peer key", path, error))?,
             );
             let seed: [u8; 32] = bytes.as_slice().try_into().map_err(|_| {
                 p2p::Error::SecretKey("peer key file must contain exactly 32 bytes".into())
@@ -47,7 +47,7 @@ pub async fn load_or_generate_seed(path: Option<&Path>) -> Result<Zeroizing<[u8;
             if let Some(parent) = path.parent() {
                 nuclei::fs::create_dir_all(parent)
                     .await
-                    .map_err(fail("failed to create peer key directory", parent))?;
+                    .map_err(|error| fail("failed to create peer key directory", parent, error))?;
             }
             let mut tmp = path.as_os_str().to_owned();
             tmp.push(".tmp");
@@ -56,7 +56,7 @@ pub async fn load_or_generate_seed(path: Option<&Path>) -> Result<Zeroizing<[u8;
             // holds no key a node ever used, so it is dropped.
             match nuclei::fs::remove_file(&tmp).await {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(fail("failed to remove stale peer key", &tmp)(e));
+                    return Err(fail("failed to remove stale peer key", &tmp, e));
                 }
                 _ => {}
             }
@@ -67,10 +67,10 @@ pub async fn load_or_generate_seed(path: Option<&Path>) -> Result<Zeroizing<[u8;
             let file = options
                 .open(&tmp)
                 .await
-                .map_err(fail("failed to create peer key", &tmp))?;
+                .map_err(|error| fail("failed to create peer key", &tmp, error))?;
             let (written, mut buf) = file.write_owned(seed.to_vec()).await;
             zeroize::Zeroize::zeroize(&mut buf);
-            match written.map_err(fail("failed to write peer key", &tmp))? {
+            match written.map_err(|error| fail("failed to write peer key", &tmp, error))? {
                 32 => {}
                 n => {
                     return Err(p2p::Error::SecretKey(format!(
@@ -82,11 +82,11 @@ pub async fn load_or_generate_seed(path: Option<&Path>) -> Result<Zeroizing<[u8;
             }
             file.sync_all()
                 .await
-                .map_err(fail("failed to sync peer key", &tmp))?;
+                .map_err(|error| fail("failed to sync peer key", &tmp, error))?;
             drop(file);
             nuclei::fs::rename(&tmp, path)
                 .await
-                .map_err(fail("failed to write peer key", path))?;
+                .map_err(|error| fail("failed to write peer key", path, error))?;
             Ok(seed)
         }
         None => generate_seed(),
