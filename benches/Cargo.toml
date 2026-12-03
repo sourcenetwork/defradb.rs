@@ -258,5 +258,13 @@ harness = false
 name = "chunk_rank"
 harness = false
 
+[[bench]]
+name = "chunk_read"
+harness = false
+
+[[bench]]
+name = "historical_relation"
+harness = false
+
 [lints]
 workspace = true
