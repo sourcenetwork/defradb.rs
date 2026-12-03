@@ -18,6 +18,16 @@ pub enum Error {
     UnsupportedIdentityKeyType(crypto::KeyType),
     #[error(transparent)]
     Core(#[from] defra_core::Error),
+    #[error(
+        "opts_size {given} ends inside a field (the options are a multiple of \
+         {boundary} bytes); pass sizeof the options struct"
+    )]
+    PartialOptionsField { given: usize, boundary: usize },
+    #[error(
+        "the options set fields this library does not know (it reads {known} of \
+         {given} bytes); use a newer library or leave those fields unset"
+    )]
+    UnknownOptionsFields { known: usize, given: usize },
     #[error("{0}")]
     Message(String),
 }
