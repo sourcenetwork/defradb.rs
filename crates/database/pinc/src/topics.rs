@@ -547,21 +547,21 @@ fn verify_origin(claimed: &str, signature: &[u8], signed: &[u8]) -> Result<()> {
 
 /// Count a head hint that did not decode, keep a sample of it for the sync
 /// diagnostics, and warn on the first and every doubling after.
-fn record_decode_failure(origin: &PeerId, topic: &str, payload: &[u8], error: &str) {
+fn record_decode_failure(origin: &PeerId, topic: &str, payload: &[u8], error: &p2p::Error) {
     let info = PushLogBroadcast::inspect_gossip_payload(payload);
     let count =
         p2p::sync::record_gossip_decode_failure_sample(p2p::sync::GossipDecodeFailureSample {
             peer_id: origin.to_string(),
             topic: topic.to_owned(),
             message_size: payload.len(),
-            error: error.to_owned(),
+            error: error.to_string(),
             payload_fingerprint: info.payload_fingerprint,
             payload_shape_hint: info.payload_shape_hint,
             occurrences: 0,
         });
     if count.is_power_of_two() {
-        warn!(peer_id = %origin, topic, message_size = payload.len(), total_failures = count, error, "undecodable pinc head hint");
+        warn!(peer_id = %origin, topic, message_size = payload.len(), total_failures = count, %error, "undecodable pinc head hint");
     } else {
-        debug!(peer_id = %origin, topic, total_failures = count, error, "undecodable pinc head hint");
+        debug!(peer_id = %origin, topic, total_failures = count, %error, "undecodable pinc head hint");
     }
 }

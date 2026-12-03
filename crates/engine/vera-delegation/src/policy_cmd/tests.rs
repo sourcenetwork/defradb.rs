@@ -260,7 +260,7 @@ fn sent(policy_id: &str, command: &PolicyCmd) -> Vec<u8> {
     let calldata = calldata("token", policy_id, command).expect("a call");
     let call = IAcp::bearerPolicyCmdCall::abi_decode(&calldata).expect("a policy command call");
     assert_eq!(call.bearerToken, "token");
-    assert_eq!(call.policyId, parse_policy_id(policy_id).unwrap());
+    assert_eq!(call.policyId, crate::parse_policy_id(policy_id).unwrap());
     call.cmd.to_vec()
 }
 
