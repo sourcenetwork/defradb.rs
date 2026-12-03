@@ -127,6 +127,12 @@ pub enum Error {
     #[error("can not index a doc's field(s) that violates unique index.")]
     UniqueConstraintViolation,
 
+    /// A deferred vector index refused a write that would add a pending
+    /// document: the pending set it saw holds its `pendingLimit`. The message
+    /// is the index's.
+    #[error("{0}")]
+    VectorPendingLimit(String),
+
     /// Attempted a write operation on a read-only transaction.
     ///
     /// Read-only transactions cannot perform Set or Delete operations.
@@ -219,6 +225,11 @@ impl Error {
     /// Check if this error indicates a unique index constraint violation.
     pub fn is_unique_constraint_violation(&self) -> bool {
         matches!(self, Error::UniqueConstraintViolation)
+    }
+
+    /// Check if this error is a deferred vector index's pending-limit refusal.
+    pub fn is_vector_pending_limit(&self) -> bool {
+        matches!(self, Error::VectorPendingLimit(_))
     }
 
     /// Check if this error indicates a closed database.

@@ -1,89 +1,197 @@
 /-!
-# VectorPendingLimit: the three deferred vector-index limit behaviors
+# VectorPendingLimit: what a deferred vector index's pendingLimit decides
 
-The story, in plain words. A deferred vector index may hold pending writes
-until its drain applies them. Its `pendingLimit` decides which writes defer:
-a negative limit never stops deferring, zero applies every write inline, and
-a positive limit defers new documents until the pending count reaches the
-limit, then refuses the next new document. A write replacing a document that
-already has a pending entry is always allowed, because it adds no pending
-document.
+The story, in plain words. A deferred vector index keeps a pending set: one
+entry per document whose latest write the graph has not taken yet. Its
+`deferred: {pendingLimit: N}` decides where each write goes. A negative N never
+stops deferring. Zero writes the graph inline and leaves nothing pending. A
+positive N is a soft limit: a write that would give a document its first
+pending entry is refused once the pending set the write can see holds N
+documents; a write to a document that already has an entry replaces it.
 
-What must never happen: no-limit rejects a write, zero-limit leaves a pending
-entry, a positive limit accepts a new document when the set is full, or a
-deferred object is accepted without `maintenance: DEFERRED`.
+The count is the pending set itself, as the writing transaction sees it, read
+by a scan that stops at N. Nothing else is kept, so undoing work (a statement
+that rolls back, an aborted transaction, a crash) undoes the count with it.
+The earlier design kept a reservation counter beside the store, which a
+statement rollback could leave one too high for good; `external_rollback_leaks`
+shows that.
 
-Rust anchors: `crates/foundation/schema/src/vector_maintenance.rs`
-`DeferredVectorIndexConfig::is_no_limit`, `updates_inline`, `limit`;
-`crates/database/db/src/index/vector/index/deferred.rs`
-`VectorIndex::pending_write`; `crates/foundation/schema/src/index.rs`
+What must never happen: a negative limit refuses, zero leaves an entry, a
+replacement is refused, a new document is let in when the set is full, a scan
+that stops at the limit decides differently from a full count, undone work
+leaves a count behind, a `deferred` object is accepted without
+`maintenance: DEFERRED`.
+
+Rust anchors: `crates/foundation/schema/src/vector_pending_limit.rs`
+`DeferredVectorIndexConfig::limit`; `crates/database/db/src/index/vector/index/deferred.rs`
+`VectorIndex::landing`; `crates/database/db/src/index/vector/pending/mod.rs`
+`count_pending_up_to`, `holds_pending`; `crates/foundation/schema/src/vector_maintenance.rs`
+`VectorIndexMaintenance::as_str`, `from_name`; `crates/foundation/schema/src/index.rs`
 `VectorIndexDescription::creation_errors`.
 -/
 
 namespace VectorPendingLimit
 
--- What a pending-limit decision does to one write.
-inductive Decision where
-  -- Record the write in the pending set.
-  | defer
-  -- Apply the write to the graph in the writing transaction.
+-- The three behaviours a pendingLimit selects (`schema::PendingLimit`).
+inductive Limit where
+  -- Every write defers.
+  | unbounded
+  -- Every write updates the graph inline.
   | inline
-  -- Refuse the write until the pending set has room.
-  | reject
+  -- A fresh document is refused once the set it sees holds this many.
+  | refuse (n : Nat)
   deriving DecidableEq
 
--- `pending_write`: negative means no limit, zero means inline, positive means
--- defer until full; an existing pending document is always replaced.
-def decide (limit : Int) (pending : Nat) (existing : Bool) : Decision :=
-  -- A negative limit defers every write, even a new document beyond any count.
-  if limit < 0 then .defer
-  -- Zero skips the pending set entirely and writes the graph itself.
-  else if limit = 0 then .inline
-  -- A document already pending adds no new pending entry.
-  else if existing then .defer
-  -- A new document is refused when the pending count has reached the limit.
-  else if (pending : Int) >= limit then .reject
-  -- Otherwise the new document gets a pending entry.
-  else .defer
+-- `DeferredVectorIndexConfig::limit`: below zero unbounded, zero inline,
+-- above zero a soft limit of that size.
+def limitOf (pendingLimit : Int) : Limit :=
+  -- A negative number has no natural-number reading: no limit.
+  if pendingLimit < 0 then .unbounded
+  -- Zero means inline.
+  else if pendingLimit = 0 then .inline
+  -- Anything else is the size of the soft limit.
+  else .refuse pendingLimit.toNat
 
--- Promise: a negative limit never rejects a write.
-theorem negative_never_rejects (limit : Int) (pending : Nat) (existing : Bool)
-    (h : limit < 0) : decide limit pending existing ≠ .reject := by
-  -- The first branch of `decide` returns defer.
-  simp [decide, h]
+-- Where one write lands (`deferred::Landing`).
+inductive Landing where
+  -- A pending entry for the drain.
+  | defer
+  -- The graph, in the writing transaction.
+  | inline
+  -- Nowhere: the statement fails with the limit's refusal.
+  | refuse
+  deriving DecidableEq
 
--- Promise: zero always updates the graph inline.
-theorem zero_inlines (pending : Nat) (existing : Bool) : decide 0 pending existing = .inline := by
-  -- The first branch fails and the zero branch returns inline.
-  simp [decide]
+-- `VectorIndex::landing` for an index with a `deferred` object: `seen` is the
+-- count the write's scan returned, `holds` whether its document already has an
+-- entry.
+def landing (limit : Limit) (seen : Nat) (holds : Bool) : Landing :=
+  match limit with
+  -- No limit: always defer.
+  | .unbounded => .defer
+  -- Zero: always inline.
+  | .inline => .inline
+  -- A soft limit: room below it, or a replacement, defers; otherwise refuse.
+  | .refuse n => if seen < n || holds then .defer else .refuse
 
--- Promise: with a positive limit, an existing pending document is replaced.
-theorem positive_existing_defers (limit : Int) (pending : Nat) (h : 0 < limit) :
-    decide limit pending true = .defer := by
-  -- The negative and zero branches are impossible when the limit is positive.
-  have hneg : ¬ limit < 0 := by omega
-  have hzero : limit ≠ 0 := by omega
-  -- The existing branch returns defer.
-  simp [decide, hneg, hzero]
+-- Promise: a negative pendingLimit never refuses a write.
+theorem negative_never_refuses (p : Int) (seen : Nat) (holds : Bool) (h : p < 0) :
+    landing (limitOf p) seen holds ≠ .refuse := by
+  -- The first branch of `limitOf` is taken, and `.unbounded` defers.
+  simp [limitOf, h, landing]
 
--- Promise: with a positive limit, a new document at the limit is refused.
-theorem positive_new_rejects (limit : Int) (pending : Nat) (hpos : 0 < limit)
-    (hfull : (pending : Int) >= limit) : decide limit pending false = .reject := by
-  -- The negative, zero and existing branches are impossible.
-  have hneg : ¬ limit < 0 := by omega
-  have hzero : limit ≠ 0 := by omega
-  -- The full branch returns reject.
-  simp [decide, hneg, hzero, hfull]
+-- Promise: a zero pendingLimit writes every write inline.
+theorem zero_inlines (seen : Nat) (holds : Bool) : landing (limitOf 0) seen holds = .inline := by
+  -- Zero is not negative and is zero, so `limitOf` gives `.inline`.
+  simp [limitOf, landing]
 
--- Promise: with a positive limit, a new document below the limit defers.
-theorem positive_new_defers (limit : Int) (pending : Nat) (hpos : 0 < limit)
-    (hroom : (pending : Int) < limit) : decide limit pending false = .defer := by
-  -- The negative, zero, existing and full branches are impossible.
-  have hneg : ¬ limit < 0 := by omega
-  have hzero : limit ≠ 0 := by omega
-  have hnotfull : ¬ (pending : Int) >= limit := by omega
-  -- The fall-through branch returns defer.
-  simp [decide, hneg, hzero, hnotfull]
+-- Promise: under a soft limit a document that already has an entry is never refused.
+theorem replacement_defers (n seen : Nat) : landing (.refuse n) seen true = .defer := by
+  -- The `holds` disjunct is true.
+  simp [landing]
+
+-- Promise: a fresh document is refused once the set it sees holds the limit.
+theorem fresh_at_limit_refused (n seen : Nat) (h : n ≤ seen) :
+    landing (.refuse n) seen false = .refuse := by
+  -- `seen < n` is false and `holds` is false.
+  have hlt : ¬ seen < n := by omega
+  simp [landing, hlt]
+
+-- Promise: a fresh document below the limit defers.
+theorem fresh_below_limit_defers (n seen : Nat) (h : seen < n) :
+    landing (.refuse n) seen false = .defer := by
+  -- `seen < n` holds.
+  simp [landing, h]
+
+-- Promise: a positive pendingLimit is a soft limit of exactly that size.
+theorem positive_is_soft_limit (p : Int) (h : 0 < p) : limitOf p = .refuse p.toNat := by
+  -- Neither the negative nor the zero branch applies.
+  have hneg : ¬ p < 0 := by omega
+  have hzero : p ≠ 0 := by omega
+  simp [limitOf, hneg, hzero]
+
+-- `count_pending_up_to`: the scan stops once it has counted `n` entries.
+def countUpTo (n total : Nat) : Nat := min total n
+
+-- Promise: stopping the scan at the limit decides exactly what a full count would.
+theorem capped_count_decides_the_same (n total : Nat) (holds : Bool) :
+    landing (.refuse n) (countUpTo n total) holds = landing (.refuse n) total holds := by
+  -- `min total n < n` holds exactly when `total < n` does.
+  have key : (min total n < n) = (total < n) := by
+    apply propext
+    constructor <;> intro h <;> omega
+  simp [landing, countUpTo, key]
+
+-- What one transaction has written, as the admission scan sees it: the
+-- stored entries of its snapshot, its finished statements' entries, and its
+-- running statement's entries. Admission adds only fresh documents, so the
+-- three lists hold distinct documents and the count is their total length.
+structure View where
+  -- Entries committed when the transaction began.
+  stored : List Nat
+  -- Entries of the transaction's finished statements.
+  done : List Nat
+  -- Entries of the running statement.
+  stmt : List Nat
+
+-- The count the admission scan reads in this view.
+def seen (v : View) : Nat := v.stored.length + v.done.length + v.stmt.length
+
+-- The running statement writes the fresh document `d`.
+def write (v : View) (d : Nat) : View := { v with stmt := d :: v.stmt }
+
+-- The running statement fails: back to its savepoint.
+def rollBack (v : View) : View := { v with stmt := [] }
+
+-- `write` never touches the stored or finished entries, whatever it adds.
+theorem writes_keep_the_rest (w : View) (es : List Nat) :
+    (es.foldl write w).stored = w.stored ∧ (es.foldl write w).done = w.done := by
+  -- One write at a time, by induction on what the statement writes.
+  induction es generalizing w with
+  -- Nothing written: nothing changed.
+  | nil => exact ⟨rfl, rfl⟩
+  -- One more write keeps both, and so do the rest.
+  | cons e es ih => exact ih (write w e)
+
+-- Promise: a statement that writes and then rolls back leaves the count where
+-- it was when the statement began, however many entries it wrote.
+theorem rollback_restores_the_count (v : View) (ds : List Nat) (h : v.stmt = []) :
+    seen (rollBack (ds.foldl write v)) = seen v := by
+  -- Rolling back clears exactly the running statement, which started empty.
+  have keep := writes_keep_the_rest v ds
+  simp [seen, rollBack, h, keep.1, keep.2]
+
+-- The store after transaction `v` ends: a commit adds its writes.
+def afterCommit (v : View) : List Nat := v.done ++ v.stored
+
+-- The store after transaction `v` ends: an abort or a crash adds nothing.
+def afterAbort (v : View) : List Nat := v.stored
+
+-- Promise: an abort or a crash leaves the stored count exactly as it was.
+theorem abort_leaves_no_count (v : View) : (afterAbort v).length = v.stored.length := by
+  -- Nothing of the transaction reaches the store.
+  rfl
+
+-- Promise: a commit adds exactly the entries of its finished statements.
+theorem commit_counts_its_writes (v : View) :
+    (afterCommit v).length = v.stored.length + v.done.length := by
+  -- The new store is the old one with the writes in front.
+  simp [afterCommit, Nat.add_comm]
+
+-- The earlier design: a counter beside the store. A fresh write adds one, and
+-- the callback that would return it is registered in the running statement.
+def externalReserve (reserved : Nat) : Nat := reserved + 1
+
+-- A statement rollback drops the callbacks registered since its savepoint
+-- without running them, so the counter is left as it is.
+def externalRollBack (reserved : Nat) : Nat := reserved
+
+-- Promise (of a defect): in the earlier design a refused or failed statement
+-- leaves the counter one higher than the store, which never changed.
+theorem external_rollback_leaks (reserved : Nat) :
+    externalRollBack (externalReserve reserved) ≠ reserved := by
+  -- `reserved + 1` is never `reserved`.
+  simp [externalRollBack, externalReserve]
 
 -- A vector index's maintenance mode, as the schema stores it.
 inductive Maintenance where
@@ -93,15 +201,17 @@ inductive Maintenance where
   | deferred
   deriving DecidableEq
 
--- The name used by SDL and the JSON wire form.
+-- `VectorIndexMaintenance::as_str`: the name in SDL and on the wire.
 def maintenanceName : Maintenance → String
   -- The synchronous spelling.
   | .sync => "SYNC"
   -- The deferred spelling.
   | .deferred => "DEFERRED"
 
--- The mode a wire name selects.
+-- `VectorIndexMaintenance::from_name`: the mode a wire name selects.
 def maintenanceOfName : String → Option Maintenance
+  -- The empty name is Go's unset form, which is synchronous.
+  | "" => some .sync
   -- The synchronous spelling.
   | "SYNC" => some .sync
   -- The deferred spelling.
@@ -115,10 +225,15 @@ theorem maintenance_round_trips (mode : Maintenance) :
   -- Split on the two modes; each branch is the matching literal.
   cases mode <;> rfl
 
+-- Promise: the empty name, Go's unset form, reads as synchronous.
+theorem empty_name_is_sync : maintenanceOfName "" = some .sync := by
+  -- The first branch matches.
+  rfl
+
 -- Whether a `deferred` object is legal with the chosen maintenance mode.
 def deferredObjectAllowed (mode : Maintenance) (hasDeferred : Bool) : Bool :=
   -- No object is always legal; an object needs deferred maintenance.
-  !hasDeferred || mode = .deferred
+  !hasDeferred || mode == .deferred
 
 -- Promise: the deferred object is refused without deferred maintenance.
 theorem deferred_object_requires_deferred :

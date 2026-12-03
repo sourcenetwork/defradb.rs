@@ -4,13 +4,24 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use schema::PendingLimit;
 use storage::corekv::{MaybeSend, Reader, Writer};
 
 use super::{VectorIndex, LIVE_EPOCH};
-use crate::index::error::Result;
+use crate::index::error::{Error, Result};
 use crate::index::vector::engine::ann::VectorIndexEngine;
 use crate::index::vector::pending::{self, Backlog, Backlogs, PendingEntry, PendingOp};
 use crate::index::vector::store::{KvNodeStore, NodeId};
+
+/// Where one write to a vector index goes.
+pub(super) enum Landing {
+    /// A pending entry the drain applies later.
+    Defer,
+    /// The graph, in the writing transaction, superseding any pending entry.
+    Inline,
+    /// Nowhere: the pending set is at the index's `pendingLimit`.
+    Refuse(Error),
+}
 
 impl VectorIndex {
     /// Lets a deferred index defer its writes, counting them in `backlogs`.
@@ -37,12 +48,50 @@ impl VectorIndex {
         &self.owed
     }
 
-    /// Whether this write goes to the pending set: a deferred index with a
-    /// drain behind it, not yet holding [`pending::PENDING_LIMIT`] writes.
-    pub(super) fn defers_now(&self) -> bool {
-        self.backlog
-            .as_ref()
-            .is_some_and(|backlog| !backlog.over_limit())
+    /// Where the write of node `id` goes. A deferred index with a drain behind
+    /// it defers, as its `pendingLimit` allows; any other index writes its
+    /// graph.
+    ///
+    /// Without a `deferred` object the index keeps Go's rule: it defers until
+    /// this node counts [`pending::PENDING_LIMIT`] writes, then writes inline.
+    /// A positive `pendingLimit` is a soft limit read from the stored pending
+    /// set itself, as this transaction sees it, by a scan that validates
+    /// nothing and stops at the limit. Nothing is reserved, so a rolled-back
+    /// statement, an aborted transaction or a crash leaves no count behind;
+    /// writers running at once do not see each other's entries, so the set
+    /// can exceed the limit by what they add
+    /// (`proofs/tla/DeferredVectorPendingLimit.tla`).
+    pub(super) async fn landing<T>(&self, txn: &mut T, id: NodeId) -> Result<Landing>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
+        let Some(backlog) = self.backlog.as_ref() else {
+            return Ok(Landing::Inline);
+        };
+        let Some(config) = self.vector.deferred else {
+            return Ok(if backlog.over_limit() {
+                Landing::Inline
+            } else {
+                Landing::Defer
+            });
+        };
+        Ok(match config.limit() {
+            PendingLimit::Unbounded => Landing::Defer,
+            PendingLimit::Inline => Landing::Inline,
+            PendingLimit::Refuse(limit) => {
+                let store = self.store(txn);
+                if pending::count_pending_up_to(&store, limit).await? < limit
+                    || pending::holds_pending(&store, id).await?
+                {
+                    Landing::Defer
+                } else {
+                    Landing::Refuse(Error::DeferredVectorPendingLimit {
+                        index: self.desc.name.clone(),
+                        limit,
+                    })
+                }
+            }
+        })
     }
 
     pub(super) fn store<'txn, T>(&self, txn: &'txn mut T) -> KvNodeStore<'txn, T> {
@@ -69,6 +118,18 @@ impl VectorIndex {
             return Ok(());
         }
         pending::delete_pending(&mut self.store(txn), id).await
+    }
+
+    /// How many pending writes a deferred index holds, as `txn` sees them;
+    /// `None` for any other index.
+    pub async fn stored_pending<T>(&self, txn: &mut T) -> Result<Option<u64>>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
+        if !self.is_deferred() {
+            return Ok(None);
+        }
+        pending::count_pending(&self.store(txn)).await.map(Some)
     }
 
     /// Every pending write of a deferred index, read on the caller's snapshot.

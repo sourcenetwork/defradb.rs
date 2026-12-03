@@ -81,13 +81,47 @@ pub async fn count_pending<S>(store: &S) -> Result<u64>
 where
     S: VectorNodeStore,
 {
+    count_pending_up_to(store, u64::MAX).await
+}
+
+/// How many pending writes the index holds, counting no further than `cap`,
+/// by a scan that validates nothing. The transaction's own uncommitted
+/// entries count; another transaction's do not.
+pub async fn count_pending_up_to<S>(store: &S, cap: u64) -> Result<u64>
+where
+    S: VectorNodeStore,
+{
     let mut count = 0;
+    if cap == 0 {
+        return Ok(count);
+    }
     visit_pending(store, |_, _| {
         count += 1;
-        Ok(ControlFlow::Continue(()))
+        Ok(if count < cap {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        })
     })
     .await?;
     Ok(count)
+}
+
+/// Whether the node has a pending write, read without validation, so a drain
+/// that applies it meanwhile does not fail this transaction.
+pub async fn holds_pending<S>(store: &S, id: NodeId) -> Result<bool>
+where
+    S: VectorNodeStore,
+{
+    let key = entry::node_key(id);
+    let mut found = false;
+    store
+        .iterate_aux_while(PENDING, &key, |stored, _| {
+            found = stored == key.as_slice();
+            Ok(ControlFlow::Break(()))
+        })
+        .await?;
+    Ok(found)
 }
 
 /// The store's aux scan has no early stop, so a break ends it with a marker

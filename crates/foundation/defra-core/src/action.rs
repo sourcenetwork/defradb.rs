@@ -54,6 +54,8 @@ pub struct ActionExecution {
     pub status: ActionStatus,
     #[serde(rename = "Reason")]
     pub reason: String,
+    /// In an index listing, how many writes a deferred vector index holds
+    /// for its drain; absent everywhere else. Go has no such member.
     #[serde(rename = "Pending", default, skip_serializing_if = "Option::is_none")]
     pub pending: Option<u64>,
 }

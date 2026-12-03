@@ -9,6 +9,7 @@ use schema::{
 };
 use storage::corekv::Store;
 
+use super::listing::report_pending;
 use super::{index_listing, IndexManager};
 use crate::{Result, DB};
 
@@ -73,17 +74,22 @@ where
             collections
         };
 
+        let txn = self.new_txn(true).await?;
+        let datastore = txn.datastore()?;
         let mut listings = Vec::new();
         for collection in collections {
-            let actions = self
+            let mut actions = self
                 .list_index_actions_as(context, collection.collection_id())
                 .await?;
+            report_pending(&datastore, collection.schema(), &mut actions).await?;
             listings.push(ClientIndexListing {
                 collection_name: collection.name().to_owned(),
                 collection_id: collection.collection_id().to_owned(),
                 indexes: index_listing(collection.schema(), &actions),
             });
         }
+        drop(datastore);
+        txn.discard()?;
         Ok(listings)
     }
 

@@ -29,6 +29,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 mod deferred;
+use deferred::Landing;
 
 /// The only epoch until something triggers a rebuild. The key layout carries
 /// the component so that day does not require migrating every entry.
@@ -471,18 +472,22 @@ impl CollectionIndex for VectorIndex {
             return Ok(());
         };
         let id = NodeId(doc_short_id);
-        if self.defers_now() {
-            let vector = match indexable {
-                Indexable::Narrow(v) => self.metric.prepare(v),
-                Indexable::Wide(v) => self.metric.prepare(v),
-                Indexable::Integral(v) => self.metric.prepare(v),
-            };
-            let entry = PendingEntry {
-                id,
-                op: PendingOp::Upsert,
-                vector,
-            };
-            return self.defer(txn, entry).await.map_err(into_storage);
+        match self.landing(txn, id).await.map_err(into_storage)? {
+            Landing::Defer => {
+                let vector = match indexable {
+                    Indexable::Narrow(v) => self.metric.prepare(v),
+                    Indexable::Wide(v) => self.metric.prepare(v),
+                    Indexable::Integral(v) => self.metric.prepare(v),
+                };
+                let entry = PendingEntry {
+                    id,
+                    op: PendingOp::Upsert,
+                    vector,
+                };
+                return self.defer(txn, entry).await.map_err(into_storage);
+            }
+            Landing::Refuse(refusal) => return Err(into_storage(refusal)),
+            Landing::Inline => {}
         }
         self.supersede_pending(txn, id)
             .await
@@ -529,18 +534,29 @@ impl CollectionIndex for VectorIndex {
         values: &[NormalValue],
     ) -> storage::corekv::Result<()> {
         let id = NodeId(doc_short_id);
-        if self.defers_now() {
-            // A document with no vector is not in the graph; a pending delete
-            // of it would only grow the set every search scores.
-            if !values.first().is_some_and(|value| !value.is_nil()) {
-                return Ok(());
+        let has_vector = values.first().is_some_and(|value| !value.is_nil());
+        // A document with no vector is not in the graph: a pending delete of
+        // it would only grow the set every search scores, and it is never
+        // refused for the pending limit.
+        if !has_vector && self.backlog().is_some() {
+            return Ok(());
+        }
+        let landing = if has_vector {
+            self.landing(txn, id).await.map_err(into_storage)?
+        } else {
+            Landing::Inline
+        };
+        match landing {
+            Landing::Defer => {
+                let entry = PendingEntry {
+                    id,
+                    op: PendingOp::Delete,
+                    vector: Vec::new(),
+                };
+                return self.defer(txn, entry).await.map_err(into_storage);
             }
-            let entry = PendingEntry {
-                id,
-                op: PendingOp::Delete,
-                vector: Vec::new(),
-            };
-            return self.defer(txn, entry).await.map_err(into_storage);
+            Landing::Refuse(refusal) => return Err(into_storage(refusal)),
+            Landing::Inline => {}
         }
         self.supersede_pending(txn, id)
             .await
@@ -570,6 +586,9 @@ impl CollectionIndex for VectorIndex {
 fn into_storage(error: Error) -> storage::corekv::Error {
     match error {
         Error::Storage(inner) => inner,
+        refusal @ Error::DeferredVectorPendingLimit { .. } => {
+            storage::corekv::Error::VectorPendingLimit(refusal.to_string())
+        }
         other => storage::corekv::Error::Other(other.to_string()),
     }
 }

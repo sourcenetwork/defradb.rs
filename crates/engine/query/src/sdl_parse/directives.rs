@@ -259,6 +259,8 @@ pub struct VectorIndexConfig {
     pub hnsw: Option<HnswConfig>,
     /// From `maintenance:`; absent means `SYNC`.
     pub maintenance: Option<schema::VectorIndexMaintenance>,
+    /// From `deferred:`, only with `maintenance: DEFERRED`.
+    pub deferred: Option<schema::DeferredVectorIndexConfig>,
 }
 
 /// The `flat` block, which has only a metric.

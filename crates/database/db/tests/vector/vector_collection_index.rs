@@ -33,6 +33,7 @@ fn vector_config(dimensions: u32) -> VectorIndexDescription {
         ssg: None,
         diskann: None,
         maintenance: Default::default(),
+        deferred: None,
     }
 }
 
@@ -469,6 +470,7 @@ fn dropping_a_trained_ivfflat_index_removes_every_key() {
             ssg: None,
             diskann: None,
             maintenance: Default::default(),
+            deferred: None,
         });
         let index = VectorIndex::try_new(COLLECTION, desc).expect("a valid IVF_FLAT description");
 
