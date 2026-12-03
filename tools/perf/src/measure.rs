@@ -101,7 +101,7 @@ where
 /// Operations per second from a closure that performs `ops` operations.
 pub fn ops_per_s<F>(ops: u64, mut f: F) -> f64
 where
-    F: OpsPerSCallback,
+    F: Workload,
 {
     let start = Instant::now();
     f();
@@ -185,7 +185,7 @@ pub fn taken() -> Allocs {
 /// Allocations attributable to one operation, averaged over `ops` of them.
 pub fn per_op<F>(ops: u64, mut f: F) -> f64
 where
-    F: OpsPerSCallback,
+    F: Workload,
 {
     assert!(
         ops > 0,
@@ -203,9 +203,9 @@ impl<CallbackImplementation> RepeatCallback for CallbackImplementation where
 {
 }
 
-pub trait OpsPerSCallback: FnMut() {}
+pub trait Workload: FnMut() {}
 
-impl<CallbackImplementation> OpsPerSCallback for CallbackImplementation where
+impl<CallbackImplementation> Workload for CallbackImplementation where
     CallbackImplementation: FnMut() + ?Sized
 {
 }

@@ -135,7 +135,7 @@ struct Chunk {
 impl Order {
     fn new<F>(nodes: Vec<usize>, weight: F) -> Self
     where
-        F: NewCallback,
+        F: VisibleNodeWeight,
     {
         let mut chunks: Vec<Chunk> = nodes
             .chunks(CHUNK)
@@ -200,7 +200,7 @@ impl Order {
     /// [`Order::visible`] means the chunk counts are wrong, and is an error.
     fn nth_visible<F>(&self, mut k: usize, weight: F) -> Result<(Spot, usize)>
     where
-        F: NewCallback,
+        F: VisibleNodeWeight,
     {
         for (chunk, held) in self.chunks.iter().enumerate() {
             if k >= held.visible {
@@ -224,7 +224,7 @@ impl Order {
     /// it sits.
     fn insert<F>(&mut self, spot: Spot, node: usize, w: usize, weight: F) -> Spot
     where
-        F: NewCallback,
+        F: VisibleNodeWeight,
     {
         let held = &mut self.chunks[spot.chunk];
         held.nodes.insert(spot.index, node);
@@ -835,9 +835,9 @@ mod checkpoint;
 
 pub use checkpoint::replay;
 
-trait NewCallback: Fn(usize) -> usize {}
+trait VisibleNodeWeight: Fn(usize) -> usize {}
 
-impl<CallbackImplementation> NewCallback for CallbackImplementation where
+impl<CallbackImplementation> VisibleNodeWeight for CallbackImplementation where
     CallbackImplementation: Fn(usize) -> usize + ?Sized
 {
 }
