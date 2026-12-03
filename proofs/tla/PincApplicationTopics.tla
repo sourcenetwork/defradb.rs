@@ -15,8 +15,12 @@
 \* look at revocations, so a revocation after pinc accepted a message does not
 \* stop the router from queueing it. Last, the embedder takes it out of the
 \* queue. A subscription the embedder drops goes with its queue. When the node
-\* shuts down, it drops every subscription from its registry and refuses new
-\* ones, so a receiver ends once it has taken what its queue held.
+\* shuts down, it drops every subscription from its registry, refuses new
+\* ones and raises its shutdown signal. The embedder may still hold the handle
+\* of a subscription that left the registry: the registry losing it does not
+\* end its receiver, since an earlier snapshot of the registry can keep the
+\* queue's sending side. Only the signal does: once it is raised and the
+\* queue is empty, the receiver ends.
 \*
 \* Who published a message is the origin pinc verified by its signature before
 \* it handed the message to the node; that check is pinc's and is not modelled
@@ -33,7 +37,9 @@
 \*   4. a subscription holds more messages than its capacity
 \*      - INV_QueueBounded;
 \*   5. a node that shut down still holds a subscription in its registry, so
-\*      its receiver would never end - INV_ClosedHoldsNone.
+\*      a message routed later is queued for it - INV_ClosedHoldsNone;
+\*   6. the embedder holds a subscription of a node that shut down, its queue
+\*      is empty, and its receiver cannot end - INV_ClosedReceiverEnds.
 \*
 \* Corresponding Rust code:
 \*   | Model action | Rust                                                  |
@@ -41,24 +47,26 @@
 \*   | Subscribe    | ApplicationTopics::subscribe in                       |
 \*   |              | crates/surfaces/p2p-adapter/src/pinc_peer/application_topics.rs |
 \*   | Unsubscribe  | dropping ApplicationTopicSubscription (Registration's Drop) |
+\*   | End          | ApplicationTopicSubscription::recv returning None     |
 \*   | Publish      | ApplicationTopics::publish, over PincTransport::publish_raw |
 \*   | PincAccept   | pinc's revoked-origin check before it emits GossipRawMessage |
 \*   | Route        | ApplicationTopics::route and deliver                  |
 \*   | Recv         | ApplicationTopicSubscription::recv                    |
 \*   | Revoke       | PincTransport::deny_peer                              |
-\*   | Close        | ApplicationTopics::close, from Node::shutdown          |
+\*   | Close        | ApplicationTopics::close (the free function close), from Node::shutdown |
 \*   | RevocationGuard | pinc refusing a revoked origin's message (RED: skipped) |
 \*   | AllowListGuard  | the allow-list check in deliver (RED: skipped)   |
 \*   | SubscriptionGuard | the subscriber lookup by wire topic in deliver (RED: every subscription of the node) |
 \*   | QueueGuard   | the bounded channel's try_send in deliver (RED: unbounded) |
 \*   | CloseGuard   | close emptying the registry (RED: left in place)      |
+\*   | SignalGuard  | close setting the shared closed event that recv selects on (RED: never set) |
 
 EXTENDS Naturals, FiniteSets
 \* FiniteSets gives Cardinality.
 
 CONSTANTS Nodes, Topics, Capacity, MaxSent, MaxSubs,
           RevocationGuard, AllowListGuard, SubscriptionGuard, QueueGuard,
-          CloseGuard
+          CloseGuard, SignalGuard
 \* Nodes publish and subscribe, Topics are application topic names, Capacity
 \* is how many messages one subscription holds, MaxSent bounds how many
 \* messages are published in all, MaxSubs how many subscriptions are made in
@@ -75,7 +83,8 @@ ASSUME /\ Cardinality(Nodes) \in 2..3
        \* a few messages, one more than the queue holds;
        /\ MaxSubs \in 1..3
        \* a few subscriptions, two of them able to share a topic;
-       /\ \A g \in {RevocationGuard, AllowListGuard, SubscriptionGuard, QueueGuard, CloseGuard} :
+       /\ \A g \in {RevocationGuard, AllowListGuard, SubscriptionGuard, QueueGuard, CloseGuard,
+                   SignalGuard} :
             g \in BOOLEAN
        \* and every guard is a switch.
 
@@ -86,10 +95,15 @@ Sub == [node : Nodes, topic : Topics, allowed : SUBSET Nodes, live : BOOLEAN]
 \* A subscription: its node, its topic, the publishers it admits, and whether
 \* it is in its node's registry.
 
-VARIABLES subs, made, closed, revoked, sent, inflight, handed, queued, delivered
+VARIABLES subs, held, made, closed, signalled, ended, revoked, sent, inflight, handed,
+          queued, delivered
 \* subs[i]: subscription i while it is in its node's registry, else NoSub.
+\* held[i]: the node whose embedder holds subscription i's handle, in a set
+\*   of its own, else empty. A handle outlives its registry entry.
 \* made: how many subscriptions were made, which numbers each one.
 \* closed: the nodes that shut down.
+\* signalled: the nodes whose shutdown signal is raised.
+\* ended: the subscriptions whose receiver ended.
 \* revoked: the identities revoked.
 \* sent: how many messages were published, which numbers each one.
 \* inflight: <<recipient, topic, publisher, number>> the hub carries.
@@ -99,7 +113,8 @@ VARIABLES subs, made, closed, revoked, sent, inflight, handed, queued, delivered
 \* queued[i]: messages waiting in subscription i, not yet taken.
 \* delivered[i]: messages subscription i's embedder took.
 
-vars == <<subs, made, closed, revoked, sent, inflight, handed, queued, delivered>>
+vars == <<subs, held, made, closed, signalled, ended, revoked, sent, inflight, handed,
+          queued, delivered>>
 \* Every variable, for stuttering steps.
 
 NoSub == [node |-> CHOOSE n \in Nodes : TRUE, topic |-> CHOOSE t \in Topics : TRUE,
@@ -108,6 +123,9 @@ NoSub == [node |-> CHOOSE n \in Nodes : TRUE, topic |-> CHOOSE t \in Topics : TR
 
 Live(i) == subs[i].live
 \* Whether subscription i is in its node's registry.
+
+Held(i) == held[i] # {}
+\* Whether the embedder holds subscription i's handle.
 
 Record == [topic : Topics, publisher : Nodes, number : 1..MaxSent,
            listed : BOOLEAN, revoked : BOOLEAN, subscribed : BOOLEAN]
@@ -118,8 +136,11 @@ Record == [topic : Topics, publisher : Nodes, number : 1..MaxSent,
 TypeOK ==
   \* Every variable holds a value of its kind.
   /\ subs \in [Ids -> Sub]
+  /\ held \in [Ids -> {{}} \cup {{n} : n \in Nodes}]
   /\ made \in 0..MaxSubs
   /\ closed \subseteq Nodes
+  /\ signalled \subseteq Nodes
+  /\ ended \subseteq Ids
   /\ revoked \subseteq Nodes
   /\ sent \in 0..MaxSent
   /\ inflight \subseteq Nodes \X Topics \X Nodes \X (1..MaxSent)
@@ -130,8 +151,11 @@ TypeOK ==
 Init ==
   \* No subscriptions, no revocation, nothing carried, queued or taken.
   /\ subs = [i \in Ids |-> NoSub]
+  /\ held = [i \in Ids |-> {}]
   /\ made = 0
   /\ closed = {}
+  /\ signalled = {}
+  /\ ended = {}
   /\ revoked = {}
   /\ sent = 0
   /\ inflight = {}
@@ -148,30 +172,36 @@ Subscribe(n, t, publishers) ==
   /\ made' = made + 1
   /\ subs' = [subs EXCEPT ![made + 1] =
                [node |-> n, topic |-> t, allowed |-> publishers, live |-> TRUE]]
-  /\ UNCHANGED <<closed, revoked, sent, inflight, handed, queued, delivered>>
+  /\ held' = [held EXCEPT ![made + 1] = {n}]
+  /\ UNCHANGED <<closed, signalled, ended, revoked, sent, inflight, handed, queued, delivered>>
 
 Unsubscribe(i) ==
-  \* The embedder drops subscription i, and its queue goes with it. Messages
-  \* already carried or handed stay so.
-  /\ Live(i)
+  \* The embedder drops subscription i's handle: it leaves the registry if it
+  \* was still there, and its queue goes with it. Messages already carried or
+  \* handed stay so.
+  /\ Held(i)
+  /\ held' = [held EXCEPT ![i] = {}]
   /\ subs' = [subs EXCEPT ![i] = NoSub]
   /\ queued' = [queued EXCEPT ![i] = {}]
-  /\ UNCHANGED <<made, closed, revoked, sent, inflight, handed, delivered>>
+  /\ UNCHANGED <<made, closed, signalled, ended, revoked, sent, inflight, handed, delivered>>
 
 Close(n) ==
-  \* n shuts down: every subscription of n leaves its registry. Its queue
-  \* stays for its receiver to drain, which then ends.
+  \* n shuts down: every subscription of n leaves its registry and n's
+  \* shutdown signal is raised. The handles stay with the embedder, and each
+  \* queue stays for its receiver to drain.
   /\ n \notin closed
   /\ closed' = closed \cup {n}
   /\ subs' = IF CloseGuard
              THEN [i \in Ids |-> IF Live(i) /\ subs[i].node = n THEN NoSub ELSE subs[i]]
              ELSE subs
-  /\ UNCHANGED <<made, revoked, sent, inflight, handed, queued, delivered>>
+  /\ signalled' = IF SignalGuard THEN signalled \cup {n} ELSE signalled
+  /\ UNCHANGED <<held, made, ended, revoked, sent, inflight, handed, queued, delivered>>
 
 Revoke(n) ==
   \* n's identity is revoked from this step on.
   /\ revoked' = revoked \cup {n}
-  /\ UNCHANGED <<subs, made, closed, sent, inflight, handed, queued, delivered>>
+  /\ UNCHANGED <<subs, held, made, closed, signalled, ended, sent, inflight, handed, queued,
+                 delivered>>
 
 Publish(n, t) ==
   \* n publishes the next message on t; the hub carries it to every node
@@ -181,7 +211,7 @@ Publish(n, t) ==
   /\ inflight' = inflight \cup
        {<<m, t, n, sent + 1>> :
           m \in {p \in Nodes \ {n} : \E i \in Ids : Live(i) /\ subs[i].node = p /\ subs[i].topic = t}}
-  /\ UNCHANGED <<subs, made, closed, revoked, handed, queued, delivered>>
+  /\ UNCHANGED <<subs, held, made, closed, signalled, ended, revoked, handed, queued, delivered>>
 
 PincAccept(m, t, n, k) ==
   \* pinc on m takes message k that n published on t: it drops it when n is
@@ -191,7 +221,7 @@ PincAccept(m, t, n, k) ==
   /\ handed' = IF n \notin revoked \/ ~RevocationGuard
                THEN handed \cup {<<m, t, n, k, n \in revoked>>}
                ELSE handed
-  /\ UNCHANGED <<subs, made, closed, revoked, sent, queued, delivered>>
+  /\ UNCHANGED <<subs, held, made, closed, signalled, ended, revoked, sent, queued, delivered>>
 
 Queue(i) == queued[i]
 \* What waits in subscription i.
@@ -220,19 +250,36 @@ Route(m, t, n, k, r) ==
                           revoked |-> r,
                           subscribed |-> subs[i].topic = t]}
                  ELSE queued[i]]
-  /\ UNCHANGED <<subs, made, closed, revoked, sent, inflight, delivered>>
+  /\ UNCHANGED <<subs, held, made, closed, signalled, ended, revoked, sent, inflight, delivered>>
 
 Recv(i, d) ==
   \* Subscription i's embedder takes one queued message; nothing is checked
   \* again here.
+  /\ Held(i)
   /\ d \in queued[i]
   /\ queued' = [queued EXCEPT ![i] = @ \ {d}]
   /\ delivered' = [delivered EXCEPT ![i] = @ \cup {d}]
-  /\ UNCHANGED <<subs, made, closed, revoked, sent, inflight, handed>>
+  /\ UNCHANGED <<subs, held, made, closed, signalled, ended, revoked, sent, inflight, handed>>
+
+CanEnd(i) ==
+  \* Whether subscription i's receiver may end: the embedder holds it, its
+  \* queue is empty and its node's shutdown signal is raised. Leaving the
+  \* registry is not among the conditions.
+  /\ Held(i)
+  /\ queued[i] = {}
+  /\ held[i] \subseteq signalled
+
+End(i) ==
+  \* Subscription i's receiver ends: recv returns nothing more.
+  /\ CanEnd(i)
+  /\ i \notin ended
+  /\ ended' = ended \cup {i}
+  /\ UNCHANGED <<subs, held, made, closed, signalled, revoked, sent, inflight, handed, queued,
+                 delivered>>
 
 Next ==
-  \* Any subscription, shutdown, revocation, publish, acceptance, routing or
-  \* receipt may come next.
+  \* Any subscription, shutdown, revocation, publish, acceptance, routing,
+  \* receipt or end of a receiver may come next.
   \/ \E n \in Nodes, t \in Topics, p \in SUBSET Nodes : Subscribe(n, t, p)
   \/ \E i \in Ids : Unsubscribe(i)
   \/ \E n \in Nodes : Close(n) \/ Revoke(n)
@@ -240,6 +287,7 @@ Next ==
   \/ \E m, n \in Nodes, t \in Topics, k \in 1..MaxSent : PincAccept(m, t, n, k)
   \/ \E h \in handed : Route(h[1], h[2], h[3], h[4], h[5])
   \/ \E i \in Ids : \E d \in queued[i] : Recv(i, d)
+  \/ \E i \in Ids : End(i)
 
 Spec == Init /\ [][Next]_vars
 \* Start empty and take any step.
@@ -266,5 +314,10 @@ INV_QueueBounded ==
 INV_ClosedHoldsNone ==
   \* A node that shut down holds no subscription in its registry.
   \A i \in Ids : Live(i) => subs[i].node \notin closed
+
+INV_ClosedReceiverEnds ==
+  \* A held subscription of a node that shut down can end once its queue is
+  \* empty.
+  \A i \in Ids : Held(i) /\ held[i] \subseteq closed /\ queued[i] = {} => CanEnd(i)
 
 ====
