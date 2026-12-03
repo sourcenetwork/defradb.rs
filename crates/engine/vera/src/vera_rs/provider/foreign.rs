@@ -94,7 +94,13 @@ impl ForeignProvider {
         let lineage = Arc::new(Lineage::new(Arc::clone(&acp), trusted, genesis_id));
         let freshness = FreshnessPolicy::default();
         let light_client = edge::compat(async move {
-            AcpLightClient::for_deployment(acp, &key, B256::from(genesis_id), 10, freshness)
+            AcpLightClient::for_deployment(
+                acp,
+                &key,
+                B256::from(genesis_id),
+                super::ROOT_BOUND_CACHE_STALENESS,
+                freshness,
+            )
         })
         .await
         .map(Arc::new)

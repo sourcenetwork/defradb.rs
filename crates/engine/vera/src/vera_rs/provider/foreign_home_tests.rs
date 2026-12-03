@@ -346,3 +346,20 @@ async fn the_observer_keeps_an_unread_home_provable() {
     }
     assert_eq!(fixture.home.evidence.load(Ordering::SeqCst), 0);
 }
+
+/// A record read from the home stays cached while the home's state root is
+/// unchanged, however many blocks pass, and no longer once the root changes.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.foreign_policy")]
+async fn a_record_of_the_home_stays_cached_while_its_root_is_unchanged() {
+    let deployment = TestDeployment::new(7);
+    let configured = history(&deployment, 0x0a, 1);
+    let genesis = configured[0].clone();
+    let fixture = Fixture::new(configured, None, &genesis).await;
+    let cache = fixture.provider.light_client.cache();
+    let (root, other) = (B256::repeat_byte(0xaa), B256::repeat_byte(0xbb));
+    cache.insert("0xpolicy", Some(Arc::from(&b"record"[..])), 100, root);
+
+    assert!(cache.get("0xpolicy", 10_100, root).is_some());
+    assert!(cache.get("0xpolicy", 10_100, other).is_none());
+}
