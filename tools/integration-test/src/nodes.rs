@@ -87,6 +87,7 @@ pub struct NodeSpec {
     /// How many times the node re-runs a transaction that lost a race, if
     /// not the default.
     pub max_txn_retries: Option<u32>,
+    pub deferred_index_sweep: Option<Duration>,
     /// The bytes the node's vector indexes may keep in memory between
     /// searches, if not the default.
     pub vector_memory_budget: Option<u64>,
@@ -484,6 +485,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
     }
     if let Some(retries) = spec.max_txn_retries {
         builder = builder.with_max_txn_retries(retries);
+    }
+    if let Some(every) = spec.deferred_index_sweep {
+        builder = builder.with_deferred_index_sweep(every);
     }
     if let Some(bytes) = spec.vector_memory_budget {
         builder = builder.with_vector_memory_budget(bytes);

@@ -680,6 +680,7 @@ pub(super) struct NoopTransport {
     peer_id: PeerId,
     pubkey: Vec<u8>,
     replicators: Arc<Atom<rapidhash::RapidHashMap<String, Vec<String>>>>,
+    replicator_filters: Arc<Atom<rapidhash::RapidHashMap<String, ReplicationFilters>>>,
     connected_peers: Arc<Atom<Vec<PeerId>>>,
     doc_sync_replies: Arc<Atom<Vec<DocSyncReply>>>,
     car_responses: Arc<Atom<Vec<Vec<u8>>>>,
@@ -720,6 +721,7 @@ impl NoopTransport {
             peer_id: PeerId::new("local-peer".to_string()),
             pubkey: vec![1, 2, 3],
             replicators: Arc::new(Atom::new(rapidhash::RapidHashMap::new())),
+            replicator_filters: Arc::new(Atom::new(rapidhash::RapidHashMap::new())),
             connected_peers: Arc::new(Atom::new(Vec::new())),
             doc_sync_replies: Arc::new(Atom::new(Vec::new())),
             car_responses: Arc::new(Atom::new(Vec::new())),
@@ -742,6 +744,24 @@ impl NoopTransport {
     pub(super) fn set_publish_open(&self, open: bool) {
         self.publish_open
             .store(open, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(super) fn create_filtered_replicator(
+        &self,
+        peer_id: &PeerId,
+        collections: Vec<String>,
+        filters: ReplicationFilters,
+    ) {
+        self.replicators.rcu(|replicators| {
+            let mut next = replicators.clone();
+            next.insert(peer_id.to_string(), collections.clone());
+            next
+        });
+        self.replicator_filters.rcu(|current| {
+            let mut next = current.clone();
+            next.insert(peer_id.to_string(), filters.clone());
+            next
+        });
     }
 
     /// The topics publishes reached, in order.
@@ -984,26 +1004,46 @@ impl P2PTransport for NoopTransport {
             next.remove(peer_id.as_str());
             next
         });
+        self.replicator_filters.rcu(|filters| {
+            let mut next = filters.clone();
+            next.remove(peer_id.as_str());
+            next
+        });
         Ok(())
     }
 
     async fn list_replicators(&self) -> crate::Result<Vec<ReplicatorInfo>> {
+        let filters = self.replicator_filters.peek(|filters| filters.clone());
         Ok(self.replicators.peek(|replicators| {
             replicators
                 .iter()
                 .map(|(peer_id, collections)| {
-                    ReplicatorInfo::from_raw(peer_id.clone(), collections.clone(), Vec::new())
+                    ReplicatorInfo::from_raw_with_filters(
+                        peer_id.clone(),
+                        collections.clone(),
+                        Vec::new(),
+                        filters.get(peer_id).cloned().unwrap_or_default(),
+                    )
                 })
                 .collect()
         }))
     }
 
     async fn get_replicator(&self, peer_id: &PeerId) -> crate::Result<Option<ReplicatorInfo>> {
+        let filters = self
+            .replicator_filters
+            .peek(|filters| filters.get(peer_id.as_str()).cloned())
+            .unwrap_or_default();
         Ok(self
             .replicators
             .peek(|replicators| replicators.get(peer_id.as_str()).cloned())
             .map(|collections| {
-                ReplicatorInfo::from_raw(peer_id.to_string(), collections, Vec::new())
+                ReplicatorInfo::from_raw_with_filters(
+                    peer_id.to_string(),
+                    collections,
+                    Vec::new(),
+                    filters,
+                )
             }))
     }
 
@@ -3490,23 +3530,22 @@ async fn gossip_document_topic_allows_outbound_replicator_target() {
 }
 
 #[nuclei::test(threads = 0)]
-async fn gossip_open_mode_rejects_unsubscribed_outbound_replicator_target() {
+async fn gossip_open_mode_ignores_unsubscribed_outbound_replicator_target() {
     let replicators = Arc::new(ReplicatorRegistry::new());
     let peer_state = Arc::new(PeerStateTracker::new());
     let peer = random_peer_id();
     replicators.add_replicator("collection1", peer.as_str());
 
-    let (coordinator, _events) = create_test_coordinator(AccessMode::Open, replicators, peer_state);
+    let (coordinator, _events) =
+        create_test_coordinator(AccessMode::Open, replicators, peer_state.clone());
 
     let result = coordinator
         .handle_transport_event(gossip_event(peer.clone(), "collection1"))
         .await;
 
-    assert!(
-        matches!(&result, Err(Error::AccessDenied { .. })),
-        "unsubscribed outbound replicator targets must not become gossip sources, got {:?}",
-        result
-    );
+    assert!(result.is_ok(), "{result:?}");
+    let cid = Cid::try_from(pushlog_request("collection1").cid.as_ref()).unwrap();
+    assert!(!peer_state.peer_has(peer.as_str(), &cid));
     assert_eq!(
         coordinator
             .sync_status()
@@ -3656,9 +3695,16 @@ async fn create_replicator_update_keeps_outbound_targets_from_gossip_sources() {
         old_collection_result
     );
     assert!(
-        matches!(&new_collection_result, Err(Error::AccessDenied { .. })),
-        "updating a replicator must not turn the outbound target into a gossip source, got {:?}",
+        new_collection_result.is_ok(),
+        "a hint for the new outbound-only collection is ignored, got {:?}",
         new_collection_result
+    );
+    assert_eq!(
+        coordinator
+            .sync_status()
+            .await
+            .gossip_direction_filtered_total,
+        1
     );
 }
 
