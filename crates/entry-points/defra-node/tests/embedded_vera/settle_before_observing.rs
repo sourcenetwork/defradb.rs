@@ -60,7 +60,6 @@ impl db::DocumentMutationProjector for GrantOnce {
             )
             .await
             .map(|_| ())
-            .map_err(db::Error::from)
     }
 }
 

@@ -31,7 +31,7 @@ where
         target_sdl: &str,
         transform: Option<&str>,
         limits: query::QueryLimits,
-    ) -> Result<Vec<CollectionVersion>> {
+    ) -> crate::Result<Vec<CollectionVersion>> {
         let db = self.db();
         db.check_node_access_as(context, acp::nac::NodePermission::ViewAdd)
             .await?;
@@ -107,7 +107,7 @@ where
                     downsample,
                 )
                 .await
-                .map_err(ViewError::create);
+                .map_err(|error| ViewError::create(error).into());
         }
         let created = db
             .create_view_collections_as(context, collections, document_acp, creator)

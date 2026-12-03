@@ -229,9 +229,17 @@ where
                     request,
                 ))) => inputs
                     .answer_wave(&request, |wave| {
-                        self.registry
-                            .db()
-                            .resolve_projection_inputs(actor_context, &inputs, wave)
+                        let inputs = &inputs;
+                        async move {
+                            self.registry
+                                .db()
+                                .resolve_projection_inputs(actor_context, inputs, wave)
+                                .await
+                                .map_err(|error| match error {
+                                    db::Error::QueryBoundary(source) => source,
+                                    error => query::QueryError::execution(error.to_string()),
+                                })
+                        }
                     })
                     .await
                     .map_err(Error::from)?,
