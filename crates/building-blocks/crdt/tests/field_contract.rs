@@ -268,6 +268,51 @@ fn a_replacement_wins_against_an_older_remove_of_an_element_it_keeps() {
     }
 }
 
+/// A writer lists a block's parents in one order and a receiver in another:
+/// both derive one operation ID, so an equal-priority race has one winner.
+#[test]
+fn a_set_operation_takes_one_id_whatever_the_order_of_its_parents() {
+    let tagged = crdt(CType::Set).tagged().unwrap();
+    let (low, high) = (vec![1, 0x71, 0x12], vec![1, 0x55]);
+    let written = tagged.op_id(2, &[low.clone(), high.clone()], b"op");
+    assert_eq!(
+        written,
+        tagged.op_id(2, &[high.clone(), low.clone()], b"op")
+    );
+    assert_ne!(written, tagged.op_id(2, &[low], b"op"));
+    assert_ne!(written, tagged.op_id(3, &[], b"op"));
+}
+
+/// Every element a write names takes the write's ID, which carries the
+/// write's data: the state holds that ID once, not once per element.
+#[test]
+fn a_set_write_of_many_elements_stores_a_state_linear_in_them() {
+    const ELEMENTS: usize = 512;
+    let field = field(FieldKind::string_array(), CType::Set);
+    let set = crdt(CType::Set);
+    let tagged = set.tagged().unwrap();
+    let value =
+        NormalValue::StringArray((0..ELEMENTS).map(|index| format!("e{index:04}")).collect());
+    let data = tagged
+        .write_data(&field, None, &FieldOp::Set(value.clone()), 0)
+        .unwrap();
+    let id = tagged.op_id(1, &[], &data);
+    let state = tagged
+        .effect(&field, None, &data, &id, 1, &|_| true)
+        .unwrap();
+    assert_eq!(set.materialize(state.part()), Some(value));
+    assert!(
+        state.value.len() < ELEMENTS * 128,
+        "{} bytes for {ELEMENTS} elements",
+        state.value.len()
+    );
+    assert_eq!(
+        tagged.tags(&field, state.part()).unwrap().len(),
+        1,
+        "one write is one operation"
+    );
+}
+
 #[test]
 fn only_the_positive_counter_refuses_a_negative_value() {
     let negative = |ctype, creating| crdt(ctype).op(NormalValue::Int(-1), creating);

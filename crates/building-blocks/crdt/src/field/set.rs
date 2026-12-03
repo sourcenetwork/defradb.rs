@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use defra_core::block::{CrdtDelta, SetDeltaPayload};
 use document::encoding::{cbor_to_normal_value, format_time_rfc3339_nano};
 use document::{FieldOp, NormalValue};
+use rapidhash::{RapidHashMap, RapidHashSet};
 use schema::{CType, FieldDescription, ScalarArrayKind};
 use serde::{Deserialize, Serialize};
 
@@ -91,18 +93,39 @@ impl SetElement {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// The operation that currently wins for one element. Every element a write
+/// names shares the write's ID.
+#[derive(Debug, Clone, PartialEq)]
 struct SetWinner {
     priority: u64,
-    id: Vec<u8>,
+    id: Arc<[u8]>,
     present: bool,
     element: SetElement,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 struct SetState {
     kind: Option<SetKind>,
     winners: Vec<SetWinner>,
+}
+
+/// A [`SetState`] as stored: each operation ID once, in the order the
+/// winners first name it, and every winner by its ID's position. An ID
+/// carries its operation's data, so a write of many elements would otherwise
+/// store its data once per element.
+#[derive(Serialize, Deserialize)]
+struct StoredState {
+    kind: Option<SetKind>,
+    ops: Vec<Vec<u8>>,
+    winners: Vec<StoredWinner>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredWinner {
+    priority: u64,
+    op: u32,
+    present: bool,
+    element: SetElement,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -140,16 +163,74 @@ impl SetState {
     }
 
     fn encode(&self) -> Result<Vec<u8>, FieldCrdtError> {
+        let too_many = || FieldCrdtError::Encode("a set state names too many operations".into());
+        let mut ops: Vec<Vec<u8>> = Vec::new();
+        // Winners of one write share an allocation; the same ID from two
+        // states does not, and is matched by its bytes once per allocation.
+        let mut by_allocation: RapidHashMap<*const u8, u32> = RapidHashMap::default();
+        let mut by_bytes: BTreeMap<&[u8], u32> = BTreeMap::new();
+        let mut winners = Vec::with_capacity(self.winners.len());
+        for winner in &self.winners {
+            let op = match by_allocation.get(&winner.id.as_ptr()) {
+                Some(op) => *op,
+                None => {
+                    let op = match by_bytes.get(&winner.id[..]) {
+                        Some(op) => *op,
+                        None => {
+                            let op = u32::try_from(ops.len()).map_err(|_| too_many())?;
+                            ops.push(winner.id.to_vec());
+                            by_bytes.insert(&winner.id, op);
+                            op
+                        }
+                    };
+                    by_allocation.insert(winner.id.as_ptr(), op);
+                    op
+                }
+            };
+            winners.push(StoredWinner {
+                priority: winner.priority,
+                op,
+                present: winner.present,
+                element: winner.element.clone(),
+            });
+        }
+        let stored = StoredState {
+            kind: self.kind,
+            ops,
+            winners,
+        };
         let mut bytes = Vec::new();
-        ciborium::into_writer(self, &mut bytes)
+        ciborium::into_writer(&stored, &mut bytes)
             .map_err(|error| FieldCrdtError::Encode(error.to_string()))?;
         Ok(bytes)
     }
 
     fn decode(field: &FieldDescription, bytes: &[u8]) -> Result<Self, FieldCrdtError> {
-        ciborium::from_reader(bytes).map_err(|error| FieldCrdtError::Decode {
+        let malformed = |message: String| FieldCrdtError::Decode {
             field: field.name.clone(),
-            message: error.to_string(),
+            message,
+        };
+        let stored: StoredState =
+            ciborium::from_reader(bytes).map_err(|error| malformed(error.to_string()))?;
+        let ops: Vec<Arc<[u8]>> = stored.ops.into_iter().map(Arc::from).collect();
+        let winners = stored
+            .winners
+            .into_iter()
+            .map(|winner| {
+                let id = ops.get(winner.op as usize).ok_or_else(|| {
+                    malformed("a set winner names an operation its state does not hold".into())
+                })?;
+                Ok(SetWinner {
+                    priority: winner.priority,
+                    id: id.clone(),
+                    present: winner.present,
+                    element: winner.element,
+                })
+            })
+            .collect::<Result<_, FieldCrdtError>>()?;
+        Ok(Self {
+            kind: stored.kind,
+            winners,
         })
     }
 
@@ -392,12 +473,13 @@ fn operand_from_op(
         }
         None => BTreeMap::new(),
     };
+    let id: Arc<[u8]> = Arc::from(id);
     for (present, elements) in [(true, &op.add), (false, &op.remove)] {
         for element in elements {
             let key = element.key()?;
             let incoming = SetWinner {
                 priority,
-                id: id.to_vec(),
+                id: id.clone(),
                 present,
                 element: element.clone(),
             };
@@ -744,7 +826,12 @@ impl FieldCrdt for SetField {
 }
 
 impl TaggedCrdt for SetField {
+    /// The block's priority, its parents in byte order and its data. A
+    /// writer lists the parents in the order its head store holds them and a
+    /// receiver in the block's, so they are sorted here: both take one ID.
     fn op_id(&self, priority: u64, parents: &[Vec<u8>], data: &[u8]) -> Vec<u8> {
+        let mut parents: Vec<&Vec<u8>> = parents.iter().collect();
+        parents.sort_unstable();
         let mut id = Vec::with_capacity(8 + parents.len() * 8 + data.len() + 16);
         id.extend_from_slice(&priority.to_be_bytes());
         for parent in parents {
@@ -756,14 +843,17 @@ impl TaggedCrdt for SetField {
         id
     }
 
+    /// One tag per operation, however many elements it still wins.
     fn tags(&self, field: &FieldDescription, state: Part<'_>) -> Result<Vec<Tag>, FieldCrdtError> {
         let state = SetFieldState::decode(field, state.value)?;
+        let mut seen = RapidHashSet::default();
         Ok(state
             .winners
             .into_iter()
+            .filter(|winner| seen.insert(winner.id.as_ptr()))
             .map(|winner| Tag {
                 priority: winner.priority,
-                id: winner.id,
+                id: winner.id.to_vec(),
             })
             .collect())
     }
