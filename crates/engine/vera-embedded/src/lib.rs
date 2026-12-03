@@ -34,11 +34,27 @@ mod submission;
 pub use error::EmbeddedError;
 #[cfg(feature = "node")]
 pub use host::{
-    Deployment, HostConfig, HostDevice, HostError, HostedNode, SeededPolicy, ThreadBudget,
+    Deployment, DeviceChange, HostConfig, HostDevice, HostError, HostedNode, SeededPolicy,
+    ThreadBudget,
+};
+/// A term change and the certificate that approves it: by two listed
+/// devices ([`TermCertificate::by_devices`], from each device's
+/// [`DeviceApproval`]) or by the account key
+/// ([`TermCertificate::by_operators`], from [`TermApproval`]s).
+#[cfg(feature = "node")]
+pub use vera_domain::{
+    DeviceApproval, PublicKey, TermApproval, TermCertificate, TermChange, TermError,
+    TERM_DEVICE_APPROVALS,
+};
+pub use vera_jsonrpc::LocalRpc;
+/// The administrative requests that change the device list, which the
+/// account key approves, and the list as the deployment's state holds it.
+#[cfg(feature = "node")]
+pub use vera_modules::vera::administration::{
+    AdministrativeCommand, AdministrativeRequest, OperatorApproval, SignedAdministrativeRequest,
 };
 #[cfg(feature = "node")]
-pub use vera_domain::{PublicKey, TermCertificate, TermChange};
-pub use vera_jsonrpc::LocalRpc;
+pub use vera_modules::vera::devices::{DeviceEntry, DeviceSet};
 /// What a host needs to run one of several devices of a deployment: the
 /// key material it keeps in its keystore, the account's devices and why a
 /// running node refuses a new list of them, and what a switch of the active

@@ -21,6 +21,7 @@ fn held(term: u64) -> TermCertificate {
     TermCertificate {
         change: change(term),
         approvals: Vec::new(),
+        devices: Vec::new(),
     }
 }
 
@@ -33,6 +34,7 @@ fn active() -> HostDevice {
         ],
         created: 1,
         policies: Vec::new(),
+        devices: Vec::new(),
     }
     .deal("127.0.0.1:0".parse().expect("address"))
     .expect("deployment");

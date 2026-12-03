@@ -41,6 +41,7 @@ resources:
 async fn start(directory: &Path) -> EmbeddedNode {
     let genesis = SoloGenesis {
         policies: Vec::new(),
+        devices: Vec::new(),
         chain_id: DEPLOYMENT,
         operators: serde_json::from_value(json!({ "threshold": 1, "keys": [ACCOUNT_KEY] }))
             .expect("operator policy"),
@@ -75,7 +76,7 @@ async fn a_provider_creates_and_reads_back_a_policy_through_the_embedded_node() 
         transport.clone(),
         transport,
         &hex::encode(node.consensus_key().encode()),
-        vera::vera_rs::GenesisSource::Hosted,
+        vera::vera_rs::GenesisSource::Hosted(node.genesis_id().0),
         &[42; 32],
         worker,
         &tuning,
@@ -90,7 +91,7 @@ async fn a_provider_creates_and_reads_back_a_policy_through_the_embedded_node() 
             .expect("status")
             .connected
     );
-    // The genesis identity the provider proved is the one the node names
+    // The genesis identity the hosted node gave is the one it names
     // as its first block's parent.
     let first = RpcTransport::call(&*chain, "vera_getLightBlock", json!(["0x1"]), 4 << 20)
         .await
@@ -175,7 +176,7 @@ async fn a_fresh_deployments_provider_starts_on_its_first_block() {
         transport.clone(),
         transport,
         &hex::encode(node.consensus_key().encode()),
-        vera::vera_rs::GenesisSource::Hosted,
+        vera::vera_rs::GenesisSource::Hosted(node.genesis_id().0),
         &[42; 32],
         worker,
         &tuning,

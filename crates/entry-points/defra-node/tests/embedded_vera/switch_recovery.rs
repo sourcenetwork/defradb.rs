@@ -16,7 +16,7 @@ use serde_json::Value;
 use vera::vera_rs::RpcTransport as _;
 
 use super::switching::{
-    certify, device, free_address, identity, pair, until_settled, vera, Paired, PATIENCE,
+    certify, device, free_address, identity, listing, pair, until_settled, vera, Paired, PATIENCE,
 };
 
 /// The phone, a backup of the laptop, once the laptop stopped, with the
@@ -32,7 +32,9 @@ struct Stranded {
 async fn stranded() -> Stranded {
     let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
     let [laptop_device, phone_device] = pair();
-    let deployment = identity().deal(laptop_device.listen).expect("deployment");
+    let deployment = listing(&[&laptop_device.key, &phone_device.key])
+        .deal(laptop_device.listen)
+        .expect("deployment");
     let laptop = device(
         directories[0].path(),
         42,
@@ -342,7 +344,9 @@ fn a_failed_follow_report_leaves_the_started_backup_running() {
     workers::block_on(async {
         let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
         let [laptop_device, phone_device] = pair();
-        let deployment = identity().deal(laptop_device.listen).expect("deployment");
+        let deployment = listing(&[&laptop_device.key, &phone_device.key])
+            .deal(laptop_device.listen)
+            .expect("deployment");
         let laptop = device(
             directories[0].path(),
             42,
