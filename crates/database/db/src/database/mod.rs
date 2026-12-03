@@ -895,11 +895,13 @@ where
         context: &defra_core::RequestContext,
         memo: &query::prepared::PreparedInputMemo,
         wave: Vec<query::prepared::PreparedInputRequest>,
-    ) -> query::error::Result<Vec<Arc<[u8]>>>
+    ) -> Result<Vec<Arc<[u8]>>>
     where
         S: 'static,
     {
-        crate::write::prepare::resolve_inputs_with_projection(self, context, memo, wave).await
+        crate::write::prepare::resolve_inputs_with_projection(self, context, memo, wave)
+            .await
+            .map_err(Error::QueryBoundary)
     }
 
     /// The actor and document ACP the installed projector acts with: what

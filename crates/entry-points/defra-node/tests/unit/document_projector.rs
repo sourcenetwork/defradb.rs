@@ -227,7 +227,9 @@ impl db::DocumentMutationProjector for ScopedOwnerProjector {
                 .await;
             assert!(matches!(
                 outside_scope,
-                Err(storage::corekv::Error::ProjectionPermissionDenied)
+                Err(db::Error::Storage(
+                    storage::corekv::Error::ProjectionPermissionDenied
+                ))
             ));
         }
         Ok(())

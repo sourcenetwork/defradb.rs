@@ -71,20 +71,20 @@ where
                 self.query_limits,
             )
             .await
-            .map_err(|error| db::Error::from(error).into())
+            .map_err(Into::into)
     }
 
     async fn refresh_views(&self, options: db::CollectionSelector) -> defra_http::Result<()> {
         self.registry
             .refresh_views_as(&self.context(), options)
             .await
-            .map_err(|error| db::Error::from(error).into())
+            .map_err(Into::into)
     }
 
     async fn gc_downsample_histories(&self, names: Option<Vec<String>>) -> defra_http::Result<()> {
         self.registry
             .gc_downsample_views_as(&self.context(), names)
             .await
-            .map_err(|error| db::Error::from(error).into())
+            .map_err(Into::into)
     }
 }

@@ -44,12 +44,12 @@ impl ImportHost for NodeHost {
         Box::pin(self.path.path().execute(request, None, Admit::Continuation))
     }
 
-    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, std::result::Result<(), String>> {
+    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, db::Result<()>> {
         let ops = self.ops.clone();
         Box::pin(async move {
             ops.on_pool(move || async move { Ok(job().await) })
                 .await
-                .unwrap_or_else(|error| Err(error.to_string()))
+                .map_err(|error| db::Error::Other(error.to_string()))?
         })
     }
 }

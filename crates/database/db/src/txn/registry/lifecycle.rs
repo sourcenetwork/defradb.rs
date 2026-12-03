@@ -95,7 +95,9 @@ where
                 Err(query::QueryError::Transaction(TransactionError::NeedsInput(request))) => {
                     inputs
                         .answer_wave(&request, |wave| {
-                            self.db.resolve_projection_inputs(owner, &inputs, wave)
+                            crate::write::prepare::resolve_inputs_with_projection(
+                                &self.db, owner, &inputs, wave,
+                            )
                         })
                         .await
                         .map_err(Error::Transaction)?

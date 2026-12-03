@@ -28,7 +28,7 @@ impl ImportHost for Counting {
         self.inner.run(request)
     }
 
-    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, Result<(), String>> {
+    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, db::Result<()>> {
         self.jobs.fetch_add(1, Ordering::SeqCst);
         self.inner.on_db(job)
     }
@@ -114,7 +114,7 @@ impl ImportHost for ClaimingAfterSave {
         })
     }
 
-    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, Result<(), String>> {
+    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, db::Result<()>> {
         self.inner.on_db(job)
     }
 }

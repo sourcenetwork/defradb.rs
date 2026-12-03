@@ -132,7 +132,7 @@ where
             checked
                 .check_node_access_as(&caller, NodePermission::DocumentUpdate)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|error| crate::Error::Other(error.to_string()))
         })
     }))
     .await?;
@@ -322,7 +322,7 @@ async fn save<S>(
     target: &Target,
     batch: &mut Batch,
     imported: &mut Imported,
-) -> Result<(), String>
+) -> crate::Result<()>
 where
     S: Store + 'static,
 {
@@ -366,7 +366,7 @@ async fn create<S>(
     target: &Target,
     gathered: &[Gathered],
     docs: &[JsonValue],
-) -> Result<Vec<String>, String>
+) -> crate::Result<Vec<String>>
 where
     S: Store + 'static,
 {
@@ -385,7 +385,7 @@ where
         &AddOptions::default(),
     )
     .await
-    .map_err(|e| create_error(&target.name, e.to_string()))
+    .map_err(|error| create_error(&target.name, error.to_string()).into())
 }
 
 /// Registers the aliases of the created documents `gathered`, whose new IDs
@@ -402,7 +402,7 @@ async fn record<S>(
     gathered: Vec<Gathered>,
     ids: Vec<String>,
     imported: &mut Imported,
-) -> Result<(), String>
+) -> crate::Result<()>
 where
     S: Store + 'static,
 {
