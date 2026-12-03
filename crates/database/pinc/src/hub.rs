@@ -21,13 +21,12 @@ use std::time::Duration;
 use pinc::Hosted;
 use tracing::{debug, info, warn};
 
-use p2p::error::{Error, Result};
 use p2p::rt::oneshot;
 
 use super::addr::{advertised, parse_node_addr};
 use super::endpoint::NucleiIo;
 use super::services::ALPN_MUX;
-use super::wire::pinc_error;
+use super::{Error, Result};
 
 /// pinc's bound on the relays an endpoint names.
 const MAX_HUBS: usize = 4;
@@ -52,17 +51,18 @@ pub(super) fn limits(connections: usize) -> pinc::Limits {
 /// The hubs `tickets` name, each `<peer id>@<udp address>`.
 pub(super) fn hubs(tickets: &[String]) -> Result<Vec<pinc::Relay>> {
     if tickets.len() > MAX_HUBS {
-        return Err(Error::InvalidConfig(format!(
+        return Err(p2p::Error::InvalidConfig(format!(
             "a pinc node names at most {MAX_HUBS} hubs, not {}",
             tickets.len()
-        )));
+        ))
+        .into());
     }
     tickets
         .iter()
         .map(|ticket| {
             let addr = parse_node_addr(ticket)?;
             let udp = addr.direct.first().copied().ok_or_else(|| {
-                Error::InvalidConfig(format!("pinc hub {ticket} has no UDP address"))
+                p2p::Error::InvalidConfig(format!("pinc hub {ticket} has no UDP address"))
             })?;
             Ok(pinc::Relay::new(addr.node).with_udp(udp))
         })
@@ -120,19 +120,22 @@ pub async fn spawn_hub(config: HubConfig, edge: edge::Edge) -> Result<(String, e
             let socket = match nuclei::Handle::<std::net::UdpSocket>::bind(bind).await {
                 Ok(socket) => socket,
                 Err(error) => {
-                    let _ = ready_tx.send(Err(Error::Transport(format!(
-                        "failed to bind pinc hub socket {bind}: {error}"
-                    ))));
+                    let _ = ready_tx.send(Err(Error::Bind {
+                        socket: "pinc hub socket",
+                        address: bind,
+                        source: error,
+                    }));
                     return;
                 }
             };
             let local = socket.local_addr().unwrap_or(bind);
             let direct = advertised(local, &config.public_addrs);
             if direct.is_empty() {
-                let _ = ready_tx.send(Err(Error::InvalidConfig(format!(
+                let _ = ready_tx.send(Err(p2p::Error::InvalidConfig(format!(
                     "pinc hub bound to {local} has no address another host can reach: \
                      name one with --public-addr, or bind a specific address"
-                ))));
+                ))
+                .into()));
                 return;
             }
             let io = NucleiIo {
@@ -145,7 +148,7 @@ pub async fn spawn_hub(config: HubConfig, edge: edge::Edge) -> Result<(String, e
                     .limits(limits(pinc::Limits::default().connections))
                     .hub(),
                 Err(error) => {
-                    let _ = ready_tx.send(Err(pinc_error("pinc hub", error)));
+                    let _ = ready_tx.send(Err(Error::protocol("pinc hub", error)));
                     return;
                 }
             };
@@ -179,7 +182,7 @@ pub async fn spawn_hub(config: HubConfig, edge: edge::Edge) -> Result<(String, e
         .within(Duration::MAX);
     let ticket = ready_rx
         .await
-        .map_err(|_| Error::Transport("the pinc hub stopped before it was bound".to_owned()))??;
+        .map_err(|_| p2p::Error::Transport("the pinc hub stopped before it was bound".to_owned()))??;
     Ok((ticket, task))
 }
 
@@ -196,7 +199,7 @@ async fn serve_hub<H, D>(
     let ep = match built {
         Ok(ep) => ep,
         Err(error) => {
-            let _ = ready.send(Err(pinc_error("pinc hub", error)));
+            let _ = ready.send(Err(Error::protocol("pinc hub", error)));
             return;
         }
     };
