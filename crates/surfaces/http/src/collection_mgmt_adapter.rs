@@ -137,6 +137,24 @@ where
             .await
             .map_err(crate::HttpError::Operation)
     }
+
+    async fn prune_history(&self, name: &str) -> crate::Result<usize> {
+        let (database, context, name) = (
+            Arc::clone(&self.database),
+            self.context().into_owned(),
+            name.to_owned(),
+        );
+        workers::run_on(
+            self.database.pool(),
+            workers::Target::LeastLoaded,
+            move || async move { database.prune_history_as(&context, &name).await },
+        )
+        .await
+        .map_err(|error| {
+            crate::error::http_error_from_backend_message(error.report("history prune").into())
+        })?
+        .map_err(|error| crate::error::http_error_from_backend_message(error.to_string()))
+    }
 }
 impl<S> CollectionManagementAdapter<S>
 where
@@ -195,25 +213,5 @@ where
             .delete_collections_as(&self.context(), names, active_only)
             .await
             .map_err(|e| format!("{}", e))
-    }
-
-    async fn prune_history(&self, name: &str) -> Result<usize, String> {
-        let (database, context, name) = (
-            Arc::clone(&self.database),
-            self.context().into_owned(),
-            name.to_owned(),
-        );
-        workers::run_on(
-            self.database.pool(),
-            workers::Target::LeastLoaded,
-            move || async move {
-                database
-                    .prune_history_as(&context, &name)
-                    .await
-                    .map_err(|e| e.to_string())
-            },
-        )
-        .await
-        .map_err(|error| error.report("history prune").to_string())?
     }
 }

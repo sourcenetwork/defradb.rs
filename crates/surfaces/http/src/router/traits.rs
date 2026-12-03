@@ -208,5 +208,5 @@ pub trait CollectionManagementOperations: CollectionLookup {
 
     /// Prune each document's history in the collection `name` to the
     /// collection's `@retention(maxDepth: N)`; how many commits went.
-    async fn prune_history(&self, name: &str) -> Result<usize, String>;
+    async fn prune_history(&self, name: &str) -> crate::Result<usize>;
 }
