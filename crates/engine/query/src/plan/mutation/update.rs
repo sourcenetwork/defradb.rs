@@ -306,10 +306,12 @@ impl UpdateNode {
             .fields
             .iter()
             .filter(|field| field.function.is_some())
-            .filter_map(|field| {
+            .flat_map(|field| {
                 self.document_mapping
-                    .first_index_of_name(&field.name)
-                    .map(|index| (index, field.name.as_str()))
+                    .indexes_of_name(&field.name)
+                    .into_iter()
+                    .flatten()
+                    .map(move |&index| (index, field.name.as_str()))
             })
             .collect();
         let Some(id) = result.document.id().filter(|_| !selected.is_empty()) else {
