@@ -122,7 +122,10 @@ mod tests {
             .is_ok());
         assert!(
             matches!(
-                observed.confirm(&[(request("a"), answer("bob")), (request("b"), answer("null"))]),
+                observed.confirm(&[
+                    (request("a"), answer("bob")),
+                    (request("b"), answer("null"))
+                ]),
                 Err(crate::QueryError::OwnerChanged(_))
             ),
             "a changed answer conflicts"

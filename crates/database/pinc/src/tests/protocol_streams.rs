@@ -174,7 +174,13 @@ fn a_handler_blocked_writing_to_an_opener_that_does_not_read_is_reset_at_its_dea
         .await
         .expect("the stream stayed open past its deadline");
         assert!(
-            matches!(ended, Some(crate::Error::StreamReset { code: RESET_CANCELLED, .. })),
+            matches!(
+                ended,
+                Some(crate::Error::StreamReset {
+                    code: RESET_CANCELLED,
+                    ..
+                })
+            ),
             "{ended:?}"
         );
         // What was in flight at the deadline: the opener's stream window
@@ -364,12 +370,24 @@ fn a_finish_after_the_handler_was_cut_at_its_deadline_fails() {
         // The cut resets the reply half and stops the upload half together.
         let ended = drain(&mut recv).await;
         assert!(
-            matches!(ended, Some(crate::Error::StreamReset { code: RESET_CANCELLED, .. })),
+            matches!(
+                ended,
+                Some(crate::Error::StreamReset {
+                    code: RESET_CANCELLED,
+                    ..
+                })
+            ),
             "{ended:?}"
         );
         let finished = send.finish().await;
         assert!(
-            matches!(finished, Err(crate::Error::StreamReset { code: RESET_CANCELLED, .. })),
+            matches!(
+                finished,
+                Err(crate::Error::StreamReset {
+                    code: RESET_CANCELLED,
+                    ..
+                })
+            ),
             "a finish after the cancel read as {finished:?}"
         );
         opener.shutdown().await;
@@ -505,7 +523,13 @@ fn an_upload_to_a_stuck_handler_is_stopped_at_its_deadline() {
         released.store(true, Ordering::Release);
         let upload = upload.expect("the upload waited on the stuck handler");
         assert!(
-            matches!(upload, Err(crate::Error::StreamReset { code: RESET_CANCELLED, .. })),
+            matches!(
+                upload,
+                Err(crate::Error::StreamReset {
+                    code: RESET_CANCELLED,
+                    ..
+                })
+            ),
             "the upload ended with {upload:?}"
         );
         opener.shutdown().await;
