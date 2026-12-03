@@ -418,3 +418,63 @@ fn deleting_a_document_whose_vector_is_not_indexed_takes_no_room() {
     })
     .unwrap();
 }
+
+/// A transaction whose snapshot still shows entries the drain has since
+/// applied cannot bring them back as replacements: each replacement writes
+/// inside the range its admission scanned, and the drain's newer delete
+/// fails the commit, so the set stays within what writers running at once
+/// could add.
+#[test]
+fn a_replacement_from_a_stale_snapshot_conflicts_with_the_drain() {
+    workers::block_on(async {
+        let node = Node::new(1).await;
+        let one = node.runner.begin_txn(false).await.unwrap();
+        let two = node.runner.begin_txn(false).await.unwrap();
+        let mut ids = Vec::new();
+        for (txn, name) in [(&one, "a"), (&two, "b")] {
+            let added = node.add_in(txn, &[(name, [1.0, 0.0, 0.0])]).await;
+            assert!(added.errors.is_empty(), "{:?}", added.errors);
+            ids.push(
+                added.data.unwrap()["add_User"][0]["_docID"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+            );
+        }
+        node.runner.commit_txn(&one).await.unwrap();
+        node.runner.commit_txn(&two).await.unwrap();
+        assert_eq!(node.stored().await, (2, 0));
+
+        let stale = node.runner.begin_txn(false).await.unwrap();
+        let seen = node
+            .runner
+            .execute_in_txn(QueryRequest::new("query { User { name } }"), &stale)
+            .await;
+        assert!(seen.errors.is_empty(), "{:?}", seen.errors);
+        node.drain().await;
+        node.create("c", [0.0, 1.0, 0.0]).await;
+        assert_eq!(node.stored().await, (1, 2));
+
+        for id in &ids {
+            let replaced = node
+                .runner
+                .execute_in_txn(
+                    QueryRequest::new(format!(
+                        r#"mutation {{ update_User(docID: "{id}", input: {{vector: [0, 0, 1]}}) {{ _docID }} }}"#
+                    )),
+                    &stale,
+                )
+                .await;
+            assert!(replaced.errors.is_empty(), "{:?}", replaced.errors);
+        }
+        let committed = node.runner.commit_txn(&stale).await;
+        assert!(
+            committed
+                .as_ref()
+                .is_err_and(|error| error.to_string().contains("lost to a newer delete")),
+            "{committed:?}: the drain took the entries the replacements wrote over"
+        );
+        assert_eq!(node.stored().await, (1, 2), "nothing came back");
+    })
+    .unwrap();
+}

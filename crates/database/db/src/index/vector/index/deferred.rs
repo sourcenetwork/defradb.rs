@@ -68,8 +68,9 @@ impl VectorIndex {
     /// reserved, so a rolled-back statement, an aborted transaction or a
     /// crash leaves no count behind; writers running at once do not see each
     /// other's entries, so the set can exceed the limit by what they add. A
-    /// write to a node that already has an entry replaces it, and that entry
-    /// is read validated, so a drain that took it first fails the commit. A
+    /// write to a node that already has an entry replaces it; if a drain
+    /// took that entry after this transaction's snapshot, the commit fails
+    /// (`pending::holds_pending`), so no replacement brings one back. A
     /// replicated write is never refused, so the set also exceeds the limit
     /// by what peers send (`proofs/tla/DeferredVectorPendingLimit.tla`).
     pub(super) async fn landing<T>(&self, txn: &mut T, id: NodeId) -> Result<Landing>

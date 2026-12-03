@@ -7,7 +7,9 @@ entry per document whose latest write the graph has not taken yet. Its
 stops deferring. Zero writes the graph inline and leaves nothing pending. A
 positive N is a soft limit: a write that would give a document its first
 pending entry is refused once the pending set the write can see holds N
-documents; a write to a document that already has an entry replaces it.
+documents; a write to a document that already has an entry replaces it. A
+replicated write (a merge of a peer's change) skips the limit: the limit bounds
+this node's own writers, and replication never stalls on it.
 
 The count is the pending set itself, as the writing transaction sees it, read
 by a scan that stops at N. Nothing else is kept, so undoing work (a statement
@@ -17,7 +19,7 @@ statement rollback could leave one too high for good; `external_rollback_leaks`
 shows that.
 
 What must never happen: a negative limit refuses, zero leaves an entry, a
-replacement is refused, a new document is let in when the set is full, a scan
+replacement is refused, a replicated write is refused, a new document is let in when the set is full, a scan
 that stops at the limit decides differently from a full count, undone work
 leaves a count behind, a `deferred` object is accepted without
 `maintenance: DEFERRED`.
@@ -25,7 +27,8 @@ leaves a count behind, a `deferred` object is accepted without
 Rust anchors: `crates/foundation/schema/src/vector_pending_limit.rs`
 `DeferredVectorIndexConfig::limit`; `crates/database/db/src/index/vector/index/deferred.rs`
 `VectorIndex::landing`; `crates/database/db/src/index/vector/pending/mod.rs`
-`count_pending_up_to`, `holds_pending`; `crates/foundation/schema/src/vector_maintenance.rs`
+`count_pending_up_to`, `holds_pending`; `crates/database/db/src/index/manager/mod.rs`
+`IndexManager::for_replicated_writes`; `crates/foundation/schema/src/vector_maintenance.rs`
 `VectorIndexMaintenance::as_str`, `from_name`; `crates/foundation/schema/src/index.rs`
 `VectorIndexDescription::creation_errors`.
 -/
@@ -109,6 +112,36 @@ theorem positive_is_soft_limit (p : Int) (h : 0 < p) : limitOf p = .refuse p.toN
   have hneg : ¬ p < 0 := by omega
   have hzero : p ≠ 0 := by omega
   simp [limitOf, hneg, hzero]
+
+-- `VectorIndex::landing` for a write that may be a peer's: a replicated write
+-- (a merge, `IndexManager::for_replicated_writes`) skips the soft limit, which
+-- bounds this node's own writers only; any other range decides as before.
+def landingFor (replicated : Bool) (limit : Limit) (seen : Nat) (holds : Bool) : Landing :=
+  match replicated, limit with
+  -- A merge under a soft limit always defers: it lands with its entry.
+  | true, .refuse _ => .defer
+  -- Everything else is the local rule.
+  | _, _ => landing limit seen holds
+
+-- Promise: a replicated write is never refused, however full the set it sees.
+theorem replicated_never_refused (limit : Limit) (seen : Nat) (holds : Bool) :
+    landingFor true limit seen holds ≠ .refuse := by
+  -- Unbounded defers, inline writes inline, a soft limit is skipped.
+  cases limit <;> simp [landingFor, landing]
+
+-- Promise: a local write decides exactly as the local rule does.
+theorem local_write_unchanged (limit : Limit) (seen : Nat) (holds : Bool) :
+    landingFor false limit seen holds = landing limit seen holds := by
+  -- The replicated branch does not apply.
+  cases limit <;> rfl
+
+-- Promise (of a defect): held to the local rule, a peer's change to a
+-- document with no entry is refused once the set is full, so the receiver
+-- never takes it. The merge path must not apply the limit.
+theorem merge_held_to_limit_is_refused (n : Nat) :
+    landing (.refuse n) n false = .refuse := by
+  -- The set seen holds the limit and the document has no entry.
+  exact fresh_at_limit_refused n n (Nat.le_refl n)
 
 -- `count_pending_up_to`: the scan stops once it has counted `n` entries.
 def countUpTo (n total : Nat) : Nat := min total n
