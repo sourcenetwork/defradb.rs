@@ -13,7 +13,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/engine/datastore/src/multistore.rs OwnerContext; crates/database/db/src/database/mod.rs new_db_txn; crates/database/db/src/txn/attempt.rs transact_db; crates/database/db/src/document_projection.rs bound, project_document, project_host_source_change",
         model_ref: "MC_ProjectionContext_{Green,Red_Foreign,Red_Install,Red_Skip}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/database/db/tests/database/projection_context.rs absent_context_keeps_bare_transactions_admissible, every_view_retains_and_refuses_the_same_foreign_context",
+        bound_by: "crates/database/db/tests/database/projection_context.rs absent_context_keeps_bare_transactions_admissible, every_view_retains_and_refuses_the_same_foreign_context, configured_projector_dispatches_from_database_transactions",
     },
     Property {
         family: "Document projection ownership",
