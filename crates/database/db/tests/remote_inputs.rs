@@ -700,6 +700,7 @@ fn set_embedding_and_a_hybrid_query_embed_from_a_thread_without_a_runtime() {
             provider: "openai".to_string(),
             template: String::new(),
             url: server.url.clone(),
+            max_tokens: None,
         };
         let mut doc = text_document("bravo");
         let generated = db::search::set_embedding(
@@ -838,4 +839,255 @@ fn signed_create_preparation_uses_async_waves_outside_workers() {
         assert_eq!(signer.waves.load(Ordering::SeqCst), 2);
     })
     .unwrap();
+}
+
+/// An Ollama-shaped endpoint that refuses a prompt of more than 8 bytes as
+/// Ollama does (a 500 naming the context length), whose first `POST /show`
+/// fails and whose later ones report the limit of 8; it counts the probes and
+/// keeps the length of the last prompt it embedded.
+fn flaky_ollama() -> (HttpServer, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    use serde_json::json;
+
+    let probes = Arc::new(AtomicUsize::new(0));
+    let prompt_bytes = Arc::new(AtomicUsize::new(0));
+    let (counted, last) = (Arc::clone(&probes), Arc::clone(&prompt_bytes));
+    let server = HttpServer::start(&["/show", "/embeddings"], move |request| {
+        if request.path == "/show" {
+            // The first probe finds the provider down: the handler panics,
+            // which the server answers with a 500.
+            assert!(counted.fetch_add(1, Ordering::SeqCst) > 0, "down");
+            return json!({ "model_info": { "mock.context_length": 8 } });
+        }
+        let prompt = request.body["prompt"].as_str().unwrap_or_default();
+        if prompt.len() > 8 {
+            panic!(
+                "{}",
+                json!({ "error": "the input length exceeds the context length" })
+            );
+        }
+        last.store(prompt.len(), Ordering::SeqCst);
+        json!({ "embedding": [1.0, prompt.len() as f64] })
+    });
+    (server, probes, prompt_bytes)
+}
+
+#[test]
+fn a_probe_that_finds_the_provider_down_is_asked_again() {
+    workers::block_on(async {
+        let (server, probes, prompt_bytes) = flaky_ollama();
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        let sdl = format!(
+            r#"type Texts {{
+                text: String
+                vector: [Float32!] @embedding(fields: ["text"], provider: "ollama", model: "unlisted", url: "{}")
+                tag: String
+            }}"#,
+            server.url()
+        );
+        db.add_collection(&defra_core::RequestContext::ambient(), &sdl)
+            .await
+            .unwrap();
+        let mutator = AutoCommitMutator::new(Arc::clone(&db));
+
+        // A text that fits goes whole, and nothing is probed.
+        mutator
+            .create_many("Texts", vec![text_document("abc")])
+            .await
+            .unwrap();
+        assert_eq!(probes.load(Ordering::SeqCst), 0, "no probe before a refusal");
+        assert_eq!(prompt_bytes.load(Ordering::SeqCst), 4);
+
+        // Refused, and the probe finds the provider down: no limit is known,
+        // so the refusal is the answer.
+        let refused = mutator
+            .create_many("Texts", vec![text_document("abcdefghijklmnop")])
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("context length"), "{refused}");
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+
+        mutator
+            .create_many("Texts", vec![text_document("qrstuvwxyzabcdef")])
+            .await
+            .unwrap();
+        assert_eq!(probes.load(Ordering::SeqCst), 2, "the failed probe is asked again");
+        assert_eq!(prompt_bytes.load(Ordering::SeqCst), 8, "the reported limit cuts the input");
+
+        mutator
+            .create_many("Texts", vec![text_document("zyxwvutsrqponmlk")])
+            .await
+            .unwrap();
+        assert_eq!(probes.load(Ordering::SeqCst), 2, "the answer is kept");
+    })
+    .unwrap()
+}
+
+/// An OpenAI-shaped endpoint whose tokens are words: it refuses any request
+/// holding a text of more than 30 words, as OpenAI does, without saying which
+/// text, and embeds a text as `[its length, its first byte]`.
+fn word_limited_openai() -> HttpServer {
+    use serde_json::{json, Value};
+
+    HttpServer::start(&["/embeddings"], move |request| {
+        let texts: Vec<String> = match &request.body["input"] {
+            Value::Array(inputs) => inputs
+                .iter()
+                .map(|input| input.as_str().unwrap().to_string())
+                .collect(),
+            input => vec![input.as_str().unwrap().to_string()],
+        };
+        if texts
+            .iter()
+            .any(|text| text.split_whitespace().count() > 30)
+        {
+            panic!(
+                "{}",
+                json!({ "error": { "message": "This model's maximum context length is 30 tokens" } })
+            );
+        }
+        let data: Vec<Value> = texts
+            .iter()
+            .enumerate()
+            .map(|(index, text)| {
+                json!({ "index": index, "embedding": [text.len() as f64, f64::from(text.as_bytes()[0])] })
+            })
+            .collect();
+        json!({ "data": data })
+    })
+}
+
+#[test]
+fn a_fitting_text_in_a_refused_batch_is_sent_whole() {
+    workers::block_on(async {
+        let server = word_limited_openai();
+        let db = embedded_database(&server.url()).await;
+        // 20 words in 119 bytes fit; 40 words do not.
+        let short = vec!["aaaaa"; 20].join(" ");
+        let long = vec!["bbbbb"; 40].join(" ");
+
+        let created = AutoCommitMutator::new(Arc::clone(&db))
+            .create_many("Texts", vec![text_document(&short), text_document(&long)])
+            .await
+            .unwrap();
+
+        // The short text, and its newline, went whole, where a cut to the
+        // 30 the refusal names would have kept 30 of its 120 bytes; the long
+        // one was cut to 30 bytes.
+        assert_eq!(
+            created[0].document.get("vector"),
+            Some(&NormalValue::Float64Array(vec![120.0, 97.0]))
+        );
+        assert_eq!(
+            created[1].document.get("vector"),
+            Some(&NormalValue::Float64Array(vec![30.0, 98.0]))
+        );
+    })
+    .unwrap()
+}
+
+/// A transient failure while the texts of a refused batch are sent again one
+/// by one fails the round trip, which the inputs service retries, instead of
+/// becoming that text's answer.
+#[test]
+fn a_transient_failure_after_a_refused_batch_is_retried() {
+    use serde_json::{json, Value};
+
+    workers::block_on(async {
+        let alone = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&alone);
+        let server = HttpServer::start(&["/embeddings"], move |request| {
+            let texts: Vec<String> = match &request.body["input"] {
+                Value::Array(inputs) => inputs
+                    .iter()
+                    .map(|input| input.as_str().unwrap().to_string())
+                    .collect(),
+                input => vec![input.as_str().unwrap().to_string()],
+            };
+            if texts.iter().any(|text| text.split_whitespace().count() > 30) {
+                panic!(
+                    "{}",
+                    json!({ "error": { "message": "This model's maximum context length is 30 tokens" } })
+                );
+            }
+            if request.body["input"].is_string() && counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("upstream overloaded");
+            }
+            let data: Vec<Value> = texts
+                .iter()
+                .enumerate()
+                .map(|(index, text)| {
+                    json!({ "index": index, "embedding": [text.len() as f64, f64::from(text.as_bytes()[0])] })
+                })
+                .collect();
+            json!({ "data": data })
+        });
+        let db = embedded_database(&server.url()).await;
+        let short = vec!["aaaaa"; 20].join(" ");
+        let long = vec!["bbbbb"; 40].join(" ");
+
+        let created = AutoCommitMutator::new(Arc::clone(&db))
+            .create_many("Texts", vec![text_document(&short), text_document(&long)])
+            .await
+            .unwrap();
+
+        assert_eq!(
+            created[0].document.get("vector"),
+            Some(&NormalValue::Float64Array(vec![120.0, 97.0]))
+        );
+        assert!(
+            alone.load(Ordering::SeqCst) >= 2,
+            "the round trip that met the 500 was sent again"
+        );
+    })
+    .unwrap()
+}
+
+/// The cut texts of a refused retry are sent one by one too, so a cut the
+/// provider takes is not halved because another text was still too long.
+#[test]
+fn a_cut_that_fits_is_not_halved_for_another_text() {
+    workers::block_on(async {
+        let server = word_limited_openai();
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        let sdl = format!(
+            r#"type Texts {{
+                text: String
+                vector: [Float32!] @embedding(fields: ["text"], provider: "openai", model: "test-model", url: "{}", maxTokens: 200)
+                tag: String
+            }}"#,
+            server.url()
+        );
+        db.add_collection(&defra_core::RequestContext::ambient(), &sdl)
+            .await
+            .unwrap();
+        // 31 words of three two-byte characters: 123 characters, which
+        // `maxTokens` leaves whole, in 216 bytes, whose first 200 are 29 words.
+        let accented = ["ééé"; 31].join(" ");
+        // 50 words in 179 bytes, whose first 100 bytes are 10 words.
+        let long = format!(
+            "{} {}",
+            ["bbbbbbbbb"; 10].join(" "),
+            ["b"; 40].join(" ")
+        );
+
+        let created = AutoCommitMutator::new(Arc::clone(&db))
+            .create_many(
+                "Texts",
+                vec![text_document(&accented), text_document(&long)],
+            )
+            .await
+            .unwrap();
+
+        // The accented text was taken at the 200 bytes it was cut to; only
+        // the other one, still too long at 200, was halved.
+        assert_eq!(
+            created[0].document.get("vector"),
+            Some(&NormalValue::Float64Array(vec![200.0, 195.0]))
+        );
+        assert_eq!(
+            created[1].document.get("vector"),
+            Some(&NormalValue::Float64Array(vec![100.0, 98.0]))
+        );
+    })
+    .unwrap()
 }

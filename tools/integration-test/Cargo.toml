@@ -95,6 +95,7 @@ required-features = ["generator"]
 
 [dev-dependencies]
 query = { path = "../../crates/engine/query", features = ["testing"] }
+chunk-split = { path = "../../crates/building-blocks/chunk-split" }
 vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "18d9f25a238e9187b3dcfa72c750281ae544b2ce" }
 mantra-macros = "0.9"
 vera-client = "0.2.0"

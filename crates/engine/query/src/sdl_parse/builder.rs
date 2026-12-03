@@ -1106,6 +1106,7 @@ impl<'a> SdlParser<'a> {
                         .with_fields(emb.fields.clone())
                         .with_url(&emb.url)
                         .with_template(&emb.template)
+                        .with_optional_max_tokens(emb.max_tokens)
                 })
             })
             .collect();

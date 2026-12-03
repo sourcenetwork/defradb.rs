@@ -18,9 +18,13 @@ use std::time::Duration;
 
 use defra_core::thread_bounds::MaybeBoxFuture;
 use inputs::embeddings::{
-    call_embeddings, normalized_embedding_url, Client, EmbeddingCallError, EMBEDDING_TIMEOUT,
+    call_embeddings_fitting, cut_to_chars, known_embedding_input_tokens, normalized_embedding_url,
+    reported_embedding_input_limit, Client, EmbeddingCallError, RefusalLimit,
+    EMBEDDING_LIMIT_PROBE_TIMEOUT, EMBEDDING_TIMEOUT,
 };
 use sha2::{Digest, Sha256};
+
+mod limits;
 
 use crate::search::embedding::EmbeddingInput;
 
@@ -52,6 +56,7 @@ impl Embedding {
                 url: Arc::from(normalized_embedding_url(&input.url)),
                 model: Arc::from(input.model.as_str()),
                 api_key: Arc::from(input.api_key.as_str()),
+                max_tokens: input.max_tokens.filter(|tokens| *tokens > 0),
             },
             digest: Sha256::digest(input.text.as_bytes()).into(),
             fresh,
@@ -68,6 +73,7 @@ impl PartialEq for Embedding {
         self.endpoint.provider == other.endpoint.provider
             && self.endpoint.url == other.endpoint.url
             && self.endpoint.model == other.endpoint.model
+            && self.endpoint.max_tokens == other.endpoint.max_tokens
             && self.digest == other.digest
             && self.fresh == other.fresh
     }
@@ -83,6 +89,7 @@ impl Hash for Embedding {
         self.endpoint.provider.hash(state);
         self.endpoint.url.hash(state);
         self.endpoint.model.hash(state);
+        self.endpoint.max_tokens.hash(state);
         self.digest.hash(state);
         self.fresh.hash(state);
     }
@@ -96,6 +103,7 @@ pub(crate) struct Endpoint {
     url: Arc<str>,
     model: Arc<str>,
     api_key: Arc<str>,
+    max_tokens: Option<u32>,
 }
 
 /// The embedding source, with the client its requests go out on, or why
@@ -106,6 +114,7 @@ pub(crate) struct Endpoint {
 pub(crate) struct Embeddings {
     edge: Option<edge::Edge>,
     client: regolith::sync::OnceCell<Result<Client, EmbeddingCallError>>,
+    limits: limits::ModelLimits,
 }
 
 impl Embeddings {
@@ -114,6 +123,7 @@ impl Embeddings {
         Self {
             edge: Some(edge.clone()),
             client: regolith::sync::OnceCell::new(),
+            limits: limits::ModelLimits::new(),
         }
     }
 
@@ -122,6 +132,7 @@ impl Embeddings {
         Self {
             edge: None,
             client: regolith::sync::OnceCell::new(),
+            limits: limits::ModelLimits::new(),
         }
     }
 
@@ -177,8 +188,21 @@ impl inputs::Source for Embeddings {
     ) -> MaybeBoxFuture<'a, inputs::Answers<Arc<[f64]>, EmbeddingCallError>> {
         Box::pin(async move {
             let client = self.client()?;
-            let texts: Vec<&str> = keys.iter().map(|key| key.input.text.as_str()).collect();
-            let vectors = call_embeddings(
+            // A field's `maxTokens` cuts its text first, in characters; any
+            // other text goes whole, and is cut only if the provider refuses it.
+            let texts: Vec<&str> = keys
+                .iter()
+                .map(|key| match endpoint.max_tokens {
+                    Some(chars) => cut_to_chars(&key.input.text, chars),
+                    None => key.input.text.as_str(),
+                })
+                .collect();
+            let limit = ProbedLimit {
+                limits: &self.limits,
+                client,
+                endpoint,
+            };
+            let vectors = call_embeddings_fitting(
                 client,
                 &endpoint.provider,
                 &endpoint.url,
@@ -186,6 +210,7 @@ impl inputs::Source for Embeddings {
                 &endpoint.api_key,
                 &texts,
                 EMBEDDING_TIMEOUT,
+                &limit,
             )
             .await?;
             Ok(vectors
@@ -207,6 +232,39 @@ impl inputs::Source for Embeddings {
                 + key.endpoint.model.len()
                 + 32
         })
+    }
+}
+
+/// The limit a refused text of `endpoint` is cut to: the field's `maxTokens`,
+/// else the limit the provider reports (asked until it answers, then kept per
+/// endpoint), else a supported model's published limit.
+struct ProbedLimit<'a> {
+    limits: &'a limits::ModelLimits,
+    client: &'a Client,
+    endpoint: &'a Endpoint,
+}
+
+impl RefusalLimit for ProbedLimit<'_> {
+    async fn limit(&self) -> Option<u32> {
+        let endpoint = self.endpoint;
+        if let Some(tokens) = endpoint.max_tokens {
+            return Some(tokens);
+        }
+        let reported = self
+            .limits
+            .reported(
+                endpoint,
+                reported_embedding_input_limit(
+                    self.client,
+                    &endpoint.provider,
+                    &endpoint.url,
+                    &endpoint.model,
+                    &endpoint.api_key,
+                    EMBEDDING_LIMIT_PROBE_TIMEOUT,
+                ),
+            )
+            .await;
+        reported.or_else(|| known_embedding_input_tokens(&endpoint.provider, &endpoint.model))
     }
 }
 
@@ -259,6 +317,7 @@ pub(crate) fn embedding_error(error: inputs::Error<EmbeddingCallError>) -> Embed
         other => EmbeddingCallError {
             message: other.to_string(),
             retryable: false,
+            too_long: false,
         },
     }
 }
