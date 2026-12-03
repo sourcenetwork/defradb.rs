@@ -51,7 +51,7 @@ impl StorageStats {
                 let response = request.send().await?;
                 let status = response.status();
                 let body = response.json::<Value>().await?;
-                Ok::<_, net::http::Error>((status, body))
+                Ok::<_, net::Error>((status, body))
             }))
             .expect("run on the network edge")
             .map_err(|error| Failure::operation(error.to_string()))?;
