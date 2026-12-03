@@ -45,7 +45,7 @@ async fn publish_on_commit(
             }
         })))
         .await
-        .map_err(Error::Storage)
+        .map_err(Error::from)
 }
 
 /// Publish the completed index: its last build step, its action record
@@ -102,7 +102,9 @@ impl RetryAttemptFn for FinishIndexAttempt {
             }
             .await;
             built.map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
-            let (io, callbacks) = txn.into_retry_attempt()?;
+            let (io, callbacks) = txn
+                .into_retry_attempt()
+                .map_err(|error| crate::error::retry_io_error(error.into()))?;
             retry.finish_attempt_io(io, callbacks)?;
             Ok(Box::new(()) as RetryAttemptValue)
         })
@@ -153,8 +155,7 @@ impl RetryAttemptFn for FailBackfillAttempt {
                 .await?;
                 systemstore
                     .delete(&self.plan.progress_key().bytes())
-                    .await
-                    .map_err(Error::Storage)?;
+                    .await?;
                 publish_on_commit(
                     &systemstore,
                     &self.cache,
@@ -172,7 +173,9 @@ impl RetryAttemptFn for FailBackfillAttempt {
             .await;
             let recorded = recorded.map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
             drop(systemstore);
-            let (io, callbacks) = txn.into_retry_attempt()?;
+            let (io, callbacks) = txn
+                .into_retry_attempt()
+                .map_err(|error| crate::error::retry_io_error(error.into()))?;
             retry.finish_attempt_io(io, callbacks)?;
             Ok(Box::new(recorded) as RetryAttemptValue)
         })

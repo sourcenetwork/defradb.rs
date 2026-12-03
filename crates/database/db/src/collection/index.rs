@@ -262,7 +262,7 @@ impl Collection {
         datastore
             .set(&self.deleted_key(doc_short_id), &[DELETED_MARKER])
             .await
-            .map_err(Error::Storage)
+            .map_err(Error::from)
     }
 
     /// Check if a document is marked as deleted.

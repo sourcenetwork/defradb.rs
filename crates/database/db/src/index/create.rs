@@ -92,7 +92,9 @@ where
                 .await
                 .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
             let collection_id = collection.collection_id().to_string();
-            let (io, callbacks) = txn.into_retry_attempt()?;
+            let (io, callbacks) = txn
+                .into_retry_attempt()
+                .map_err(crate::error::retry_io_error)?;
             retry.finish_attempt_io(io, callbacks)?;
             Ok(Box::new((index, collection_id)) as RetryAttemptValue)
         })

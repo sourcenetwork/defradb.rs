@@ -104,7 +104,7 @@ where
             // policy bound to the collection's lineage.
             let version_prefix = CollectionVersionKey::collection_prefix(&collection_id);
             let opts = IterOptions::new().with_prefix(version_prefix);
-            let mut iter = systemstore.iterator(opts).await.map_err(Error::Storage)?;
+            let mut iter = systemstore.iterator(opts).await?;
             while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
                 let key_str = String::from_utf8_lossy(&pair.key);
                 let Some(other_version_id) = key_str.rsplit('/').next() else {
@@ -114,11 +114,7 @@ where
                     continue;
                 }
                 let other_key = CollectionKey::new(other_version_id);
-                let Some(other_bytes) = systemstore
-                    .get(&other_key.bytes())
-                    .await
-                    .map_err(Error::Storage)?
-                else {
+                let Some(other_bytes) = systemstore.get(&other_key.bytes()).await? else {
                     continue;
                 };
                 let other_schema = match serde_json::from_slice::<CollectionVersion>(&other_bytes) {

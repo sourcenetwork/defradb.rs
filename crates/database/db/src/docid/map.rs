@@ -401,8 +401,7 @@ pub async fn owns_block(
 ) -> Result<bool> {
     Ok(systemstore
         .get(&BlockCIDToDocIDKey::bytes_for(block_cid, doc_id))
-        .await
-        .map_err(Error::Storage)?
+        .await?
         .is_some())
 }
 

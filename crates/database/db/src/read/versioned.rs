@@ -439,8 +439,7 @@ where
                 let prefix_len = prefix.len();
                 let mut iter = datastore
                     .iterator(IterOptions::new().with_prefix(prefix))
-                    .await
-                    .map_err(Error::Storage)?;
+                    .await?;
                 while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
                     if let Ok(doc_short_id) = decode_doc_short_id(&pair.key[prefix_len..]) {
                         short_ids.push(doc_short_id);
@@ -576,11 +575,7 @@ where
     /// when the blockstore has none.
     async fn find_block(&self, txn: &DbTxn<S>, cid: &Cid) -> Result<Option<Block>> {
         let blockstore = txn.blockstore()?;
-        let Some(data) = blockstore
-            .get(&cid.to_bytes())
-            .await
-            .map_err(Error::Storage)?
-        else {
+        let Some(data) = blockstore.get(&cid.to_bytes()).await? else {
             return Ok(None);
         };
         Block::from_dag_cbor(&data)
