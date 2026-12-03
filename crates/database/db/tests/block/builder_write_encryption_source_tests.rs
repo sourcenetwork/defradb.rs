@@ -112,7 +112,7 @@ fn unavailable_or_invalid_heads_do_not_fall_back_to_plaintext() {
         created.blockstore.set(&key, &[0xff]).await.unwrap();
         assert!(matches!(
             field_encryption_source(&created.blockstore, &[head], "name", None, &mut scope).await,
-            Err(db::Error::DecodePreviousBlock { head: cid, .. }) if cid == head
+            Err(db::Error::DecodePreviousBlock { head: cid, .. }) if *cid == head
         ));
     })
     .unwrap()

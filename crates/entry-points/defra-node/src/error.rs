@@ -120,7 +120,7 @@ pub enum Error {
         /// The collection that was looked up.
         collection: String,
         /// Why the lookup failed.
-        source: db::Error,
+        source: Box<db::Error>,
     },
     /// The named collection does not exist.
     #[error("collection '{0}' does not exist")]
