@@ -271,7 +271,9 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
         // A field that already holds the written value needs no block: its
         // LWW priority would only re-assert the current state. Counter inputs
         // are deltas, an explicit encryption config re-keys every field, and a
-        // downsample source records every write as a sample. Only a field this
+        // downsample source records every write as a sample. A set
+        // replacement stamps every element it names, so it writes even when it
+        // names exactly what the set holds. Only a field this
         // attempt read is compared: that read is validated, so a concurrent
         // change of the field conflicts and the comparison runs again.
         let mut modified_fields = attempt.modified_fields.clone();
@@ -285,6 +287,11 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
                 attempt.input.pending_op(field).is_some()
                     || (projected && !dependencies.contains(field))
                     || attempt.input.get(field) != current_doc.get(field)
+                    || collection
+                        .schema()
+                        .fields
+                        .iter()
+                        .any(|f| &f.name == field && f.crdt_type == schema::CType::Set)
             });
         }
         for field in &modified_fields {

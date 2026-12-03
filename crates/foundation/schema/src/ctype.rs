@@ -13,6 +13,7 @@
 //! - 7 = Json (Rust-only)
 //! - 8 = Custom (Rust-only): a CRDT type registered on the node, named by the
 //!   field definition's `customCrdt` key and by `{"custom": "<name>"}` in JSON
+//! - 9 = Set (Rust-only): an LWW-element set over a scalar array field
 
 use crate::{CrdtName, FieldKind, ScalarKind};
 use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
@@ -38,6 +39,8 @@ pub enum CType {
     Text,
     /// JSON with a register per path, merged path by path (Rust-only)
     Json,
+    /// Last-write-wins element set over a non-null scalar array (Rust-only)
+    Set,
     /// A CRDT type registered on the node by name (Rust-only). A node that
     /// does not have it keeps the definition and refuses the field's writes
     /// and merges.
@@ -84,6 +87,7 @@ impl<'de> Deserialize<'de> for CType {
                     5 => CType::PCounter,
                     6 => CType::Text,
                     7 => CType::Json,
+                    9 => CType::Set,
                     _ => CType::Unknown(kind), // Preserve unknown for validation
                 })
             }
@@ -97,6 +101,7 @@ impl<'de> Deserialize<'de> for CType {
                 "PCounter" | "pcounter" | "P_COUNTER" => Ok(CType::PCounter),
                 "Text" | "text" | "TEXT" => Ok(CType::Text),
                 "Json" | "json" | "JSON" => Ok(CType::Json),
+                "Set" | "set" | "SET" => Ok(CType::Set),
                 _ => Err(de::Error::custom("unknown crdt string representation")),
             },
             serde_json::Value::Object(map) => match (map.len(), map.get("custom")) {
@@ -129,6 +134,7 @@ impl CType {
             CType::PCounter => 5,
             CType::Text => 6,
             CType::Json => 7,
+            CType::Set => 9,
             CType::Custom(_) => Self::CUSTOM_CODE,
             CType::Unknown(v) => v,
         }
@@ -167,6 +173,7 @@ impl CType {
             5 => CType::PCounter,
             6 => CType::Text,
             7 => CType::Json,
+            9 => CType::Set,
             v => CType::Unknown(v),
         }
     }
@@ -187,6 +194,9 @@ impl CType {
             CType::Json => kind
                 .as_scalar()
                 .is_some_and(|scalar| scalar.base_kind() == ScalarKind::NillableJson),
+            CType::Set => kind
+                .as_scalar_array()
+                .is_some_and(|array| !array.has_nillable_elements()),
             // A custom type takes any scalar value; its operations refuse
             // the ones it cannot hold.
             CType::Custom(_) => kind.is_scalar(),
@@ -209,6 +219,11 @@ impl CType {
         matches!(self, CType::Json)
     }
 
+    /// Returns true if this is the Set type.
+    pub fn is_set(&self) -> bool {
+        matches!(self, CType::Set)
+    }
+
     /// Returns true if this counter type allows decrement (negative increments)
     ///
     /// - PnCounter (Positive-Negative Counter): allows both increment and decrement
@@ -229,6 +244,7 @@ impl fmt::Display for CType {
             CType::PCounter => write!(f, "PCounter"),
             CType::Text => write!(f, "Text"),
             CType::Json => write!(f, "Json"),
+            CType::Set => write!(f, "Set"),
             CType::Custom(name) => write!(f, "{name}"),
             CType::Unknown(v) => write!(f, "Unknown({})", v),
         }
@@ -286,6 +302,22 @@ mod tests {
     }
 
     #[test]
+    fn set_is_crdt_nine_on_non_null_scalar_arrays() {
+        assert!(CType::Set.is_compatible_with(&FieldKind::string_array()));
+        assert!(CType::Set.is_compatible_with(&FieldKind::int_array()));
+        assert!(!CType::Set.is_compatible_with(&FieldKind::nillable_string_array()));
+        assert!(!CType::Set.is_compatible_with(&FieldKind::string()));
+        assert!(CType::Set.is_set());
+        assert_eq!(serde_json::to_string(&CType::Set).unwrap(), "9");
+        assert_eq!(
+            serde_json::from_str::<CType>("\"set\"").unwrap(),
+            CType::Set
+        );
+        assert_eq!(CType::from_u8(9), CType::Set);
+        assert_eq!(CType::Set.to_string(), "Set");
+    }
+
+    #[test]
     fn a_custom_type_carries_its_name_beside_code_eight() {
         let custom = CType::Custom(CrdtName::new("maxreg").unwrap());
         assert_eq!(custom.to_u8(), 8);
@@ -307,7 +339,7 @@ mod tests {
 
     #[test]
     fn every_native_code_reads_back_without_a_name() {
-        for code in 0..=8 {
+        for code in 0..=9 {
             let ctype = CType::from_definition(code, None);
             assert_eq!(ctype, CType::from_u8(code));
             assert_eq!(ctype.to_u8(), code);

@@ -80,6 +80,7 @@ impl<'block> Payload<'block> {
             | CrdtDelta::Immutable(_)
             | CrdtDelta::Text(_)
             | CrdtDelta::Json(_)
+            | CrdtDelta::Set(_)
             | CrdtDelta::Custom(_) => None,
         }
     }

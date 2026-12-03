@@ -20,9 +20,21 @@ impl Collection {
             modified_fields,
             |field| doc.pending_op(field).is_some(),
         );
+        // A set replacement stamps every element it names, so it writes even
+        // when it names exactly what the set holds.
+        let replaces_set = |field: &str| {
+            self.schema()
+                .fields
+                .iter()
+                .any(|f| f.name == field && f.crdt_type == schema::CType::Set)
+        };
         let compared: RapidHashSet<String> = modified_fields
             .iter()
-            .filter(|field| doc.pending_op(field).is_none() && dependencies.contains(*field))
+            .filter(|field| {
+                doc.pending_op(field).is_none()
+                    && dependencies.contains(*field)
+                    && !replaces_set(field)
+            })
             .cloned()
             .collect();
         if compared.is_empty() && !modified_fields.is_empty() {
