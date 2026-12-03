@@ -65,10 +65,11 @@ pub trait DelegationSigner: MaybeSendSync + 'static {
     /// `s` in the lower half of the curve order, over the SHA-256 digest of
     /// `signing_input`; [`signature_from_der`] gives it from a DER signature.
     /// For EdDSA it is the 64-byte Ed25519 signature of `signing_input`.
+    /// Report signing failures as [`crate::Error::Signer`].
     fn sign<'request>(
         &'request self,
         signing_input: &'request [u8],
-    ) -> MaybeBoxFuture<'request, Result<Vec<u8>, SignerError>>;
+    ) -> MaybeBoxFuture<'request, crate::Result<Vec<u8>>>;
 }
 
 /// Why a signer could not be used for a delegation.

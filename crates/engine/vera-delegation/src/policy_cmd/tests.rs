@@ -359,7 +359,10 @@ fn a_subject_vera_rs_has_no_command_for_is_refused() {
                 subject,
             },
         };
-        assert!(matches!(typed(&command), Err(CommandError::Subject(_))));
+        assert!(matches!(
+            typed(&command),
+            Err(crate::Error::Command(CommandError::Subject(_)))
+        ));
         assert!(request_digest(&command).is_err());
     }
 }
@@ -405,6 +408,6 @@ fn a_transfer_names_its_new_owner_as_vera_rs_takes_it_and_its_digest_follows() {
     );
     assert!(matches!(
         typed(&transfer("not a DID")),
-        Err(CommandError::Subject(_))
+        Err(crate::Error::Command(CommandError::Subject(_)))
     ));
 }

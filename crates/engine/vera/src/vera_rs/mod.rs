@@ -15,6 +15,7 @@ mod worker;
 use vera_delegation::{abi, policy_cmd, signer};
 
 pub use vera_delegation::did_spelling;
+pub use vera_delegation::Result as DelegationResult;
 
 pub use acp_light_client::{AcpTransport, HeaderStream, TransportError};
 pub use bearer::{

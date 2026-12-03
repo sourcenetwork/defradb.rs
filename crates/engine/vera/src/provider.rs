@@ -75,6 +75,9 @@ pub enum ProviderError {
     #[error(transparent)]
     Bearer(#[from] crate::vera_rs::BearerError),
 
+    #[error(transparent)]
+    DelegationTool(vera_delegation::Error),
+
     #[error("{operation}: {source}")]
     Delegation {
         operation: &'static str,
@@ -136,6 +139,18 @@ impl From<vera_delegation::CommandError> for ProviderError {
         match error {
             vera_delegation::CommandError::PolicyId(source) => Self::PolicyId(source),
             source => Self::Command(source),
+        }
+    }
+}
+
+impl From<vera_delegation::Error> for ProviderError {
+    fn from(error: vera_delegation::Error) -> Self {
+        match error {
+            vera_delegation::Error::Bearer(source) => source.into(),
+            vera_delegation::Error::Command(source) => source.into(),
+            vera_delegation::Error::PolicyId(source) => source.into(),
+            vera_delegation::Error::Signer(source) => source.into(),
+            source => Self::DelegationTool(source),
         }
     }
 }
