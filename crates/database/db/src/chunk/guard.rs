@@ -61,7 +61,9 @@ pub fn check_chunk_merge(
                     .is_none_or(|value| matches!(value, NormalValue::Null))
             });
             match missing.next() {
-                Some(field) if !encrypted => Err(ChunkMergeError::NoVector(field.to_string()).into()),
+                Some(field) if !encrypted => {
+                    Err(ChunkMergeError::NoVector(field.to_string()).into())
+                }
                 _ => Ok(()),
             }
         }

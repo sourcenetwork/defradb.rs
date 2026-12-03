@@ -47,10 +47,8 @@ use crate::write::autocommit::AutoCommitMutator;
 
 trait ResolveFollowedParent: FnOnce() -> FollowedParent {}
 
-impl<Callback> ResolveFollowedParent for Callback where
-    Callback: FnOnce() -> FollowedParent + ?Sized
-{
-}
+impl<Callback> ResolveFollowedParent for Callback where Callback: FnOnce() -> FollowedParent + ?Sized
+{}
 
 /// The roots one document's gossip announces: its composite block, and the
 /// collection block of a branchable collection.
