@@ -42,13 +42,13 @@ fn a_synced_renamed_field_replaces_the_old_field_definition() {
             }
             .into(),
             AddCollection {
-                sdl: "type Users { name: String }".into(),
+                sdl: r#"type Users { name: String @default(value: "Bob") }"#.into(),
                 common: on("db0"),
                 ..Default::default()
             }
             .into(),
             AddCollection {
-                sdl: "type Users { name: String }".into(),
+                sdl: r#"type Users { name: String @default(value: "Bob") }"#.into(),
                 common: on("db1"),
                 ..Default::default()
             }
@@ -135,7 +135,12 @@ fn a_synced_renamed_field_replaces_the_old_field_definition() {
                         "Name": "Users",
                         "Fields": [
                             m::object(json!({ "Name": "_docID" })),
-                            m::object(json!({ "Name": "fullName", "FieldID": m::same("nameField") })),
+                            // Its other properties stay as they were.
+                            m::object(json!({
+                                "Name": "fullName",
+                                "FieldID": m::same("nameField"),
+                                "DefaultValue": "Bob",
+                            })),
                         ],
                     }))],
                 }),
