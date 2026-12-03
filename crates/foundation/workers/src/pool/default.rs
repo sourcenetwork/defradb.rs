@@ -223,6 +223,17 @@ mod tests {
     }
 
     #[test]
+    fn stopping_an_unregistered_pool_does_not_start_the_default() {
+        let pool = Pool::start(Config::unplaced(1)).unwrap();
+        assert!(PROCESS.started.get().is_none());
+        crate::block_on(pool.stop()).unwrap().unwrap();
+        assert!(
+            PROCESS.started.get().is_none(),
+            "stopping a pool started the process default"
+        );
+    }
+
+    #[test]
     fn a_stopped_placed_pools_cpus_go_back_to_the_ledger() {
         let ledger = ledger();
         let allowed = crate::os::current_affinity().unwrap_or_default();
