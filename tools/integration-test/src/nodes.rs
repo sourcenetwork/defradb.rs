@@ -191,8 +191,7 @@ impl TestNode {
     }
 
     pub fn start(client_type: ClientType, spec: NodeSpec) -> Self {
-        Self::try_start(client_type, spec)
-            .unwrap_or_else(|error| panic!("start node: {error}"))
+        Self::try_start(client_type, spec).unwrap_or_else(|error| panic!("start node: {error}"))
     }
 
     /// [`TestNode::start`], failing with the node builder's error.

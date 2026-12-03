@@ -221,9 +221,7 @@ fn authority_write_failure_prevents_any_head_hint() {
         let (sent, received) = regolith::sync::bounded(8);
         let transport =
             ConnectedPeerTransport::new("sender", peer.as_str()).with_replies(true, sent);
-        let error = select(&db, &transport, &peer, &docs)
-            .await
-            .unwrap_err();
+        let error = select(&db, &transport, &peer, &docs).await.unwrap_err();
         assert!(
             error.to_string().contains("authority unavailable"),
             "{error}"
