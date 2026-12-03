@@ -6,7 +6,7 @@ use serde_json::{Map, Value as JsonValue};
 use storage::corekv::Store;
 
 use super::{classify_schema_fields, BackupError};
-use crate::DB;
+use crate::{DevelopmentOperation, DB};
 
 /// [`export_database_as`] in [`defra_core::RequestContext::ambient`].
 pub async fn export_database<S>(
@@ -30,8 +30,9 @@ where
 
 /// Go's `BasicExport`: the documents of `collections` (every collection when
 /// empty) as the JSON a backup file holds, read as the identity acting in
-/// `context`, which needs the `DocumentRead` node permission. The caller
-/// writes the file.
+/// `context`, which needs the `DocumentRead` node permission. Only a database
+/// in development mode exports, whatever the caller. The caller writes the
+/// file.
 ///
 /// Three-phase export:
 /// - Phase 1: Query all docs, compute initial _docIDNew (including FK fields)
@@ -47,6 +48,7 @@ pub async fn export_database_as<S>(
 where
     S: Store,
 {
+    database.require_development(DevelopmentOperation::BackupExport)?;
     database
         .check_node_access_as(context, NodePermission::DocumentRead)
         .await?;

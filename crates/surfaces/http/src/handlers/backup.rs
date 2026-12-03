@@ -4,7 +4,7 @@
 //! - Export database to JSON
 //! - Import database from JSON
 //!
-//! Both import and export require development mode to be enabled.
+//! The core serves both only in development mode.
 //! All endpoints enforce NAC permissions when NAC is enabled.
 //! Export requires `DocumentRead` permission.
 //! Import requires `DocumentUpdate` permission.
@@ -32,9 +32,6 @@ use crate::validation::validate_collection_name;
 
 /// Maximum number of collections that can be specified in export request.
 const MAX_EXPORT_COLLECTIONS: usize = 100;
-
-const OPERATION_REQUIRES_DEVELOPER_MODE: &str =
-    "operation not permitted whilst development mode is disabled";
 
 /// Request body for export (Go-compatible format).
 #[derive(Debug, Clone, Deserialize)]
@@ -86,12 +83,6 @@ pub async fn export(
     Json(request): Json<ExportRequest>,
 ) -> Result<Response, HttpError> {
     require_permission(&state, &identity, NodePermission::DocumentRead).await?;
-
-    if !state.dev_mode {
-        return Err(HttpError::Forbidden(
-            OPERATION_REQUIRES_DEVELOPER_MODE.into(),
-        ));
-    }
 
     let backup = bound(state.require_backup()?, &identity.context());
 
@@ -171,12 +162,6 @@ pub async fn import(
     body: Bytes,
 ) -> Result<StatusCode, HttpError> {
     require_permission(&state, &identity, NodePermission::DocumentUpdate).await?;
-
-    if !state.dev_mode {
-        return Err(HttpError::Forbidden(
-            OPERATION_REQUIRES_DEVELOPER_MODE.into(),
-        ));
-    }
 
     let backup = bound(state.require_backup()?, &identity.context());
 

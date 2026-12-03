@@ -165,6 +165,7 @@ client_actions! {
         PeerInfo,
         PrintDump,
         PruneHistory,
+        PurgeDatabase,
         PurgeDocs,
         ReEnableNAC,
         RefreshViews,

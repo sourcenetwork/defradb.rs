@@ -90,9 +90,7 @@ mod finished_txn_tests {
     #[test]
     fn a_finished_transaction_answers_conflict() {
         let executor = Arc::new(FailingMockExecutor::with_finished_txn()) as Arc<dyn QueryExecutor>;
-        let state = AppStateBuilder::new(executor, edge::testing::edge())
-            .with_dev_mode(true)
-            .build();
+        let state = AppStateBuilder::new(executor, edge::testing::edge()).build();
         let mut headers = HeaderMap::new();
         headers.insert("x-defradb-tx", HeaderValue::from_static("1"));
         let result = edge::testing::edge()

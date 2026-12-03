@@ -101,17 +101,10 @@ where
     }
 
     async fn purge(&self) -> Result<(), String> {
-        let collections = self
-            .database
-            .list_collections()
-            .map_err(|e| format!("{}", e))?;
-        for name in &collections {
-            self.database
-                .delete_collection_as(&self.context(), name)
-                .await
-                .map_err(|e| format!("{}", e))?;
-        }
-        Ok(())
+        self.database
+            .purge_as(&self.context())
+            .await
+            .map_err(|e| format!("{}", e))
     }
 
     async fn get_collection_by_name(

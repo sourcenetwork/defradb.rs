@@ -14,7 +14,7 @@ use super::batch::{Batch, Gathered};
 use super::classify_schema_fields;
 use super::host::{ImportHost, RunnerHost};
 use super::BackupError;
-use crate::DB;
+use crate::{DevelopmentOperation, DB};
 
 /// Statistics from a backup import operation.
 #[derive(Debug, Clone, Default)]
@@ -82,6 +82,7 @@ where
 /// identity and relation fields are remapped through them, matching Go
 /// v1.0.0's import behavior.
 ///
+/// Only a database in development mode imports, whatever the caller.
 /// `context` is the caller, checked for `DocumentUpdate` node access. Every
 /// create and relation patch is a request sent through `host`, the request
 /// path of the edge the import came in by, so it is written exactly as a
@@ -98,6 +99,7 @@ pub async fn import_database_as<S>(
 where
     S: Store + 'static,
 {
+    database.require_development(DevelopmentOperation::BackupImport)?;
     import(context, database, host, data)
         .await
         .map_err(BackupError::Import)

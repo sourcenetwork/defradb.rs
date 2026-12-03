@@ -288,11 +288,7 @@ impl<S: Store> crate::database::DB<S> {
             config.source_collection_version_id = old_version_id.to_string();
             config.destination_collection_version_id = new_version_id.clone();
 
-            let lens = crate::definition::migration::committed_lenses::PreparedLens::new(
-                config.clone(),
-                self.pool(),
-            )
-            .await?;
+            let lens = self.prepare_lens(config.clone()).await?;
             let config = lens.config.clone();
             let txn_lens_store = crate::txn::lenses::TxnLensStore::new(self.lens_store().clone());
             txn_lens_store

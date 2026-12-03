@@ -122,7 +122,6 @@ async fn an_import_writes_through_this_servers_executor() {
     };
     let router = Server::with_config(executor, ServerConfig::default(), edge::testing::edge())
         .with_backup_arc(Arc::new(OneWrite::default()))
-        .with_dev_mode(true)
         .router()
         .expect("router builds");
 
@@ -147,7 +146,6 @@ async fn the_import_driver_runs_off_the_workers_and_its_writes_on_them() {
     let backend = Arc::new(OneWrite::default());
     let router = Server::with_config(executor, ServerConfig::default(), edge::testing::edge())
         .with_backup_arc(backend.clone())
-        .with_dev_mode(true)
         .with_pool(Some(pool.clone()))
         .router()
         .expect("router builds");

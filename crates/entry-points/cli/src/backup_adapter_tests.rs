@@ -34,10 +34,20 @@ impl ImportHost for Counting {
     }
 }
 
+/// A database in development mode, the only one that imports.
+async fn development_database() -> Arc<DB<RegolithStore>> {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let options = db::DbOptions::new().with_development(true);
+    Arc::new(
+        DB::open_from_arc_with_options(store, options)
+            .await
+            .unwrap(),
+    )
+}
+
 #[nuclei::test(threads = 1)]
 async fn every_write_of_an_import_goes_through_the_given_host() {
-    let store = Arc::new(RegolithStore::in_memory().unwrap());
-    let database = Arc::new(DB::open_from_arc(store).await.unwrap());
+    let database = development_database().await;
     let users = database
         .add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
         .await
@@ -121,8 +131,7 @@ impl ImportHost for ClaimingAfterSave {
 
 #[nuclei::test(threads = 1)]
 async fn an_id_taken_after_its_check_leaves_every_other_saved_document_its_id() {
-    let store = Arc::new(RegolithStore::in_memory().unwrap());
-    let database = Arc::new(DB::open_from_arc(store).await.unwrap());
+    let database = development_database().await;
     let users = database
         .add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
         .await

@@ -2,7 +2,7 @@ use storage::corekv::{IterOptions, Reader, Store};
 use storage::namespace::Namespace;
 
 use super::BackupError;
-use crate::database::DB;
+use crate::database::{DevelopmentOperation, DB};
 
 impl<S> DB<S>
 where
@@ -10,8 +10,16 @@ where
 {
     /// Go's `PrintDump`: every key of the store, one line each naming its
     /// namespace, the key and its value's size. As in Go, it checks no node
-    /// permission; an edge that hands the lines to a caller gates them.
+    /// permission; an edge that hands the lines to a caller gates them. Only
+    /// a database in development mode serves it, whatever the caller.
     pub async fn print_dump(&self) -> Result<Vec<String>, BackupError> {
+        self.require_development(DevelopmentOperation::Dump)?;
+        self.print_dump_offline().await
+    }
+
+    /// [`Self::print_dump`] of a store no node serves, which its operator
+    /// reads with `defradb server-dump`: there is no caller to refuse.
+    pub async fn print_dump_offline(&self) -> Result<Vec<String>, BackupError> {
         self.dump_lines().await.map_err(BackupError::Dump)
     }
 
