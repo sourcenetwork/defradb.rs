@@ -66,6 +66,10 @@ impl std::fmt::Display for TransactionConflict {
 #[derive(Error, Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Error {
+    /// A storage operation failed while reclaiming prolly tree nodes.
+    #[error("prolly tree store: {0}")]
+    ProllyReclaim(#[source] Box<Error>),
+
     #[error("unsupported browser full-text language '{0}'; use 'english'")]
     UnsupportedBrowserFulltextLanguage(String),
 

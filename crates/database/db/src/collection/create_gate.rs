@@ -56,7 +56,7 @@ pub fn create_gate(
     version: &CollectionVersion,
     doc: &Document,
     policy: Option<&acp::Policy>,
-) -> Result<CreateGate, CreateGateError> {
+) -> crate::Result<CreateGate> {
     create_gate_of(
         version,
         |field: &str| match doc.get(field) {
@@ -80,7 +80,7 @@ pub fn create_gate_of(
     version: &CollectionVersion,
     field: impl CreateGateField,
     policy: Option<&acp::Policy>,
-) -> Result<CreateGate, CreateGateError> {
+) -> crate::Result<CreateGate> {
     let (Some(described), Some(policy)) = (version.policy.as_ref(), policy) else {
         return Ok(CreateGate::default());
     };
@@ -89,7 +89,8 @@ pub fn create_gate_of(
             collection: version.name.clone(),
             expected: described.id.clone(),
             given: policy.id.clone(),
-        });
+        }
+        .into());
     }
     let resource = policy
         .get_resource(&described.resource_name)
