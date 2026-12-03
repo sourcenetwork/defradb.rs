@@ -30,8 +30,16 @@ pub struct EmbeddedVeraConfig {
     /// backup of the active one.
     pub device: EmbeddedVeraDevice,
     /// The Vera node's consensus listener. `127.0.0.1:0` keeps it on
-    /// loopback with a port the system picks.
+    /// loopback with a port the system picks, which
+    /// [`Node::embedded_vera_consensus_addr`](crate::Node::embedded_vera_consensus_addr)
+    /// reports.
     pub listen: SocketAddr,
+    /// The address the account's other devices reach the consensus listener
+    /// at, when it is not the listener's own, as through a forwarder or
+    /// address translation. The Vera node announces it to the devices it
+    /// connects to, so it must reach this device from every one of them.
+    /// `None` announces the listener's bound address.
+    pub dialable: Option<SocketAddr>,
     /// How long the build waits for the Vera node to start. A directory a
     /// node stopped earlier still holds is waited for until then.
     pub start_deadline: Duration,
@@ -62,6 +70,7 @@ impl fmt::Debug for EmbeddedVeraConfig {
             .field("deployment", &self.deployment)
             .field("device", &self.device)
             .field("listen", &self.listen)
+            .field("dialable", &self.dialable)
             .field("start_deadline", &self.start_deadline)
             .field("stop_deadline", &self.stop_deadline)
             .field("actor", &self.actor)
@@ -78,6 +87,7 @@ impl PartialEq for EmbeddedVeraConfig {
             && self.deployment == other.deployment
             && self.device == other.device
             && self.listen == other.listen
+            && self.dialable == other.dialable
             && self.start_deadline == other.start_deadline
             && self.stop_deadline == other.stop_deadline
             && self.actor == other.actor

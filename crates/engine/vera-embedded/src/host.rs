@@ -10,6 +10,7 @@
 //! the active device beside a stop by proofs/tla/EmbeddedVeraSwitch.tla.
 
 mod device;
+mod devices;
 mod held;
 mod release;
 mod restart;
@@ -27,7 +28,7 @@ use std::time::Duration;
 use commonware_codec::Encode as _;
 use edge::Edge;
 use futures::future::{select, Either};
-use regolith::sync::Event;
+use regolith::sync::{Atom, Event};
 use vera_node::{EmbeddedConfig, EmbeddedNode, SoloGenesis, ThreadSetup};
 
 pub use device::HostDevice;
@@ -108,8 +109,17 @@ pub struct HostConfig {
     /// Which of the account's devices this node is.
     pub device: HostDevice,
     /// Consensus listener. A lone validator dials no peer but still binds
-    /// it; `127.0.0.1:0` keeps it on loopback with a port the system picks.
+    /// it; `127.0.0.1:0` keeps it on loopback with a port the system picks,
+    /// which [`HostedNode::consensus_addr`] reports.
     pub listen: SocketAddr,
+    /// The address the account's other devices reach the consensus listener
+    /// at, when it is not the listener's own, as through a forwarder or
+    /// address translation. The node announces it to the devices it
+    /// connects to, and they dial it again after a connection ends, so it
+    /// must reach this device from every one of them. `None` announces the
+    /// listener's bound address. A changed address takes a restart of this
+    /// device and of every device that dials it.
+    pub dialable: Option<SocketAddr>,
     /// How long [`HostedNode::start`] waits for the node to serve requests.
     /// A directory another node still holds is waited for until then.
     pub start_deadline: Duration,
@@ -167,6 +177,13 @@ pub enum HostError {
         }
     )]
     SwitchElapsed { deadline: Duration, running: bool },
+    #[error("the embedded Vera node refused the devices: {0}")]
+    Devices(#[source] vera_node::DeviceRefusal),
+    #[error(
+        "the embedded Vera node did not take the devices within {0:?}; it runs on, and asking \
+         again sets them"
+    )]
+    DevicesElapsed(Duration),
     #[error("the embedded Vera node is stopped")]
     NotRunning,
     #[error("the embedded Vera node is running; only a stopped node is started again")]
@@ -195,6 +212,12 @@ impl HostError {
         matches!(self, Self::Start(vera_node::EmbedError::RpcBind { .. }))
     }
 
+    /// Whether the node did not start because its consensus listener's
+    /// address could not be bound: it is in use, or not this machine's.
+    pub const fn is_p2p_bind(&self) -> bool {
+        matches!(self, Self::Start(vera_node::EmbedError::P2pBind { .. }))
+    }
+
     /// Why the node's stored term refused a start or a switch, for a host
     /// that asks again (a backup not yet at its cut) or asks the user.
     /// Whether a refusal before the switch's certificate was accepted
@@ -220,7 +243,8 @@ impl HostError {
     pub const fn node_runs(&self) -> bool {
         match self {
             Self::Switch { running, .. } | Self::SwitchElapsed { running, .. } => *running,
-            Self::Export(_) | Self::Running => true,
+            Self::Export(_) | Self::Running | Self::DevicesElapsed(_) => true,
+            Self::Devices(refusal) => !matches!(refusal, vera_node::DeviceRefusal::Stopped),
             _ => false,
         }
     }
@@ -251,6 +275,12 @@ pub struct HostedNode {
     edge: Edge,
     threads: ThreadBudget,
     rpc_addr: Option<SocketAddr>,
+    /// Where the first node bound its consensus listener, which a restart
+    /// binds again.
+    first_bound: SocketAddr,
+    /// Where the node in the slot bound it, recorded each time a start, a
+    /// switch or a restart leaves a node there.
+    bound: Atom<SocketAddr>,
     start_deadline: Duration,
     stop_deadline: Duration,
 }
@@ -295,6 +325,8 @@ impl HostedNode {
             consensus_key: hex::encode(node.consensus_key().encode()),
             chain_id: node.genesis().chain_id,
             rpc_addr: node.rpc_addr(),
+            first_bound: node.p2p_addr(),
+            bound: Atom::new(node.p2p_addr()),
             held: Arc::new(Held::new(node, config.device.clone())),
             stopping: Event::new(),
             edge: edge.clone(),
@@ -345,6 +377,17 @@ impl HostedNode {
     /// switch keeps it.
     pub fn rpc_addr(&self) -> Option<SocketAddr> {
         self.rpc_addr
+    }
+
+    /// The address the node's consensus listener is bound to, with the port
+    /// the system chose when [`HostConfig::listen`] asked for port 0: the
+    /// address the account's other devices dial, unless
+    /// [`HostConfig::dialable`] announces another. It is the address of the
+    /// node a start, a switch or a restart last left in the slot: a switch
+    /// and a restart bind the first node's address again, so it does not
+    /// change while the host runs.
+    pub fn consensus_addr(&self) -> SocketAddr {
+        self.bound.load_clone()
     }
 
     /// The threads this node runs.

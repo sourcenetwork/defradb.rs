@@ -48,7 +48,7 @@ impl Node {
         Ok(())
     }
 
-    fn hosted_vera(&self) -> Result<&vera_embedded::HostedNode> {
+    pub(crate) fn hosted_vera(&self) -> Result<&vera_embedded::HostedNode> {
         self.embedded_vera()
             .ok_or(Error::EmbeddedVera(vera_embedded::HostError::NotRunning))
     }
