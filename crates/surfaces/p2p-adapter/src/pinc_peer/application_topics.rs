@@ -175,6 +175,14 @@ fn clear(registry: &Registry) {
     registry.rcu(|_| Subscribers::default());
 }
 
+/// Shut the registry down: raise `closed`, which ends every `recv`, and drop
+/// every subscriber. Emptying the registry alone does not end a `recv`: an
+/// earlier snapshot of it can still hold the subscription's sender.
+fn close(registry: &Registry, closed: &Event) {
+    closed.set();
+    clear(registry);
+}
+
 fn remove_subscribers(registry: &Registry, wire_topic: &str, ids: &[u64]) {
     registry.rcu(|subscribers| {
         let mut next = subscribers.clone();
@@ -212,8 +220,7 @@ impl ApplicationTopics {
     /// down: each subscription's `recv` then returns what it already holds
     /// and ends with `None`.
     pub fn close(&self) {
-        self.closed.set();
-        clear(&self.subscribers);
+        close(&self.subscribers, &self.closed);
     }
 
     fn refuse_closed(&self) -> Result<(), P2PError> {

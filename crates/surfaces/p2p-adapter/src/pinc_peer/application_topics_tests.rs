@@ -223,8 +223,11 @@ fn closing_the_registry_ends_a_subscription_after_what_it_holds() {
         _registration: registration,
     };
     deliver(&registry, &wire, &peer(PUBLISHER), b"m".to_vec());
-    closed.set();
-    clear(&registry);
+    // An earlier snapshot of the registry keeps the sender, as a delivery in
+    // flight does, so only the shutdown event can end `recv`.
+    let snapshot = registry.load();
+    close(&registry, &closed);
+    assert_eq!(subscribers_of(&registry, &wire), 0);
     let received = workers::block_on(p2p::rt::time::timeout(Duration::from_secs(5), async {
         (subscription.recv().await, subscription.recv().await)
     }))
@@ -235,6 +238,7 @@ fn closing_the_registry_ends_a_subscription_after_what_it_holds() {
         Some(b"m".to_vec())
     );
     assert_eq!(received.1, None);
+    drop(snapshot);
 }
 
 #[test]
