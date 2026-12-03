@@ -1,5 +1,6 @@
 //! HTTP error types.
 
+#[cfg(feature = "server")]
 use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
@@ -20,8 +21,10 @@ use thiserror::Error;
 pub enum HttpError {
     #[error("{0}")]
     Acp(#[source] std::sync::Arc<acp::Error>),
+    #[cfg(feature = "server")]
     #[error("{0}")]
     ClientSigning(#[source] std::sync::Arc<crate::client_signed_create::ClientSignedCreateError>),
+    #[cfg(feature = "server")]
     #[error("{0}")]
     Identity(#[source] std::sync::Arc<crate::identity_extractor::IdentityExtractionError>),
     #[error("{0}")]
@@ -32,6 +35,7 @@ pub enum HttpError {
     EncryptedIndex(#[source] std::sync::Arc<DbError>),
     #[error("{0}")]
     InternalOperation(#[source] Box<HttpError>),
+    #[cfg(feature = "server")]
     #[error("{}", .0.caller_message())]
     Worker(#[source] workers::Error),
     #[error("{0}")]
@@ -44,6 +48,7 @@ pub enum HttpError {
     #[error("{0}")]
     Io(#[source] std::sync::Arc<std::io::Error>),
 
+    #[cfg(feature = "server")]
     #[error("{0}")]
     Network(#[source] std::sync::Arc<net::Error>),
 
@@ -149,6 +154,7 @@ pub struct ErrorResponse {
     pub outcome: Option<WriteOutcome>,
 }
 
+#[cfg(feature = "server")]
 impl IntoResponse for HttpError {
     fn into_response(self) -> Response {
         let (status, message, code, outcome) = self.wire_parts();
@@ -164,6 +170,7 @@ impl IntoResponse for HttpError {
     }
 }
 
+#[cfg(feature = "server")]
 impl HttpError {
     fn wire_parts(
         &self,
@@ -508,6 +515,7 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
     }
 }
 
+#[cfg(feature = "server")]
 /// A peer operation's refusal, with Go's status for it and its text unchanged.
 pub(crate) fn peer_refused(error: impl Into<defra_p2p_adapter::Error>) -> HttpError {
     HttpError::Peer(error.into())
@@ -519,12 +527,14 @@ impl From<std::io::Error> for HttpError {
     }
 }
 
+#[cfg(feature = "server")]
 impl From<net::Error> for HttpError {
     fn from(source: net::Error) -> Self {
         Self::Network(std::sync::Arc::new(source))
     }
 }
 
+#[cfg(feature = "server")]
 /// A refused add-collection request: its code when it has one, otherwise the
 /// status its message names.
 fn collection_refused(refusal: &crate::router::CollectionRefusal) -> HttpError {
@@ -594,6 +604,7 @@ pub(crate) fn pool_failure(route: &str, error: workers::Error) -> HttpError {
     }
 }
 
+#[cfg(feature = "server")]
 pub(crate) fn http_error_from_operation(source: HttpError) -> HttpError {
     match source {
         HttpError::Operation(message) => http_error_from_backend_message(message),
@@ -685,9 +696,10 @@ impl From<RestError> for HttpError {
     }
 }
 
+/// The result type shared by HTTP operations and the server.
 pub type Result<T> = std::result::Result<T, HttpError>;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "server"))]
 mod tests {
 
     #[nuclei::test]
@@ -1013,7 +1025,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "server"))]
 mod storage_failure_tests {
     use super::*;
 
@@ -1183,7 +1195,7 @@ mod storage_failure_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "server"))]
 mod document_collision_tests {
     use super::*;
 
@@ -1287,6 +1299,7 @@ mod document_collision_tests {
     }
 }
 
+#[cfg(feature = "server")]
 pub(crate) fn internal_operation(source: HttpError) -> HttpError {
     match source {
         HttpError::Operation(message) => HttpError::Internal(message),
@@ -1298,12 +1311,14 @@ pub(crate) fn internal_operation(source: HttpError) -> HttpError {
     }
 }
 
+#[cfg(feature = "server")]
 impl From<crate::identity_extractor::IdentityExtractionError> for HttpError {
     fn from(source: crate::identity_extractor::IdentityExtractionError) -> Self {
         Self::Identity(std::sync::Arc::new(source))
     }
 }
 
+#[cfg(feature = "server")]
 impl From<crate::client_signed_create::ClientSignedCreateError> for HttpError {
     fn from(source: crate::client_signed_create::ClientSignedCreateError) -> Self {
         Self::ClientSigning(std::sync::Arc::new(source))
@@ -1316,7 +1331,7 @@ impl From<acp::Error> for HttpError {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "server"))]
 mod query_boundary_tests {
     use super::*;
 
