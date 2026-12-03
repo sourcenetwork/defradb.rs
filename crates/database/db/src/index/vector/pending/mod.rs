@@ -57,6 +57,26 @@ where
         .transpose()
 }
 
+/// Whether the node has a pending write, read by a scan that validates
+/// nothing. The write that follows a `true` puts the same key inside the
+/// scanned range, so a drain that applied and deleted the entry after this
+/// transaction's snapshot fails its commit (a write after a scan loses to a
+/// newer delete): a replacement never brings back an entry the drain took.
+pub async fn holds_pending<S>(store: &S, id: NodeId) -> Result<bool>
+where
+    S: VectorNodeStore,
+{
+    let key = entry::node_key(id);
+    let mut found = false;
+    store
+        .iterate_aux_while(PENDING, &key, |stored, _| {
+            found = stored == key.as_slice();
+            Ok(ControlFlow::Break(()))
+        })
+        .await?;
+    Ok(found)
+}
+
 /// Up to `limit` pending writes in node order, read by a scan that validates
 /// nothing.
 pub async fn list_pending<S>(store: &S, limit: usize) -> Result<Vec<PendingEntry>>
@@ -84,44 +104,46 @@ where
     count_pending_up_to(store, u64::MAX).await
 }
 
+/// How many entries one slice of a count visits before it yields.
+pub const COUNT_PAGE: u64 = 256;
+
 /// How many pending writes the index holds, counting no further than `cap`,
 /// by a scan that validates nothing. The transaction's own uncommitted
 /// entries count; another transaction's do not.
+///
+/// The scan runs in pages of [`COUNT_PAGE`] entries and yields between them,
+/// so counting a long backlog does not hold its worker. Each page starts
+/// after the last key the previous one saw and holds no cursor across the
+/// yield.
 pub async fn count_pending_up_to<S>(store: &S, cap: u64) -> Result<u64>
 where
     S: VectorNodeStore,
 {
     let mut count = 0;
-    if cap == 0 {
-        return Ok(count);
+    let mut start = Vec::new();
+    while count < cap {
+        let mut page = 0;
+        let mut last: Option<Vec<u8>> = None;
+        store
+            .iterate_aux_from(PENDING, &start, |key, _| {
+                count += 1;
+                page += 1;
+                if count >= cap || page >= COUNT_PAGE {
+                    last = Some(key.to_vec());
+                    return Ok(ControlFlow::Break(()));
+                }
+                Ok(ControlFlow::Continue(()))
+            })
+            .await?;
+        let Some(mut next) = last.filter(|_| count < cap) else {
+            break;
+        };
+        // The smallest key after the last one counted.
+        next.push(0);
+        start = next;
+        workers::yield_now().await;
     }
-    visit_pending(store, |_, _| {
-        count += 1;
-        Ok(if count < cap {
-            ControlFlow::Continue(())
-        } else {
-            ControlFlow::Break(())
-        })
-    })
-    .await?;
     Ok(count)
-}
-
-/// Whether the node has a pending write, read without validation, so a drain
-/// that applies it meanwhile does not fail this transaction.
-pub async fn holds_pending<S>(store: &S, id: NodeId) -> Result<bool>
-where
-    S: VectorNodeStore,
-{
-    let key = entry::node_key(id);
-    let mut found = false;
-    store
-        .iterate_aux_while(PENDING, &key, |stored, _| {
-            found = stored == key.as_slice();
-            Ok(ControlFlow::Break(()))
-        })
-        .await?;
-    Ok(found)
 }
 
 /// The store's aux scan has no early stop, so a break ends it with a marker
