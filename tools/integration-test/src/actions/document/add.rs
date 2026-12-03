@@ -67,11 +67,10 @@ impl Op for AddDoc {
             state.scope_on(self.common.node(), self.txn, identity, self.enable_signing),
             self.options(),
         );
-        let failed = |e: defra_node::Error| Failure::coded(e.to_string(), e.code());
         if let Some(docs) = &self.docs {
             let ids = state
                 .block_on(scope.on(&node).add_docs(&self.collection, docs, &options))
-                .map_err(failed)?;
+                .map_err(Failure::into_coded_node_failure)?;
             return Ok(json!({ "docIDs": ids }));
         }
         let doc = self.doc();
@@ -83,11 +82,11 @@ impl Op for AddDoc {
                     &doc,
                     &options,
                 ))
-                .map_err(failed)?,
+                .map_err(Failure::into_coded_node_failure)?,
             false => first(
                 state
                     .block_on(scope.on(&node).add_docs(&self.collection, &[doc], &options))
-                    .map_err(failed)?,
+                    .map_err(Failure::into_coded_node_failure)?,
             )?,
         };
         Ok(json!({ "docID": id }))

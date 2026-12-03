@@ -4,6 +4,8 @@ use std::borrow::Cow;
 pub enum ScenarioError {
     #[error("{0}")]
     Operation(#[from] OperationFailure),
+    #[error(transparent)]
+    Node(#[from] defra_node::Error),
     #[error("{0}")]
     Io(#[from] std::io::Error),
     #[error("{0}")]
@@ -131,6 +133,13 @@ impl ScenarioError {
     /// An operation failure with the stable code its client reported.
     pub fn coded(message: String, code: Option<&str>) -> Self {
         Self::operation(message).with_code(code)
+    }
+
+    pub(crate) fn into_coded_node_failure(self) -> Self {
+        match self {
+            Self::Node(error) => Self::coded(error.to_string(), error.code()),
+            error => error,
+        }
     }
 
     pub fn with_code<S>(mut self, code: Option<S>) -> Self
