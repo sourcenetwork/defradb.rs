@@ -499,8 +499,7 @@ impl NewNode {
                 Self::name()
             )));
         }
-        let vera = crate::shared_vera::SharedVera::start(&crate::client_type::network_edge())
-            .map_err(Failure::operation)?;
+        let vera = crate::shared_vera::SharedVera::start(&crate::client_type::network_edge())?;
         state.vera = Some(Arc::new(vera));
         Ok(json!({}))
     }

@@ -52,7 +52,7 @@ impl Op for CrashCommit {
                 Self::name()
             ))
         })?;
-        process.arm(self.point).map_err(Failure::operation)?;
+        process.arm(self.point)?;
         let answer = match state.client_type() {
             ClientType::RustHttp => state
                 .http_as(name, identity, |client| async move {

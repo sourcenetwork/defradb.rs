@@ -8,7 +8,23 @@ use regolith::sync::OnceCell;
 use crate::workspace_root;
 
 /// The outcome of the one build per process.
-static BUILD: OnceCell<Result<(), String>> = OnceCell::new();
+static BUILD: OnceCell<Result<(), std::sync::Arc<WasmBuildError>>> = OnceCell::new();
+
+/// Why the test lens could not be built.
+#[derive(Debug, thiserror::Error)]
+pub enum WasmBuildError {
+    #[error("failed to run cargo build for WASM lens: {0}")]
+    Run(#[source] std::io::Error),
+    #[error("cargo build failed for WASM lens at {} ({status}); is the \
+             wasm32-unknown-unknown target installed? \
+             Run: rustup target add wasm32-unknown-unknown", directory.display())]
+    Failed {
+        directory: PathBuf,
+        status: std::process::ExitStatus,
+    },
+    #[error("WASM file not found after build at {}", .0.display())]
+    Missing(PathBuf),
+}
 
 /// A WASM lens crate built for `wasm32-unknown-unknown` into its own
 /// `target` directory.
@@ -26,10 +42,13 @@ impl WasmLens {
     /// The output is pinned with `--target-dir <source>/target`, which beats an
     /// inherited `CARGO_TARGET_DIR`, so the module lands where
     /// [`Self::module_path`] reads it.
-    pub fn build(&self) -> Result<(), String> {
+    pub fn build(&self) -> crate::Result<()> {
         // Racing first callers serialize on cargo's target-dir lock, and a
         // repeat build is a cargo no-op.
-        BUILD.get_or_init_racy(|| self.do_build()).clone()
+        BUILD
+            .get_or_init_racy(|| self.do_build().map_err(std::sync::Arc::new))
+            .clone()
+            .map_err(crate::Error::WasmBuild)
     }
 
     /// The `cargo build` that puts the module at [`Self::wasm_file_path`].
@@ -47,25 +66,20 @@ impl WasmLens {
         cmd
     }
 
-    fn do_build(&self) -> Result<(), String> {
+    fn do_build(&self) -> Result<(), WasmBuildError> {
         let status = self
             .build_command()
             .status()
-            .map_err(|e| format!("failed to run cargo build for WASM lens: {e}"))?;
+            .map_err(WasmBuildError::Run)?;
         if !status.success() {
-            return Err(format!(
-                "cargo build failed for WASM lens at {} ({status}); is the \
-                 wasm32-unknown-unknown target installed? \
-                 Run: rustup target add wasm32-unknown-unknown",
-                self.source_dir.display()
-            ));
+            return Err(WasmBuildError::Failed {
+                directory: self.source_dir.clone(),
+                status,
+            });
         }
         let wasm = self.wasm_file_path();
         if !wasm.exists() {
-            return Err(format!(
-                "WASM file not found after build at {}",
-                wasm.display()
-            ));
+            return Err(WasmBuildError::Missing(wasm));
         }
         Ok(())
     }

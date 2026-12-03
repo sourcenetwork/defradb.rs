@@ -53,8 +53,7 @@ impl DelegationSigner for Respelled {
     fn sign<'input>(
         &'input self,
         signing_input: &'input [u8],
-    ) -> defra_core::thread_bounds::MaybeBoxFuture<'input, vera::vera_rs::DelegationResult<Vec<u8>>>
-    {
+    ) -> defra_core::thread_bounds::MaybeBoxFuture<'input, vera_delegation::Result<Vec<u8>>> {
         self.inner.sign(signing_input)
     }
 }

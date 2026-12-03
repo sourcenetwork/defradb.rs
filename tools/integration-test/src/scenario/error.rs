@@ -16,6 +16,81 @@ pub enum ScenarioError {
     Resolve(String),
     #[error("relational expectation exceeded 1000000 matching visits; add discriminating literal fields or explicit ordering")]
     Exhausted,
+    #[error("{0}")]
+    GoNode(#[from] crate::go_node::GoNodeError),
+    #[error("this test binary: {0}")]
+    CrashExecutable(#[source] std::io::Error),
+    #[error("start the node's process: {0}")]
+    CrashSpawn(#[source] std::io::Error),
+    #[error("a node in its own process keeps its data in a directory")]
+    CrashDirectory,
+    #[error("the node's process said {0:?}, not its URL")]
+    CrashUrl(String),
+    #[error("the node answered {0:?} to arm")]
+    CrashArm(String),
+    #[error("the node's process stopped with {0}")]
+    CrashStop(std::process::ExitStatus),
+    #[error("the node's process ended with {0}, not SIGKILL")]
+    CrashNotKilled(std::process::ExitStatus),
+    #[error("send {command:?} to the node's process: {source}")]
+    CrashSend {
+        command: String,
+        source: std::io::Error,
+    },
+    #[error("{0}")]
+    Worker(#[from] workers::Error),
+    #[error("the node's process said nothing for {0:?}")]
+    CrashTimeout(std::time::Duration),
+    #[error("the node's process is gone")]
+    CrashGone,
+    #[error("the node's process exited with {0}")]
+    CrashExited(std::process::ExitStatus),
+    #[error("missing disconnections {peers:?}: {reason}")]
+    MissingDisconnections {
+        peers: rapidhash::RapidHashSet<String>,
+        #[source]
+        reason: crate::nodes::EventWaitError,
+    },
+    #[error("no peer list learned from {peers:?}: {reason}")]
+    MissingPeerLists {
+        peers: Vec<String>,
+        #[source]
+        reason: crate::nodes::EventWaitError,
+    },
+    #[error("replay to {peer} did not finish: {reason}")]
+    IncompleteReplay {
+        peer: String,
+        #[source]
+        reason: crate::nodes::EventWaitError,
+    },
+    #[error("the shared Vera node did not start: {0}")]
+    VeraStart(#[source] Box<crate::shared_vera::VeraStartError>),
+    #[error("the shared Vera node stopped")]
+    VeraStopped,
+    #[error("Vera worker keyring: {0}")]
+    VeraKeyring(#[source] keyring::Error),
+    #[error("{0}")]
+    VeraStatus(#[from] acp::Error),
+    #[error("the node's Vera names no delegation audience")]
+    VeraAudience,
+    #[error("{0}")]
+    VeraSigner(#[from] vera_delegation::Error),
+    #[error("{0}")]
+    VeraDelegation(#[from] vera_delegation::BearerError),
+    #[error("{0}")]
+    WasmBuild(#[source] std::sync::Arc<crate::wasm_lens::WasmBuildError>),
+    #[error("`defra client query` printed errors but exited zero: {0}")]
+    CliQueryExitedZero(serde_json::Value),
+    #[error("`defra client query` printed errors but its stderr lacks {expected:?}: {stderr}")]
+    CliQueryStderr { expected: String, stderr: String },
+    #[error("{0}")]
+    PeerIdentity(#[from] ::identity::Error),
+    #[error("{0}")]
+    PeerNode(#[source] Box<defra_node::Error>),
+    #[error("{0}")]
+    PeerHttp(#[source] Box<cli::Error>),
+    #[error("{0}")]
+    PeerTask(#[from] edge::EdgeError),
 }
 
 /// An operation's original classification, message and client metadata.
