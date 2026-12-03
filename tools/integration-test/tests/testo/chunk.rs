@@ -41,6 +41,7 @@ mod rank_access;
 mod rank_best_chunk;
 mod rank_fallback;
 mod rank_filtered;
+mod rank_grouped;
 mod rank_index_answers;
 mod rank_metric;
 mod rank_nested;

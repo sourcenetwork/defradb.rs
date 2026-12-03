@@ -40,6 +40,7 @@ async fn start(directory: &Path, policies: Vec<SeededPolicy>) -> HostedNode {
         },
         device: vera_embedded::HostDevice::Alone,
         listen: "127.0.0.1:0".parse().expect("address"),
+        dialable: None,
         start_deadline: Duration::from_secs(60),
         stop_deadline: Duration::from_secs(30),
     };
