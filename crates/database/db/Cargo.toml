@@ -12,9 +12,10 @@ description = "DefraDB database and collection management"
 ignored = ["bytes", "multihash", "rand", "serde", "serde_bytes", "serde_cbor", "zeroize"]
 
 [features]
-default = ["native", "wasmtime-runtime"]
+default = ["native", "wasmtime-runtime", "graphql-introspection"]
 native = ["events/channel", "acp/native"]
 wasmtime-runtime = ["lens/wasmtime-runtime"]
+graphql-introspection = ["query/introspection"]
 testing = []
 
 [lib]
@@ -75,7 +76,7 @@ datastore = { path = "../../engine/datastore" }
 schema = { path = "../../foundation/schema" }
 chunk-split = { path = "../../building-blocks/chunk-split" }
 document = { path = "../../building-blocks/document" }
-query = { path = "../../engine/query" }
+query = { path = "../../engine/query", default-features = false }
 blockstore = { path = "../../engine/blockstore" }
 crypto = { path = "../../foundation/crypto" }
 defra-core = { path = "../../foundation/defra-core" }

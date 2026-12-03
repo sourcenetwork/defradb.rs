@@ -33,6 +33,11 @@ mod encrypted_select_tests;
 mod executor;
 mod explain;
 mod fetcher;
+#[cfg(feature = "introspection")]
+#[path = "introspection/mod.rs"]
+pub(crate) mod introspection;
+#[cfg(not(feature = "introspection"))]
+#[path = "introspection_disabled.rs"]
 pub(crate) mod introspection;
 mod json_conflicts;
 #[cfg(test)]
@@ -682,6 +687,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
     }
 
     #[cfg(test)]
+    #[cfg_attr(not(feature = "introspection"), allow(dead_code))]
     pub(crate) fn introspection_build_count(&self) -> u64 {
         self.introspection_cache.build_count()
     }
@@ -780,11 +786,48 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
     ///
     /// Introspection queries are executed against a dynamically generated GraphQL
     /// schema based on the current collections, rather than against document storage.
+    #[cfg(feature = "introspection")]
     pub(crate) async fn execute_introspection(&self, query: &str) -> Result<JsonValue> {
         let schema = self.request_schema().await?;
         introspection::execute_against(&schema, query).await
     }
 
+    #[cfg(not(feature = "introspection"))]
+    pub(crate) async fn execute_introspection(&self, query: &str) -> Result<JsonValue> {
+        use graphql_parser::query::{Definition, OperationDefinition, Selection};
+
+        let document = crate::query_parse::parse_document(query)?;
+        let mut data = serde_json::Map::new();
+        for definition in document.definitions {
+            let selections = match definition {
+                Definition::Operation(OperationDefinition::Query(operation)) => {
+                    operation.selection_set.items
+                }
+                Definition::Operation(OperationDefinition::SelectionSet(selections)) => {
+                    selections.items
+                }
+                _ => continue,
+            };
+            for selection in selections {
+                match selection {
+                    Selection::Field(field) if field.name == "__typename" => {
+                        data.insert(
+                            field.alias.unwrap_or(field.name),
+                            JsonValue::String("Query".to_string()),
+                        );
+                    }
+                    _ => {
+                        return Err(QueryError::introspection(
+                            "GraphQL schema introspection is not available in the browser build",
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(JsonValue::Object(data))
+    }
+
+    #[cfg(feature = "introspection")]
     async fn request_schema(&self) -> Result<async_graphql::dynamic::Schema> {
         let provider = self.effective_provider();
         let cache = &self.introspection_cache;
@@ -848,8 +891,11 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                 _ => false,
             })
         {
-            let schema = self.request_schema().await?;
-            crate::query_parse::variable_positions::check(&document, schema.registry())?;
+            #[cfg(feature = "introspection")]
+            {
+                let schema = self.request_schema().await?;
+                crate::query_parse::variable_positions::check(&document, schema.registry())?;
+            }
         }
         crate::query_parse::parse_request_document(
             document,
@@ -865,6 +911,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
     /// superseded by a concurrent schema change. A failed check only skips
     /// caching; the schema itself is still served, matching the atomicity of
     /// the uncached path.
+    #[cfg(feature = "introspection")]
     fn promote_head(
         &self,
         provider: &Arc<dyn CollectionProvider>,
@@ -881,3 +928,35 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
 
 #[cfg(test)]
 mod owners_tests;
+
+#[cfg(all(test, not(feature = "introspection")))]
+mod browser_introspection_tests {
+    use super::*;
+    use crate::test_utils::MockFetcher;
+    use crate::StaticCollectionProvider;
+
+    #[test]
+    fn the_browser_build_keeps_root_typename_and_omits_schema_introspection() {
+        workers::block_on(async {
+            let runner = QueryRunner::with_provider(
+                MockFetcher::new(),
+                Arc::new(StaticCollectionProvider::new(Vec::new())),
+            );
+            assert_eq!(
+                runner
+                    .execute_introspection("{ __typename }")
+                    .await
+                    .unwrap(),
+                serde_json::json!({ "__typename": "Query" })
+            );
+            let error = runner
+                .execute_introspection("{ __schema { queryType { name } } }")
+                .await
+                .expect_err("schema introspection is omitted");
+            assert!(error
+                .to_string()
+                .contains("not available in the browser build"));
+        })
+        .unwrap();
+    }
+}
