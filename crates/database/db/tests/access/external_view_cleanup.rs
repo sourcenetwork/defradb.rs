@@ -165,7 +165,7 @@ impl Store for LostCommitAnswer {
 }
 
 /// An AddView whose commit landed but whose answer was lost keeps the ACP
-/// object its committed view depends on.
+/// object its committed view depends on, and fails no refresh action.
 #[test]
 fn an_add_view_whose_commit_is_unknown_keeps_its_registration() {
     workers::block_on(async {
@@ -199,6 +199,11 @@ fn an_add_view_whose_commit_is_unknown_keeps_its_registration() {
             remote.owner(&view.schema().collection_id),
             Some(alice()),
             "a view whose commit may have landed lost its registration"
+        );
+        assert_eq!(
+            db.list_actions().await.unwrap(),
+            Vec::new(),
+            "a view whose commit may have landed had its refresh action failed"
         );
     })
     .unwrap();
