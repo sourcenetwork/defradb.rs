@@ -206,18 +206,13 @@ fn a_deleted_documents_history_stays_hidden_from_an_actor_without_access() {
 #[mantra_macros::req_test("defra.acp.deleted_history.hidden")]
 fn a_delete_committed_in_a_transaction_keeps_the_history_hidden() {
     let mut actions = protected_document();
-    actions.push(
-        TxnBegin {
-            common: as_seed(OWNER),
-            ..Default::default()
-        }
-        .into(),
-    );
+    // Signed embedded requests enter the transaction as the node principal,
+    // while document access still uses the caller named by `delete`.
+    actions.push(TxnBegin::default().into());
     actions.push(delete(Some(0)));
     actions.push(
         TxnCommit {
             txn: 0,
-            common: as_seed(OWNER),
             ..Default::default()
         }
         .into(),
