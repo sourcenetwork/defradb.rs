@@ -40,12 +40,13 @@ pub use host::{
 pub use vera_domain::{PublicKey, TermCertificate, TermChange};
 pub use vera_jsonrpc::LocalRpc;
 /// What a host needs to run one of several devices of a deployment: the
-/// key material it keeps in its keystore, the account's devices, and what
-/// a switch of the active device reports.
+/// key material it keeps in its keystore, the account's devices and why a
+/// running node refuses a new list of them, and what a switch of the active
+/// device reports.
 #[cfg(feature = "node")]
 pub use vera_node::{
-    Contest, Device, DeviceKey, DiscardedSubmission, SoloDeployment, SoloError, SoloKeys,
-    Switching, TermRefusal,
+    Contest, Device, DeviceKey, DeviceRefusal, DiscardedSubmission, SoloDeployment, SoloError,
+    SoloKeys, Switching, TermRefusal,
 };
 
 /// The in-process channel to one embedded Vera node.
