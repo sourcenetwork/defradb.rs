@@ -6,7 +6,7 @@
 //! that asks for it, on a sweep, and when a failing target's backoff is due
 //! (`proofs/tla/OwedWork.tla`). Each page is planned on a snapshot, prepared
 //! outside any transaction, then applied in one (`proofs/tla/OwedPage.tla`).
-//! A kind of work plugs in by implementing [`Kind`].
+//! A kind of work plugs in by implementing `Kind`.
 
 mod backoff;
 mod drive;
