@@ -155,9 +155,12 @@ pub type RetryAttempt = Box<dyn RetryAttemptFn>;
 
 impl<F> RetryAttemptFn for F
 where
-    F: MaybeSend + FCallback,
+    F: MaybeSend + RunRetryAttempt,
 {
-    fn run<'a>(&'a mut self, txn: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
+    fn run<'attempt>(
+        &'attempt mut self,
+        txn: &'attempt mut dyn RetryTxn,
+    ) -> RetryAttemptFuture<'attempt> {
         self(txn)
     }
 }
@@ -176,10 +179,13 @@ impl RetryOptions {
     }
 }
 
-trait FCallback: for<'input> FnMut(&'input mut dyn RetryTxn) -> RetryAttemptFuture<'input> {}
+trait RunRetryAttempt:
+    for<'attempt> FnMut(&'attempt mut dyn RetryTxn) -> RetryAttemptFuture<'attempt>
+{
+}
 
-impl<CallbackImplementation> FCallback for CallbackImplementation where
+impl<CallbackImplementation> RunRetryAttempt for CallbackImplementation where
     CallbackImplementation:
-        for<'input> FnMut(&'input mut dyn RetryTxn) -> RetryAttemptFuture<'input> + ?Sized
+        for<'attempt> FnMut(&'attempt mut dyn RetryTxn) -> RetryAttemptFuture<'attempt> + ?Sized
 {
 }
