@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use super::super::cache::{CodeCache, Codes};
+use super::super::pending_cache::{Copy, Segment, Tag};
 use super::{CodeCaches, IDLE_SEARCHES, REFUSED_CODES};
 use crate::index::vector::budget::MemoryBudget;
 use crate::index::vector::store::NodeId;
@@ -131,6 +132,53 @@ fn a_dropped_index_is_not_reclaimed_and_reclaims_nothing() {
         search.finish(REFUSED_CODES);
     }
     assert!(kept.contains(ID));
+}
+
+/// A pending copy holding one code, caught up to `position`.
+fn pending_copy(position: u64) -> Arc<Copy> {
+    let mut segment = Segment::default();
+    segment.push(position, ID, &[1, 2]);
+    let tag = Tag {
+        generation: 1,
+        position,
+    };
+    Arc::new(Copy::loaded(tag, segment))
+}
+
+#[test]
+fn a_pending_copy_published_while_its_index_is_dropped_gives_its_room_back() {
+    let budget = MemoryBudget::new(1_024);
+    let caches = CodeCaches::new(budget.clone());
+    let dropped = caches.get(1, 1);
+
+    // The drop lands after the publisher's check, while it holds the update.
+    dropped.pending.publish_if(pending_copy(0), || {
+        caches.evict(1, 1);
+        true
+    });
+    assert!(dropped.pending.load().tag().is_none());
+    assert_eq!(budget.used(), 0);
+
+    dropped.publish_pending(pending_copy(1));
+    dropped.pending.publish(pending_copy(1));
+    assert!(dropped.pending.load().tag().is_none());
+    assert_eq!(budget.used(), 0);
+}
+
+#[test]
+fn a_drop_during_an_update_clears_the_pending_copy_when_the_update_ends() {
+    let budget = MemoryBudget::new(1_024);
+    let caches = CodeCaches::new(budget.clone());
+    let dropped = caches.get(1, 1);
+    dropped.publish_pending(pending_copy(0));
+    assert!(budget.used() > 0);
+
+    let update = dropped.pending.begin_update().unwrap();
+    caches.evict(1, 1);
+    assert!(dropped.pending.load().tag().is_some());
+    drop(update);
+    assert!(dropped.pending.load().tag().is_none());
+    assert_eq!(budget.used(), 0);
 }
 
 #[test]

@@ -271,13 +271,26 @@ pub struct PendingCache {
     /// One copy is being published or cleared. Other publishers leave their
     /// copy to a later search rather than overlap budget transfers.
     updating: AtomicBool,
+    /// The index was dropped: nothing is published here again.
+    closed: AtomicBool,
 }
 
-pub(super) struct PendingUpdate<'a>(&'a AtomicBool);
+/// The exclusive right to publish or clear a cache's copy. Giving it back
+/// clears the copy of a cache closed meanwhile: [`PendingCache::close`]
+/// marks the cache before it asks for the update, and this reads the mark
+/// after giving the update back, so one of the two always clears. Each side
+/// writes one flag and then reads the other, which needs `SeqCst` on all
+/// four accesses.
+pub(super) struct PendingUpdate<'a>(&'a PendingCache);
 
 impl Drop for PendingUpdate<'_> {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        let cache = self.0;
+        cache.updating.store(false, Ordering::SeqCst);
+        if cache.closed.load(Ordering::SeqCst) && cache.take_update() {
+            cache.clear_current();
+            cache.updating.store(false, Ordering::SeqCst);
+        }
     }
 }
 
@@ -295,27 +308,30 @@ impl PendingCache {
             current: Atom::default(),
             budget,
             updating: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
         }
     }
 
-    pub(super) fn begin_update(&self) -> Option<PendingUpdate<'_>> {
+    fn take_update(&self) -> bool {
         self.updating
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .ok()
-            .map(|_| PendingUpdate(&self.updating))
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
+    pub(super) fn begin_update(&self) -> Option<PendingUpdate<'_>> {
+        self.take_update().then(|| PendingUpdate(self))
     }
 
     pub fn load(&self) -> Arc<Copy> {
         self.current.load().clone()
     }
 
-    /// Drops the current copy and gives its room back, unless a publish is
-    /// running: that one's copy goes when the cache itself does.
-    pub(super) fn clear(&self) {
-        let Some(_update) = self.begin_update() else {
-            return;
-        };
-        self.clear_current();
+    /// Empties the cache of a dropped index for good: nothing is published
+    /// here again. Whoever holds the update when this runs, a publish or a
+    /// reload, clears the copy as it gives the update back.
+    pub(super) fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        drop(self.begin_update());
     }
 
     /// Drops the current copy while `_update` excludes a concurrent publish.
@@ -341,6 +357,9 @@ impl PendingCache {
     where
         F: FnOnce() -> bool,
     {
+        if self.closed.load(Ordering::SeqCst) {
+            return;
+        }
         let Some(_update) = self.begin_update() else {
             return;
         };

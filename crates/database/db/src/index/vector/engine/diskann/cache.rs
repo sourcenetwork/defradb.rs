@@ -294,7 +294,7 @@ impl CodeCache {
         let mut empty = Loaded::empty(&self.budget, None, None);
         empty.detached = true;
         self.loaded.store(Arc::new(empty));
-        self.pending.clear();
+        self.pending.close();
     }
 
     pub fn budget(&self) -> &Arc<MemoryBudget> {
