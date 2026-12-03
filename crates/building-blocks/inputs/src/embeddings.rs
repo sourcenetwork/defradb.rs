@@ -6,19 +6,24 @@ use std::time::Duration;
 
 // HTTP: nuclei sockets natively, the browser's fetch on wasm32. Both have
 // the same names.
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "embedding-http"))]
 use n0_future::time::timeout as with_deadline;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "embedding-http"))]
 use net::http as http_client;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "embedding-http"))]
 use nuclei::time::timeout as with_deadline;
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "embedding-http"))]
 use reqwest as http_client;
+
+#[cfg(not(feature = "embedding-http"))]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Client;
 
 /// How long one embedding request may take unless the config sets another.
 pub const EMBEDDING_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Ollama's `prompt` form embeds one text per request: this many at once.
+#[cfg(feature = "embedding-http")]
 const SINGLE_TEXT_CONCURRENCY: usize = 16;
 
 /// Why an embedding request failed, and whether sending it again may
@@ -43,16 +48,22 @@ impl EmbeddingCallError {
 }
 
 /// The HTTP client embedding requests go out on.
+#[cfg(feature = "embedding-http")]
 pub use http_client::Client;
 
 /// A client for embedding requests whose connections run on `edge`.
 pub fn client(edge: &edge::Edge) -> Client {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "embedding-http"))]
     return Client::new(edge.clone());
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", feature = "embedding-http"))]
     {
         let _ = edge;
         Client::new()
+    }
+    #[cfg(not(feature = "embedding-http"))]
+    {
+        let _ = edge;
+        Client
     }
 }
 
@@ -64,13 +75,15 @@ pub fn shared_client() -> Result<Client, EmbeddingCallError> {
     if let Some(client) = CLIENT.get() {
         return Ok(client.clone());
     }
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "embedding-http"))]
     let shared = client(edge::on_demand().map_err(|error| EmbeddingCallError {
         message: error.to_string(),
         retryable: true,
     })?);
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", feature = "embedding-http"))]
     let shared = Client::new();
+    #[cfg(not(feature = "embedding-http"))]
+    let shared = Client;
     Ok(CLIENT.get_or_init_racy(|| shared).clone())
 }
 
@@ -116,39 +129,52 @@ pub async fn call_embeddings(
     texts: &[&str],
     timeout: Duration,
 ) -> Result<Vec<Result<Vec<f64>, EmbeddingCallError>>, EmbeddingCallError> {
-    let endpoint = format!("{}/embeddings", normalized_embedding_url(url));
-    match provider {
-        "openai" => {
-            let input = match texts {
-                [text] => serde_json::json!(text),
-                texts => serde_json::json!(texts),
-            };
-            let bearer = (!api_key.is_empty()).then_some(api_key);
-            let body = serde_json::json!({ "model": model, "input": input });
-            let result = post_embedding_request(client, &endpoint, &body, bearer, timeout).await?;
-            Ok(openai_vectors(&result, texts.len()))
-        }
-        "ollama" => {
-            let mut vectors = Vec::with_capacity(texts.len());
-            for chunk in texts.chunks(SINGLE_TEXT_CONCURRENCY) {
-                vectors.extend(
-                    futures::future::join_all(
-                        chunk
-                            .iter()
-                            .map(|text| ollama_embedding(client, &endpoint, model, text, timeout)),
-                    )
-                    .await,
-                );
+    #[cfg(not(feature = "embedding-http"))]
+    {
+        let _ = (client, provider, url, model, api_key, texts, timeout);
+        return Err(EmbeddingCallError::final_error(
+            "remote embedding requests are not available in this build",
+        ));
+    }
+
+    #[cfg(feature = "embedding-http")]
+    {
+        let endpoint = format!("{}/embeddings", normalized_embedding_url(url));
+        match provider {
+            "openai" => {
+                let input = match texts {
+                    [text] => serde_json::json!(text),
+                    texts => serde_json::json!(texts),
+                };
+                let bearer = (!api_key.is_empty()).then_some(api_key);
+                let body = serde_json::json!({ "model": model, "input": input });
+                let result =
+                    post_embedding_request(client, &endpoint, &body, bearer, timeout).await?;
+                Ok(openai_vectors(&result, texts.len()))
             }
-            Ok(vectors)
+            "ollama" => {
+                let mut vectors = Vec::with_capacity(texts.len());
+                for chunk in texts.chunks(SINGLE_TEXT_CONCURRENCY) {
+                    vectors.extend(
+                        futures::future::join_all(
+                            chunk.iter().map(|text| {
+                                ollama_embedding(client, &endpoint, model, text, timeout)
+                            }),
+                        )
+                        .await,
+                    );
+                }
+                Ok(vectors)
+            }
+            _ => Err(EmbeddingCallError::final_error(format!(
+                "unsupported embedding provider: {provider}"
+            ))),
         }
-        _ => Err(EmbeddingCallError::final_error(format!(
-            "unsupported embedding provider: {provider}"
-        ))),
     }
 }
 
 /// One text by Ollama's `prompt` form, normalized to unit length.
+#[cfg(feature = "embedding-http")]
 async fn ollama_embedding(
     client: &Client,
     endpoint: &str,
@@ -165,6 +191,7 @@ async fn ollama_embedding(
 
 /// One embedding request, bounded by `timeout`: the JSON answer,
 /// or why there is none.
+#[cfg(feature = "embedding-http")]
 async fn post_embedding_request(
     client: &Client,
     endpoint: &str,
@@ -202,6 +229,7 @@ async fn post_embedding_request(
 
 /// The vectors of an OpenAI-compatible answer for `count` inputs, placed by
 /// each entry's `index` (by position where an entry has none).
+#[cfg(any(feature = "embedding-http", test))]
 fn openai_vectors(
     result: &serde_json::Value,
     count: usize,
@@ -237,6 +265,7 @@ fn openai_vectors(
 }
 
 /// The numeric array at `pointer` in an answer.
+#[cfg(any(feature = "embedding-http", test))]
 fn vector_at(answer: &serde_json::Value, pointer: &str) -> Result<Vec<f64>, EmbeddingCallError> {
     let values = answer
         .pointer(pointer)
@@ -247,6 +276,7 @@ fn vector_at(answer: &serde_json::Value, pointer: &str) -> Result<Vec<f64>, Embe
     parse_embedding_vector(values).map_err(EmbeddingCallError::final_error)
 }
 
+#[cfg(feature = "embedding-http")]
 fn normalize_embedding(embedding: &mut [f64]) -> Result<(), EmbeddingCallError> {
     let magnitude = embedding
         .iter()
@@ -312,5 +342,25 @@ mod tests {
         let err = parse_embedding_vector(&values).unwrap_err();
 
         assert_eq!(err, "embedding value at index 1 is not numeric");
+    }
+
+    #[cfg(not(feature = "embedding-http"))]
+    #[test]
+    fn a_build_without_the_http_client_rejects_remote_embeddings() {
+        let error = workers::block_on(call_embeddings(
+            &Client,
+            "openai",
+            "http://127.0.0.1:11434",
+            "model",
+            "",
+            &["text"],
+            EMBEDDING_TIMEOUT,
+        ))
+        .expect("worker runtime")
+        .expect_err("the browser build has no remote embedding client");
+        assert!(
+            error.message.contains("not available in this build"),
+            "{error}"
+        );
     }
 }
