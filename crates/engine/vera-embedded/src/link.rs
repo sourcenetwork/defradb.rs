@@ -1,5 +1,7 @@
 //! A transport's hold on its node's method table.
 
+#[cfg(feature = "testing")]
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use regolith::sync::Atom;
@@ -23,6 +25,12 @@ use crate::sent::Sent;
 pub(crate) struct Link {
     rpc: Arc<Atom<Option<LocalRpc>>>,
     sent: Arc<Sent>,
+    #[cfg(feature = "testing")]
+    fail_next_submits: Arc<AtomicUsize>,
+    #[cfg(feature = "testing")]
+    fail_all_submits: Arc<AtomicBool>,
+    #[cfg(feature = "testing")]
+    failed_submits: Arc<AtomicUsize>,
 }
 
 impl Link {
@@ -30,6 +38,12 @@ impl Link {
         Self {
             rpc: Arc::new(Atom::new(Some(rpc))),
             sent: Arc::new(Sent::new()),
+            #[cfg(feature = "testing")]
+            fail_next_submits: Arc::new(AtomicUsize::new(0)),
+            #[cfg(feature = "testing")]
+            fail_all_submits: Arc::new(AtomicBool::new(false)),
+            #[cfg(feature = "testing")]
+            failed_submits: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -55,6 +69,44 @@ impl Link {
     pub(crate) fn close(&self) {
         self.rpc.store(None);
         self.sent.clear();
+    }
+
+    /// Fail the next `count` native submission RPCs on transports sharing
+    /// this link with a transient unavailability error.
+    #[cfg(feature = "testing")]
+    pub(crate) fn fail_next_submissions(&self, count: usize) {
+        self.fail_next_submits.store(count, Ordering::SeqCst);
+    }
+
+    /// While `fail` is true, fail every native submission RPC on transports
+    /// sharing this link with a transient unavailability error.
+    #[cfg(feature = "testing")]
+    pub(crate) fn fail_submissions(&self, fail: bool) {
+        self.fail_all_submits.store(fail, Ordering::SeqCst);
+    }
+
+    /// How many native submission RPCs have failed due to injected faults on
+    /// this link.
+    #[cfg(feature = "testing")]
+    pub(crate) fn failed_submissions(&self) -> usize {
+        self.failed_submits.load(Ordering::SeqCst)
+    }
+
+    /// Consume one injected submission failure if any remain or while
+    /// continuous failure injection is active.
+    #[cfg(feature = "testing")]
+    pub(crate) fn take_submit_failure(&self) -> bool {
+        let should_fail = self.fail_all_submits.load(Ordering::SeqCst)
+            || self
+                .fail_next_submits
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok();
+        if should_fail {
+            self.failed_submits.fetch_add(1, Ordering::SeqCst);
+        }
+        should_fail
     }
 }
 

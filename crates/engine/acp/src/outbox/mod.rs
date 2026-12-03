@@ -46,6 +46,7 @@ pub use changes::{
 pub use deny::{OwedDenial, OwedDenials};
 pub use journal::{OwedJournal, PreparedRequest, RequestOutcome};
 pub use keys::OwedTupleState;
+pub(crate) use keys::{live_prefix_all, parse_live_object_and_seq};
 pub(crate) use ops::legacy_changes;
 pub use ops::MAX_DISCARD_NOTES;
 pub use record::{
@@ -53,7 +54,8 @@ pub use record::{
     OwedTuple, MAX_OWED_CHANGE_BYTES, MAX_REQUEST_ID_BYTES, RESERVED_REASON_BYTES,
 };
 pub use report::{
-    OwedAuthorityKind, OwedEntry, OwedFilter, OwedHold, OwedOutcome, OwedRef, OwedWait, OwedWhat,
+    OwedAuthorityKind, OwedCount, OwedEntry, OwedFilter, OwedHold, OwedOutcome, OwedRef, OwedWait,
+    OwedWhat,
 };
 pub use staging::{
     prepare_relationship, PreparedRelationship, StageArchive, StageRelationship, StageTransfer,

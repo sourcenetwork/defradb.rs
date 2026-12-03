@@ -18,12 +18,40 @@ use std::sync::Arc;
 use identity::Did;
 use storage::corekv::{Reader, Store, Writer};
 
+use super::settle::MAX_FAILED_SUBMISSIONS;
 use super::{storage_error, ExternalDocumentAcp};
 use crate::dac::DocumentACP;
 use crate::error::{Error, Result};
 use crate::outbox::{OwedAuthority, OwedState};
 use crate::pending::PendingRegistration;
 use crate::recovery::RecoveryFact;
+
+/// Per-create cleanup marker stored while a provider-accepted registration is
+/// waiting for local `clear()` to succeed after a transient error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PendingCleanup {
+    owed: PendingRegistration,
+    held: bool,
+}
+
+/// Why settling an owed registration did not finish.
+#[derive(Debug)]
+pub(super) enum SettleError {
+    /// The provider refused or failed the submission (`note_failure` recorded
+    /// the attempt and parked the record when final or exhausted).
+    Provider(Error),
+    /// The provider already accepted the registration, and clearing the local
+    /// owed record failed: always retryable, never counted as a refusal.
+    Cleanup(Error),
+}
+
+impl SettleError {
+    pub(super) fn into_error(self) -> Error {
+        match self {
+            Self::Provider(error) | Self::Cleanup(error) => error,
+        }
+    }
+}
 
 impl<S> ExternalDocumentAcp<S>
 where
@@ -45,32 +73,121 @@ where
         owed: &PendingRegistration,
         also: Option<&str>,
     ) -> Result<()> {
+        self.settle_outcome(owed, also)
+            .await
+            .map_err(SettleError::into_error)
+    }
+
+    /// [`Self::settle_with`], distinguishing a provider submission failure from
+    /// a post-acceptance local cleanup failure.
+    pub(super) async fn settle_outcome(
+        &self,
+        owed: &PendingRegistration,
+        also: Option<&str>,
+    ) -> std::result::Result<(), SettleError> {
+        if let Some(held) = self.pending_cleanup_held(owed) {
+            return self.finish_accepted_cleanup(owed, held).await;
+        }
         if owed.create_refused() {
-            return self.parked_create(owed).await;
+            return self.parked_create_outcome(owed).await;
         }
-        let settled = self.register_and_clear(owed, also).await;
-        if let Err(error) = &settled {
-            self.note_failure(owed, error).await?;
-        }
-        settled
+        self.register_and_clear(owed, also).await
     }
 
     async fn register_and_clear(
         &self,
         owed: &PendingRegistration,
         also: Option<&str>,
-    ) -> Result<()> {
-        let registered = self
-            .provider
-            .is_doc_registered(&owed.policy_id, &owed.resource_name, &owed.doc_id)
+    ) -> std::result::Result<(), SettleError> {
+        let submitted = async {
+            let registered = self
+                .provider
+                .is_doc_registered(&owed.policy_id, &owed.resource_name, &owed.doc_id)
+                .await?;
+            let held = registered
+                || match owed.submit(self.registrar(owed, also)?.as_ref()).await {
+                    Ok(()) => false,
+                    Err(error) if self.held_after_refusal(owed, &error).await => true,
+                    Err(error) => return Err(error),
+                };
+            Ok(held)
+        }
+        .await;
+        let held = match submitted {
+            Ok(held) => held,
+            Err(error) => {
+                self.note_failure(owed, &error)
+                    .await
+                    .map_err(SettleError::Provider)?;
+                return Err(SettleError::Provider(error));
+            }
+        };
+        self.finish_accepted_cleanup(owed, held).await
+    }
+
+    /// Clear the local owed record after the provider has accepted (or already
+    /// holds) `owed`. Any error here is a cleanup error, never a provider
+    /// refusal: record `owed.key()` in the lock-free `pending_cleanup` map and
+    /// best-effort re-stage non-create-refused records so automatic
+    /// `StagedOnly` passes keep retrying cleanup without parking as refused.
+    async fn finish_accepted_cleanup(
+        &self,
+        owed: &PendingRegistration,
+        held: bool,
+    ) -> std::result::Result<(), SettleError> {
+        match self.registered(owed, held).await {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.pending_cleanup.insert(
+                    owed.key(),
+                    PendingCleanup {
+                        owed: owed.clone(),
+                        held,
+                    },
+                );
+                if !owed.create_refused && owed.state != OwedState::Staged {
+                    let _ = self.restage_accepted(owed).await;
+                }
+                Err(SettleError::Cleanup(error))
+            }
+        }
+    }
+
+    /// The `held` flag recorded for `owed` when the provider already accepted
+    /// this exact create (`same_create`) and local cleanup is still pending.
+    fn pending_cleanup_held(&self, owed: &PendingRegistration) -> Option<bool> {
+        self.pending_cleanup
+            .get(&owed.key())
+            .filter(|entry| entry.owed.same_create(owed))
+            .map(|entry| entry.held)
+    }
+
+    /// Whether this exact create (`owed`) was already accepted by the provider
+    /// and is awaiting local record cleanup after a transient cleanup failure.
+    pub(super) fn is_pending_cleanup(&self, owed: &PendingRegistration) -> bool {
+        self.pending_cleanup_held(owed).is_some()
+    }
+
+    /// Remove `owed`'s pending-cleanup marker only if the map still holds a
+    /// marker for this exact create (`same_create`), never removing a later
+    /// create's marker on the same object key.
+    fn clear_pending_cleanup(&self, owed: &PendingRegistration) {
+        self.pending_cleanup
+            .remove_if(&owed.key(), |entry| entry.owed.same_create(owed));
+    }
+
+    /// Best-effort re-stage of a previously parked non-create record that the
+    /// provider has already accepted, so subsequent `StagedOnly` passes retry
+    /// cleanup even across restarts.
+    async fn restage_accepted(&self, owed: &PendingRegistration) -> Result<()> {
+        let _ = self
+            .rewrite(owed, |record| {
+                if record == owed && !record.create_refused && record.state != OwedState::Staged {
+                    record.state = OwedState::Staged;
+                }
+            })
             .await?;
-        let held = registered
-            || match owed.submit(self.registrar(owed, also)?.as_ref()).await {
-                Ok(()) => false,
-                Err(error) if self.held_after_refusal(owed, &error).await => true,
-                Err(error) => return Err(error),
-            };
-        self.registered(owed, held).await
+        Ok(())
     }
 
     /// Whether the provider holds the object `owed` names after it refused
@@ -242,9 +359,9 @@ where
         error: &Error,
     ) -> Result<()> {
         let reason = error.to_string();
+        let next_attempts = owed.attempts.saturating_add(1);
         let create_refusal = matches!(error, Error::CreateNotAuthorized { .. })
-            && (owed.replica_of.is_none()
-                || owed.attempts.saturating_add(1) >= MAX_REPLICA_CREATE_SENDS);
+            && (owed.replica_of.is_none() || next_attempts >= MAX_REPLICA_CREATE_SENDS);
         let (state, counted) = match error {
             Error::OwedAuthorityUnavailable { .. } | Error::DelegationOutsideWindow { .. } => {
                 (Some(OwedState::AwaitingAuthority), false)
@@ -258,7 +375,17 @@ where
             Error::NotOwner { .. }
             | Error::NotManager { .. }
             | Error::PermissionDenied(_)
-            | Error::InvalidRelation(_) => (
+            | Error::InvalidRelation(_)
+            | Error::InvalidPolicy(_)
+            | Error::PolicyNotFound(_)
+            | Error::ResourceNotFound(_)
+            | Error::RelationNotFound { .. } => (
+                Some(OwedState::Refused {
+                    reason: reason.clone(),
+                }),
+                true,
+            ),
+            _ if next_attempts >= MAX_FAILED_SUBMISSIONS => (
                 Some(OwedState::Refused {
                     reason: reason.clone(),
                 }),
@@ -355,6 +482,7 @@ where
         };
         if !unchanged {
             txn.discard();
+            self.clear_pending_cleanup(owed);
             return Ok(());
         }
         txn.delete(&key).await.map_err(storage_error)?;
@@ -377,11 +505,15 @@ where
         }
         match txn.commit().await {
             Ok(()) => {
+                self.clear_pending_cleanup(owed);
                 self.changed.notify_waiters();
                 Ok(())
             }
             // A transaction that changed the record first owns what it says now.
-            Err(error) if error.is_txn_conflict() => Ok(()),
+            Err(error) if error.is_txn_conflict() => {
+                self.clear_pending_cleanup(owed);
+                Ok(())
+            }
             Err(error) => Err(storage_error(error)),
         }
     }
@@ -399,6 +531,48 @@ where
     }
 }
 
+/// Whether `error` alone is a retryable failure for a registration submission
+/// (before checking per-record attempt bounds or replica create retries).
+pub(crate) fn is_error_retryable_for_registration(error: &Error) -> bool {
+    match error {
+        Error::ProviderUnavailable(_) => true,
+        Error::OwedAuthorityUnavailable { .. }
+        | Error::DelegationOutsideWindow { .. }
+        | Error::CreateNotAuthorized { .. }
+        | Error::NotOwner { .. }
+        | Error::NotManager { .. }
+        | Error::PermissionDenied(_)
+        | Error::InvalidRelation(_)
+        | Error::InvalidPolicy(_)
+        | Error::PolicyNotFound(_)
+        | Error::ResourceNotFound(_)
+        | Error::RelationNotFound { .. } => false,
+        _ => true,
+    }
+}
+
+/// Whether `error` on a submission of `owed` leaves the registration staged
+/// for another automatic retry (excluding [`Error::ProviderUnavailable`],
+/// which stops the pass early and retries the whole outbox after a back-off).
+pub(super) fn is_registration_retryable(owed: &PendingRegistration, error: &Error) -> bool {
+    let next_attempts = owed.attempts.saturating_add(1);
+    match error {
+        Error::ProviderUnavailable(_) => true,
+        Error::CreateNotAuthorized { .. } => {
+            owed.replica_of.is_some() && next_attempts < MAX_REPLICA_CREATE_SENDS
+        }
+        error if !is_error_retryable_for_registration(error) => false,
+        _ => next_attempts < MAX_FAILED_SUBMISSIONS,
+    }
+}
+
+/// Whether `owed` is a parked create-refused replica whose creator's
+/// registration may have landed on the provider (`parked_create` reconciles it
+/// by checking `is_doc_registered` without resubmitting a create).
+pub(super) fn is_reconcilable_replica_refusal(owed: &PendingRegistration) -> bool {
+    owed.create_refused() && owed.replica_of.is_some()
+}
+
 /// How often a replica's registration refused as a create is sent before it
 /// is parked: its creator's own registration may still land, which clears
 /// it unsent.
@@ -412,15 +586,28 @@ where
     /// replica's is cleared once the provider holds its object (its
     /// creator's registration landed); any other stays refused.
     pub(super) async fn parked_create(&self, owed: &PendingRegistration) -> Result<()> {
+        self.parked_create_outcome(owed)
+            .await
+            .map_err(SettleError::into_error)
+    }
+
+    async fn parked_create_outcome(
+        &self,
+        owed: &PendingRegistration,
+    ) -> std::result::Result<(), SettleError> {
+        if let Some(held) = self.pending_cleanup_held(owed) {
+            return self.finish_accepted_cleanup(owed, held).await;
+        }
         if owed.replica_of.is_some()
             && self
                 .provider
                 .is_doc_registered(&owed.policy_id, &owed.resource_name, &owed.doc_id)
-                .await?
+                .await
+                .map_err(SettleError::Provider)?
         {
-            return self.registered(owed, true).await;
+            return self.finish_accepted_cleanup(owed, true).await;
         }
-        Err(owed_create_refusal(owed))
+        Err(SettleError::Provider(owed_create_refusal(owed)))
     }
 }
 
@@ -827,6 +1014,682 @@ mod tests {
                 .unwrap();
             assert!(provider.take_sent().is_empty());
             assert_eq!(gate.owed("policy", "users", "bae-1").await.unwrap(), None);
+        })
+        .unwrap()
+    }
+
+    /// A provider that already holds the document, whose post-acceptance
+    /// owner check fails with a storage error until `fail_cleanup` is cleared.
+    struct FailingCleanup {
+        fail_cleanup: std::sync::atomic::AtomicBool,
+        register_calls: std::sync::atomic::AtomicUsize,
+        creator: Did,
+    }
+
+    #[async_trait::async_trait]
+    impl DocumentACP for FailingCleanup {
+        async fn register_doc_object(
+            &self,
+            _: &Did,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &[crate::DerivedRelationship],
+        ) -> Result<()> {
+            self.register_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+
+        async fn is_doc_registered(&self, _: &str, _: &str, _: &str) -> Result<bool> {
+            Ok(true)
+        }
+
+        async fn get_doc_owner(&self, _: &str, _: &str, _: &str) -> Result<Option<Did>> {
+            if self.fail_cleanup.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(Error::Storage("disk busy during cleanup".into()));
+            }
+            Ok(Some(self.creator.clone()))
+        }
+
+        async fn check_doc_access(
+            &self,
+            _: &Identity,
+            _: DocumentPermission,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<bool> {
+            Ok(false)
+        }
+
+        async fn add_actor_relationship(
+            &self,
+            _: &Did,
+            _: &Did,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &[String],
+        ) -> Result<bool> {
+            Ok(false)
+        }
+
+        async fn delete_actor_relationship(
+            &self,
+            _: &Did,
+            _: &Did,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &[String],
+        ) -> Result<bool> {
+            Ok(false)
+        }
+
+        async fn unregister_doc_object(&self, _: &str, _: &str, _: &str) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn repeated_cleanup_storage_errors_after_acceptance_never_park_the_registration() {
+        workers::block_on(async {
+            let creator = Did::new("did:key:creator").unwrap();
+            let provider = Arc::new(FailingCleanup {
+                fail_cleanup: std::sync::atomic::AtomicBool::new(true),
+                register_calls: std::sync::atomic::AtomicUsize::new(0),
+                creator: creator.clone(),
+            });
+            let gate = ExternalDocumentAcp::new(
+                provider.clone(),
+                Arc::new(RegolithStore::in_memory().unwrap()),
+            );
+            let mut owed = PendingRegistration::new(creator, "policy", "users", "bae-cleanup")
+                .with_authority(Ok(OwedAuthority::NodeKey), false);
+            owed.attempts = MAX_FAILED_SUBMISSIONS - 1;
+            record(&gate, &owed).await;
+
+            // Even starting one attempt short of MAX_FAILED_SUBMISSIONS,
+            // repeated post-acceptance cleanup failures never increment
+            // attempts, never park the registration as Refused, and keep
+            // asking for another retry pass.
+            for _ in 0..(MAX_FAILED_SUBMISSIONS + 2) {
+                let report = gate.redrive_staged_registrations().await.unwrap();
+                assert_eq!(report.settled, 0);
+                assert_eq!(report.failed, 1);
+                assert_eq!(report.retryable, 1);
+                assert!(report.wants_another_pass());
+                let kept = gate
+                    .owed("policy", "users", "bae-cleanup")
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(kept.state, OwedState::Staged);
+                assert_eq!(kept.attempts, MAX_FAILED_SUBMISSIONS - 1);
+            }
+
+            // Once cleanup succeeds, the record clears without resubmitting.
+            provider
+                .fail_cleanup
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            let report = gate.redrive_staged_registrations().await.unwrap();
+            assert_eq!(report.settled, 1);
+            assert_eq!(report.failed, 0);
+            assert!(!report.wants_another_pass());
+            assert_eq!(
+                provider
+                    .register_calls
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "already-held registration is cleared without resubmitting"
+            );
+            assert_eq!(
+                gate.owed("policy", "users", "bae-cleanup").await.unwrap(),
+                None
+            );
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_previously_refused_registration_accepted_at_startup_retries_cleanup_under_staged_only() {
+        workers::block_on(async {
+            let creator = Did::new("did:key:creator").unwrap();
+            let provider = Arc::new(FailingCleanup {
+                fail_cleanup: std::sync::atomic::AtomicBool::new(true),
+                register_calls: std::sync::atomic::AtomicUsize::new(0),
+                creator: creator.clone(),
+            });
+            let gate = ExternalDocumentAcp::new(
+                provider.clone(),
+                Arc::new(RegolithStore::in_memory().unwrap()),
+            );
+            let mut owed = PendingRegistration::new(creator, "policy", "users", "bae-refused-ok")
+                .with_authority(Ok(OwedAuthority::NodeKey), false);
+            owed.park(
+                OwedState::Refused {
+                    reason: "earlier refusal".into(),
+                },
+                "earlier refusal".into(),
+            );
+            record(&gate, &owed).await;
+
+            // Startup `redrive_owed` sees the provider now holds it, then
+            // local cleanup fails transiently. The record must NOT stay
+            // skipped by automatic `StagedOnly` passes.
+            let startup = gate.redrive_owed().await.unwrap();
+            assert_eq!(startup.settled, 0);
+            assert_eq!(startup.failed, 1);
+            assert_eq!(startup.retryable, 1);
+            assert!(startup.wants_another_pass());
+            assert_eq!(gate.owed_count().await.unwrap().retryable_registrations, 1);
+
+            // Once cleanup recovers, automatic `redrive_staged_registrations`
+            // clears the record without resubmitting.
+            provider
+                .fail_cleanup
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            let retry = gate.redrive_staged_registrations().await.unwrap();
+            assert_eq!(retry.settled, 1);
+            assert_eq!(retry.failed, 0);
+            assert!(!retry.wants_another_pass());
+            assert_eq!(
+                provider
+                    .register_calls
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                0
+            );
+            assert_eq!(gate.owed_count().await.unwrap().total(), 0);
+        })
+        .unwrap()
+    }
+
+    /// A provider that reports `is_doc_registered` from `holds`, tracks
+    /// `register_calls` and `grants`, and can inject cleanup failures in
+    /// `get_doc_owner`.
+    struct ReplicaReconcileProvider {
+        holds: std::sync::atomic::AtomicBool,
+        fail_cleanup: std::sync::atomic::AtomicBool,
+        register_calls: std::sync::atomic::AtomicUsize,
+        grants: std::sync::atomic::AtomicUsize,
+        creator: Did,
+    }
+
+    #[async_trait::async_trait]
+    impl DocumentACP for ReplicaReconcileProvider {
+        async fn register_doc_object(
+            &self,
+            _: &Did,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &[crate::DerivedRelationship],
+        ) -> Result<()> {
+            self.register_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(Error::CreateNotAuthorized {
+                doc_id: "bae-replica".into(),
+                reason: "replica may not create".into(),
+            })
+        }
+
+        async fn is_doc_registered(&self, _: &str, _: &str, _: &str) -> Result<bool> {
+            Ok(self.holds.load(std::sync::atomic::Ordering::SeqCst))
+        }
+
+        async fn get_doc_owner(&self, _: &str, _: &str, _: &str) -> Result<Option<Did>> {
+            if self.fail_cleanup.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(Error::Storage("disk busy during replica cleanup".into()));
+            }
+            Ok(Some(self.creator.clone()))
+        }
+
+        async fn check_doc_access(
+            &self,
+            _: &Identity,
+            _: DocumentPermission,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<bool> {
+            Ok(false)
+        }
+
+        async fn add_actor_relationship(
+            &self,
+            _: &Did,
+            _: &Did,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &[String],
+        ) -> Result<bool> {
+            self.grants
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(true)
+        }
+
+        async fn delete_actor_relationship(
+            &self,
+            _: &Did,
+            _: &Did,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &[String],
+        ) -> Result<bool> {
+            Ok(true)
+        }
+
+        async fn unregister_doc_object(&self, _: &str, _: &str, _: &str) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_parked_create_replica_reconciles_under_staged_only_and_unblocks_staged_grants() {
+        workers::block_on(async {
+            let creator = Did::new("did:key:creator").unwrap();
+            let node = Did::new("did:key:node").unwrap();
+            let reader = Did::new("did:key:reader").unwrap();
+            let provider = Arc::new(ReplicaReconcileProvider {
+                holds: std::sync::atomic::AtomicBool::new(false),
+                fail_cleanup: std::sync::atomic::AtomicBool::new(false),
+                register_calls: std::sync::atomic::AtomicUsize::new(0),
+                grants: std::sync::atomic::AtomicUsize::new(0),
+                creator: creator.clone(),
+            });
+            let gate = ExternalDocumentAcp::new(
+                provider.clone(),
+                Arc::new(RegolithStore::in_memory().unwrap()),
+            );
+
+            // Doc 1: create-refused replica with a staged relationship grant.
+            let mut replica_for_grant =
+                PendingRegistration::new(node.clone(), "policy", "users", "bae-replica-grant")
+                    .with_relationships(derived())
+                    .with_authority(Ok(OwedAuthority::NodeKey), false)
+                    .for_replica_of(creator.clone());
+            replica_for_grant.attempts = MAX_REPLICA_CREATE_SENDS;
+            replica_for_grant.refuse_create("replica may not create".into());
+            record(&gate, &replica_for_grant).await;
+
+            // Stage a grant on Doc 1 behind its create-refused replica record.
+            let txn = gate.begin(false).await.unwrap();
+            let view = txn.acpstore();
+            view.set_scans_validated(true);
+            let changes = gate.owed_changes(&view, crate::outbox::StagedCount::new());
+            changes
+                .stage(crate::outbox::NewOwedChange {
+                    txn: None,
+                    tuple: crate::outbox::OwedTuple {
+                        policy_id: "policy".into(),
+                        resource: "users".into(),
+                        object: "bae-replica-grant".into(),
+                        relation: "reader".into(),
+                        subject: crate::outbox::OwedSubject::Actor { did: reader },
+                    },
+                    op: crate::outbox::OwedOp::Add,
+                    actor: creator.clone(),
+                    authority: OwedAuthority::NodeKey,
+                    authority_checked: true,
+                })
+                .await
+                .unwrap();
+            drop(changes);
+            drop(view);
+            txn.commit().await.unwrap();
+
+            // Doc 2: standalone create-refused replica (reconciled via StagedOnly).
+            let mut replica_only =
+                PendingRegistration::new(node, "policy", "users", "bae-replica-only")
+                    .with_relationships(derived())
+                    .with_authority(Ok(OwedAuthority::NodeKey), false)
+                    .for_replica_of(creator);
+            replica_only.attempts = MAX_REPLICA_CREATE_SENDS;
+            replica_only.refuse_create("replica may not create".into());
+            record(&gate, &replica_only).await;
+
+            // Before the creator registers either doc, neither pass resubmits
+            // a create or asks for another backoff retry pass.
+            let before_reg = gate.redrive_staged_registrations().await.unwrap();
+            assert_eq!(before_reg.settled, 0);
+            assert_eq!(before_reg.retryable, 0);
+            assert!(!before_reg.wants_another_pass());
+            let before_chg = gate
+                .settle_owed_changes_once(crate::OwedScope::All)
+                .await
+                .unwrap();
+            assert_eq!(before_chg.settled, 0);
+            assert_eq!(before_chg.left, 1);
+            assert!(!before_chg.wants_another_pass());
+            assert_eq!(
+                provider
+                    .register_calls
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                0
+            );
+
+            // Once the creator's registration lands on the provider:
+            // 1. `register_first` inside `settle_owed_changes_once` reconciles
+            //    Doc 1's replica record without resubmitting and settles the grant.
+            provider
+                .holds
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let after_chg = gate
+                .settle_owed_changes_once(crate::OwedScope::All)
+                .await
+                .unwrap();
+            assert_eq!(after_chg.settled, 1);
+            assert_eq!(provider.grants.load(std::sync::atomic::Ordering::SeqCst), 1);
+            assert_eq!(
+                gate.owed("policy", "users", "bae-replica-grant")
+                    .await
+                    .unwrap(),
+                None
+            );
+
+            // 2. `StagedOnly` reconciles Doc 2's replica record without resubmitting.
+            let after_reg = gate.redrive_staged_registrations().await.unwrap();
+            assert_eq!(after_reg.settled, 1);
+            assert_eq!(after_reg.failed, 0);
+            assert_eq!(
+                provider
+                    .register_calls
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                0
+            );
+            assert_eq!(gate.owed_count().await.unwrap().total(), 0);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn parked_create_cleanup_failure_retains_pending_cleanup_and_retries_under_staged_only() {
+        workers::block_on(async {
+            let creator = Did::new("did:key:creator").unwrap();
+            let node = Did::new("did:key:node").unwrap();
+            let provider = Arc::new(ReplicaReconcileProvider {
+                holds: std::sync::atomic::AtomicBool::new(true),
+                fail_cleanup: std::sync::atomic::AtomicBool::new(true),
+                register_calls: std::sync::atomic::AtomicUsize::new(0),
+                grants: std::sync::atomic::AtomicUsize::new(0),
+                creator: creator.clone(),
+            });
+            let gate = ExternalDocumentAcp::new(
+                provider.clone(),
+                Arc::new(RegolithStore::in_memory().unwrap()),
+            );
+
+            let mut replica =
+                PendingRegistration::new(node, "policy", "users", "bae-replica-cleanup")
+                    .with_relationships(derived())
+                    .with_authority(Ok(OwedAuthority::NodeKey), false)
+                    .for_replica_of(creator);
+            replica.attempts = MAX_REPLICA_CREATE_SENDS;
+            replica.refuse_create("replica may not create".into());
+            record(&gate, &replica).await;
+
+            // `parked_create` sees the creator registered the doc, then local
+            // cleanup fails transiently: `pending_cleanup` retains it and
+            // reports retryable work while keeping `create_refused` intact.
+            let failed = gate.redrive_staged_registrations().await.unwrap();
+            assert_eq!(failed.settled, 0);
+            assert_eq!(failed.failed, 1);
+            assert_eq!(failed.retryable, 1);
+            assert!(failed.wants_another_pass());
+            assert_eq!(gate.owed_count().await.unwrap().retryable_registrations, 1);
+            let kept = gate
+                .owed("policy", "users", "bae-replica-cleanup")
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(kept.create_refused(), "create_refused flag stays intact");
+            assert_eq!(
+                provider
+                    .register_calls
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                0
+            );
+
+            // Once cleanup recovers, the next `StagedOnly` pass clears it.
+            provider
+                .fail_cleanup
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            let cleared = gate.redrive_staged_registrations().await.unwrap();
+            assert_eq!(cleared.settled, 1);
+            assert_eq!(cleared.failed, 0);
+            assert!(!cleared.wants_another_pass());
+            assert_eq!(
+                provider
+                    .register_calls
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                0
+            );
+            assert_eq!(gate.owed_count().await.unwrap().total(), 0);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn pending_cleanup_marker_is_scoped_to_create_identity() {
+        workers::block_on(async {
+            let creator_a = Did::new("did:key:creator-a").unwrap();
+            let creator_b = Did::new("did:key:creator-b").unwrap();
+            let provider = Arc::new(ReplicaReconcileProvider {
+                holds: std::sync::atomic::AtomicBool::new(true),
+                fail_cleanup: std::sync::atomic::AtomicBool::new(true),
+                register_calls: std::sync::atomic::AtomicUsize::new(0),
+                grants: std::sync::atomic::AtomicUsize::new(0),
+                creator: creator_a.clone(),
+            });
+            let gate = ExternalDocumentAcp::new(
+                provider.clone(),
+                Arc::new(RegolithStore::in_memory().unwrap()),
+            );
+
+            // Create A is accepted by the provider and fails local cleanup,
+            // leaving a cleanup marker bound to create A.
+            let create_a = PendingRegistration::new(creator_a, "policy", "users", "bae-same-key")
+                .with_authority(Ok(OwedAuthority::NodeKey), false);
+            record(&gate, &create_a).await;
+            let err = gate.settle_outcome(&create_a, None).await.unwrap_err();
+            assert!(matches!(err, SettleError::Cleanup(_)));
+            assert!(gate.is_pending_cleanup(&create_a));
+
+            // A later create B on the SAME object key parked as `Refused` must
+            // NOT inherit create A's cleanup marker.
+            let mut create_b =
+                PendingRegistration::new(creator_b, "policy", "users", "bae-same-key")
+                    .with_authority(Ok(OwedAuthority::NodeKey), false);
+            create_b.attempts = MAX_FAILED_SUBMISSIONS;
+            create_b.state = OwedState::Refused {
+                reason: "final refusal on B".into(),
+            };
+            create_b.last_error = Some("final refusal on B".into());
+            record(&gate, &create_b).await;
+
+            assert!(
+                !gate.is_pending_cleanup(&create_b),
+                "later create B must not inherit create A's cleanup marker"
+            );
+            let count = gate.owed_count().await.unwrap();
+            assert_eq!(count.retryable_registrations, 0);
+            assert_eq!(count.parked_registrations, 1);
+
+            // If create B subsequently fails its own cleanup, clearing create A
+            // (which sees `!unchanged`) must NOT erase create B's marker.
+            let err_b = gate
+                .finish_accepted_cleanup(&create_b, true)
+                .await
+                .unwrap_err();
+            assert!(matches!(err_b, SettleError::Cleanup(_)));
+            assert!(gate.is_pending_cleanup(&create_b));
+            gate.clear(&create_a, true).await.unwrap();
+            assert!(
+                gate.is_pending_cleanup(&create_b),
+                "clearing superseded create A must not erase create B's cleanup marker"
+            );
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn pending_cleanup_retry_does_not_charge_provider_lookup_errors_as_submission_attempts() {
+        /// Provider whose `is_doc_registered` and `get_doc_owner` can both fail
+        /// with transient storage/lookup errors once the doc is already held.
+        struct LookupFailAfterAccept {
+            fail_lookup: std::sync::atomic::AtomicBool,
+            is_doc_registered_calls: std::sync::atomic::AtomicUsize,
+            register_calls: std::sync::atomic::AtomicUsize,
+            creator: Did,
+        }
+
+        #[async_trait::async_trait]
+        impl DocumentACP for LookupFailAfterAccept {
+            async fn register_doc_object(
+                &self,
+                _: &Did,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &[crate::DerivedRelationship],
+            ) -> Result<()> {
+                self.register_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }
+
+            async fn is_doc_registered(&self, _: &str, _: &str, _: &str) -> Result<bool> {
+                self.is_doc_registered_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if self.fail_lookup.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(Error::Storage("lookup failed transiently".into()));
+                }
+                Ok(true)
+            }
+
+            async fn get_doc_owner(&self, _: &str, _: &str, _: &str) -> Result<Option<Did>> {
+                if self.fail_lookup.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(Error::Storage("owner lookup failed transiently".into()));
+                }
+                Ok(Some(self.creator.clone()))
+            }
+
+            async fn check_doc_access(
+                &self,
+                _: &Identity,
+                _: DocumentPermission,
+                _: &str,
+                _: &str,
+                _: &str,
+            ) -> Result<bool> {
+                Ok(false)
+            }
+
+            async fn add_actor_relationship(
+                &self,
+                _: &Did,
+                _: &Did,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &[String],
+            ) -> Result<bool> {
+                Ok(true)
+            }
+
+            async fn delete_actor_relationship(
+                &self,
+                _: &Did,
+                _: &Did,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &[String],
+            ) -> Result<bool> {
+                Ok(true)
+            }
+
+            async fn unregister_doc_object(&self, _: &str, _: &str, _: &str) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        workers::block_on(async {
+            let creator = Did::new("did:key:creator-lookup").unwrap();
+            let provider = Arc::new(LookupFailAfterAccept {
+                fail_lookup: std::sync::atomic::AtomicBool::new(false),
+                is_doc_registered_calls: std::sync::atomic::AtomicUsize::new(0),
+                register_calls: std::sync::atomic::AtomicUsize::new(0),
+                creator: creator.clone(),
+            });
+            let gate = ExternalDocumentAcp::new(
+                provider.clone(),
+                Arc::new(RegolithStore::in_memory().unwrap()),
+            );
+
+            let owed = PendingRegistration::new(creator, "policy", "users", "bae-cleanup-lookup")
+                .with_authority(Ok(OwedAuthority::NodeKey), false);
+            record(&gate, &owed).await;
+
+            // Simulate acceptance (`held = true`) whose initial cleanup failed.
+            provider
+                .fail_lookup
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let initial = gate.finish_accepted_cleanup(&owed, true).await.unwrap_err();
+            assert!(matches!(initial, SettleError::Cleanup(_)));
+
+            // Repeat retries more than `MAX_FAILED_SUBMISSIONS` times while
+            // both `is_doc_registered` and `get_doc_owner` fail: every retry
+            // must return `SettleError::Cleanup`, skip `is_doc_registered`,
+            // never call `register_doc_object`, never increment `attempts`, and
+            // never park as `Refused`.
+            for _ in 0..(MAX_FAILED_SUBMISSIONS + 2) {
+                let err = gate.settle_outcome(&owed, None).await.unwrap_err();
+                assert!(
+                    matches!(err, SettleError::Cleanup(_)),
+                    "post-acceptance lookup error must stay SettleError::Cleanup"
+                );
+            }
+            assert_eq!(
+                provider
+                    .is_doc_registered_calls
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                0
+            );
+            assert_eq!(
+                provider
+                    .register_calls
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                0
+            );
+            let kept = gate
+                .owed("policy", "users", "bae-cleanup-lookup")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(kept.attempts, 0);
+            assert_eq!(kept.state, OwedState::Staged);
+
+            // Once lookups recover, cleanup finishes cleanly.
+            provider
+                .fail_lookup
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            gate.settle_outcome(&owed, None).await.unwrap();
+            assert!(gate
+                .owed("policy", "users", "bae-cleanup-lookup")
+                .await
+                .unwrap()
+                .is_none());
+            assert!(!gate.is_pending_cleanup(&owed));
         })
         .unwrap()
     }

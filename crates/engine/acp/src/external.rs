@@ -35,6 +35,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use identity::Did;
+use rapidhash::{HashSetExt, RapidHashSet};
 use storage::corekv::{IterOptions, Reader, Store};
 use storage::namespace::{Namespace, NamespacedStore};
 use zanzibar::types::Subject;
@@ -69,12 +70,27 @@ mod transfer_tests;
 mod voided;
 
 pub use drain::MAX_CHANGES_PER_REQUEST;
-pub use drainer::drain_owed_changes;
+pub(crate) use drainer::DrainerWake;
+pub use drainer::{drain_owed_changes, drain_owed_changes_with_backoff};
+pub(crate) use registration::is_error_retryable_for_registration;
 pub use settle::{OwedScope, OwedSettlement, MAX_FAILED_SUBMISSIONS, MAX_SCOPED_PASS_OBJECTS};
 pub use voided::{OweAgain, VoidedEffect};
 
 /// Records read into memory per redrive page, bounded by their encoded size.
 const REDRIVE_PAGE_BYTES: usize = 256 * 1024;
+
+/// Which owed registrations a redrive pass attempts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RedriveMode<'a> {
+    /// Startup / explicit full redrive: tries every non-`create_refused`
+    /// registration with key `>= from` once, including those previously parked
+    /// as refused; keys strictly before `from` are handled as `StagedOnly` so
+    /// already-visited final refusals are never resubmitted.
+    AllNonFinalFrom(&'a [u8]),
+    /// Automatic background / post-takeover pass: submits only staged (or
+    /// newly sendable) registrations; final refusals stay final.
+    StagedOnly,
+}
 
 /// What one redrive pass did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -83,6 +99,20 @@ pub struct RedriveReport {
     pub settled: u64,
     /// Registrations still owed: the provider refused or could not be reached.
     pub failed: u64,
+    /// Registrations that failed transiently and remain staged for retry.
+    pub retryable: u64,
+    /// The provider could not be reached and the pass stopped early.
+    pub provider_unavailable: bool,
+}
+
+impl RedriveReport {
+    /// Whether another pass should follow after a back-off: the provider was
+    /// unavailable or at least one registration failed transiently and stays
+    /// staged. Final refusals and registrations waiting for authority are not
+    /// retried automatically.
+    pub fn wants_another_pass(&self) -> bool {
+        self.provider_unavailable || self.retryable > 0
+    }
 }
 
 /// How long an observation waits at the edge for an owed change of its tuple
@@ -127,9 +157,22 @@ where
     settling: Arc<regolith::sync::Mutex<()>>,
     /// Told every time a record of something owed is written or deleted.
     changed: Arc<regolith::sync::Notify>,
-    /// Told when a transaction that staged changes has committed: wakes the
-    /// node's drainer, or leaves it a permit when it is busy.
-    wake: Arc<regolith::sync::Notify>,
+    /// Told when a transaction that staged changes commits or a retry is
+    /// scheduled: carries a unified wake bitmask so callers and the drainer
+    /// never see torn flags.
+    wake: Arc<DrainerWake>,
+    /// Registration keys accepted by the provider whose local `clear()` failed
+    /// transiently, bound to the specific create identity and `held` flag so
+    /// automatic `StagedOnly` passes and `owed_count()` keep retrying cleanup
+    /// for that create without affecting later creates on the same object key
+    /// or charging lookup failures as submission attempts.
+    pending_cleanup: Arc<
+        regolith::sync::HopscotchMap<
+            Vec<u8>,
+            registration::PendingCleanup,
+            rapidhash::fast::RandomState,
+        >,
+    >,
     /// Told of every owed change the provider refuses for good.
     refusals: Arc<regolith::sync::OnceCell<Arc<dyn crate::OwedRefusalListener>>>,
     /// The request `provider` serves and carries the credentials of, when
@@ -162,7 +205,10 @@ where
             store: NamespacedStore::new(store, Namespace::Acpstore),
             settling: Arc::default(),
             changed: Arc::new(regolith::sync::Notify::new()),
-            wake: Arc::new(regolith::sync::Notify::new()),
+            wake: Arc::new(DrainerWake::new()),
+            pending_cleanup: Arc::new(regolith::sync::HopscotchMap::with_hasher(
+                rapidhash::fast::RandomState::default(),
+            )),
             refusals: Arc::default(),
             serving: None,
             watcher: Arc::default(),
@@ -174,7 +220,23 @@ where
     /// once when one did since the last wait: what the node's drainer waits
     /// for between passes.
     pub async fn staged_changes_committed(&self) {
-        self.wake.notified().await;
+        let _ = self.wake.wait().await;
+    }
+
+    /// Wake the background drainer to retry owed work after its back-off.
+    /// When `reset_backoff` is true (for example after a device takes over
+    /// the active role or a term is voided), any longer back-off accumulated
+    /// while the provider was unavailable starts over from the initial delay.
+    pub fn schedule_owed_retry(&self, reset_backoff: bool) {
+        self.wake.schedule_retry(reset_backoff);
+    }
+
+    pub(super) fn take_wake_flags(&self) -> u8 {
+        self.wake.take()
+    }
+
+    pub(super) async fn wait_for_wake(&self) -> u8 {
+        self.wake.wait().await
     }
 
     /// Tell the listener, if any, that the provider refused `change` for
@@ -369,7 +431,79 @@ where
     /// the provider refuses stays owed, its document still readable only by
     /// its creator, and is counted in [`RedriveReport::failed`].
     pub async fn redrive_owed(&self) -> Result<RedriveReport> {
+        self.redrive_registrations_mode(RedriveMode::AllNonFinalFrom(PENDING_PREFIX))
+            .await
+    }
+
+    /// Settle every staged (or newly sendable) owed registration once, a page
+    /// at a time, skipping registrations parked as refused or waiting for a
+    /// fresh credential. Serialized with change settlement passes so no
+    /// registration is submitted concurrently by two passes.
+    pub async fn redrive_staged_registrations(&self) -> Result<RedriveReport> {
+        self.redrive_registrations_mode(RedriveMode::StagedOnly)
+            .await
+    }
+
+    /// Run one combined pass over all staged owed registrations followed by
+    /// all staged owed relationship changes under the settling lock, skipping
+    /// any object in the change pass whose registration already failed during
+    /// the registration phase of this pass.
+    pub async fn drain_owed_once(&self) -> Result<(RedriveReport, OwedSettlement)> {
+        let (registrations, changes, _) = self.drain_owed_pass(RedriveMode::StagedOnly).await?;
+        Ok((registrations, changes))
+    }
+
+    pub(super) async fn drain_owed_pass(
+        &self,
+        mode: RedriveMode<'_>,
+    ) -> Result<(RedriveReport, OwedSettlement, Option<Vec<u8>>)> {
         self.owed_layout().await?;
+        let _pass = self.settling.lock().await;
+        self.drain_owed_pass_locked(mode).await
+    }
+
+    /// One combined registration + relationship-change pass; caller holds
+    /// `self.settling` and has checked `self.owed_layout()`.
+    ///
+    /// Returns `(registrations, changes, resume_startup_at)`. When `mode` is
+    /// [`RedriveMode::AllNonFinalFrom`] and the pass stopped early on
+    /// `ProviderUnavailable`, `resume_startup_at` names the first unreached
+    /// key so a subsequent retry finishes the startup sweep without
+    /// re-submitting earlier final refusals.
+    pub(super) async fn drain_owed_pass_locked(
+        &self,
+        mode: RedriveMode<'_>,
+    ) -> Result<(RedriveReport, OwedSettlement, Option<Vec<u8>>)> {
+        let mut failed_objects = RapidHashSet::new();
+        let (registrations, resume_startup_at) = self
+            .redrive_registrations_collecting(mode, &mut failed_objects)
+            .await?;
+        if registrations.provider_unavailable {
+            return Ok((registrations, OwedSettlement::default(), resume_startup_at));
+        }
+        let changes = self.pass_with_held(None, failed_objects).await?;
+        Ok((registrations, changes, resume_startup_at))
+    }
+
+    async fn redrive_registrations_mode(&self, mode: RedriveMode<'_>) -> Result<RedriveReport> {
+        self.owed_layout().await?;
+        let _pass = self.settling.lock().await;
+        let mut failed_objects = RapidHashSet::new();
+        let (report, _) = self
+            .redrive_registrations_collecting(mode, &mut failed_objects)
+            .await?;
+        Ok(report)
+    }
+
+    /// One pass over owed registrations, recording into `failed_objects` every
+    /// object whose registration failed in this pass so a following change
+    /// phase does not re-attempt it in the same pass. Caller holds
+    /// `self.settling` and has checked `self.owed_layout()`.
+    async fn redrive_registrations_collecting(
+        &self,
+        mode: RedriveMode<'_>,
+        failed_objects: &mut RapidHashSet<settle::ObjectKey>,
+    ) -> Result<(RedriveReport, Option<Vec<u8>>)> {
         let mut report = RedriveReport::default();
         let mut start = PENDING_PREFIX.to_vec();
         loop {
@@ -380,18 +514,76 @@ where
                         target: "acp::audit",
                         settled = report.settled,
                         failed = report.failed,
+                        retryable = report.retryable,
+                        provider_unavailable = report.provider_unavailable,
                         "Owed ACP registrations remain; their documents stay readable only by their creators"
                     );
                 }
-                return Ok(report);
+                return Ok((report, None));
             };
             start = last.key();
             start.push(0);
             for owed in &page {
-                match self.settle(owed).await {
+                let key = owed.key();
+                let staged_only = match mode {
+                    RedriveMode::StagedOnly => true,
+                    RedriveMode::AllNonFinalFrom(from) => key.as_slice() < from,
+                };
+                if staged_only
+                    && !self.registration_sendable(owed).await?
+                    && !registration::is_reconcilable_replica_refusal(owed)
+                {
+                    continue;
+                }
+                let also = self.creators_delegation(owed).await?;
+                match self.settle_outcome(owed, also.as_deref()).await {
                     Ok(()) => report.settled += 1,
-                    Err(error) => {
+                    Err(registration::SettleError::Provider(Error::ProviderUnavailable(
+                        reason,
+                    ))) => {
                         report.failed += 1;
+                        report.provider_unavailable = true;
+                        let resume_startup_at = match mode {
+                            RedriveMode::AllNonFinalFrom(from) => Some(if key.as_slice() >= from {
+                                key
+                            } else {
+                                from.to_vec()
+                            }),
+                            RedriveMode::StagedOnly => None,
+                        };
+                        tracing::debug!(
+                            target: "acp::audit",
+                            doc_id = %owed.doc_id,
+                            reason,
+                            "ACP provider unavailable; owed registrations stay staged"
+                        );
+                        return Ok((report, resume_startup_at));
+                    }
+                    Err(registration::SettleError::Cleanup(error)) => {
+                        report.failed += 1;
+                        report.retryable += 1;
+                        failed_objects.insert((
+                            owed.policy_id.clone(),
+                            owed.resource_name.clone(),
+                            owed.doc_id.clone(),
+                        ));
+                        tracing::debug!(
+                            target: "acp::audit",
+                            doc_id = %owed.doc_id,
+                            error = %error,
+                            "Owed ACP registration accepted by provider; local cleanup failed and will retry"
+                        );
+                    }
+                    Err(registration::SettleError::Provider(error)) => {
+                        report.failed += 1;
+                        failed_objects.insert((
+                            owed.policy_id.clone(),
+                            owed.resource_name.clone(),
+                            owed.doc_id.clone(),
+                        ));
+                        if registration::is_registration_retryable(owed, &error) {
+                            report.retryable += 1;
+                        }
                         tracing::debug!(
                             target: "acp::audit",
                             doc_id = %owed.doc_id,
@@ -475,6 +667,7 @@ where
             settling: Arc::clone(&self.settling),
             changed: Arc::clone(&self.changed),
             wake: Arc::clone(&self.wake),
+            pending_cleanup: Arc::clone(&self.pending_cleanup),
             refusals: Arc::clone(&self.refusals),
             serving: Some(context.clone()),
             root: Arc::clone(&self.root),
@@ -635,9 +828,17 @@ where
         self.await_transaction(txn, only).await
     }
 
+    async fn owed_count(&self) -> Result<crate::OwedCount> {
+        ExternalDocumentAcp::owed_count(self).await
+    }
+
     fn owed_changed(&self) {
         self.changed.notify_waiters();
-        self.wake.notify_one();
+        self.wake.wake_now();
+    }
+
+    fn schedule_owed_retry(&self, reset_backoff: bool) {
+        ExternalDocumentAcp::schedule_owed_retry(self, reset_backoff);
     }
 
     async fn reauthorize_owed(
@@ -674,6 +875,14 @@ where
 
     async fn redrive_owed_registrations(&self) -> Result<RedriveReport> {
         self.redrive_owed().await
+    }
+
+    async fn redrive_staged_registrations(&self) -> Result<RedriveReport> {
+        ExternalDocumentAcp::redrive_staged_registrations(self).await
+    }
+
+    async fn drain_owed_once(&self) -> Result<(RedriveReport, OwedSettlement)> {
+        ExternalDocumentAcp::drain_owed_once(self).await
     }
 
     async fn redrive_registrations(&self, objects: &[crate::AcpObject<'_>]) -> Vec<Result<()>> {

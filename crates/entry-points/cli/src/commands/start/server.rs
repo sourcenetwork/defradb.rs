@@ -355,18 +355,6 @@ impl Node {
 
         let owed_drainer = acp_setup.owed_gate.map(|gate| {
             workers::spawn_background(Some(pool), "acp::redrive_owed", move || async move {
-                match gate.redrive_owed().await {
-                    Ok(report) if report.settled > 0 => info!(
-                        settled = report.settled,
-                        failed = report.failed,
-                        "Settled ACP registrations owed from a previous run"
-                    ),
-                    Ok(_) => {}
-                    Err(error) => tracing::warn!(
-                        %error,
-                        "Could not read owed ACP registrations; their documents stay readable only by their creators"
-                    ),
-                }
                 acp::drain_owed_changes(gate).await;
             })
         });

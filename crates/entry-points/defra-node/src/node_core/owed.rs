@@ -105,8 +105,8 @@ impl NodeCore<'_> {
     /// active device by a call of its own on `Node::embedded_vera`;
     /// `Node::take_over_embedded_vera` sends what every actor owes by
     /// itself. A backup takes no submission, so what was created on it
-    /// waits, and the node's drainer sends only relationship changes by
-    /// itself; a registration otherwise waits for the next start. The same
+    /// waits; once active, the node's drainer settles both owed registrations
+    /// and relationship changes automatically with bounded back-off. The same
     /// callers as [`Self::owed_acp`] may ask.
     pub(crate) async fn send_owed_acp(
         &self,
@@ -144,24 +144,47 @@ impl NodeCore<'_> {
     }
 
     /// Send everything the node owes the document ACP provider once: every
-    /// owed registration, then every staged relationship change, each with
-    /// the authority recorded with it. What is not sent stays owed and is
-    /// reported by [`Self::owed_acp`]. For the node itself, once its
-    /// provider takes submissions again.
+    /// staged registration, then every staged relationship change, each with
+    /// the authority recorded with it. Final refusals stay final. If any
+    /// retryable work fails transiently, schedules the background drainer to
+    /// retry with bounded back-off. For the node itself, once its provider
+    /// takes submissions again.
     #[cfg(feature = "embedded-vera")]
     pub(crate) async fn send_all_owed_acp(&self) -> Result<()> {
         let acp = self.node.ops().document_acp;
         self.node
             .on_acp(move || async move {
-                let registrations = acp.redrive_owed_registrations().await?;
-                let changes = acp.settle_owed_changes(acp::OwedScope::All).await?;
-                tracing::info!(
-                    registrations_settled = registrations.settled,
-                    registrations_left = registrations.failed,
-                    changes_settled = changes.settled,
-                    provider_unavailable = changes.provider_unavailable,
-                    "Sent what the node owed its document ACP provider"
-                );
+                let (registrations, changes) = acp.drain_owed_once().await?;
+                let retry = registrations.wants_another_pass() || changes.wants_another_pass();
+                if retry {
+                    acp.schedule_owed_retry(true);
+                }
+                match acp.owed_count().await {
+                    Ok(remaining) => tracing::info!(
+                        registrations_settled = registrations.settled,
+                        registrations_left = registrations.failed,
+                        registrations_retryable = registrations.retryable,
+                        changes_settled = changes.settled,
+                        provider_unavailable =
+                            registrations.provider_unavailable || changes.provider_unavailable,
+                        retry_scheduled = retry,
+                        owed_retryable = remaining.retryable(),
+                        owed_parked = remaining.parked(),
+                        owed_total = remaining.total(),
+                        "Sent what the node owed its document ACP provider"
+                    ),
+                    Err(error) => tracing::warn!(
+                        registrations_settled = registrations.settled,
+                        registrations_left = registrations.failed,
+                        registrations_retryable = registrations.retryable,
+                        changes_settled = changes.settled,
+                        provider_unavailable =
+                            registrations.provider_unavailable || changes.provider_unavailable,
+                        retry_scheduled = retry,
+                        %error,
+                        "Sent what the node owed its document ACP provider, but could not count remaining owed entries"
+                    ),
+                }
                 Ok(())
             })
             .await

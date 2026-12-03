@@ -205,7 +205,7 @@ pub struct TransactionOutbox {
     view: datastore::WeakNamespaceView,
     /// Told once a transaction that staged an archive commits: the node's
     /// drainer, which sends what is owed by itself.
-    wake: Option<Arc<regolith::sync::Notify>>,
+    wake: Option<Arc<crate::external::DrainerWake>>,
 }
 
 impl TransactionOutbox {
@@ -302,7 +302,7 @@ impl TransactionOutbox {
 
     /// This outbox telling `wake` when a transaction that staged an archive
     /// commits.
-    pub(crate) fn waking(mut self, wake: Arc<regolith::sync::Notify>) -> Self {
+    pub(crate) fn waking(mut self, wake: Arc<crate::external::DrainerWake>) -> Self {
         self.wake = Some(wake);
         self
     }
@@ -575,7 +575,7 @@ impl TransactionOutbox {
         // drainer is told when it commits.
         if let (Some(wake), Some(view)) = (self.wake.clone(), self.view.upgrade()) {
             view.on_commit(storage::corekv::OnCommit::Sync(Box::new(move || {
-                wake.notify_one()
+                wake.wake_now()
             })))
             .await
             .map_err(|error| Error::Storage(error.to_string()))?;
