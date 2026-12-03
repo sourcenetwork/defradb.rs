@@ -29,6 +29,8 @@ pub struct AddDoc {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enable_signing: Option<bool>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub async_embeddings: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub upsert: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub txn: Option<usize>,
@@ -105,6 +107,7 @@ impl AddDoc {
             encrypt_doc: self.is_doc_encrypted.unwrap_or_default(),
             encrypted_fields: self.encrypted_fields.clone().unwrap_or_default(),
             enable_signing: self.enable_signing,
+            async_embeddings: self.async_embeddings,
         }
     }
 
@@ -212,6 +215,9 @@ impl CliRun for AddDoc {
             }
             if !fields.is_empty() {
                 args.extend(["--encrypt-fields", &fields]);
+            }
+            if action.async_embeddings {
+                args.push("--async-embeddings");
             }
             let printed = state
                 .defra_client_as(action.common.node(), action.txn, identity, &args)

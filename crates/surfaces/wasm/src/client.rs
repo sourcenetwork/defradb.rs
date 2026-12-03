@@ -310,6 +310,16 @@ impl DefraClient {
                 let _ = futures::future::Abortable::new(drain, registration).await;
             }
         });
+        wasm_bindgen_futures::spawn_local({
+            let drain = DB::run_embedding_drain(Arc::downgrade(&db), |every| {
+                gloo_timers::future::TimeoutFuture::new(
+                    u32::try_from(every.as_millis()).unwrap_or(u32::MAX),
+                )
+            });
+            async move {
+                drain.await;
+            }
+        });
         let document_acp: Arc<dyn acp::DocumentACP> =
             Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
                 acp::PersistentZanzibarStore::from_store(Arc::clone(db.store())),

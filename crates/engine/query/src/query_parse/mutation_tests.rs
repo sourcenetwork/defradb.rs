@@ -26,6 +26,50 @@ fn test_parse_create_mutation() {
 }
 
 #[test]
+fn test_parse_async_embeddings_argument() {
+    let query = r#"mutation {
+        add_Users(input: [{name: "Alice"}], asyncEmbeddings: true) { _docID }
+    }"#;
+
+    let mutations = parse_mutations(query).unwrap();
+
+    assert!(mutations[0].async_embeddings);
+}
+
+#[test]
+fn an_async_embeddings_variable_sets_the_mode() {
+    let query = r#"mutation($a: Boolean) {
+        add_Users(input: [{name: "Alice"}], asyncEmbeddings: $a) { _docID }
+    }"#;
+    let on = RapidHashMap::from_iter([("a".to_string(), JsonValue::Bool(true))]);
+    let off = RapidHashMap::from_iter([("a".to_string(), JsonValue::Bool(false))]);
+
+    assert!(parse_mutations_with_variables(query, Some(&on)).unwrap()[0].async_embeddings);
+    assert!(!parse_mutations_with_variables(query, Some(&off)).unwrap()[0].async_embeddings);
+}
+
+#[test]
+fn a_non_boolean_async_embeddings_is_refused() {
+    let query = r#"mutation($a: String) {
+        add_Users(input: [{name: "Alice"}], asyncEmbeddings: $a) { _docID }
+    }"#;
+    let variables = RapidHashMap::from_iter([("a".to_string(), JsonValue::from("yes"))]);
+
+    let error = parse_mutations_with_variables(query, Some(&variables)).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Argument 'asyncEmbeddings' of add mutation on 'Users' must be a Boolean"),
+        "{error}"
+    );
+    let inline = parse_mutations(
+        r#"mutation { add_Users(input: [{name: "Alice"}], asyncEmbeddings: "yes") { _docID } }"#,
+    )
+    .unwrap_err();
+    assert!(inline.to_string().contains("must be a Boolean"), "{inline}");
+}
+
+#[test]
 fn test_parse_create_multiple_documents() {
     let query = r#"
         mutation {

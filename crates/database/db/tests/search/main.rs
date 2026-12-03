@@ -4,4 +4,5 @@
 mod http;
 
 mod embedding;
+mod embedding_backlog;
 mod query_embedding;

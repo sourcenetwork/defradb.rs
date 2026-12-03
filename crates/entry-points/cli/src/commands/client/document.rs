@@ -71,6 +71,10 @@ pub struct DocumentAddArgs {
     /// Override signing for this operation
     #[arg(long, num_args = 0..=1, default_missing_value = "true", require_equals = true)]
     pub enable_signing: Option<bool>,
+
+    /// Generate embeddings after the write commits
+    #[arg(long)]
+    pub async_embeddings: bool,
 }
 
 /// Arguments for document get command
@@ -163,6 +167,7 @@ impl DocumentAddArgs {
             encrypt_doc: self.encrypt,
             encrypted_fields: self.encrypt_fields.clone(),
             enable_signing: self.enable_signing,
+            async_embeddings: self.async_embeddings,
         };
         let (client, txn) = write_client(ctx)?;
         let ids = client

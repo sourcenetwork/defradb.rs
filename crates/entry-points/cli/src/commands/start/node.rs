@@ -21,6 +21,7 @@ pub(super) struct ServerSetup {
     pub downsample_task: Option<workers::Background>,
     pub vector_rebuild_task: Option<workers::Background>,
     pub deferred_index_task: Option<workers::Background>,
+    pub async_embedding_task: Option<workers::Background>,
     pub txn_cleanup_task: Option<workers::Background>,
     /// Redrives registrations and submits relationship changes owed to remote ACP.
     pub owed_drainer: Option<workers::Background>,
@@ -46,6 +47,7 @@ pub struct Node {
     pub(super) downsample_task: Option<workers::Background>,
     pub(super) vector_rebuild_task: Option<workers::Background>,
     pub(super) deferred_index_task: Option<workers::Background>,
+    pub(super) async_embedding_task: Option<workers::Background>,
     pub(super) txn_cleanup_task: Option<workers::Background>,
     /// Redrives registrations and submits relationship changes owed to remote ACP.
     pub(super) owed_drainer: Option<workers::Background>,
@@ -387,6 +389,7 @@ impl Node {
             downsample_task: servers.downsample_task,
             vector_rebuild_task: servers.vector_rebuild_task,
             deferred_index_task: servers.deferred_index_task,
+            async_embedding_task: servers.async_embedding_task,
             txn_cleanup_task: servers.txn_cleanup_task,
             owed_drainer: servers.owed_drainer,
             http_server: Some(servers.http_server),

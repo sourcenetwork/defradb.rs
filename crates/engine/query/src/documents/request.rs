@@ -65,19 +65,38 @@ fn encryption(options: &AddOptions) -> Result<String> {
     Ok(args)
 }
 
+fn embedding_args(options: &AddOptions) -> &'static str {
+    if options.async_embeddings {
+        ", asyncEmbeddings: true"
+    } else {
+        ""
+    }
+}
+
 pub(super) fn add(collection: &str, docs: &[Value], options: &AddOptions) -> Result<String> {
     let docs = docs.iter().map(input).collect::<Result<Vec<_>>>()?;
+    let args = format!("{}{}", encryption(options)?, embedding_args(options));
     Ok(format!(
         "mutation {{ add_{}(input: [{}]{}) {SELECTION} }}",
         name(collection)?,
         docs.join(", "),
-        encryption(options)?
+        args
     ))
 }
 
-pub(super) fn update(collection: &str, doc_id: &str, patch: &Value) -> Result<String> {
+pub(super) fn update(
+    collection: &str,
+    doc_id: &str,
+    patch: &Value,
+    async_embeddings: bool,
+) -> Result<String> {
+    let embeddings = if async_embeddings {
+        ", asyncEmbeddings: true"
+    } else {
+        ""
+    };
     Ok(format!(
-        "mutation {{ update_{}(docIDs: [{}], input: {}) {SELECTION} }}",
+        "mutation {{ update_{}(docIDs: [{}], input: {}{embeddings}) {SELECTION} }}",
         name(collection)?,
         string(doc_id),
         input(patch)?
@@ -91,11 +110,12 @@ pub(super) fn save(
     options: &AddOptions,
 ) -> Result<String> {
     let doc = input(doc)?;
+    let args = format!("{}{}", encryption(options)?, embedding_args(options));
     Ok(format!(
         "mutation {{ upsert_{}(filter: {{_docID: {{_eq: {}}}}}, add: {doc}, update: {doc}{}) {SELECTION} }}",
         name(collection)?,
         string(doc_id),
-        encryption(options)?
+        args
     ))
 }
 

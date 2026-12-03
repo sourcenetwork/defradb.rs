@@ -403,6 +403,9 @@ pub struct NodeConfig {
     /// Documents an index backfill may index in one transaction; `None`
     /// uses the built-in page size.
     pub backfill_batch_docs: Option<usize>,
+    /// Deferred embeddings past which new async embedding writes are
+    /// refused; `None` uses `db::search::DEFAULT_PENDING_EMBEDDING_CAP`.
+    pub async_embedding_cap: Option<usize>,
     /// The gate explicit transaction commits pass before they are handed to
     /// their owner.
     pub commit_gate: Option<CommitGateHandle>,

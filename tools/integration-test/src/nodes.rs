@@ -101,6 +101,8 @@ pub struct NodeSpec {
     pub(crate) action_gate: Option<Arc<crate::action_gate::TestActionGate>>,
     /// Documents an index backfill may index in one transaction.
     pub backfill_batch_docs: Option<usize>,
+    /// Deferred embeddings past which the node refuses async embedding writes.
+    pub async_embedding_cap: Option<usize>,
     /// The gate explicit commits pass before they begin, for a real-node
     /// scenario that holds a commit past its HTTP bound.
     pub commit_gate: Option<Arc<crate::commit_gate::TestCommitGate>>,
@@ -500,6 +502,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
     }
     if let Some(docs) = spec.backfill_batch_docs {
         builder = builder.with_backfill_batch_docs(docs);
+    }
+    if let Some(cap) = spec.async_embedding_cap {
+        builder = builder.with_async_embedding_cap(cap);
     }
     if let Some(gate) = &spec.commit_gate {
         builder = builder.with_commit_gate(gate.clone());

@@ -498,7 +498,9 @@ impl<S: Store + 'static> DocMutator for BatchMutator<S> {
         // No per-doc write guard for creates: the DocID is derived from the
         // genesis block inside the txn; the mapping duplicate check is the gate.
         let prepared_inputs = self.prepared_inputs.clone().unwrap_or_default();
-        pipeline::embed(&self.db, &collection, &mut doc, Some(&prepared_inputs)).await?;
+        if !context.async_embeddings() {
+            pipeline::embed(&self.db, &collection, &mut doc, Some(&prepared_inputs)).await?;
+        }
         // With a memo the batch runs as engine-retried attempts: the short ID
         // is kept in the memo and keys are asked of it, so nothing remote runs
         // inside an attempt and a retry finds the keys it already has. A batch
@@ -692,6 +694,7 @@ impl<S: Store + 'static> DocMutator for BatchMutator<S> {
             &heads,
             self.update_run,
             &prepared_inputs,
+            context,
         )
         .await?;
         // With a memo the builder asks it for the keys, so they are minted

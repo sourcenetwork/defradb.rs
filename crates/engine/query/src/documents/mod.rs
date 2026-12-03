@@ -54,7 +54,8 @@ where
 fn signed(mut request: QueryRequest, options: &AddOptions) -> QueryRequest {
     request.context = request
         .context
-        .with_signing_override(options.enable_signing);
+        .with_signing_override(options.enable_signing)
+        .with_async_embeddings(options.async_embeddings);
     request
 }
 
@@ -64,7 +65,23 @@ where
     R: FnOnce(String) -> F,
     F: Future<Output = QueryResponse>,
 {
-    let mutation = request::update(collection, doc_id, patch)?;
+    update_with_embeddings(run, collection, doc_id, patch, false).await
+}
+
+/// [`update`], deferring the update's generated embeddings until after it
+/// commits when `async_embeddings` is set.
+pub async fn update_with_embeddings<R, F>(
+    run: R,
+    collection: &str,
+    doc_id: &str,
+    patch: &Value,
+    async_embeddings: bool,
+) -> Result<()>
+where
+    R: FnOnce(String) -> F,
+    F: Future<Output = QueryResponse>,
+{
+    let mutation = request::update(collection, doc_id, patch, async_embeddings)?;
     response::one(run(mutation).await, "update", collection)
 }
 

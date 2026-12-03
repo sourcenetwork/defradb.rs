@@ -13,6 +13,8 @@ pub struct AddOptions {
     /// Go's `EnableSigning`: `Some(false)` writes the documents unsigned,
     /// `None` follows the node.
     pub enable_signing: Option<bool>,
+    /// Generate embeddings after the write commits instead of before it.
+    pub async_embeddings: bool,
 }
 
 /// Which documents a filtered write acts on: a filter object, or its GraphQL

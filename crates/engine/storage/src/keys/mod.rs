@@ -52,9 +52,9 @@ pub mod utils;
 pub use blockstore::{BlockstoreKey, ToMergeIndexKey, MERGE_PREFIX};
 pub use crdt::{CRDTNonceKey, CRDTNoncePrefix, CRDTPriorityKey, CRDTValueKey};
 pub use datastore::{
-    index_pending_log, index_position_key, index_position_prefix, DataStoreKey, DatastoreSE,
-    IndexDataStoreKey, IndexedField, PrimaryDataStoreKey, ViewCacheKey,
-    DATASTORE_DOC_VERSION_FIELD_ID,
+    embedding_pending_log, embedding_retry_log, index_pending_log, index_position_key,
+    index_position_prefix, DataStoreKey, DatastoreSE, IndexDataStoreKey, IndexedField,
+    PrimaryDataStoreKey, ViewCacheKey, DATASTORE_DOC_VERSION_FIELD_ID,
 };
 pub use doc_id_index::{
     decode_doc_short_id, decode_doc_short_id_prefix, encode_doc_short_id, BlockCIDToDocIDKey,

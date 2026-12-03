@@ -60,5 +60,6 @@ fn mutation(collection: &str, index: usize, doc: &Value, options: &AddOptions) -
         .with_document_mapping(mapping);
     mutation.encrypt_doc = options.encrypt_doc;
     mutation.encrypt_fields = options.encrypted_fields.clone();
+    mutation.async_embeddings = options.async_embeddings;
     Ok(mutation)
 }

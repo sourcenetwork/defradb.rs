@@ -42,6 +42,10 @@ pub(super) fn build_mutation_type(collections: &[Arc<CollectionVersion>]) -> Obj
                         .description(d::ENCRYPT_FIELDS_ARG),
                     )
                     .argument(
+                        InputValue::new("asyncEmbeddings", TypeRef::named(TypeRef::BOOLEAN))
+                            .description(d::ASYNC_EMBEDDINGS_ARG),
+                    )
+                    .argument(
                         InputValue::new("input", TypeRef::named_nn_list(&input))
                             .description(format!("Add {name} documents")),
                     ),
@@ -64,6 +68,10 @@ pub(super) fn build_mutation_type(collections: &[Arc<CollectionVersion>]) -> Obj
                     .argument(
                         InputValue::new("input", TypeRef::named(&input))
                             .description(d::UPDATE_INPUT_ARG),
+                    )
+                    .argument(
+                        InputValue::new("asyncEmbeddings", TypeRef::named(TypeRef::BOOLEAN))
+                            .description(d::ASYNC_EMBEDDINGS_ARG),
                     ),
             )
             .field(
@@ -80,6 +88,10 @@ pub(super) fn build_mutation_type(collections: &[Arc<CollectionVersion>]) -> Obj
                     .argument(
                         InputValue::new("update", TypeRef::named_nn(&input))
                             .description(d::UPDATE_INPUT_ARG),
+                    )
+                    .argument(
+                        InputValue::new("asyncEmbeddings", TypeRef::named(TypeRef::BOOLEAN))
+                            .description(d::ASYNC_EMBEDDINGS_ARG),
                     ),
             )
             .field(
