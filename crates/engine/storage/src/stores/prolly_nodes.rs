@@ -19,8 +19,8 @@ use prolly::{Hash, Node};
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 
 use crate::corekv::{
-    engine_retry_options, transact, IterOptions, MaybeSendSync, RetryAttemptFn,
-    RetryAttemptFuture, RetryAttemptValue, RetryOptions, RetryTxn, Store,
+    engine_retry_options, transact, IterOptions, MaybeSendSync, RetryAttemptFn, RetryAttemptFuture,
+    RetryAttemptValue, RetryOptions, RetryTxn, Store,
 };
 use defra_core::thread_bounds::MaybeBoxFuture;
 

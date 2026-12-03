@@ -288,13 +288,14 @@ fn a_transfer_waits_for_its_objects_earlier_changes_and_later_ones_wait_for_it()
     workers::block_on(async {
         let (provider, gate) = gate();
         let (owner, new_owner) = (&did(OWNER), &did(NEW_OWNER));
-        let (grant_seq, transfer_seq) = in_transaction(&gate, |outbox: TransactionOutbox| async move {
-            let granted = outbox.stage(grant(owner, READER)).await?;
-            let moved = outbox.stage_transfer(transfer(owner, new_owner)).await?;
-            Ok((granted.seq, moved.expect("a transfer").seq))
-        })
-        .await
-        .unwrap();
+        let (grant_seq, transfer_seq) =
+            in_transaction(&gate, |outbox: TransactionOutbox| async move {
+                let granted = outbox.stage(grant(owner, READER)).await?;
+                let moved = outbox.stage_transfer(transfer(owner, new_owner)).await?;
+                Ok((granted.seq, moved.expect("a transfer").seq))
+            })
+            .await
+            .unwrap();
         // The new owner's grant, staged while the provider cannot say who
         // owns the object, goes unchecked behind the transfer.
         provider.unreachable.store(true, Ordering::SeqCst);

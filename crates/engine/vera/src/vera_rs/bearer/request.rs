@@ -16,7 +16,10 @@ use super::CallerDelegationError;
 use crate::provider::ProviderError;
 use crate::vera_rs::did_spelling;
 
-pub(in crate::vera_rs) trait RequestDigest: FnOnce() -> Result<[u8; 32], ProviderError> {}
+pub(in crate::vera_rs) trait RequestDigest:
+    FnOnce() -> Result<[u8; 32], ProviderError>
+{
+}
 
 impl<F> RequestDigest for F where F: FnOnce() -> Result<[u8; 32], ProviderError> {}
 
@@ -278,7 +281,9 @@ mod tests {
         };
         assert!(matches!(
             RequestBinding::for_command(&unknown, &command, [5; 24]),
-            Err(vera_delegation::Error::Bearer(BearerError::NoGenesisIdentity))
+            Err(vera_delegation::Error::Bearer(
+                BearerError::NoGenesisIdentity
+            ))
         ));
         let unparsable = PolicyCommand {
             policy_id: "not a policy",

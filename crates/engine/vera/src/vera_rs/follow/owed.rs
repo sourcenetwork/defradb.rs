@@ -205,7 +205,10 @@ mod tests {
                 token: token(OWNER)
             }
         );
-        assert_eq!(owed_again(&grant("not a token".into()), &|_: &str| true), None);
+        assert_eq!(
+            owed_again(&grant("not a token".into()), &|_: &str| true),
+            None
+        );
     }
 
     #[test]
