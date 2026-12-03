@@ -122,8 +122,7 @@ impl NodeProcess {
     }
 
     fn next(&self) -> Result<Said, String> {
-        workers::block_on(workers::timeout(DEADLINE, self.said.recv_async()))
-            .map_err(|e| e.to_string())?
+        workers::block_on_timeout(self.said.recv_async(), DEADLINE)
             .map_err(|_| format!("the node's process said nothing for {DEADLINE:?}"))?
             .ok_or_else(|| "the node's process is gone".to_owned())
     }

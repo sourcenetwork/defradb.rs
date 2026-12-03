@@ -123,6 +123,7 @@ struct NoopTransport {
     sync_blocks_calls: Arc<AtomicUsize>,
     replicators: Arc<kovan::Atom<Vec<ReplicatorInfo>>>,
     pushlog_requests: Arc<kovan_queue::seg_queue::SegQueue<(PeerId, PushLogRequest)>>,
+    pushlog_notify: Arc<crate::rt::Notify>,
 }
 
 impl NoopTransport {
@@ -134,6 +135,7 @@ impl NoopTransport {
             sync_blocks_calls: Arc::new(AtomicUsize::new(0)),
             replicators: Arc::new(kovan::Atom::new(Vec::new())),
             pushlog_requests: Arc::new(kovan_queue::seg_queue::SegQueue::new()),
+            pushlog_notify: Arc::new(crate::rt::Notify::new()),
         }
     }
 
@@ -145,8 +147,14 @@ impl NoopTransport {
         self.replicators.store(replicators);
     }
 
-    fn pushlog_request_count(&self) -> usize {
-        self.pushlog_requests.len()
+    async fn recv_pushlog_request(&self) -> (PeerId, PushLogRequest) {
+        loop {
+            let notified = self.pushlog_notify.notified();
+            if let Some(request) = self.pushlog_requests.pop() {
+                return request;
+            }
+            notified.await;
+        }
     }
 
     fn take_pushlog_requests(&self) -> Vec<(PeerId, PushLogRequest)> {
@@ -605,6 +613,7 @@ impl P2PTransport for NoopTransport {
         req: PushLogRequest,
     ) -> P2PResult<PushLogReply> {
         self.pushlog_requests.push((peer_id.clone(), req));
+        self.pushlog_notify.notify_waiters();
         Ok(PushLogReply::success("noop"))
     }
 
@@ -2746,20 +2755,18 @@ async fn merged_head_forwards_to_configured_replicator_without_gossip_rebroadcas
         results.as_slice(),
         [ReplicationResult::Merged { cid: merged_cid, .. }] if *merged_cid == cid
     ));
-    crate::rt::time::timeout(Duration::from_secs(1), async {
-        while transport_handle.pushlog_request_count() == 0 {
-            crate::rt::yield_now().await;
-        }
-    })
+    let (peer, request) = crate::rt::time::timeout(
+        Duration::from_secs(1),
+        transport_handle.recv_pushlog_request(),
+    )
     .await
     .expect("merged head should be forwarded to the configured downstream replicator");
 
-    let requests = transport_handle.take_pushlog_requests();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].0, downstream);
-    assert_eq!(requests[0].1.cid.as_ref(), cid.to_bytes());
-    assert_eq!(requests[0].1.block.as_ref(), block);
-    assert_eq!(requests[0].1.creator, "did:key:creator");
+    assert_eq!(peer, downstream);
+    assert_eq!(request.cid.as_ref(), cid.to_bytes());
+    assert_eq!(request.block.as_ref(), block);
+    assert_eq!(request.creator, "did:key:creator");
+    assert!(transport_handle.take_pushlog_requests().is_empty());
     assert_eq!(transport_handle.publish_calls(), 0);
 }
 

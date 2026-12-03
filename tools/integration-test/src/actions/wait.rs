@@ -61,8 +61,8 @@ impl Wait {
     /// the list, but its event stays recorded.
     fn await_action(&self, state: &State, expected: &ExpectedAction) -> Result<(), Failure> {
         if let Some(events) = state.node(self.common.node())?.action_events() {
-            return state
-                .block_on(events.arrived(expected, ACTION_TIMEOUT))
+            return events
+                .arrived(expected, ACTION_TIMEOUT)
                 .map_err(Failure::operation);
         }
         let deadline = Instant::now() + ACTION_TIMEOUT;

@@ -385,10 +385,7 @@ impl TestNode {
             .subscribe(&[EventName::ReplicatorCompleted])
             .into_receiver();
         let done = action()?;
-        drop(workers::block_on(workers::timeout(
-            deadline,
-            completed.recv(),
-        )));
+        drop(workers::block_on_timeout(completed.recv(), deadline));
         Ok(done)
     }
 
@@ -734,6 +731,8 @@ struct EventLog {
     heads: RapidHashMap<String, String>,
     /// Topic events not yet awaited: (topic, peer, JOINED or LEFT).
     topics: VecDeque<(String, String, String)>,
+    /// Peers that established a connection, not yet awaited, oldest first.
+    connected: VecDeque<String>,
     /// Peers whose last connection closed, not yet awaited, oldest first.
     disconnected: VecDeque<String>,
     /// Gossip heads the node dropped past a deferral budget, not yet awaited.
@@ -775,8 +774,8 @@ impl Events {
     }
 
     /// Receive one event within `deadline` and record it.
-    async fn receive(&self, deadline: Duration) -> Result<(), String> {
-        let message = match workers::timeout(deadline, self.receiver.recv()).await {
+    fn receive(&self, deadline: Duration) -> Result<(), String> {
+        let message = match workers::block_on_timeout(self.receiver.recv(), deadline) {
             Ok(Ok(message)) => message,
             Ok(Err(_)) => return Err("the node's event stream closed".into()),
             Err(_) => return Err(format!("no event within {deadline:?}")),
@@ -812,7 +811,10 @@ impl Events {
                         .push_back((event.topic, event.peer_id, event.event_type))
                 });
             }
-            MessageData::PeerConnection(event) if !event.connected => {
+            MessageData::PeerConnection(event) if event.connected => {
+                self.update(|log| log.connected.push_back(event.peer_id))
+            }
+            MessageData::PeerConnection(event) => {
                 self.update(|log| log.disconnected.push_back(event.peer_id))
             }
             MessageData::P2PGossipHeadDropped(event) => {
@@ -845,16 +847,12 @@ impl Events {
     /// The heads of the next local updates, one for each of `keys` (a
     /// document ID, or a branchable collection's ID), in any order, as Go's
     /// harness reads them.
-    pub async fn next_updates(
-        &self,
-        keys: &[&str],
-        deadline: Duration,
-    ) -> Result<Vec<String>, String> {
+    pub fn next_updates(&self, keys: &[&str], deadline: Duration) -> Result<Vec<String>, String> {
         let mut heads: RapidHashMap<String, String> = RapidHashMap::new();
         while heads.len() < keys.len() {
             let mut log = self.log.load_clone();
             let Some((key, head)) = log.updates.pop_front() else {
-                self.receive(deadline).await?;
+                self.receive(deadline)?;
                 continue;
             };
             self.log.store(log);
@@ -868,7 +866,7 @@ impl Events {
 
     /// Wait until a searchable-encryption artifact arrived for each of
     /// `doc_ids`, as Go's `WaitForSESync` waits for `SEArtifactReceived`.
-    pub async fn se_synced(&self, doc_ids: &[String], deadline: Duration) -> Result<(), String> {
+    pub fn se_synced(&self, doc_ids: &[String], deadline: Duration) -> Result<(), String> {
         loop {
             let log = self.log.load_clone();
             let missing: Vec<&String> = doc_ids
@@ -879,14 +877,13 @@ impl Events {
                 return Ok(());
             }
             self.receive(deadline)
-                .await
                 .map_err(|reason| format!("no SE artifact for {missing:?}: {reason}"))?;
         }
     }
 
     /// Wait until `doc_id` has merged `head`, or already holds it as its
     /// newest head.
-    pub async fn merged(&self, doc_id: &str, head: &str, deadline: Duration) -> Result<(), String> {
+    pub fn merged(&self, doc_id: &str, head: &str, deadline: Duration) -> Result<(), String> {
         let key = (doc_id.to_owned(), head.to_owned());
         loop {
             let log = self.log.load_clone();
@@ -895,13 +892,12 @@ impl Events {
                 return Ok(());
             }
             self.receive(deadline)
-                .await
                 .map_err(|reason| format!("{doc_id} did not merge {head}: {reason}"))?;
         }
     }
 
     /// The next `count` gossip heads the node dropped past a deferral budget.
-    pub async fn gossip_dropped(
+    pub fn gossip_dropped(
         &self,
         count: usize,
         deadline: Duration,
@@ -916,7 +912,7 @@ impl Events {
                 continue;
             }
             let left = end.saturating_duration_since(std::time::Instant::now());
-            self.receive(left).await.map_err(|reason| {
+            self.receive(left).map_err(|reason| {
                 format!(
                     "{} of {count} dropped gossip heads: {reason}",
                     dropped.len()
@@ -926,9 +922,30 @@ impl Events {
         Ok(dropped)
     }
 
+    /// Wait until every peer in `wanted` has connected to the node, consuming
+    /// one connection event per peer; other connection events stay for later waits.
+    pub fn connected(
+        &self,
+        mut wanted: RapidHashSet<String>,
+        deadline: Duration,
+    ) -> Result<(), String> {
+        let end = std::time::Instant::now() + deadline;
+        loop {
+            let mut log = self.log.load_clone();
+            log.connected.retain(|peer| !wanted.remove(peer));
+            self.log.store(log);
+            if wanted.is_empty() {
+                return Ok(());
+            }
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            self.receive(left)
+                .map_err(|reason| format!("missing connections {wanted:?}: {reason}"))?;
+        }
+    }
+
     /// Wait until every peer in `wanted` has lost its last connection to the
     /// node, consuming the disconnection events before it.
-    pub async fn disconnected(
+    pub fn disconnected(
         &self,
         mut wanted: RapidHashSet<String>,
         deadline: Duration,
@@ -945,7 +962,6 @@ impl Events {
             }
             let left = end.saturating_duration_since(std::time::Instant::now());
             self.receive(left)
-                .await
                 .map_err(|reason| format!("missing disconnections {wanted:?}: {reason}"))?;
         }
     }
@@ -953,11 +969,7 @@ impl Events {
     /// Wait until the node read a peer list from each of `peers` (peer IDs)
     /// and every discovery dial the list scheduled settled, consuming one
     /// such event per peer; events from other peers stay for a later wait.
-    pub async fn peers_learned(
-        &self,
-        mut peers: Vec<String>,
-        deadline: Duration,
-    ) -> Result<(), String> {
+    pub fn peers_learned(&self, mut peers: Vec<String>, deadline: Duration) -> Result<(), String> {
         let end = std::time::Instant::now() + deadline;
         loop {
             let mut log = self.log.load_clone();
@@ -974,14 +986,13 @@ impl Events {
             }
             let left = end.saturating_duration_since(std::time::Instant::now());
             self.receive(left)
-                .await
                 .map_err(|reason| format!("no peer list learned from {peers:?}: {reason}"))?;
         }
     }
 
     /// Wait until the initial replay to replicator `peer` finished,
     /// consuming that completion.
-    pub async fn replicator_completed(&self, peer: &str, deadline: Duration) -> Result<(), String> {
+    pub fn replicator_completed(&self, peer: &str, deadline: Duration) -> Result<(), String> {
         let end = std::time::Instant::now() + deadline;
         loop {
             let mut log = self.log.load_clone();
@@ -992,14 +1003,13 @@ impl Events {
             }
             let left = end.saturating_duration_since(std::time::Instant::now());
             self.receive(left)
-                .await
                 .map_err(|reason| format!("replay to {peer} did not finish: {reason}"))?;
         }
     }
 
     /// Wait until every (topic, peer) in `wanted` has an event of `kind`,
     /// consuming the topic events before it.
-    pub async fn topics(
+    pub fn topics(
         &self,
         mut wanted: RapidHashSet<(String, String)>,
         kind: &str,
@@ -1019,7 +1029,6 @@ impl Events {
             }
             let left = end.saturating_duration_since(std::time::Instant::now());
             self.receive(left)
-                .await
                 .map_err(|reason| format!("missing {kind} events {wanted:?}: {reason}"))?;
         }
     }

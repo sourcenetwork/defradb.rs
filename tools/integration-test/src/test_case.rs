@@ -588,6 +588,9 @@ impl TestCase {
             })
             .collect();
         for client_type in clients {
+            if let Some(reason) = first_unsupported(&actions, client_type) {
+                panic!("unsupported op: {reason}");
+            }
             let actions = client_type.apply(&actions);
             let state = State {
                 action_gate_nodes: action_gate_nodes.clone(),
@@ -595,6 +598,36 @@ impl TestCase {
             };
             drop(testo::action::execute(state, &actions));
         }
+    }
+}
+
+/// Returns the `unsupported op:` reason when any step in `actions` is
+/// unconditionally unsupported under `client_type`, so tests fail fast without
+/// running expensive setup before an action that can only report unsupported.
+fn first_unsupported(
+    actions: &[ActionInstance<Actions>],
+    client_type: ClientType,
+) -> Option<&'static str> {
+    actions.iter().find_map(|instance| match instance {
+        ActionInstance::Sync(action) | ActionInstance::Async(action) => {
+            unsupported_action(action, client_type)
+        }
+    })
+}
+
+fn unsupported_action(action: &Actions, client_type: ClientType) -> Option<&'static str> {
+    match action {
+        Actions::Benchmark(_) if client_type == ClientType::Cli => {
+            Some("Benchmark over the CLI, whose process per query swamps the gap")
+        }
+        Actions::Request(request) if request.non_finite_floats.is_some() => {
+            Some("Request argument nonFiniteFloats")
+        }
+        Actions::Parallel(parallel) => parallel
+            .actions
+            .iter()
+            .find_map(|child| unsupported_action(child, client_type)),
+        _ => None,
     }
 }
 

@@ -18,7 +18,7 @@ use rustls::pki_types::ServerName;
 use tower_service::Service;
 
 use crate::stream::{ClientStream, Conn, Stream};
-use crate::tls::{ClientTls, TlsConnector};
+use crate::tls::{ClientTls, LazyTls};
 use crate::BoxError;
 
 /// How long the connects to the first address's family run alone before
@@ -31,13 +31,12 @@ const FALLBACK_DELAY: Duration = Duration::from_millis(300);
 /// over it directly (a WebSocket): TLS with the system's root certificates
 /// for `https` and `wss`, HTTP/1.1 offered by ALPN, no proxy.
 pub async fn connect(uri: &Uri) -> Result<ClientStream, BoxError> {
-    let tls = ClientTls {
+    let tls = LazyTls::new(ClientTls {
         alpn: vec![b"http/1.1".to_vec()],
         ..ClientTls::default()
-    }
-    .config()?;
+    });
     let connector = Connector {
-        tls: Ok(TlsConnector::from(tls)),
+        tls,
         connect_timeout: None,
         proxies: None,
     };
@@ -48,8 +47,8 @@ pub async fn connect(uri: &Uri) -> Result<ClientStream, BoxError> {
 
 #[derive(Clone)]
 pub(crate) struct Connector {
-    /// The TLS client, or why it could not be built: HTTPS fails with it.
-    pub(crate) tls: Result<TlsConnector, Arc<str>>,
+    /// The TLS client, built on the first TLS dial; HTTPS fails if it cannot be built.
+    pub(crate) tls: LazyTls,
     pub(crate) connect_timeout: Option<Duration>,
     pub(crate) proxies: Option<Arc<Matcher>>,
 }
@@ -137,7 +136,8 @@ impl Connector {
     async fn tls(&self, stream: Stream, dst: &Uri) -> Result<Conn, BoxError> {
         let connector = self
             .tls
-            .clone()
+            .get()
+            .await
             .map_err(|reason| -> BoxError { reason.as_ref().into() })?;
         let name = ServerName::try_from(host(dst)?.to_owned())?;
         let tls = connector.connect(name, stream).await?;
