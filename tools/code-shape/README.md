@@ -10,8 +10,9 @@ Install the tools from the repository root:
 .github/scripts/code-shape.sh setup
 ```
 
-Run `just lint-code-shape preview` for the fixture check. The rollout CI runs
-these modes to enforce the rules across the supported targets and features:
+Run `just lint-code-shape preview` for the fixture check. The required `Merge
+gate` uses these modes to enforce the rules across the supported targets and
+features:
 
 ```sh
 .github/scripts/code-shape.sh native
@@ -20,9 +21,10 @@ these modes to enforce the rules across the supported targets and features:
 ```
 
 `native` checks the root workspace and its release, embedded Vera, generator,
-and lean Pinc feature combinations. `wasm` checks the browser crate with and
-without its defaults. `tools` checks the standalone lint, vector benchmark,
-and integration-fixture workspaces and checks the lens modules on wasm32.
+CLI profiling, and lean Pinc feature combinations. `wasm` checks the browser
+crate with and without its defaults. `tools` checks the standalone lint, vector
+benchmark, and integration-fixture workspaces and checks the lens modules on
+wasm32.
 
 | Diagnostic | Requirement |
 | --- | --- |
@@ -51,9 +53,10 @@ different `Future` implementation.
 Generic extension contracts can forward errors supplied by callers or
 implementors. A generic error must be backed by an input, callback, future,
 associated type, or a value the receiver actually stores. A return-only error
-parameter or a `PhantomData` field does not qualify. Trait methods are checked at
-the definition; an implementation follows that signature. A method may return
-its owned receiver as the rejected value.
+parameter, a `PhantomData` field, or a `std::sync::mpsc` send-only handle does
+not qualify. Trait methods are checked at the definition; an implementation
+follows that signature. A method may return its owned receiver as the rejected
+value.
 
 Internal helpers may retain narrower errors. A facade wraps dependency errors
 at its own boundary, rather than making lower crates return the facade's error.
