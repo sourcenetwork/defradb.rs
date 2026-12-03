@@ -864,7 +864,9 @@ mod tests {
                 "no p2p system configured",
             ),
             (
-                PeerError::NotAuthorized("not authorized to perform operation".into()),
+                PeerError::Refused(defra_p2p_adapter::Error::Unauthorized(
+                    "not authorized to perform operation".into(),
+                )),
                 StatusCode::UNAUTHORIZED,
                 "not authorized to perform operation",
             ),
