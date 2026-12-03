@@ -197,6 +197,8 @@ pub enum QueryError {
     Rest(Box<crate::rest::RestError>),
     #[error(transparent)]
     Acp(Box<acp::Error>),
+    #[error(transparent)]
+    OwnerChanged(#[from] crate::txn::OwnerChanged),
     #[error("{0}")]
     MutationName(String),
     #[error("{0}")]
