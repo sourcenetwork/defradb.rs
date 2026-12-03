@@ -12,8 +12,8 @@ mod update_validators;
 
 use chunk_validators::*;
 pub use field_mutation::{
-    existing_field_mutations, field_mutation_requiring_lens, ExistingFieldMutation,
-    ExistingFieldMutationRefusal, FieldMutationProperty,
+    existing_field_mutations, ExistingFieldMutation, ExistingFieldMutationRefusal,
+    FieldMutationProperty,
 };
 use global_validators::*;
 use new_field_validators::*;

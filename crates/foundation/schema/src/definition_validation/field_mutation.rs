@@ -33,6 +33,9 @@ pub enum ExistingFieldMutationRefusal {
     #[error("changing an existing field's kind requires a lens that converts its values; this lens is empty. Field: {field}")]
     KindLensEmpty { field: String },
 
+    #[error("renaming an existing field requires a lens that moves its values to the new name; this lens is empty. Field: {field}")]
+    RenameLensEmpty { field: String },
+
     #[error("making an existing nillable field non-nillable is not supported, since documents without a value would read null from it. Field: {field}")]
     DropsNillability { field: String },
 }
@@ -68,6 +71,11 @@ impl ExistingFieldMutation {
     /// Whether the change gives the field another kind.
     pub fn changes_kind(&self) -> bool {
         self.properties.contains(&FieldMutationProperty::Kind)
+    }
+
+    /// Whether the change renames the field.
+    pub fn renames(&self) -> bool {
+        self.properties.contains(&FieldMutationProperty::Name)
     }
 
     /// The refusal for any change where no lens migration can carry it.
@@ -132,16 +140,6 @@ pub fn existing_field_mutations(
         .collect()
 }
 
-/// The first supported existing-field change that has no lens on its version edge.
-pub fn field_mutation_requiring_lens(
-    old: &CollectionVersion,
-    new: &CollectionVersion,
-) -> Option<ExistingFieldMutation> {
-    existing_field_mutations(old, new)
-        .into_iter()
-        .find(ExistingFieldMutation::requires_lens)
-}
-
 fn mutation_between(
     old: &FieldDescription,
     new: &FieldDescription,
@@ -189,7 +187,12 @@ fn mutation_between(
             || new.relation_name.is_some(),
         new_kind_is_none: matches!(new.kind, FieldKind::Scalar(crate::ScalarKind::None)),
         new_crdt_is_none: matches!(new.crdt_type, CType::None),
-        drops_nillability: old.kind.is_nillable() && !new.kind.is_nillable(),
+        // A list's elements are nillable apart from the list itself, so
+        // `[Int]` to `[Int!]` drops nillability too.
+        drops_nillability: (old.kind.is_nillable() && !new.kind.is_nillable())
+            || (old.kind.has_nillable_elements()
+                && matches!(new.kind, FieldKind::ScalarArray(_))
+                && !new.kind.has_nillable_elements()),
     })
 }
 
@@ -208,9 +211,13 @@ mod tests {
             FieldDescription::new("field-id", "age", FieldKind::int(), CType::LwwRegister);
         let new_field =
             FieldDescription::new("field-id", "years", FieldKind::float64(), CType::PnCounter);
-        let mutation =
-            field_mutation_requiring_lens(&collection(old_field), &collection(new_field))
-                .expect("the change is supported with a lens");
+        let mutation = existing_field_mutations(&collection(old_field), &collection(new_field))
+            .pop()
+            .expect("the field changed");
+        assert!(
+            mutation.requires_lens(),
+            "the change is supported with a lens"
+        );
 
         assert_eq!(mutation.field_id(), "field-id");
         assert_eq!(mutation.field_name(), "years");
@@ -235,6 +242,32 @@ mod tests {
             mutation.refusal(),
             Some(ExistingFieldMutationRefusal::DropsNillability {
                 field: "age".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_list_of_nillable_elements_cannot_become_one_of_non_nillable_elements() {
+        let old_field = FieldDescription::new(
+            "field-id",
+            "scores",
+            FieldKind::ScalarArray(crate::ScalarArrayKind::NillableIntArray),
+            CType::LwwRegister,
+        );
+        let new_field = FieldDescription::new(
+            "field-id",
+            "scores",
+            FieldKind::ScalarArray(crate::ScalarArrayKind::IntArray),
+            CType::LwwRegister,
+        );
+        let mutation = existing_field_mutations(&collection(old_field), &collection(new_field))
+            .pop()
+            .expect("the kind changed");
+
+        assert_eq!(
+            mutation.refusal(),
+            Some(ExistingFieldMutationRefusal::DropsNillability {
+                field: "scores".into()
             })
         );
     }

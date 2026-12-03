@@ -2,14 +2,15 @@
 \* A client patches one existing field. The patch may change only the field's
 \* name, kind or CRDT type, and only by creating a new collection version whose
 \* edge carries a lens migration. A kind change needs a lens that converts the
-\* values, so an empty lens does not carry it. A patch that adds a version
+\* values, and a rename one that moves them to the new name, so an empty lens
+\* carries neither; the lens is the patch's, else one registered beforehand. A patch that adds a version
 \* under a new version ID carries no lens at all, so a field change there is
 \* refused. Every unsupported property change is refused.
 \* The model checks that a field change never lands in place, never becomes
-\* visible to documents without the lens gate, and never changes a kind
-\* through an empty lens.
+\* visible to documents without the lens gate, and never changes a kind or a
+\* name through an empty lens.
 \* Rust: crates/foundation/schema/src/definition_validation/field_mutation.rs
-\* (ExistingFieldMutation::requires_lens, changes_kind, unsupported),
+\* (ExistingFieldMutation::requires_lens, changes_kind, renames, unsupported),
 \* crates/foundation/schema/src/definition_validation/update_validators.rs
 \* (validate_field_not_mutated) and crates/database/db/src/definition/patch/store.rs
 \* (DB::store_new_version).
@@ -17,23 +18,25 @@ EXTENDS Naturals
 
 \* `RequireLens` is the lens gate; `CreateVersion` is the new-version gate;
 \* `RequireConvertingLens` refuses a kind change through an empty lens;
+\* `RequireMovingLens` refuses a rename through an empty lens;
 \* `RefuseAddedChange` refuses a field change on the added-version route.
 \* Each is TRUE in the code; a RED configuration sets one FALSE.
-CONSTANTS RequireLens, CreateVersion, RequireConvertingLens, RefuseAddedChange
+CONSTANTS RequireLens, CreateVersion, RequireConvertingLens, RequireMovingLens,
+          RefuseAddedChange
 
 \* `oldVersion` is the source version; `activeVersion` is the visible version.
 \* `fieldChanged` says this patch changes the field, `kindChanged` that the
-\* change includes its kind. `added` says the patch adds the version under a
+\* change includes its kind, `renamed` that it includes its name. `added` says the patch adds the version under a
 \* new version ID. `hasLens` says the patch edge carries a migration and
 \* `lensEmpty` that the migration has no lens module. `docProjected` says old
 \* documents are projected through that edge. `done` marks the one patch
 \* step finished.
-VARIABLES oldVersion, activeVersion, fieldChanged, kindChanged, added, hasLens,
-          lensEmpty, docProjected, done
+VARIABLES oldVersion, activeVersion, fieldChanged, kindChanged, renamed, added,
+          hasLens, lensEmpty, docProjected, done
 
 \* Every variable, for stuttering.
-vars == <<oldVersion, activeVersion, fieldChanged, kindChanged, added, hasLens,
-          lensEmpty, docProjected, done>>
+vars == <<oldVersion, activeVersion, fieldChanged, kindChanged, renamed, added,
+          hasLens, lensEmpty, docProjected, done>>
 
 \* Start with one source version and any patch request.
 Init ==
@@ -44,6 +47,8 @@ Init ==
     /\ fieldChanged \in BOOLEAN
     /\ kindChanged \in BOOLEAN
     /\ kindChanged => fieldChanged
+    /\ renamed \in BOOLEAN
+    /\ renamed => fieldChanged
     \* Either route; an added version carries no lens.
     /\ added \in BOOLEAN
     /\ hasLens \in BOOLEAN
@@ -65,6 +70,7 @@ Accepted ==
        \* ...and otherwise past the lens gate and the converting-lens gate.
        ELSE /\ (~RequireLens \/ hasLens)
             /\ ~(RequireConvertingLens /\ kindChanged /\ lensEmpty)
+            /\ ~(RequireMovingLens /\ renamed /\ lensEmpty)
 
 \* The patch either refuses the change, or makes a new visible version (in
 \* place without the version gate) and projects old documents through the edge.
@@ -81,7 +87,7 @@ Patch ==
     \* Old documents are read through the change once it is accepted.
     /\ docProjected' = IF Accepted THEN TRUE ELSE docProjected
     \* The request does not change.
-    /\ UNCHANGED <<oldVersion, fieldChanged, kindChanged, added, hasLens, lensEmpty>>
+    /\ UNCHANGED <<oldVersion, fieldChanged, kindChanged, renamed, added, hasLens, lensEmpty>>
 
 \* One patch step, followed by stuttering.
 Next == Patch
@@ -102,6 +108,12 @@ INV_NoUnmigratedChange ==
 INV_KindConverted ==
     \* A projected kind change had a converting lens.
     done /\ kindChanged /\ docProjected => ~lensEmpty
+
+\* A rename is never carried by an empty lens, which leaves the values under
+\* the old name.
+INV_RenameMoved ==
+    \* A projected rename had a lens that moves the values.
+    done /\ renamed /\ docProjected => ~lensEmpty
 
 \* A refused change leaves the version and its documents untouched.
 INV_RefusalStable ==

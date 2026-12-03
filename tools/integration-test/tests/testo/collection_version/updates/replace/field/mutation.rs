@@ -1,7 +1,10 @@
 //! Existing field definition changes through schema patches.
 
 use integration_test::actions::shared::{Lens, LensModule};
-use integration_test::actions::{AddCollection, AddDoc, PatchCollection, Request, UpdateDoc};
+use integration_test::actions::{
+    AddCollection, AddDoc, ConfigureMigration, GetCollections, NewNode, PatchCollection, Request,
+    UpdateDoc,
+};
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
@@ -293,6 +296,188 @@ fn collection_version_update_existing_field_change_requires_lens() {
                 expected_error: Some(
                     "existing field changes require a lens migration. Field: fullName".into(),
                 ),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// An empty lens moves no value to the new name, so stored documents would
+/// read null from it.
+#[test]
+#[mantra_macros::req_test("defra.collection_version.patch.field_migration")]
+fn collection_version_update_rename_with_an_empty_lens_is_refused() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        actions: vec![
+            users_with("name: String").into(),
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({ "name": "John" })),
+                ..Default::default()
+            }
+            .into(),
+            PatchCollection {
+                patch: r#"
+                    [
+                        { "op": "replace", "path": "/Users/Fields/name/Name", "value": "fullName" }
+                    ]
+                "#
+                .into(),
+                lens: Some(Lens {
+                    lenses: Some(vec![]),
+                }),
+                expected_error: Some(
+                    "renaming an existing field requires a lens that moves its values to the new \
+                     name; this lens is empty. Field: fullName"
+                        .into(),
+                ),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "query { Users { name } }".into(),
+                expected_data: json!({ "Users": [{ "name": "John" }] }),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.collection_version.patch.field_migration")]
+fn collection_version_update_added_version_cannot_rename_a_field() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        actions: vec![
+            users_with("name: String").into(),
+            GetCollections {
+                filtered: true,
+                common: Common {
+                    capture: captures([("field", "/collections/0/Fields/1/FieldID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            // A field's block is a stored CID, so the copy passes `check_added_ids`
+            // and takes the added-version route.
+            PatchCollection {
+                patch: Text::concat([
+                    r#"[ { "op": "copy", "from": "/Users", "path": "/UsersV2" }, { "op": "replace", "path": "/UsersV2/VersionID", "value": ""#.into(),
+                    Text::reference("field"),
+                    r#"" }, { "op": "replace", "path": "/UsersV2/IsActive", "value": false }, { "op": "replace", "path": "/UsersV2/Fields/1/Name", "value": "fullName" } ]"#.into(),
+                ]),
+                expected_error: Some(
+                    "mutating an existing field is not supported. ProposedName: fullName".into(),
+                ),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+fn on(node: &str) -> Common {
+    Common {
+        node: Some(node.into()),
+        ..Default::default()
+    }
+}
+
+/// An empty lens registered for the new version beforehand converts nothing
+/// either. db0 makes the same change with a lens only to name the version
+/// db1's patch will make.
+#[test]
+#[mantra_macros::req_test("defra.collection_version.patch.field_migration")]
+fn collection_version_update_kind_with_a_preregistered_empty_lens_is_refused() {
+    let kind_to_string =
+        r#"[ { "op": "replace", "path": "/Users/Fields/age/Kind", "value": "String" } ]"#;
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        without_db: true,
+        actions: vec![
+            NewNode {
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            NewNode {
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+            AddCollection {
+                sdl: "type Users { age: Int }".into(),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            AddCollection {
+                sdl: "type Users { age: Int }".into(),
+                common: Common { ..on("db1") },
+                ..Default::default()
+            }
+            .into(),
+            GetCollections {
+                filtered: true,
+                common: Common {
+                    capture: captures([("version1", "/collections/0/VersionID")]),
+                    ..on("db1")
+                },
+                ..Default::default()
+            }
+            .into(),
+            PatchCollection {
+                patch: kind_to_string.into(),
+                lens: Some(Lens {
+                    lenses: Some(vec![LensModule {
+                        arguments: json!({ "dst": "age", "src": "age" }),
+                        path: "bin/lenses/copy.wasm".into(),
+                    }]),
+                }),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            GetCollections {
+                filtered: true,
+                common: Common {
+                    capture: captures([("version2", "/collections/0/VersionID")]),
+                    ..on("db0")
+                },
+                ..Default::default()
+            }
+            .into(),
+            ConfigureMigration {
+                source_version_id: Text::reference("version1"),
+                destination_version_id: Text::reference("version2"),
+                lens: Lens {
+                    lenses: Some(vec![]),
+                },
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+            PatchCollection {
+                patch: kind_to_string.into(),
+                expected_error: Some(
+                    "changing an existing field's kind requires a lens that converts its values; \
+                     this lens is empty. Field: age"
+                        .into(),
+                ),
+                common: on("db1"),
                 ..Default::default()
             }
             .into(),

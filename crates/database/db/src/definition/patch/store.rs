@@ -259,14 +259,27 @@ impl<S: Store> crate::database::DB<S> {
             use schema::definition_validation::{
                 existing_field_mutations, ExistingFieldMutationRefusal,
             };
-            let linked = new_schema
+            let linked_transform = new_schema
                 .previous_version
                 .as_ref()
-                .and_then(|previous| previous.transform.as_ref())
-                .is_some();
-            // An empty lens converts nothing, so it carries a rename or a
-            // CRDT change but not a value of one kind into another.
-            let empty_lens = !linked && migration.as_ref().is_some_and(|m| m.lenses.is_empty());
+                .and_then(|previous| previous.transform.clone());
+            let linked = linked_transform.is_some();
+            // An empty lens converts nothing, so it carries a CRDT change but
+            // neither a value of one kind into another nor a value to a new
+            // name. The lens the edge ends up
+            // with is the inline migration, which replaces a linked one, else
+            // the one registered beforehand.
+            let empty_lens = match (&migration, &linked_transform) {
+                (Some(migration), _) => migration.lenses.is_empty(),
+                (None, Some(transform)) => self
+                    .lens_store()
+                    .list()
+                    .await
+                    .map_err(Error::from)?
+                    .get(transform)
+                    .is_some_and(Vec::is_empty),
+                (None, None) => false,
+            };
             for mutation in existing_field_mutations(old_schema, &new_schema)
                 .iter()
                 .filter(|mutation| mutation.requires_lens())
@@ -280,6 +293,13 @@ impl<S: Store> crate::database::DB<S> {
                 if empty_lens && mutation.changes_kind() {
                     return Err(Error::InvalidPatch(
                         ExistingFieldMutationRefusal::KindLensEmpty { field }.to_string(),
+                    ));
+                }
+                // Stored documents keep the value under the old name, and
+                // only a lens moves it.
+                if empty_lens && mutation.renames() {
+                    return Err(Error::InvalidPatch(
+                        ExistingFieldMutationRefusal::RenameLensEmpty { field }.to_string(),
                     ));
                 }
             }
