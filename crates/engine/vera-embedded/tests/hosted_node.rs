@@ -253,7 +253,6 @@ async fn a_node_on_port_zero_reports_the_port_it_bound() {
         "{refused}"
     );
     assert!(refused.node_runs());
-    assert_eq!(node.consensus_addr(), address);
     node.stop().await.expect("stop");
     assert!(matches!(
         node.set_devices(Vec::new()).await,

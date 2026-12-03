@@ -80,7 +80,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/engine/vera-embedded/src/host/devices.rs HostedNode::set_devices, with_devices; crates/engine/vera-embedded/src/host/switch.rs HostedNode::switch, activated, following; crates/engine/vera-embedded/src/host/restart.rs HostedNode::start_again; crates/engine/vera-embedded/src/host.rs HostedNode::unless_stopped, HostedNode::consensus_addr; crates/entry-points/defra-node/src/embedded_vera_devices.rs Node::set_embedded_vera_devices",
         model_ref: "MC_EmbeddedVeraDevices_{Green,Red_RecordsEarly,Red_HeadsFromConfig,Red_Unbounded,Red_PicksAgain}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/entry-points/defra-node/tests/embedded_vera/devices.rs a_backup_added_at_runtime_catches_up_and_a_removed_one_is_cut_off, a_device_list_set_at_runtime_outlives_a_handover_and_its_return, a_host_held_lone_validator_refuses_devices_and_runs_on; crates/engine/vera-embedded/tests/hosted_node.rs a_node_on_port_zero_reports_the_port_it_bound, a_host_held_lone_validator_refuses_devices_and_runs_on; crates/engine/vera-embedded/src/host/tests.rs the_announced_address_and_the_devices_reach_the_node",
+        bound_by: "crates/entry-points/defra-node/tests/embedded_vera/devices.rs a_device_list_set_at_runtime_outlives_a_handover_and_its_return; crates/entry-points/defra-node/tests/embedded_vera/device_rebind.rs a_restart_after_a_failed_switch_binds_the_port_the_first_node_bound; crates/engine/vera-embedded/src/host/tests.rs a_stop_begun_under_a_device_change_drops_the_change",
     },
     Property {
         // A signed query or transformed route keeps a request-scope permit

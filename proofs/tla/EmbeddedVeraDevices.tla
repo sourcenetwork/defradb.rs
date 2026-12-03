@@ -47,18 +47,23 @@
 \*                   start deadline and drops it once a stop begins;
 \*   RebindsFirst    crates/engine/vera-embedded/src/host/restart.rs
 \*                   HostedNode::start_again, which starts the node on the
-\*                   consensus address the first node bound
-\*                   (HostedNode::consensus_addr) instead of on port 0 again.
+\*                   consensus address the first node bound instead of on
+\*                   port 0 again; HostedNode::consensus_addr reports the
+\*                   address of the node in the slot.
 \* Vera's own steps: vera-node:src/embedded/device_set.rs in vera.rs,
 \* EmbeddedNode::set_devices (a refused list changes nothing; the node's
 \* configuration takes the list last), and EmbeddedNode::take_over and
 \* follow, which start the node again with the list it holds then, on the
 \* address the first start bound.
-\* Regressions: crates/entry-points/defra-node/tests/embedded_vera/devices.rs
-\* a_backup_added_at_runtime_catches_up_and_a_removed_one_is_cut_off and
-\* a_device_list_set_at_runtime_outlives_a_handover_and_its_return;
-\* crates/engine/vera-embedded/tests/hosted_node.rs
-\* a_node_on_port_zero_reports_the_port_it_bound.
+\* Regressions, each failing with its guard reverted:
+\* crates/entry-points/defra-node/tests/embedded_vera/devices.rs
+\* a_device_list_set_at_runtime_outlives_a_handover_and_its_return
+\* (RecordsAccepted, HeadsFromSlot);
+\* crates/engine/vera-embedded/src/host/tests.rs
+\* a_stop_begun_under_a_device_change_drops_the_change (Bounded);
+\* crates/entry-points/defra-node/tests/embedded_vera/device_rebind.rs
+\* a_restart_after_a_failed_switch_binds_the_port_the_first_node_bound
+\* (RebindsFirst).
 
 CONSTANTS
   RecordsAccepted, \* TRUE: the slot records a list only once Vera took it
