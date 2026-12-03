@@ -7,6 +7,7 @@
 //! all spawned local to that thread. Nothing enters `edge::compat`.
 
 use std::cell::{Cell, RefCell};
+use std::future::Future;
 use std::net::SocketAddr;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -40,6 +41,7 @@ use super::token::PincResponseToken;
 use super::topics::PublishCounters;
 use super::transport::PincTransport;
 use super::wire::pinc_error;
+use super::{Error as PincError, Result as PincResult};
 
 /// Events each dispatch class may queue before its senders wait.
 const EVENT_LANE_CAPACITY: usize = 64;
@@ -86,7 +88,7 @@ pub(super) type Ep<H> = pinc::Endpoint<H, Discovery>;
 pub async fn spawn_endpoint(
     config: PincEndpointConfig,
     edge: edge::Edge,
-) -> Result<(
+) -> PincResult<(
     PincTransport,
     EventReceiver,
     Arc<ReplicatorRegistry>,
@@ -96,7 +98,7 @@ pub async fn spawn_endpoint(
     let (running, stopped) = oneshot::channel::<()>();
     let (event_tx, event_rx) =
         p2p::sync::dispatch_queue::<TransportEvent<PincResponseToken>>(EVENT_LANE_CAPACITY);
-    let (ready_tx, ready_rx) = oneshot::channel::<Result<SocketAddr>>();
+    let (ready_tx, ready_rx) = oneshot::channel::<PincResult<SocketAddr>>();
     let replicators = Arc::new(ReplicatorRegistry::new());
     let publishes = Arc::new(PublishCounters::default());
     let fetch_stats = Arc::new(FetchStats::default());
@@ -119,7 +121,8 @@ pub async fn spawn_endpoint(
         Err(_) => {
             return Err(Error::Transport(
                 "the pinc endpoint stopped before it was bound".to_owned(),
-            ))
+            )
+            .into())
         }
     }
     let transport = PincTransport::new(
@@ -167,7 +170,7 @@ async fn run(
     commands: mpsc::Sender<Command>,
     events: EventSender,
     running: oneshot::Sender<()>,
-    ready: oneshot::Sender<Result<SocketAddr>>,
+    ready: oneshot::Sender<PincResult<SocketAddr>>,
     publishes: Arc<PublishCounters>,
     fetch_stats: Arc<FetchStats>,
 ) {
@@ -175,22 +178,21 @@ async fn run(
         let stream_protocols = StreamProtocols::new(config.stream_protocols.clone())?;
         let socket = nuclei::Handle::<std::net::UdpSocket>::bind(config.bind)
             .await
-            .map_err(|error| {
-                Error::Transport(format!(
-                    "failed to bind pinc socket {}: {error}",
-                    config.bind
-                ))
+            .map_err(|source| PincError::Bind {
+                socket: "pinc socket",
+                address: config.bind,
+                source,
             })?;
         let local = socket
             .local_addr()
-            .map_err(|error| Error::Transport(format!("pinc socket has no address: {error}")))?;
+            .map_err(PincError::LocalAddress)?;
         let allowlist = Allowlist::from_config(&config.allowlist)?;
         let gate = DisconnectGate::default();
         let directory = PeerDirectory::default();
         let hubs = hubs(&config.hubs)?;
         let ep = pinc::Pinc::builder()
             .seed(&config.seed)
-            .map_err(|error| pinc_error("pinc identity", error))?
+            .map_err(|source| PincError::protocol("pinc identity", source))?
             .alpn(ALPN_MUX)
             .local_addr(local)
             .limits(limits(config.max_connections))
@@ -203,8 +205,8 @@ async fn run(
             .build_io(NucleiIo {
                 socket: Rc::new(socket),
             })
-            .map_err(|error| pinc_error("pinc endpoint", error))?;
-        Ok::<_, Error>((
+            .map_err(|source| PincError::protocol("pinc endpoint", source))?;
+        Ok::<_, PincError>((
             ep,
             allowlist,
             gate,
@@ -872,10 +874,11 @@ where
 
     /// Run `work` as a task and answer `reply` with its result, or answer
     /// busy when there is no room for the task.
-    fn run_or_busy<T, F>(&self, reply: Reply<T>, work: F)
+    fn run_or_busy<T, E, F>(&self, reply: oneshot::Sender<PincResult<T, E>>, work: F)
     where
         T: 'static,
-        F: std::future::Future<Output = Result<T>> + 'static,
+        E: From<Error> + 'static,
+        F: Future<Output = PincResult<T, E>> + 'static,
     {
         let reply = Rc::new(Cell::new(Some(reply)));
         let answer = Rc::clone(&reply);
@@ -889,7 +892,8 @@ where
             if let Some(reply) = reply.take() {
                 let _ = reply.send(Err(Error::Transport(
                     "the pinc endpoint is busy".to_owned(),
-                )));
+                )
+                .into()));
             }
         }
     }

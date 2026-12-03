@@ -36,6 +36,7 @@ hex = { workspace = true }
 sha2 = { workspace = true }
 uuid = { workspace = true }
 tracing = { workspace = true }
+thiserror = { workspace = true }
 # The transport signs and verifies with the shared Ed25519 seed.
 ed25519-dalek = { workspace = true }
 zeroize = "1"

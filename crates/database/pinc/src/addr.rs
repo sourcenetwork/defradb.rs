@@ -8,8 +8,10 @@ use std::net::{IpAddr, SocketAddr};
 
 use pinc::{NodeAddr, NodeId};
 
-use p2p::error::{Error, Result};
+use p2p::error::{Error as P2pError, Result as P2pResult};
 use p2p::transport::{PeerAddr, PeerId};
+
+use super::{Error, Result};
 
 const SCHEME: &str = "pinc://";
 
@@ -17,9 +19,18 @@ pub fn node_to_peer_id(node: &NodeId) -> PeerId {
     PeerId::new(pinc::node_to_string(node))
 }
 
-pub fn node_id(peer_id: &PeerId) -> Result<NodeId> {
-    pinc::node_from_str(&peer_id.as_str().trim().to_ascii_lowercase())
-        .map_err(|error| Error::InvalidPeerId(format!("invalid pinc peer ID: {error}")))
+pub fn node_id(peer_id: &PeerId) -> P2pResult<NodeId> {
+    parse_node_id(peer_id.as_str())
+        .map_err(|error| P2pError::InvalidPeerId(format!("invalid pinc peer ID: {error}")))
+}
+
+pub(super) fn parse_node_id(value: &str) -> pinc::Result<NodeId> {
+    let value = value.trim();
+    if value.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        pinc::node_from_str(&value.to_ascii_lowercase())
+    } else {
+        pinc::node_from_str(value)
+    }
 }
 
 /// `peer_id` in its canonical spelling, or as it is when it is not a pinc id.
@@ -28,7 +39,9 @@ pub fn canonical_peer_id(peer_id: &PeerId) -> PeerId {
 }
 
 pub fn parse_canonical_peer_id(value: &str) -> Result<PeerId> {
-    node_id(&PeerId::new(value.to_owned())).map(|node| node_to_peer_id(&node))
+    parse_node_id(value)
+        .map(|node| node_to_peer_id(&node))
+        .map_err(Error::InvalidPeerId)
 }
 
 /// The peer an address names and the direct addresses it carries.
@@ -46,10 +59,13 @@ pub fn parse_node_addr(addr: &str) -> Result<NodeAddr> {
     let trimmed = addr.trim();
     let text = trimmed.strip_prefix(SCHEME).unwrap_or(trimmed);
     if text.is_empty() {
-        return Err(Error::InvalidPeerId("empty pinc address".to_owned()));
+        return Err(Error::EmptyAddress);
     }
     NodeAddr::parse(&text.to_ascii_lowercase())
-        .map_err(|error| Error::InvalidPeerId(format!("invalid pinc address {addr:?}: {error}")))
+        .map_err(|source| Error::InvalidAddress {
+            address: addr.to_owned(),
+            source,
+        })
 }
 
 /// The socket addresses among `addrs`, which the transport reports as
