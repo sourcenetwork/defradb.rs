@@ -241,15 +241,62 @@ fn a_graph_only_query_on_an_index_without_pending_writes_is_unchanged() {
     );
 }
 
+/// The refusal follows the index the query's metric selects. Beside a DISKANN
+/// index a synchronous one of another metric keeps nothing pending, so a
+/// graph-only query naming that metric runs in any shape; one naming the
+/// DISKANN index's metric, or none, is refused when the index does not answer.
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+fn a_graph_only_refusal_follows_the_index_of_the_querys_metric() {
+    let unrouted = |selector: &str| -> String {
+        format!(
+            "query {{ User(order: {{_alias: {{sim: DESC}}}}) {{ name sim: SIMILARITY(vector: {{vector: [1, 0], includePending: false{selector}}}) }} }}"
+        )
+    };
+    let refused = |selector: &str| -> Actions {
+        Request {
+            request: unrouted(selector).into(),
+            expected_error: Some(UNROUTED_ERROR.into()),
+            ..Default::default()
+        }
+        .into()
+    };
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            collection(
+                r#"type User {
+                    name: String
+                    vector: [Float32!]
+                        @index(name: "by_cosine", vector: {dimensions: 2, diskann: {metric: COSINE, R: 8, lBuild: 8, lSearch: 8, m: 1}})
+                        @index(name: "by_dot", vector: {dimensions: 2, hnsw: {metric: DOT}})
+                }"#,
+            ),
+            add("half", json!([0.5, 0.5])),
+            add("quarter", json!([0.25, 1.0])),
+            Request {
+                request: unrouted(", metric: DOT").into(),
+                expected_data: json!({ "User": [
+                    { "name": "half", "sim": 0.5 },
+                    { "name": "quarter", "sim": 0.25 },
+                ] }),
+                ..Default::default()
+            }
+            .into(),
+            refused(", metric: COSINE"),
+            refused(""),
+        ],
+    );
+}
+
+/// `null` is the default, pending writes included: on a trained index it
+/// returns the pending write an explicit `false` leaves out.
 #[test]
 #[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
 fn include_pending_takes_a_boolean() {
     let query = "query Q($flag: Boolean) { User(order: {_alias: {sim: DESC}}, limit: 1) { name sim: SIMILARITY(vector: {vector: [1, 0], includePending: $flag}) } }";
-    run(
-        integration_test::scenario_id!(),
-        vec![
-            collection(DISKANN_SDL),
-            add("graph-near", json!([0.9, 0.1])),
+    let mut actions = trained_with_a_pending_write();
+    actions.extend([
             Request {
                 request: r#"query { User(order: {_alias: {sim: DESC}}, limit: 1) { name sim: SIMILARITY(vector: {vector: [1, 0], includePending: "no"}) } }"#.into(),
                 expected_error: Some("_similarity 'includePending' must be a boolean".into()),
@@ -266,10 +313,17 @@ fn include_pending_takes_a_boolean() {
             Request {
                 request: query.into(),
                 variables: Some(json!({ "flag": null })),
+                expected_data: json!({ "User": [pending_near()] }),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: query.into(),
+                variables: Some(json!({ "flag": false })),
                 expected_data: json!({ "User": [graph_near()] }),
                 ..Default::default()
             }
             .into(),
-        ],
-    );
+    ]);
+    run(integration_test::scenario_id!(), actions);
 }

@@ -247,6 +247,10 @@ pub fn keeps_pending_writes(vector: &VectorIndexDescription) -> bool {
 /// honoured only on the vector index path. `routed` says whether `select` took
 /// it. A field whose indexes keep no pending writes has nothing to skip, so its
 /// result is the same either way and the query runs.
+///
+/// The indexes that count are the ones the similarity could be answered from:
+/// those built with the metric it names, as [`vector_index_for`] chooses, or
+/// every vector index on the field when it names none.
 pub fn refuse_unrouted_graph_only(
     select: &Select,
     indexes: &[IndexDescription],
@@ -264,6 +268,11 @@ pub fn refuse_unrouted_graph_only(
         }
         let keeps_pending = vector_indexes_on(indexes, &similarity.target_field)
             .iter()
+            .filter(|(_, vector)| {
+                similarity
+                    .metric
+                    .is_none_or(|metric| vector.metric == metric)
+            })
             .any(|(_, vector)| keeps_pending_writes(vector));
         if keeps_pending {
             return Err(QueryError::invalid_argument(format!(

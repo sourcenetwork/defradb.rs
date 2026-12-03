@@ -1,7 +1,9 @@
 //! The hybrid retrieval query `db-search` emits, driven through the real
 //! parser and the real extraction.
 
-use query::planner::vector_routing::{route, similarity_query, NotRouted};
+use query::planner::vector_routing::{
+    refuse_unrouted_graph_only, route, similarity_query, NotRouted,
+};
 use schema::{
     DistanceMetric, HnswParams, IndexDescription, IndexedFieldDescription, VectorAlgorithm,
     VectorIndexDescription, VectorIndexMaintenance,
@@ -17,9 +19,13 @@ fn vector_index() -> Vec<IndexDescription> {
 }
 
 fn vector_index_with(maintenance: VectorIndexMaintenance) -> Vec<IndexDescription> {
-    vec![IndexDescription {
-        name: "by_embedding".to_string(),
-        id: 5,
+    vec![index(5, DistanceMetric::Dot, maintenance)]
+}
+
+fn index(id: u32, metric: DistanceMetric, maintenance: VectorIndexMaintenance) -> IndexDescription {
+    IndexDescription {
+        name: format!("by_embedding_{id}"),
+        id,
         fields: vec![IndexedFieldDescription {
             name: "embedding".to_string(),
             descending: false,
@@ -30,7 +36,7 @@ fn vector_index_with(maintenance: VectorIndexMaintenance) -> Vec<IndexDescriptio
     }
     .as_vector(VectorIndexDescription {
         algorithm: VectorAlgorithm::Hnsw,
-        metric: DistanceMetric::Dot,
+        metric,
         dimensions: VECTOR.len() as u32,
         hnsw: Some(HnswParams::default()),
         ivfpq: None,
@@ -38,7 +44,7 @@ fn vector_index_with(maintenance: VectorIndexMaintenance) -> Vec<IndexDescriptio
         ssg: None,
         diskann: None,
         maintenance,
-    })]
+    })
 }
 
 fn hybrid_query(filter: Option<&str>, order_alias: &str, limit: usize) -> String {
@@ -119,6 +125,29 @@ fn include_pending_false_changes_nothing_on_an_index_without_pending_writes() {
     let routed = route_query(&query).expect("the graph-only query must route");
 
     assert!(routed.include_pending);
+}
+
+/// The refusal follows the index the similarity's metric selects: a deferred
+/// cosine index beside a synchronous dot one refuses an unrouted graph-only
+/// cosine query, and one naming no metric, but not a dot query, whose index
+/// keeps nothing pending.
+#[test]
+fn an_unrouted_graph_only_query_is_refused_by_the_index_of_its_metric() {
+    let indexes = [
+        index(5, DistanceMetric::Cosine, VectorIndexMaintenance::Deferred),
+        index(6, DistanceMetric::Dot, VectorIndexMaintenance::Sync),
+    ];
+    let refused = |metric: &str| {
+        let query = hybrid_query(None, BM25_ALIAS, 20).replace(
+            "SIMILARITY(embedding: {",
+            &format!("SIMILARITY(embedding: {{includePending: false, {metric}"),
+        );
+        refuse_unrouted_graph_only(&parse(&query), &indexes, false).is_err()
+    };
+
+    assert!(refused("metric: COSINE, "));
+    assert!(refused(""));
+    assert!(!refused("metric: DOT, "));
 }
 
 #[test]
