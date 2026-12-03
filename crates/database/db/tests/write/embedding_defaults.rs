@@ -1,8 +1,8 @@
 //! Embedding defaults are resolved when a document is written, never stored:
 //! the same SDL is the same collection version whatever a node's defaults,
 //! each node embeds with its own, a reopened node with different defaults
-//! embeds with the new ones, and a patch of a collection's defaults reaches
-//! every field that does not name a setting itself.
+//! embeds with the new ones, and a patch may test a collection's defaults
+//! but not change them.
 
 use std::sync::Arc;
 
@@ -116,6 +116,50 @@ fn a_reopened_node_embeds_with_its_new_defaults() {
         );
         write(&after, "second").await;
         assert_eq!(models.try_recv().as_deref(), Some("model-b"));
+    })
+    .unwrap()
+}
+
+const WITH_DEFAULTS: &str = r#"type Texts @embedding(provider: "openai", model: "coll-model", url: "http://localhost:1/v1") {
+    text: String
+    vector: [Float32!] @embedding(fields: ["text"])
+}"#;
+
+async fn with_defaults() -> DB<RegolithStore> {
+    let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+    db.add_collection(&defra_core::RequestContext::ambient(), WITH_DEFAULTS)
+        .await
+        .unwrap();
+    db
+}
+
+/// A `test` operation reads the defaults and writes nothing, so it is a
+/// precondition like any other.
+#[test]
+fn a_test_of_the_collections_defaults_is_a_precondition() {
+    workers::block_on(async {
+        let db = with_defaults().await;
+        let context = defra_core::RequestContext::ambient();
+        let patch = |model: &str| {
+            json!([
+                { "op": "test", "path": "/Texts/VectorEmbeddingDefaults/Model", "value": model },
+                { "op": "add", "path": "/Texts/Fields/-", "value": { "Name": "note", "Kind": "String" } },
+            ])
+            .to_string()
+        };
+
+        let error = db
+            .patch_collection(&context, &patch("other-model"), None)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("test failed"), "{error}");
+        let fields = |db: &DB<RegolithStore>| db.get_collection("Texts").unwrap().unwrap().schema().fields.len();
+        let before = fields(&db);
+
+        db.patch_collection(&context, &patch("coll-model"), None)
+            .await
+            .expect("a matching test lets the patch apply");
+        assert_eq!(fields(&db), before + 1);
     })
     .unwrap()
 }

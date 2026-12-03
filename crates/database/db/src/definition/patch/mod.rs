@@ -107,7 +107,7 @@ where
         let mut patched = versions.clone();
         let mut ops = Vec::with_capacity(raw.len());
         for raw_op in &raw {
-            if names_embedding_defaults(&with_leading_slashes(raw_op)) {
+            if writes_embedding_defaults(&with_leading_slashes(raw_op)) {
                 return Err(Error::InvalidPatch(
                     EMBEDDING_DEFAULTS_IMMUTABLE.to_string(),
                 ));
@@ -540,11 +540,14 @@ fn without_substituted_ids(error: Error, raw: &[Value], ops: &[Value]) -> Error 
 const EMBEDDING_DEFAULTS_IMMUTABLE: &str =
     "a collection's VectorEmbeddingDefaults can't be patched";
 
-/// Whether `op` writes under `/<Collection>/VectorEmbeddingDefaults`.
-fn names_embedding_defaults(op: &Value) -> bool {
-    op.get("path")
-        .and_then(Value::as_str)
-        .is_some_and(|path| path.split('/').nth(2) == Some("VectorEmbeddingDefaults"))
+/// Whether `op` writes under `/<Collection>/VectorEmbeddingDefaults`. A
+/// `test` there only reads, so it stays a valid precondition.
+fn writes_embedding_defaults(op: &Value) -> bool {
+    op.get("op").and_then(Value::as_str) != Some("test")
+        && op
+            .get("path")
+            .and_then(Value::as_str)
+            .is_some_and(|path| path.split('/').nth(2) == Some("VectorEmbeddingDefaults"))
 }
 
 fn with_leading_slashes(op: &Value) -> Value {

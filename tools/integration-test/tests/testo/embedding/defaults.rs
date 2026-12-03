@@ -255,6 +255,60 @@ fn a_patch_of_the_collections_defaults_is_refused() {
     test.execute();
 }
 
+const ARTICLE_WITH_DEFAULTS: &str = r#"
+    type Article @embedding(provider: "openai", model: "text-embedding-3-small", url: "https://api.openai.com/v1") {
+        title: String
+        title_v: [Float32!] @embedding(fields: ["title"])
+    }
+"#;
+
+/// A `test` operation on the defaults writes nothing: one that matches lets
+/// the rest of the patch apply, and one that does not fails as any other.
+#[test]
+#[mantra_macros::req_test("defra.embedding.defaults.collection")]
+fn a_test_of_the_collections_defaults_is_a_precondition() {
+    let patch = |model: &str| {
+        format!(
+            r#"[
+                {{ "op": "test", "path": "/Article/VectorEmbeddingDefaults/Model", "value": "{model}" }},
+                {{ "op": "add", "path": "/Article/Fields/-", "value": {{ "Name": "note", "Kind": "String" }} }}
+            ]"#
+        )
+    };
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        actions: vec![
+            AddCollection {
+                sdl: ARTICLE_WITH_DEFAULTS.into(),
+                ..Default::default()
+            }
+            .into(),
+            PatchCollection {
+                patch: patch("nomic-embed-text").into(),
+                expected_error: Some("test failed".into()),
+                ..Default::default()
+            }
+            .into(),
+            PatchCollection {
+                patch: patch("text-embedding-3-small").into(),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request:
+                    r#"mutation { add_Article(input: {title: "Rivers", note: "n"}) { note } }"#
+                        .into(),
+                expected_data: json!({ "add_Article": [{ "note": "n" }] }),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
 /// A collection's own settings beat the node's: the node's model would give
 /// 768 dimensions, the collection's gives 1536.
 #[test]
