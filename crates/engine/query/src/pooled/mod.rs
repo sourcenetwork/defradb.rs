@@ -243,8 +243,9 @@ impl QueryExecutor for PooledExecutor {
         &self,
         context: &RequestContext,
         sdl: &str,
+        if_exists: schema::IfExists,
     ) -> std::result::Result<Vec<schema::CollectionVersion>, TransactionError> {
-        self.inner.add_collection_as(context, sdl).await
+        self.inner.add_collection_as(context, sdl, if_exists).await
     }
 
     async fn get_collections_as(

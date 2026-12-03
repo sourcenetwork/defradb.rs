@@ -1,149 +1,77 @@
-//! Deferred maintenance for a vector index.
+//! The deferred maintenance half of [`VectorIndex`]: its pending writes, and
+//! applying them (`crate::index::vector::pending`).
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use storage::corekv::{MaybeSend, Reader, Writer};
 
 use super::{VectorIndex, LIVE_EPOCH};
-use crate::index::error::{Error, Result};
+use crate::index::error::Result;
 use crate::index::vector::engine::ann::VectorIndexEngine;
 use crate::index::vector::pending::{self, Backlog, Backlogs, PendingEntry, PendingOp};
 use crate::index::vector::store::{KvNodeStore, NodeId};
 
-pub(super) enum PendingWrite {
-    Defer,
-    Inline { existing: bool },
-    Reject { pending: u64, limit: u64 },
-}
-
 impl VectorIndex {
+    /// Lets a deferred index defer its writes, counting them in `backlogs`.
+    /// Any other index is unchanged.
     pub fn defer_through(&mut self, backlogs: &Backlogs) {
         if self.is_deferred() {
             self.backlog = Some(backlogs.get(self.collection_short_id, self.desc.id));
         }
     }
 
+    /// Whether the index is declared `maintenance: DEFERRED`.
     pub fn is_deferred(&self) -> bool {
         self.vector.maintenance.is_deferred()
     }
 
+    /// This node's count of the index's pending writes, when it defers them.
     pub fn backlog(&self) -> Option<&Arc<Backlog>> {
         self.backlog.as_ref()
     }
 
-    pub fn owed(&self) -> &Arc<std::sync::atomic::AtomicU64> {
+    /// The pending writes made in this attempt; the counter stays shared, so
+    /// a commit callback reads the final number.
+    pub fn owed(&self) -> &Arc<AtomicU64> {
         &self.owed
     }
 
-    pub fn superseded(&self) -> &Arc<std::sync::atomic::AtomicU64> {
-        &self.superseded
-    }
-
-    pub(super) async fn pending_write<T>(&self, txn: &mut T, id: NodeId) -> Result<PendingWrite>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
-        if !self.is_deferred() {
-            return Ok(PendingWrite::Inline { existing: false });
-        }
-        let existing = pending::get_pending(&self.store(txn), id).await?.is_some();
-        let Some(backlog) = self.backlog.as_ref() else {
-            return Ok(PendingWrite::Inline { existing });
-        };
-        let Some(config) = self.vector.deferred else {
-            let _ = self.count_backlog(txn, backlog).await?;
-            self.reserve_new(backlog, existing);
-            return Ok(PendingWrite::Defer);
-        };
-        if config.is_no_limit() {
-            let _ = self.count_backlog(txn, backlog).await?;
-            self.reserve_new(backlog, existing);
-            return Ok(PendingWrite::Defer);
-        }
-        if config.updates_inline() {
-            let _ = self.count_backlog(txn, backlog).await?;
-            return Ok(PendingWrite::Inline { existing });
-        }
-        let limit = config.limit().ok_or_else(|| {
-            Error::Other(format!(
-                "vector index '{}' has an invalid deferred pending limit",
-                self.desc.name
-            ))
-        })?;
-        let pending = self.count_backlog(txn, backlog).await?;
-        if existing {
-            return Ok(PendingWrite::Defer);
-        }
-        if pending >= limit {
-            return Ok(PendingWrite::Reject { pending, limit });
-        }
-        if !backlog.try_reserve(limit) {
-            return Ok(PendingWrite::Reject {
-                pending: backlog.pending(),
-                limit,
-            });
-        }
-        self.owed.fetch_add(1, Ordering::Relaxed);
-        Ok(PendingWrite::Defer)
-    }
-
-    fn reserve_new(&self, backlog: &Arc<Backlog>, existing: bool) {
-        if !existing {
-            backlog.reserve(1);
-            self.owed.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
-    async fn count_backlog<T>(&self, txn: &mut T, backlog: &Arc<Backlog>) -> Result<u64>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
-        match backlog.first_count() {
-            pending::FirstCountClaim::Claimed(first_count) => {
-                let stored = pending::count_pending(&self.store(txn)).await?;
-                backlog.observe_stored(stored);
-                first_count.complete();
-                Ok(backlog.pending())
-            }
-            pending::FirstCountClaim::Initializing => {
-                let stored = pending::count_pending(&self.store(txn)).await?;
-                backlog.observe_stored(stored);
-                Ok(backlog.pending())
-            }
-            pending::FirstCountClaim::Ready => Ok(backlog.pending()),
-        }
+    /// Whether this write goes to the pending set: a deferred index with a
+    /// drain behind it, not yet holding [`pending::PENDING_LIMIT`] writes.
+    pub(super) fn defers_now(&self) -> bool {
+        self.backlog
+            .as_ref()
+            .is_some_and(|backlog| !backlog.over_limit())
     }
 
     pub(super) fn store<'txn, T>(&self, txn: &'txn mut T) -> KvNodeStore<'txn, T> {
         KvNodeStore::new(txn, self.collection_short_id, self.desc.id, LIVE_EPOCH)
     }
 
+    /// Records a pending write of `entry`'s node.
     pub(super) async fn defer<T>(&self, txn: &mut T, entry: PendingEntry) -> Result<()>
     where
         T: Reader + Writer + MaybeSend,
     {
         pending::put_pending(&mut self.store(txn), &entry).await?;
+        self.owed.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
-    pub(super) async fn supersede_pending<T>(
-        &self,
-        txn: &mut T,
-        id: NodeId,
-        existing: bool,
-    ) -> Result<()>
+    /// An inline write to a deferred index supersedes any pending write of
+    /// the node, which the drain would otherwise apply over it later.
+    pub(super) async fn supersede_pending<T>(&self, txn: &mut T, id: NodeId) -> Result<()>
     where
         T: Reader + Writer + MaybeSend,
     {
-        if !existing {
+        if !self.is_deferred() {
             return Ok(());
         }
-        pending::delete_pending(&mut self.store(txn), id).await?;
-        self.superseded.fetch_add(1, Ordering::Relaxed);
-        Ok(())
+        pending::delete_pending(&mut self.store(txn), id).await
     }
 
+    /// Every pending write of a deferred index, read on the caller's snapshot.
     pub(super) async fn pending_entries<T>(&self, txn: &mut T) -> Result<Vec<PendingEntry>>
     where
         T: Reader + Writer + MaybeSend,
@@ -154,6 +82,10 @@ impl VectorIndex {
         pending::list_pending(&self.store(txn), usize::MAX).await
     }
 
+    /// Applies the planned nodes' pending writes and deletes them, returning
+    /// how many there were. Each entry is read so that a write replacing it
+    /// before this transaction commits fails the commit: an entry is never
+    /// deleted unapplied. A planned node with no entry left is skipped.
     pub async fn apply_planned<T>(&self, txn: &mut T, planned: &[NodeId]) -> Result<usize>
     where
         T: Reader + Writer + MaybeSend,
@@ -175,6 +107,8 @@ impl VectorIndex {
         Ok(entries.len())
     }
 
+    /// Applies pending writes to the graph on `txn`, as their writes would
+    /// have in sync mode, then lets the engine train or build if due.
     pub async fn apply_pending<T>(&self, txn: &mut T, entries: &[PendingEntry]) -> Result<()>
     where
         T: Reader + Writer + MaybeSend,
@@ -194,6 +128,8 @@ impl VectorIndex {
         Ok(())
     }
 
+    /// Applies every pending write of a deferred index, read as a drain
+    /// reads them. Nothing for any other index.
     pub(super) async fn apply_all_pending<T>(&self, txn: &mut T) -> Result<usize>
     where
         T: Reader + Writer + MaybeSend,

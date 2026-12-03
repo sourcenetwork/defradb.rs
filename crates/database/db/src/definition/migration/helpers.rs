@@ -295,7 +295,7 @@ pub(crate) async fn cache_migrated_document_with_indexes(
     systemstore: &NamespaceView,
     collection: &Collection,
     doc: &Document,
-    drains: Option<&crate::index::deferred::DrainRequests>,
+    drains: Option<&crate::owed::Requests>,
 ) -> Result<bool> {
     let Some(doc_id) = doc.id() else {
         return Ok(false);

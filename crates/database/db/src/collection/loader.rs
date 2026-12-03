@@ -41,6 +41,7 @@ pub(crate) fn same_schema_except_indexes(
         downsample_time_field: left_downsample_time_field,
         downsample_retention: left_downsample_retention,
         downsample_source: left_downsample_source,
+        retention_max_depth: left_retention_max_depth,
         is_branchable: left_is_branchable,
         is_embedded_only: left_is_embedded_only,
         is_placeholder: left_is_placeholder,
@@ -69,6 +70,7 @@ pub(crate) fn same_schema_except_indexes(
         downsample_time_field: right_downsample_time_field,
         downsample_retention: right_downsample_retention,
         downsample_source: right_downsample_source,
+        retention_max_depth: right_retention_max_depth,
         is_branchable: right_is_branchable,
         is_embedded_only: right_is_embedded_only,
         is_placeholder: right_is_placeholder,
@@ -96,6 +98,7 @@ pub(crate) fn same_schema_except_indexes(
         && left_downsample_time_field == right_downsample_time_field
         && left_downsample_retention == right_downsample_retention
         && left_downsample_source == right_downsample_source
+        && left_retention_max_depth == right_retention_max_depth
         && left_is_branchable == right_is_branchable
         && left_is_embedded_only == right_is_embedded_only
         && left_is_placeholder == right_is_placeholder
@@ -181,6 +184,17 @@ async fn load_collection_from_systemstore_impl(
         );
         query::error::QueryError::execution(format!("storage error: {}", e))
     })? {
+        Some(data) if data.starts_with(b"{") => {
+            let mut schema = serde_json::from_slice(&data)
+                .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+            populate_collection_root_id(systemstore, &mut schema)
+                .await
+                .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+            return Collection::load_index_actions(schema, systemstore)
+                .await
+                .map(Some)
+                .map_err(|error| query::error::QueryError::execution(error.to_string()));
+        }
         Some(data) => String::from_utf8(data.into()).map_err(|e| {
             error!(
                 error = ?e,
@@ -324,20 +338,34 @@ pub async fn get_collection_with_lazy_load<S: Store + 'static>(
             collection_name, e
         ))
     })?;
-    if let Some(collection) = txn.cached_collection(collection_name) {
-        return Ok((collection, datastore, systemstore));
-    }
+    let collection = query_collection(txn, &systemstore, collection_name)
+        .await?
+        .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
+    Ok((collection, datastore, systemstore))
+}
 
+pub(crate) async fn query_collection<S>(
+    txn: &DbTxn<S>,
+    systemstore: &NamespaceView,
+    collection_name: &str,
+) -> query::error::Result<Option<Collection>>
+where
+    S: Store + 'static,
+{
+    if let Some(collection) = txn.cached_collection(collection_name) {
+        return Ok(Some(collection));
+    }
     // Cache miss: load from SystemStore. A definition byte-equal to the
     // database's committed handle reuses that handle's decoded schema and
     // part-ID map instead of parsing them again.
     let shared = txn.shared_collection(collection_name);
     let collection =
-        load_collection_from_systemstore_impl(&systemstore, collection_name, shared.as_ref())
-            .await?
-            .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
-    txn.cache_collection(collection.clone());
-    Ok((collection, datastore, systemstore))
+        load_collection_from_systemstore_impl(systemstore, collection_name, shared.as_ref())
+            .await?;
+    if let Some(collection) = &collection {
+        txn.cache_collection(collection.clone());
+    }
+    Ok(collection)
 }
 
 /// Get a collection by name with lazy loading and create an IndexManager.
@@ -371,7 +399,7 @@ pub async fn get_collection_with_index_manager<S: Store + 'static>(
         ))
     })?
     .with_vector_caches(txn.vector_codes())
-    .with_drains(txn.deferred_drains());
+    .with_drains(txn.owed_requests());
 
     Ok((collection, datastore, systemstore, index_manager))
 }

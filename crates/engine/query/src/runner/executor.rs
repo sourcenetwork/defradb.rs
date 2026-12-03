@@ -10,7 +10,7 @@ use acp::nac::NodePermission;
 use defra_core::RequestContext;
 use identity::Did;
 
-use crate::error::{Result, TransactionError};
+use crate::error::{QueryError, Result, TransactionError};
 use crate::executor::{GqlWarning, QueryExecutor, QueryRequest, QueryResponse, QueryResponseError};
 use crate::query_parse::{validate_operation, ParsedOperation};
 use crate::txn::{TransactionHandle, TransactionRegistry};
@@ -40,16 +40,26 @@ async fn within_deadline_on<F: Future>(
         return workers::timeout_on(deadline_pool, limit, future)
             .await
             .map_err(|error| match error {
-                workers::Error::TimedOut => format!(
-                    "query execution timed out after {} seconds",
-                    limit.as_secs()
-                ),
+                workers::Error::TimedOut => timed_out(limit),
                 error => format!("the query's deadline could not be kept: {error}"),
             });
     }
     #[cfg(target_arch = "wasm32")]
     let _ = (limit, deadline_pool);
     Ok(future.await)
+}
+
+/// Names every place the limit is set, since the runner cannot tell which
+/// surface configured it.
+#[cfg(not(target_arch = "wasm32"))]
+fn timed_out(limit: std::time::Duration) -> String {
+    let seconds = limit.as_secs();
+    let unit = if seconds == 1 { "second" } else { "seconds" };
+    format!(
+        "query execution timed out after {seconds} {unit}; raise or turn off the node's query \
+         timeout: api.query_timeout in its config, with_query_timeout on its NodeBuilder, or \
+         query_timeout_secs in its C options"
+    )
 }
 
 /// [`within_deadline`] for a query's own result.
@@ -158,12 +168,27 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         // Inputs are fetched as the identity acting in the request, the one
         // its attempts act as.
         let runner = self.for_query(request);
-        let runner = runner.for_caller(runner.resolve_identity(request.identity.clone()).as_ref());
         let Some(prepared) = prepared else {
             return Err(crate::error::QueryError::execution(
                 "retry input has no request preparation capsule",
             ));
         };
+        // An attempt decided the other DAC bypass than the write's documents
+        // were chosen under: they are chosen again under the attempt's.
+        if let Some(bypassed) = crate::prepared::PreparedDacBypass::decided(input) {
+            let again = await_with_timeout(
+                runner.prepare_mutations_again(request, &prepared, bypassed),
+                self.deadline(),
+                self.deadline_pool.as_ref(),
+            )
+            .await?;
+            return again.map(Some).ok_or_else(|| {
+                crate::error::QueryError::permission_denied(
+                    "node access control refused the write while its documents were chosen again",
+                )
+            });
+        }
+        let runner = runner.for_caller(runner.resolve_identity(request.identity.clone()).as_ref());
         prepared
             .inputs
             .answer_wave(input, |wave| runner.resolve_wave(&prepared.inputs, wave))
@@ -304,8 +329,11 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         &self,
         context: &RequestContext,
         sdl: &str,
+        if_exists: schema::IfExists,
     ) -> std::result::Result<Vec<schema::CollectionVersion>, TransactionError> {
-        self.registry.add_collection_as(context, sdl).await
+        self.registry
+            .add_collection_as(context, sdl, if_exists)
+            .await
     }
 
     async fn get_collections_as(
@@ -584,33 +612,23 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             .as_ref()
             .and_then(|prepared| prepared.parsed.as_deref())
         {
-            Some(parsed) => parsed.clone(),
-            None => match request.operation(variables.as_ref(), self.query_limits) {
-                Ok(p) => p,
-                Err(e) => {
-                    // A request that does not parse is invalid, whatever the error.
-                    return QueryResponse::error(
-                        QueryResponseError::new(e.to_string()).with_invalid_request(true),
-                    );
-                }
-            },
+            Some(parsed) => Ok(parsed.clone()),
+            None if prepared.is_none() => {
+                await_with_timeout(
+                    self.checked_operation(&request, variables.as_ref()),
+                    self.deadline(),
+                    self.deadline_pool.as_ref(),
+                )
+                .await
+            }
+            None => request.operation(variables.as_ref(), self.query_limits),
+        };
+        let parsed = match parsed {
+            Ok(parsed) => parsed,
+            Err(error) => return QueryResponse::error(QueryResponseError::from_query_error(error)),
         };
 
         if matches!(&parsed, ParsedOperation::Query { .. }) {
-            let graphql_text = request.parsed.is_none();
-            if let Err(error) = validate_operation(
-                &parsed,
-                self.effective_provider().as_ref(),
-                graphql_text,
-                request.checks_filter_shapes(),
-            )
-            .await
-            {
-                return QueryResponse::error(
-                    QueryResponseError::new(error.to_string())
-                        .with_invalid_request(error.is_invalid_request()),
-                );
-            }
             // A standalone query reads a snapshot of its own on a worker,
             // which nothing registers. Its first run takes a copy of this
             // parse; a registry that runs none leaves the query to the path
@@ -638,20 +656,17 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
 
         // Validate that all referenced collections exist before execution
         let graphql_text = request.parsed.is_none();
-        if !matches!(&parsed, ParsedOperation::Query { .. }) {
-            if let Err(e) = validate_operation(
-                &parsed,
-                self.effective_provider().as_ref(),
-                graphql_text,
-                request.checks_filter_shapes(),
-            )
-            .await
-            {
-                return QueryResponse::error(
-                    QueryResponseError::new(e.to_string())
-                        .with_invalid_request(e.is_invalid_request()),
-                );
-            }
+        if let Err(e) = validate_operation(
+            &parsed,
+            self.effective_provider().as_ref(),
+            graphql_text,
+            request.checks_filter_shapes(),
+        )
+        .await
+        {
+            return QueryResponse::error(
+                QueryResponseError::new(e.to_string()).with_invalid_request(e.is_invalid_request()),
+            );
         }
 
         // NAC check uses the raw request identity (not default fallback).
@@ -706,10 +721,34 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                     mutations, explain, ..
                 } => {
                     if let Some(explain_type) = explain {
-                        // Return mutation plan instead of executing
-                        runner
-                            .explain_mutation_with_identity(&request.query, identity, explain_type)
-                            .await
+                        if explain_type == crate::query_parse::ExplainType::Execute {
+                            match runner
+                                .execute_mutations_explain(
+                                    &mutations,
+                                    prepared.as_deref(),
+                                    identity.clone(),
+                                )
+                                .await
+                            {
+                                Ok(explain) => Ok(explain),
+                                Err(QueryError::NeedsInput(input)) => {
+                                    Err(QueryError::NeedsInput(input))
+                                }
+                                Err(error) => Ok(Self::mutation_explain_value(
+                                    Vec::new(),
+                                    vec![error.to_string()],
+                                )),
+                            }
+                        } else {
+                            // Return mutation plan instead of executing
+                            runner
+                                .explain_mutation_with_identity(
+                                    &request.query,
+                                    identity,
+                                    explain_type,
+                                )
+                                .await
+                        }
                     } else {
                         // Use pre-parsed mutations to avoid redundant re-parsing
                         match runner.mutator.as_ref() {
@@ -880,11 +919,15 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             .map_err(|_| {
                 crate::error::QueryError::execution("invalid identity in write validation request")
             })?;
+        let truncate_filter = request.truncate_filter.map(|(conditions, max_depth)| {
+            crate::mapper::Filter::from_conditions_with_max_depth(conditions, max_depth)
+        });
         validator
             .validate_write(&crate::access_hooks::WriteRequest {
                 identity: identity.as_ref(),
                 collection: &request.collection,
                 kind,
+                truncate_filter: truncate_filter.as_ref(),
                 doc_ids: &request.doc_ids,
                 create_input: &request.create_input,
                 update_input: &request.update_input,

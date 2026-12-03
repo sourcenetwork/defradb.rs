@@ -118,3 +118,53 @@ theorem ungated_moves_an_ungoverned_identity :
   decide
 
 end PolicyBindingIdentity
+
+/-!
+Resolving an existing collection's effective policy.
+
+A policy binding creates a new active version, but retained document blocks
+still name the policy-less version that created them. Serving and verification
+therefore take the active version's policy when it is present. If no active
+policy is known, an older policy still governs the lineage, so missing newer
+metadata never turns a protected collection public.
+
+Rust owner: `DB::effective_policy_for_version` in
+`crates/database/db/src/collection/ops/lookup.rs`.
+-/
+namespace EffectivePolicyBinding
+
+/-- A collection version as policy resolution sees it. -/
+structure Version where
+  -- The version's policy reference, when it has one.
+  policy : Option String
+  deriving DecidableEq, Repr
+
+/-- The policy that governs an old version through the active version. -/
+def effectivePolicy (active old : Version) : Option String :=
+  -- Prefer the active binding; otherwise retain any policy the old record had.
+  match active.policy with
+  | some policy => some policy
+  | none => old.policy
+
+/-- A bound active version wins over a policy-less old version. -/
+theorem bound_active_wins (active old : Version) (policy : String)
+    (h : active.policy = some policy) :
+    effectivePolicy active old = some policy := by
+  -- The active binding is the first branch of policy resolution.
+  simp [effectivePolicy, h]
+
+/-- With no active policy, an older policy still governs the lineage. -/
+theorem old_policy_survives_missing_active (active old : Version) (policy : String)
+    (hactive : active.policy = none) (hold : old.policy = some policy) :
+    effectivePolicy active old = some policy := by
+  -- Policy resolution falls through to the old record only when active is empty.
+  simp [effectivePolicy, hactive, hold]
+
+/-- Missing newer metadata never turns a protected old version public. -/
+theorem protection_never_downgrades (active old : Version) (policy : String)
+    (hold : old.policy = some policy) :
+    (effectivePolicy active old).isSome := by
+  -- An old binding remains present in either branch of policy resolution.
+  cases hactive : active.policy <;> simp [effectivePolicy, hactive, hold]
+
+end EffectivePolicyBinding

@@ -4,6 +4,48 @@ use super::*;
 use storage::corekv::OnCommit;
 
 impl<S: Store + 'static> DbTransactionRegistry<S> {
+    pub(crate) async fn patch_collection_in_txn(
+        &self,
+        context: &RequestContext,
+        txn_id: &str,
+        patch: &str,
+        migration: Option<lens::LensConfig>,
+    ) -> Result<()> {
+        let db = self.db.clone();
+        let request = context.clone();
+        let patch = patch.to_owned();
+        self.in_txn(context, txn_id, move |owned| {
+            Box::pin(async move {
+                let lenses = owned.lens_store();
+                let caches = owned.caches();
+                owned.open_statement()?;
+                let outcome = async {
+                    let txn = owned.alone()?;
+                    let (deleted, stored) = db
+                        .stage_collection_patch(txn, &request, &patch, migration)
+                        .await?;
+                    // A patch can attach a lens to only one new version.
+                    let lens = stored.iter().find_map(|version| version.migration.as_ref());
+                    let registration = lens.map(|lens| (lens.id.clone(), lens.config.clone()));
+                    txn.on_commit(OnCommit::Async(Box::new(move || {
+                        Box::pin(async move { db.finish_collection_patch(&deleted, stored).await })
+                    })))?;
+                    if let Some((id, config)) = registration {
+                        lenses.add_with_id(id, config).await?;
+                    }
+                    Ok(())
+                }
+                .await;
+                owned.close_statement(outcome.is_ok())?;
+                if outcome.is_ok() {
+                    caches.invalidate();
+                }
+                outcome
+            })
+        })
+        .await
+    }
+
     /// [`Self::set_migration_in_txn_as`] for `identity`, or for the identity
     /// acting in [`RequestContext::ambient`] when there is none.
     pub async fn set_migration_in_txn(
@@ -50,6 +92,7 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                     .set_migration_in_txn_with_store(txn, txn_lens_store.clone(), config.clone())
                     .await?;
                 let transform_id = outcome.transform_id.clone();
+                let config = outcome.config;
                 let updated_destination = outcome.updated_destination.clone();
                 let updated_collection = Collection::load_index_actions(
                     updated_destination.clone(),
@@ -120,6 +163,7 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
         context: &RequestContext,
         txn_id: &str,
         sdl: &str,
+        if_exists: schema::IfExists,
     ) -> Result<Vec<schema::CollectionVersion>> {
         let to_error = Error::AddCollection;
         self.db
@@ -134,23 +178,22 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                 let txn = owned.alone()?;
 
                 let existing = db.get_all_collection_versions_with_txn(txn).await?;
-                // A name is the collection its active version in this
-                // transaction names, then the cached one, then any other.
-                let named = |active: bool| {
-                    existing
-                        .iter()
-                        .filter(move |version| version.is_active == active)
-                        .map(|version| (version.name.clone(), version.collection_id.clone()))
+                let known_collections = db.known_beside(&existing);
+                let kept = match if_exists {
+                    schema::IfExists::Refuse => schema::KeptCollections::default(),
+                    schema::IfExists::KeepSame => schema::KeptCollections::of(&existing),
                 };
-                let mut known_collections: rapidhash::RapidHashMap<String, String> =
-                    named(false).collect();
-                known_collections.extend(db.known_collections());
-                known_collections.extend(named(true));
-
                 let collections = db
-                    .prepare_new_collections(&sdl, known_collections)
+                    .prepare_new_collections(&sdl, known_collections, kept)
                     .await
                     .map_err(to_error)?;
+                let mut sorted = crate::collection::ops::add::existing::Sorted::new(
+                    collections,
+                    &existing,
+                    if_exists,
+                )
+                .map_err(to_error)?;
+                let collections = std::mem::take(&mut sorted.create);
                 schema::definition_validation::validate_new_collections_with_existing(
                     &collections,
                     &existing,
@@ -188,7 +231,7 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                     db.collections.publish_many(collections_for_cache);
                 })))?;
 
-                Ok(finalized)
+                Ok(sorted.answer(finalized))
             })
         })
         .await

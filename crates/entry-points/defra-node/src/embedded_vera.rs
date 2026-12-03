@@ -30,7 +30,9 @@ where
         vera_embedded::HostConfig {
             data_dir: config.data_dir.clone(),
             deployment: config.deployment.clone(),
+            device: config.device.clone(),
             listen: config.listen,
+            dialable: config.dialable,
             start_deadline: config.start_deadline,
             stop_deadline: config.stop_deadline,
         },

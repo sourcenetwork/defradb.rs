@@ -11,6 +11,9 @@ pub mod format;
 mod head_sets;
 pub mod helpers;
 mod lenses;
+mod prepared_path;
+#[cfg(test)]
+mod prepared_path_tests;
 mod reindex;
 mod set;
 mod shortid;
@@ -22,7 +25,9 @@ use crate::error::Result;
 use crate::DB;
 
 pub use reindex::ReindexReport;
-pub(crate) use reindex::{owe_reindex, owed_failure, owed_status, reindex_owed};
+pub(crate) use reindex::{
+    owe_reindex, owed_failure, owed_status, reindex_owed, ReindexBackoff, Settlements,
+};
 
 impl<S: Store> DB<S> {
     /// Run the ordered database-open migration pipeline.

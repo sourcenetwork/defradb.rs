@@ -6,9 +6,8 @@ use std::sync::Arc;
 use datastore::NamespaceView;
 use document::NormalValue;
 use lens::TransformStore;
-use rapidhash::{HashSetExt, RapidHashSet};
 use schema::IndexDescription;
-use storage::corekv::{IterOptions, MaybeSend, Reader};
+use storage::corekv::{MaybeSend, Reader};
 use storage::index::{Bound, ExactMatchIterator, IndexOverlay, OverlayReader, RangeIterator};
 use storage::keys::{index_pending_log, index_position_key, IndexDataStoreKey};
 
@@ -84,27 +83,11 @@ impl IndexManager {
     /// transaction appended, which have no position yet.
     async fn owed(&self, datastore: &NamespaceView, index: &IndexDescription) -> Result<Vec<u64>> {
         let log = index_pending_log(self.collection_short_id, index.id);
-        let mut owed = RapidHashSet::new();
-        let mut iter = datastore
-            .iterator(IterOptions::default().with_prefix(log.entry_prefix().to_vec()))
-            .await
-            .map_err(Error::Storage)?;
-        while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
-            owed.insert(doc_short_id(&pair.value)?);
-        }
-        iter.close().await.map_err(Error::Storage)?;
-        for entry in datastore.appended(&log).await.map_err(Error::Storage)? {
-            owed.insert(doc_short_id(&entry)?);
-        }
-        Ok(owed.into_iter().collect())
+        Ok(crate::owed::waiting(datastore, &log)
+            .await?
+            .into_iter()
+            .collect())
     }
-}
-
-fn doc_short_id(entry: &[u8]) -> Result<u64> {
-    entry
-        .try_into()
-        .map(u64::from_be_bytes)
-        .map_err(|_| Error::Other("deferred index log entry is not a document short id".into()))
 }
 
 impl IndexRead<'_> {

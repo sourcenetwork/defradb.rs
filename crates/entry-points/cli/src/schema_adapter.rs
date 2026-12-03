@@ -49,8 +49,11 @@ impl<S: Store + 'static> SchemaAdapter<S> {
     async fn add_collection_inner(
         &self,
         sdl: &str,
+        if_exists: schema::IfExists,
     ) -> Result<Vec<CollectionVersion>, db::AddCollectionError> {
-        self.database.add_collection(&self.context(), sdl).await
+        self.database
+            .add_collection_with(&self.context(), sdl, if_exists)
+            .await
     }
 }
 
@@ -63,8 +66,12 @@ impl<S: Store + 'static> CollectionOperations for SchemaAdapter<S> {
         }))
     }
 
-    async fn add_collection(&self, sdl: &str) -> Result<Vec<CollectionVersion>, CollectionRefusal> {
-        Ok(self.add_collection_inner(sdl).await?)
+    async fn add_collection(
+        &self,
+        sdl: &str,
+        if_exists: schema::IfExists,
+    ) -> Result<Vec<CollectionVersion>, CollectionRefusal> {
+        Ok(self.add_collection_inner(sdl, if_exists).await?)
     }
 }
 
@@ -72,7 +79,7 @@ impl<S: Store + 'static> CollectionOperations for SchemaAdapter<S> {
 #[async_trait]
 impl<S: Store + 'static> pg_compat::SchemaManager for SchemaAdapter<S> {
     async fn add_collection(&self, sdl: &str) -> Result<(), String> {
-        self.add_collection_inner(sdl)
+        self.add_collection_inner(sdl, schema::IfExists::Refuse)
             .await
             .map_err(|e| e.to_string())?;
         Ok(())

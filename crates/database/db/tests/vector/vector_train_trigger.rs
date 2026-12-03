@@ -52,8 +52,7 @@ fn ivfpq_vector_description() -> VectorIndexDescription {
         ivfflat: None,
         ssg: None,
         diskann: None,
-        maintenance: schema::VectorIndexMaintenance::Sync,
-        deferred: None,
+        maintenance: Default::default(),
     }
 }
 
@@ -67,8 +66,7 @@ fn hnsw_vector_description() -> VectorIndexDescription {
         ivfflat: None,
         ssg: None,
         diskann: None,
-        maintenance: schema::VectorIndexMaintenance::Sync,
-        deferred: None,
+        maintenance: Default::default(),
     }
 }
 

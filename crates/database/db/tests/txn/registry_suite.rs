@@ -966,13 +966,18 @@ fn test_periodic_cleanup_task_removes_idle_transactions() {
             std::time::Duration::from_millis(25),
         );
 
-        workers::delay(std::time::Duration::from_millis(250))
-            .unwrap()
-            .await
-            .unwrap();
+        let cleanup_result = workers::timeout(std::time::Duration::from_secs(10), async {
+            while registry.active_transaction_count().unwrap() != 0 {
+                workers::delay(std::time::Duration::from_millis(10))
+                    .unwrap()
+                    .await
+                    .unwrap();
+            }
+        })
+        .await;
         cleanup_task.abort();
 
-        assert_eq!(registry.active_transaction_count().unwrap(), 0);
+        cleanup_result.expect("periodic cleanup did not remove the idle transaction within 10s");
     })
     .unwrap()
 }

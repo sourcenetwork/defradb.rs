@@ -1,15 +1,26 @@
-//! Per-index pending-write counts for deferred vector indexes.
+//! How many pending writes each deferred vector index holds, as this node
+//! counts them.
+//!
+//! The count only decides whether a write defers or updates the graph itself,
+//! and both are correct, so it is kept in memory and may run high: a write
+//! that replaces a pending entry counts again until the next drain that
+//! empties the set. It starts from the stored count when a node opens.
 
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
+use kovan_map::HopscotchMap;
 use rapidhash::fast::RandomState;
-use regolith::sync::HopscotchMap;
 
+/// Pending writes an index holds before writes update the graph themselves
+/// again, Go's `vectorMaintenancePendingLimit`. It bounds the set every search
+/// scores; a writer faster than the drain slows to the inline cost instead.
+pub const PENDING_LIMIT: u64 = 1000;
+
+/// One deferred index's count.
 #[derive(Debug, Default)]
 pub struct Backlog {
-    stored: AtomicU64,
-    reserved: AtomicU64,
+    pending: AtomicU64,
     count_state: AtomicU8,
 }
 
@@ -17,11 +28,13 @@ const COUNT_UNSTARTED: u8 = 0;
 const COUNTING: u8 = 1;
 const COUNTED: u8 = 2;
 
+/// The exclusive right to add the stored count to a [`Backlog`].
 pub(crate) struct FirstCount<'a> {
     backlog: &'a Backlog,
     complete: bool,
 }
 
+/// What a drain found when asking who should add the stored count.
 pub(crate) enum FirstCountClaim<'a> {
     Claimed(FirstCount<'a>),
     Initializing,
@@ -29,6 +42,7 @@ pub(crate) enum FirstCountClaim<'a> {
 }
 
 impl FirstCount<'_> {
+    /// Keeps the stored count from being added again.
     pub(crate) fn complete(mut self) {
         self.complete = true;
         self.backlog.count_state.store(COUNTED, Ordering::Release);
@@ -47,69 +61,29 @@ impl Drop for FirstCount<'_> {
 
 impl Backlog {
     pub fn pending(&self) -> u64 {
-        self.stored
-            .load(Ordering::Relaxed)
-            .saturating_add(self.reserved.load(Ordering::Relaxed))
+        self.pending.load(Ordering::Relaxed)
     }
 
-    pub(crate) fn add_stored(&self, writes: u64) {
-        self.stored.fetch_add(writes, Ordering::Relaxed);
+    /// Whether a write should update the graph itself rather than defer.
+    pub fn over_limit(&self) -> bool {
+        self.pending() >= PENDING_LIMIT
     }
 
-    pub(crate) fn observe_stored(&self, stored: u64) {
-        self.stored.fetch_max(stored, Ordering::Relaxed);
+    pub fn add(&self, writes: u64) {
+        self.pending.fetch_add(writes, Ordering::Relaxed);
     }
 
-    pub(crate) fn reserve(&self, writes: u64) {
-        self.reserved.fetch_add(writes, Ordering::Relaxed);
-    }
-
-    pub(crate) fn try_reserve(&self, limit: u64) -> bool {
-        loop {
-            let reserved = self.reserved.load(Ordering::Relaxed);
-            if self.stored.load(Ordering::Relaxed).saturating_add(reserved) >= limit {
-                return false;
-            }
-            if self
-                .reserved
-                .compare_exchange_weak(
-                    reserved,
-                    reserved.saturating_add(1),
-                    Ordering::Relaxed,
-                    Ordering::Relaxed,
-                )
-                .is_ok()
-            {
-                return true;
-            }
-        }
-    }
-
-    pub(crate) fn commit_reserved(&self, writes: u64) {
-        self.add_stored(writes);
-        self.sub_reserved(writes);
-    }
-
-    pub(crate) fn abort_reserved(&self, writes: u64) {
-        self.sub_reserved(writes);
-    }
-
-    fn sub_reserved(&self, writes: u64) {
+    /// Never below zero: a count that ran high is cut, not wrapped.
+    pub fn sub(&self, writes: u64) {
         let _ = self
-            .reserved
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |reserved| {
-                Some(reserved.saturating_sub(writes))
-            });
-    }
-
-    pub(crate) fn sub(&self, writes: u64) {
-        let _ = self
-            .stored
+            .pending
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |pending| {
                 Some(pending.saturating_sub(writes))
             });
     }
 
+    /// Claims the right to add the stored count once. A failed or cancelled
+    /// scan releases the claim so a later drain can try again.
     pub(crate) fn first_count(&self) -> FirstCountClaim<'_> {
         match self.count_state.compare_exchange(
             COUNT_UNSTARTED,
@@ -127,6 +101,7 @@ impl Backlog {
     }
 }
 
+/// Every deferred index's count on this node.
 pub struct Backlogs {
     by_index: HopscotchMap<(u32, u32), Arc<Backlog>, RandomState>,
 }
@@ -147,6 +122,7 @@ impl Backlogs {
             .unwrap_or_else(|| self.by_index.get_or_insert(key, Arc::default()))
     }
 
+    /// Forgets an index no longer kept deferred, such as a dropped one.
     pub fn forget(&self, collection_short_id: u32, index_id: u32) {
         self.by_index.remove(&(collection_short_id, index_id));
     }
@@ -173,28 +149,5 @@ mod tests {
         };
         first.complete();
         assert!(matches!(backlog.first_count(), FirstCountClaim::Ready));
-    }
-
-    #[test]
-    fn reservations_bound_admission_and_return_on_commit_or_abort() {
-        let backlog = Backlog::default();
-        backlog.observe_stored(3);
-        backlog.observe_stored(3);
-        assert_eq!(backlog.pending(), 3);
-
-        assert!(backlog.try_reserve(4));
-        assert!(!backlog.try_reserve(4));
-        assert_eq!(backlog.pending(), 4);
-
-        backlog.commit_reserved(1);
-        assert_eq!(backlog.pending(), 4);
-        backlog.sub(1);
-        assert_eq!(backlog.pending(), 3);
-
-        assert!(backlog.try_reserve(4));
-        backlog.abort_reserved(1);
-        assert_eq!(backlog.pending(), 3);
-        backlog.sub(2);
-        assert_eq!(backlog.pending(), 1);
     }
 }

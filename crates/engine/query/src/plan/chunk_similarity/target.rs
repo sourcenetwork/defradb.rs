@@ -21,7 +21,7 @@ pub(crate) struct ChunkTarget {
     /// The parent's `@chunk` field the chunks are cut from.
     pub chunked: ChunkedField,
     pub chunks: String,
-    /// The `[_sourceID, hash]` index, when the chunk collection has one.
+    /// The index led by `_sourceID` and `hash`, when the chunk collection has one.
     pub source_index: Option<String>,
     /// The vector indexes on `field`, by ID and name.
     pub vector_indexes: Vec<(u32, String)>,
@@ -48,7 +48,7 @@ impl ChunkTarget {
             .iter()
             .find(|index| {
                 let names: Vec<&str> = index.fields.iter().map(|f| f.name.as_str()).collect();
-                names == [CHUNK_SOURCE_ID_FIELD, CHUNK_HASH_FIELD]
+                names.starts_with(&[CHUNK_SOURCE_ID_FIELD, CHUNK_HASH_FIELD])
             })
             .map(|index| index.name.clone());
         let vector_indexes = chunks
@@ -121,11 +121,7 @@ impl ChunkTarget {
 
     /// A chunk's score, or `None` when it has no vector.
     pub(crate) fn score(&self, chunk: &Document) -> Result<Option<f64>> {
-        let Some(value) = chunk.get(&self.field) else {
-            return Ok(None);
-        };
-        // Through JSON, as `SimilarityNode` reads it, so both paths score alike.
-        let Some(vector) = SimilarityNode::extract_vector(&normal_value_to_json(value)?) else {
+        let Some(vector) = stored_vector(chunk, &self.field)? else {
             return Ok(None);
         };
         if vector.len() != self.vector.len() {
@@ -147,6 +143,17 @@ impl ChunkTarget {
             .find(|(index_id, _)| *index_id == id)
             .map(|(_, name)| name.as_str())
     }
+}
+
+/// A chunk's vector, or `None` when it has none.
+pub(super) fn stored_vector(chunk: &Document, field: &str) -> Result<Option<Vec<f64>>> {
+    let Some(value) = chunk.get(field) else {
+        return Ok(None);
+    };
+    // Through JSON, as `SimilarityNode` reads it, so both paths score alike.
+    Ok(SimilarityNode::extract_vector(&normal_value_to_json(
+        value,
+    )?))
 }
 
 /// The documents a chunked similarity read, which explain reports.

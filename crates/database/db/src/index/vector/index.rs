@@ -29,11 +29,10 @@ use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 mod deferred;
-use deferred::PendingWrite;
 
 /// The only epoch until something triggers a rebuild. The key layout carries
 /// the component so that day does not require migrating every entry.
-pub(crate) const LIVE_EPOCH: u32 = 0;
+pub const LIVE_EPOCH: u32 = 0;
 
 /// A collection's vector index.
 #[derive(Debug)]
@@ -50,9 +49,13 @@ pub struct VectorIndex {
     seed: u64,
     codes: Option<Arc<CodeCache>>,
     shared: Option<Arc<CodeCache>>,
+    /// For a deferred index whose pending writes a drain will apply: this
+    /// node's count of them. Without it a deferred index writes its graph
+    /// itself, since nothing would apply or bound the pending set.
     backlog: Option<Arc<Backlog>>,
+    /// The pending writes this index made in the current attempt, added to
+    /// the backlog once it commits.
     owed: Arc<AtomicU64>,
-    superseded: Arc<AtomicU64>,
 }
 
 impl VectorIndex {
@@ -139,7 +142,6 @@ impl VectorIndex {
             shared: None,
             backlog: None,
             owed: Arc::default(),
-            superseded: Arc::default(),
         })
     }
 
@@ -192,13 +194,9 @@ impl VectorIndex {
         T: Reader + Writer + MaybeSend,
         E: Element,
     {
+        let pending = self.pending_entries(txn).await?;
         let reads = AtomicU64::new(0);
         let store = self.store(txn).counting_reads(&reads);
-        let pending = if self.is_deferred() {
-            pending::list_pending(&store, usize::MAX).await?
-        } else {
-            Vec::new()
-        };
         let engine = self.engine_over(store)?;
         let hits = if pending.is_empty() {
             engine.search(query, k, effort).await?
@@ -301,8 +299,9 @@ impl VectorIndex {
 
     /// Rebuilds this index if its engine judges a rebuild due, on the caller's
     /// transaction. The background task's entry point for HNSW: it answers
-    /// how many pending writes it applied, or `None` when the transaction did
-    /// nothing. The caller subtracts the count once the transaction commits.
+    /// how many pending entries it applied, or `None` when it did nothing so an
+    /// idle sweep discards rather than commits. The caller subtracts the count
+    /// from the backlog only after the transaction commits.
     pub async fn rebuild_if_due<T: Reader + Writer + MaybeSend>(
         &self,
         txn: &mut T,
@@ -316,6 +315,7 @@ impl VectorIndex {
         {
             return Ok(None);
         }
+        // A rebuild clears the build it reads, pending entries included.
         let applied = self.apply_all_pending(txn).await.map_err(into_storage)?;
         self.engine(txn)
             .map_err(into_storage)?
@@ -471,38 +471,22 @@ impl CollectionIndex for VectorIndex {
             return Ok(());
         };
         let id = NodeId(doc_short_id);
-        match self.pending_write(txn, id).await.map_err(into_storage)? {
-            PendingWrite::Defer => {
-                let vector = match indexable {
-                    Indexable::Narrow(v) => self.metric.prepare(v),
-                    Indexable::Wide(v) => self.metric.prepare(v),
-                    Indexable::Integral(v) => self.metric.prepare(v),
-                };
-                return self
-                    .defer(
-                        txn,
-                        PendingEntry {
-                            id,
-                            op: PendingOp::Upsert,
-                            vector,
-                        },
-                    )
-                    .await
-                    .map_err(into_storage);
-            }
-            PendingWrite::Reject { pending, limit } => {
-                return Err(into_storage(Error::DeferredVectorPendingLimit {
-                    index: self.desc.name.clone(),
-                    pending,
-                    limit,
-                }));
-            }
-            PendingWrite::Inline { existing } => {
-                self.supersede_pending(txn, id, existing)
-                    .await
-                    .map_err(into_storage)?;
-            }
+        if self.defers_now() {
+            let vector = match indexable {
+                Indexable::Narrow(v) => self.metric.prepare(v),
+                Indexable::Wide(v) => self.metric.prepare(v),
+                Indexable::Integral(v) => self.metric.prepare(v),
+            };
+            let entry = PendingEntry {
+                id,
+                op: PendingOp::Upsert,
+                vector,
+            };
+            return self.defer(txn, entry).await.map_err(into_storage);
         }
+        self.supersede_pending(txn, id)
+            .await
+            .map_err(into_storage)?;
         let mut engine = self.engine(txn).map_err(into_storage)?;
         match indexable {
             Indexable::Narrow(v) => engine.insert(id, v).await,
@@ -542,39 +526,25 @@ impl CollectionIndex for VectorIndex {
         &self,
         txn: &mut T,
         doc_short_id: u64,
-        _values: &[NormalValue],
+        values: &[NormalValue],
     ) -> storage::corekv::Result<()> {
         let id = NodeId(doc_short_id);
-        match self.pending_write(txn, id).await.map_err(into_storage)? {
-            PendingWrite::Defer => {
-                if !_values.first().is_some_and(|value| !value.is_nil()) {
-                    return Ok(());
-                }
-                return self
-                    .defer(
-                        txn,
-                        PendingEntry {
-                            id,
-                            op: PendingOp::Delete,
-                            vector: Vec::new(),
-                        },
-                    )
-                    .await
-                    .map_err(into_storage);
+        if self.defers_now() {
+            // A document with no vector is not in the graph; a pending delete
+            // of it would only grow the set every search scores.
+            if !values.first().is_some_and(|value| !value.is_nil()) {
+                return Ok(());
             }
-            PendingWrite::Reject { pending, limit } => {
-                return Err(into_storage(Error::DeferredVectorPendingLimit {
-                    index: self.desc.name.clone(),
-                    pending,
-                    limit,
-                }));
-            }
-            PendingWrite::Inline { existing } => {
-                self.supersede_pending(txn, id, existing)
-                    .await
-                    .map_err(into_storage)?;
-            }
+            let entry = PendingEntry {
+                id,
+                op: PendingOp::Delete,
+                vector: Vec::new(),
+            };
+            return self.defer(txn, entry).await.map_err(into_storage);
         }
+        self.supersede_pending(txn, id)
+            .await
+            .map_err(into_storage)?;
         self.engine(txn)
             .map_err(into_storage)?
             .delete(id)

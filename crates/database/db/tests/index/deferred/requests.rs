@@ -1,11 +1,11 @@
 //! A write asks for each deferred index it owes once, however many documents
 //! it owes, and the asks wait as one entry per index
-//! (`proofs/tla/DeferredDrainTask.tla`, INV_OneAsk and Red_SharedNote).
+//! (`proofs/tla/OwedWork.tla`, INV_OneAsk and Red_SharedNote).
 
 use std::sync::Arc;
 
-use db::index::deferred::DrainRequests;
 use db::index::IndexManager;
+use db::owed::Requests;
 use db::DB;
 use document::{DocID, Document, NormalValue};
 use schema::{IndexKind, IndexedFieldDescription, OrderedIndexDescription};
@@ -41,7 +41,7 @@ async fn open() -> Arc<DB<Store>> {
 
 /// Owes the index `docs` documents in one transaction through one manager,
 /// and returns how many commit callbacks the transaction registered.
-async fn owe(db: &DB<Store>, drains: &DrainRequests, docs: u64, commit: bool) -> usize {
+async fn owe(db: &DB<Store>, drains: &Requests, docs: u64, commit: bool) -> usize {
     let collection = db.require_collection(COLLECTION).unwrap();
     let manager = IndexManager::from_collection(
         collection.resolved_root_id(),
@@ -75,8 +75,8 @@ async fn owe(db: &DB<Store>, drains: &DrainRequests, docs: u64, commit: bool) ->
 fn a_batch_registers_one_drain_callback_however_many_documents_it_owes() {
     workers::block_on(async {
         let db = open().await;
-        let one = owe(&db, &DrainRequests::default(), 1, true).await;
-        let many = owe(&db, &DrainRequests::default(), 200, true).await;
+        let one = owe(&db, &Requests::default(), 1, true).await;
+        let many = owe(&db, &Requests::default(), 200, true).await;
         assert_eq!(many, one);
     })
     .unwrap();
@@ -86,7 +86,7 @@ fn a_batch_registers_one_drain_callback_however_many_documents_it_owes() {
 fn asks_for_one_index_wait_as_one_entry() {
     workers::block_on(async {
         let db = open().await;
-        let drains = DrainRequests::default();
+        let drains = Requests::default();
         owe(&db, &drains, 50, true).await;
         owe(&db, &drains, 50, true).await;
         assert_eq!(drains.len(), 1);
@@ -98,7 +98,7 @@ fn asks_for_one_index_wait_as_one_entry() {
 fn an_attempt_after_an_aborted_one_still_asks() {
     workers::block_on(async {
         let db = open().await;
-        let drains = DrainRequests::default();
+        let drains = Requests::default();
         owe(&db, &drains, 3, false).await;
         assert!(drains.is_empty());
         owe(&db, &drains, 3, true).await;

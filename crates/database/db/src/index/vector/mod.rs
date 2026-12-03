@@ -5,11 +5,12 @@
 //! sampling, clustering and quantization they train with. Metric and distance
 //! primitives live in `defra_core::vector`. Nothing below `store` knows what a
 //! database is.
+pub mod budget;
 pub mod codec;
 pub mod engine;
 pub mod index;
 pub mod params;
-pub(crate) mod pending;
+pub mod pending;
 pub mod quantize;
 pub mod rebuild_task;
 pub mod store;

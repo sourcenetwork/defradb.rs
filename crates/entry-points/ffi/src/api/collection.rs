@@ -12,6 +12,13 @@ use crate::types::DefraResult;
 pub struct DefraCollectionAddOptions {
     /// The caller's identity (0 for none).
     pub identity: usize,
+    /// Keep a collection that exists with the same definition and answer
+    /// with it as if added; fail on one that exists with a different one
+    /// (1=true, 0=false).
+    pub if_missing: c_int,
+    /// Reserved, so the struct has no padding: leave it zero. It never
+    /// becomes a field; new fields go after the struct's last one.
+    pub _reserved0: u32,
 }
 
 /// Options of `defra_collection_delete`.
@@ -22,8 +29,8 @@ pub struct DefraCollectionDeleteOptions {
     pub identity: usize,
     /// Delete only the active versions (1=true, 0=false).
     pub active_only: c_int,
-    /// Reserved, so the struct has no padding: leave it zero. It never
-    /// becomes a field; new fields go after the struct's last one.
+    /// Reserved, so the struct has no padding: leave it zero. Short of a C API
+    /// break (`c-api:break`), it never becomes a field and new fields go last.
     pub _reserved0: u32,
 }
 
@@ -42,8 +49,8 @@ pub struct DefraCollectionDescribeOptions {
     pub collection_id: *const c_char,
     /// Include inactive collection versions (1=true, 0=false).
     pub collection_get_inactive: c_int,
-    /// Reserved, so the struct has no padding: leave it zero. It never
-    /// becomes a field; new fields go after the struct's last one.
+    /// Reserved, so the struct has no padding: leave it zero. Short of a C API
+    /// break (`c-api:break`), it never becomes a field and new fields go last.
     pub _reserved0: u32,
 }
 
@@ -80,8 +87,8 @@ pub struct DefraCollectionTruncateOptions {
     pub collection_id: *const c_char,
     /// Include inactive collection versions (1=true, 0=false).
     pub collection_get_inactive: c_int,
-    /// Reserved, so the struct has no padding: leave it zero. It never
-    /// becomes a field; new fields go after the struct's last one.
+    /// Reserved, so the struct has no padding: leave it zero. Short of a C API
+    /// break (`c-api:break`), it never becomes a field and new fields go last.
     pub _reserved0: u32,
     /// A GraphQL filter as a JSON object; null removes every document.
     pub filter_json: *const c_char,
@@ -111,7 +118,11 @@ pub unsafe extern "C" fn defra_collection_add_sized(
     opts_size: u32,
 ) -> DefraResult {
     let opts = options!(opts, opts_size);
-    calls::defra_collection_add(target, sdl, opts.identity)
+    let if_exists = match opts.if_missing {
+        0 => schema::IfExists::Refuse,
+        _ => schema::IfExists::KeepSame,
+    };
+    calls::defra_collection_add_with(target, sdl, opts.identity, if_exists)
 }
 
 /// Deletes the collections named in `names`, comma-separated.

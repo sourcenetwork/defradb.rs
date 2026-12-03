@@ -188,10 +188,8 @@ fn object<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a Map<String, 
 }
 
 fn unwrap_nodes<'a>(mut node: &'a Map<String, Value>, keys: &[&str]) -> &'a Map<String, Value> {
-    for key in keys {
-        if let Some(child) = object(node, key) {
-            node = child;
-        }
+    while let Some(child) = keys.iter().find_map(|key| object(node, key)) {
+        node = child;
     }
     node
 }
@@ -307,9 +305,14 @@ pub fn match_explain_scan(want: &Map<String, Value>, actual: &Value) -> bool {
     else {
         return false;
     };
-    let Some(mut node) = operation.get("selectTopNode").and_then(Value::as_object) else {
+    let Some(operation) = operation.as_object() else {
         return false;
     };
+    let mut node = operation
+        .get("selectTopNode")
+        .and_then(Value::as_object)
+        .unwrap_or(operation);
+    node = object(node, "permissionFilterNode").unwrap_or(node);
     while let Some(child) = WRAPPER_NODES.iter().find_map(|key| object(node, key)) {
         node = child;
     }
@@ -346,7 +349,44 @@ pub fn match_explain_scan(want: &Map<String, Value>, actual: &Value) -> bool {
 mod tests {
     use serde_json::json;
 
-    use super::count_matches;
+    use super::{count_matches, match_explain_scan};
+
+    #[test]
+    fn a_permission_filter_reports_the_metrics_of_the_select_it_wraps() {
+        let actual = json!({
+            "explain": {
+                "executionSuccess": true,
+                "operationNode": [{
+                    "selectTopNode": {
+                        "permissionFilterNode": {
+                            "selectNode": {
+                                "filterMatches": 0,
+                                "iterations": 1,
+                                "scanNode": {
+                                    "docFetches": 0,
+                                    "fieldFetches": 0,
+                                    "indexFetches": 0,
+                                    "iterations": 1,
+                                },
+                            },
+                        },
+                    },
+                }],
+                "sizeOfResult": 1,
+            },
+        });
+        let want = json!({
+            "metrics": {
+                "docFetches": 0,
+                "fieldFetches": 0,
+                "filterMatches": 0,
+                "indexFetches": 0,
+                "iterations": 1,
+                "sizeOfResult": 1,
+            },
+        });
+        assert!(match_explain_scan(want.as_object().unwrap(), &actual));
+    }
 
     #[test]
     fn count_matcher_requires_an_unsigned_count() {

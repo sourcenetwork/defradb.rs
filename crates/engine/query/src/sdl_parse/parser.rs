@@ -6,7 +6,7 @@
 use crate::error::{QueryError, Result};
 use graphql_parser::schema::{Definition, Document, InterfaceType, ObjectType, TypeDefinition};
 use rapidhash::{HashMapExt, RapidHashMap};
-use schema::CollectionVersion;
+use schema::{CollectionVersion, KeptCollections};
 
 use super::directives::ParsedDirectives;
 use super::helpers::{detect_missing_field_types, preprocess_empty_types};
@@ -30,6 +30,9 @@ pub struct SdlParser<'a> {
     /// parsed, by name, each with its collection ID. A field may relate to
     /// one, and the relation commits to that ID.
     pub(super) known_collections: RapidHashMap<String, String>,
+    /// The stored collections the SDL keeps when it defines them. Relations
+    /// to one commit to the ID it has.
+    pub(super) kept_collections: KeptCollections,
     /// Accumulated errors from parsing (for multi-error reporting)
     pub(super) errors: Vec<String>,
 }
@@ -52,6 +55,7 @@ pub(super) struct ParsedTypeDirectives {
     pub(super) downsample_interval: Option<String>,
     pub(super) downsample_time_field: Option<String>,
     pub(super) downsample_retention: Option<String>,
+    pub(super) retention_max_depth: Option<u64>,
     pub(super) is_branchable: bool,
     pub(super) policy: Option<PolicyConfig>,
     /// The governance root from `@governed(root:)`, a self-addressing
@@ -70,6 +74,7 @@ impl Default for ParsedTypeDirectives {
             downsample_interval: None,
             downsample_time_field: None,
             downsample_retention: None,
+            retention_max_depth: None,
             is_branchable: false,
             policy: None,
             governance_root: None,
@@ -117,6 +122,7 @@ impl<'a> SdlParser<'a> {
             warnings: Vec::new(),
             current_type: None,
             known_collections: RapidHashMap::new(),
+            kept_collections: KeptCollections::default(),
             errors: Vec::new(),
         }
     }
@@ -125,6 +131,13 @@ impl<'a> SdlParser<'a> {
     /// collection ID.
     pub fn with_known_collections(mut self, collections: RapidHashMap<String, String>) -> Self {
         self.known_collections = collections;
+        self
+    }
+
+    /// Set the stored collections the SDL keeps when it defines them, so what
+    /// relates to them is hashed with the IDs they have.
+    pub fn with_kept_collections(mut self, collections: KeptCollections) -> Self {
+        self.kept_collections = collections;
         self
     }
 
@@ -317,3 +330,7 @@ mod identity_tests;
 #[cfg(test)]
 #[path = "known_collection_tests.rs"]
 mod known_collection_tests;
+
+#[cfg(test)]
+#[path = "kept_collection_tests.rs"]
+mod kept_collection_tests;

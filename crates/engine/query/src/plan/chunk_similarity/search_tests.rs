@@ -10,15 +10,16 @@ use defra_core::vector::Metric;
 use document::{DocID, Document, NormalValue};
 use schema::{CType, ChunkedField, CollectionBuilder, FieldDescription, FieldKind, ScalarKind};
 
-use rapidhash::{HashMapExt, RapidHashMap};
+use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 
-use super::{ChunkSearch, GaveUp, ParentCheck, Searched};
+use super::{ChunkSearch, ParentCheck, Searched};
 use crate::access_hooks::{AppReadCheck, ReadRequest, ReadValidator};
 use crate::doc_stream::{DocStream, VecStream};
 use crate::error::{QueryError, Result};
 use crate::fetcher::{DocFetcher, FetchByIdsResult, IndexEntryValues, VectorCandidates};
-use crate::plan::chunk_similarity::listed::{best_scores, Wanted};
+use crate::plan::chunk_similarity::listed::{best_scores, Wanted, REST_CHUNKS};
 use crate::plan::chunk_similarity::target::{ChunkTarget, Reads};
+use crate::plan::chunk_similarity::widen::GaveUp;
 use crate::plan::scan::MAX_VECTOR_CANDIDATES;
 
 const PARENTS: &str = "Article";
@@ -83,9 +84,9 @@ fn copy_of(of: &IndexedChunk, nearness: f64) -> IndexedChunk {
 /// How the fake finds a page's chunks.
 #[derive(Clone, Copy, PartialEq)]
 enum Lookup {
-    /// No `[_sourceID, hash]` index: a read of every chunk.
+    /// No `[_sourceID, hash, sourceCID]` index: a read of every chunk.
     FieldValue,
-    /// One read of the `[_sourceID, hash]` entries of every parent on the page.
+    /// One read of the `[_sourceID, hash, sourceCID]` entries of every parent on the page.
     Entries,
     /// An index whose entries this fetcher can't read: a read of every chunk.
     NoEntries,
@@ -183,7 +184,7 @@ impl Index {
             .expect("each paragraph is one chunk")
     }
 
-    /// The `[_sourceID, hash]` entries of one parent's stored chunks.
+    /// The `[_sourceID, hash, sourceCID]` entries of one parent's stored chunks.
     fn entries_of<'a>(&'a self, parent: &'a str) -> impl Iterator<Item = (u64, String)> + 'a {
         (0..self.chunks.len() as u64)
             .map(|id| self.chunk_doc(id))
@@ -296,6 +297,32 @@ impl DocFetcher for Index {
                         values: vec![parent.clone(), NormalValue::String(entry)],
                     })
                     .collect()
+            })
+            .collect();
+        Ok(Some(entries))
+    }
+
+    async fn index_entries_outside(
+        &self,
+        collection: &str,
+        _index: &str,
+        known: &RapidHashSet<u64>,
+        limit: usize,
+    ) -> Result<Option<Vec<IndexEntryValues>>> {
+        assert_eq!(collection, CHUNKS);
+        if self.lookup != Lookup::Entries {
+            return Ok(None);
+        }
+        let value = |doc: &Document, field: &str| doc.get(field).cloned().unwrap();
+        let entries = (0..self.chunks.len() as u64)
+            .filter(|id| !known.contains(id))
+            .take(limit)
+            .map(|id| {
+                let chunk = self.chunk_doc(id);
+                IndexEntryValues {
+                    doc_short_id: id,
+                    values: vec![value(&chunk, "_sourceID"), value(&chunk, "hash")],
+                }
             })
             .collect();
         Ok(Some(entries))
@@ -460,8 +487,9 @@ where
     (Some(ranked), found.reads)
 }
 
-/// Why a search for `k` parents gave up, if it did.
-fn gave_up(index: &Index, k: usize) -> Option<GaveUp> {
+/// Why a search for `k` parents gave up, if it did, the short IDs of the stored
+/// chunks it knows the index did not return, and the index lookups it took.
+fn gave_up(index: &Index, k: usize) -> Option<(GaveUp, Option<Vec<u64>>, u64)> {
     let target = target(index.lookup);
     let search = ChunkSearch {
         fetcher: index,
@@ -469,12 +497,17 @@ fn gave_up(index: &Index, k: usize) -> Option<GaveUp> {
         index_id: 0,
         k,
     };
-    match workers::block_on(search.run(&AnyParent))
-        .unwrap()
-        .unwrap()
-        .searched
-    {
-        Searched::Exhausted { gave_up, .. } => Some(gave_up),
+    let found = workers::block_on(search.run(&AnyParent)).unwrap().unwrap();
+    match found.searched {
+        Searched::Exhausted { gave_up, rest, .. } => {
+            let rest = rest.map(|rest| {
+                let chunks = rest.chunks.into_values().flatten();
+                let mut ids: Vec<u64> = chunks.map(|(_, id)| id).collect();
+                ids.sort_unstable();
+                ids
+            });
+            Some((gave_up, rest, found.reads.index_lookups))
+        }
         Searched::Ranked(_) => None,
     }
 }
@@ -522,12 +555,32 @@ fn a_forged_chunk_never_ranks_its_parent() {
 }
 
 #[test]
-fn a_parent_scores_its_best_chunk_even_when_the_index_misses_it() {
-    let index = Index::new(vec![chunk("B", 0.6), chunk("A", 0.5), missed("A", 0.95)]);
-    assert_eq!(
-        search(&index, 2, &AnyParent).unwrap(),
-        vec![("A", 0.95), ("B", 0.6)]
-    );
+fn a_parent_scores_the_best_chunk_the_index_returned_not_one_it_missed() {
+    for lookup in LOOKUPS {
+        let mut index = Index::new(vec![chunk("B", 0.6), chunk("A", 0.5), missed("A", 0.95)]);
+        index.lookup = lookup;
+        let (ranked, reads) = run(&index, 2, &AnyParent);
+        assert_eq!(ranked.unwrap(), vec![("A", 0.5), ("B", 0.6)]);
+        // The two returned chunks and their two parents; A's missed chunk is never read.
+        assert_eq!((reads.docs, reads.index_lookups), (4, 0));
+        assert_eq!(index.full_reads.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[test]
+fn a_routed_parent_reads_only_the_chunks_the_index_returned() {
+    let mut chunks = vec![chunk("A", 0.9)];
+    chunks.extend((0..100).map(|i| chunk("A", 0.5 - f64::from(i) * 0.001)));
+    chunks.push(chunk("B", 0.3));
+    for lookup in LOOKUPS {
+        let mut index = Index::new(chunks.clone());
+        index.lookup = lookup;
+        let (ranked, reads) = run(&index, 1, &AnyParent);
+        assert_eq!(ranked.unwrap(), vec![("A", 0.9)]);
+        // One chunk and its parent, though the parent lists 101.
+        assert_eq!((reads.docs, reads.index_lookups), (2, 0));
+        assert_eq!(index.searches.load(Ordering::Relaxed), 1);
+    }
 }
 
 #[test]
@@ -543,11 +596,88 @@ fn a_rejected_parent_is_skipped_and_the_search_widens_past_it() {
     assert_eq!(search(&index, 1, &AllBut("A")).unwrap(), vec![("B", 0.2)]);
 }
 
+/// An index whose chunk collection lists its entries.
+fn listing(chunks: Vec<IndexedChunk>) -> Index {
+    Index {
+        lookup: Lookup::Entries,
+        ..Index::new(chunks)
+    }
+}
+
 #[test]
 fn an_index_that_runs_out_before_k_parents_reports_it() {
-    let index = Index::new(vec![chunk("A", 0.9), chunk("B", 0.8)]);
-    assert_eq!(gave_up(&index, 3), Some(GaveUp::RanOut));
+    let index = listing(vec![chunk("A", 0.9), chunk("B", 0.8)]);
+    assert_eq!(gave_up(&index, 3), Some((GaveUp::RanOut, Some(vec![]), 1)));
     assert_eq!(index.searches.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn a_wider_search_that_finds_nothing_new_lists_what_it_was_not_given() {
+    let index = listing(vec![
+        chunk("A", 0.9),
+        chunk("A", 0.8),
+        chunk("B", 0.7),
+        missed("C", 0.6),
+    ]);
+    assert_eq!(
+        gave_up(&index, 3),
+        Some((GaveUp::NothingNew, Some(vec![3]), 1))
+    );
+    // Three chunks for three, then the same three for six.
+    assert_eq!(index.widest.load(Ordering::Relaxed), 6);
+}
+
+#[test]
+fn an_index_that_runs_out_lists_the_stored_chunks_it_was_not_given() {
+    let index = listing(vec![chunk("A", 0.9), chunk("B", 0.8), missed("C", 0.7)]);
+    assert_eq!(gave_up(&index, 3), Some((GaveUp::RanOut, Some(vec![2]), 1)));
+}
+
+#[test]
+fn a_collection_whose_entries_cannot_be_read_lists_nothing() {
+    for lookup in [Lookup::FieldValue, Lookup::NoEntries] {
+        let mut index = Index::new(vec![chunk("A", 0.9), chunk("B", 0.8)]);
+        index.lookup = lookup;
+        assert_eq!(gave_up(&index, 3), Some((GaveUp::RanOut, None, 0)));
+    }
+}
+
+#[test]
+fn a_parent_the_search_could_not_use_has_no_known_rest() {
+    let mut index = listing(vec![chunk("A", 0.9), chunk("B", 0.8), missed("B", 0.7)]);
+    index.deleted = vec!["B"];
+    let target = target(index.lookup);
+    let search = ChunkSearch {
+        fetcher: &index,
+        target: &target,
+        index_id: 0,
+        k: 3,
+    };
+    let found = workers::block_on(search.run(&AnyParent)).unwrap().unwrap();
+    let Searched::Exhausted {
+        rest: Some(rest), ..
+    } = found.searched
+    else {
+        panic!("one parent can't fill a page of three");
+    };
+    assert_eq!(rest.of(&parent_id("A")), Some(&[][..]));
+    assert_eq!(rest.of(&parent_id("B")), None);
+}
+
+#[test]
+fn a_rest_that_does_not_fit_its_bound_is_not_used() {
+    let stored = |outside: usize| {
+        let mut chunks = vec![chunk("A", 0.9)];
+        chunks.extend((0..outside).map(|_| IndexedChunk {
+            indexed: false,
+            ..superseded("B", 0.5)
+        }));
+        listing(chunks)
+    };
+    let (_, rest, _) = gave_up(&stored(REST_CHUNKS), 2).unwrap();
+    assert_eq!(rest.map(|rest| rest.len()), Some(REST_CHUNKS));
+    let (_, rest, lookups) = gave_up(&stored(REST_CHUNKS + 1), 2).unwrap();
+    assert_eq!((rest, lookups), (None, 1));
 }
 
 #[test]
@@ -555,8 +685,8 @@ fn the_search_stops_at_the_candidate_budget() {
     let chunks = (0..=MAX_VECTOR_CANDIDATES)
         .map(|_| superseded("A", 0.5))
         .collect();
-    let index = Index::new(chunks);
-    assert_eq!(gave_up(&index, 1), Some(GaveUp::Budget));
+    let index = listing(chunks);
+    assert_eq!(gave_up(&index, 1), Some((GaveUp::Budget, None, 0)));
     assert_eq!(index.widest.load(Ordering::Relaxed), MAX_VECTOR_CANDIDATES);
 }
 
@@ -577,59 +707,32 @@ fn the_budget_grows_with_the_parents_the_page_needs() {
     );
 }
 
-/// B's and the weaker of A's chunks are found; A's best, missed by the index, is not.
-fn index_missing_a_best(lookup: Lookup) -> Index {
-    let mut index = Index::new(vec![chunk("B", 0.6), chunk("A", 0.5), missed("A", 0.95)]);
-    index.lookup = lookup;
-    index
-}
-
 #[test]
-fn rescoring_reads_one_index_page_and_only_the_chunks_not_yet_seen() {
-    let (ranked, reads) = run(&index_missing_a_best(Lookup::Entries), 2, &AnyParent);
-    assert_eq!(ranked.unwrap(), vec![("A", 0.95), ("B", 0.6)]);
-    // Two found chunks and their two parents, then only A's missed chunk.
-    assert_eq!((reads.docs, reads.index_lookups), (5, 1));
-}
-
-#[test]
-fn rescoring_without_index_entries_reads_the_chunks_once_for_the_page() {
-    let index = index_missing_a_best(Lookup::NoEntries);
-    let (ranked, reads) = run(&index, 2, &AnyParent);
-    assert_eq!(ranked.unwrap(), vec![("A", 0.95), ("B", 0.6)]);
-    assert_eq!((reads.docs, reads.index_lookups), (7, 0));
-    assert_eq!(index.full_reads.load(Ordering::Relaxed), 1);
-}
-
-#[test]
-fn a_parent_below_the_top_k_is_not_read_again() {
-    let mut index = Index::new(vec![
+fn a_parent_below_the_top_k_is_dropped() {
+    let index = Index::new(vec![
         chunk("A", 0.9),
         chunk("A", 0.8),
         chunk("B", 0.7),
         chunk("C", 0.6),
-        missed("C", 0.65),
+        missed("C", 0.95),
     ]);
-    index.lookup = Lookup::Entries;
     let (ranked, reads) = run(&index, 2, &AnyParent);
     assert_eq!(ranked.unwrap(), vec![("A", 0.9), ("B", 0.7)]);
-    // Four chunks and three parents; A and B hold every copy of their hashes.
-    assert_eq!((reads.docs, reads.index_lookups), (7, 1));
+    // Four chunks and three parents, nothing read again.
+    assert_eq!((reads.docs, reads.index_lookups), (7, 0));
 }
 
 #[test]
-fn a_parent_tied_with_the_kth_is_read_again() {
-    let mut index = Index::new(vec![
+fn a_parent_tied_with_the_kth_stays_on_the_page() {
+    let index = Index::new(vec![
         chunk("A", 0.9),
         chunk("A", 0.8),
         chunk("B", 0.7),
         chunk("C", 0.7),
-        missed("C", 0.95),
     ]);
-    index.lookup = Lookup::Entries;
     assert_eq!(
         search(&index, 2, &AnyParent).unwrap(),
-        vec![("A", 0.9), ("B", 0.7), ("C", 0.95)]
+        vec![("A", 0.9), ("B", 0.7), ("C", 0.7)]
     );
 }
 
@@ -645,17 +748,29 @@ fn a_search_that_runs_out_keeps_what_it_scored_for_the_fallback() {
         k: 3,
     };
     let found = workers::block_on(search.run(&AnyParent)).unwrap().unwrap();
-    let Searched::Exhausted { gave_up, known } = found.searched else {
+    let Searched::Exhausted {
+        gave_up,
+        rest,
+        known,
+    } = found.searched
+    else {
         panic!("two parents can't fill a page of three");
     };
     assert_eq!(gave_up, GaveUp::RanOut);
+    assert!(
+        rest.unwrap().chunks.is_empty(),
+        "the index returned every chunk"
+    );
     let ids = [parent_id("A"), parent_id("B")];
+    let returned: Vec<Option<f64>> = ids.iter().map(|id| known[id].returned_best()).collect();
+    assert_eq!(returned, vec![Some(0.9), Some(0.8)]);
     let wanted: Vec<Wanted<'_>> = ids
         .iter()
         .map(|id| Wanted {
             parent_id: id,
             listed: &known[id].listed,
             held: &known[id].held,
+            rest: None,
         })
         .collect();
     let mut reads = Reads::default();
@@ -665,6 +780,94 @@ fn a_search_that_runs_out_keeps_what_it_scored_for_the_fallback() {
     assert_eq!(scores, vec![Some(0.9), Some(0.8)]);
     // Every copy is held, so the page reads index entries and no chunk.
     assert_eq!((reads.docs, reads.index_lookups), (0, 1));
+}
+
+#[test]
+fn a_page_whose_rest_is_known_reads_those_chunks_and_no_index() {
+    let found = chunk("A", 0.5);
+    let index = listing(vec![
+        chunk("B", 0.6),
+        found.clone(),
+        IndexedChunk {
+            indexed: false,
+            ..copy_of(&found, 0.95)
+        },
+        missed("C", 0.4),
+        IndexedChunk {
+            indexed: false,
+            ..superseded("C", 0.99)
+        },
+    ]);
+    let target = target(index.lookup);
+    let search = ChunkSearch {
+        fetcher: &index,
+        target: &target,
+        index_id: 0,
+        k: 4,
+    };
+    let searched = workers::block_on(search.run(&AnyParent)).unwrap().unwrap();
+    let Searched::Exhausted {
+        rest: Some(rest),
+        known,
+        ..
+    } = searched.searched
+    else {
+        panic!("the index names two parents and its entries list the rest");
+    };
+    let (a, c) = (parent_id("A"), parent_id("C"));
+    let listed = target.listed(&index.parent_doc(&c).unwrap()).unwrap();
+    let wanted = [
+        Wanted {
+            parent_id: &a,
+            listed: &known[&a].listed,
+            held: &known[&a].held,
+            rest: rest.of(&a),
+        },
+        Wanted {
+            parent_id: &c,
+            listed: &listed,
+            held: &RapidHashMap::new(),
+            rest: rest.of(&c),
+        },
+    ];
+    let mut reads = Reads::default();
+    let scores = workers::block_on(best_scores(&index, &target, &wanted, &mut reads))
+        .unwrap()
+        .unwrap();
+    assert_eq!(scores, vec![Some(0.95), Some(0.4)]);
+    // The other copy and C's listed chunk: not the copy held, nor the replaced chunk.
+    assert_eq!((reads.docs, reads.index_lookups), (2, 0));
+}
+
+#[test]
+fn a_page_looks_up_only_the_parents_whose_rest_is_unknown() {
+    let index = listing(vec![missed("A", 0.9), missed("B", 0.8)]);
+    let target = target(index.lookup);
+    let (a, b) = (parent_id("A"), parent_id("B"));
+    let listed = |id: &str| target.listed(&index.parent_doc(id).unwrap()).unwrap();
+    let (listed_a, listed_b) = (listed(&a), listed(&b));
+    let held = RapidHashMap::new();
+    let rest: Vec<(String, u64)> = listed_a.iter().map(|hash| (hash.clone(), 0)).collect();
+    let wanted = [
+        Wanted {
+            parent_id: &a,
+            listed: &listed_a,
+            held: &held,
+            rest: Some(&rest),
+        },
+        Wanted {
+            parent_id: &b,
+            listed: &listed_b,
+            held: &held,
+            rest: None,
+        },
+    ];
+    let mut reads = Reads::default();
+    let scores = workers::block_on(best_scores(&index, &target, &wanted, &mut reads))
+        .unwrap()
+        .unwrap();
+    assert_eq!(scores, vec![Some(0.9), Some(0.8)]);
+    assert_eq!((reads.docs, reads.index_lookups), (2, 1));
 }
 
 const LOOKUPS: [Lookup; 3] = [Lookup::FieldValue, Lookup::Entries, Lookup::NoEntries];
@@ -683,7 +886,7 @@ fn two_copies_of_one_hash_read_together_rank_by_the_better() {
 }
 
 #[test]
-fn a_held_hash_is_read_again_when_the_index_missed_a_better_copy() {
+fn the_exact_score_reads_a_held_hash_again_when_the_index_missed_a_better_copy() {
     let found = chunk("A", 0.5);
     for lookup in LOOKUPS {
         let mut index = Index::new(vec![
@@ -695,10 +898,30 @@ fn a_held_hash_is_read_again_when_the_index_missed_a_better_copy() {
             },
         ]);
         index.lookup = lookup;
-        assert_eq!(
-            search(&index, 2, &AnyParent).unwrap(),
-            vec![("A", 0.95), ("B", 0.6)]
-        );
+        let target = target(lookup);
+        let search = ChunkSearch {
+            fetcher: &index,
+            target: &target,
+            index_id: 0,
+            k: 3,
+        };
+        let searched = workers::block_on(search.run(&AnyParent)).unwrap().unwrap();
+        let Searched::Exhausted { known, .. } = searched.searched else {
+            panic!("two parents can't fill a page of three");
+        };
+        let id = parent_id("A");
+        assert_eq!(known[&id].returned_best(), Some(0.5));
+        let wanted = [Wanted {
+            parent_id: &id,
+            listed: &known[&id].listed,
+            held: &known[&id].held,
+            rest: None,
+        }];
+        let scores =
+            workers::block_on(best_scores(&index, &target, &wanted, &mut Reads::default()))
+                .unwrap()
+                .unwrap();
+        assert_eq!(scores, vec![Some(0.95)]);
     }
 }
 
@@ -721,6 +944,7 @@ fn the_exact_score_skips_a_chunk_its_own_app_check_refuses() {
         parent_id: &id,
         listed: &listed,
         held: &held,
+        rest: None,
     }];
     let scores = workers::block_on(best_scores(&index, &target, &wanted, &mut Reads::default()))
         .unwrap()
@@ -742,36 +966,4 @@ fn a_chunk_read_that_fails_still_closes_its_stream() {
     let failed = workers::block_on(search.run(&AnyParent)).unwrap();
     assert!(failed.is_err());
     assert!(index.closed.load(Ordering::Relaxed));
-}
-
-#[test]
-fn rescoring_more_parents_than_a_page_reads_page_by_page_and_ranks_the_same() {
-    let names: Vec<&'static str> = (0..260)
-        .map(|i| &*Box::leak(format!("P{i}").into_boxed_str()))
-        .collect();
-    let mut index = Index::new(
-        names
-            .iter()
-            .enumerate()
-            .map(|(i, name)| chunk(name, 0.9 - i as f64 * 0.001))
-            .collect(),
-    );
-    index.lookup = Lookup::Entries;
-    let target = target(index.lookup);
-    let search = ChunkSearch {
-        fetcher: &index,
-        target: &target,
-        index_id: 0,
-        k: 260,
-    };
-    let found = workers::block_on(search.run(&AnyParent)).unwrap().unwrap();
-    let Searched::Ranked(ranked) = found.searched else {
-        panic!("every parent is indexed");
-    };
-    let mut scores: Vec<f64> = ranked.iter().map(|(_, score)| *score).collect();
-    scores.sort_by(|a, b| b.total_cmp(a));
-    let expected: Vec<f64> = (0..260).map(|i| 0.9 - i as f64 * 0.001).collect();
-    assert_eq!(scores, expected);
-    // 128 + 128 + 4 parents: one index read each.
-    assert_eq!(found.reads.index_lookups, 3);
 }

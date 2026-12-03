@@ -273,7 +273,7 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
             })?;
             let index_manager = index_manager
                 .with_vector_caches(self.db.vector_codes())
-                .with_drains(Some(&self.db.deferred_drains));
+                .with_drains(Some(&self.db.owed.requests));
             let existed = collection
                 .delete_with_indexes(&datastore, &canonical_doc_id, doc_short_id, &index_manager)
                 .await
@@ -356,25 +356,32 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
                 let cid = *cid;
                 let block = block.clone();
                 let col_data = col_data.clone();
+                let origin = attempt.context.origin().map(str::to_owned);
                 txn.on_commit(OnCommit::Ordered(Box::new(move || {
-                    bus.publish(Message::update(Update::new(
-                        doc_id.clone(),
-                        cid,
-                        collection.collection_id().to_string(),
-                        block,
-                        false,
-                        false,
-                    )));
-                    if let Some((col_cid, col_block)) = col_data {
-                        bus.publish(Message::update(Update::new_with_subject_doc_id(
-                            String::new(),
-                            doc_id,
-                            col_cid,
+                    bus.publish(Message::update(
+                        Update::new(
+                            doc_id.clone(),
+                            cid,
                             collection.collection_id().to_string(),
-                            col_block,
+                            block,
                             false,
                             false,
-                        )));
+                        )
+                        .with_origin(origin.clone()),
+                    ));
+                    if let Some((col_cid, col_block)) = col_data {
+                        bus.publish(Message::update(
+                            Update::new_with_subject_doc_id(
+                                String::new(),
+                                doc_id,
+                                col_cid,
+                                collection.collection_id().to_string(),
+                                col_block,
+                                false,
+                                false,
+                            )
+                            .with_origin(origin),
+                        ));
                     }
                 })))
                 .map_err(crate::error::commit_query_error)?;
@@ -502,7 +509,7 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
             })?;
             let index_manager = index_manager
                 .with_vector_caches(self.db.vector_codes())
-                .with_drains(Some(&self.db.deferred_drains));
+                .with_drains(Some(&self.db.owed.requests));
             let mut results = Vec::with_capacity(attempt.doc_ids.len());
             for requested_id in &attempt.doc_ids {
                 let Some((doc_short_id, canonical_id)) = collection
@@ -608,25 +615,32 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
                 let cid = *cid;
                 let block = block.clone();
                 let col_data = col_data.clone();
+                let origin = attempt.context.origin().map(str::to_owned);
                 txn.on_commit(OnCommit::Ordered(Box::new(move || {
-                    bus.publish(Message::update(Update::new(
-                        doc_id.clone(),
-                        cid,
-                        collection.collection_id().to_string(),
-                        block,
-                        false,
-                        false,
-                    )));
-                    if let Some((col_cid, col_block)) = col_data {
-                        bus.publish(Message::update(Update::new_with_subject_doc_id(
-                            String::new(),
-                            doc_id,
-                            col_cid,
+                    bus.publish(Message::update(
+                        Update::new(
+                            doc_id.clone(),
+                            cid,
                             collection.collection_id().to_string(),
-                            col_block,
+                            block,
                             false,
                             false,
-                        )));
+                        )
+                        .with_origin(origin.clone()),
+                    ));
+                    if let Some((col_cid, col_block)) = col_data {
+                        bus.publish(Message::update(
+                            Update::new_with_subject_doc_id(
+                                String::new(),
+                                doc_id,
+                                col_cid,
+                                collection.collection_id().to_string(),
+                                col_block,
+                                false,
+                                false,
+                            )
+                            .with_origin(origin),
+                        ));
                     }
                 })))
                 .map_err(crate::error::commit_query_error)?;

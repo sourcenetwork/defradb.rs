@@ -16,8 +16,8 @@
 //! we add, fails here rather than at a peer.
 
 use schema::{
-    DeferredVectorIndexConfig, DistanceMetric, HnswParams, IndexDescription, IndexKind,
-    OrderedIndexDescription, VectorAlgorithm, VectorIndexDescription, VectorIndexMaintenance,
+    DistanceMetric, HnswParams, IndexDescription, IndexKind, OrderedIndexDescription,
+    VectorAlgorithm, VectorIndexDescription, VectorIndexMaintenance,
 };
 use serde_json::{json, Value};
 
@@ -46,8 +46,7 @@ fn vector() -> VectorIndexDescription {
         ivfflat: None,
         ssg: None,
         diskann: None,
-        maintenance: schema::VectorIndexMaintenance::Sync,
-        deferred: None,
+        maintenance: Default::default(),
     }
 }
 
@@ -491,16 +490,17 @@ fn an_hnsw_description_carries_no_ivfflat_key() {
     );
 }
 
+/// Go's `Maintenance` member (sourcenetwork/defradb#5326): `DEFERRED` is
+/// written, `SYNC` is omitted, so every description stored before the modes
+/// keeps its bytes.
 #[test]
-fn deferred_maintenance_and_pending_limit_round_trip_as_go_writes_them() {
+fn maintenance_round_trips_as_go_writes_it() {
     let deferred = VectorIndexDescription {
         maintenance: VectorIndexMaintenance::Deferred,
-        deferred: Some(DeferredVectorIndexConfig::new(10_000)),
         ..vector()
     };
     let json = serde_json::to_value(deferred).unwrap();
     assert_eq!(json["Maintenance"], "DEFERRED");
-    assert_eq!(json["Deferred"]["PendingLimit"], 10_000);
     assert_eq!(
         serde_json::from_value::<VectorIndexDescription>(json).unwrap(),
         deferred
@@ -508,7 +508,6 @@ fn deferred_maintenance_and_pending_limit_round_trip_as_go_writes_them() {
 
     let sync = serde_json::to_value(vector()).unwrap();
     assert!(!keys(&sync).contains(&"Maintenance".to_string()));
-    assert!(!keys(&sync).contains(&"Deferred".to_string()));
     for spelled in ["SYNC", ""] {
         let mut read = sync.clone();
         read["Maintenance"] = json!(spelled);
@@ -520,28 +519,16 @@ fn deferred_maintenance_and_pending_limit_round_trip_as_go_writes_them() {
     }
 }
 
-#[test]
-fn deferred_parameters_require_deferred_maintenance() {
-    let mut description = vector();
-    description.deferred = Some(DeferredVectorIndexConfig::new(100));
-    assert_eq!(
-        description.creation_errors("by_embedding"),
-        ["index 'by_embedding' cannot set deferred parameters unless maintenance is DEFERRED"]
-    );
-
-    description.maintenance = VectorIndexMaintenance::Deferred;
-    assert!(description.creation_errors("by_embedding").is_empty());
-}
-
+/// Go's create path refuses an unknown mode as `vector index with unknown
+/// maintenance`.
 #[test]
 fn an_unknown_maintenance_is_refused() {
     let mut json = serde_json::to_value(vector()).unwrap();
     json["Maintenance"] = json!("LAZY");
-    let error = serde_json::from_value::<VectorIndexDescription>(json).unwrap_err();
+    let err = serde_json::from_value::<VectorIndexDescription>(json).unwrap_err();
     assert!(
-        error
-            .to_string()
+        err.to_string()
             .contains("vector index with unknown maintenance. Maintenance: LAZY"),
-        "got: {error}"
+        "got: {err}"
     );
 }

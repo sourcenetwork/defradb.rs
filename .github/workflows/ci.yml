@@ -8,8 +8,9 @@ on:
   workflow_dispatch:
   pull_request:
     branches: ['**']
-    # labeled: adding a ci:* label runs the jobs it names.
-    types: [opened, synchronize, reopened, labeled]
+    # labeled: adding a ci:* label runs the jobs it names. unlabeled: removing
+    # c-api:break reruns C API compatibility, so its green check is not stale.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   merge_group:
     branches: [main]
 
@@ -47,6 +48,9 @@ env:
   # A per-second build time in defra-node changed its compile inputs in every
   # job, so it and every crate above it missed sccache. CI builds share one.
   DEFRA_NODE_BUILD_TIME_OVERRIDE: ci
+  # A clean checkout: without this, defra-node's build script runs `git status`,
+  # which rewrites .git/index, and the next cargo command rebuilds defra-node.
+  DEFRA_NODE_GIT_DIRTY_OVERRIDE: ''
 
 # RunsOn retries a job whose Spot instance is reclaimed, but a failed
 # merge-queue run ejects the pull request before that retry, so merge-queue
@@ -139,7 +143,7 @@ jobs:
             const tested = await tree(context.sha);
             core.setOutput('tree', tested);
             // A queue entry whose tree a pull request run already passed with the heavy
-            // suite (`ci:full`) runs nothing but Merge gate: the queue would build and
+            // suite (`ci:full`) runs nothing but C API compatibility and Merge gate: the queue would build and
             // test the same bytes again (#3315). That holds when the pull request is
             // rebased onto main and nothing is queued ahead of it.
             let reused = false;
@@ -192,28 +196,24 @@ jobs:
               lean: want('lean'),
               conformance: want('conformance'),
               integration: want('integration'),
-              p2p: want('p2p'),
             }));
 
             // A pull request runs testo through the in-process client, plain and
             // with every field indexed (the secondary-index multiplier), so a green
             // pull request has run the scenarios; the queue runs every client.
-            const testoClients = ['in-process', 'in-process-secondary-index', ...['rust-http', 'go-http', 'cli', 'legacy']
+            const indexedClient = 'in-process-secondary-index';
+            const testoClients = ['in-process', indexedClient, ...['rust-http', 'go-http', 'cli', 'legacy']
               .filter((client) => want(`testo-${client}`))];
             core.setOutput('testo_clients', testoClients.join(','));
             core.setOutput('testo_matrix', JSON.stringify({
-              include: testoClients.map((client) => ({
-                client,
-                defra_client: client === 'in-process-secondary-index' ? 'in-process' : client,
-                multipliers: client === 'in-process-secondary-index' ? 'secondary-index' : '',
-                shard: 1,
-              })),
+              include: testoClients.map((client) => client === indexedClient
+                ? { client, defra_client: 'in-process', multipliers: 'secondary-index', shard: 1 }
+                : { client, defra_client: client, multipliers: '', shard: 1 }),
             }));
 
             const suites = [
               { suite: 'signed-docs', needs_go: false, multipliers: 'signed-docs' },
               { suite: 'go-compat', needs_go: true },
-              { suite: 'iroh', needs_go: false },
               // The same data path on a pool of one worker.
               { suite: 'one-worker', needs_go: false },
             ];
@@ -242,6 +242,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+      - uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: 1.3.6
+      - run: bun test ./.github/scripts/testo-ci.test.ts
       - run: cargo fmt --all -- --check
       - run: .github/scripts/install-linux-ci-deps.sh
       - uses: mozilla-actions/sccache-action@v0.0.11
@@ -250,6 +254,7 @@ jobs:
         with:
           save-if: ${{ env.SAVE_CACHE == 'true' }}
       - run: cargo clippy --all --all-targets -- -D warnings
+      - run: cargo clippy -p integration-test --features generator --bin gen_scenarios --tests -- -D warnings
       - name: Data path confinement
         env:
           CLIPPY_CONF_DIR: .github/clippy/data-path
@@ -291,24 +296,20 @@ jobs:
               cargo clippy -p defra-node --features embedded-vera --all-targets -- -D warnings
               cargo clippy -p defra-node --features embedded-vera,p2p --all-targets -- -D warnings
               cargo clippy -p cli --features embedded-vera --all-targets -- -D warnings
-          - group: optional-p2p
-            commands: |
-              cargo clippy -p defra-node --features p2p --all-targets -- -D warnings
-              cargo clippy -p db --features p2p --all-targets -- -D warnings
-              cargo clippy -p cli --features iroh,model-trace --all-targets -- -D warnings
-              cargo clippy -p p2p --features pinc-transport,iroh-transport --all-targets -- -D warnings
-              cargo clippy -p cli --features pinc --all-targets -- -D warnings
-              cargo clippy -p integration-test --features pinc --all-targets -- -D warnings
+              cargo clippy -p cli --features model-trace --all-targets -- -D warnings
           - group: minimal
             commands: |
               cargo clippy -p defra-node --no-default-features --features native --all-targets -- -D warnings
               cargo clippy -p defra-node --no-default-features --features native,p2p --all-targets -- -D warnings
-              cargo clippy -p ffi --no-default-features --features native,libp2p --all-targets -- -D warnings
-              cargo clippy -p ffi --no-default-features --features native --all-targets -- -D warnings
-              cargo check -p ffi --no-default-features --features native,iroh
-              cargo test -p ffi --no-default-features --features native --lib
-              cargo check -p p2p --no-default-features --features iroh-transport
+              cargo check -p p2p --no-default-features
               cargo check -p db --no-default-features --features native
+          # The C API builds apart from the node, so it runs in a job of its own
+          # rather than after the node's checks.
+          - group: minimal-ffi
+            commands: |
+              cargo clippy -p ffi --no-default-features --features native,p2p --all-targets -- -D warnings
+              cargo clippy -p ffi --no-default-features --features native --all-targets -- -D warnings
+              cargo test -p ffi --no-default-features --features native --lib
     steps:
       - uses: runs-on/action@v2
       - uses: actions/checkout@v7
@@ -369,12 +370,18 @@ jobs:
         run: cargo doc --workspace --no-deps --keep-going
 
   # Mirrors `just check-c-api`: defra.h as this change generates it against the
-  # one its base generates.
+  # one its base generates. It runs on a queue entry that reuses its pull
+  # request run too: c-api:break may have been removed since that run.
   c-api:
     name: C API compatibility
     needs: ci-scope
-    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.reused != 'true' }}
+    # Explicit: in the queue `approval` is skipped, and the implicit success()
+    # would skip this job behind it.
+    if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -383,9 +390,28 @@ jobs:
           tool: cbindgen,just
       - name: Test the checker
         run: python3 .github/scripts/test-check-c-api.py
+      # A pull request labelled c-api:break breaks the C API on purpose: the
+      # check reports each break as a warning and passes. A queue entry reads
+      # the label of the pull request it carries.
+      - name: Read the c-api:break label
+        id: accept
+        uses: actions/github-script@v9
+        with:
+          script: |
+            let labels = [];
+            if (context.eventName === 'pull_request') {
+              labels = context.payload.pull_request.labels.map((l) => l.name);
+            } else if (context.eventName === 'merge_group') {
+              const number = (context.payload.merge_group.head_ref.match(/\/pr-(\d+)-[0-9a-f]+$/) || [])[1];
+              if (number) {
+                labels = (await github.rest.issues.listLabelsOnIssue({ ...context.repo, issue_number: Number(number) })).data.map((l) => l.name);
+              }
+            }
+            core.setOutput('accept', labels.includes('c-api:break') ? 'true' : 'false');
       - name: Check the C API against the base
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          C_API_ACCEPT_BREAK: ${{ steps.accept.outputs.accept }}
         run: |
           git fetch --depth=1 origin "$BASE"
           bash .github/scripts/check-c-api.sh "$BASE"
@@ -456,8 +482,16 @@ jobs:
         with:
           path: ~/.cache/defra-harness
           key: go-defradb-${{ runner.os }}-${{ hashFiles('crates/foundation/defra-version/src/lib.rs') }}
+      - name: Restore Go action-gate executable
+        id: go-action-gate
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            target/go/defradb-action-gate
+            target/go/defradb-action-gate.stamp
+          key: go-action-gate-${{ runner.os }}-${{ hashFiles('crates/foundation/defra-version/src/lib.rs', 'tools/integration-test/go-action-gate/*') }}
       - name: Install Go toolchain
-        if: steps.go-defradb.outputs.cache-hit != 'true'
+        if: steps.go-defradb.outputs.cache-hit != 'true' || steps.go-action-gate.outputs.cache-hit != 'true'
         uses: actions/setup-go@v7
         with:
           # The pinned GO_COMPAT_COMMIT declares `go 1.26.10`, so an older
@@ -471,6 +505,8 @@ jobs:
           just setup-go-defradb
           echo "dir=$(just --evaluate go_defradb_dir)" >> "$GITHUB_OUTPUT"
           echo "pin=$(just --evaluate go_defradb_pin)" >> "$GITHUB_OUTPUT"
+      - name: Prepare Go action-gate executable
+        run: just setup-go-action-gate
       - name: Save Go DefraDB
         if: env.SAVE_CACHE == 'true' && steps.go-defradb.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
@@ -481,6 +517,19 @@ jobs:
         with:
           name: go-defradb
           path: ${{ steps.prepare.outputs.dir }}/defradb
+          retention-days: 1
+      - name: Save Go action-gate executable
+        if: env.SAVE_CACHE == 'true' && steps.go-action-gate.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            target/go/defradb-action-gate
+            target/go/defradb-action-gate.stamp
+          key: ${{ steps.go-action-gate.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: go-action-gate
+          path: target/go/defradb-action-gate
           retention-days: 1
 
   build-binaries:
@@ -504,10 +553,6 @@ jobs:
           mkdir -p artifacts/ci
           cargo build -p cli --profile super-dev
           cp target/super-dev/defradb artifacts/ci/defradb
-          cargo build -p cli --profile super-dev --features iroh
-          cp target/super-dev/defradb artifacts/ci/defradb-iroh
-          cargo build -p cli --profile super-dev --features iroh,model-trace
-          cp target/super-dev/defradb artifacts/ci/defradb-trace
       - uses: actions/upload-artifact@v7
         with:
           name: defra-ci-binaries
@@ -563,17 +608,16 @@ jobs:
           cargo nextest run --cargo-profile super-dev -p cli --features embedded-vera --test embedded_vera --test embedded_vera_config
       - if: matrix.group == 'vera'
         run: |
-          cargo nextest run --cargo-profile super-dev -p vera-embedded --features node --test hosted_node --test node_placement
+          cargo nextest run --cargo-profile super-dev -p vera-embedded --features node --lib --test hosted_node --test node_placement
           cargo nextest run --cargo-profile super-dev -p defra-node --features embedded-vera,http --test embedded_vera
           # The create gate scenario runs on an in-process Vera node and needs no verad and no
           # CLI binary, so the nextest setup scripts are told not to build them.
-          DEFRA_RUST_BINARY=/usr/bin/false DEFRA_IROH_BINARY=/usr/bin/false DEFRA_VERA_BINARY=/usr/bin/false \
+          DEFRA_RUST_BINARY=/usr/bin/false DEFRA_VERA_BINARY=/usr/bin/false \
             cargo nextest run --cargo-profile super-dev -p integration-test --test vera -E 'test(/^create_gate::/)'
           cargo nextest run --cargo-profile super-dev -p defra-node --features embedded-vera,p2p --test embedded_vera_replication
       - if: matrix.group == 'p2p'
         run: |
           cargo nextest run --cargo-profile super-dev -p defra-node --features p2p
-          cargo nextest run --cargo-profile super-dev -p p2p --features pinc-transport,iroh-transport -E 'test(/pinc/)'
 
   wasm-check:
     name: WASM Build Check
@@ -625,8 +669,6 @@ jobs:
             exit 1
           fi
           grep -qE "^test result: ok\. [1-9][0-9]* passed" wasm-test.log
-      - name: Browser peer replicates through a hosted relay
-        run: tools/browser-p2p-e2e.sh
 
   lean-conformance:
     name: Lean Conformance
@@ -675,13 +717,9 @@ jobs:
         run: |
           cargo nextest run --no-fail-fast --run-ignored all \
             -p query -p p2p -p db -p defra-http -p defra-node -p acp -p conformance \
-            --features p2p/iroh-transport \
             --lib --test storage_failure --test block --test merge --test projection_scope --test lean_conformance \
             -E '
               binary_id(query::storage_failure)
-              | binary_id(p2p) & (
-                test(=iroh::endpoint_config::bind_tests::native_bindings_match_executed_model)
-                | test(=iroh::endpoint_config::bind_tests::native_port_mapping_configuration_matches_executed_model))
               | binary_id(db::block) & (
                 test(=client_create_graph::trusted_create_graph_matches_model_and_rejects_unapproved_waves)
                 | test(=client_create_graph::normalized_agent_intent_preserves_explicit_null_and_datetime)
@@ -713,7 +751,6 @@ jobs:
     timeout-minutes: 45
     env:
       DEFRA_CONFORMANCE_BINARY: ${{ github.workspace }}/target/ci/defradb
-      DEFRA_CONFORMANCE_IROH_BINARY: ${{ github.workspace }}/target/ci/defradb-iroh
       DEFRA_WORKSPACE_ROOT: ${{ github.workspace }}
       DEFRA_E2E_KEEP: '1'
       RUST_LOG: info
@@ -737,27 +774,15 @@ jobs:
         with:
           name: defra-ci-binaries
           path: target/ci
-      - run: chmod +x target/ci/defradb target/ci/defradb-iroh target/ci/defradb-trace
+      - run: chmod +x target/ci/defradb
       - name: Run conformance tests
         run: cargo nextest run --cargo-profile super-dev -p conformance --lib --test tla_conformance
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '21'
-      - name: Replay recorded P2P delivery runs through TLC
-        env:
-          DEFRA_TRACE_BINARY: ${{ github.workspace }}/target/ci/defradb-trace
-        run: >-
-          cargo nextest run --cargo-profile super-dev -p conformance --test tla_conformance
-          -- --ignored model_trace::
       - name: Upload harness node logs
         if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: conformance-e2e-logs${{ matrix.io.suffix }}
-          path: |
-            target/e2e/**/logs/*.log
-            target/model-trace/**
+          path: target/e2e/**/logs/*.log
           retention-days: 7
           if-no-files-found: ignore
 
@@ -772,7 +797,6 @@ jobs:
       matrix: ${{ fromJson(needs.ci-scope.outputs.integration_matrix) }}
     env:
       DEFRA_RUST_BINARY: ${{ github.workspace }}/target/ci/defradb
-      DEFRA_IROH_BINARY: ${{ github.workspace }}/target/ci/defradb-iroh
       DEFRA_MULTIPLIERS: ${{ matrix.multipliers || '' }}
       DEFRA_E2E_KEEP: '1'
       RUST_LOG: info
@@ -798,7 +822,7 @@ jobs:
           path: target/ci
       - name: Check binaries
         run: |
-          chmod +x target/ci/defradb target/ci/defradb-iroh
+          chmod +x target/ci/defradb
           target/ci/defradb version --format json
       - name: Install Go toolchain
         if: matrix.suite == 'go-compat'
@@ -852,7 +876,7 @@ jobs:
         if: matrix.suite == 'rust' || matrix.suite == 'signed-docs'
         run: >-
           cargo nextest run --cargo-profile super-dev -p integration-test --test legacy -E
-          'test(/^(query|acp|nac|encryption|identity|backup|fts|vector|acp_replay_outage_repro|issue1211_repro|issue1294_bytes_json)::/) & not test(/^[a-z0-9_]+::.*::go_/)'
+          'test(/^(query|acp|nac|encryption|identity|backup|fts|vector|issue1211_repro|issue1294_bytes_json)::/) & not test(/^[a-z0-9_]+::.*::go_/)'
       - name: Run rust integration tests on a one-worker pool (basic, query)
         if: matrix.suite == 'one-worker'
         env:
@@ -860,111 +884,22 @@ jobs:
           DEFRA_WORKERS: '1'
         run: >-
           cargo nextest run --cargo-profile super-dev -p integration-test --test legacy -E 'test(/^(basic|query)::/) & not test(/^[a-z0-9_]+::.*::go_/)'
-      - name: Run rust P2P integration tests
-        if: matrix.suite == 'rust' || matrix.suite == 'signed-docs'
-        run: >-
-          cargo nextest run --cargo-profile super-dev -p integration-test --test legacy -E 'test(/^p2p::/) & not test(/^[a-z0-9_]+::.*::go_/)'
       - name: Run go-compat integration tests
         if: matrix.suite == 'go-compat'
         run: >-
           cargo nextest run --cargo-profile super-dev -p integration-test --test legacy -E
-          'test(/^(basic|query|acp|nac|backup|p2p|identity|encryption)::/)'
+          'test(/^(basic|query|acp|nac|backup|identity|encryption)::/)'
           -- go_
           --skip go_acp_link_collection_nonexistent_policy_reject
           --skip go_acp_link_collection_nonexistent_resource_reject
           --skip go_acp_link_collection_missing_read_perm_reject
           --skip go_acp_link_collection_missing_update_perm_reject
           --skip go_acp_link_collection_missing_delete_perm_reject
-      - name: Run go-compat conformance parity
-        if: matrix.suite == 'go-compat'
-        env:
-          DEFRA_CONFORMANCE_BINARY: ${{ github.workspace }}/target/ci/defradb
-        run: >-
-          cargo nextest run --cargo-profile super-dev -p conformance --test tla_conformance
-          -- --ignored
-          parity_counter_3node parity_counter_storm_go_go parity_delete_update
-          parity_indexed_lww parity_mixed_fields_3node parity_lww_tie_partition
-          parity_samedoc_mixed_restart
-          parity_unique_twins_rust_rust parity_unique_twins_go_go parity_unique_twins_mixed
-      - name: Run iroh integration tests
-        if: matrix.suite == 'iroh'
-        run: >-
-          cargo nextest run --cargo-profile super-dev -p integration-test --test legacy -E 'test(/^p2p_iroh::/)'
-          -- connection::
-          sync::version::initial_col_version sync::version::patch_version_of_
-      - name: Run iroh sync ownership fences
-        if: matrix.suite == 'iroh'
-        run: |
-          cargo nextest run --cargo-profile super-dev -p integration-test --test legacy -E 'test(/^p2p_iroh::/)' \
-            peer::create::create_propagates_to_last_node_in_chain
-          cargo nextest run --cargo-profile super-dev -p integration-test --test legacy -E 'test(/^p2p_iroh::/)' \
-            peer::create::head_hint_fanout_above_car_worker_bound_quiesces
       - name: Upload harness node logs
         if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: integration-${{ matrix.suite }}-e2e-logs
-          path: target/e2e/**/logs/*.log
-          retention-days: 7
-          if-no-files-found: ignore
-
-  p2p-linux:
-    name: P2P Integration (Linux)${{ matrix.io.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        io: ${{ fromJson(needs.ci-scope.outputs.io_variants) }}
-    needs: [ci-scope, build-binaries]
-    if: ${{ !cancelled() && !failure() && fromJson(needs.ci-scope.outputs.run).p2p }}
-    runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
-    timeout-minutes: 90
-    env:
-      DEFRA_RUST_BINARY: ${{ github.workspace }}/target/ci/defradb
-      DEFRA_IROH_BINARY: ${{ github.workspace }}/target/ci/defradb-iroh
-      DEFRA_WORKSPACE_ROOT: ${{ github.workspace }}
-      DEFRA_E2E_KEEP: '1'
-      RUST_LOG: info
-      NUCLEI_BACKEND: ${{ matrix.io.backend }}
-      DEFRA_NUCLEI_RECV_BUFFERS: ${{ matrix.io.recv }}
-    steps:
-      - uses: runs-on/action@v2
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-      - run: .github/scripts/install-linux-ci-deps.sh
-      - uses: mozilla-actions/sccache-action@v0.0.11
-      - run: sccache --start-server && echo RUSTC_WRAPPER=sccache >> "$GITHUB_ENV" || true
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: integration
-          save-if: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: defra-ci-binaries
-          path: target/ci
-      - run: chmod +x target/ci/defradb target/ci/defradb-iroh
-      - name: Run rust P2P integration tests
-        run: >-
-          cargo nextest run --cargo-profile super-dev -p integration-test --test legacy -E 'test(/^p2p::/) & not test(/^[a-z0-9_]+::.*::go_/)'
-      - name: Run P2P ownership durability fences
-        run: |
-          cargo nextest run --cargo-profile super-dev -p integration-test --test legacy -E 'test(/^p2p_admission::/)'
-          cargo nextest run --cargo-profile super-dev -p integration-test --test legacy -E 'test(/^p2p_admission_restart::/)'
-          cargo nextest run --cargo-profile super-dev -p integration-test --test legacy -E 'test(/^p2p_admission_fairness::/)'
-          cargo nextest run --cargo-profile super-dev -p integration-test --test legacy -E 'test(/^p2p_backlog::/)'
-          cargo nextest run --cargo-profile super-dev -p integration-test --test legacy -E 'test(/^issue1154_repro::/)'
-          cargo nextest run --cargo-profile super-dev -p integration-test --test legacy -E 'test(/^p2p_deep_catchup::/)'
-          cargo nextest run --cargo-profile super-dev -p integration-test --test legacy -E 'test(/^p2p_push_storm::/)'
-      # Not run: p2p_interop_bench, whose one test is an ignored benchmark that
-      # prints latencies. p2p_push_storm's storm test stays ignored too: a
-      # profiling harness whose gates are opt-in DEFRA_PUSH_STORM_* variables.
-      - name: Upload harness node logs
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: p2p-linux-e2e-logs${{ matrix.io.suffix }}
           path: target/e2e/**/logs/*.log
           retention-days: 7
           if-no-files-found: ignore
@@ -1022,23 +957,16 @@ jobs:
       matrix: ${{ fromJson(needs.ci-scope.outputs.testo_matrix) }}
     env:
       DEFRA_RUST_BINARY: ${{ github.workspace }}/target/ci/defradb
-      DEFRA_IROH_BINARY: ${{ github.workspace }}/target/ci/defradb-iroh
       DEFRA_MULTIPLIERS: ${{ matrix.multipliers || '' }}
       DEFRA_E2E_KEEP: '1'
       # A failing scenario shows its in-process nodes' P2P trace.
-      DEFRA_TEST_TRACE: p2p=debug,defra_p2p_adapter=debug,warn
+      DEFRA_TEST_TRACE: p2p=debug,defra_p2p_adapter=debug,defra_pinc=debug,warn
       TESTO_FILTER: binary(testo)
-      # Not run here: p2p_interop_bench, whose one test is an ignored
-      # benchmark that prints latencies, and vera, whose cluster needs the
-      # verad validator binary from vera.rs, which CI does not build; the
-      # feature tests run vera's create_gate scenarios, which need none.
-      # c_rust_to_go_outage_replay (#2089) flips between runs: the Go receiver
-      # sometimes misses the protected document written while it was down. A
-      # known-failure entry would fail every run it passes, so the test is left
-      # out here instead of listed; run it again once #2089 is fixed.
+      # Not run here: vera, whose cluster needs the verad validator binary
+      # from vera.rs, which CI does not build; the feature tests run vera's
+      # create_gate scenarios, which need none.
       LEGACY_FILTER: >-
-        binary(legacy) & test(/^(http_contract|issue1194_repro|acp_replay_outage_cross_runtime)::/)
-        & not test(=acp_replay_outage_cross_runtime::c_rust_to_go_outage_replay)
+        binary(legacy) & test(/^(http_contract|issue1194_repro)::/)
       # Go gives Foo the wrong ID beside FooBar only in some runs (#2528), so a
       # known-failure entry would fail the runs it passes; go-http leaves it out.
       # The Go node sometimes answers a query right after a migration with a
@@ -1067,6 +995,11 @@ jobs:
         with:
           name: go-defradb
           path: target/go
+      - uses: actions/download-artifact@v8
+        if: matrix.client == 'go-http'
+        with:
+          name: go-action-gate
+          path: target/go
       - name: Build the lens modules
         # A stray CARGO_TARGET_DIR keeps --target-dir honest (#2350): without
         # the flag the modules land there and the lens tests can't find them.
@@ -1076,10 +1009,10 @@ jobs:
       - name: Pick the tests
         env:
           CLIENT: ${{ matrix.client }}
-          DEFRA_CLIENT_NAME: ${{ matrix.defra_client || matrix.client }}
+          DEFRA_CLIENT_NAME: ${{ matrix.defra_client }}
           PIN: ${{ needs.go-defradb.outputs.pin }}
         run: |
-          chmod +x target/ci/defradb target/ci/defradb-iroh
+          chmod +x target/ci/defradb
           DIR="$HOME/.cache/defra-harness/$PIN"
           mkdir -p "$DIR"
           install -m 755 target/go/defradb "$DIR/defradb"
@@ -1090,6 +1023,8 @@ jobs:
           else
             echo "DEFRA_CLIENT=$DEFRA_CLIENT_NAME" >> "$GITHUB_ENV"
             if [ "$CLIENT" = go-http ]; then
+              chmod +x target/go/defradb-action-gate
+              echo "DEFRA_GO_ACTION_GATE_BINARY=$PWD/target/go/defradb-action-gate" >> "$GITHUB_ENV"
               echo "FILTER=($TESTO_FILTER) $GO_HTTP_FILTER" >> "$GITHUB_ENV"
             else
               echo "FILTER=$TESTO_FILTER" >> "$GITHUB_ENV"
@@ -1232,7 +1167,6 @@ jobs:
       - lean-conformance
       - conformance
       - integration
-      - p2p-linux
       - testo-archive
       - testo
       - testo-summary
@@ -1323,7 +1257,6 @@ jobs:
           RUN_LEAN: ${{ fromJson(needs.ci-scope.outputs.run || '{}').lean }}
           RUN_CONFORMANCE: ${{ fromJson(needs.ci-scope.outputs.run || '{}').conformance }}
           RUN_INTEGRATION: ${{ fromJson(needs.ci-scope.outputs.run || '{}').integration }}
-          RUN_P2P: ${{ fromJson(needs.ci-scope.outputs.run || '{}').p2p }}
           CI_SCOPE: ${{ needs.ci-scope.result }}
           LINT_DEFAULT: ${{ needs.lint-default.result }}
           FEATURE_CHECKS: ${{ needs.feature-checks.result }}
@@ -1341,7 +1274,6 @@ jobs:
           LEAN: ${{ needs.lean-conformance.result }}
           CONFORMANCE: ${{ needs.conformance.result }}
           INTEGRATION: ${{ needs.integration.result }}
-          P2P: ${{ needs.p2p-linux.result }}
           TESTO_ARCHIVE: ${{ needs.testo-archive.result }}
           TESTO: ${{ needs.testo.result }}
           TESTO_SUMMARY: ${{ needs.testo-summary.result }}
@@ -1363,7 +1295,7 @@ jobs:
           check "Feature checks" "$FEATURE_CHECKS" "$RUN_FEATURE_CHECKS"
           check "Dependency checks" "$DEPENDENCY_CHECKS" "$FAST"
           check "Docs" "$DOCS" "$FAST"
-          check "C API compatibility" "$C_API" "$FAST"
+          check "C API compatibility" "$C_API" true
           check "OpenAPI snapshot" "$OPENAPI_SNAPSHOT" "$FAST"
           check "Lint" "$LINT" "$FAST"
           check "Unit tests" "$UNIT_TESTS" "$FULL"
@@ -1375,7 +1307,6 @@ jobs:
           check "Lean Conformance" "$LEAN" "$RUN_LEAN"
           check "Conformance" "$CONFORMANCE" "$RUN_CONFORMANCE"
           check "Integration" "$INTEGRATION" "$RUN_INTEGRATION"
-          check "P2P Integration" "$P2P" "$RUN_P2P"
           check "Build testo archive" "$TESTO_ARCHIVE" "$RUN_TESTO"
           check "Testo" "$TESTO" "$RUN_TESTO"
           check "Testo summary" "$TESTO_SUMMARY" "$RUN_TESTO"

@@ -52,10 +52,10 @@ const JSON_FIELDS: &[&str] = &["document", "variables", "resultTypes"];
 const JSON_LISTS: &[&str] = &["documents", "children"];
 
 /// Fields of the shared types that are optional.
-const OPTIONAL_SHARED: &[&str] = &["ordered", "vector", "value", "Lenses"];
+const OPTIONAL_SHARED: &[&str] = &["ordered", "vector", "fulltext", "value", "Lenses"];
 
 /// Fields of the shared types that hold arbitrary JSON.
-const JSON_SHARED: &[&str] = &["ordered", "vector", "value", "Arguments"];
+const JSON_SHARED: &[&str] = &["ordered", "vector", "fulltext", "value", "Arguments"];
 
 fn snake(name: &str) -> String {
     let mut out = String::new();
@@ -162,7 +162,7 @@ fn shared_literal(ty: &str, v: &Value, used: &mut Used, indent: usize) -> String
         out.push_str(&format!("{inner}{name}: {expr},\n"));
     }
     let optional: &[&str] = match ty {
-        "IndexSpec" => &["ordered", "vector"],
+        "IndexSpec" => &["ordered", "vector", "fulltext"],
         "Lens" => &["Lenses"],
         "Filter" => &["value"],
         _ => &[],
@@ -441,6 +441,7 @@ pub fn test_fn(
     name: &str,
     leaf: Option<&str>,
     clients: Option<&[&str]>,
+    excludes: Option<&(Vec<&str>, String)>,
     used: &mut Used,
 ) -> String {
     let (mut steps, deviation) =
@@ -534,8 +535,7 @@ pub fn test_fn(
             clients.join(", ")
         ));
     }
-    let source = &loaded.scenario.source;
-    if let Some((names, reason)) = super::multiplier_excludes::lookup(&source.path, &source.test) {
+    if let Some((names, reason)) = excludes {
         let names: Vec<String> = names.iter().map(|name| format!("{name:?}")).collect();
         out.push_str(&format!(
             "        // {reason}\n        multiplier_excludes: &[{}],\n",
@@ -635,4 +635,25 @@ pub fn file_header(
 
 pub fn function_name(loaded: &Loaded) -> String {
     names::test_fn(loaded)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{shared_literal, Used};
+
+    #[test]
+    fn fulltext_configuration_emits_optional_json() {
+        let render = |fulltext| {
+            shared_literal(
+                "IndexSpec",
+                &json!({ "fulltext": fulltext }),
+                &mut Used::default(),
+                0,
+            )
+        };
+        assert!(render(json!(true)).contains("fulltext: Some(json!(true)),"));
+        assert!(render(json!({ "K1": 1.4 })).contains(r#"fulltext: Some(json!({ "K1": 1.4 })),"#));
+    }
 }

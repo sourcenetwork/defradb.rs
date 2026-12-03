@@ -3,6 +3,7 @@
 mod describe;
 mod document;
 pub(crate) mod introspection;
+mod prune_history;
 
 use std::path::PathBuf;
 
@@ -54,7 +55,13 @@ pub enum CollectionCommand {
     Truncate(TruncateArgs),
     /// Permanently remove documents by DocID from the local node
     PurgeDocs(PurgeDocsArgs),
+    /// Prune each document's history to the collection's @retention(maxDepth)
+    PruneHistory(PruneHistoryArgs),
 }
+
+/// Arguments for prune-history: the collection is named by `--collection-name`.
+#[derive(Args, Debug)]
+pub struct PruneHistoryArgs {}
 
 /// Arguments for purge-docs. History is always pruned unless the collection is
 /// branchable, so Go shinzo's `--prune-history` has no counterpart.
@@ -75,6 +82,11 @@ pub struct CollectionAddArgs {
     /// Read collection definition from file(s)
     #[arg(long, short = 'f', value_name = "FILE")]
     pub file: Vec<PathBuf>,
+
+    /// Keep a collection that already exists with the same definition and
+    /// print it as if added; fail on one that exists with a different one
+    #[arg(long)]
+    pub if_missing: bool,
 }
 
 /// Arguments for collection list command
@@ -166,7 +178,11 @@ impl CollectionAddArgs {
             .with_auth_token(ctx.auth_token.clone())
             .with_verbose(ctx.verbose);
 
-        let result = client.schema_add(&sdl, ctx.tx_id.as_deref()).await?;
+        let txn = ctx.tx_id.as_deref();
+        let result = match self.if_missing {
+            true => client.schema_add_if_missing(&sdl, txn).await?,
+            false => client.schema_add(&sdl, txn).await?,
+        };
         println!("{}", serde_json::to_string_pretty(&result)?);
         Ok(())
     }
@@ -194,6 +210,7 @@ impl CollectionArgs {
             CollectionCommand::SetActive(args) => args.execute(ctx).await,
             CollectionCommand::Truncate(args) => args.execute(ctx, self.name.as_deref()).await,
             CollectionCommand::PurgeDocs(args) => args.execute(ctx, self.name.as_deref()).await,
+            CollectionCommand::PruneHistory(args) => args.execute(ctx, self.name.as_deref()).await,
         }
     }
 }

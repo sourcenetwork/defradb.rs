@@ -30,6 +30,7 @@ pub(super) struct Place<'a> {
     pub(super) field: &'a str,
     pub(super) collection_id: Option<&'a str>,
     pub(super) priority: u64,
+    pub(super) encrypted: bool,
 }
 
 /// A parked block read and decrypted outside the transaction that merges it.
@@ -39,6 +40,7 @@ struct Ready {
     cid: Cid,
     delta: CrdtDelta,
     parents: Vec<Cid>,
+    encrypted: bool,
     record: Parked,
 }
 
@@ -50,6 +52,8 @@ struct Parked {
     doc_short_id: u64,
     collection_id: Option<String>,
     priority: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    encrypted: bool,
     /// Why the block could not merge, on a failed record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error: Option<String>,
@@ -86,6 +90,7 @@ where
             doc_short_id: place.doc_short_id,
             collection_id: place.collection_id.map(str::to_owned),
             priority: place.priority,
+            encrypted: place.encrypted,
             error: None,
         };
         let value = serde_json::to_vec(&record)
@@ -156,11 +161,12 @@ where
                 let mut ready = Vec::with_capacity(page.len());
                 for (key, record) in page {
                     match self.ready(crdt, &record).await {
-                        Ok(Some((cid, delta, parents))) => ready.push(Ready {
+                        Ok(Some((cid, delta, parents, encrypted))) => ready.push(Ready {
                             key,
                             cid,
                             delta,
                             parents,
+                            encrypted,
                             record,
                         }),
                         Ok(None) => {}
@@ -218,7 +224,7 @@ where
         &self,
         crdt: CrdtName,
         record: &Parked,
-    ) -> std::result::Result<Option<(Cid, CrdtDelta, Vec<Cid>)>, MergeError> {
+    ) -> std::result::Result<Option<(Cid, CrdtDelta, Vec<Cid>, bool)>, MergeError> {
         let cid = Cid::try_from(record.cid.as_str())
             .map_err(|error| MergeError::BlockDecode(error.to_string()))?;
         let Some(bytes) = self
@@ -247,7 +253,12 @@ where
                 }
             }
         }
-        Ok(Some((cid, delta, block.heads.clone().unwrap_or_default())))
+        Ok(Some((
+            cid,
+            delta,
+            block.heads.clone().unwrap_or_default(),
+            record.encrypted || block.encryption.is_some(),
+        )))
     }
 
     /// Merge a page of ready blocks in one transaction and return how many
@@ -310,17 +321,8 @@ where
                 Box::pin(async move {
                     let mut merged = Vec::with_capacity(page.len());
                     for (index, block) in page.iter().enumerate() {
-                        let replayed = handler
-                            .replay_in_txn(
-                                txn,
-                                &block.key,
-                                &block.cid,
-                                &block.delta,
-                                &block.parents,
-                                &block.record,
-                            )
-                            .await
-                            .map_err(|error| {
+                        let replayed =
+                            handler.replay_in_txn(txn, block).await.map_err(|error| {
                                 if error.fails_block() {
                                     failed.store(index, Ordering::Release);
                                 } else if error.needs_key() {
@@ -337,7 +339,10 @@ where
             },
         )
         .await
-        .map_err(|error| MergeError::MergeFailed(format!("{error:?}")))
+        .map_err(|error| match error.downcast_abort::<MergeError>() {
+            Ok(error) => error,
+            Err(error) => MergeError::Database(crate::Error::Storage(error.into_storage())),
+        })
     }
 
     /// Move the parked record at `key` to its failed record, with the reason,
@@ -384,12 +389,16 @@ where
     async fn replay_in_txn(
         &self,
         txn: &mut BasicTxn,
-        key: &[u8],
-        cid: &Cid,
-        delta: &CrdtDelta,
-        parents: &[Cid],
-        record: &Parked,
+        block: &Ready,
     ) -> std::result::Result<bool, MergeError> {
+        let Ready {
+            key,
+            cid,
+            delta,
+            parents,
+            encrypted,
+            record,
+        } = block;
         let storage = |error: storage::corekv::Error| MergeError::Storage(error.to_string());
         let mut datastore = txn.datastore();
         let headstore = txn.headstore();
@@ -412,10 +421,10 @@ where
         let mut reads = super::block_reads::BlockReads::default();
         // The field merge may write the merged value, so the index update
         // starts from a read taken before it.
-        let before = match collection
-            .as_ref()
-            .filter(|collection| super::composite_fields::indexes_field(collection, &field_name))
-        {
+        let before = match collection.as_ref().filter(|collection| {
+            collection.schema().chunk_of.is_some()
+                || super::composite_fields::indexes_field(collection, &field_name)
+        }) {
             Some(collection) => Some(
                 reads
                     .document(collection, &datastore, record.doc_short_id, &doc_id)
@@ -486,6 +495,14 @@ where
                     doc.edit(field_name.clone(), op)
                         .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
                 }
+                if collection.schema().chunk_of.is_some() {
+                    crate::chunk::guard::check_chunk_merge(
+                        before.as_ref().and_then(Option::as_ref),
+                        &doc,
+                        *encrypted,
+                    )
+                    .map_err(|reason| MergeError::ChunkRejected(reason.to_string()))?;
+                }
                 let priorities: Option<RapidHashMap<_, _>> = result
                     .order
                     .map(|order| std::iter::once((field_name, order)).collect());
@@ -504,7 +521,7 @@ where
                     collection.crdts(),
                 )
                 .map_err(index_error)?
-                .with_drains(Some(&self.db.deferred_drains))
+                .with_drains(Some(&self.db.owed.requests))
                 .on_document_update_merge(
                     &datastore,
                     &systemstore,

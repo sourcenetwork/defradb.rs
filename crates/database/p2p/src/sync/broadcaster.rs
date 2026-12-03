@@ -1,6 +1,6 @@
 //! Broadcasting functionality for P2P sync.
 //!
-//! This module handles broadcasting block updates to the network via GossipSub.
+//! This module handles broadcasting block updates to the network over topics.
 //! Updates are published to both document-specific and collection-specific topics.
 //!
 //! # Go Compatibility
@@ -214,7 +214,7 @@ fn classify_publishes(
                     "Failed to broadcast to both topics"
                 );
             }
-            Err(Error::GossipSubPublish(format!(
+            Err(Error::TopicPublish(format!(
                 "failed to publish to both topics: doc={}, collection={}",
                 doc_err, col_err
             )))
@@ -238,7 +238,7 @@ mod tests {
     }
 
     fn no_topic_peer() -> Result<MessageId> {
-        Err(Error::GossipSubPublish("InsufficientPeers".to_string()))
+        Err(Error::TopicPublish("InsufficientPeers".to_string()))
     }
 
     fn published() -> Result<MessageId> {
@@ -271,7 +271,7 @@ mod tests {
         let result = classify_publishes(
             &broadcast(),
             &published(),
-            &Err(Error::GossipSubPublish("MessageTooLarge".to_string())),
+            &Err(Error::TopicPublish("MessageTooLarge".to_string())),
         )
         .unwrap();
 

@@ -33,8 +33,7 @@ fn vector_index() -> Vec<IndexDescription> {
         ivfflat: None,
         ssg: None,
         diskann: None,
-        maintenance: schema::VectorIndexMaintenance::Sync,
-        deferred: None,
+        maintenance: Default::default(),
     })]
 }
 

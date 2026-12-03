@@ -1,4 +1,5 @@
-//! Merging graph hits with a deferred index's pending writes.
+//! A search over a deferred index: the graph's hits and the pending writes,
+//! read on one snapshot, as Go's `mergePending`.
 
 use rapidhash::{HashSetExt, RapidHashSet};
 
@@ -7,6 +8,12 @@ use crate::index::error::Result;
 use crate::index::vector::engine::ann::{Admit, Neighbor, VectorIndexEngine};
 use defra_core::vector::{Element, Metric};
 
+/// The `k` nearest of the graph and `pending`.
+///
+/// The graph is stale for a node with a pending write, so its hits for those
+/// nodes are dropped, and the graph is asked for more while that leaves fewer
+/// than `k`; never past `k` plus the pending count, since each pending write
+/// knocks out at most one hit. Pending upserts are then scored exactly.
 pub(crate) async fn merge_pending<E, Q, A>(
     engine: &E,
     pending: &[PendingEntry],
@@ -35,6 +42,7 @@ where
             .filter(|hit| !stale.contains(&hit.id))
             .copied()
             .collect();
+        // Enough kept, the graph ran out, or every pending node was in reach.
         if kept.len() >= k || hits.len() < asked || asked >= widest {
             break kept;
         }

@@ -133,6 +133,7 @@ async fn page_scores(
                 parent_id: row.doc_id()?,
                 listed: listed.as_ref()?,
                 held: &none,
+                rest: None,
             };
             Some((slot, wanted))
         })

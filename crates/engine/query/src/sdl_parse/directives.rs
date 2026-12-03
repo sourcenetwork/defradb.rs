@@ -31,6 +31,7 @@ pub const KNOWN_TYPE_DIRECTIVES: &[&str] = &[
     "branchable",
     "policy",
     "governed",
+    "retention",
 ];
 
 /// Known arguments for each directive
@@ -56,6 +57,7 @@ pub fn known_directive_arguments(directive_name: &str) -> &'static [&'static str
         "branchable" => &["if"],
         "policy" => &["id", "resource", "relation"],
         "governed" => &["root"],
+        "retention" => &["maxDepth"],
         "embedding" => &["provider", "model", "url", "fields", "template"],
         "encryptedIndex" => &["type"],
         "fulltext" => &["language", "k1", "b"],
@@ -257,8 +259,6 @@ pub struct VectorIndexConfig {
     pub hnsw: Option<HnswConfig>,
     /// From `maintenance:`; absent means `SYNC`.
     pub maintenance: Option<schema::VectorIndexMaintenance>,
-    /// From `deferred:`. It is valid only with `maintenance: DEFERRED`.
-    pub deferred: Option<schema::DeferredVectorIndexConfig>,
 }
 
 /// The `flat` block, which has only a metric.

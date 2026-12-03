@@ -53,9 +53,7 @@ Rust owners:
   `verify_block_cid`, run on a replicator push
   (crates/database/p2p/src/sync/manager/process/pushlog.rs
   `process_block_inner`, the usual way a fresh genesis reaches a peer), on
-  gossip, block sync and CAR fetch; and
-  crates/building-blocks/bitswap/src/message/mod.rs `verify_hash` on a
-  bitswap fetch.
+  gossip, block sync and CAR fetch.
 * crates/database/db/src/definition/migration/shortid.rs
   `resolve_legacy_identities` (a legacy ID moves to its genesis's ID and
   stays as an alias).
@@ -438,10 +436,12 @@ theorem client_unchecked_commits_another_id (w : World)
 
 -- A peer merge: a block reaches the peer under a CID `asked`, either one the
 -- sender announced (a replicator push, gossip) or one the peer requested
--- (block sync, CAR fetch, bitswap). Both arrivals keep the block only when its
--- bytes hash to that CID: blockstore verify.rs `verify_block_cid` (called from
--- pushlog.rs `process_block_inner` on a push) and bitswap message/mod.rs
--- `verify_hash`. `resolve_composite_doc_id` (merge_handler/doc_identity.rs)
+-- (block sync, CAR fetch). Both arrivals keep the block only when its bytes
+-- hash to that CID: blockstore verify.rs `verify_block_cid`, called from
+-- pushlog.rs `process_block_inner` on a push, gossip_deferral.rs on gossip,
+-- process/block_sync.rs `store_sync_block` on a block-sync reply and
+-- event_handler/car.rs `handle_car_fetch_response_inner` on a CAR fetch.
+-- `resolve_composite_doc_id` (merge_handler/doc_identity.rs)
 -- then derives the ID from that CID. This rule covers every arrival path.
 def peerCommitted (w : World) (asked : Address) (received : Composite) : Option DocId :=
   -- A block that does not hash to the CID asked for is dropped.

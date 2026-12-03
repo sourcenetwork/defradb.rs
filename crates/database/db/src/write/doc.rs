@@ -202,7 +202,7 @@ impl<S: Store + 'static> DbDocMutator<S> {
         doc_block: Bytes,
         document_json: Option<serde_json::Value>,
         collection_block: Option<(Cid, Bytes)>,
-        creator_did: Option<String>,
+        context: &RequestContext,
     ) -> query::error::Result<()> {
         let txn = &*self.shared_txn()?;
         register_update_event_callback(
@@ -217,8 +217,9 @@ impl<S: Store + 'static> DbDocMutator<S> {
             doc_block,
             document_json,
             collection_block,
-            creator_did,
+            context.creator().map(str::to_owned),
             None,
+            context.origin().map(str::to_owned),
         )
         .map_err(|e| {
             query::error::QueryError::execution(format!(
@@ -402,24 +403,24 @@ impl<S: Store + 'static> DocMutator for DbDocMutator<S> {
         let document_json = document_json_value(&doc);
         let parent = FollowedParent {
             collection_id: collection.collection_id().to_string(),
-            document: document_json.clone(),
+            document: document_json.clone().map(Arc::new),
         };
         self.register_update_callback(
             collection_name.to_string(),
             collection.collection_id().to_string(),
             created.doc_id.to_string(),
             created.cid,
-            created.block,
+            created.block.clone(),
             document_json,
             created.collection_block,
-            context.creator().map(str::to_owned),
+            context,
         )
         .await?;
         let derived = {
             let txn = self.shared_txn()?;
             self.chunk_writes(&txn, context)
                 .following(parent)
-                .create_missing(&created.doc_id.to_string(), chunk_plans)
+                .sync_chunks(&created.doc_id.to_string(), &created.block, chunk_plans)
                 .await?
         };
 
@@ -540,7 +541,14 @@ impl<S: Store + 'static> DocMutator for DbDocMutator<S> {
         };
         let heads =
             crate::write::autocommit::helpers::load_update_heads(&datastore, doc_short_id).await?;
-        crate::chunk::sync::inherit_encryption(&mut chunk_plans, &blockstore, &heads).await?;
+        crate::chunk::sync::keep_written(&mut chunk_plans, &modified_fields);
+        crate::chunk::sync::inherit_encryption(
+            &mut chunk_plans,
+            &collection.schema().name,
+            &blockstore,
+            &heads,
+        )
+        .await?;
         update_pipeline::write_local(
             &self.db,
             &stores,
@@ -572,7 +580,7 @@ impl<S: Store + 'static> DocMutator for DbDocMutator<S> {
         let document_json = document_json_value(&doc);
         let parent = FollowedParent {
             collection_id: collection.collection_id().to_string(),
-            document: document_json.clone(),
+            document: document_json.clone().map(Arc::new),
         };
         if let Some(doc_id) = doc.id().cloned() {
             self.register_update_callback(
@@ -580,10 +588,10 @@ impl<S: Store + 'static> DocMutator for DbDocMutator<S> {
                 collection.collection_id().to_string(),
                 doc_id.to_string(),
                 doc_cid,
-                doc_block,
+                doc_block.clone(),
                 document_json,
                 col_block_data,
-                context.creator().map(str::to_owned),
+                context,
             )
             .await?;
         }
@@ -592,7 +600,7 @@ impl<S: Store + 'static> DocMutator for DbDocMutator<S> {
             let txn = self.shared_txn()?;
             self.chunk_writes(&txn, context)
                 .following(parent)
-                .create_missing(&canonical_doc_id.to_string(), chunk_plans)
+                .sync_chunks(&canonical_doc_id.to_string(), &doc_block, chunk_plans)
                 .await?;
         }
 
@@ -745,7 +753,7 @@ impl<S: Store + 'static> DocMutator for DbDocMutator<S> {
             doc_block,
             pre_delete_document_json.clone(),
             col_block_data,
-            context.creator().map(str::to_owned),
+            context,
         )
         .await?;
         {
@@ -753,7 +761,7 @@ impl<S: Store + 'static> DocMutator for DbDocMutator<S> {
             self.chunk_writes(&txn, context)
                 .following(FollowedParent {
                     collection_id: collection.collection_id().to_string(),
-                    document: pre_delete_document_json,
+                    document: pre_delete_document_json.map(Arc::new),
                 })
                 .delete_all(collection.schema(), &canonical_doc_id.to_string())
                 .await?;

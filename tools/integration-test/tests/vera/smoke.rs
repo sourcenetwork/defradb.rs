@@ -17,8 +17,7 @@ async fn rust_vera_smoke() {
         let hub = helpers::start_hub_cluster().await;
         let hub_rpc_url = hub.node(0).rpc_url();
 
-        let cluster =
-            helpers::build_defra_with_vera(&hub_rpc_url, &jack.private_key_hex, 1, false).await;
+        let cluster = helpers::build_defra_with_vera(&hub_rpc_url, &jack.private_key_hex, 1).await;
         let node = cluster.client(0);
 
         let policy_result = node

@@ -1,9 +1,13 @@
-mod cid_check;
-mod connection_manager;
+mod cli_hub;
 mod disjoint_groups;
 mod gossip_admission;
-mod iroh_large_update;
-mod peerless_writes;
+mod large_update;
+mod nac_bootstrap;
+mod pinc_bind;
+mod pinc_relay;
+mod pinc_sticky_disconnect;
+mod replay_overlap;
+mod sticky_disconnect;
 mod stream_protocols;
 mod info {
     mod connect_peers;
@@ -82,6 +86,7 @@ mod simple {
         mod with_no_collections;
         mod with_offline_push;
         mod with_shared_field;
+        mod with_symmetric_restart;
         mod with_update;
     }
 }

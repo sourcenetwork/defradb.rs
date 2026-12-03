@@ -20,6 +20,69 @@ pub(crate) fn page_full(parents: usize, chunks: usize) -> bool {
     parents >= PAGE_PARENTS || chunks >= PAGE_CHUNKS
 }
 
+/// The most chunks a [`Rest`] holds.
+pub(crate) const REST_CHUNKS: usize = PAGE_CHUNKS;
+
+/// The stored chunks a search was not given.
+#[derive(Debug, Default)]
+pub(crate) struct Rest {
+    /// The hash and short ID of each, by parent.
+    pub chunks: RapidHashMap<String, Vec<(String, u64)>>,
+    /// Parents the search could not use, so the chunks it was given for them were not scored.
+    pub refused: RapidHashSet<String>,
+}
+
+impl Rest {
+    /// The chunks that complete what the search scored for `parent`, when they can.
+    pub(crate) fn of(&self, parent: &str) -> Option<&[(String, u64)]> {
+        let chunks = self.chunks.get(parent).map_or(&[][..], Vec::as_slice);
+        (!self.refused.contains(parent)).then_some(chunks)
+    }
+}
+
+/// The stored chunks outside `returned`, or `None` when they are too many or can't be listed.
+pub(crate) async fn rest_of(
+    fetcher: &dyn DocFetcher,
+    target: &ChunkTarget,
+    returned: &RapidHashSet<u64>,
+    reads: &mut Reads,
+) -> Result<Option<Rest>> {
+    let Some(index) = entry_index(fetcher, target) else {
+        return Ok(None);
+    };
+    let Some(entries) = fetcher
+        .index_entries_outside(&target.chunks, index, returned, REST_CHUNKS + 1)
+        .await?
+    else {
+        return Ok(None);
+    };
+    reads.index_lookups += 1;
+    // A list that was cut short would leave a chunk unscored.
+    if entries.len() > REST_CHUNKS {
+        return Ok(None);
+    }
+    let mut rest = Rest::default();
+    for entry in &entries {
+        if let (Some(parent), Some(hash)) =
+            (entry_text(&entry.values, 0), entry_hash(&entry.values))
+        {
+            rest.chunks
+                .entry(parent.to_string())
+                .or_default()
+                .push((hash.to_string(), entry.doc_short_id));
+        }
+    }
+    Ok(Some(rest))
+}
+
+/// The `[_sourceID, hash, sourceCID]` index, when its entries can be read.
+fn entry_index<'a>(fetcher: &dyn DocFetcher, target: &'a ChunkTarget) -> Option<&'a String> {
+    target
+        .source_index
+        .as_ref()
+        .filter(|_| fetcher.supports_index_queries())
+}
+
 /// The copies of one listed hash a search already scored.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Held {
@@ -46,6 +109,8 @@ pub(crate) struct Wanted<'a> {
     pub parent_id: &'a str,
     pub listed: &'a RapidHashSet<String>,
     pub held: &'a RapidHashMap<String, Held>,
+    /// The parent's stored chunks `held` does not cover, when they are known.
+    pub rest: Option<&'a [(String, u64)]>,
 }
 
 impl Wanted<'_> {
@@ -77,7 +142,7 @@ pub(crate) async fn best_scores(
         return Ok(best);
     }
     for chunk in page_chunks(fetcher, target, wanted, reads).await? {
-        // Superseded and forged chunks stay stored; only the current list counts.
+        // A forged chunk, or one a peer has yet to delete, can be stored; only the current list counts.
         let (Some(parent), Some(hash)) = (chunk_parent_id(&chunk), verified_hash(&chunk)) else {
             continue;
         };
@@ -110,16 +175,31 @@ async fn page_chunks(
     wanted: &[Wanted<'_>],
     reads: &mut Reads,
 ) -> Result<Vec<Document>> {
-    let index = target
-        .source_index
-        .as_ref()
-        .filter(|_| fetcher.supports_index_queries());
-    if let Some(index) = index {
-        let mut parents: Vec<&str> = wanted.iter().map(|parent| parent.parent_id).collect();
+    let mut ids: Vec<u64> = wanted
+        .iter()
+        .flat_map(|parent| {
+            parent
+                .rest
+                .unwrap_or_default()
+                .iter()
+                .map(move |rest| (parent, rest))
+        })
+        .filter(|(parent, (hash, _))| parent.listed.contains(hash))
+        .map(|(_, (_, id))| *id)
+        .collect();
+    let unknown: Vec<&Wanted<'_>> = wanted
+        .iter()
+        .filter(|parent| parent.rest.is_none())
+        .collect();
+    if unknown.is_empty() {
+        return read_counted(fetcher, &target.chunks, &ids, reads).await;
+    }
+    if let Some(index) = entry_index(fetcher, target) {
+        let mut parents: Vec<&str> = unknown.iter().map(|parent| parent.parent_id).collect();
         parents.sort_unstable();
         parents.dedup();
-        // One prefix per parent: a seek per listed hash costs more than the
-        // superseded entries it skips.
+        // One prefix per parent: its entries are nearly all listed, so a seek
+        // per listed hash would only cost more.
         let prefixes: Vec<Vec<NormalValue>> = parents
             .iter()
             .map(|parent| vec![NormalValue::String(parent.to_string())])
@@ -143,8 +223,7 @@ async fn page_chunks(
                 .zip(found.iter().map(Vec::as_slice))
                 .collect();
             let mut seen = RapidHashSet::new();
-            let mut ids = Vec::new();
-            for parent in wanted {
+            for parent in unknown {
                 let Some(stored) = entries.get(parent.parent_id) else {
                     continue;
                 };
@@ -162,9 +241,7 @@ async fn page_chunks(
                     }
                 }
             }
-            let chunks = read_short_ids(fetcher, &target.chunks, &ids).await?;
-            chunks.iter().for_each(|chunk| reads.count(chunk));
-            return Ok(chunks);
+            return read_counted(fetcher, &target.chunks, &ids, reads).await;
         }
     }
     // Without index entries one read of the chunk collection serves the whole page.
@@ -173,12 +250,17 @@ async fn page_chunks(
     Ok(chunks)
 }
 
-/// The hash an entry of the `[_sourceID, hash]` index holds.
+/// The hash an entry of the `[_sourceID, hash, sourceCID]` index holds.
 fn entry_hash(values: &[NormalValue]) -> Option<&str> {
-    // An index key does not record that the hash was a string.
-    match values.get(1)? {
-        NormalValue::String(hash) => Some(hash),
-        NormalValue::Bytes(hash) => std::str::from_utf8(hash).ok(),
+    entry_text(values, 1)
+}
+
+/// The text an entry holds at `position`.
+fn entry_text(values: &[NormalValue], position: usize) -> Option<&str> {
+    // An index key does not record that the value was a string.
+    match values.get(position)? {
+        NormalValue::String(text) => Some(text),
+        NormalValue::Bytes(text) => std::str::from_utf8(text).ok(),
         _ => None,
     }
 }
@@ -188,10 +270,11 @@ fn all_held(held: &RapidHashMap<String, Held>, hash: &str, stored: usize) -> boo
     held.get(hash).is_some_and(|held| held.copies >= stored)
 }
 
-async fn read_short_ids(
+async fn read_counted(
     fetcher: &dyn DocFetcher,
     collection: &str,
     ids: &[u64],
+    reads: &mut Reads,
 ) -> Result<Vec<Document>> {
     if ids.is_empty() {
         return Ok(Vec::new());
@@ -199,7 +282,9 @@ async fn read_short_ids(
     let stream = fetcher
         .stream_by_doc_short_ids(collection, ids, false)
         .await?;
-    drain(stream, ids.len()).await
+    let chunks = drain(stream, ids.len()).await?;
+    chunks.iter().for_each(|chunk| reads.count(chunk));
+    Ok(chunks)
 }
 
 /// Every document `stream` yields, closing it even when a read fails.

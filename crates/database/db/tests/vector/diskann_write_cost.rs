@@ -75,8 +75,7 @@ fn description(dimensions: usize) -> IndexDescription {
         ivfflat: None,
         ssg: None,
         diskann: Some(schema::DiskAnnParams::default()),
-        maintenance: schema::VectorIndexMaintenance::Sync,
-        deferred: None,
+        maintenance: Default::default(),
     })
 }
 

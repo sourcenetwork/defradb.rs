@@ -275,24 +275,20 @@ impl Planner {
                 }
             })
             .collect();
-        for remaining_path in &multi_level_paths_for_relation {
-            if let Some(first_nested) = remaining_path.first() {
-                if nested_joined_relations.contains(&first_nested.as_str()) {
-                    // Already joined from the nested selection (e.g., publisher in
-                    // book { publisher { yearOpened } }). Skip to avoid overwriting
-                    // the selection's child mapping with a full-field mapping.
-                    continue;
-                }
-            }
-            let (new_child_plan, new_child_mapping) = self.apply_multi_level_sub_joins(
-                child_plan,
-                remaining_path,
-                &target_collection,
-                child_scan_mapping.clone(),
-            )?;
-            child_plan = new_child_plan;
-            child_scan_mapping = new_child_mapping;
-        }
+        let unselected_paths: Vec<_> = multi_level_paths_for_relation
+            .iter()
+            .map(Vec::as_slice)
+            .filter(|path| {
+                path.first()
+                    .is_some_and(|name| !nested_joined_relations.contains(&name.as_str()))
+            })
+            .collect();
+        (child_plan, child_scan_mapping) = self.apply_multi_level_filter_joins(
+            child_plan,
+            &unselected_paths,
+            &target_collection,
+            child_scan_mapping,
+        )?;
 
         // Add TypeJoinOne sub-joins for relation fields in the nested select's own filter.
         // For example, book(filter: {publisher: {yearOpened: {_geq: 2020}}}) needs a

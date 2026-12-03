@@ -2,7 +2,7 @@
 //! when the active version is indexed and its history crosses a lens, whether
 //! the lens leads into the active version or into an older one, and a walk
 //! that merges several blocks in one transaction, owing it on the first,
-//! leaves the record standing.
+//! leaves its record for post-commit maintenance.
 
 use crate::common::schema::parsed;
 use std::sync::Arc;

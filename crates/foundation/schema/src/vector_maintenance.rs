@@ -1,21 +1,30 @@
-//! Configuration for deferred vector-index maintenance.
+//! When a vector index applies a write to its graph.
+//!
+//! Go's wire form (sourcenetwork/defradb#5326): the `Maintenance` member of a
+//! vector index description, omitted for `SYNC`. `SYNC` reads back as the
+//! omitted form, so there is one stored form for it and every description
+//! stored before the modes existed is unchanged.
 
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// When a vector index applies a write to its graph.
+/// When a vector index's graph is updated after a write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VectorIndexMaintenance {
-    /// Apply the write in the writing transaction.
+    /// The graph is updated in the writing transaction.
     #[default]
     Sync,
-    /// Record the write in the pending set and apply it later.
+    /// The write records the change in a pending set and a background drain
+    /// applies it to the graph later. Searches score the pending set too, so a
+    /// committed write is searchable right away.
     Deferred,
 }
 
 impl VectorIndexMaintenance {
+    /// Every mode, the default first.
     pub const ALL: &'static [Self] = &[Self::Sync, Self::Deferred];
 
+    /// The name in `@index(vector: {maintenance:})` and on the wire.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Sync => "SYNC",
@@ -23,6 +32,7 @@ impl VectorIndexMaintenance {
         }
     }
 
+    /// The mode a name selects; the empty name is Go's unset form.
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "" => Some(Self::Sync),
@@ -48,6 +58,8 @@ impl Serialize for VectorIndexMaintenance {
     }
 }
 
+/// Go's create path refuses an unknown mode with this text
+/// (`NewErrVectorIndexUnknownMaintenance`).
 impl<'de> Deserialize<'de> for VectorIndexMaintenance {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -59,46 +71,5 @@ impl<'de> Deserialize<'de> for VectorIndexMaintenance {
                 "vector index with unknown maintenance. Maintenance: {name}"
             ))
         })
-    }
-}
-
-/// How many pending writes a deferred vector index may hold.
-///
-/// Go uses three ranges: a negative limit means no limit, zero means the graph
-/// is updated inline, and a positive limit rejects a write retryably once the
-/// pending set has reached that size.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeferredVectorIndexConfig {
-    #[serde(rename = "PendingLimit", default = "default_pending_limit")]
-    pub pending_limit: i64,
-}
-
-fn default_pending_limit() -> i64 {
-    -1
-}
-
-impl Default for DeferredVectorIndexConfig {
-    fn default() -> Self {
-        Self {
-            pending_limit: default_pending_limit(),
-        }
-    }
-}
-
-impl DeferredVectorIndexConfig {
-    pub fn new(pending_limit: i64) -> Self {
-        Self { pending_limit }
-    }
-
-    pub fn is_no_limit(self) -> bool {
-        self.pending_limit < 0
-    }
-
-    pub fn updates_inline(self) -> bool {
-        self.pending_limit == 0
-    }
-
-    pub fn limit(self) -> Option<u64> {
-        (self.pending_limit > 0).then_some(self.pending_limit as u64)
     }
 }
