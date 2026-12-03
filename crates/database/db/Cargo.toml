@@ -12,9 +12,10 @@ description = "DefraDB database and collection management"
 ignored = ["bytes", "multihash", "rand", "serde", "serde_bytes", "serde_cbor", "zeroize"]
 
 [features]
-default = ["native", "wasmtime-runtime"]
+default = ["native", "wasmtime-runtime", "embedding-http"]
 native = ["events/channel", "acp/native"]
 wasmtime-runtime = ["lens/wasmtime-runtime"]
+embedding-http = ["inputs/embedding-http"]
 testing = []
 
 [lib]
@@ -82,7 +83,7 @@ defra-core = { path = "../../foundation/defra-core" }
 kms = { path = "../../database/kms" }
 # Remote signatures and embeddings: single-flight, waves, deadlines, retries,
 # and the embedding requests themselves.
-inputs = { path = "../../building-blocks/inputs" }
+inputs = { path = "../../building-blocks/inputs", default-features = false }
 # The network runtime those round trips run on.
 edge = { path = "../../foundation/edge" }
 identity = { path = "../../building-blocks/identity" }

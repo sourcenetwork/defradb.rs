@@ -42,7 +42,7 @@ vera = { path = "../../engine/vera", optional = true }
 
 # Peer key requests: single-flight per CID, one request per batch, a
 # deadline, retries and metrics.
-inputs = { path = "../../building-blocks/inputs" }
+inputs = { path = "../../building-blocks/inputs", default-features = false }
 # The network runtime peer requests run on.
 edge = { path = "../../foundation/edge" }
 # Every transport's replies to one request, read together.

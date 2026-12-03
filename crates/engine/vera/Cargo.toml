@@ -54,7 +54,7 @@ kovan-queue.workspace = true
 
 # Remote decisions: single-flight, a deadline, retries, an in-flight cap,
 # metrics; the byte-bounded registration cache.
-inputs = { path = "../../building-blocks/inputs" }
+inputs = { path = "../../building-blocks/inputs", default-features = false }
 
 # Logging
 tracing.workspace = true
