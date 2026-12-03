@@ -54,6 +54,13 @@ def Index.docs (i : Index) : List Nat :=
   -- All four places, one after another.
   i.graph ++ i.pending ++ i.staged ++ i.unindexed
 
+-- The pending writes of documents the graph does not hold. A pending update
+-- of a document still in the graph is one candidate, not two: the search
+-- keeps one entry for each document.
+def Index.pendingOnly (i : Index) : List Nat :=
+  -- Pending, and not in the graph.
+  i.pending.filter (fun x => !i.graph.contains x)
+
 -- Whether a search reads pending writes: as asked, or always on an index
 -- that keeps none (the route's normalization).
 def effective (i : Index) (inc : Bool) : Bool :=
@@ -63,14 +70,14 @@ def effective (i : Index) (inc : Bool) : Bool :=
 -- What the engine searches first.
 def engineSource (i : Index) (inc : Bool) : List Nat :=
   -- Trained: the graph, then the pending writes unless skipped; untrained: staging.
-  if i.trained then i.graph ++ (if effective i inc then i.pending else []) else i.staged
+  if i.trained then i.graph ++ (if effective i inc then i.pendingOnly else []) else i.staged
 
 -- The engine's answer: its first `k`, replaced by the staging scan's first `k`
 -- when that is short on a trained index and the search may read pending writes.
 def engine (i : Index) (inc : Bool) (k : Nat) : List Nat :=
   -- A short trained answer falls back to the exact scan only when allowed.
   if i.trained && decide (((engineSource i inc).take k).length < k) && effective i inc
-  then (i.graph ++ i.pending).take k
+  then (i.graph ++ i.pendingOnly).take k
   else (engineSource i inc).take k
 
 -- Whether a search left pending writes out: a graph-only search of an index
@@ -231,12 +238,20 @@ theorem default_includes_pending (i : Index) (k : Nat) (r : List Nat)
   simp [answer] at h
   -- Name it.
   subst h
-  -- The page covers graph and pending together.
-  have hlen : (i.graph ++ i.pending).length ≤ k := by simpa using hk
+  -- The page covers the graph and the pending writes it does not hold.
+  have hlen : (i.graph ++ i.pendingOnly).length ≤ k := by
+    have := List.length_filter_le (fun y => !i.graph.contains y) i.pending
+    simp only [List.length_append, Index.pendingOnly]
+    omega
+  -- A pending document is a candidate: by its graph entry, or as pending only.
+  have hin : x ∈ i.graph ++ i.pendingOnly := by
+    by_cases hg : x ∈ i.graph
+    · exact List.mem_append_left _ hg
+    · exact List.mem_append_right _ (by simp [Index.pendingOnly, hx, hg])
   -- The engine's cut keeps them all.
   have hfirst : x ∈ engine i true k := by
-    -- Trained and reading pending writes: the cut is graph then pending, whole.
-    simp [engine, engineSource, effective, htrained, List.take_of_length_le hlen, hx]
+    -- Trained and reading pending writes: the cut is every candidate, whole.
+    simp [engine, engineSource, effective, htrained, List.take_of_length_le hlen, hin]
   -- A top-up only appends.
   unfold routedAnswer
   -- With or without one.
@@ -245,5 +260,11 @@ theorem default_includes_pending (i : Index) (k : Nat) (r : List Nat)
   · simp [topUp, hfirst]
   -- Not topped up: the engine's answer itself.
   · exact hfirst
+
+-- The overlap counts once: with `a` in the graph and pending too, a default
+-- page of three is short after `a` and `b` and is topped up with `c`.
+example :
+    answer ⟨true, true, [1, 2], [1], [], [3]⟩ true true 3 = some [1, 2, 3] := by
+  decide
 
 end GraphOnlySimilarity

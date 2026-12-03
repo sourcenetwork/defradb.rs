@@ -140,7 +140,7 @@ Field instantiations:
 - `DiskAnnCodes.get_in_bounds`: `[propext, Quot.sound]`
 - `DiskAnnCodes.insert_refuses_other_length`: `[propext]`
 - `GraphOnlySimilarity.graph_only_no_pending`: `[propext]`
-- `GraphOnlySimilarity.untrained_finds_all`: `[propext, Quot.sound]`
+- `GraphOnlySimilarity.untrained_finds_all`: `[propext, Classical.choice, Quot.sound]`
 - `GraphOnlySimilarity.no_pending_set_unchanged`: `[propext]`
 - `GraphOnlySimilarity.default_includes_pending`: `[propext, Quot.sound]`
 - `VectorMemoryBudget.replace_within_limit`: `[propext, Quot.sound]`
