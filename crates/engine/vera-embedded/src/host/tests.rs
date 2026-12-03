@@ -7,6 +7,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use vera_node::{Device, DeviceKey, Switching};
 
+use crate::Error;
+
 use super::{device, release, Deployment, HostConfig, HostDevice, HostError, HostedNode};
 
 fn config(directory: &Path) -> HostConfig {
@@ -90,7 +92,10 @@ async fn a_stop_begun_under_a_device_change_drops_the_change() {
         host.stopping.set();
         drop(reading);
         let dropped = changing.await;
-        assert!(matches!(dropped, Err(HostError::NotRunning)), "{dropped:?}");
+        assert!(
+            matches!(dropped, Err(Error::Host(HostError::NotRunning))),
+            "{dropped:?}"
+        );
     }
     host.stop().await.expect("stop");
 }

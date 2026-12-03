@@ -10,7 +10,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use defra_node::vera_embedded::{
-    Device, DeviceKey, DeviceRefusal, HostError, SoloDeployment, Switching,
+    Device, DeviceKey, DeviceRefusal, Error as VeraError, HostError, SoloDeployment, Switching,
 };
 use defra_node::{EmbeddedVeraDevice, Error, Node};
 use vera::vera_rs::RpcTransport as _;
@@ -35,7 +35,7 @@ async fn height(node: &Node) -> u64 {
 
 fn refusal(result: defra_node::Result<()>) -> DeviceRefusal {
     match result {
-        Err(Error::EmbeddedVera(HostError::Devices(refusal))) => refusal,
+        Err(Error::EmbeddedVera(VeraError::Host(HostError::Devices(refusal)))) => refusal,
         other => panic!("expected a refused device list, got {other:?}"),
     }
 }

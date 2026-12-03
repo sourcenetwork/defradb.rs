@@ -39,27 +39,28 @@ impl HostedNode {
     /// [`HostError::NotRunning`] once the node is stopped, also during a stop,
     /// and with [`HostError::DevicesElapsed`] when Vera takes longer than
     /// the start deadline.
-    pub async fn set_devices(&self, devices: Vec<Device>) -> Result<(), HostError> {
+    pub async fn set_devices(&self, devices: Vec<Device>) -> crate::Result<()> {
         if self.stopping.is_set() {
-            return Err(HostError::NotRunning);
+            return Err(HostError::NotRunning.into());
         }
         let mut held = self.held.replace().await;
         let target = with_devices(&held.device, &devices);
         let node = held.node.as_mut().ok_or(HostError::NotRunning)?;
-        match self
+        let error = match self
             .unless_stopped(node.set_devices(Vec::new(), devices))
             .await
         {
             Bounded::Done(Ok(())) => {
                 held.device = target;
-                Ok(())
+                return Ok(());
             }
-            Bounded::Done(Err(EmbedError::Devices(refusal))) => Err(HostError::Devices(refusal)),
-            Bounded::Done(Err(source)) => Err(HostError::Stopped(source)),
-            Bounded::Elapsed => Err(HostError::DevicesElapsed(self.start_deadline)),
-            Bounded::Stopped => Err(HostError::NotRunning),
-            Bounded::Runtime(error) => Err(HostError::Runtime(error)),
-        }
+            Bounded::Done(Err(EmbedError::Devices(refusal))) => HostError::Devices(refusal),
+            Bounded::Done(Err(source)) => HostError::Stopped(source),
+            Bounded::Elapsed => HostError::DevicesElapsed(self.start_deadline),
+            Bounded::Stopped => HostError::NotRunning,
+            Bounded::Runtime(error) => HostError::Runtime(error),
+        };
+        Err(error.into())
     }
 }
 
