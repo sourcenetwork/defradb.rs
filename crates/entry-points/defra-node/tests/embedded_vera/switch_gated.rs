@@ -6,7 +6,7 @@
 use acp::{DocumentACP as _, DocumentPermission, Identity};
 use defra_node::{EmbeddedVeraDevice, Node, QueryRequest};
 
-use super::switching::{certify, device, eventually, identity, pair, until_settled, vera};
+use super::switching::{certify, device, eventually, listing, pair, until_settled, vera};
 use super::STRANGER;
 
 /// A book's author is an `author` the creator must be allowed to publish
@@ -118,7 +118,9 @@ fn a_gated_create_on_a_backup_settles_with_its_relationships_after_a_take_over()
     workers::block_on(async {
         let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
         let [laptop_device, phone_device] = pair();
-        let deployment = identity().deal(laptop_device.listen).expect("deployment");
+        let deployment = listing(&[&laptop_device.key, &phone_device.key])
+            .deal(laptop_device.listen)
+            .expect("deployment");
         let laptop = device(
             directories[0].path(),
             42,

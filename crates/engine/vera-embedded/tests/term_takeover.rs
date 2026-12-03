@@ -137,11 +137,9 @@ struct Paired {
     backup: EmbeddedConfig,
 }
 
-fn pair(directories: [&Path; 2], deployment: &SoloDeployment) -> [Paired; 2] {
-    let keys = [
-        DeviceKey::generate().unwrap(),
-        DeviceKey::generate().unwrap(),
-    ];
+/// The devices of `deployment` with transport keys `keys`, which its
+/// genesis lists: a handover names a listed successor.
+fn pair(directories: [&Path; 2], deployment: &SoloDeployment, keys: [DeviceKey; 2]) -> [Paired; 2] {
     let addresses = [free_address(), free_address()];
     std::array::from_fn(|this| {
         let other = 1 - this;
@@ -171,10 +169,7 @@ fn certify(change: TermChange) -> TermCertificate {
     let mut secret = [0u8; 32];
     secret[31] = 1;
     let key = vera_client::Secp256k1SigningKey::from_bytes((&secret).into()).unwrap();
-    TermCertificate {
-        change,
-        approvals: vec![approve_term(&change, 0, &key).unwrap()],
-    }
+    TermCertificate::by_operators(change, vec![approve_term(&change, 0, &key).unwrap()])
 }
 
 async fn height(node: &EmbeddedNode) -> u64 {
@@ -274,6 +269,10 @@ async fn a_provider_follows_a_confirmed_takeover_and_sends_again_what_it_voided(
     let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
     let root = tempfile::tempdir().unwrap();
     let edge = edge::testing::edge();
+    let keys = [
+        DeviceKey::generate().unwrap(),
+        DeviceKey::generate().unwrap(),
+    ];
     let identity = SoloGenesis {
         chain_id: CHAIN_ID,
         operators: serde_json::from_value(serde_json::json!({
@@ -283,10 +282,14 @@ async fn a_provider_follows_a_confirmed_takeover_and_sends_again_what_it_voided(
         .unwrap(),
         timestamp: now(),
         policies: Vec::new(),
+        devices: keys.iter().map(DeviceKey::public_key).collect(),
     };
     let deployment = SoloDeployment::create(&identity, free_address()).unwrap();
-    let [laptop_device, phone_device] =
-        pair([directories[0].path(), directories[1].path()], &deployment);
+    let [laptop_device, phone_device] = pair(
+        [directories[0].path(), directories[1].path()],
+        &deployment,
+        keys,
+    );
     let laptop = EmbeddedNode::start(laptop_device.active.clone())
         .await
         .unwrap();
@@ -308,7 +311,7 @@ async fn a_provider_follows_a_confirmed_takeover_and_sends_again_what_it_voided(
     let named = provider(
         transport.clone(),
         &consensus_key,
-        GenesisSource::Hosted,
+        GenesisSource::Hosted(laptop.genesis_id().0),
         &root.path().join("named"),
         &edge,
         Some(bus.clone()),

@@ -14,14 +14,20 @@ use super::{Bounded, HostDevice, HostError, HostedNode};
 
 impl HostedNode {
     /// Replace the account's other devices ([`Switching::devices`]) on the
-    /// running node, without restarting it.
+    /// running node, without restarting it: the keys the host admits before
+    /// the deployment's device list holds them, and the addresses it reaches
+    /// the account's devices at. The device list in state
+    /// ([`devices`](Self::devices)) decides for every key it holds a record
+    /// of: a listed device stays admitted whether or not it is named here,
+    /// and a removed one stays out although it is.
     ///
-    /// On the active device a newly listed device is admitted at once, so a
+    /// On the active device a newly named device is admitted at once, so a
     /// backup started against [`consensus_addr`](Self::consensus_addr)
-    /// connects and catches up; a device no longer listed is disconnected
-    /// and refused from then on. A backup admits no device: it takes the
-    /// list for the switches it is asked for. Nothing is stored: a later
-    /// [`start`](Self::start) takes the devices its configuration names.
+    /// connects and catches up before the account key lists it; a device
+    /// neither named nor listed is disconnected and refused from then on. A
+    /// backup admits no device: it takes the addresses for the switches it
+    /// is asked for. Nothing is stored: a later [`start`](Self::start) takes
+    /// the devices its configuration names.
     ///
     /// A refused list changes nothing and fails with [`HostError::Devices`],
     /// the node running on: a device listed twice or this device itself, a

@@ -64,10 +64,14 @@ impl HostedNode {
         Ok(running(&*self.held.read().await)?.term_certificate())
     }
 
-    /// Announce that `successor`, one of the configured devices, takes the
-    /// deployment over, and return the term change for the operators to
-    /// approve. The node proposes nothing more until it follows the
-    /// successor or [`resume`](Self::resume) undoes the announcement. A
+    /// Announce that `successor`, one of the configured devices that the
+    /// deployment's device list holds, takes the deployment over, and return
+    /// the term change to certify: this device and the successor approve it
+    /// ([`approve_term`](Self::approve_term)), or the account key does. A
+    /// successor the list does not hold is refused with
+    /// [`TermRefusal::UnknownDevice`](vera_node::TermRefusal::UnknownDevice).
+    /// The node proposes nothing more until it follows the successor or
+    /// [`resume`](Self::resume) undoes the announcement. A
     /// successor that is not connected or not current fails the call and
     /// the device stays active.
     pub async fn hand_over(&self, successor: &PublicKey) -> Result<TermChange, HostError> {
@@ -179,7 +183,7 @@ impl HostedNode {
     /// [`follow`](Self::follow). It watches whichever node runs, across
     /// switches, and resolves to `None` once the node is stopped.
     pub async fn demoted(&self) -> Option<TermCertificate> {
-        self.held.watch(|node| Box::pin(node.demoted())).await
+        self.held.watch(|node, _| Box::pin(node.demoted())).await
     }
 
     /// Resolves when another device answers this active device as the
@@ -187,7 +191,7 @@ impl HostedNode {
     /// the term. Like [`demoted`](Self::demoted), it watches across switches
     /// and resolves to `None` once the node is stopped.
     pub async fn contested(&self) -> Option<Contest> {
-        self.held.watch(|node| Box::pin(node.contested())).await
+        self.held.watch(|node, _| Box::pin(node.contested())).await
     }
 
     /// Undo a handover the node in `config`'s directory announced before it
