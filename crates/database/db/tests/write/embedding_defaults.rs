@@ -1,8 +1,9 @@
 //! Embedding defaults are resolved when a document is written, never stored:
 //! the same SDL is the same collection version whatever a node's defaults,
 //! each node embeds with its own, a reopened node with different defaults
-//! embeds with the new ones, and a patch may test a collection's defaults
-//! but not change them.
+//! embeds with the new ones, a field that names only a model keeps its
+//! collection's provider, and a patch that would change a collection's
+//! defaults is refused.
 
 use std::sync::Arc;
 
@@ -125,12 +126,49 @@ const WITH_DEFAULTS: &str = r#"type Texts @embedding(provider: "openai", model: 
     vector: [Float32!] @embedding(fields: ["text"])
 }"#;
 
-async fn with_defaults() -> DB<RegolithStore> {
+async fn with_defaults() -> (DB<RegolithStore>, schema::CollectionVersion) {
     let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
-    db.add_collection(&defra_core::RequestContext::ambient(), WITH_DEFAULTS)
+    let version = db
+        .add_collection(&defra_core::RequestContext::ambient(), WITH_DEFAULTS)
         .await
-        .unwrap();
-    db
+        .unwrap()
+        .remove(0);
+    (db, version)
+}
+
+/// A whole-collection replace never names `VectorEmbeddingDefaults` in its
+/// path; the copy here differs from the stored version in nothing else.
+#[test]
+fn a_patch_replacing_the_collection_with_other_defaults_is_refused() {
+    workers::block_on(async {
+        let (db, version) = with_defaults().await;
+        let context = defra_core::RequestContext::ambient();
+        let mut copy = serde_json::to_value(&version).unwrap();
+        let patch = |value: &serde_json::Value| {
+            json!([{ "op": "replace", "path": "/Texts", "value": value }]).to_string()
+        };
+
+        db.patch_collection(&context, &patch(&copy), None)
+            .await
+            .expect("an identical copy changes nothing");
+
+        assert_eq!(copy["VectorEmbeddingDefaults"]["Model"], "coll-model");
+        copy["VectorEmbeddingDefaults"]["Model"] = json!("other-model");
+        let error = db
+            .patch_collection(&context, &patch(&copy), None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "invalid patch: a collection's VectorEmbeddingDefaults can't be patched"
+        );
+        let stored = db.get_collection("Texts").unwrap().unwrap();
+        assert_eq!(
+            stored.schema().vector_embedding_defaults.model,
+            "coll-model"
+        );
+    })
+    .unwrap()
 }
 
 /// A `test` operation reads the defaults and writes nothing, so it is a
@@ -138,7 +176,7 @@ async fn with_defaults() -> DB<RegolithStore> {
 #[test]
 fn a_test_of_the_collections_defaults_is_a_precondition() {
     workers::block_on(async {
-        let db = with_defaults().await;
+        let (db, _) = with_defaults().await;
         let context = defra_core::RequestContext::ambient();
         let patch = |model: &str| {
             json!([
@@ -160,6 +198,36 @@ fn a_test_of_the_collections_defaults_is_a_precondition() {
             .await
             .expect("a matching test lets the patch apply");
         assert_eq!(fields(&db), before + 1);
+    })
+    .unwrap()
+}
+
+/// A field that names only a model takes the provider and URL from its
+/// collection: the request goes out in Ollama's `prompt` form.
+#[test]
+fn a_field_naming_only_a_model_keeps_its_collections_provider() {
+    workers::block_on(async {
+        let (sender, requests) = unbounded();
+        let server = HttpServer::start(&["/api/embeddings"], move |request| {
+            sender.try_send(request.body).ok().unwrap();
+            json!({ "embedding": [1.0, 0.0] })
+        });
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        let sdl = format!(
+            r#"type Texts @embedding(provider: "ollama", model: "coll-model", url: "{}/api") {{
+                text: String
+                vector: [Float32!] @embedding(fields: ["text"], model: "field-model")
+            }}"#,
+            server.url()
+        );
+        db.add_collection(&defra_core::RequestContext::ambient(), &sdl)
+            .await
+            .unwrap();
+        write(&db, "first").await;
+        assert_eq!(
+            requests.try_recv(),
+            Some(json!({ "model": "field-model", "prompt": "first\n" }))
+        );
     })
     .unwrap()
 }

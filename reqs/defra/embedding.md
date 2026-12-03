@@ -7,7 +7,7 @@ Embedding settings may be declared once for a collection or node and inherited b
 # `defra.embedding.defaults.collection`: Collection defaults
 
 - **Parents:** ["defra.embedding.defaults"]
-- **Scenarios:** ["embedding::defaults::a_field_inherits_its_collections_settings", "embedding::defaults::a_field_overrides_its_collections_settings", "embedding::defaults::a_patch_of_the_collections_defaults_is_refused", "embedding::defaults::a_test_of_the_collections_defaults_is_a_precondition"]
+- **Scenarios:** ["embedding::defaults::a_field_inherits_its_collections_settings", "embedding::defaults::a_field_overrides_its_collections_settings", "embedding::defaults::a_patch_of_the_collections_defaults_is_refused", "embedding::defaults::a_patch_replacing_the_collection_with_other_defaults_is_refused", "embedding::defaults::a_test_of_the_collections_defaults_is_a_precondition"]
 
 `type Article @embedding(provider: "openai", model: "text-embedding-3-small", url: "https://api.openai.com/v1") { title: String title_v: [Float32!] @embedding(fields: ["title"]) }` embeds `title_v` with the type-level provider, model, and URL. A non-empty value on the field's `@embedding` replaces the collection value only for that setting, while the other settings continue to inherit. A patch of the collection's `VectorEmbeddingDefaults` (for example `/Article/VectorEmbeddingDefaults/Model`), or one that replaces the collection with other defaults, fails with `invalid patch: a collection's VectorEmbeddingDefaults can't be patched`, and later writes embed with the settings as they were. A JSON Patch `test` operation on the defaults writes nothing and stays a precondition: the patch applies when it matches and fails with `test failed` when it does not.
 

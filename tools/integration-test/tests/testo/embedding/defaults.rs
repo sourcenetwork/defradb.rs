@@ -2,7 +2,7 @@ use integration_test::actions::{
     AddCollection, AddDoc, GetCollections, NewNode, NodeEmbedding, PatchCollection, Request,
 };
 use integration_test::m;
-use integration_test::scenario::{captures, Common};
+use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
@@ -261,6 +261,100 @@ const ARTICLE_WITH_DEFAULTS: &str = r#"
         title_v: [Float32!] @embedding(fields: ["title"])
     }
 "#;
+
+/// A patch replacing `/Article` with the stored collection as it is, but for
+/// `model` as its default model. The IDs and the URL are the captured ones.
+fn replace_article_with_default_model(model: &str) -> Text {
+    let field = |capture: &str, name: &str, kind: u8, crdt: u8| {
+        [
+            Text::from(r#"{"FieldID":""#),
+            Text::reference(capture),
+            Text::from(format!(
+                r#"","Name":"{name}","Kind":{kind},"Typ":{crdt},"RelationName":null,"IsPrimary":false,"DefaultValue":null,"Size":0}}"#
+            )),
+        ]
+    };
+    let mut parts = vec![
+        Text::from(r#"[{"op":"replace","path":"/Article","value":{"Name":"Article","VersionID":""#),
+        Text::reference("version"),
+        Text::from(r#"","CollectionID":""#),
+        Text::reference("collection"),
+        Text::from(r#"","PreviousVersion":null,"Fields":["#),
+    ];
+    parts.extend(field("docIDField", "_docID", 1, 0));
+    parts.push(Text::from(","));
+    parts.extend(field("titleField", "title", 11, 1));
+    parts.push(Text::from(","));
+    parts.extend(field("vectorField", "title_v", 9, 1));
+    parts.extend([
+        Text::from(format!(
+            r#"],"IsActive":true,"IsMaterialized":true,"IsBranchable":false,"IsEmbeddedOnly":false,"IsPlaceholder":false,"VectorEmbeddings":[{{"FieldName":"title_v","Fields":["title"],"Model":"","Provider":"","Template":"","URL":""}}],"VectorEmbeddingDefaults":{{"Provider":"openai","Model":"{model}","URL":""#
+        )),
+        Text::reference("url"),
+        Text::from(r#""}}}]"#),
+    ]);
+    Text::concat(parts)
+}
+
+/// A whole-collection replace never names `VectorEmbeddingDefaults` in a
+/// path. The same replace with the stored model is accepted, so the refused
+/// one differs from the stored collection in its default model alone.
+#[test]
+#[mantra_macros::req_test("defra.embedding.defaults.collection")]
+fn a_patch_replacing_the_collection_with_other_defaults_is_refused() {
+    let mut test = generated_vector_length(
+        TestCase {
+            id: integration_test::scenario_id!(),
+            client_types: Some(RUST_CLIENTS),
+            ..Default::default()
+        },
+        ARTICLE_WITH_DEFAULTS,
+        1536,
+    );
+    test.actions.extend([
+        GetCollections {
+            expected_data: json!({ "collections": [m::object(json!({ "Name": "Article" }))] }),
+            common: Common {
+                capture: captures([
+                    ("version", "/collections/0/VersionID"),
+                    ("collection", "/collections/0/CollectionID"),
+                    ("docIDField", "/collections/0/Fields/0/FieldID"),
+                    ("titleField", "/collections/0/Fields/1/FieldID"),
+                    ("vectorField", "/collections/0/Fields/2/FieldID"),
+                    ("url", "/collections/0/VectorEmbeddingDefaults/URL"),
+                ]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        PatchCollection {
+            patch: replace_article_with_default_model("text-embedding-3-small"),
+            ..Default::default()
+        }
+        .into(),
+        PatchCollection {
+            patch: replace_article_with_default_model("nomic-embed-text"),
+            expected_error: Some("a collection's VectorEmbeddingDefaults can't be patched".into()),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Article".into(),
+            doc_map: Some(json!({ "title": "Engines" })),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: r#"query { Article(filter: {title: {_eq: "Engines"}}) { title_v } }"#.into(),
+            result_types: Some(json!({ "/Article/0/title_v": "float32Array" })),
+            expected_data: json!({ "Article": [{ "title_v": m::length(1536) }] }),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    test.execute();
+}
 
 /// A `test` operation on the defaults writes nothing: one that matches lets
 /// the rest of the patch apply, and one that does not fails as any other.
