@@ -11,7 +11,7 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
         index_id: u32,
         query_vector: &[f64],
         k: usize,
-        effort: Option<usize>,
+        options: query::fetcher::VectorSearchOptions<'_>,
     ) -> query::error::Result<query::fetcher::VectorCandidates> {
         let collection = self
             .db
@@ -34,7 +34,7 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
             index_id,
             query_vector,
             k,
-            effort,
+            options,
         )
         .await;
 

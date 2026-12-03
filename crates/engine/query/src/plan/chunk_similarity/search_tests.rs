@@ -16,7 +16,9 @@ use super::{ChunkSearch, GaveUp, ParentCheck, Searched};
 use crate::access_hooks::{AppReadCheck, ReadRequest, ReadValidator};
 use crate::doc_stream::{DocStream, VecStream};
 use crate::error::{QueryError, Result};
-use crate::fetcher::{DocFetcher, FetchByIdsResult, IndexEntryValues, VectorCandidates};
+use crate::fetcher::{
+    DocFetcher, FetchByIdsResult, IndexEntryValues, VectorCandidates, VectorSearchOptions,
+};
 use crate::plan::chunk_similarity::listed::{best_scores, Wanted};
 use crate::plan::chunk_similarity::target::{ChunkTarget, Reads};
 use crate::plan::scan::MAX_VECTOR_CANDIDATES;
@@ -97,6 +99,10 @@ struct Index {
     deleted: Vec<&'static str>,
     searches: AtomicUsize,
     widest: AtomicUsize,
+    entry_limit: AtomicUsize,
+    scope: bool,
+    /// How many searches excluded short IDs.
+    scoped: AtomicUsize,
     /// How many times a whole chunk collection was read.
     full_reads: AtomicUsize,
     /// Whether a chunk read fails after its first chunk.
@@ -112,6 +118,9 @@ impl Index {
             deleted: Vec::new(),
             searches: AtomicUsize::new(0),
             widest: AtomicUsize::new(0),
+            entry_limit: AtomicUsize::new(0),
+            scope: false,
+            scoped: AtomicUsize::new(0),
             full_reads: AtomicUsize::new(0),
             fails: false,
             closed: Arc::new(AtomicBool::new(false)),
@@ -155,6 +164,20 @@ impl Index {
             .unwrap();
         doc.set_deleted(self.deleted.contains(&name));
         Some(doc)
+    }
+
+    fn vector_candidates(
+        &self,
+        k: usize,
+        excluded: Option<&rapidhash::RapidHashSet<u64>>,
+    ) -> Vec<u64> {
+        self.searches.fetch_add(1, Ordering::Relaxed);
+        self.widest.fetch_max(k, Ordering::Relaxed);
+        (0..self.chunks.len() as u64)
+            .filter(|id| self.chunks[*id as usize].indexed)
+            .filter(|id| excluded.is_none_or(|excluded| !excluded.contains(id)))
+            .take(k)
+            .collect()
     }
 }
 
@@ -279,23 +302,30 @@ impl DocFetcher for Index {
         collection: &str,
         _index: &str,
         prefixes: &[Vec<NormalValue>],
+        limit: Option<u64>,
     ) -> Result<Option<Vec<Vec<IndexEntryValues>>>> {
         assert_eq!(collection, CHUNKS);
         if self.lookup != Lookup::Entries {
             return Ok(None);
         }
+        let mut remaining = limit.unwrap_or(u64::MAX);
         let entries = prefixes
             .iter()
             .map(|prefix| {
                 let [parent] = prefix.as_slice() else {
                     unreachable!("a page asks for each parent's entries")
                 };
-                self.entries_of(parent.as_str().unwrap())
+                let entries: Vec<_> = self
+                    .entries_of(parent.as_str().unwrap())
+                    .take(usize::try_from(remaining).unwrap_or(usize::MAX))
                     .map(|(doc_short_id, entry)| IndexEntryValues {
                         doc_short_id,
                         values: vec![parent.clone(), NormalValue::String(entry)],
                     })
-                    .collect()
+                    .collect();
+                remaining = remaining.saturating_sub(entries.len() as u64);
+                self.entry_limit.fetch_add(entries.len(), Ordering::Relaxed);
+                entries
             })
             .collect();
         Ok(Some(entries))
@@ -314,6 +344,10 @@ impl DocFetcher for Index {
         true
     }
 
+    fn supports_vector_search_excluding(&self) -> bool {
+        self.scope
+    }
+
     async fn vector_search(
         &self,
         collection: &str,
@@ -323,12 +357,24 @@ impl DocFetcher for Index {
         _effort: Option<usize>,
     ) -> Result<VectorCandidates> {
         assert_eq!(collection, CHUNKS);
-        self.searches.fetch_add(1, Ordering::Relaxed);
-        self.widest.fetch_max(k, Ordering::Relaxed);
-        let short_ids: Vec<u64> = (0..self.chunks.len() as u64)
-            .filter(|id| self.chunks[*id as usize].indexed)
-            .take(k)
-            .collect();
+        let short_ids = self.vector_candidates(k, None);
+        Ok(VectorCandidates {
+            index_reads: short_ids.len() as u64,
+            short_ids,
+        })
+    }
+
+    async fn vector_search_with_options(
+        &self,
+        collection: &str,
+        _index_id: u32,
+        _query: &[f64],
+        k: usize,
+        options: VectorSearchOptions<'_>,
+    ) -> Result<VectorCandidates> {
+        assert_eq!(collection, CHUNKS);
+        self.scoped.fetch_add(1, Ordering::Relaxed);
+        let short_ids = self.vector_candidates(k, options.excluded);
         Ok(VectorCandidates {
             index_reads: short_ids.len() as u64,
             short_ids,
@@ -447,7 +493,7 @@ where
         return (None, found.reads);
     };
     let name = |id: String| {
-        ["A", "B", "C"]
+        ["A", "B", "C", "D", "E"]
             .into_iter()
             .find(|name| parent_id(name) == id)
             .unwrap()
@@ -598,6 +644,110 @@ fn the_budget_grows_with_the_parents_the_page_needs() {
 }
 
 #[test]
+fn a_scoped_search_excludes_an_accepted_parent_from_later_candidates() {
+    let mut index = Index::new(vec![
+        chunk("A", 0.9),
+        chunk("A", 0.8),
+        chunk("B", 0.7),
+        chunk("C", 0.6),
+    ]);
+    index.lookup = Lookup::Entries;
+    index.scope = true;
+
+    assert_eq!(
+        search(&index, 2, &AnyParent).unwrap(),
+        vec![("A", 0.9), ("B", 0.7)]
+    );
+    assert_eq!(index.searches.load(Ordering::Relaxed), 2);
+    assert_eq!(index.widest.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn a_scoped_exclusion_reads_no_more_than_the_remaining_budget() {
+    let mut chunks = vec![chunk("A", 0.9)];
+    chunks.extend(
+        (0..2 * MAX_VECTOR_CANDIDATES + 10).map(|i| superseded("A", 0.8 - i as f64 * 0.001)),
+    );
+    let mut index = Index::new(chunks);
+    index.lookup = Lookup::Entries;
+    index.scope = true;
+
+    assert!(gave_up(&index, 2).is_some());
+    assert_eq!(
+        index.entry_limit.load(Ordering::Relaxed),
+        2 * MAX_VECTOR_CANDIDATES - 2
+    );
+}
+
+#[test]
+fn an_exclusion_lookup_cut_short_ends_scoping() {
+    let mut chunks = vec![chunk("A", 0.9)];
+    chunks.extend(
+        (0..2 * MAX_VECTOR_CANDIDATES + 10).map(|i| superseded("A", 0.8 - i as f64 * 0.001)),
+    );
+    let mut index = Index::new(chunks);
+    index.lookup = Lookup::Entries;
+    index.scope = true;
+
+    assert_eq!(gave_up(&index, 2), Some(GaveUp::Budget));
+    assert_eq!(index.scoped.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn an_exclusion_lookup_within_its_limit_keeps_scoping() {
+    let mut chunks = vec![chunk("A", 0.9)];
+    chunks.extend((0..10).map(|i| superseded("A", 0.8 - f64::from(i) * 0.001)));
+    chunks.push(chunk("B", 0.5));
+    chunks.push(chunk("C", 0.4));
+    let mut index = Index::new(chunks);
+    index.lookup = Lookup::Entries;
+    index.scope = true;
+
+    assert_eq!(
+        search(&index, 2, &AnyParent).unwrap(),
+        vec![("A", 0.9), ("B", 0.5)]
+    );
+    assert_eq!(index.scoped.load(Ordering::Relaxed), 1);
+    assert_eq!(index.searches.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn a_scope_without_short_ids_falls_back_to_unscoped_widening() {
+    let mut index = Index::new(vec![
+        chunk("A", 0.9),
+        chunk("A", 0.8),
+        chunk("B", 0.7),
+        chunk("C", 0.6),
+    ]);
+    index.lookup = Lookup::NoEntries;
+    index.scope = true;
+
+    assert_eq!(
+        search(&index, 2, &AnyParent).unwrap(),
+        vec![("A", 0.9), ("B", 0.7)]
+    );
+    assert_eq!(index.searches.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn a_scoped_batch_without_a_new_parent_keeps_widening() {
+    let mut index = Index::new(vec![
+        chunk("A", 0.9),
+        superseded("B", 0.8),
+        superseded("C", 0.7),
+        chunk("D", 0.6),
+    ]);
+    index.lookup = Lookup::Entries;
+    index.scope = true;
+
+    assert_eq!(
+        search(&index, 2, &AnyParent).unwrap(),
+        vec![("A", 0.9), ("D", 0.6)]
+    );
+    assert_eq!(index.searches.load(Ordering::Relaxed), 3);
+}
+
+#[test]
 fn a_parent_below_the_top_k_is_dropped() {
     let index = Index::new(vec![
         chunk("A", 0.9),
@@ -623,6 +773,42 @@ fn a_parent_tied_with_the_kth_stays_on_the_page() {
     assert_eq!(
         search(&index, 2, &AnyParent).unwrap(),
         vec![("A", 0.9), ("B", 0.7), ("C", 0.7)]
+    );
+}
+
+#[test]
+fn a_scoped_search_reaches_a_parent_tied_with_the_kth() {
+    let mut index = Index::new(vec![
+        chunk("A", 0.9),
+        chunk("A", 0.8),
+        chunk("B", 0.7),
+        chunk("C", 0.7),
+        missed("C", 0.95),
+    ]);
+    index.lookup = Lookup::Entries;
+    index.scope = true;
+    assert_eq!(
+        search(&index, 2, &AnyParent).unwrap(),
+        vec![("A", 0.9), ("B", 0.7), ("C", 0.7)]
+    );
+}
+
+#[test]
+fn a_scoped_search_reaches_every_parent_tied_with_the_kth() {
+    let mut index = Index::new(vec![
+        chunk("A", 0.9),
+        chunk("A", 0.8),
+        chunk("B", 0.7),
+        chunk("C", 0.7),
+        chunk("D", 0.7),
+        missed("D", 0.95),
+        chunk("E", 0.6),
+    ]);
+    index.lookup = Lookup::Entries;
+    index.scope = true;
+    assert_eq!(
+        search(&index, 2, &AnyParent).unwrap(),
+        vec![("A", 0.9), ("B", 0.7), ("C", 0.7), ("D", 0.7)]
     );
 }
 

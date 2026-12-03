@@ -1,14 +1,14 @@
 //! The routed search: the nearest chunks first, widened until they rank `k` parents.
 
-use document::Document;
+use document::{Document, NormalValue};
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use tracing::debug;
 
-use super::best::{best_per_parent, top_with_ties};
+use super::best::{best_per_parent, passed_kth, top_with_ties};
 use super::listed::{drain, Held};
 use super::target::{ChunkTarget, Reads};
 use crate::error::Result;
-use crate::fetcher::DocFetcher;
+use crate::fetcher::{DocFetcher, VectorSearchOptions};
 use crate::plan::chunk_parent::{chunk_parent_id, verified_hash};
 use crate::plan::scan::MAX_VECTOR_CANDIDATES;
 
@@ -99,30 +99,63 @@ impl ChunkSearch<'_> {
         let mut parents: RapidHashMap<String, Document> = RapidHashMap::new();
         let mut hits: Vec<(String, f64)> = Vec::new();
         let mut held: RapidHashMap<String, RapidHashMap<String, Held>> = RapidHashMap::new();
+        let mut excluded = RapidHashSet::new();
+        let mut can_scope = self.target.source_index.is_some()
+            && self.fetcher.supports_index_queries()
+            && self.fetcher.supports_vector_search_excluding();
         let gave_up = loop {
-            if width > budget {
+            if width == 0 || width > budget {
                 break GaveUp::Budget;
             }
-            let ids = self
-                .fetcher
-                .vector_search(
-                    &self.target.chunks,
-                    self.index_id,
-                    &self.target.vector,
-                    width,
-                    None,
-                )
-                .await?
-                .short_ids;
+            let was_scoped = !excluded.is_empty();
+            let ids = if was_scoped {
+                self.fetcher
+                    .vector_search_with_options(
+                        &self.target.chunks,
+                        self.index_id,
+                        &self.target.vector,
+                        width,
+                        VectorSearchOptions {
+                            effort: None,
+                            excluded: Some(&excluded),
+                        },
+                    )
+                    .await?
+                    .short_ids
+            } else {
+                self.fetcher
+                    .vector_search(
+                        &self.target.chunks,
+                        self.index_id,
+                        &self.target.vector,
+                        width,
+                        None,
+                    )
+                    .await?
+                    .short_ids
+            };
             searches += 1;
             let ran_out = ids.len() < width;
             let fresh: Vec<u64> = ids.into_iter().filter(|id| seen.insert(*id)).collect();
             if fresh.is_empty() {
+                let best = best_per_parent(hits.iter().cloned());
+                // A scoped search that finds nothing new has seen every chunk
+                // that could tie with the page's last parent.
+                if was_scoped && best.len() >= self.k {
+                    let ranked = self.rank(best, &mut parents);
+                    return Ok(Search {
+                        searched: Searched::Ranked(ranked),
+                        searches,
+                        reads,
+                    });
+                }
                 break GaveUp::NothingNew;
             }
+            let batch_start = hits.len();
             let chunks = self.read_chunks(&fresh, &mut reads).await?;
             self.decide_parents(&chunks, check, &mut decided, &mut parents, &mut reads)
                 .await?;
+            let mut found = Vec::new();
             for chunk in &chunks {
                 let accepted = match (chunk_parent_id(chunk), verified_hash(chunk)) {
                     (Some(parent), Some(hash)) => decided
@@ -145,8 +178,11 @@ impl ChunkSearch<'_> {
                     continue;
                 };
                 hits.push((parent.to_string(), score));
-                held.entry(parent.to_string())
-                    .or_default()
+                let copies = held.entry(parent.to_string()).or_default();
+                if copies.is_empty() {
+                    found.push(parent);
+                }
+                copies
                     .entry(hash.to_string())
                     .and_modify(|held| held.add(score))
                     .or_insert_with(|| Held::new(score));
@@ -162,11 +198,13 @@ impl ChunkSearch<'_> {
                 parents = best.len(),
                 "chunk vector index candidates"
             );
-            if best.len() >= self.k {
-                let ranked = top_with_ties(best, self.k)
-                    .into_iter()
-                    .filter_map(|(id, score)| Some((parents.remove(&id)?, score)))
-                    .collect();
+            // A scoped search asks only for the parents it still needs, so it
+            // stops once its own batch shows a chunk below the page's last
+            // parent: until then an unread chunk may tie with that parent.
+            if best.len() >= self.k
+                && (!was_scoped || ran_out || passed_kth(&best, &hits[batch_start..], self.k))
+            {
+                let ranked = self.rank(best, &mut parents);
                 return Ok(Search {
                     searched: Searched::Ranked(ranked),
                     searches,
@@ -176,7 +214,34 @@ impl ChunkSearch<'_> {
             if ran_out {
                 break GaveUp::RanOut;
             }
-            width = width.saturating_mul(2);
+            if can_scope && !found.is_empty() {
+                can_scope = self
+                    .exclude_found(
+                        &found,
+                        &mut excluded,
+                        &mut reads,
+                        budget.saturating_sub(seen.len()),
+                    )
+                    .await?;
+                if !can_scope {
+                    excluded.clear();
+                }
+            }
+            if can_scope && !excluded.is_empty() {
+                if was_scoped {
+                    excluded.extend(fresh);
+                } else {
+                    excluded.extend(seen.iter().copied());
+                }
+                width = if found.is_empty() {
+                    width.saturating_mul(2)
+                } else {
+                    self.k.saturating_sub(best.len()) + 1
+                }
+                .min(budget.saturating_sub(seen.len()));
+            } else {
+                width = width.saturating_mul(2).max(seen.len().saturating_add(1));
+            }
         };
         debug!(
             chunks = %self.target.chunks,
@@ -207,6 +272,65 @@ impl ChunkSearch<'_> {
             searches,
             reads,
         })
+    }
+
+    /// Adds every chunk of the `found` parents to `excluded`, reading at
+    /// most `remaining` index entries. `false` when the chunks cannot all be
+    /// listed, so the search must stop scoping.
+    async fn exclude_found(
+        &self,
+        found: &[&str],
+        excluded: &mut RapidHashSet<u64>,
+        reads: &mut Reads,
+        remaining: usize,
+    ) -> Result<bool> {
+        let Some(index) = &self.target.source_index else {
+            return Ok(false);
+        };
+        if remaining == 0 {
+            return Ok(false);
+        }
+        let prefixes: Vec<_> = found
+            .iter()
+            .map(|parent| vec![NormalValue::String((*parent).to_owned())])
+            .collect();
+        let Some(entries) = self
+            .fetcher
+            .index_prefix_entries(
+                &self.target.chunks,
+                index,
+                &prefixes,
+                Some(remaining as u64),
+            )
+            .await?
+        else {
+            return Ok(false);
+        };
+        reads.index_lookups += 1;
+        // A lookup that filled its limit may have left chunks of these
+        // parents unlisted: a scoped search would return them again.
+        if entries.iter().map(Vec::len).sum::<usize>() >= remaining {
+            return Ok(false);
+        }
+        excluded.extend(
+            entries
+                .into_iter()
+                .flatten()
+                .map(|entry| entry.doc_short_id),
+        );
+        Ok(true)
+    }
+
+    /// The parents that can make the page, scored by the chunks the index returned.
+    fn rank(
+        &self,
+        best: Vec<(String, f64)>,
+        parents: &mut RapidHashMap<String, Document>,
+    ) -> Vec<(Document, f64)> {
+        top_with_ties(best, self.k)
+            .into_iter()
+            .filter_map(|(id, score)| Some((parents.remove(&id)?, score)))
+            .collect()
     }
 
     async fn read_chunks(&self, short_ids: &[u64], reads: &mut Reads) -> Result<Vec<Document>> {
