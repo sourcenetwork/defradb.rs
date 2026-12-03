@@ -123,9 +123,10 @@ pub struct NewNode {
     /// A Rust node with the given admission limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admission: Option<AdmissionSpec>,
-    /// A Rust node that paces its initial replays as given.
+    /// A Rust node that paces its initial replays as given; boxed, so the
+    /// action enum stays small.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replay_pacing: Option<ReplayPacing>,
+    pub replay_pacing: Option<Box<ReplayPacing>>,
     /// A Rust node whose app read validator refuses every read of this
     /// collection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -353,7 +354,7 @@ impl Op for NewNode {
             relay_hub: self.relay_hub,
             go_datastore: self.go_datastore,
             admission: self.admission.clone(),
-            replay_pacing: self.replay_pacing.clone(),
+            replay_pacing: self.replay_pacing.as_deref().cloned(),
             refused_reads: self.refuse_reads.clone(),
             accept_truncate: self.accept_truncate,
             expected_truncate_filters: self.expected_truncate_filters.clone(),
