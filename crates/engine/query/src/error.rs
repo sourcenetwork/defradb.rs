@@ -468,6 +468,7 @@ impl QueryError {
             | Self::Core(_)
             | Self::CoreContext { .. }
             | Self::TransactionConflict(_)
+            | Self::OwnerChanged(_)
             | Self::TransactionRetryExhausted(_)
             | Self::AcpProviderUnavailable(_)
             | Self::AccessCheckUnavailable { .. }
@@ -506,9 +507,9 @@ impl QueryError {
     pub fn commit_outcome(&self) -> Option<defra_core::CommitOutcome> {
         match self {
             Self::Storage(source) => source.commit_outcome(),
-            Self::TransactionConflict(_) | Self::TransactionRetryExhausted(_) => {
-                Some(defra_core::CommitOutcome::NotCommitted)
-            }
+            Self::TransactionConflict(_)
+            | Self::TransactionRetryExhausted(_)
+            | Self::OwnerChanged(_) => Some(defra_core::CommitOutcome::NotCommitted),
             _ => None,
         }
     }
