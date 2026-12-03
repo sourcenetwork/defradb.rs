@@ -11,8 +11,8 @@ use std::collections::BTreeMap;
 use defra_core::thread_bounds::MaybeSend;
 
 use super::{
-    IterateAuxCallback, IterateNodesCallback, IteratePendingLogCallback, Meta, Node, NodeId,
-    VectorNodeStore, WriteAuxFromNodesCallback,
+    IterateAuxCallback, IterateAuxWhileCallback, IterateNodesCallback, IteratePendingLogCallback,
+    Meta, Node, NodeId, VectorNodeStore, WriteAuxFromNodesCallback,
 };
 use crate::index::error::Result;
 
@@ -132,7 +132,7 @@ impl VectorNodeStore for MemoryNodeStore {
 
     async fn iterate_aux_while<F>(&self, kind: u8, key_prefix: &[u8], mut visit: F) -> Result<()>
     where
-        F: FnMut(&[u8], &[u8]) -> Result<ControlFlow<()>> + MaybeSend,
+        F: IterateAuxWhileCallback + MaybeSend,
     {
         let start = (kind, key_prefix.to_vec());
         for ((entry_kind, key), value) in self.aux.range(start..) {

@@ -16,8 +16,8 @@ use storage::keys::datastore::{
 };
 
 use super::{
-    IterateAuxCallback, IterateNodesCallback, IteratePendingLogCallback, Meta, Node, NodeId,
-    VectorNodeStore, WriteAuxFromNodesCallback,
+    IterateAuxCallback, IterateAuxWhileCallback, IterateNodesCallback, IteratePendingLogCallback,
+    Meta, Node, NodeId, VectorNodeStore, WriteAuxFromNodesCallback,
 };
 use crate::index::error::Result;
 use crate::index::vector::codec::{decode_meta, decode_node, encode_meta, encode_node};
@@ -297,7 +297,7 @@ where
     where
         F: IterateAuxCallback + MaybeSend,
     {
-        self.iterate_aux_while(kind, key_prefix, |key, value| {
+        self.iterate_aux_while(kind, key_prefix, |key: &[u8], value: &[u8]| {
             visit(key, value).map(|()| ControlFlow::Continue(()))
         })
         .await
@@ -305,7 +305,7 @@ where
 
     async fn iterate_aux_while<F>(&self, kind: u8, key_prefix: &[u8], mut visit: F) -> Result<()>
     where
-        F: FnMut(&[u8], &[u8]) -> Result<ControlFlow<()>> + MaybeSend,
+        F: IterateAuxWhileCallback + MaybeSend,
     {
         let prefix = self.aux_key(kind, key_prefix);
         // Every stored entry has a separator after the discriminator, whether

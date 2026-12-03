@@ -443,10 +443,10 @@ impl VectorNodeStore for Counting {
         mut visit: F,
     ) -> db::index::error::Result<()>
     where
-        F: FnMut(&[u8], &[u8]) -> db::index::error::Result<std::ops::ControlFlow<()>> + Send,
+        F: db::index::vector::store::IterateAuxWhileCallback + Send,
     {
         self.inner
-            .iterate_aux_while(kind, key_prefix, |key, value| {
+            .iterate_aux_while(kind, key_prefix, |key: &[u8], value: &[u8]| {
                 self.code_visits
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 visit(key, value)

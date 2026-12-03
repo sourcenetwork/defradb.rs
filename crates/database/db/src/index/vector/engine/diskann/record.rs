@@ -194,7 +194,7 @@ where
             return Ok(());
         };
         self.store()
-            .iterate_aux_while(codec::CODE, b"", |key, value| {
+            .iterate_aux_while(codec::CODE, b"", |key: &[u8], value: &[u8]| {
                 let (code, cluster) = codec::decode_code(value, m)?;
                 reload.insert(codec::id_from_key(key)?, code, cluster)
             })

@@ -150,13 +150,16 @@ fn a_prefix_scan_yields_exactly_its_prefix() {
 #[test]
 fn an_aux_scan_stops_at_the_first_break() {
     workers::block_on(async {
-        async fn body<S: VectorNodeStore>(store: &mut S) {
+        async fn body<S>(store: &mut S)
+        where
+            S: VectorNodeStore,
+        {
             store.put_aux(LIST, b"a", b"first").await.unwrap();
             store.put_aux(LIST, b"b", b"second").await.unwrap();
 
             let mut visits = 0;
             store
-                .iterate_aux_while(LIST, b"", |key, value| {
+                .iterate_aux_while(LIST, b"", |key: &[u8], value: &[u8]| {
                     visits += 1;
                     assert_eq!(key, b"a");
                     assert_eq!(value, b"first");
