@@ -5,7 +5,7 @@ use std::ptr;
 
 mod node_init_options;
 
-pub use node_init_options::{NodeInitOptions, ReplicationFilterCallback};
+pub use node_init_options::NodeInitOptions;
 
 /// FFI result type matching Go's Result struct.
 ///
