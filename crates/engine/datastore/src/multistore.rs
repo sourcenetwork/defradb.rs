@@ -5,7 +5,7 @@
 /// This matches Go DefraDB's internal/datastore/multi.go pattern.
 use async_trait::async_trait;
 use bytes::Bytes;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use storage::corekv::{
     Error, IterOptions, Iterator, OnCommit, QueuedCallbacks, Reader, Result, Txn, Writer,
@@ -85,6 +85,11 @@ pub struct SharedTxn {
     node_access_writes: Option<Arc<dyn NodeAccessWrites>>,
     /// Whether the scans opened now validate their range at commit.
     scans_validated: AtomicBool,
+    /// How many writes under [`CATALOG_PREFIXES`] and savepoint rollbacks
+    /// the transaction has made, each counted once it has landed.
+    ///
+    /// [`CATALOG_PREFIXES`]: storage::keys::systemstore::CATALOG_PREFIXES
+    catalog_writes: AtomicU64,
 }
 
 impl SharedTxn {
@@ -103,7 +108,9 @@ impl SharedTxn {
 
     pub(crate) fn rollback_to_savepoint(&mut self) -> Result<()> {
         self.settle()?;
-        self.txn_mut()?.rollback_to_savepoint()
+        let rolled_back = self.txn_mut()?.rollback_to_savepoint();
+        self.count_catalog_write();
+        rolled_back
     }
 
     pub(crate) fn release_savepoint(&mut self) -> Result<()> {
@@ -133,9 +140,10 @@ impl SharedTxn {
     }
 
     pub async fn merge(&self, namespace: Namespace, key: &[u8], operand: &[u8]) -> Result<()> {
-        self.txn()?
-            .merge_shared(&prefix_key(namespace, key), operand)
-            .await
+        let key = prefix_key(namespace, key);
+        let merged = self.txn()?.merge_shared(&key, operand).await;
+        self.note_write(&key);
+        merged
     }
 
     pub async fn append(
@@ -185,6 +193,7 @@ impl SharedTxn {
             projector: None,
             node_access_writes: None,
             scans_validated: AtomicBool::new(false),
+            catalog_writes: AtomicU64::new(0),
         })
     }
 
@@ -211,6 +220,29 @@ impl SharedTxn {
     /// Whether scans opened from now validate their range at commit.
     pub fn scans_validated(&self) -> bool {
         self.scans_validated.load(Ordering::Relaxed)
+    }
+
+    /// How many writes this transaction has made to the keys a collection
+    /// view is read from, savepoint rollbacks included: while it is
+    /// unchanged, so is every such key the transaction reads.
+    pub fn catalog_writes(&self) -> u64 {
+        self.catalog_writes.load(Ordering::Acquire)
+    }
+
+    fn count_catalog_write(&self) {
+        self.catalog_writes.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Counts a write to `key`, a whole key with its namespace byte, once
+    /// it has landed, when a collection view is read from it.
+    fn note_write(&self, key: &[u8]) {
+        if let Some((&namespace, key)) = key.split_first() {
+            if namespace == Namespace::Systemstore.prefix()
+                && storage::keys::systemstore::is_catalog_key(key)
+            {
+                self.count_catalog_write();
+            }
+        }
     }
 
     /// Get a value with namespace prefix.
@@ -242,14 +274,18 @@ impl SharedTxn {
 
     /// Set a value with namespace prefix.
     pub async fn set(&self, namespace: Namespace, key: &[u8], value: &[u8]) -> Result<()> {
-        self.txn()?
-            .set_shared(&prefix_key(namespace, key), value)
-            .await
+        let key = prefix_key(namespace, key);
+        let written = self.txn()?.set_shared(&key, value).await;
+        self.note_write(&key);
+        written
     }
 
     /// Delete a key with namespace prefix.
     pub async fn delete(&self, namespace: Namespace, key: &[u8]) -> Result<()> {
-        self.txn()?.delete_shared(&prefix_key(namespace, key)).await
+        let key = prefix_key(namespace, key);
+        let deleted = self.txn()?.delete_shared(&key).await;
+        self.note_write(&key);
+        deleted
     }
 
     /// Create an iterator with namespace prefix.
@@ -277,12 +313,16 @@ impl SharedTxn {
 
     /// Set in rootstore (no namespace prefix).
     pub async fn root_set(&self, key: &[u8], value: &[u8]) -> Result<()> {
-        self.txn()?.set_shared(key, value).await
+        let written = self.txn()?.set_shared(key, value).await;
+        self.note_write(key);
+        written
     }
 
     /// Delete from rootstore (no namespace prefix).
     pub async fn root_delete(&self, key: &[u8]) -> Result<()> {
-        self.txn()?.delete_shared(key).await
+        let deleted = self.txn()?.delete_shared(key).await;
+        self.note_write(key);
+        deleted
     }
 
     /// Register `callback` to run once if the transaction commits. A
@@ -840,6 +880,49 @@ mod tests {
                 count += 1;
             }
             assert_eq!(count, 3);
+        })
+        .unwrap()
+    }
+
+    /// Every write a transaction makes to a key a collection view is read
+    /// from is counted, whichever path makes it, and so is a savepoint
+    /// rollback, which takes writes back; a write anywhere else is not.
+    #[test]
+    fn catalog_writes_count_every_write_to_a_view_key() {
+        workers::block_on(async {
+            let store = RegolithStore::in_memory().unwrap();
+            let txn = store.new_txn(false).await.unwrap();
+            let mut shared = SharedTxn::new(txn, storage::Crdts::default());
+            let system = NamespaceView::new(shared.clone(), Namespace::Systemstore);
+            let data = NamespaceView::new(shared.clone(), Namespace::Datastore);
+
+            system.set(b"/d/s/1", b"doc").await.unwrap();
+            system.set(b"/seq/collection", b"1").await.unwrap();
+            data.set(b"/collection/name/Users", b"v").await.unwrap();
+            shared.root_set(b"d/collection/id/v", b"{}").await.unwrap();
+            assert_eq!(shared.catalog_writes(), 0);
+
+            system.set(b"/collection/name/Users", b"v").await.unwrap();
+            assert_eq!(shared.catalog_writes(), 1);
+            system.delete(b"/collection/id/v").await.unwrap();
+            assert_eq!(shared.catalog_writes(), 2);
+            system.set(b"/a/s/users/1", b"1").await.unwrap();
+            assert_eq!(shared.catalog_writes(), 3);
+            system.set(b"/reindex/owed/users", b"{}").await.unwrap();
+            assert_eq!(shared.catalog_writes(), 4);
+            shared
+                .root_set(b"s/collection/shortID/users", b"1")
+                .await
+                .unwrap();
+            assert_eq!(shared.catalog_writes(), 5);
+            shared.root_delete(b"s/a/r/users/1").await.unwrap();
+            assert_eq!(shared.catalog_writes(), 6);
+
+            drop((system, data));
+            let shared_mut = Arc::get_mut(&mut shared).unwrap();
+            shared_mut.set_savepoint().unwrap();
+            shared_mut.rollback_to_savepoint().unwrap();
+            assert_eq!(shared.catalog_writes(), 7);
         })
         .unwrap()
     }

@@ -271,6 +271,12 @@ impl BasicTxn {
         self.shared_txn.crdts()
     }
 
+    /// How many writes this transaction has made to the keys a collection
+    /// view is read from ([`SharedTxn::catalog_writes`]).
+    pub fn catalog_writes(&self) -> u64 {
+        self.shared_txn.catalog_writes()
+    }
+
     /// Drop all namespace views and recover the restricted IO capability plus
     /// callbacks for the store to attach to the winning commit.
     pub fn into_retry_attempt(
