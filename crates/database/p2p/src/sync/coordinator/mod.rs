@@ -269,6 +269,10 @@ pub struct SyncStatus {
     /// Dispatch passes whose due order the 1 s tie-break would have changed.
     /// Measured only: dispatch keeps due-time order.
     pub pending_dag_tie_reorders: u64,
+    /// Pushed documents the receive gate refused, each counted once settled:
+    /// on arrival, nothing stored; on a fetched CAR, nothing of it imported
+    /// and its root discharged.
+    pub receive_gate_refusals: u64,
     /// Per source peer: pending entries held now and over recent minutes.
     pub pending_dag_peer_occupancy: Vec<crate::sync::arbitration::PendingPeerOccupancy>,
 }
@@ -1251,6 +1255,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             pending_dag_attempt_ewma_max_ms: estimates.attempt_ewma_max_ms,
             pending_dag_no_progress_median_ppm: estimates.no_progress_median_ppm,
             pending_dag_tie_reorders: diagnostics.pending_dag_tie_reorders,
+            receive_gate_refusals: diagnostics.receive_gate_refusals,
             pending_dag_peer_occupancy: estimates.peer_occupancy,
         }
     }
