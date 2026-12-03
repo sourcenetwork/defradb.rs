@@ -190,6 +190,7 @@ fn dropping_the_handle_leaves_the_registry() {
         messages,
         losses,
         closed: Arc::new(Event::new()),
+        ended: false,
         _registration: registration,
     };
     assert_eq!(subscribers_of(&registry, &wire), 1);
@@ -220,6 +221,7 @@ fn closing_the_registry_ends_a_subscription_after_what_it_holds() {
         messages,
         losses,
         closed: Arc::clone(&closed),
+        ended: false,
         _registration: registration,
     };
     deliver(&registry, &wire, &peer(PUBLISHER), b"m".to_vec());
@@ -239,6 +241,51 @@ fn closing_the_registry_ends_a_subscription_after_what_it_holds() {
     );
     assert_eq!(received.1, None);
     drop(snapshot);
+}
+
+#[test]
+fn a_message_queued_after_the_end_is_not_handed_over() {
+    let registry = registry();
+    let wire = wire_topic("station/up").unwrap();
+    let (messages, losses, registration) = subscribe(&registry, &wire, 1, None);
+    let closed = Arc::new(Event::new());
+    let mut subscription = ApplicationTopicSubscription {
+        topic: "station/up".into(),
+        messages,
+        losses,
+        closed: Arc::clone(&closed),
+        ended: false,
+        _registration: registration,
+    };
+    // A delivery reads the registry, and the node shuts down before the
+    // delivery offers its message.
+    let snapshot = registry.load();
+    close(&registry, &closed);
+    let ended = workers::block_on(p2p::rt::time::timeout(
+        Duration::from_secs(5),
+        subscription.recv(),
+    ))
+    .expect("test worker")
+    .expect("recv ends once the registry is closed");
+    assert_eq!(ended, None);
+    let gone = offer(
+        snapshot
+            .get(&wire)
+            .expect("the snapshot holds the subscriber"),
+        &wire,
+        &peer(PUBLISHER),
+        b"late".to_vec(),
+    );
+    assert!(gone.is_empty(), "the message was queued");
+    drop(snapshot);
+    let after = workers::block_on(p2p::rt::time::timeout(
+        Duration::from_secs(5),
+        subscription.recv(),
+    ))
+    .expect("test worker")
+    .expect("an ended recv returns at once");
+    assert_eq!(after, None);
+    assert_eq!(subscription.try_recv(), None);
 }
 
 #[test]

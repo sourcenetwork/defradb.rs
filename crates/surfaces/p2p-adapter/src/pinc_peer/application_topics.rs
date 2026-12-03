@@ -92,6 +92,10 @@ pub struct ApplicationTopicSubscription {
     /// this subscription's sender, is reclaimed later, so the channel alone
     /// would not end.
     closed: Arc<Event>,
+    /// Set once `recv` returned `None`. A delivery that read the registry
+    /// before the shutdown can still queue a message after that; the
+    /// subscription has ended and never hands it over.
+    ended: bool,
     /// Held only to be dropped with the subscription.
     _registration: Registration,
 }
@@ -103,12 +107,17 @@ impl ApplicationTopicSubscription {
     }
 
     /// The next message, or `None` once the node has shut down and every
-    /// message delivered before has been taken.
+    /// message delivered before has been taken. `None` is final: a message
+    /// that a delivery under way at the shutdown queues afterwards is dropped.
     pub async fn recv(&mut self) -> Option<ApplicationTopicMessage> {
+        if self.ended {
+            return None;
+        }
         if let Ok(message) = self.messages.try_recv() {
             return Some(message);
         }
         if self.closed.is_set() {
+            self.ended = true;
             return None;
         }
         let closed = Arc::clone(&self.closed);
@@ -120,14 +129,20 @@ impl ApplicationTopicSubscription {
                 futures::future::Either::Right(_) => None,
             }
         };
-        match received {
+        let next = match received {
             Some(message) => message,
             None => self.messages.try_recv().ok(),
-        }
+        };
+        self.ended = next.is_none();
+        next
     }
 
-    /// The next message already delivered, without waiting.
+    /// The next message already delivered, without waiting; nothing once
+    /// `recv` has returned `None`.
     pub fn try_recv(&mut self) -> Option<ApplicationTopicMessage> {
+        if self.ended {
+            return None;
+        }
         self.messages.try_recv().ok()
     }
 
@@ -279,6 +294,7 @@ impl ApplicationTopics {
             messages: receiver,
             losses,
             closed: Arc::clone(&self.closed),
+            ended: false,
             _registration: registration,
         })
     }
@@ -326,6 +342,23 @@ fn deliver(registry: &Registry, wire_topic: &str, publisher: &PeerId, payload: V
     let Some(subscribers) = snapshot.get(wire_topic) else {
         return;
     };
+    let closed = offer(subscribers, wire_topic, publisher, payload);
+    drop(snapshot);
+    if !closed.is_empty() {
+        remove_subscribers(registry, wire_topic, &closed);
+    }
+}
+
+/// Offer one message to the subscribers one registry snapshot holds for
+/// `wire_topic`, and return those whose receiver is gone. The registry may
+/// have been closed since the snapshot was read: a subscription that already
+/// ended does not hand the message over.
+fn offer(
+    subscribers: &[Arc<Subscriber>],
+    wire_topic: &str,
+    publisher: &PeerId,
+    payload: Vec<u8>,
+) -> Vec<u64> {
     let publisher = defra_pinc::canonical_peer_id(publisher);
     let message = ApplicationTopicMessage {
         topic: application_topic(wire_topic),
@@ -355,10 +388,7 @@ fn deliver(registry: &Registry, wire_topic: &str, publisher: &PeerId, payload: V
             Err(mpsc::error::TrySendError::Closed(_)) => closed.push(subscriber.id),
         }
     }
-    drop(snapshot);
-    if !closed.is_empty() {
-        remove_subscribers(registry, wire_topic, &closed);
-    }
+    closed
 }
 
 pub(crate) fn is_wire_topic(topic: &str) -> bool {
