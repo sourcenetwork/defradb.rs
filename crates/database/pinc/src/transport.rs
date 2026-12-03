@@ -349,7 +349,14 @@ impl P2PTransport for PincTransport {
     }
 
     fn parse_dial_addr(&self, addr: &str) -> Result<(PeerId, Vec<PeerAddr>)> {
-        super::addr::parse_public_peer_addr(addr)
+        super::addr::parse_public_peer_addr(addr).map_err(|error| match error {
+            crate::Error::EmptyAddress => Error::InvalidPeerId("empty pinc address".into()),
+            crate::Error::InvalidAddress { address, source } => {
+                Error::InvalidPeerId(format!("invalid pinc address {address:?}: {source}"))
+            }
+            crate::Error::P2p(source) => source,
+            error => Error::InvalidPeerId(error.to_string()),
+        })
     }
 
     async fn connected_peers(&self) -> Result<Vec<PeerId>> {
