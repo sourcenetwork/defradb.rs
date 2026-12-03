@@ -93,6 +93,7 @@ pub struct NodeSpec {
     pub signing: Option<crate::actions::shared::KeyType>,
     /// How long an idle explicit transaction lives and the sweep interval.
     pub txn_ttl: Option<(Duration, Duration)>,
+    pub embedder_transactions: bool,
     /// How many times the node re-runs a transaction that lost a race, if
     /// not the default.
     pub max_txn_retries: Option<u32>,
@@ -489,7 +490,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     if let Some(config) = http {
         builder = builder.with_http(config);
     } else {
-        builder = builder.with_txn_ownership(TxnOwnership::Embedder);
+        if spec.embedder_transactions {
+            builder = builder.with_txn_ownership(TxnOwnership::Embedder);
+        }
         if let Some((ttl, tick)) = spec.txn_ttl {
             builder = builder.with_transaction_idle_timeout(ttl, tick);
         }

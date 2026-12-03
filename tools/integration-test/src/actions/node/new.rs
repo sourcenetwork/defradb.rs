@@ -65,6 +65,9 @@ pub struct NewNode {
     pub tick_millis: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_millis: Option<u64>,
+    /// Whether the direct Rust client acts as a trusted host for transaction IDs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub embedder_transactions: bool,
     /// A Rust node that re-runs a transaction that lost a race at most this
     /// many times, in place of its default retry budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -235,6 +238,7 @@ impl Op for NewNode {
         // harness sets up for them.
         probe.kms = false;
         (probe.ttl_millis, probe.tick_millis, probe.buckets) = (None, None, None);
+        probe.embedder_transactions = false;
         probe.index_gate = None;
         probe.commit_gate = false;
         probe.commit_timeout_ms = None;
@@ -367,6 +371,7 @@ impl Op for NewNode {
             go_index: Some(go_index),
             signing,
             txn_ttl,
+            embedder_transactions: self.embedder_transactions,
             se_key: self.searchable_encryption_key()?,
             index_gate,
             backfill_batch_docs: (self.index_gate == Some(IndexGate::Watermark))
