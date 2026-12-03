@@ -59,6 +59,8 @@ mod similarity_validation_tests;
 mod strict_access;
 mod turn;
 #[cfg(test)]
+mod txn_schema_reuse_tests;
+#[cfg(test)]
 mod variable_check_provider_tests;
 mod version;
 
@@ -460,9 +462,6 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
     pub(crate) fn scoped_runner(&self, acp: Arc<dyn DocumentACP>) -> Self {
         Self {
             acp: acp::bound_to_request(&acp, &self.context()),
-            introspection_cache: Arc::new(introspection::cache::IntrospectionSchemaCache::new(
-                false,
-            )),
             ..self.clone()
         }
     }
@@ -814,11 +813,22 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             return Ok(schema);
         }
 
-        let names = provider.list_collections().await?;
+        // Without an epoch, the collections this view materializes are the
+        // key: sorted, so one view listed in another order is still one key.
+        let by_view = cache.enabled() && epoch.is_none();
+        let mut names = provider.list_collections().await?;
+        if by_view {
+            names.sort_unstable();
+        }
         let mut collections = Vec::with_capacity(names.len());
         for name in names {
             if let Some(coll) = provider.get_collection(&name).await? {
                 collections.push(coll);
+            }
+        }
+        if by_view {
+            if let Some(schema) = cache.view_get(&collections) {
+                return Ok(schema);
             }
         }
 
@@ -832,7 +842,11 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             "built introspection schema"
         );
 
-        self.promote_head(&provider, epoch, &schema);
+        if by_view {
+            cache.view_put(collections, schema.clone());
+        } else {
+            self.promote_head(&provider, epoch, &schema);
+        }
         Ok(schema)
     }
 

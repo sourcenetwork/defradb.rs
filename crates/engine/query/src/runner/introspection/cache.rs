@@ -5,20 +5,31 @@
 //! The newest build is published whole through an `Atom`, so a reader never
 //! waits, and a build for an older epoch never replaces a newer one.
 //!
-//! Transactions are not cached: they can see uncommitted schema changes that
-//! no committed epoch describes.
+//! A provider with no epoch, such as a transaction's, can see uncommitted
+//! schema changes that no committed epoch describes. Its build is kept with
+//! the exact collections it was built from, and served again only for an
+//! equal list: the schema is a function of that list alone, so a reuse is
+//! the build it saves.
 //!
 //! Identity is not part of the key because introspection takes no identity
 //! and its output is not ACP-filtered. If that changes, identity must join
 //! the key.
 
+use std::sync::Arc;
+
 use async_graphql::dynamic::Schema;
 use kovan::Atom;
+use schema::CollectionVersion;
 
-/// One built schema, keyed by the epoch it was built for.
+/// A schema and the collections it was built from, in build order.
+type ViewBuild = Arc<(Vec<Arc<CollectionVersion>>, Schema)>;
+
+/// One built schema keyed by the epoch it was built for, and one keyed by
+/// the collections it was built from.
 pub(crate) struct IntrospectionSchemaCache {
     enabled: bool,
     head: Atom<Option<(u64, Schema)>>,
+    view: Atom<Option<ViewBuild>>,
     #[cfg(test)]
     builds: std::sync::atomic::AtomicU64,
 }
@@ -28,6 +39,7 @@ impl IntrospectionSchemaCache {
         Self {
             enabled,
             head: Atom::new(None),
+            view: Atom::new(None),
             #[cfg(test)]
             builds: std::sync::atomic::AtomicU64::new(0),
         }
@@ -52,6 +64,19 @@ impl IntrospectionSchemaCache {
             Some((newer, _)) if *newer > epoch => head.clone(),
             _ => Some((epoch, schema.clone())),
         });
+    }
+
+    /// The schema built from exactly `collections`, in this order.
+    pub(crate) fn view_get(&self, collections: &[Arc<CollectionVersion>]) -> Option<Schema> {
+        self.view.peek(|view| match view {
+            Some(build) if build.0.as_slice() == collections => Some(build.1.clone()),
+            _ => None,
+        })
+    }
+
+    /// Keeps `schema`, built from `collections`, in place of the last one.
+    pub(crate) fn view_put(&self, collections: Vec<Arc<CollectionVersion>>, schema: Schema) {
+        self.view.store(Some(Arc::new((collections, schema))));
     }
 
     pub(crate) fn note_build(&self) {
@@ -178,15 +203,18 @@ mod tests {
     }
 
     /// A provider that cannot prove an epoch, like a transaction's. Content
-    /// is swappable to model an uncommitted schema change.
+    /// is swappable to model an uncommitted schema change, and every listing
+    /// comes in the reverse order of the one before, as a hash set may list.
     struct EpochlessProvider {
         collections: Atom<Vec<Arc<CollectionVersion>>>,
+        reverse: std::sync::atomic::AtomicBool,
     }
 
     impl EpochlessProvider {
         fn new(collections: Vec<CollectionVersion>) -> Self {
             Self {
                 collections: Atom::new(collections.into_iter().map(Arc::new).collect()),
+                reverse: std::sync::atomic::AtomicBool::new(false),
             }
         }
 
@@ -209,30 +237,67 @@ mod tests {
         }
 
         async fn list_collections(&self) -> Result<Vec<String>> {
-            Ok(self
+            let mut names: Vec<String> = self
                 .collections
                 .load()
                 .iter()
                 .map(|c| c.name.clone())
-                .collect())
+                .collect();
+            if self
+                .reverse
+                .fetch_xor(true, std::sync::atomic::Ordering::Relaxed)
+            {
+                names.reverse();
+            }
+            Ok(names)
         }
     }
 
-    /// The uncached-by-design case: no epoch, so every introspection builds,
-    /// and a schema change mid-stream is always visible.
+    /// No epoch: an unchanged view is built once, and a schema change
+    /// mid-stream is always visible.
     #[test]
-    fn epochless_provider_rebuilds_and_sees_changes() {
+    fn epochless_provider_rebuilds_only_when_its_view_changes() {
         workers::block_on(async {
             let provider = Arc::new(EpochlessProvider::new(vec![users_collection("v1")]));
             let runner = runner_with(true, provider.clone());
 
             runner.execute_introspection(QUERY).await.unwrap();
             runner.execute_introspection(QUERY).await.unwrap();
-            assert_eq!(runner.introspection_build_count(), 2);
+            assert_eq!(runner.introspection_build_count(), 1);
 
             provider.set(vec![users_collection("v2")]);
             runner.execute_introspection(QUERY).await.unwrap();
-            assert_eq!(runner.introspection_build_count(), 3);
+            assert_eq!(runner.introspection_build_count(), 2);
+        })
+        .unwrap()
+    }
+
+    /// One view listed in two orders is one view.
+    #[test]
+    fn epochless_listing_order_is_not_a_change() {
+        workers::block_on(async {
+            let provider = Arc::new(EpochlessProvider::new(vec![
+                users_collection("v1"),
+                CollectionVersion::new("Books", "b1", "books", vec![]),
+            ]));
+            let runner = runner_with(true, provider);
+
+            runner.execute_introspection(QUERY).await.unwrap();
+            runner.execute_introspection(QUERY).await.unwrap();
+            assert_eq!(runner.introspection_build_count(), 1);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn disabled_epochless_builds_every_time() {
+        workers::block_on(async {
+            let provider = Arc::new(EpochlessProvider::new(vec![users_collection("v1")]));
+            let runner = runner_with(false, provider);
+
+            runner.execute_introspection(QUERY).await.unwrap();
+            runner.execute_introspection(QUERY).await.unwrap();
+            assert_eq!(runner.introspection_build_count(), 2);
         })
         .unwrap()
     }
