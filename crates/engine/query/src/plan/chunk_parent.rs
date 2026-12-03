@@ -1,7 +1,7 @@
 //! Checks whether a parent's current text uses a chunk.
 
 use chunk_split::hash::text_hash;
-use chunk_split::split::{split, ChunkConfig, UnknownSplitterVersion};
+use chunk_split::split::{split, ChunkConfig};
 use document::{Document, NormalValue};
 use rapidhash::RapidHashSet;
 use schema::{ChunkedField, CHUNK_HASH_FIELD, CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD};
@@ -69,7 +69,7 @@ pub(crate) fn text_hashes(text: &str, chunked: &ChunkedField) -> Option<RapidHas
 }
 
 /// The splitter `chunked` cuts its text with, if this node can run it.
-pub(crate) fn splitter(chunked: &ChunkedField) -> Result<ChunkConfig, UnknownSplitterVersion> {
+pub(crate) fn splitter(chunked: &ChunkedField) -> chunk_split::Result<ChunkConfig> {
     ChunkConfig::new(
         chunked.splitter_version,
         chunked.max_chars as usize,

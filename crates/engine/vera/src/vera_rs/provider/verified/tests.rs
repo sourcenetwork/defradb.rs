@@ -431,12 +431,12 @@ fn a_late_read_is_told_from_a_wrong_one() {
     let query_wrapped: Failure = Box::new(crate::ProviderError::Query(REFUSAL.to_owned()));
     assert!(!super::overtaken(&query_wrapped));
 
-    // `BoxedCause` preserves `-32002` busy `TransportError::Rpc` for `busy()`.
-    let boxed_busy: Failure = Box::new(super::BoxedCause(Box::new(TransportError::Rpc {
+    let boxed_busy: Failure = Box::new(TransportError::Rpc {
         method: "vera_getCurrentPolicyPrefixProof",
         code: BUSY,
         message: "busy".into(),
-    }) as Failure));
+    });
+    let boxed_busy = super::ProofReadError::report(boxed_busy);
     assert!(super::busy(boxed_busy.as_ref()));
     assert!(super::late(&boxed_busy));
 }
