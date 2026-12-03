@@ -19,7 +19,7 @@ impl ReindexBackoff {
     }
 
     fn record(&mut self, collection_id: String, error: &Error, sweep: Duration) {
-        let ticks = if matches!(error, Error::ReindexUniqueViolation { .. }) {
+        let ticks = if matches!(error, Error::RebuildUniqueViolation { .. }) {
             Duration::from_secs(60)
                 .as_nanos()
                 .div_ceil(sweep.as_nanos().max(1))
