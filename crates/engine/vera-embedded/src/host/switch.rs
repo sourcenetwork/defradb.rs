@@ -12,10 +12,12 @@
 //! leaves that device as it is.
 
 use std::future::Future;
+use std::net::SocketAddr;
 use std::pin::Pin;
 
 use commonware_codec::Encode as _;
 use futures::FutureExt as _;
+use regolith::sync::Atom;
 use vera_domain::{PublicKey, TermCertificate, TermChange};
 use vera_node::{Contest, DiscardedSubmission, EmbedError, EmbeddedNode, SoloDeployment, SoloKeys};
 
@@ -223,7 +225,7 @@ impl HostedNode {
             return Err(HostError::NotRunning);
         }
         let target = heading(&replaced.device);
-        let mut held = Settling::new(replaced, target, committed, &self.link);
+        let mut held = Settling::new(replaced, target, committed, &self.link, &self.bound);
         let node = held.node.as_mut().ok_or(HostError::NotRunning)?;
         // A stop that began, also before the slot was free, drops the switch
         // where it stands, as Vera recovers an interruption: the stop, or
@@ -251,6 +253,7 @@ struct Settling<'held> {
     target: HostDevice,
     committed: TermChange,
     link: &'held Link,
+    bound: &'held Atom<SocketAddr>,
     switched: bool,
     settled: bool,
 }
@@ -261,12 +264,14 @@ impl<'held> Settling<'held> {
         target: HostDevice,
         committed: TermChange,
         link: &'held Link,
+        bound: &'held Atom<SocketAddr>,
     ) -> Self {
         Self {
             slot,
             target,
             committed,
             link,
+            bound,
             switched: false,
             settled: false,
         }
@@ -286,6 +291,7 @@ impl<'held> Settling<'held> {
         }
         let running = settle(&mut self.slot, self.target.clone(), self.switched);
         if let Some(node) = self.slot.node.as_ref() {
+            self.bound.store(node.p2p_addr());
             self.link.open(node.rpc());
         }
         running

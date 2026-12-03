@@ -53,7 +53,7 @@ impl HostedNode {
         // reach it at the address they were given.
         let config = HostConfig {
             device: device.clone(),
-            listen: self.consensus_addr,
+            listen: self.first_bound,
             ..self.config.clone()
         };
         let (settings, _) = placed(&config, self.rpc_addr, &self.edge)?;
@@ -77,6 +77,7 @@ impl HostedNode {
                 stop,
             });
         }
+        self.bound.store(node.p2p_addr());
         self.link.open(node.rpc());
         held.node = Some(node);
         Ok(())
