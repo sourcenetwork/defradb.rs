@@ -6,7 +6,7 @@ use axum::Json;
 use serde::Serialize;
 
 use super::txn_header::call_context;
-use crate::error::{http_error_from_backend_message, HttpError};
+use crate::error::http_error_from_backend_message;
 use crate::identity_extractor::ExtractIdentity;
 use crate::nac_guard::require_permission;
 use crate::request_scope::bound;
@@ -29,7 +29,7 @@ pub async fn prune_history(
     identity: ExtractIdentity,
     headers: HeaderMap,
     Path(name): Path<String>,
-) -> Result<Json<PruneHistoryResponse>, HttpError> {
+) -> crate::Result<Json<PruneHistoryResponse>> {
     require_permission(&state, &identity, NodePermission::CollectionTruncate).await?;
     let context = call_context(&identity, &headers)?;
     let collection_mgmt = bound(state.require_collection_mgmt()?, &context);

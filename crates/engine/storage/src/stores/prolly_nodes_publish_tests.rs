@@ -129,8 +129,7 @@ fn a_missing_root_leaves_the_other_nodes_pending() {
         let error = regolith
             .publish(&[prolly::Hash::of(b"missing"), hash])
             .await
-            .unwrap_err()
-            .into_storage();
+            .unwrap_err();
         assert!(
             error.to_string().contains("is missing from the store"),
             "{error}"
@@ -216,7 +215,7 @@ fn a_failed_publish_keeps_its_nodes_pending_and_the_next_publish_writes_them() {
         let pending = nodes.pending_bytes();
         assert!(pending > 0);
 
-        let error = nodes.publish(&[hash]).await.unwrap_err().into_storage();
+        let error = nodes.publish(&[hash]).await.unwrap_err();
         assert!(
             error.to_string().contains("injected write failure"),
             "{error}"

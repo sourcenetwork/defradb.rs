@@ -62,14 +62,15 @@ impl DacPolicies {
 
     /// The policy `policy_id` as the node holds it, without asking the remote
     /// ACP: what a transaction may read.
-    pub async fn get_local(&self, policy_id: &str) -> Result<Option<Policy>, DacPolicyError> {
+    pub async fn get_local(&self, policy_id: &str) -> crate::Result<Option<Policy>> {
         self.store
             .get_policy(policy_id)
             .await
-            .map_err(|e| DacPolicyError::Lookup {
-                message: e.to_string(),
+            .map_err(|source| DacPolicyError::Lookup {
+                source: acp::Error::Scope(source).into(),
                 policy_id: policy_id.to_owned(),
             })
+            .map_err(Into::into)
     }
 
     /// The policy `policy_id`: the local copy, or the remote ACP's, which is
