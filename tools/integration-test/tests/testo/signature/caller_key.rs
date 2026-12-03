@@ -241,10 +241,11 @@ fn signature_in_process_graphql_update_signs_with_the_callers_key() {
         .into(),
         Request {
             request: Text::concat([
-                Text::from(r#"mutation { update_Users(docID: ""#),
+                Text::from(r#"query Read { Users { name } } mutation Write { update_Users(docID: ""#),
                 Text::reference("doc"),
                 Text::from(r#"", input: {age: 22}) { _docID } }"#),
             ]),
+            operation_name: Some("Write".to_owned()),
             common: Common {
                 identity_seed: Some(1),
                 ..Default::default()

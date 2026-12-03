@@ -421,6 +421,38 @@ pub fn parse_mutations_with_limits(
     }
 }
 
+/// Whether the selected GraphQL operation is a mutation, without planning it.
+///
+/// `None` means the document is malformed or does not select an operation.
+/// Operation kinds do not depend on the supplied variables.
+pub fn selected_operation_is_mutation(query: &str, operation_name: Option<&str>) -> Option<bool> {
+    let document = graphql_parser::parse_query::<&str>(query).ok()?;
+    let mut operations = document
+        .definitions
+        .into_iter()
+        .filter_map(|def| match def {
+            Definition::Operation(op) => Some(op),
+            Definition::Fragment(_) => None,
+        });
+    let Some(name) = operation_name else {
+        let op = operations.next()?;
+        return operations
+            .next()
+            .is_none()
+            .then_some(matches!(op, OperationDefinition::Mutation(_)));
+    };
+    let mut read_found = false;
+    for op in operations {
+        match op {
+            OperationDefinition::Mutation(op) if op.name == Some(name) => return Some(true),
+            OperationDefinition::Query(op) if op.name == Some(name) => read_found = true,
+            OperationDefinition::Subscription(op) if op.name == Some(name) => read_found = true,
+            _ => {}
+        }
+    }
+    read_found.then_some(false)
+}
+
 /// Parse a GraphQL request (query or mutation) into operations.
 ///
 /// This is the main entry point for parsing GraphQL requests.
