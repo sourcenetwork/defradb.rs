@@ -27,6 +27,7 @@ fn default_start_args() -> StartArgs {
         store_memory_budget: None,
         store_block_cache_size: None,
         store_write_buffer_size: None,
+        vector_memory_budget: None,
         no_p2p: None,
         allowed_origins: None,
         pubkeypath: None,
@@ -159,6 +160,7 @@ fn test_apply_to_config_all_flags() {
         store_memory_budget: Some(64 * 1024 * 1024),
         store_block_cache_size: Some(8 * 1024 * 1024),
         store_write_buffer_size: Some(2 * 1024 * 1024),
+        vector_memory_budget: Some(1 << 20),
         no_p2p: Some(true),
         allowed_origins: Some(vec!["http://localhost:3000".to_string()]),
         pubkeypath: Some("/path/to/pub.key".to_string()),
@@ -245,6 +247,7 @@ fn test_apply_to_config_all_flags() {
     assert_eq!(config.datastore.memory_budget, Some(64 * 1024 * 1024));
     assert_eq!(config.datastore.block_cache_size, Some(8 * 1024 * 1024));
     assert_eq!(config.datastore.write_buffer_size, Some(2 * 1024 * 1024));
+    assert_eq!(config.datastore.vector_memory_budget, 1 << 20);
     assert_eq!(config.datastore.durability, DurabilityMode::Eventual);
     assert_eq!(
         config.net.pinc_bind_addr,
@@ -367,6 +370,7 @@ const STORAGE_START_FLAGS: &[&str] = &[
     "store-memory-budget",
     "store-block-cache-size",
     "store-write-buffer-size",
+    "vector-memory-budget",
     "no-encryption",
     "default-key-type",
     "no-searchable-encryption",

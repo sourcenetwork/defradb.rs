@@ -96,6 +96,11 @@ pub struct StartArgs {
     #[arg(long, value_name = "BYTES", env = "DEFRA_STORE_WRITE_BUFFER_SIZE")]
     pub store_write_buffer_size: Option<u64>,
 
+    /// Bytes vector indexes may keep in memory between searches, across every
+    /// index on the node (default: 268435456, 256 MiB)
+    #[arg(long)]
+    pub vector_memory_budget: Option<u64>,
+
     /// Disable the peer-to-peer network synchronization system
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = crate::cli::bool_value_parser())]
     pub no_p2p: Option<bool>,
@@ -561,6 +566,9 @@ impl StartArgs {
         }
         if let Some(bytes) = self.store_write_buffer_size {
             config.datastore.write_buffer_size = Some(bytes);
+        }
+        if let Some(bytes) = self.vector_memory_budget {
+            config.datastore.vector_memory_budget = bytes;
         }
         if let Some(no_p2p) = self.no_p2p {
             config.net.p2p_disabled = no_p2p;

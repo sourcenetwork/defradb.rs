@@ -20,7 +20,7 @@ pub enum DocumentAcpConfig {
     Provider(crate::DocumentAcpProvider),
     /// Document ACP via a Vera node this node runs in its own process.
     #[cfg(feature = "embedded-vera")]
-    EmbeddedVera(crate::EmbeddedVeraConfig),
+    EmbeddedVera(Box<crate::EmbeddedVeraConfig>),
 }
 
 /// Configuration for the optional HTTP GraphQL server.
@@ -377,8 +377,13 @@ pub struct NodeConfig {
     pub query_limits: query::QueryLimits,
     /// Retries of a conflicting transaction; `None` keeps the database default.
     pub max_txn_retries: Option<u32>,
+    /// Interval for the deferred index and owed reindex maintenance sweep.
+    pub deferred_index_sweep: Option<Duration>,
     /// Bytes per block chunk; `None` keeps the database default.
     pub chunk_size: Option<usize>,
+    /// Bytes vector indexes may keep in memory between searches, across
+    /// every index on the node; `None` keeps the database default.
+    pub vector_memory_budget: Option<u64>,
     /// Enable node access control at startup, owned by the node identity
     /// unless `node_acp_owner` names another.
     pub node_acp_enabled: bool,

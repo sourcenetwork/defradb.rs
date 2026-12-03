@@ -4,9 +4,17 @@ use defra_core::thread_bounds::MaybeBoxFuture;
 use serde_json::Value;
 use vera::vera_rs::{ClientError, RpcTransport};
 
-use crate::call::call;
+use crate::call::{call, call_on, linked};
 use crate::error::{EmbeddedError, Failure};
+use crate::sent::{Sent, Stops};
 use crate::EmbeddedTransport;
+
+/// The method that sends a signed request; its result is the submission ID.
+const SEND: &str = "vera_sendNativeTx";
+
+/// The method that asks for a submission's receipt by its ID; its result is
+/// `null` while the node has none.
+const RECEIPT: &str = "vera_getReceiptProof";
 
 impl RpcTransport for EmbeddedTransport {
     fn call<'a>(
@@ -16,18 +24,72 @@ impl RpcTransport for EmbeddedTransport {
         max_bytes: usize,
     ) -> MaybeBoxFuture<'a, Result<Value, ClientError>> {
         Box::pin(async move {
-            call(self, method, params, max_bytes, self.request_timeout)
-                .await
-                .map_err(client_error)
+            let deadline = self.request_timeout;
+            match method {
+                SEND => {
+                    let rpc = linked(self, method).map_err(client_error)?;
+                    let id = call_on(self, &rpc, method, params, max_bytes, deadline)
+                        .await
+                        .map_err(client_error)?;
+                    if let Some(submission) = id.as_str() {
+                        self.rpc.sent().record(submission, &rpc);
+                    }
+                    Ok(id)
+                }
+                RECEIPT => {
+                    let submission = params.get(0).and_then(Value::as_str).map(str::to_owned);
+                    let answer = call(self, method, params, max_bytes, deadline).await;
+                    match submission {
+                        Some(submission) => receipt(self.rpc.sent(), &submission, answer),
+                        None => answer,
+                    }
+                    .map_err(client_error)
+                }
+                _ => call(self, method, params, max_bytes, deadline)
+                    .await
+                    .map_err(client_error),
+            }
         })
+    }
+}
+
+/// The node's `answer` to an ask for `submission`'s receipt, unless the
+/// node that took the submission has stopped and the node that answers in
+/// its place holds no receipt for it: then the ask is answered as the
+/// stopped node would answer it, with [`EmbeddedError::Stopped`]. A switch
+/// stops a node and starts the next behind the same link, so a wait whose
+/// asks all fell outside that gap would otherwise ask a node that never
+/// took the submission until its deadline
+/// (proofs/tla/EmbeddedReceiptSwitch.tla, Records and NullOnly).
+pub(crate) fn receipt<N>(
+    sent: &Sent<N>,
+    submission: &str,
+    answer: Result<Value, Failure>,
+) -> Result<Value, Failure>
+where
+    N: Stops,
+{
+    match answer {
+        Ok(Value::Null) if sent.taken_by_stopped(submission) => {
+            Err(Failure::Channel(EmbeddedError::Stopped {
+                method: RECEIPT.to_owned(),
+            }))
+        }
+        Ok(Value::Null) => Ok(Value::Null),
+        Ok(found) => {
+            sent.forget(submission);
+            Ok(found)
+        }
+        Err(failure) => Err(failure),
     }
 }
 
 /// What the submission client is told, in the terms the HTTP transport uses
 /// for the same outcome. A node error keeps its code, so a busy node
 /// (`-32002`) is asked again as it is over HTTP, and so is a node that gave
-/// no answer in time, as after an HTTP timeout. A stopped node is not: the
-/// request stays in the worker's journal for the next node.
+/// no answer in time, as after an HTTP timeout. A stopped node is not, nor a
+/// backup, which takes no submission until a switch makes it the active
+/// device: the request stays in the worker's journal for the next node.
 pub(crate) fn client_error(failure: Failure) -> ClientError {
     match failure {
         Failure::Node { code, message } => ClientError::Rpc {

@@ -90,6 +90,10 @@ pub struct NodeSpec {
     /// How many times the node re-runs a transaction that lost a race, if
     /// not the default.
     pub max_txn_retries: Option<u32>,
+    pub deferred_index_sweep: Option<Duration>,
+    /// The bytes the node's vector indexes may keep in memory between
+    /// searches, if not the default.
+    pub vector_memory_budget: Option<u64>,
     /// The node's own searchable-encryption key, as Go's harness gives each
     /// node one under `EnableSearchableEncryption`.
     pub se_key: Option<[u8; 32]>,
@@ -488,6 +492,12 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
     builder = builder
         .with_store_tuning(spec.store_tuning)
         .with_store_profile(spec.store_profile);
+    if let Some(every) = spec.deferred_index_sweep {
+        builder = builder.with_deferred_index_sweep(every);
+    }
+    if let Some(bytes) = spec.vector_memory_budget {
+        builder = builder.with_vector_memory_budget(bytes);
+    }
     if let Some(gate) = &spec.action_gate {
         builder = builder.with_action_start_gate(gate.clone());
     }

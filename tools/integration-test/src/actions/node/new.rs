@@ -69,6 +69,13 @@ pub struct NewNode {
     /// many times, in place of its default retry budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_txn_retries: Option<u32>,
+    /// The sweep interval of a Rust node hosted by the test harness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deferred_index_sweep_ms: Option<u64>,
+    /// A Rust node whose vector indexes may keep this many bytes in memory
+    /// between searches, in place of the default budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vector_memory_budget: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database_dir: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -219,6 +226,8 @@ impl Op for NewNode {
         probe.commit_gate = false;
         probe.commit_timeout_ms = None;
         probe.max_txn_retries = None;
+        probe.deferred_index_sweep_ms = None;
+        probe.vector_memory_budget = None;
         probe.own_process = false;
         probe.write_validator = None;
         if probe != Self::default() {
@@ -265,6 +274,14 @@ impl Op for NewNode {
             )));
         }
         let max_txn_retries = self.max_txn_retries(state.client_type())?;
+        if self.deferred_index_sweep_ms.is_some()
+            && (self.own_process || state.client_type() == ClientType::GoHttp)
+        {
+            return Err(Failure::unsupported(
+                "deferredIndexSweepMs requires a Rust node hosted by the test harness",
+            ));
+        }
+        let vector_memory_budget = self.vector_memory_budget(state.client_type())?;
         let registered_identity = self.registered_identity(state.client_type())?;
         let fault = self.commit_fault(state.client_type())?;
         let dir = match (self.database_dir.is_some() || self.go_datastore, &fault) {
@@ -336,6 +353,8 @@ impl Op for NewNode {
                 .map(Arc::new),
             commit_timeout: self.commit_timeout_ms.map(Duration::from_millis),
             max_txn_retries,
+            deferred_index_sweep: self.deferred_index_sweep_ms.map(Duration::from_millis),
+            vector_memory_budget,
             vera: Self::shared_vera(state)?,
             own_process: self.own_process,
             fault,
@@ -630,6 +649,18 @@ impl NewNode {
             )));
         }
         Ok(self.max_txn_retries)
+    }
+
+    /// The bytes the node's vector indexes may keep in memory between
+    /// searches. Go has no such setting, so a Go node cannot take it.
+    fn vector_memory_budget(&self, client: ClientType) -> Result<Option<u64>, Failure> {
+        if self.vector_memory_budget.is_some() && client == ClientType::GoHttp {
+            return Err(Failure::unsupported(format!(
+                "{} argument vectorMemoryBudget under {client:?}",
+                Self::name()
+            )));
+        }
+        Ok(self.vector_memory_budget)
     }
 
     /// How long an idle explicit transaction lives and how often the node
