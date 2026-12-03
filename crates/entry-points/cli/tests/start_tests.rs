@@ -71,6 +71,7 @@ fn default_start_args() -> StartArgs {
         query_max_width: None,
         query_max_filter_depth: None,
         query_max_fragment_nesting: None,
+        query_max_join_rows: None,
         #[cfg(feature = "postgres")]
         pg_address: None,
         acp_request_timeout: None,
@@ -203,6 +204,7 @@ fn test_apply_to_config_all_flags() {
         query_max_width: Some(64),
         query_max_filter_depth: Some(24),
         query_max_fragment_nesting: Some(48),
+        query_max_join_rows: Some(5000),
         #[cfg(feature = "postgres")]
         pg_address: Some("127.0.0.1:5433".to_string()),
         acp_request_timeout: Some(10),
@@ -266,6 +268,7 @@ fn test_apply_to_config_all_flags() {
     assert_eq!(config.api.query_max_width, 64);
     assert_eq!(config.api.query_max_filter_depth, 24);
     assert_eq!(config.api.query_max_fragment_nesting, 48);
+    assert_eq!(config.api.query_max_join_rows, 5000);
     #[cfg(feature = "postgres")]
     assert_eq!(config.api.pg_address, "127.0.0.1:5433");
     assert_eq!(config.acp.request_timeout, 10);
@@ -416,6 +419,7 @@ const QUERY_START_FLAGS: &[&str] = &[
     "query-max-width",
     "query-max-filter-depth",
     "query-max-fragment-nesting",
+    "query-max-join-rows",
 ];
 
 // Consumed by start/server_acp.rs provider construction.
