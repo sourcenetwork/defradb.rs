@@ -24,6 +24,12 @@ async fn node_as(hub: &str, identity: zeroize::Zeroizing<[u8; 32]>) -> TestNode 
     TestNode::with_config(config).await
 }
 
+async fn hubless_node(identity: zeroize::Zeroizing<[u8; 32]>) -> TestNode {
+    let mut config = PincEndpointConfig::new(identity, loopback());
+    config.max_connections = 8;
+    TestNode::with_config(config).await
+}
+
 async fn joined(node: &mut TestNode, topic: &str) -> PeerId {
     node.next(|event| match event {
         TransportEvent::PeerSubscribed { peer_id, topic: on } if on == topic => Some(peer_id),
@@ -92,6 +98,80 @@ fn connected_subscribers_see_each_other_join_and_leave() {
             })
             .await;
         assert_eq!(left, b.id);
+        a.shutdown().await;
+        b.shutdown().await;
+    });
+}
+
+#[test]
+fn a_direct_connection_carries_a_head_hint_without_a_hub() {
+    run(async {
+        let a = hubless_node(seed()).await;
+        let mut b = hubless_node(seed()).await;
+        let topic = DefraTopic::document("doc-1");
+        a.transport.subscribe(topic.clone()).await.unwrap();
+        b.transport.subscribe(topic.clone()).await.unwrap();
+        connect(&a.transport, &b.transport).await;
+        assert_eq!(
+            a.transport.topic_peers(topic.clone()).await.unwrap(),
+            vec![b.id.clone()]
+        );
+
+        a.transport
+            .publish(topic.clone(), broadcast(vec![7]))
+            .await
+            .unwrap();
+
+        let (source, on, message) = head_hint(&mut b).await;
+        assert_eq!(source, a.id);
+        assert_eq!(on, topic.to_string());
+        assert_eq!(message.block.as_ref(), &[7]);
+        a.shutdown().await;
+        b.shutdown().await;
+    });
+}
+
+#[test]
+fn a_direct_connection_carries_raw_kms_messages_without_a_hub() {
+    run(async {
+        let mut a = hubless_node(seed()).await;
+        let mut b = hubless_node(seed()).await;
+        let answers = format!("encryption/{}/_response", a.id);
+        b.transport.subscribe(DefraTopic::Encryption).await.unwrap();
+        b.transport
+            .register_pubsub_rpc_topic("encryption".to_owned())
+            .await
+            .unwrap();
+        a.transport.subscribe_raw(answers.clone()).await.unwrap();
+        connect(&a.transport, &b.transport).await;
+
+        a.transport
+            .publish_raw("encryption".to_owned(), b"doc-1?".to_vec())
+            .await
+            .unwrap();
+        let request = b
+            .next(|event| match event {
+                TransportEvent::GossipRawMessage { topic, data, .. } if topic == "encryption" => {
+                    Some(data)
+                }
+                _ => None,
+            })
+            .await;
+        assert_eq!(request, b"doc-1?");
+
+        b.transport
+            .publish_raw(answers.clone(), b"key".to_vec())
+            .await
+            .unwrap();
+        let response = a
+            .next(|event| match event {
+                TransportEvent::GossipRawMessage { topic, data, .. } if topic == answers => {
+                    Some(data)
+                }
+                _ => None,
+            })
+            .await;
+        assert_eq!(response, b"key");
         a.shutdown().await;
         b.shutdown().await;
     });

@@ -139,6 +139,10 @@ pub struct NewNode {
     /// by peer id alone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub relay_hub: bool,
+    /// A Rust node that names no hub, so topic messages use its direct peer
+    /// sessions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub without_hub: bool,
     /// A Rust node whose pinc endpoint binds where `defra-node` binds an
     /// embedder that names no bind, in place of the harness's loopback one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -201,6 +205,7 @@ impl Op for NewNode {
         probe.go_config = None;
         probe.go_datastore = false;
         probe.relay_hub = false;
+        probe.without_hub = false;
         probe.default_pinc_bind = false;
         probe.start_args = Vec::new();
         probe.commit_fault = false;
@@ -311,6 +316,7 @@ impl Op for NewNode {
             go_config: cli_config,
             bootstrap_peers,
             relay_hub: self.relay_hub,
+            without_hub: self.without_hub,
             go_datastore: self.go_datastore,
             admission: self.admission.clone(),
             replay_pacing: self.replay_pacing.clone(),

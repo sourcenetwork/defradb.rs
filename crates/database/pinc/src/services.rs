@@ -5,6 +5,8 @@
 //! tags. pinc reads and writes the tag frame itself (`open_bi_tagged`,
 //! `accept_bi_tagged`), at most [`pinc::MAX_TAG`] bytes.
 
+use super::hub::MAX_TOPIC_MESSAGE;
+
 /// The one ALPN every Defra protocol is multiplexed over.
 pub const ALPN_MUX: &[u8] = b"/defra-pinc/mux/0.1";
 
@@ -21,6 +23,8 @@ pub const STREAM_DOCSYNC: &[u8] = b"/defra-pinc/docsync/0.1";
 pub const STREAM_BRANCHABLE: &[u8] = b"/defra-pinc/branchable/0.1";
 pub const STREAM_SE_QUERY: &[u8] = b"/defra-pinc/se-query/0.1";
 pub const STREAM_CAR: &[u8] = b"/defra-pinc/car/0.1";
+/// A topic message carried directly between two peers with no hub.
+pub const STREAM_GOSSIP: &[u8] = b"/defra-pinc/gossip/0.1";
 
 /// The general message limit, as on the other transports.
 pub const MAX_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
@@ -120,6 +124,7 @@ pub const SERVICES: &[Service] = &[
     service(STREAM_SE_QUERY, Priority::Sync, MAX_MESSAGE_SIZE),
     // A CAR request is small, but its reply on the same stream is a block transfer.
     service(STREAM_CAR, Priority::Bulk, MAX_MESSAGE_SIZE),
+    service(STREAM_GOSSIP, Priority::Replication, MAX_TOPIC_MESSAGE),
 ];
 
 /// The service a stream tag names, if this node offers it.

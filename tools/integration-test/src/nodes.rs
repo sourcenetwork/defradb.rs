@@ -69,6 +69,8 @@ pub struct NodeSpec {
     /// The node names `RELAY_HUB` in place of `PINC_HUB`: a Rust node
     /// under every client.
     pub relay_hub: bool,
+    /// The node names no hub and carries topic messages over direct sessions.
+    pub without_hub: bool,
     /// The pinc addresses the node dials at start, its `bootstrap_peers`
     /// (`net.peers`): a Rust node under every client.
     pub bootstrap_peers: Vec<String>,
@@ -133,6 +135,7 @@ impl NodeSpec {
             || self.accept_truncate.is_some()
             || self.write_validator.is_some()
             || self.relay_hub
+            || self.without_hub
             || self.pinc_bind.is_some()
             || !self.bootstrap_peers.is_empty()
     }
@@ -551,16 +554,17 @@ fn pinc_transport(
         .and_then(|addr| addr.parse().ok())
         .or(spec.pinc_bind)
         .unwrap_or_else(|| std::net::SocketAddr::from(([127, 0, 0, 1], 0)));
-    let hub = match spec.relay_hub {
-        true => RELAY_HUB.clone(),
-        false => PINC_HUB.clone(),
+    let hubs = match (spec.without_hub, spec.relay_hub) {
+        (true, _) => Vec::new(),
+        (false, true) => vec![RELAY_HUB.clone()],
+        (false, false) => vec![PINC_HUB.clone()],
     };
     let mut config = defra_node::PincConfig {
         bind,
         public_addrs: spec.pinc_public_addrs.clone(),
         peer_key: defra_node::PeerKeySource::Store,
         max_connections: 16,
-        hubs: vec![hub],
+        hubs,
         bootstrap_peers: spec.bootstrap_peers.clone(),
         ..Default::default()
     };

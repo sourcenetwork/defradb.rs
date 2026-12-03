@@ -1,6 +1,7 @@
 mod cli_hub;
 mod disjoint_groups;
 mod gossip_admission;
+mod hubless;
 mod large_update;
 mod nac_bootstrap;
 mod pinc_bind;
