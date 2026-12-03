@@ -67,13 +67,18 @@ pub fn create_gate(
     )
 }
 
+/// Reads a document field as the string ID used by a create gate.
+pub trait CreateGateField: Fn(&str) -> Option<String> {}
+
+impl<F> CreateGateField for F where F: Fn(&str) -> Option<String> {}
+
 /// [`create_gate`] of a document whose field values `field` reads: the
 /// value of a bound `_xID` field as a string, `None` when it is null or
 /// absent, and an empty ID is none. A replicated document's values are read
 /// from what was merged.
 pub fn create_gate_of(
     version: &CollectionVersion,
-    field: impl Fn(&str) -> Option<String>,
+    field: impl CreateGateField,
     policy: Option<&acp::Policy>,
 ) -> Result<CreateGate, CreateGateError> {
     let (Some(described), Some(policy)) = (version.policy.as_ref(), policy) else {
