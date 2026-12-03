@@ -17,8 +17,10 @@ pub enum Error {
         #[source]
         source: pinc::Error,
     },
-    #[error("invalid pinc allowlist entry {id}: {source}")]
+    /// `entry` names the list: `pinc allowlist entry`, `pinc hub member`.
+    #[error("invalid {entry} {id}: {source}")]
     AllowlistEntry {
+        entry: &'static str,
         id: String,
         #[source]
         source: pinc::Error,

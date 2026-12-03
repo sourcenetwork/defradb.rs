@@ -82,6 +82,12 @@ pub struct NodeSpec {
     /// The node names `RELAY_HUB` in place of `PINC_HUB`: a Rust node
     /// under every client.
     pub relay_hub: bool,
+    /// The hubs the node names in place of the process's shared ones: a
+    /// Rust node under every client.
+    pub pinc_hubs: Vec<String>,
+    /// The node's pinc key seed for every start, so its peer id is known
+    /// before it starts: a Rust node under every client.
+    pub peer_key: Option<[u8; 32]>,
     /// The pinc addresses the node dials at start, its `bootstrap_peers`
     /// (`net.peers`): a Rust node under every client.
     pub bootstrap_peers: Vec<String>,
@@ -236,6 +242,8 @@ impl NodeSpec {
             || self.relay_hub
             || self.pinc_bind.is_some()
             || !self.bootstrap_peers.is_empty()
+            || !self.pinc_hubs.is_empty()
+            || self.peer_key.is_some()
     }
 }
 
@@ -780,16 +788,28 @@ fn pinc_transport(
         false => held.or(configured),
     }
     .unwrap_or_else(|| std::net::SocketAddr::from(([127, 0, 0, 1], 0)));
-    let hub = match spec.relay_hub {
-        true => RELAY_HUB.clone(),
-        false => PINC_HUB.clone(),
+    let hubs = match (spec.pinc_hubs.is_empty(), spec.relay_hub) {
+        (false, _) => spec.pinc_hubs.clone(),
+        (true, true) => vec![RELAY_HUB.clone()],
+        (true, false) => vec![PINC_HUB.clone()],
+    };
+    let builder = match spec.peer_key {
+        Some(seed) => {
+            let pair = crypto::keys::ed25519::ed25519_key_from_seed(&seed)
+                .expect("a 32-byte seed is an Ed25519 seed");
+            builder.with_start_peer_key(
+                defra_node::StartPeerKey::from_ed25519_private_key(&pair)
+                    .expect("a seed and its public key are an Ed25519 key"),
+            )
+        }
+        None => builder,
     };
     let mut config = defra_node::PincConfig {
         bind,
         public_addrs: spec.pinc_public_addrs.clone(),
         peer_key: defra_node::PeerKeySource::Store,
         max_connections: 16,
-        hubs: vec![hub],
+        hubs,
         bootstrap_peers: spec.bootstrap_peers.clone(),
         ..Default::default()
     };
@@ -827,12 +847,13 @@ static PINC_HUB: regolith::sync::Lazy<String> =
 static RELAY_HUB: regolith::sync::Lazy<String> =
     regolith::sync::Lazy::new(|| spawn_hub(0x52, true));
 
-/// A hub on loopback for the rest of the process, and its ticket.
+/// An open hub on loopback for the rest of the process, and its ticket.
 fn spawn_hub(seed: u8, relay: bool) -> String {
     let edge = edge::testing::edge();
     let bind = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
     let mut config = defra_node::PincHubConfig::new(defra_node::Zeroizing::new([seed; 32]), bind);
     config.relay = relay;
+    config.members = defra_node::defra_pinc::PincAllowlistConfig::AcceptAll;
     let (ticket, task) = workers::block_on(
         edge.clone()
             .spawn(async move { defra_node::spawn_pinc_hub(config, edge).await }),

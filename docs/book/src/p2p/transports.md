@@ -27,6 +27,12 @@ multiaddrs (`/ip4/<ip>/tcp/<port>/p2p/<peer id>`).
   between its members, so two nodes behind NATs reach each other by peer id alone,
   without knowing each other's address, until a direct path works. It relays over UDP
   only: a node whose UDP is blocked is not reached.
+- **Hub members**: a hub admits only the nodes it lists with `--member <peer-id>`
+  (repeatable); with none listed it admits no one and warns at start. `--open` admits
+  every node, as every hub did before members existed. A node the hub does not list
+  gets no session with it: none of the hub's topics and none of its relaying.
+  `defradb hub --diagnostics` (off by default; `127.0.0.1:9173` with no address) serves
+  how often the hub refused each peer at `GET /api/v1/hub/stats`, as JSON.
 - **Peer exchange**: a node hands each new peer the peers it is connected to, so peers of
   a peer connect ([`crates/database/pinc/src/exchange.rs`](https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/pinc/src/exchange.rs)).
 
