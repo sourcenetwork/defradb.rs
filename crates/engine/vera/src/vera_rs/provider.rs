@@ -1245,7 +1245,7 @@ fn refused(what: &'static str, error: bearer::CallerDelegationError) -> Provider
         }
         source => ProviderError::Delegation {
             operation: what,
-            source: Box::new(source),
+            source,
         },
     }
 }
