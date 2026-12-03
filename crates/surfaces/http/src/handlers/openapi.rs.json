@@ -2075,40 +2075,6 @@
         ]
       }
     },
-    "/collections/{name}/describe": {
-      "get": {
-        "description": "Served by this node. No description or request body is derived yet (#3263).",
-        "operationId": "get_collections_name_describe",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "name",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The operation's result. No response schema is derived yet (#3263)."
-          },
-          "default": {
-            "$ref": "#/components/responses/error"
-          }
-        },
-        "security": [
-          {},
-          {
-            "bearerToken": []
-          }
-        ],
-        "tags": [
-          "collection"
-        ],
-        "x-defra-permission": "CollectionGet"
-      }
-    },
     "/collections/{name}/document/{docID}": {
       "delete": {
         "description": "Delete a document by docID",
