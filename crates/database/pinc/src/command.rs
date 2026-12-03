@@ -112,14 +112,6 @@ pub enum Command {
     NetworkChange {
         reply: Reply<()>,
     },
-    SetServicePointer {
-        pointer: [u8; super::SERVICE_POINTER_LEN],
-        reply: Reply<()>,
-    },
-    ServicePointer {
-        peer_id: PeerId,
-        reply: Reply<Option<Vec<u8>>>,
-    },
     /// Open a `tag` stream to `peer_id`, write `body`, and handle the reply
     /// as `outbound` says.
     Request {

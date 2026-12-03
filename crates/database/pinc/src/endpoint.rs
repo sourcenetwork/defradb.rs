@@ -34,7 +34,7 @@ use super::fetch_stats::FetchStats;
 use super::hub::{hubs, limits};
 use super::inbound_budget::InboundBudget;
 use super::reply_table::ReplyTable;
-use super::services::{self, ALPN_MUX};
+use super::services::ALPN_MUX;
 use super::stream_protocols::StreamProtocols;
 use super::token::PincResponseToken;
 use super::topics::PublishCounters;
@@ -754,25 +754,6 @@ impl<H: Hosted + 'static> Node<H> {
                 self.ep.network_change().await;
                 let _ = reply.send(Ok(()));
             }
-            Command::SetServicePointer { pointer, reply } => {
-                let _ = reply.send(self.set_service_pointer(&pointer).await);
-            }
-            Command::ServicePointer { peer_id, reply } => {
-                let result = match node_id(&peer_id) {
-                    Ok(peer) => self
-                        .ep
-                        .lookup(&peer)
-                        .await
-                        .map(|record| {
-                            record
-                                .map(|record| record.hints)
-                                .filter(|hints| hints.len() == services::SERVICE_POINTER_LEN)
-                        })
-                        .map_err(|error| pinc_error("record lookup", error)),
-                    Err(error) => Err(error),
-                };
-                let _ = reply.send(result);
-            }
             Command::Request {
                 peer_id,
                 tag,
@@ -976,24 +957,5 @@ impl<H: Hosted + 'static> Node<H> {
             dialed_by_us: stats.map(|stats| stats.dialed_by_us),
             connected_for_secs: Some(since.elapsed().as_secs()),
         })
-    }
-
-    async fn set_service_pointer(&self, pointer: &[u8]) -> Result<()> {
-        self.ep
-            .set_hints(pointer)
-            .map_err(|error| pinc_error("record hints", error))?;
-        super::serve::once_settled(|| self.ep.publish_record())
-            .await
-            .map_err(|error| pinc_error("record publish", error))?;
-        let connections: Vec<Connection<H>> = self
-            .peers
-            .borrow()
-            .values()
-            .filter_map(|links| links.first().map(|link| link.connection.clone()))
-            .collect();
-        for connection in connections {
-            self.send_record(&connection).await;
-        }
-        Ok(())
     }
 }
