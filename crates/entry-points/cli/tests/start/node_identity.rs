@@ -55,6 +55,21 @@ fn invalid_stored_identity_is_not_replaced_or_exposed() {
 }
 
 #[test]
+fn bls12381_default_type_is_a_config_error() {
+    let root = tempfile::tempdir().unwrap();
+    let keyring = keyring::FileKeyring::open(root.path(), b"test-secret").unwrap();
+    let error = load_or_create(&keyring, "bls12381").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "invalid config: default-key-type must be ed25519, secp256k1, or secp256r1"
+    );
+    assert!(matches!(
+        keyring.get(NODE_IDENTITY_KEY),
+        Err(keyring::Error::NotFound(_))
+    ));
+}
+
+#[test]
 fn invalid_default_type_does_not_write_a_key() {
     let root = tempfile::tempdir().unwrap();
     let keyring = keyring::FileKeyring::open(root.path(), b"test-secret").unwrap();

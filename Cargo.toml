@@ -139,6 +139,7 @@ sha2 = "0.10"
 # once those stabilize. Tracked in #652.
 rand = "0.10"
 aes-gcm = "0.11"
+blst = "0.3"
 hex = "0.4"
 base64 = "0.23"
 

@@ -11,6 +11,7 @@ use super::der;
 pub(crate) const EDDSA_ALG: &str = "EdDSA";
 pub(crate) const ES256K_ALG: &str = "ES256K";
 pub(crate) const ES256_ALG: &str = "ES256";
+pub(crate) const BLS_AUG_V1_ALG: &str = "BLS_AUG_V1";
 
 fn build_signing_input<T: Serialize>(alg: &str, claims: &T) -> Result<String> {
     let header = serde_json::json!({
