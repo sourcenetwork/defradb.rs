@@ -7,6 +7,7 @@ use p2p::access::{LateBoundServeAcp, ServeAcp};
 use p2p::P2PTransport;
 use storage::corekv::Store;
 
+use super::application_topics::ApplicationTopics;
 use super::config::PincPeerConfig;
 use super::events::spawn_event_handler;
 use super::shutdown::PincPeerShutdown;
@@ -41,6 +42,7 @@ pub struct PincPeer<S: Store + 'static> {
     #[cfg(feature = "kms")]
     pub kms_transport: Arc<p2p::kms::PubsubKeyTransport<PincTransport>>,
     pub local_peer_id: String,
+    pub application_topics: ApplicationTopics,
     pub shutdown: PincPeerShutdown,
     se_correlator: p2p::SeQueryCorrelator,
 }
@@ -88,6 +90,7 @@ impl<S: Store + 'static> PincPeer<S> {
 
         let (transport, events, replicators, endpoint_task) =
             defra_pinc::spawn_endpoint(endpoint, edge.clone()).await?;
+        let application_topics = ApplicationTopics::new(transport.clone());
         let local_peer_id = transport.local_peer_id().to_string();
         p2p::model_trace!(Crash {
             node: &local_peer_id,
@@ -290,6 +293,7 @@ impl<S: Store + 'static> PincPeer<S> {
             database.peerstore(),
             Arc::clone(&event_bus),
             transport.clone(),
+            application_topics.clone(),
             manage_hooks.clone(),
             se_correlator.clone(),
             &edge,
@@ -374,6 +378,7 @@ impl<S: Store + 'static> PincPeer<S> {
             #[cfg(feature = "kms")]
             kms_transport,
             local_peer_id,
+            application_topics,
             se_correlator,
         })
     }

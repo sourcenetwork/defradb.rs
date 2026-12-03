@@ -105,6 +105,7 @@ where
         replicator_push_options,
         Some(se_options_callback),
     ));
+    let application_topics = Some(peer.application_topics.clone());
 
     let retry_transport = peer.transport.clone();
     let retry_doc_pusher: Arc<dyn TransportDocPusher> = Arc::clone(&peer.doc_pusher);
@@ -145,5 +146,6 @@ where
         manage_correlator: peer.manage.correlator.clone(),
         manage_query_correlator: peer.manage.query_correlator.clone(),
         connect_bootstrap: Some(connect_bootstrap),
+        application_topics,
     })
 }

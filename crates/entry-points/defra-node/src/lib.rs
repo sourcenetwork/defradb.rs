@@ -138,6 +138,11 @@ pub use db::merge::{ReplicaOwnership, ReplicaRegistration};
 /// The hook [`NodeBuilder::with_action_start_gate`] takes.
 pub use db::{ActionStartGate, ActionStartWait};
 pub use db::{CommitGate, CommitWait};
+#[cfg(feature = "p2p")]
+pub use defra_p2p_adapter::{
+    ApplicationTopicMessage as P2pTopicMessage,
+    ApplicationTopicSubscription as P2pTopicSubscription, TopicPublishers as P2pTopicPublishers,
+};
 #[cfg(feature = "managed-p2p")]
 pub use defra_p2p_adapter::{
     ReplicationFilter, ReplicationFilters, ReplicatorPushOptions, ReplicatorPushOptionsState,
@@ -279,6 +284,9 @@ pub struct Node {
     background_tasks: Arc<BackgroundTasks>,
     #[cfg(feature = "managed-p2p")]
     p2p: Option<Arc<ManagedP2PSystem>>,
+    /// Application-owned raw topics on the pinc peer.
+    #[cfg(feature = "p2p")]
+    application_topics: Option<defra_p2p_adapter::ApplicationTopics>,
     /// Idempotency guard for [`Node::shutdown`]: set by its first caller.
     shutdown_started: std::sync::atomic::AtomicBool,
     /// Set once the teardown has finished.
@@ -607,6 +615,54 @@ impl Node {
             .subscribe_collection_changes(collection_ids.into_iter().collect())
     }
 
+    #[cfg(feature = "p2p")]
+    fn application_topics(&self) -> Result<&defra_p2p_adapter::ApplicationTopics> {
+        self.application_topics
+            .as_ref()
+            .ok_or(Error::P2pTopicTransport)
+    }
+
+    /// The largest application P2P topic payload, in bytes: one pinc topic
+    /// message.
+    #[cfg(feature = "p2p")]
+    pub fn max_p2p_topic_payload(&self) -> Result<usize> {
+        Ok(self.application_topics()?.max_payload())
+    }
+
+    /// Subscribe to the application P2P topic `topic` over pinc, accepting
+    /// messages only from `publishers`.
+    ///
+    /// The wire topic is namespaced as `/defra-app/<topic>`, away from every
+    /// DefraDB document, collection and KMS topic. Each delivered message
+    /// names the pinc identity that published it. A message from a peer the
+    /// allow-list does not name is dropped on this node and counted
+    /// ([`P2pTopicSubscription::refused_publishers`]). Once the node shuts
+    /// down, the subscription's `recv` returns what it already holds and then
+    /// `None`, and a new subscription is refused.
+    #[cfg(feature = "p2p")]
+    pub async fn subscribe_p2p_topic(
+        &self,
+        topic: &str,
+        publishers: P2pTopicPublishers,
+    ) -> Result<P2pTopicSubscription> {
+        self.application_topics()?
+            .subscribe(topic, publishers)
+            .await
+            .map_err(Error::from)
+    }
+
+    /// Publish `payload` on the application P2P topic `topic` over pinc.
+    ///
+    /// The payload is limited by [`Self::max_p2p_topic_payload`].
+    #[cfg(feature = "p2p")]
+    pub async fn publish_p2p_topic(&self, topic: &str, payload: Vec<u8>) -> Result<()> {
+        self.application_topics()?
+            .publish(topic, payload)
+            .await
+            .map(|_| ())
+            .map_err(Error::from)
+    }
+
     async fn begin_owned_transaction(
         &self,
         context: RequestContext,
@@ -887,6 +943,11 @@ impl Node {
         #[cfg(feature = "managed-p2p")]
         if let Some(p2p) = &self.p2p {
             p2p.stop_transport().await;
+        }
+        // An embedder may still hold a subscription: its `recv` ends now.
+        #[cfg(feature = "p2p")]
+        if let Some(topics) = &self.application_topics {
+            topics.close();
         }
 
         // No request and no peer asks for an access decision any more, and

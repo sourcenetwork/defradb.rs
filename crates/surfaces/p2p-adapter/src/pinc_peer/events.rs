@@ -9,6 +9,8 @@ use storage::corekv::Store;
 
 use crate::manage::hooks::ManageHooksCell;
 
+use super::application_topics::ApplicationTopics;
+
 type Events =
     p2p::sync::DispatchReceiver<TransportEvent<<PincTransport as P2PTransport>::ResponseToken>>;
 
@@ -24,6 +26,7 @@ pub(super) fn spawn_event_handler<S, B>(
     retry_peers: storage::stores::Peerstore<S>,
     event_bus: Arc<dyn events::Bus>,
     transport: PincTransport,
+    application_topics: ApplicationTopics,
     manage_hooks: ManageHooksCell,
     se_correlator: p2p::SeQueryCorrelator,
     edge: &edge::Edge,
@@ -41,10 +44,15 @@ where
                 let retry_peers = retry_peers.clone();
                 let event_bus = Arc::clone(&event_bus);
                 let transport = transport.clone();
+                let application_topics = application_topics.clone();
                 let manage_hooks = manage_hooks.clone();
                 let se_correlator = se_correlator.clone();
                 async move {
                     publish_peer_lifecycle(&event, event_bus.as_ref(), &retry_peers).await;
+
+                    let Some(event) = application_topics.route(event) else {
+                        return;
+                    };
 
                     if admission != DispatchAdmission::Admitted {
                         if let Err(error) = coordinator
