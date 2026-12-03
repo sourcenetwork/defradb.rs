@@ -416,15 +416,23 @@ jobs:
           git fetch --depth=1 origin "$BASE"
           bash .github/scripts/check-c-api.sh "$BASE"
 
-  # Mirrors `just check-openapi-snapshot`: the Go document the HTTP crate merges
-  # into its own is Go's at GO_COMPAT_COMMIT.
+  # Mirrors `just check-openapi` and `just check-openapi-snapshot`: the served
+  # HTTP document is generated from the current route table, and the Go document
+  # it merges is Go's at GO_COMPAT_COMMIT.
   openapi-snapshot:
-    name: OpenAPI snapshot
+    name: OpenAPI
     needs: ci-scope
     if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.reused != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: openapi
+          save-if: ${{ env.SAVE_CACHE == 'true' }}
+      - name: Check the generated HTTP OpenAPI document
+        run: bash .github/scripts/check-openapi.sh
       - name: Check the Go snapshot is Go's document at the pin
         env:
           GITHUB_TOKEN: ${{ github.token }}
