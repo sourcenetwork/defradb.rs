@@ -105,6 +105,18 @@ pub enum Error {
     #[error("not authorized to create document {doc_id} in its collection: {reason}")]
     CreateNotAuthorized { doc_id: String, reason: String },
 
+    #[error(transparent)]
+    Registration(#[from] Box<crate::RegistrationFailure>),
+
+    #[error("owed request was not submitted: {0:?}")]
+    OwedSubmission(crate::outbox::Submission),
+
+    #[error(transparent)]
+    AssignmentRead(#[from] crate::AssignmentReadError),
+
+    #[error("{0}")]
+    RecoveryObservation(String),
+
     /// A create in a collection whose policy gates creates was made without
     /// an identity.
     #[error("not authorized to create a document in collection {collection} without an identity: its policy restricts who may create documents")]

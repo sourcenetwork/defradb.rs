@@ -690,7 +690,7 @@ where
         &self,
         identity: &Did,
         objects: &[crate::AcpObject<'_>],
-    ) -> std::result::Result<(), crate::RegistrationFailure> {
+    ) -> Result<()> {
         let owner = self.provider.canonical_actor(identity);
         let facts: Vec<RecoveryFact> = objects
             .iter()
@@ -713,10 +713,16 @@ where
         // one it stopped at and every one after it, so their intents stay.
         let (registered, answered) = match &sent {
             Ok(()) => (facts.len(), facts.len()),
-            Err(failure) if matches!(failure.error, Error::ProviderUnavailable(_)) => {
-                (failure.index, failure.index)
+            Err(Error::Registration(failure)) => {
+                let answered = if matches!(failure.error, Error::ProviderUnavailable(_)) {
+                    failure.index
+                } else {
+                    facts.len()
+                };
+                (failure.index, answered)
             }
-            Err(failure) => (failure.index, facts.len()),
+            Err(Error::ProviderUnavailable(_)) => (0, 0),
+            Err(_) => (0, facts.len()),
         };
         let answers: Vec<(&RecoveryFact, bool)> = facts[..answered.min(facts.len())]
             .iter()
