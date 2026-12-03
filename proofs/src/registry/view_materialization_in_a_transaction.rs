@@ -30,4 +30,13 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "crates/database/db/tests/access/external_registration.rs a_branchable_view_completes_one_action_across_registration_attempts, a_failed_branchable_view_undoes_its_external_registration, a_view_attempt_that_conflicts_at_commit_announces_completion_once; tools/integration-test/tests/testo/txn/view_materialization.rs autocommit_add_view_completes_its_refresh_action",
     },
+    Property {
+        family: "View materialization in a transaction",
+        name: "INV_CommittedKeeps / INV_UnknownUntouched / INV_NoOrphan",
+        axis: Tla,
+        anchor: "crates/database/db/src/txn/registry/views.rs DbTransactionRegistry::add_view_collections, DbTransactionRegistry::abandon_view_acp_registrations, may_have_committed; crates/database/db/src/txn/mod.rs OwedAcpRegistration::run_keeping_prefix",
+        model_ref: "MC_AddViewAcpCleanup_{Green,Red_*}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/access/external_view_cleanup.rs a_view_list_refused_part_way_undoes_the_registrations_before_it, a_losing_add_view_keeps_the_object_its_committed_twin_uses, an_add_view_whose_commit_is_unknown_keeps_its_registration",
+    },
 ];
