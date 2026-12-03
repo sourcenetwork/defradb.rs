@@ -26,6 +26,10 @@ pub enum WasmError {
     #[error("Schema error: {0}")]
     Schema(#[source] Box<db::Error>),
 
+    #[cfg(target_arch = "wasm32")]
+    #[error("Schema error: {0}")]
+    CollectionOperation(#[source] Box<query::QueryError>),
+
     #[error("Query error: {0}")]
     Query(String),
 
@@ -49,11 +53,19 @@ pub enum WasmError {
 
     #[error("Invalid argument: {0}")]
     InvalidArgument(String),
+
+    #[cfg(target_arch = "wasm32")]
+    #[error("JavaScript exception: {0:?}")]
+    JsException(JsValue),
 }
 
 impl From<WasmError> for JsValue {
     fn from(err: WasmError) -> Self {
-        JsValue::from_str(&err.to_string())
+        match err {
+            #[cfg(target_arch = "wasm32")]
+            WasmError::JsException(exception) => exception,
+            err => JsValue::from_str(&err.to_string()),
+        }
     }
 }
 
