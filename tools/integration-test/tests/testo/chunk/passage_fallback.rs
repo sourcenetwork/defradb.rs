@@ -4,6 +4,7 @@
 
 use integration_test::actions::{AddCollection, AddDoc, Request};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::{json, Value};
 
 use super::embed_support::{model_embedded, paragraph};
@@ -126,5 +127,8 @@ fn a_single_vector_field_shows_unindexed_documents_the_same_way() {
             .into(),
         );
     }
-    TestCase::from_actions(actions).execute();
+    let mut case = TestCase::from_actions(actions);
+    // Go has no flat vector index.
+    case.client_types = Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]);
+    case.execute();
 }
