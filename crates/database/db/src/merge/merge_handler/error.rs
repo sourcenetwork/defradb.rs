@@ -36,6 +36,10 @@ pub enum MergeError {
     #[error("merge failed: {0}")]
     MergeFailed(String),
 
+    /// The document ACP provider could not register a signed genesis.
+    #[error("merge failed: {0}")]
+    SignedGenesisRegistration(#[source] crate::Error),
+
     /// A merge would change an `@immutable` field. This is a deterministic
     /// rejection of the block's content, not a transient failure: the offending
     /// block must be marked terminal (skipped) so it is not retried forever.
@@ -179,6 +183,7 @@ impl MergeError {
             Self::MissingMetadata(_)
             | Self::DroppedChunk(_)
             | Self::MergeFailed(_)
+            | Self::SignedGenesisRegistration(_)
             | Self::Database(_)
             | Self::Storage(_)
             | Self::Kms(_)
