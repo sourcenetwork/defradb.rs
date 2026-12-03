@@ -90,12 +90,22 @@ fn auto_count(topology: &Topology, config: &Config) -> usize {
         .filter(|(_, core)| core.kind == CoreKind::Performance)
         .map(|(_, core)| units(core))
         .sum();
-    if performance > 0 {
-        return performance;
-    }
     let all: usize = topology.cores().map(|(_, core)| units(core)).sum();
     let usable = topology.cpu_quota.map_or(all, |quota| all.min(quota));
-    usable.saturating_sub(set_aside(topology, config)).max(1)
+    let efficiency: usize = topology
+        .cores()
+        .filter(|(_, core)| core.kind == CoreKind::Efficiency)
+        .map(|(_, core)| units(core))
+        .sum();
+    let keep = set_aside(topology, config);
+    let kept_from_efficiency = keep.min(efficiency);
+    let kept_from_performance = keep.saturating_sub(kept_from_efficiency);
+    let candidate = if performance > 0 {
+        performance.saturating_sub(kept_from_performance)
+    } else {
+        all.saturating_sub(keep)
+    };
+    candidate.min(usable.saturating_sub(keep)).max(1)
 }
 
 /// The cores a pool keeps for its own threads besides the workers: the
