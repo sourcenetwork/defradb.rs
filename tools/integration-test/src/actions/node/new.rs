@@ -324,7 +324,7 @@ impl Op for NewNode {
             };
             state.check_p2p_peers(self.common.node(), &rust)?;
         }
-        let (network, pinc_bind, pinc_public_addrs, bootstrap_peers) = match cli_config {
+        let (network, pinc_bind, pinc_public_addrs, bootstrap_peers, store) = match cli_config {
             true => {
                 let args: Vec<&str> = self.start_args.iter().map(Text::as_str).collect();
                 cli_config_network(self.go_config.as_deref(), &args)?
@@ -335,9 +335,12 @@ impl Op for NewNode {
                     .then(|| defra_node::PincConfig::default().bind),
                 Vec::new(),
                 Vec::new(),
+                Default::default(),
             ),
         };
         let spec = NodeSpec {
+            store_tuning: store.0,
+            store_profile: store.1,
             network,
             dir,
             pinc_bind,
@@ -403,7 +406,12 @@ type CliNetwork = (
     Option<std::net::SocketAddr>,
     Vec<std::net::SocketAddr>,
     Vec<String>,
+    CliStore,
 );
+
+/// The store sizing a CLI-configured node opens with: its tuning, and its
+/// profile.
+type CliStore = (storage::StoreTuning, storage::StoreProfile);
 
 /// Loads a Go-written `config.yaml` (when given) and `defradb start` flags
 /// (when given) through the CLI's loader, as `defradb --rootdir <dir> start
@@ -444,6 +452,10 @@ fn cli_config_network(body: Option<&str>, start_args: &[&str]) -> Result<CliNetw
         Some(config.net.pinc_bind()),
         config.net.pinc_public_addrs.clone(),
         config.net.peers.clone(),
+        (
+            config.datastore.store_tuning(),
+            config.datastore.store_profile.into(),
+        ),
     ))
 }
 

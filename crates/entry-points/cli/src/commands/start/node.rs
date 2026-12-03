@@ -321,7 +321,7 @@ impl Node {
                 info!("Using in-memory datastore");
                 let options = Self::encryption_options(
                     &config,
-                    storage::RegolithStoreOptions::memory().placed_on(&pool),
+                    store_open_options(&config)?.placed_on(&pool),
                     true,
                 )?;
                 let backend = storage::RegolithStore::open_with_options("memory", options)?;
@@ -355,7 +355,7 @@ impl Node {
                     config.data_path(),
                     Self::encryption_options(
                         &config,
-                        regolith_options(&config).placed_on(&pool),
+                        store_open_options(&config)?.placed_on(&pool),
                         true,
                     )?,
                 )?;
@@ -406,19 +406,31 @@ impl Node {
     }
 }
 
+/// The options `defradb start` opens its store with: the memory preset with
+/// the tuning over it for `store: memory`, [`regolith_options`] on disk.
+pub(crate) fn store_open_options(config: &Config) -> Result<storage::RegolithStoreOptions> {
+    match config.datastore.store {
+        DatastoreType::Memory => config.datastore.store_options(),
+        DatastoreType::Regolith => regolith_options(config),
+    }
+}
+
 /// Options for the regolith store, with the value-log-file-size flag
 /// applied when the operator set it.
 ///
 /// Go wires `--valuelogfilesize` to Badger's `ValueLogFileSize`. regolith's
 /// nearest equivalent is the compaction output target, so that is where it
 /// lands.
-fn regolith_options(config: &Config) -> storage::RegolithStoreOptions {
-    let mut opts =
-        storage::RegolithStoreOptions::default().with_durability(config.datastore.durability);
+pub(crate) fn regolith_options(config: &Config) -> Result<storage::RegolithStoreOptions> {
+    let mut opts = config
+        .datastore
+        .store_tuning()
+        .options_for_profile(config.datastore.store_profile.into())?
+        .with_durability(config.datastore.durability);
     if let Some(bytes) = config.datastore.valuelogfilesize {
         opts.engine = opts.engine.target_file_size(bytes);
     }
-    opts
+    Ok(opts)
 }
 
 /// Message to log when the flag was set but cannot be honoured. Accepting
@@ -462,7 +474,8 @@ mod valuelogfilesize_tests {
     /// options, not merely land in the config struct.
     #[test]
     fn an_explicitly_set_value_reaches_the_engine() {
-        let opts = regolith_options(&config_with(DatastoreType::Regolith, Some(4 * 1024 * 1024)));
+        let opts =
+            regolith_options(&config_with(DatastoreType::Regolith, Some(4 * 1024 * 1024))).unwrap();
         assert_eq!(opts.engine.get_target_file_size(), 4 * 1024 * 1024);
     }
 
@@ -474,7 +487,48 @@ mod valuelogfilesize_tests {
         let expected = storage::RegolithStoreOptions::default()
             .engine
             .get_target_file_size();
-        let opts = regolith_options(&config_with(DatastoreType::Regolith, None));
+        let opts = regolith_options(&config_with(DatastoreType::Regolith, None)).unwrap();
         assert_eq!(opts.engine.get_target_file_size(), expected);
+    }
+}
+
+#[cfg(test)]
+mod store_tuning_tests {
+    use super::*;
+
+    /// The tuning a config names reaches the options the store opens with,
+    /// on disk and in memory.
+    #[test]
+    fn configured_tuning_reaches_the_store_options() {
+        let mut config = Config::default();
+        config.datastore.memory_budget = Some(64 * 1024 * 1024);
+        config.datastore.block_cache_size = Some(8 * 1024 * 1024);
+        config.datastore.write_buffer_size = Some(2 * 1024 * 1024);
+
+        let on_disk = store_open_options(&config).unwrap();
+        assert_eq!(on_disk.engine.get_block_cache_size(), 8 * 1024 * 1024);
+        assert_eq!(on_disk.engine.get_write_buffer_size(), 2 * 1024 * 1024);
+        assert_eq!(on_disk.engine.get_max_write_buffer_number(), 2);
+
+        config.datastore.store = DatastoreType::Memory;
+        let in_memory = store_open_options(&config).unwrap();
+        assert_eq!(in_memory.engine.get_block_cache_size(), 8 * 1024 * 1024);
+        assert_eq!(in_memory.engine.get_write_buffer_size(), 2 * 1024 * 1024);
+    }
+
+    #[test]
+    fn the_profile_reaches_the_on_disk_options() {
+        let mut config = Config::default();
+        config.datastore.store_profile = crate::config::StoreProfile::Embedded;
+        let embedded = storage::RegolithStoreOptions::embedded();
+        let opts = regolith_options(&config).unwrap();
+        assert_eq!(
+            opts.engine.get_write_buffer_size(),
+            embedded.engine.get_write_buffer_size()
+        );
+        assert_eq!(
+            opts.engine.get_block_cache_size(),
+            embedded.engine.get_block_cache_size()
+        );
     }
 }

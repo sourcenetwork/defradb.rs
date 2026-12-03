@@ -12,7 +12,7 @@ use query::{
 use storage::backends::DurabilityMode;
 
 use super::types::{
-    AcpDocumentType, DatastoreType, KeyringBackend, LogFormat, LogLevel, LogOutput,
+    AcpDocumentType, DatastoreType, KeyringBackend, LogFormat, LogLevel, LogOutput, StoreProfile,
 };
 use crate::error::{Error, Result};
 
@@ -246,6 +246,8 @@ impl Default for EmbeddingConfig {
 #[serde(default)]
 pub struct DatastoreConfig {
     pub store: DatastoreType,
+    /// Store sizing profile when no explicit tuning replaces a value.
+    pub store_profile: StoreProfile,
     pub path: String,
     pub max_txn_retries: u32,
     /// Datastore value log file size in bytes. Set only by `--valuelogfilesize`.
@@ -263,6 +265,14 @@ pub struct DatastoreConfig {
     /// key being written again, so the ambiguity cannot recur.
     #[serde(skip)]
     pub valuelogfilesize: Option<u64>,
+    /// Total bytes for the store's block cache and memtables.
+    /// `None` keeps the selected profile's own sizing.
+    pub memory_budget: Option<u64>,
+    /// Block-cache size in bytes, applied after the profile and memory budget.
+    pub block_cache_size: Option<u64>,
+    /// One write buffer's size in bytes, applied after the profile and memory
+    /// budget.
+    pub write_buffer_size: Option<u64>,
     pub no_encryption: bool,
     pub no_searchable_encryption: bool,
     pub no_signing: bool,
@@ -307,9 +317,13 @@ impl Default for DatastoreConfig {
     fn default() -> Self {
         Self {
             store: DatastoreType::Regolith,
+            store_profile: StoreProfile::Server,
             path: "data".to_string(),
             max_txn_retries: 5,
             valuelogfilesize: None,
+            memory_budget: None,
+            block_cache_size: None,
+            write_buffer_size: None,
             no_encryption: false,
             no_searchable_encryption: false,
             no_signing: false,
@@ -318,6 +332,40 @@ impl Default for DatastoreConfig {
             max_merge_depth: default_max_merge_depth(),
             at_rest_encryption: false,
             vector_memory_budget: default_vector_memory_budget(),
+        }
+    }
+}
+
+impl DatastoreConfig {
+    /// The engine-neutral store tuning named by this config section.
+    pub fn store_tuning(&self) -> storage::StoreTuning {
+        storage::StoreTuning {
+            memory_budget_bytes: self.memory_budget,
+            block_cache_bytes: self.block_cache_size,
+            write_buffer_bytes: self.write_buffer_size,
+        }
+    }
+
+    /// The store options this section describes before durability and
+    /// placement: the profile's sizing with the tuning over it for an
+    /// on-disk store, the memory preset with the tuning over it for
+    /// `store: memory`. A profile sizes an on-disk store only, so naming one
+    /// other than `server` for a memory store is refused rather than ignored.
+    pub fn store_options(&self) -> Result<storage::RegolithStoreOptions> {
+        let invalid = |error: storage::corekv::Error| Error::InvalidConfig(error.to_string());
+        match self.store {
+            DatastoreType::Memory if self.store_profile != StoreProfile::Server => {
+                Err(Error::InvalidConfig(format!(
+                    "store profile {} sizes an on-disk store; a memory store keeps the memory \
+                     preset, so leave datastore.store_profile (--store-profile) at server",
+                    self.store_profile
+                )))
+            }
+            DatastoreType::Memory => self.store_tuning().memory_options().map_err(invalid),
+            _ => self
+                .store_tuning()
+                .options_for_profile(self.store_profile.into())
+                .map_err(invalid),
         }
     }
 }

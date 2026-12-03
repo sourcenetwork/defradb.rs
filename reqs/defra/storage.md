@@ -2,6 +2,26 @@
 
 Requirements that start in defradb.rs rather than in a Go integration test.
 
+# `defra.storage`: Store sizing
+
+- **Parents:** ["defra"]
+
+How operators size the persistent store without selecting engine-specific names.
+
+# `defra.storage.tuning`: Store tuning surface
+
+- **Parents:** ["defra.storage"]
+- **Scenarios:** ["node::storage_tuning::a_node_started_with_a_memory_budget_serves_requests", "node::storage_tuning::an_on_disk_node_with_the_embedded_profile_keeps_its_documents", "node::storage_tuning::store_tuning_config_keys_are_read_from_yaml"]
+
+`defradb start` takes `--store-profile`, `--store-memory-budget`, `--store-block-cache-size` and `--store-write-buffer-size` (or `DEFRA_STORE_PROFILE`, `DEFRA_STORE_MEMORY_BUDGET`, `DEFRA_STORE_BLOCK_CACHE_SIZE` and `DEFRA_STORE_WRITE_BUFFER_SIZE`), over `datastore.store_profile`, `datastore.memory_budget`, `datastore.block_cache_size` and `datastore.write_buffer_size` in `config.yaml`; `NodeBuilder::with_store_profile` and `with_store_tuning` set the same for an embedder. A node started with them opens its store with them and serves requests. The profile is `server` by default and also accepts `embedded` and `wasm`; it sizes an on-disk store from regolith's preset of that name (`Options::default`, `Options::embedded`, `Options::wasm`), and nothing else: the key and value ceilings stay the server's, so the profile never changes which documents the node accepts. With no tuning set, the profile's values stay unchanged. A memory budget gives half to the block cache, which cached table index and filter blocks count against, and the other half to the memtables, which regolith bounds by `2 * M * (W + c) + M * W` for `M` write buffers of `W` bytes and arena chunks of at most `c` bytes (its `Options` docs). A budget pins `M` to 2, so each write buffer gets the memtable half less `4 * c`, divided by six, capped at 64 MiB, and the cache and that bound together never exceed the budget. The bound holds for entries no larger than an arena chunk: regolith gives a larger entry, up to the server's 64 MiB value ceiling, a chunk of its own, and applies an atomic batch to one memtable whole, so one large value or batch can take memory beyond the budget until its memtable is flushed. A budget does not lower the value ceiling, since sizing never changes which documents the node accepts. Explicit block-cache and write-buffer sizes are applied after the budget division. `defradb storage stats`, `defradb storage checkpoint` and `defradb server-dump` open the store with the configured profile, tuning, durability and `valuelogfilesize`, as `start` does.
+
+# `defra.storage.tuning.validation`: Store tuning validation
+
+- **Parents:** ["defra.storage"]
+- **Scenarios:** ["node::storage_tuning::a_store_sizing_the_store_cannot_hold_is_refused", "node::storage_tuning::a_start_flag_replaces_an_invalid_config_value", "node::storage_tuning::an_invalid_config_value_is_refused_when_the_store_opens"]
+
+A sizing the store cannot hold is refused before the store opens. It is checked when a command opens the store, after `defradb start` has applied its own flags, so a valid flag replaces an invalid value in `config.yaml`, and a command that opens no store is not refused for it. A budget below 16 MiB is refused with `invalid config: store memory budget <bytes> bytes is below the minimum of 16777216 bytes`. A zero write buffer is refused with `invalid config: store write buffer size must be greater than 0 bytes`. A budget whose block cache and memtable bound exceed it, as explicit sizes can make it, is refused with `invalid config: store memory budget <budget> bytes cannot hold a <cache>-byte block cache and the <bound> bytes of memtables 2 <write>-byte write buffers with <chunk>-byte arena chunks may take`. A budget whose arena chunks take the whole memtable half, which explicit regolith options with large arena chunks can make, is refused with `store memory budget <budget> bytes leaves no room for a write buffer beside 2 write buffers' <chunk>-byte arena chunks`. A profile other than `server` with `--store memory` is refused with `invalid config: store profile <profile> sizes an on-disk store; a memory store keeps the memory preset, so leave datastore.store_profile (--store-profile) at server`, and an unknown profile with `invalid config: invalid store profile '<name>': expected 'server', 'embedded', or 'wasm'`. A `NodeBuilder` given a profile or tuning together with explicit `with_regolith_options` fails to build with `store tuning and a store profile do not apply over explicit regolith options; size the regolith options themselves`, with a data path or without one.
+
 # `defra.index`: Secondary indexes
 
 - **Parents:** ["defra"]
