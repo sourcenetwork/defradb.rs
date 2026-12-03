@@ -340,10 +340,10 @@ fn prepare_changed(
     clear_copied_field_ids(new_schema, old_schema);
     assign_field_ids(new_schema);
 
-    let old_names: RapidHashSet<&str> = old_schema.fields.iter().map(|f| f.name.as_str()).collect();
+    let old_ids: RapidHashSet<&str> = old_schema.fields.iter().map(|f| f.id.as_str()).collect();
     let host = new_schema.name.clone();
     for field in &mut new_schema.fields {
-        if old_names.contains(field.name.as_str()) {
+        if old_ids.contains(field.id.as_str()) {
             continue;
         }
         if !field.kind.is_relation() && field.crdt_type == schema::CType::None {

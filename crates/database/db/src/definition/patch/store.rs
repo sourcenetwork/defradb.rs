@@ -255,6 +255,63 @@ impl<S: Store> crate::database::DB<S> {
             }
         }
 
+        {
+            use schema::definition_validation::{
+                existing_field_mutations, ExistingFieldMutationRefusal,
+            };
+            let linked_transform = new_schema
+                .previous_version
+                .as_ref()
+                .and_then(|previous| previous.transform.clone());
+            let linked = linked_transform.is_some();
+            let mutations = existing_field_mutations(old_schema, &new_schema);
+            let needs_lens = mutations.iter().any(|mutation| mutation.requires_lens());
+            // An empty lens converts nothing, so it carries a CRDT change but
+            // neither a value of one kind into another nor a value to a new
+            // name. The lens the edge ends up with is the inline migration,
+            // which replaces a linked one, else the one registered
+            // beforehand. That one is read from `lens_store`, which inside a
+            // transaction also holds the lenses the transaction registered.
+            let empty_lens = match (&migration, &linked_transform) {
+                (Some(migration), _) => migration.lenses.is_empty(),
+                (None, Some(transform)) if needs_lens => lens_store
+                    .list()
+                    .await
+                    .map_err(Error::from)?
+                    .get(transform)
+                    .ok_or_else(|| {
+                        Error::InvalidPatch(
+                            ExistingFieldMutationRefusal::LensNotFound {
+                                lens: transform.clone(),
+                            }
+                            .to_string(),
+                        )
+                    })?
+                    .is_empty(),
+                _ => false,
+            };
+            for mutation in mutations.iter().filter(|mutation| mutation.requires_lens()) {
+                let field = mutation.field_name().to_string();
+                if migration.is_none() && !linked {
+                    return Err(Error::InvalidPatch(
+                        ExistingFieldMutationRefusal::LensRequired { field }.to_string(),
+                    ));
+                }
+                if empty_lens && mutation.changes_kind() {
+                    return Err(Error::InvalidPatch(
+                        ExistingFieldMutationRefusal::KindLensEmpty { field }.to_string(),
+                    ));
+                }
+                // Stored documents keep the value under the old name, and
+                // only a lens moves it.
+                if empty_lens && mutation.renames() {
+                    return Err(Error::InvalidPatch(
+                        ExistingFieldMutationRefusal::RenameLensEmpty { field }.to_string(),
+                    ));
+                }
+            }
+        }
+
         // Go compatibility: respect explicit IsActive=false in the patch, otherwise default to true.
         // When IsActive was explicitly set to false in the patch, preserve it.
         // When the new version is inactive, keep the old version active.
@@ -400,51 +457,19 @@ impl<S: Store> crate::database::DB<S> {
         } // systemstore reference dropped here
 
         // Store field and collection definition blocks in blockstore for Bitswap sync.
-        // This mirrors create_collection_with_txn's block storage but only for NEW fields
-        // and uses the patch-specific heads/priority.
+        // New fields have no definition head; changed fields point at the field
+        // block they replace, so a replica can apply the replacement by identity.
         {
             let blockstore = txn.blockstore()?;
 
-            // Identify new fields (same logic as generate_patch_version_id_with_heads)
-            let old_field_names: rapidhash::RapidHashSet<&str> = old_schema
-                .fields
-                .iter()
-                .filter(|f| !f.id.is_empty())
-                .map(|f| f.name.as_str())
-                .collect();
-
-            let mut new_field_indices: Vec<usize> = new_schema
-                .fields
-                .iter()
-                .enumerate()
-                .filter(|(_, f)| {
-                    let is_new = !old_field_names.contains(f.name.as_str());
-                    let is_secondary_relation = f.relation_name.is_some() && !f.is_primary;
-                    is_new && !is_secondary_relation
-                })
-                .map(|(i, _)| i)
-                .collect();
-            new_field_indices.sort_by(|&a, &b| {
-                let fa = &new_schema.fields[a];
-                let fb = &new_schema.fields[b];
-                if fa.name == "_docID" {
-                    std::cmp::Ordering::Less
-                } else if fb.name == "_docID" {
-                    std::cmp::Ordering::Greater
-                } else {
-                    fa.name.cmp(&fb.name)
-                }
-            });
-
-            // Generate and store field blocks for new fields
             let commitments = schema::Commitments::of(&new_schema);
             let mut field_cids = Vec::new();
-            for &idx in &new_field_indices {
-                let field = &new_schema.fields[idx];
+            for update in super::version::field_definition_updates(&new_schema, old_schema) {
+                let field = &new_schema.fields[update.index];
                 match schema::generate_field_block_with_priority_and_heads(
                     field,
                     1,
-                    &[],
+                    &update.heads,
                     commitments.is_governed(),
                 ) {
                     Ok(block_with_cid) => {
@@ -782,5 +807,8 @@ pub(crate) struct StoredVersion {
 pub(crate) struct VersionWriteOptions {
     pub(crate) is_active_explicitly_set: bool,
     pub(crate) policy_bound: bool,
+    /// Where a lens registered beforehand is read from: the database's
+    /// store, or inside a transaction the transaction's own, which also
+    /// holds the lenses it registered.
     pub(crate) lens_store: Arc<dyn lens::TransformStore>,
 }
