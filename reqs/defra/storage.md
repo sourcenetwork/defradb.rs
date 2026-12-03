@@ -662,3 +662,10 @@ A field path can follow a relation in either direction: `fields: ["file.content"
 - **Scenarios:** ["query::bm25::relation_paths::a_nested_one_to_many_selection_scores_each_child", "query::bm25::relation_paths::a_nested_one_to_one_selection_scores_the_parent", "query::bm25::relation_paths::a_nested_selection_filters_and_orders_by_its_score"]
 
 `BM25` can be selected on a nested one-to-many (`File { functions { score: BM25(…) } }`) or one-to-one (`Function { file { score: BM25(…) } }`) selection, and that selection can filter (`filter: {_alias: {score: {_gt: 0}}}`) and order (`order: {_alias: {score: DESC}}`) by its score.
+
+# `defra.p2p.shutdown_merges`: Shutdown stops the merges P2P started before the database closes
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["net::p2p_merge_shutdown::a_replicated_merge_held_at_shutdown_ends_before_the_close_and_merges_after_a_restart", "p2p_merge_shutdown::shutdown_ends_a_replication_merge_held_in_a_validator_before_the_close"]
+
+A node's shutdown stops every merge its P2P replication handed to the database's worker pool, as P2P shuts down, and waits up to one second for them to end before it goes on. A merge that has not started runs nothing; one in the middle of its transaction, even one waiting on a merge validator's verdict, ends at its next poll and its transaction rolls back. Each such merge ends before the database starts to close, so the close does not wait out the pool's stop deadline for it and shutdown returns well inside it. A merge stopped before it committed keeps its block pending, and the next start merges it again. A stop never cuts off a merge that committed: the work its commit registered for after it (its events, ACP registration, replica settlement) runs to its end first, since a replay would find the block merged and not run that work again. A merge stuck in one storage call past that second, or still queued behind a worker busy with one, ends at its next poll or runs nothing when its worker reaches it, before the store closes.

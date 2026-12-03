@@ -16,6 +16,13 @@
 //! At most [`ADMISSION_PERMITS`] merges are handed to the pool at once. A
 //! merge waits for a slot no longer than [`ADMISSION_WAIT`], then fails with
 //! the retryable `workers::Error::TimedOut`; a dropped wait leaves the queue.
+//!
+//! A merge handed to the pool runs until it ends or until the handler's
+//! stop group stops, not to its end as `workers::run_on` runs a task: P2P
+//! stops the group as it shuts down and waits for it to empty, so no merge it
+//! started runs on into the database's close. A stopped merge's transaction
+//! is dropped and rolls back, and the merge fails with the retryable
+//! `workers::Error::ShutDown`. Model: `proofs/tla/P2PMergeStop.tla`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,12 +41,15 @@ pub const ADMISSION_PERMITS: usize = 64;
 /// How long a merge waits for an admission slot before it is retried later.
 pub const ADMISSION_WAIT: Duration = Duration::from_secs(30);
 
-/// `inner`'s merges, run on the pool's workers.
+/// `inner`'s merges, run on the pool's workers. Each merge it hands to the
+/// pool joins its stop group ([`stop_group`](Self::stop_group)) before it is
+/// submitted and ends at its next poll once the group stops.
 pub struct PooledMergeHandler<H> {
     inner: Arc<H>,
     pool: Option<workers::Pool>,
     admission: regolith::sync::Semaphore,
     admission_wait: Duration,
+    stops: workers::StopGroup,
 }
 
 impl<H> PooledMergeHandler<H> {
@@ -61,7 +71,15 @@ impl<H> PooledMergeHandler<H> {
             pool,
             admission: regolith::sync::Semaphore::new(permits),
             admission_wait: wait,
+            stops: workers::StopGroup::new(),
         }
+    }
+
+    /// The merges this handler handed to the pool, which its owner stops
+    /// together: P2P stops and awaits them as it shuts down, so none runs on
+    /// into the database's close.
+    pub fn stop_group(&self) -> workers::StopGroup {
+        self.stops.clone()
     }
 }
 
@@ -154,7 +172,8 @@ where
         workers::timeout_on(Some(pool), self.admission_wait, self.admission.acquire(1)).await
     }
 
-    /// Runs `merge` on `inner` on the worker `target` names.
+    /// Runs `merge` on `inner` on the worker `target` names, until it ends or
+    /// the handler's stop group stops; `workers::Error::ShutDown` then.
     async fn on_pool<T, F, Fut>(
         &self,
         pool: &workers::Pool,
@@ -166,8 +185,14 @@ where
         Fut: std::future::Future<Output = Result<T, H::Error>> + 'static,
         T: Send + 'static,
     {
-        let inner = Arc::clone(&self.inner);
-        workers::run_on(Some(pool), target, move || merge(inner)).await?
+        let (inner, member) = (Arc::clone(&self.inner), self.stops.member());
+        workers::run_on(Some(pool), target, move || async move {
+            member
+                .run(merge(inner))
+                .await
+                .unwrap_or_else(|| Err(workers::Error::ShutDown.into()))
+        })
+        .await?
     }
 }
 
@@ -257,11 +282,14 @@ where
         let documents = by_document(blocks);
         if documents.len() < 2 {
             let (count, blocks) = (blocks.len(), blocks.to_vec());
-            let inner = Arc::clone(&self.inner);
+            let (inner, member) = (Arc::clone(&self.inner), self.stops.member());
             let ran = workers::run_on(Some(pool), batch_target(&blocks), move || async move {
-                inner.handle_block_batch(&blocks).await
+                member
+                    .run(async move { inner.handle_block_batch(&blocks).await })
+                    .await
+                    .ok_or(workers::Error::ShutDown)
             });
-            return outcomes(count, ran.await);
+            return outcomes(count, ran.await.and_then(|ran| ran));
         }
         // Several documents: each one's blocks merge on its worker, the parts
         // handed over together.
@@ -269,15 +297,18 @@ where
         for indices in &documents {
             let part: Vec<MergeBlock> =
                 indices.iter().map(|&index| blocks[index].clone()).collect();
-            let inner = Arc::clone(&self.inner);
+            let (inner, member) = (Arc::clone(&self.inner), self.stops.member());
             jobs.push((batch_target(&part), move || async move {
-                inner.handle_block_batch(&part).await
+                member
+                    .run(async move { inner.handle_block_batch(&part).await })
+                    .await
+                    .ok_or(workers::Error::ShutDown)
             }));
         }
         let mut placed = Vec::with_capacity(blocks.len());
         for (indices, submitted) in documents.iter().zip(pool.submit_batch(jobs).await) {
             let ran = match submitted {
-                Ok(completion) => completion.await,
+                Ok(completion) => completion.await.and_then(|ran| ran),
                 Err(error) => Err(error),
             };
             placed.extend(indices.iter().copied().zip(outcomes(indices.len(), ran)));

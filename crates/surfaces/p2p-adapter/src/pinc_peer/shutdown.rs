@@ -24,8 +24,17 @@ struct Parts {
     endpoint_task: edge::Task<()>,
     retry_loop_task: edge::Task<()>,
     tasks: Vec<edge::Service>,
+    /// The merges the replication loop handed to the database's pool.
+    merges: workers::StopGroup,
     failure_recorder_task: crate::FailureRecorder,
     edge: edge::Edge,
+}
+
+/// The tasks that only consume what the transport and the coordinator
+/// produce, and the merges they handed to the database's pool.
+pub(super) struct Consumers {
+    pub(super) services: Vec<edge::Service>,
+    pub(super) merges: workers::StopGroup,
 }
 
 impl PincPeerShutdown {
@@ -34,10 +43,14 @@ impl PincPeerShutdown {
         coordinator: p2p::sync::SyncShutdownHandle,
         endpoint_task: edge::Task<()>,
         retry_loop_task: edge::Task<()>,
-        tasks: Vec<edge::Service>,
+        consumers: Consumers,
         failure_recorder_task: crate::FailureRecorder,
         edge: edge::Edge,
     ) -> Self {
+        let Consumers {
+            services: tasks,
+            merges,
+        } = consumers;
         let parts = SegQueue::new();
         parts.push(Parts {
             transport,
@@ -45,6 +58,7 @@ impl PincPeerShutdown {
             endpoint_task,
             retry_loop_task,
             tasks,
+            merges,
             failure_recorder_task,
             edge,
         });
@@ -53,8 +67,10 @@ impl PincPeerShutdown {
         }
     }
 
-    /// No new retries, then the coordinator's own work, then the endpoint,
-    /// then the tasks that only consumed what those produced.
+    /// No new retries and no more merges on the pool, then the coordinator's
+    /// own work, then the endpoint, then the tasks that only consumed what
+    /// those produced, then the wait for the stopped merges to end, so none
+    /// runs on into the database's close.
     pub async fn shutdown(&self) {
         let Some(Parts {
             transport,
@@ -62,6 +78,7 @@ impl PincPeerShutdown {
             endpoint_task,
             retry_loop_task,
             tasks,
+            merges,
             failure_recorder_task,
             edge,
         }) = self.parts.pop()
@@ -70,6 +87,7 @@ impl PincPeerShutdown {
         };
 
         stop_task(&edge, retry_loop_task, edge::Task::abort).await;
+        merges.stop();
         coordinator.shutdown().await;
         if let Err(error) = transport.shutdown().await {
             tracing::debug!(%error, "pinc transport shutdown returned an error");
@@ -78,6 +96,13 @@ impl PincPeerShutdown {
 
         for task in tasks {
             let _ = edge.timeout(TASK_STOP_TIMEOUT, task.stopped()).await;
+        }
+        if edge
+            .timeout(TASK_STOP_TIMEOUT, merges.stopped())
+            .await
+            .is_err()
+        {
+            tracing::warn!("a merge P2P started did not stop in time; the pool's stop ends it");
         }
         stop_task(&edge, failure_recorder_task, crate::FailureRecorder::abort).await;
 

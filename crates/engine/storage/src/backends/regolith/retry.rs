@@ -35,6 +35,10 @@ struct Baton {
     /// already let go of its place in the stream through its own
     /// `on_abort`, and its abort callbacks run when the next one starts.
     latest: Option<PostCommit>,
+    /// Held once an attempt's work is done and regolith commits it, until
+    /// its post-commit work ended, so a stop of the job never cuts that
+    /// work off ([`workers::CommitFence`]). The next attempt lets go of it.
+    committing: Option<workers::CommitHold>,
 }
 
 /// Gives `attempts` its higher-ranked signature: each call's future borrows
@@ -65,12 +69,15 @@ pub(super) async fn transact(
     let _ = baton.push(Baton {
         attempt,
         latest: None,
+        committing: None,
     });
+    let fence = workers::CommitFence::current();
     let run = attempts({
         let (baton, event_order) = (Arc::clone(&baton), Arc::clone(event_order));
         move |txn, lost| {
             let previous_conflict = lost.map(crate::corekv::TransactionConflict::from);
             let (baton, event_order) = (Arc::clone(&baton), Arc::clone(&event_order));
+            let fence = fence.clone();
             Box::pin(async move {
                 let Some(mut held) = baton.pop() else {
                     return Err(RetryAttemptError::Storage(Error::Other(
@@ -78,6 +85,10 @@ pub(super) async fn transact(
                     )));
                 };
                 let value = run_attempt(&mut held, txn, previous_conflict, &event_order).await;
+                // regolith commits what an attempt that succeeded wrote.
+                if value.is_ok() {
+                    held.committing = Some(fence.hold());
+                }
                 // Cannot be full: this attempt took the one baton.
                 let _ = baton.push(held);
                 value
@@ -98,13 +109,16 @@ pub(super) async fn transact(
         }
     };
     let committed = outcome.is_ok();
-    if let Some(latest) = baton.pop().and_then(|held| held.latest) {
+    // The baton, and the fence it holds, goes once the post-commit work ended.
+    let mut held = baton.pop();
+    if let Some(latest) = held.as_mut().and_then(|held| held.latest.take()) {
         if committed {
             latest.committed().await;
         } else {
             latest.failed().await;
         }
     }
+    drop(held);
     match outcome {
         Ok((value, _receipt)) => Ok(value),
         Err(regolith::TransactError::Closure(error)) => Err(error),
@@ -134,6 +148,8 @@ async fn run_attempt(
     if let Some(previous) = held.latest.take() {
         previous.failed().await;
     }
+    // The previous attempt lost: nothing of it committed.
+    held.committing = None;
     let mut retry_txn = RegolithRetryTxn {
         previous_conflict,
         txn,

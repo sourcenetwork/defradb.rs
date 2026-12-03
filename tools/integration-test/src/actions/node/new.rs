@@ -41,6 +41,11 @@ pub struct ReplayPacing {
     pub rate: f64,
 }
 
+/// The collection whose replicated merges a node's merge validator holds.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct HoldMerges(pub String);
+
 /// Starts a node. Without options it is a plain in-process node; every option below is one of the corpus's ways to start one.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -167,14 +172,21 @@ pub struct NewNode {
     pub commit_fault: bool,
     /// A Rust node whose embedder's write validator refuses the writes this
     /// describes. Access hooks need a transport, so it runs pinc even when
-    /// it is not networked.
+    /// it is not networked. Boxed to keep `Actions` within clippy's
+    /// `large_enum_variant` bound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub write_validator: Option<RefuseWrites>,
+    pub write_validator: Option<Box<RefuseWrites>>,
     /// A Rust node whose embedder's replication filter refuses the
     /// replicated documents this describes. Boxed to keep `Actions` within
     /// clippy's `large_enum_variant` bound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replication_filter: Option<Box<RefuseReplication>>,
+    /// A Rust node whose embedder's merge validator holds every replicated
+    /// merge of this collection until `ReleaseMerges` (`WaitMergeHeld`
+    /// waits for one). It runs pinc even when it is not networked.
+    /// Boxed to keep `Actions` within clippy's `large_enum_variant` bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_merges: Option<Box<HoldMerges>>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -241,6 +253,7 @@ impl Op for NewNode {
         probe.own_process = false;
         probe.write_validator = None;
         probe.replication_filter = None;
+        probe.hold_merges = None;
         if probe != Self::default() {
             let options = serde_json::to_string(&probe).unwrap_or_default();
             return Err(Failure::unsupported(format!("{} {options}", Self::name())));
@@ -379,11 +392,15 @@ impl Op for NewNode {
             own_process: self.own_process,
             fault,
             write_validator: self.write_validator.clone().map(|validator| {
-                Arc::new(validator) as Arc<dyn query::access_hooks::WriteValidator>
+                Arc::new(*validator) as Arc<dyn query::access_hooks::WriteValidator>
             }),
             replication_filter: self.replication_filter.clone().map(|filter| {
                 Arc::new(*filter) as Arc<dyn db::replication_filter::ReplicationFilter>
             }),
+            merge_hold: self
+                .hold_merges
+                .clone()
+                .map(|collection| Arc::new(crate::merge_hold::MergeHold::new(collection.0))),
             ..Default::default()
         };
         Self::check_own_process_node(state.client_type(), &spec)?;

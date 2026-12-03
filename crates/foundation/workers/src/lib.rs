@@ -18,6 +18,7 @@ mod ledger;
 mod os;
 mod placement;
 mod pool;
+mod stop_group;
 pub mod topology;
 mod worker;
 
@@ -41,6 +42,7 @@ pub use pool::{
     timeout_on, Background, Delay, Driver, Monitor, MonitorDriver, PlacedEnv, Pool, Report, Stats,
     Submit, Target, ThreadPlacement, TopologySummary, WorkerReport,
 };
+pub use stop_group::{CommitFence, CommitHold, Member, StopGroup};
 pub use worker::{
     current_worker, every, on_worker, sleep, spawn_daemon, spawn_local, yield_now, Budget, Sleep,
     WorkerStats, YieldNow,

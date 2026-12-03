@@ -13,6 +13,7 @@ mod feature_binaries;
 mod go_node;
 pub mod index_gate;
 pub mod introspection_sdl;
+pub mod merge_hold;
 pub mod multiplier;
 pub mod node_scope;
 pub mod nodes;
