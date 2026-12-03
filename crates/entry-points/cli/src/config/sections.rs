@@ -512,6 +512,13 @@ pub struct AcpConfig {
     /// Default: false (all operations allowed without authentication)
     pub node_enable: bool,
 
+    /// The DID that owns node access control when it is first set up on the
+    /// store (`defradb start --node-acp-owner`). Naming one enables NAC at
+    /// startup without a private key on the node; a store whose NAC was set
+    /// up before keeps its first owner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_owner: Option<String>,
+
     /// Document ACP type.
     ///
     /// - `none`: No document-level access control (default)
@@ -591,6 +598,7 @@ impl Default for AcpConfig {
     fn default() -> Self {
         Self {
             node_enable: false,
+            node_owner: None,
             document_type: AcpDocumentType::None,
             #[cfg(feature = "vera")]
             vera_address: String::new(),
@@ -630,6 +638,25 @@ impl AcpConfig {
                     .into(),
             ));
         }
+        self.node_owner_did()?;
         Ok(())
+    }
+
+    /// Whether node access control is enabled at startup: by
+    /// `--node-acp-enable`, or by naming its owner.
+    pub fn node_enabled_at_start(&self) -> bool {
+        self.node_enable || self.node_owner.is_some()
+    }
+
+    /// The DID `node_owner` names, if any.
+    pub fn node_owner_did(&self) -> Result<Option<identity::Did>> {
+        self.node_owner
+            .as_deref()
+            .map(|owner| {
+                identity::Did::new(owner).map_err(|error| {
+                    Error::InvalidConfig(format!("node ACP owner {owner:?} is not a DID: {error}"))
+                })
+            })
+            .transpose()
     }
 }

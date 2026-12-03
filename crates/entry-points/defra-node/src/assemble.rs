@@ -96,6 +96,8 @@ where
         vector_memory_budget,
         node_acp_enabled,
         node_acp_owner,
+        // Read by the builder's HTTP server, which `assemble` does not start.
+        development: _,
         query_timeout,
         introspection_cache,
         replication_filter,

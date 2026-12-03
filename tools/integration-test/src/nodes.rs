@@ -40,6 +40,12 @@ pub struct NodeSpec {
     /// The client identity seed starting the node, which owns its NAC when
     /// it enables it.
     pub nac_owner: Option<u64>,
+    /// The DID `defradb start --node-acp-owner` names: node ACP is on at
+    /// start, owned by it.
+    pub node_acp_owner: Option<String>,
+    /// Development mode; `None` turns it on, as Go's harness starts every
+    /// node with `EnableDevelopment`.
+    pub development: Option<bool>,
     /// The identity the query runner uses when a request carries none.
     pub default_identity: Option<u64>,
     /// The node's admission limits, if not the defaults.
@@ -225,7 +231,6 @@ impl TestNode {
                 let url = format!("http://{}", listener.local_addr().expect("local address"));
                 let mut config = HttpConfig::with_listener(listener)
                     .expect("http config")
-                    .with_dev_mode(true)
                     .with_collection_management(true);
                 if let Some((ttl, tick)) = spec.txn_ttl {
                     config = config
@@ -534,12 +539,16 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
         let key = crate::scenario::identity::node_private_key(seed);
         builder = builder.with_vera(vera.config(&key, home.path())?);
     }
+    if let Some(owner) = &spec.node_acp_owner {
+        builder = builder.with_node_acp_owner(owner.clone());
+    }
     if spec.enable_nac {
         builder = match &spec.nac_owner {
             Some(seed) => builder.with_node_acp_owner(crate::scenario::identity::did(*seed)),
             None => builder.with_node_acp_enabled(),
         };
     }
+    builder = builder.with_development(spec.development.unwrap_or(true));
     if let Some(seed) = spec.default_identity {
         let did = identity::Did::new(crate::scenario::identity::did(seed))
             .map_err(|error| error.to_string())?;
