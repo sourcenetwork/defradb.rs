@@ -265,36 +265,6 @@ pub async fn purge_documents(
     Ok(Json(PurgeDocumentsResponse { count }))
 }
 
-/// Describe a collection by name.
-///
-/// GET /api/v0/collections/{name}/describe
-///
-/// Returns the CollectionVersion JSON for the named collection, or 404.
-///
-/// Requires `CollectionGet` permission when NAC is enabled.
-pub async fn describe_collection(
-    State(state): State<AppState>,
-    identity: ExtractIdentity,
-    Path(name): Path<String>,
-) -> Result<Json<serde_json::Value>, HttpError> {
-    require_permission(&state, &identity, NodePermission::CollectionGet).await?;
-
-    let collection_mgmt = bound(state.require_collection_mgmt()?, &identity.context());
-
-    match collection_mgmt.get_collection_by_name(&name).await {
-        Ok(Some(cv)) => {
-            let val = serde_json::to_value(&cv)
-                .map_err(|e| HttpError::Internal(format!("serialization error: {}", e)))?;
-            Ok(Json(val))
-        }
-        Ok(None) => Err(HttpError::NotFound(format!(
-            "collection '{}' not found",
-            name
-        ))),
-        Err(e) => Err(http_error_from_backend_message(e)),
-    }
-}
-
 /// Check if a collection exists.
 ///
 /// GET /api/v0/collections/{name}/exists
