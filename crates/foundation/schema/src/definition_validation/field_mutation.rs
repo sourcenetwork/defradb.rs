@@ -36,6 +36,9 @@ pub enum ExistingFieldMutationRefusal {
     #[error("renaming an existing field requires a lens that moves its values to the new name; this lens is empty. Field: {field}")]
     RenameLensEmpty { field: String },
 
+    #[error("existing field changes require a lens migration; the lens registered for this version was not found. Lens: {lens}")]
+    LensNotFound { lens: String },
+
     #[error("making an existing nillable field non-nillable is not supported, since documents without a value would read null from it. Field: {field}")]
     DropsNillability { field: String },
 }

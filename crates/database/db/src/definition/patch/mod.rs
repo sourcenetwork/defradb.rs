@@ -75,7 +75,13 @@ where
     ) -> Result<()> {
         let mut txn = self.new_txn(false).await?;
         let (deleted, stored) = self
-            .stage_collection_patch(&mut txn, context, patch, migration)
+            .stage_collection_patch(
+                &mut txn,
+                context,
+                patch,
+                migration,
+                self.lens_store().as_ref(),
+            )
             .await?;
         txn.commit().await?;
         self.finish_collection_patch(&deleted, stored).await;
@@ -88,6 +94,7 @@ where
         context: &defra_core::RequestContext,
         patch: &str,
         migration: Option<lens::LensConfig>,
+        lenses: &dyn lens::TransformStore,
     ) -> Result<(Vec<DeletedVersion>, Vec<StoredVersion>)> {
         self.check_node_access_in_txn(
             context,
@@ -225,6 +232,7 @@ where
                     VersionWriteOptions {
                         is_active_explicitly_set: patched.is_active_explicitly_set,
                         policy_bound: patched.policy_bound,
+                        lenses,
                     },
                     migration.take(),
                 )

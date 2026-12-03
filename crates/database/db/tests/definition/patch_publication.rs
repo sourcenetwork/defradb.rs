@@ -35,6 +35,7 @@ fn patch_commit_owes_prepared_migration_bytes() {
             VersionWriteOptions {
                 is_active_explicitly_set: false,
                 policy_bound: false,
+                lenses: db.lens_store().as_ref(),
             },
             Some(config),
         )
@@ -48,6 +49,73 @@ fn patch_commit_owes_prepared_migration_bytes() {
         assert_eq!(
             listed.values().next().unwrap(),
             &[lens::LensModule::from_bytes(original.to_vec())],
+        );
+    })
+    .unwrap();
+}
+
+/// A version whose placeholder names a lens the store no longer holds is not
+/// taken for one with a lens that converts: the patch is refused.
+#[test]
+fn a_patch_whose_registered_lens_is_gone_is_refused() {
+    workers::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("copy.wasm");
+        std::fs::write(&path, b"module").unwrap();
+        let context = defra_core::RequestContext::ambient();
+        let kind_to_string =
+            r#"[ { "op": "replace", "path": "/Users/Fields/age/Kind", "value": "String" } ]"#;
+        let node = || {
+            let mut db = crate::DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap();
+            db.set_lens_store(std::sync::Arc::new(lens::MemoryTransformStore::new()));
+            db
+        };
+
+        // Another node makes the patch first, which gives the version ID.
+        let first = node();
+        let version1 = first
+            .add_collection(&context, "type Users { age: Int }")
+            .await
+            .unwrap()
+            .remove(0)
+            .version_id;
+        let config =
+            lens::LensConfig::new("", "", lens::LensModule::from_path(path.to_str().unwrap()));
+        first
+            .patch_collection(&context, kind_to_string, Some(config))
+            .await
+            .unwrap();
+        let version2 = first
+            .get_collection("Users")
+            .unwrap()
+            .unwrap()
+            .schema()
+            .version_id
+            .clone();
+        assert_ne!(version1, version2);
+
+        let db = node();
+        db.add_collection(&context, "type Users { age: Int }")
+            .await
+            .unwrap();
+        let registered = lens::LensConfig::new(
+            &version1,
+            &version2,
+            lens::LensModule::from_path(path.to_str().unwrap()),
+        );
+        let id = db.set_migration(registered, None).await.unwrap();
+        db.lens_store().remove(&id).await.unwrap();
+
+        let error = db
+            .patch_collection(&context, kind_to_string, None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "invalid patch: existing field changes require a lens migration; the lens \
+                 registered for this version was not found. Lens: {id}"
+            ),
         );
     })
     .unwrap();

@@ -22,7 +22,7 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                 let outcome = async {
                     let txn = owned.alone()?;
                     let (deleted, stored) = db
-                        .stage_collection_patch(txn, &request, &patch, migration)
+                        .stage_collection_patch(txn, &request, &patch, migration, lenses.as_ref())
                         .await?;
                     // A patch can attach a lens to only one new version.
                     let lens = stored.iter().find_map(|version| version.migration.as_ref());

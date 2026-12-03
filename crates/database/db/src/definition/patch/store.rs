@@ -16,12 +16,13 @@ impl<S: Store> crate::database::DB<S> {
         mut new_schema: CollectionVersion,
         old_schema: &CollectionVersion,
         context: &defra_core::RequestContext,
-        options: VersionWriteOptions,
+        options: VersionWriteOptions<'_>,
         migration: Option<lens::LensConfig>,
     ) -> Result<StoredVersion> {
         let VersionWriteOptions {
             is_active_explicitly_set,
             policy_bound,
+            lenses,
         } = options;
         let old_version_id = old_schema.version_id.as_str();
         let actual_name = old_schema.name.as_str();
@@ -264,26 +265,33 @@ impl<S: Store> crate::database::DB<S> {
                 .as_ref()
                 .and_then(|previous| previous.transform.clone());
             let linked = linked_transform.is_some();
+            let mutations = existing_field_mutations(old_schema, &new_schema);
+            let needs_lens = mutations.iter().any(|mutation| mutation.requires_lens());
             // An empty lens converts nothing, so it carries a CRDT change but
             // neither a value of one kind into another nor a value to a new
-            // name. The lens the edge ends up
-            // with is the inline migration, which replaces a linked one, else
-            // the one registered beforehand.
+            // name. The lens the edge ends up with is the inline migration,
+            // which replaces a linked one, else the one registered
+            // beforehand. That one is read from `lenses`, which inside a
+            // transaction also holds the lenses the transaction registered.
             let empty_lens = match (&migration, &linked_transform) {
                 (Some(migration), _) => migration.lenses.is_empty(),
-                (None, Some(transform)) => self
-                    .lens_store()
+                (None, Some(transform)) if needs_lens => lenses
                     .list()
                     .await
                     .map_err(Error::from)?
                     .get(transform)
-                    .is_some_and(Vec::is_empty),
-                (None, None) => false,
+                    .ok_or_else(|| {
+                        Error::InvalidPatch(
+                            ExistingFieldMutationRefusal::LensNotFound {
+                                lens: transform.clone(),
+                            }
+                            .to_string(),
+                        )
+                    })?
+                    .is_empty(),
+                _ => false,
             };
-            for mutation in existing_field_mutations(old_schema, &new_schema)
-                .iter()
-                .filter(|mutation| mutation.requires_lens())
-            {
+            for mutation in mutations.iter().filter(|mutation| mutation.requires_lens()) {
                 let field = mutation.field_name().to_string();
                 if migration.is_none() && !linked {
                     return Err(Error::InvalidPatch(
@@ -794,7 +802,11 @@ pub(crate) struct StoredVersion {
 }
 
 /// The patch-controlled choices a new collection version is stored with.
-pub(crate) struct VersionWriteOptions {
+pub(crate) struct VersionWriteOptions<'a> {
     pub(crate) is_active_explicitly_set: bool,
     pub(crate) policy_bound: bool,
+    /// Where a lens registered beforehand is read from: the database's
+    /// store, or inside a transaction the transaction's own, which also
+    /// holds the lenses it registered.
+    pub(crate) lenses: &'a dyn lens::TransformStore,
 }

@@ -3,7 +3,7 @@
 use integration_test::actions::shared::{Lens, LensModule};
 use integration_test::actions::{
     AddCollection, AddDoc, ConfigureMigration, GetCollections, NewNode, PatchCollection, Request,
-    UpdateDoc,
+    TxnBegin, UpdateDoc,
 };
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
@@ -471,6 +471,111 @@ fn collection_version_update_kind_with_a_preregistered_empty_lens_is_refused() {
             }
             .into(),
             PatchCollection {
+                patch: kind_to_string.into(),
+                expected_error: Some(
+                    "changing an existing field's kind requires a lens that converts its values; \
+                     this lens is empty. Field: age"
+                        .into(),
+                ),
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// As above, with the empty lens registered inside the transaction that
+/// patches: the lens is then only in the transaction's own lens store.
+#[test]
+#[mantra_macros::req_test("defra.collection_version.patch.field_migration")]
+fn collection_version_update_kind_with_an_empty_lens_registered_in_the_txn_is_refused() {
+    let kind_to_string =
+        r#"[ { "op": "replace", "path": "/Users/Fields/age/Kind", "value": "String" } ]"#;
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        without_db: true,
+        actions: vec![
+            NewNode {
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            NewNode {
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+            AddCollection {
+                sdl: "type Users { age: Int }".into(),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            AddCollection {
+                sdl: "type Users { age: Int }".into(),
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({ "age": 40 })),
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+            GetCollections {
+                filtered: true,
+                common: Common {
+                    capture: captures([("version1", "/collections/0/VersionID")]),
+                    ..on("db1")
+                },
+                ..Default::default()
+            }
+            .into(),
+            PatchCollection {
+                patch: kind_to_string.into(),
+                lens: Some(Lens {
+                    lenses: Some(vec![LensModule {
+                        arguments: json!({ "dst": "age", "src": "age" }),
+                        path: "bin/lenses/copy.wasm".into(),
+                    }]),
+                }),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            GetCollections {
+                filtered: true,
+                common: Common {
+                    capture: captures([("version2", "/collections/0/VersionID")]),
+                    ..on("db0")
+                },
+                ..Default::default()
+            }
+            .into(),
+            TxnBegin {
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+            ConfigureMigration {
+                txn: Some(0),
+                source_version_id: Text::reference("version1"),
+                destination_version_id: Text::reference("version2"),
+                lens: Lens {
+                    lenses: Some(vec![]),
+                },
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+            PatchCollection {
+                txn: Some(0),
                 patch: kind_to_string.into(),
                 expected_error: Some(
                     "changing an existing field's kind requires a lens that converts its values; \
