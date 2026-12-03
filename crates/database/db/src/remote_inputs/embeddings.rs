@@ -236,8 +236,8 @@ impl inputs::Source for Embeddings {
 }
 
 /// The limit a refused text of `endpoint` is cut to: the field's `maxTokens`,
-/// else the limit the provider reports (probed once per endpoint), else a
-/// supported model's published limit.
+/// else the limit the provider reports (asked until it answers, then kept per
+/// endpoint), else a supported model's published limit.
 struct ProbedLimit<'a> {
     limits: &'a limits::ModelLimits,
     client: &'a Client,

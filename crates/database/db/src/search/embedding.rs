@@ -342,7 +342,10 @@ pub async fn embed_text(
     embed_text_with_provider(embedding_config, "openai", text, model).await
 }
 
-/// Embed query text using the same provider contract as document embeddings.
+/// Embed query text in `provider`'s request form, as document embeddings are
+/// sent. A refused text is cut to the model's published limit only: this
+/// helper does not ask the provider's model metadata, which the embedding
+/// service does for documents and for a search's query text.
 pub async fn embed_text_with_provider(
     embedding_config: &EmbeddingClientConfig,
     provider: &str,

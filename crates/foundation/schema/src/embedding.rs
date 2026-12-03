@@ -40,8 +40,10 @@ pub struct VectorEmbeddingDescription {
     #[serde(rename = "URL", default)]
     pub url: String,
 
-    /// An explicit cap on the model's input tokens. When absent, the limit is
-    /// derived from the provider or model.
+    /// An explicit bound on what is sent to the model: a text is cut to this
+    /// many characters before it is sent, and a text the provider still
+    /// refuses is cut to this many UTF-8 bytes. When absent, a text is sent
+    /// whole and a refused one is cut to the limit the provider or model gives.
     #[serde(rename = "MaxTokens", default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
 }
@@ -148,13 +150,13 @@ impl VectorEmbeddingDescription {
         self
     }
 
-    /// Set the explicit input-token limit.
+    /// Set the explicit input limit, in characters.
     pub fn with_max_tokens(mut self, max_tokens: u32) -> Self {
         self.max_tokens = Some(max_tokens);
         self
     }
 
-    /// Set the explicit input-token limit when one is present.
+    /// Set the explicit input limit, in characters, when one is present.
     pub fn with_optional_max_tokens(mut self, max_tokens: Option<u32>) -> Self {
         self.max_tokens = max_tokens;
         self
