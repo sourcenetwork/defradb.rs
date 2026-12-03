@@ -189,17 +189,11 @@ impl Deployment {
 
 #[async_trait]
 impl RecoveryVerifier for Deployment {
-    async fn term(&self) -> std::result::Result<u64, String> {
+    async fn term(&self) -> Result<u64> {
         Ok(self.term.load(Ordering::SeqCst))
     }
 
-    async fn object_owner(
-        &self,
-        _: u64,
-        _: &str,
-        _: &str,
-        object: &str,
-    ) -> std::result::Result<Option<String>, String> {
+    async fn object_owner(&self, _: u64, _: &str, _: &str, object: &str) -> Result<Option<String>> {
         let held = self
             .objects
             .as_ref()
@@ -216,7 +210,7 @@ impl RecoveryVerifier for Deployment {
         _: &str,
         relation: &str,
         _: &OwedSubject,
-    ) -> std::result::Result<Observed, String> {
+    ) -> Result<Observed> {
         self.asked.fetch_add(1, Ordering::SeqCst);
         Ok(if self.unobservable.contains(relation) {
             Observed::Unobservable("the deployment cannot be asked".into())
@@ -745,6 +739,9 @@ fn a_list_that_fails_part_way_keeps_the_registrations_before_the_failure() {
             .register_objects(&did(OWNER), &objects)
             .await
             .expect_err("the second registration is refused");
+        let Error::Registration(failure) = failure else {
+            panic!("expected a registration failure, got {failure:?}");
+        };
         assert_eq!(failure.index, 1);
 
         let (effects, unrestored, _) = pass(&gate, &Deployment::empty()).await;
@@ -775,6 +772,9 @@ fn a_list_cut_short_by_an_unreachable_provider_keeps_what_it_may_have_taken() {
             .register_objects(&did(OWNER), &objects)
             .await
             .expect_err("the second registration is not answered");
+        let Error::Registration(failure) = failure else {
+            panic!("expected a registration failure, got {failure:?}");
+        };
         assert_eq!(failure.index, 1);
 
         let (effects, unrestored, _) = pass(&gate, &Deployment::empty()).await;
@@ -812,6 +812,9 @@ fn a_list_whose_answer_is_lost_at_its_start_keeps_every_intent() {
             .register_objects(&did(OWNER), &objects)
             .await
             .expect_err("the list is not answered");
+        let Error::Registration(failure) = failure else {
+            panic!("expected a registration failure, got {failure:?}");
+        };
         assert_eq!(failure.index, 0);
 
         let (effects, unrestored, _) = pass(&gate, &Deployment::empty()).await;

@@ -331,7 +331,7 @@ impl acp::RemotePolicies for VeraDocumentACP {
     async fn verify_transport_sentinel(
         &self,
         query: &acp::TransportSentinelQuery,
-    ) -> std::result::Result<bool, acp::AssignmentReadError> {
+    ) -> acp::Result<bool> {
         self.provider
             .verify_transport_sentinel(query)
             .await
@@ -342,11 +342,12 @@ impl acp::RemotePolicies for VeraDocumentACP {
                 ProviderError::Unsupported(_) => acp::AssignmentReadError::Unsupported,
                 _ => acp::AssignmentReadError::Invalid(error.to_string()),
             })
+            .map_err(Into::into)
     }
     async fn certified_assignments(
         &self,
         query: &acp::AssignmentQuery,
-    ) -> std::result::Result<acp::CertifiedAssignments, acp::AssignmentReadError> {
+    ) -> acp::Result<acp::CertifiedAssignments> {
         let floor = query
             .not_before
             .as_ref()
@@ -635,8 +636,8 @@ impl DocumentACP for VeraDocumentACP {
         &self,
         identity: &Did,
         objects: &[acp::AcpObject<'_>],
-    ) -> std::result::Result<(), acp::RegistrationFailure> {
-        self.register_listed(identity, objects).await
+    ) -> acp::Result<()> {
+        Ok(self.register_listed(identity, objects).await?)
     }
 
     async fn is_doc_registered(

@@ -55,15 +55,15 @@ pub trait RemotePolicies: MaybeSendSync {
     async fn certified_assignments(
         &self,
         _query: &AssignmentQuery,
-    ) -> Result<CertifiedAssignments, AssignmentReadError> {
-        Err(AssignmentReadError::Unsupported)
+    ) -> crate::Result<CertifiedAssignments> {
+        Err(AssignmentReadError::Unsupported.into())
     }
 
     async fn verify_transport_sentinel(
         &self,
         _query: &TransportSentinelQuery,
-    ) -> Result<bool, AssignmentReadError> {
-        Err(AssignmentReadError::Unsupported)
+    ) -> crate::Result<bool> {
+        Err(AssignmentReadError::Unsupported.into())
     }
 }
 

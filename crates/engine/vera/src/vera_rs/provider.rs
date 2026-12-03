@@ -1135,17 +1135,19 @@ impl VeraProvider for VeraRsProvider {
 impl VeraRsProvider {
     /// Whether `term` is still the certified one. A pass asks before and
     /// after each proof it reads, so a page holds only what its term showed.
-    fn still_recovering(&self, term: u64) -> Result<(), String> {
+    fn still_recovering(&self, term: u64) -> acp::Result<()> {
         if self.follower.certified() == term {
             return Ok(());
         }
-        Err(format!("Vera recovery term changed from {term}"))
+        Err(acp::Error::RecoveryObservation(format!(
+            "Vera recovery term changed from {term}"
+        )))
     }
 }
 
 #[async_trait]
 impl acp::RecoveryVerifier for VeraRsProvider {
-    async fn term(&self) -> Result<u64, String> {
+    async fn term(&self) -> acp::Result<u64> {
         Ok(self.follower.certified())
     }
 
@@ -1155,10 +1157,10 @@ impl acp::RecoveryVerifier for VeraRsProvider {
         policy_id: &str,
         resource: &str,
         object_id: &str,
-    ) -> Result<Option<String>, String> {
+    ) -> acp::Result<Option<String>> {
         self.still_recovering(term)?;
         let policy = Self::policy_id_to_bytes32(policy_id)
-            .map_err(|error| error.to_string())
+            .map_err(|error| acp::Error::RecoveryObservation(error.to_string()))
             .map(hex::encode)?;
         let object = acp_light_client::Object {
             resource: resource.into(),
@@ -1169,7 +1171,9 @@ impl acp::RecoveryVerifier for VeraRsProvider {
         })
         .await
         .map_err(|error| {
-            reach::read_error(&self.light_client, "recovery owner proof", error).to_string()
+            acp::Error::RecoveryObservation(
+                reach::read_error(&self.light_client, "recovery owner proof", error).to_string(),
+            )
         })?;
         self.still_recovering(term)?;
         Ok(owner.map(|owner| did_spelling::defra(owner.0.as_str()).into_owned()))
@@ -1184,7 +1188,7 @@ impl acp::RecoveryVerifier for VeraRsProvider {
         object_id: &str,
         relation: &str,
         subject: &acp::OwedSubject,
-    ) -> Result<acp::Observed, String> {
+    ) -> acp::Result<acp::Observed> {
         self.still_recovering(term)?;
         // The deployment is asked about one explicit actor, as every other
         // observation is; any other subject cannot be read.
@@ -1218,13 +1222,13 @@ impl acp::RecoveryVerifier for VeraRsProvider {
             Err(ProofReadError::Provider(error @ ProviderError::RelationshipObservationDenied)) => {
                 Ok(acp::Observed::Unobservable(error.to_string()))
             }
-            Err(ProofReadError::Provider(error)) => Err(error.to_string()),
-            Err(error) => {
-                Err(
-                    reach::read_error(&self.light_client, "recovery relationship proof", error)
-                        .to_string(),
-                )
+            Err(ProofReadError::Provider(error)) => {
+                Err(acp::Error::RecoveryObservation(error.to_string()))
             }
+            Err(error) => Err(acp::Error::RecoveryObservation(
+                reach::read_error(&self.light_client, "recovery relationship proof", error)
+                    .to_string(),
+            )),
         }
     }
 }
