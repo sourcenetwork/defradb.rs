@@ -13,6 +13,9 @@ pub enum Error {
     #[cfg(feature = "node")]
     #[error(transparent)]
     Host(#[from] crate::HostError),
+    #[cfg(feature = "node")]
+    #[error(transparent)]
+    PolicyId(#[from] vera::ProviderError),
 }
 
 pub type Result<Value> = std::result::Result<Value, Error>;

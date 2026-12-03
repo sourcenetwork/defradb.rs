@@ -87,9 +87,9 @@ impl Deployment {
     /// in its keystore and starts its devices with [`HostDevice::Active`]
     /// and [`HostDevice::Backup`]. Nothing is written. `listen` is the
     /// consensus listener of the device that first runs it.
-    pub fn deal(&self, listen: SocketAddr) -> Result<vera_node::SoloDeployment, HostError> {
+    pub fn deal(&self, listen: SocketAddr) -> crate::Result<vera_node::SoloDeployment> {
         vera_node::SoloDeployment::create(&genesis(self.clone())?, listen)
-            .map_err(HostError::Device)
+            .map_err(|source| HostError::Device(source).into())
     }
 }
 
@@ -115,8 +115,9 @@ impl SeededPolicy {
     ///
     /// # Errors
     /// The definition does not compile.
-    pub fn id(&self) -> Result<String, vera::ProviderError> {
+    pub fn id(&self) -> crate::Result<String> {
         vera::vera_rs::predict_policy_id(&self.definition, self.nonce, &self.creator)
+            .map_err(crate::Error::from)
     }
 }
 

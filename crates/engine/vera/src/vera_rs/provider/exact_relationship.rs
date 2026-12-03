@@ -1036,7 +1036,9 @@ mod tests {
         let exhausted = busy_report();
         let cause = std::error::Error::source(&exhausted).expect("proof report");
         assert!(matches!(
-            cause.source().and_then(|root| root.downcast_ref::<TransportError>()),
+            cause
+                .source()
+                .and_then(|root| root.downcast_ref::<TransportError>()),
             Some(TransportError::Rpc { code: -32002, .. })
         ));
         assert!(super::super::verified::late(&exhausted));
