@@ -6,6 +6,16 @@
 
 use schema::{CollectionVersion, PolicyBinding};
 
+/// Reads the document ID for a bound field.
+pub trait BoundDocumentId: Fn(&PolicyBinding<'_>) -> Option<String> {}
+
+impl<F> BoundDocumentId for F where F: Fn(&PolicyBinding<'_>) -> Option<String> {}
+
+/// Resolves the policy resource a binding points to.
+pub trait BoundTargetResource<E>: FnMut(&PolicyBinding<'_>) -> Result<String, E> {}
+
+impl<E, F> BoundTargetResource<E> for F where F: FnMut(&PolicyBinding<'_>) -> Result<String, E> {}
+
 /// The relationships `version`'s bound fields carry, where `value` reads a
 /// bound field's document ID by field name (`None` when null or absent) and
 /// `target` names the resource of the document a binding points to. An
@@ -16,8 +26,8 @@ pub fn derived_relationships<E, V, T>(
     mut target: T,
 ) -> Result<Vec<acp::DerivedRelationship>, E>
 where
-    V: Fn(&PolicyBinding<'_>) -> Option<String>,
-    T: FnMut(&PolicyBinding<'_>) -> Result<String, E>,
+    V: BoundDocumentId,
+    T: BoundTargetResource<E>,
 {
     let mut derived = Vec::new();
     for binding in version.policy_bindings() {

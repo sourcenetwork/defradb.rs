@@ -6,7 +6,7 @@
 use defra_core::RequestContext;
 use serde::Serialize;
 
-use super::handle::NodeOps;
+use super::handle::{NodeOps, OnPoolCallback};
 use crate::Result;
 
 /// An encrypted index as Go lists it.
@@ -148,7 +148,7 @@ impl NodeOps {
     /// worker pool otherwise.
     async fn encrypted<F, Fut, T>(&self, in_txn: bool, make: F) -> Result<T>
     where
-        F: FnOnce() -> Fut + Send + 'static,
+        F: OnPoolCallback<Fut, T> + Send + 'static,
         Fut: std::future::Future<Output = Result<T>> + 'static,
         T: Send + 'static,
     {

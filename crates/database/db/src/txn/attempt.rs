@@ -30,7 +30,7 @@ where
 impl<S, F, T> RetryAttemptFn for DbAttempt<S, F>
 where
     S: Store + 'static,
-    F: MaybeSend + DbAttemptCallback<S, Value = T>,
+    F: MaybeSend + DbAttemptCallback<DbTxn<S>, Value = T>,
     T: Send + 'static,
 {
     fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
@@ -58,7 +58,7 @@ where
 impl<S, F, T> RetryAttemptFn for DbAttemptWithTxn<S, F>
 where
     S: Store + 'static,
-    F: MaybeSend + for<'t> FnMut(&'t LentTxn<S>) -> MaybeBoxFuture<'t, Result<T>>,
+    F: MaybeSend + DbAttemptCallback<LentTxn<S>, Value = T>,
     T: Send + 'static,
 {
     fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
@@ -92,7 +92,7 @@ where
     /// policy, and return what the attempt that committed returned.
     pub(crate) async fn transact_db<T, F>(self: &Arc<Self>, run: F) -> Result<T>
     where
-        F: MaybeSend + 'static + DbAttemptCallback<S, Value = T>,
+        F: MaybeSend + 'static + DbAttemptCallback<DbTxn<S>, Value = T>,
         T: Send + 'static,
     {
         let attempt = DbAttempt {
@@ -118,7 +118,7 @@ where
     /// gone, so the engine can commit the attempt it read and wrote in.
     pub(crate) async fn transact_db_with_txn<T, F>(self: &Arc<Self>, run: F) -> Result<T>
     where
-        F: MaybeSend + 'static + for<'t> FnMut(&'t LentTxn<S>) -> MaybeBoxFuture<'t, Result<T>>,
+        F: MaybeSend + 'static + DbAttemptCallback<LentTxn<S>, Value = T>,
         T: Send + 'static,
     {
         let attempt = DbAttemptWithTxn {
@@ -140,20 +140,17 @@ where
     }
 }
 
-pub(crate) trait DbAttemptCallback<S>:
-    for<'transaction> FnMut(&'transaction DbTxn<S>) -> MaybeBoxFuture<'transaction, Result<Self::Value>>
-where
-    S: Store + 'static,
+pub(crate) trait DbAttemptCallback<Transaction>:
+    for<'transaction> FnMut(&'transaction Transaction) -> MaybeBoxFuture<'transaction, Result<Self::Value>>
 {
     type Value: Send + 'static;
 }
 
-impl<Callback, S, Value> DbAttemptCallback<S> for Callback
+impl<Callback, Transaction, Value> DbAttemptCallback<Transaction> for Callback
 where
-    S: Store + 'static,
     Value: Send + 'static,
     Callback: for<'transaction> FnMut(
-            &'transaction DbTxn<S>,
+            &'transaction Transaction,
         ) -> MaybeBoxFuture<'transaction, Result<Value>>
         + ?Sized,
 {

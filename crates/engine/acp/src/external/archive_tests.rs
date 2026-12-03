@@ -150,7 +150,7 @@ fn gate() -> (Arc<Recording>, ExternalDocumentAcp<RegolithStore>) {
 /// Stage in one transaction what `stage` asks of its outbox, and commit.
 async fn in_transaction<F, Fut, T>(gate: &ExternalDocumentAcp<RegolithStore>, stage: F) -> Result<T>
 where
-    F: FnOnce(crate::outbox::TransactionOutbox) -> Fut,
+    F: super::StageOutbox<Fut>,
     Fut: std::future::Future<Output = Result<T>>,
 {
     let txn = gate.begin(false).await?;
@@ -211,7 +211,7 @@ fn a_deleted_documents_archive_denies_everyone_until_it_settles() {
         let (provider, gate) = gate();
         let owner = &did(OWNER);
         assert!(reads(&gate, Identity::Authenticated(did(READER))).await);
-        in_transaction(&gate, |outbox| async move {
+        in_transaction(&gate, |outbox: TransactionOutbox| async move {
             outbox.stage_archive(archive(owner)).await
         })
         .await
@@ -239,7 +239,7 @@ fn a_permitted_non_owners_delete_is_archived_as_the_owner_under_the_owners_autho
     workers::block_on(async {
         let (provider, gate) = gate();
         let writer = &did(WRITER);
-        in_transaction(&gate, |outbox| async move {
+        in_transaction(&gate, |outbox: TransactionOutbox| async move {
             outbox.stage_archive(archive(writer)).await
         })
         .await
@@ -278,7 +278,7 @@ fn a_non_owners_archive_waits_for_the_owners_authority_and_settles_once_it_is_ha
         let (provider, gate) = gate();
         provider.no_credential.store(true, Ordering::Relaxed);
         let writer = &did(WRITER);
-        let staged = in_transaction(&gate, |outbox| async move {
+        let staged = in_transaction(&gate, |outbox: TransactionOutbox| async move {
             outbox.stage_archive(archive(writer)).await
         })
         .await
@@ -329,7 +329,7 @@ fn a_non_owners_deletes_leave_the_owners_admission_untouched() {
         let limit = crate::outbox::MAX_UNSETTLED_OWED_CHANGES_PER_ACTOR;
         let objects: Vec<String> = (0..limit).map(|n| format!("bae-gone-{n}")).collect();
         for object in &objects {
-            in_transaction(&gate, |outbox| async move {
+            in_transaction(&gate, |outbox: TransactionOutbox| async move {
                 outbox
                     .stage_archive(StageArchive {
                         object,
@@ -348,11 +348,11 @@ fn a_non_owners_deletes_leave_the_owners_admission_untouched() {
         let owner = &did(OWNER);
         in_transaction(
             &gate,
-            |outbox| async move { outbox.stage(grant(owner)).await },
+            |outbox: TransactionOutbox| async move { outbox.stage(grant(owner)).await },
         )
         .await
         .expect("the writer's deletes count against nobody's admission");
-        in_transaction(&gate, |outbox| async move {
+        in_transaction(&gate, |outbox: TransactionOutbox| async move {
             outbox.stage_archive(archive(owner)).await
         })
         .await
@@ -370,7 +370,7 @@ fn a_node_full_of_parked_archives_still_admits_new_changes() {
         let limit = crate::outbox::MAX_UNSETTLED_OWED_CHANGES;
         for n in 0..limit {
             let object = &format!("bae-gone-{n}");
-            in_transaction(&gate, |outbox| async move {
+            in_transaction(&gate, |outbox: TransactionOutbox| async move {
                 outbox
                     .stage_archive(StageArchive {
                         object,
@@ -395,11 +395,11 @@ fn a_node_full_of_parked_archives_still_admits_new_changes() {
         let owner = &did(OWNER);
         in_transaction(
             &gate,
-            |outbox| async move { outbox.stage(grant(owner)).await },
+            |outbox: TransactionOutbox| async move { outbox.stage(grant(owner)).await },
         )
         .await
         .expect("the node's bound does not count the writer's archives");
-        in_transaction(&gate, |outbox| async move {
+        in_transaction(&gate, |outbox: TransactionOutbox| async move {
             outbox.stage_archive(archive(owner)).await
         })
         .await
@@ -415,7 +415,7 @@ fn a_transactions_deletes_leave_its_own_staging_bound_untouched() {
         let writer = &did(WRITER);
         let owner = &did(OWNER);
         let limit = crate::outbox::MAX_OWED_CHANGES_PER_TRANSACTION;
-        in_transaction(&gate, |outbox| async move {
+        in_transaction(&gate, |outbox: TransactionOutbox| async move {
             for n in 0..limit {
                 let object = &format!("bae-gone-{n}");
                 outbox
@@ -454,7 +454,7 @@ fn a_delete_is_refused_and_nothing_is_staged_while_the_owner_cannot_be_learned()
         provider.unreachable.store(true, Ordering::Relaxed);
         for deleter in [did(OWNER), did(WRITER)] {
             let deleter = &deleter;
-            let unknown = in_transaction(&gate, |outbox| async move {
+            let unknown = in_transaction(&gate, |outbox: TransactionOutbox| async move {
                 outbox.stage_archive(archive(deleter)).await
             })
             .await;
@@ -475,7 +475,7 @@ fn earlier_unsent_changes_go_with_the_delete_and_one_in_flight_is_kept() {
         let owner = &did(OWNER);
         let first = in_transaction(
             &gate,
-            |outbox| async move { outbox.stage(grant(owner)).await },
+            |outbox: TransactionOutbox| async move { outbox.stage(grant(owner)).await },
         )
         .await
         .unwrap();
@@ -497,11 +497,13 @@ fn earlier_unsent_changes_go_with_the_delete_and_one_in_flight_is_kept() {
             .unwrap());
         let mut second = grant(owner);
         second.subject = zanzibar::types::Subject::Wildcard;
-        let second = in_transaction(&gate, |outbox| async move { outbox.stage(second).await })
-            .await
-            .unwrap();
+        let second = in_transaction(&gate, |outbox: TransactionOutbox| async move {
+            outbox.stage(second).await
+        })
+        .await
+        .unwrap();
 
-        in_transaction(&gate, |outbox| async move {
+        in_transaction(&gate, |outbox: TransactionOutbox| async move {
             outbox.stage_archive(archive(owner)).await
         })
         .await
@@ -539,7 +541,7 @@ fn an_owners_archive_the_node_cannot_sign_yet_waits_for_authority_and_denies() {
         let (provider, gate) = gate();
         provider.no_credential.store(true, Ordering::Relaxed);
         let owner = &did(OWNER);
-        in_transaction(&gate, |outbox| async move {
+        in_transaction(&gate, |outbox: TransactionOutbox| async move {
             outbox.stage_archive(archive(owner)).await
         })
         .await
@@ -566,7 +568,7 @@ fn an_archive_named_by_a_transaction_is_scoped_to_it() {
         let txn_id = 7_u64;
         let mut archive = archive(owner);
         archive.txn = Some(txn_id);
-        in_transaction(&gate, |outbox| async move {
+        in_transaction(&gate, |outbox: TransactionOutbox| async move {
             outbox.stage_archive(archive).await
         })
         .await
@@ -661,7 +663,7 @@ fn a_registration_still_owed_grants_its_creator_nothing_once_the_document_is_del
         txn.commit().await.unwrap();
         assert!(reads(&gate, Identity::Authenticated(owner.clone())).await);
         let deleter = &owner;
-        in_transaction(&gate, |outbox| async move {
+        in_transaction(&gate, |outbox: TransactionOutbox| async move {
             outbox.stage_archive(archive(deleter)).await
         })
         .await
@@ -685,7 +687,7 @@ fn a_pass_for_one_actor_takes_a_bounded_number_of_its_objects() {
         let limit = MAX_SCOPED_PASS_OBJECTS;
         for n in 0..=limit {
             let object = &format!("bae-gone-{n}");
-            in_transaction(&gate, |outbox| async move {
+            in_transaction(&gate, |outbox: TransactionOutbox| async move {
                 outbox
                     .stage_archive(StageArchive {
                         object,

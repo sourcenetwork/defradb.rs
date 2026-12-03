@@ -1,3 +1,4 @@
+use crate::action_gate::ListActionsRead;
 use crate::actions::shared::ExpectedAction;
 use crate::clients::{CliRun, HttpRun};
 use crate::scenario::{Common, Failure, Op};
@@ -79,7 +80,7 @@ impl ListActions {
 
     fn list<F>(&self, state: &State, read: F) -> Result<Value, Failure>
     where
-        F: FnOnce() -> Result<Value, Failure>,
+        F: ListActionsRead,
     {
         let node = state.node(self.common.node())?;
         match &node.spec.action_gate {

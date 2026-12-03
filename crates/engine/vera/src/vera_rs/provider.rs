@@ -347,7 +347,7 @@ impl VeraRsProvider {
             sink: regolith::sync::OnceCell::new(),
             recovery: regolith::sync::OnceCell::new(),
             shared: std::sync::atomic::AtomicBool::new(false),
-            holds_key: Box::new(move |did| did == own || holds_registered_key(did)),
+            holds_key: Box::new(move |did: &str| did == own || holds_registered_key(did)),
         });
 
         let _light_client_observer = edge.spawn_service(edge::compat(run_light_client_observer(

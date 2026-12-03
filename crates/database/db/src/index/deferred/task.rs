@@ -17,6 +17,16 @@ use crate::database::DB;
 use crate::index::error::{Error, Result};
 use crate::index::vector::pending::{drain_vector_turn, VectorTurn};
 
+/// The page timer used to wait between deferred index sweeps.
+#[cfg(target_arch = "wasm32")]
+pub trait DeferredDrainSleep<F>: FnMut(std::time::Duration) -> F {}
+
+#[cfg(target_arch = "wasm32")]
+impl<Callback, F> DeferredDrainSleep<F> for Callback where
+    Callback: FnMut(std::time::Duration) -> F + ?Sized
+{
+}
+
 /// How many plans an index drains in one pass before the others get a turn.
 const TURN: usize = 4;
 
@@ -357,7 +367,7 @@ where
     #[cfg(target_arch = "wasm32")]
     pub async fn run_deferred_index_drain<T, F>(db: std::sync::Weak<Self>, mut sleep: T)
     where
-        T: FnMut(std::time::Duration) -> F,
+        T: DeferredDrainSleep<F>,
         F: Future<Output = ()>,
     {
         let Some((requests, every)) = db.upgrade().map(|db| {

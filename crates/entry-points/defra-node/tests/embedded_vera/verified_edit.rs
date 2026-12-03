@@ -118,7 +118,7 @@ async fn refused(node: &Node, (txn, response): (defra_core::TxnId, QueryResponse
 /// registration and registered on the chain with `user` as owner.
 async fn registered(on: &Deployed, user: &User, name: &str, nonce: u8) -> String {
     let Attempt { doc, txn, response } = on
-        .create(user, name, |doc| async move {
+        .create(user, name, |doc: String| async move {
             SignerCredential::RequestBound(
                 on.bound(user, &doc, PolicyAction::RegisterObject, nonce)
                     .await,

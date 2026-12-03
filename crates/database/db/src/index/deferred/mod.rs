@@ -22,3 +22,5 @@ pub(crate) use mode::kept_in_other_mode;
 pub(crate) use record::{decode_record, encode_record, Frame};
 pub use requests::DrainRequests;
 pub(crate) use requests::IndexRef;
+#[cfg(target_arch = "wasm32")]
+pub use task::DeferredDrainSleep;

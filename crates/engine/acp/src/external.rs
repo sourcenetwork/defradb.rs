@@ -68,6 +68,12 @@ mod transfer_order;
 mod transfer_tests;
 mod voided;
 
+#[cfg(test)]
+trait StageOutbox<Fut>: FnOnce(TransactionOutbox) -> Fut {}
+
+#[cfg(test)]
+impl<F, Fut> StageOutbox<Fut> for F where F: FnOnce(TransactionOutbox) -> Fut {}
+
 pub use drain::MAX_CHANGES_PER_REQUEST;
 pub use drainer::drain_owed_changes;
 pub use settle::{OwedScope, OwedSettlement, MAX_FAILED_SUBMISSIONS, MAX_SCOPED_PASS_OBJECTS};

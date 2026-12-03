@@ -72,6 +72,10 @@ pub(super) struct Attempt {
     pub(super) response: QueryResponse,
 }
 
+pub(super) trait CreateCredential<Fut>: FnOnce(String) -> Fut {}
+
+impl<C, Fut> CreateCredential<Fut> for C where C: FnOnce(String) -> Fut {}
+
 impl Deployed {
     pub(super) async fn start(chain_id: u64) -> Self {
         Self::start_serving(chain_id, true).await
@@ -174,7 +178,7 @@ impl Deployed {
     /// credential `credential` makes for the document it creates.
     pub(super) async fn create<C, F>(&self, user: &User, name: &str, credential: C) -> Attempt
     where
-        C: FnOnce(String) -> F,
+        C: CreateCredential<F>,
         F: std::future::Future<Output = SignerCredential>,
     {
         let schema = self.node.get_collection("Users").unwrap().unwrap();
@@ -419,7 +423,7 @@ fn a_verified_create_under_a_request_bound_delegation_registers_the_signer() {
         .await;
         // One bound to the request is not taken as a plain delegation.
         on.refused(
-            on.create(&user, "misfiled", |doc| {
+            on.create(&user, "misfiled", |doc: String| {
                 let (on, user) = (&on, &user);
                 async move {
                     SignerCredential::Delegation(
@@ -433,7 +437,7 @@ fn a_verified_create_under_a_request_bound_delegation_registers_the_signer() {
 
         let mut presented = String::new();
         let Attempt { doc, txn, response } = on
-            .create(&user, "bound", |doc| {
+            .create(&user, "bound", |doc: String| {
                 let presented = &mut presented;
                 let (on, user) = (&on, &user);
                 async move {
@@ -505,7 +509,7 @@ fn a_grant_staged_in_a_verified_transaction_lands_after_the_registration() {
         };
 
         let Attempt { doc, txn, response } = on
-            .create(&user, "shared", |doc| {
+            .create(&user, "shared", |doc: String| {
                 let (on, user) = (&on, &user);
                 async move {
                     SignerCredential::RequestBound(
@@ -591,7 +595,7 @@ fn owed_commands_take_fresh_delegations_bound_to_them() {
         let brief = Duration::from_secs(2);
 
         let Attempt { doc, txn, response } = on
-            .create(&user, "owed", |doc| {
+            .create(&user, "owed", |doc: String| {
                 let (on, user) = (&on, &user);
                 async move {
                     SignerCredential::RequestBound(
@@ -732,7 +736,7 @@ fn a_client_binds_its_delegation_to_the_audience_the_node_reports() {
             ..audience.clone()
         };
         on.refused(
-            on.create(&user, "elsewhere", |doc| {
+            on.create(&user, "elsewhere", |doc: String| {
                 let (on, user, elsewhere) = (&on, &user, &elsewhere);
                 async move {
                     SignerCredential::RequestBound(
@@ -753,7 +757,7 @@ fn a_client_binds_its_delegation_to_the_audience_the_node_reports() {
         .await;
 
         let Attempt { doc, txn, response } = on
-            .create(&user, "bound", |doc| {
+            .create(&user, "bound", |doc: String| {
                 let (on, user, audience) = (&on, &user, &audience);
                 async move {
                     SignerCredential::RequestBound(

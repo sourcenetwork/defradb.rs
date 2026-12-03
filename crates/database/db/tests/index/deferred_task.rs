@@ -26,10 +26,14 @@ fn collection_sdl(name: &str) -> String {
     )
 }
 
+pub(crate) trait PoolTestBody<Fut>: FnOnce() -> Fut + Send + 'static {}
+
+impl<Callback, Fut> PoolTestBody<Fut> for Callback where Callback: FnOnce() -> Fut + Send + 'static {}
+
 /// Runs a test body on the test pool, where a timer can wait.
 pub(crate) fn on_pool<F, Fut>(body: F)
 where
-    F: FnOnce() -> Fut + Send + 'static,
+    F: PoolTestBody<Fut>,
     Fut: Future<Output = ()> + 'static,
 {
     let done = workers::spawn(Some(crate::common::worker_io::pool()), "test", body).unwrap();
@@ -228,7 +232,9 @@ fn a_commit_is_drained_with_no_call_to_drain() {
 /// A log entry that is not a document short id fails every drain of its index.
 const POISON: &[u8] = &[1, 2, 3];
 
-async fn a_failing_index_does_not_hold_up(poisoned: fn(&Node) -> u32, healthy: fn(&Node) -> u32) {
+type SelectIndex = fn(&Node) -> u32;
+
+async fn a_failing_index_does_not_hold_up(poisoned: SelectIndex, healthy: SelectIndex) {
     let node = Node::open(NO_SWEEP).await;
     let id = node.create(1).await;
     node.owe_silently(poisoned(&node), POISON).await;

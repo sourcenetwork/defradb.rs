@@ -603,7 +603,7 @@ where
     ) -> Result<R, Unavailable>
     where
         R: MaybeSend + 'static,
-        L: FnOnce(T) -> LocalBoxFuture<'static, R> + MaybeSend + 'static,
+        L: FinishCallback<T, R> + MaybeSend + 'static,
     {
         let table = self.table(id);
         if !table.admits(id, key) {
@@ -645,7 +645,7 @@ where
     ) -> Result<R, Unavailable>
     where
         R: MaybeSend + 'static,
-        L: FnOnce(T) -> LocalBoxFuture<'static, Ending<T, R>> + MaybeSend + 'static,
+        L: FinishCallback<T, Ending<T, R>> + MaybeSend + 'static,
     {
         let shared = Arc::downgrade(&self.shared);
         let keeper = key.clone();

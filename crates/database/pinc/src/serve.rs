@@ -453,13 +453,17 @@ const RECORD_SETTLE_DEADLINE: std::time::Duration = std::time::Duration::from_se
 /// The longest pause between two record calls pinc refused as busy.
 const RECORD_RETRY_MAX: std::time::Duration = std::time::Duration::from_millis(100);
 
+pub(super) trait RecordAttempt<Fut>: FnMut() -> Fut {}
+
+impl<F, Fut> RecordAttempt<Fut> for F where F: FnMut() -> Fut {}
+
 /// Run `call` until pinc stops refusing it as busy, or until
 /// `RECORD_SETTLE_DEADLINE`. A node with hubs cannot sign or publish its
 /// record until its relay client has classified its reach and settled on a
 /// home relay; pinc asks the caller to try again shortly.
 pub(super) async fn once_settled<T, F, Fut>(mut call: F) -> pinc::Result<T>
 where
-    F: FnMut() -> Fut,
+    F: RecordAttempt<Fut>,
     Fut: std::future::Future<Output = pinc::Result<T>>,
 {
     let end = Instant::now() + RECORD_SETTLE_DEADLINE;

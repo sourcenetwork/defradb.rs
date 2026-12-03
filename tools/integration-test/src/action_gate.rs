@@ -14,6 +14,10 @@ use tempfile::TempDir;
 use crate::actions::shared::ExpectedAction;
 use crate::scenario::Failure;
 
+pub trait ListActionsRead: FnOnce() -> Result<Value, Failure> {}
+
+impl<F> ListActionsRead for F where F: FnOnce() -> Result<Value, Failure> {}
+
 const ENTER_LIMIT: Duration = Duration::from_secs(10);
 const HOLD_LIMIT: Duration = Duration::from_secs(30);
 
@@ -96,7 +100,7 @@ impl TestActionGate {
 
     pub fn list<F>(&self, read: F) -> Result<Value, Failure>
     where
-        F: FnOnce() -> Result<Value, Failure>,
+        F: ListActionsRead,
     {
         let Some(held) = self.active.load_clone() else {
             return read();

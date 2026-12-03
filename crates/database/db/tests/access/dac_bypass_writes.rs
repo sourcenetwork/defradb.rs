@@ -139,6 +139,13 @@ fn an_anonymous_write_gets_no_bypass_from_the_default_identity() {
     .unwrap();
 }
 
+trait BetweenPreparationAndWrite<Fut>: FnOnce() -> Fut {}
+
+impl<Callback, Fut> BetweenPreparationAndWrite<Fut> for Callback where
+    Callback: FnOnce() -> Fut + ?Sized
+{
+}
+
 /// Run `query` as `caller`, prepared before `between` runs and attempted
 /// after it, as the node's boundary does: each attempt that asks for an
 /// input gets it before the next. Returns what the write answered and the
@@ -150,7 +157,7 @@ async fn prepared_then<B, Fut>(
     between: B,
 ) -> (Value, Vec<PreparedInputKind>)
 where
-    B: FnOnce() -> Fut,
+    B: BetweenPreparationAndWrite<Fut>,
     Fut: std::future::Future<Output = ()>,
 {
     let runner = node.runner();
