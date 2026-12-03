@@ -6,6 +6,7 @@ mod document;
 mod embedding;
 mod encrypted_index;
 mod expect;
+mod graphql_get;
 mod hub;
 mod index;
 mod lens;
@@ -31,6 +32,7 @@ pub use dac::*;
 pub use document::*;
 pub use embedding::*;
 pub use encrypted_index::*;
+pub use graphql_get::GraphqlGet;
 pub use hub::{CliHub, HubSignal, StartCliHub, StopCliHub};
 pub use index::*;
 pub use lens::*;
@@ -198,6 +200,7 @@ client_actions! {
         ReadKeptStream,
         UnblockStreamHandlers,
         Await,
+        GraphqlGet,
         Benchmark,
         ClientSigningSession,
         Close,
