@@ -1,18 +1,10 @@
 name: Code shape
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-  merge_group:
-    branches: [main]
+  workflow_call:
 
 permissions:
   contents: read
-
-concurrency:
-  group: code-shape-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'tip' }}
-  cancel-in-progress: ${{ github.event_name != 'merge_group' && github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
