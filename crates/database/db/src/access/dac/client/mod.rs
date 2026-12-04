@@ -76,7 +76,7 @@ where
     pub fn caller_of_delegation(
         &self,
         token: &str,
-    ) -> Option<crate::Result<acp::AuthenticatedCaller>> {
+    ) -> Option<crate::Result<identity::auth::Caller>> {
         self.provider
             .caller_of_delegation(token)
             .map(|caller| caller.map_err(crate::Error::DocumentAcp))

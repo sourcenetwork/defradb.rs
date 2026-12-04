@@ -691,10 +691,7 @@ where
         self.provider.bearer_token_for(did)
     }
 
-    fn caller_of_delegation(
-        &self,
-        token: &str,
-    ) -> Option<crate::Result<crate::AuthenticatedCaller>> {
+    fn caller_of_delegation(&self, token: &str) -> Option<crate::Result<identity::auth::Caller>> {
         self.provider.caller_of_delegation(token)
     }
 

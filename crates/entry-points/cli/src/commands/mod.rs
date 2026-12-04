@@ -10,6 +10,7 @@ mod sdl;
 mod server_dump;
 pub mod start;
 mod storage;
+mod stored_identity;
 mod version;
 pub(crate) mod wizard;
 

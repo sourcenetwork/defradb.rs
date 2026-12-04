@@ -52,9 +52,6 @@ pub struct NewNode {
     pub network: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_identity_seed: Option<u64>,
-    /// The identity the query runner uses when a request carries none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_identity_seed: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub enable_signing: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -174,9 +171,10 @@ pub struct NewNode {
     pub commit_fault: bool,
     /// A Rust node whose embedder's write validator refuses the writes this
     /// describes. Access hooks need a transport, so it runs pinc even when
-    /// it is not networked.
+    /// it is not networked. Boxed to keep `Actions` within clippy's
+    /// `large_enum_variant` bound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub write_validator: Option<RefuseWrites>,
+    pub write_validator: Option<Box<RefuseWrites>>,
     /// A Rust node whose embedder's replication filter refuses the
     /// replicated documents this describes. Boxed to keep `Actions` within
     /// clippy's `large_enum_variant` bound.
@@ -228,7 +226,6 @@ impl Op for NewNode {
         probe.start_args = Vec::new();
         probe.commit_fault = false;
         probe.node_identity_seed = None;
-        probe.default_identity_seed = None;
         probe.enable_signing = false;
         probe.key_type = None;
         probe.with_identity = false;
@@ -273,13 +270,6 @@ impl Op for NewNode {
             return Err(Failure::unsupported(format!(
                 "{} arguments commitGate and commitTimeoutMs under {:?}: they need a Rust \
                  node's HTTP server in this process",
-                Self::name(),
-                state.client_type()
-            )));
-        }
-        if self.default_identity_seed.is_some() && state.client_type() == ClientType::GoHttp {
-            return Err(Failure::unsupported(format!(
-                "{} argument defaultIdentitySeed under {:?}",
                 Self::name(),
                 state.client_type()
             )));
@@ -366,7 +356,6 @@ impl Op for NewNode {
             accept_truncate: self.accept_truncate,
             expected_truncate_filters: self.expected_truncate_filters.clone(),
             node_identity,
-            default_identity: self.default_identity_seed,
             registered_identity,
             go_index: Some(go_index),
             signing,
@@ -390,7 +379,7 @@ impl Op for NewNode {
             own_process: self.own_process,
             fault,
             write_validator: self.write_validator.clone().map(|validator| {
-                Arc::new(validator) as Arc<dyn query::access_hooks::WriteValidator>
+                Arc::new(*validator) as Arc<dyn query::access_hooks::WriteValidator>
             }),
             replication_filter: self.replication_filter.clone().map(|filter| {
                 Arc::new(*filter) as Arc<dyn db::replication_filter::ReplicationFilter>

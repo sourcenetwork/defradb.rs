@@ -18,9 +18,10 @@ use axum::{
 };
 
 use defra_core::RequestContext;
+use identity::auth::Authenticated;
 
 use crate::handlers::txn_header::txn_id_from_headers;
-use crate::identity_extractor::{caller_from_headers, ExtractIdentity, MiddlewareIdentity};
+use crate::identity_extractor::{authenticate_headers, ExtractIdentity, MiddlewareIdentity};
 use crate::nac_guard::require_permissions;
 use crate::route_permissions::{self, route_permission, RoutePermission};
 use crate::router::{AppState, NodePermission};
@@ -72,20 +73,24 @@ pub async fn auth_middleware(
     let is_exempt = matches!(permission, RoutePermission::Exempt);
     let reads_collection_first = route_permissions::reads_collection_first(path, &method);
 
-    // Parse the caller's identity once. The same value is reused below both to
+    // Authenticate the caller once. The same value is reused below both to
     // pre-populate the handler extension and to bind the request-scoped NAC
     // context, so the JWT is verified only once per request.
-    let caller = match permission {
-        RoutePermission::Exempt => None,
+    let authenticated = match permission {
+        RoutePermission::Exempt => Authenticated::default(),
         RoutePermission::IdentityOnly | RoutePermission::Dynamic | RoutePermission::Required(_) => {
-            match caller_from_headers(request.headers(), state.document_acp()) {
-                Ok(did) => did,
+            match authenticate_headers(
+                request.headers(),
+                &state.origin_audiences,
+                state.document_acp(),
+            ) {
+                Ok(authenticated) => authenticated,
                 Err(err) => return err.into_response(),
             }
         }
     };
 
-    let (acting_did, context) = bind_caller(&mut request, caller, !is_exempt);
+    let (acting_did, context) = bind_caller(&mut request, authenticated, !is_exempt);
     let execution = async move {
         let identity = ExtractIdentity::from_did(acting_did);
         // `get-collection` first on the collection handler routes, then the
@@ -111,35 +116,19 @@ pub async fn auth_middleware(
 
 fn bind_caller(
     request: &mut Request,
-    caller: Option<acp::AuthenticatedCaller>,
+    authenticated: Authenticated,
     publish_identity: bool,
 ) -> (Option<identity::Did>, RequestContext) {
-    let expiration = caller.as_ref().map(|caller| caller.expires_at);
-    let acting_did = caller.map(|caller| caller.did);
+    let acting_did = authenticated.caller.map(|caller| caller.did);
     if publish_identity {
         request
             .extensions_mut()
             .insert(MiddlewareIdentity(acting_did.clone()));
     }
-    let scoped = acting_did.as_ref().map(ToString::to_string);
-    let bearer = acting_did.as_ref().and_then(|_| {
-        request
-            .headers()
-            .get(axum::http::header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| {
-                value
-                    .strip_prefix("Bearer ")
-                    .or_else(|| value.strip_prefix("bearer "))
-            })
-            .map(|token| token.trim().to_owned())
-    });
-    let origin = origin_from_headers(request.headers());
-    let context = RequestContext::default()
-        .with_identity(scoped.clone())
-        .with_bearer(scoped, bearer)
-        .with_authorization_expiration(expiration)
-        .with_origin(origin);
+    // The verified caller's context, named by the client's origin header.
+    let context = authenticated
+        .context
+        .with_origin(origin_from_headers(request.headers()));
     request.extensions_mut().insert(context.clone());
     (acting_did, context)
 }
@@ -152,10 +141,14 @@ pub async fn authenticate_application(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let caller = match caller_from_headers(request.headers(), state.document_acp()) {
-        Ok(caller) => caller,
+    let authenticated = match authenticate_headers(
+        request.headers(),
+        &state.origin_audiences,
+        state.document_acp(),
+    ) {
+        Ok(authenticated) => authenticated,
         Err(error) => return error.into_response(),
     };
-    let (_, context) = bind_caller(&mut request, caller, true);
+    let (_, context) = bind_caller(&mut request, authenticated, true);
     context.mirror(next.run(request)).await
 }

@@ -455,6 +455,7 @@ impl Server {
         }
         builder = builder.with_dev_mode(self.dev_mode);
         builder = builder.with_query_limits(self.config.query_limits);
+        builder = builder.with_allowed_origins(&self.config.allowed_origins);
         builder.build()
     }
 

@@ -129,6 +129,7 @@ registry! {
     GetCollections => [v("collection.listFiltered").all(&["filtered"]).implied(&[("filtered", "true")]), v("collection.list")],
     GetNACStatus => [v("nac.status")],
     GetNodeIdentity => [v("node.getIdentity")],
+    HttpAuth => [v("http.auth")],
     ImportBackup => [v("backup.import")],
     ListActions => [v("action.awaitList").all(&["eventually"]).implied(&[("eventually", "{}")]), v("action.listAfterEventAsync").all(&["expectedAction"]), v("action.events.start").all(&["listen"]).implied(&[("listen", "true")]), v("action.list")],
     ListAllEncryptedIndexes => [v("encryptedIndex.listAll")],
