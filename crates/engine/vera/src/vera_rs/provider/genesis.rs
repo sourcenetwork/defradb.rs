@@ -7,8 +7,6 @@
 //! trusted consensus key, the trust every other read has: the node's answer
 //! alone is never taken.
 
-use std::time::{Duration, Instant};
-
 use acp_light_client::ProofClient;
 use vera_domain::{ConsensusPublicKey, LightBlock};
 
@@ -23,18 +21,17 @@ pub enum GenesisSource {
     /// Given by the deployment's operators, as its consensus key is: the
     /// configuration of a node that reaches a Vera node over the network.
     Configured([u8; 32]),
-    /// Read from the first block of the node this process hosts, checked
-    /// against the consensus key: the node is the host's own, which created
-    /// the deployment.
-    Hosted,
+    /// Read by the node this process hosts from its own genesis record
+    /// (vera.rs `EmbeddedNode::genesis_id`): the node is the host's own,
+    /// which created or adopted the deployment. Unlike the parent of the
+    /// first block, it is there from the start and after history retention
+    /// pruned that block.
+    Hosted([u8; 32]),
     /// None. The light client refuses every term above 0, so after any
     /// switch of the deployment's active device every verified read fails
     /// until a genesis identifier is configured.
     Unnamed,
 }
-
-/// How long a hosted node's first block is asked for between attempts.
-const FIRST_BLOCK_RETRY: Duration = Duration::from_millis(200);
 
 /// The genesis identity of the deployment `trusted` is the consensus key of,
 /// read through `proofs`. Runs inside `edge::compat`.
@@ -47,23 +44,6 @@ pub(super) async fn read(
         .await
         .map_err(|e| ProviderError::Query(format!("first block: {e}")))?;
     genesis_of(&first, trusted)
-}
-
-/// [`read`], asked again until `patience` has passed: a hosted node that
-/// has just started finalizes its first block within its heartbeat.
-pub(super) async fn read_within(
-    proofs: &ProofClient,
-    trusted: &ConsensusPublicKey,
-    patience: Duration,
-) -> Result<[u8; 32], ProviderError> {
-    let started = Instant::now();
-    loop {
-        match read(proofs, trusted).await {
-            Ok(genesis) => return Ok(genesis),
-            Err(error) if started.elapsed() >= patience => return Err(error),
-            Err(_) => nuclei::time::sleep(FIRST_BLOCK_RETRY).await,
-        }
-    }
 }
 
 /// The parent of `first`, once `first` is shown to be the deployment's

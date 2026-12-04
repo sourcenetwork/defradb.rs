@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use super::{migrated, seed_owed_at, Node};
 
-/// The smallest plan a drain takes (`PlanSize::SMALLEST`).
+/// The smallest plan a drain takes (`PageSize::SMALLEST`).
 const SMALLEST: usize = 256;
 
 impl Node {

@@ -2,9 +2,11 @@
 //!
 //! Converts Select operations into executable plan trees.
 
+mod chunk_scope;
 mod cursor;
 mod filter_prep;
 mod groupby;
+mod grouped_similarity;
 mod index_methods;
 mod ordering_only;
 mod scan_setup;
@@ -77,11 +79,13 @@ pub struct Planner {
     pub(super) collections_by_id: RapidHashMap<String, Arc<CollectionVersion>>,
     /// Optional fetcher for ScanNodes to load data on-demand
     pub(super) fetcher: Option<Arc<dyn DocFetcher>>,
+    /// Cut hashes shared by the query runners of this node.
+    pub(super) chunk_cuts: Option<Arc<crate::plan::ChunkCutCache>>,
     /// Optional lens transform store for view queries with transforms
     pub(crate) lens_store: Option<Arc<dyn lens::TransformStore>>,
     /// Optional ACP for permission filtering in plans
     acp: Option<Arc<dyn DocumentACP>>,
-    acp_registration_projection: Option<Arc<crate::txn::AcpRegistrationProjection>>,
+    pub(super) acp_registration_projection: Option<Arc<crate::txn::AcpRegistrationProjection>>,
     /// Identity for ACP permission checks
     identity_did: Option<Did>,
     /// The request's DAC bypass (`RequestContext::dac_bypass`); that of
@@ -92,7 +96,7 @@ pub struct Planner {
     /// `with_strict_access` sets it
     strict_access: bool,
     /// App read validator, applied after ACP
-    retry_inputs: Option<crate::prepared::PreparedInputMemo>,
+    pub(super) retry_inputs: Option<crate::prepared::PreparedInputMemo>,
     read_validator: Option<Arc<dyn crate::access_hooks::ReadValidator>>,
     /// Pre-computed FTS scores: output_name → (doc_id → score)
     pub(crate) fts_scores: RapidHashMap<String, RapidHashMap<String, f64>>,
@@ -134,6 +138,7 @@ impl Planner {
             collections,
             collections_by_id,
             fetcher: None,
+            chunk_cuts: None,
             lens_store: None,
             acp: None,
             acp_registration_projection: None,
@@ -154,6 +159,11 @@ impl Planner {
     /// from the fetcher if no docs are pre-loaded.
     pub fn with_fetcher(mut self, fetcher: Arc<dyn DocFetcher>) -> Self {
         self.fetcher = Some(fetcher);
+        self
+    }
+
+    pub(crate) fn with_chunk_cut_cache(mut self, cuts: Arc<crate::plan::ChunkCutCache>) -> Self {
+        self.chunk_cuts = Some(cuts);
         self
     }
 
@@ -235,7 +245,7 @@ impl Planner {
             .is_some_and(|validator| validator.governs(collection))
     }
 
-    fn acp_read(&self, collection: &CollectionVersion) -> Option<crate::plan::AcpRead> {
+    pub(super) fn acp_read(&self, collection: &CollectionVersion) -> Option<crate::plan::AcpRead> {
         match (&self.acp, &collection.policy) {
             (Some(acp), Some(policy)) => Some(crate::plan::AcpRead {
                 acp: acp.clone(),
@@ -244,12 +254,14 @@ impl Planner {
                 strict: self.strict_access,
                 policy_id: policy.id.clone(),
                 resource_name: policy.resource_name.clone(),
+                collection_id: collection.collection_id.clone(),
+                is_branchable: collection.is_branchable,
             }),
             _ => None,
         }
     }
 
-    fn app_read(
+    pub(super) fn app_read(
         &self,
         collection: &CollectionVersion,
     ) -> Option<crate::access_hooks::AppReadCheck> {
@@ -268,28 +280,8 @@ impl Planner {
         plan: Box<dyn PlanNode>,
         collection: &CollectionVersion,
     ) -> Box<dyn PlanNode> {
-        if let Some(source) = &collection.chunk_of {
-            let parent = self.get_collection(&source.collection);
-            let gate = crate::plan::ChunkGate::new(
-                self.fetcher.clone(),
-                collection,
-                parent.as_deref(),
-                parent
-                    .as_deref()
-                    .and_then(|parent| self.acp_read(parent))
-                    .map(|read| {
-                        crate::plan::AcpReadCheck::from_read(
-                            read,
-                            self.acp_registration_projection.clone(),
-                            self.retry_inputs.clone(),
-                        )
-                    }),
-                parent.as_deref().and_then(|parent| self.app_read(parent)),
-            );
-            return Box::new(
-                PermissionFilterNode::inherited(plan, gate)
-                    .with_app_check(self.app_read(collection)),
-            );
+        if let Some(check) = self.chunk_read_check(collection) {
+            return Box::new(PermissionFilterNode::inherited(plan, check));
         }
         let acp = self.acp_read(collection);
         let app = self.app_read(collection);
@@ -347,6 +339,10 @@ impl Planner {
             return self.build_view_plan(select, &collection, query_source);
         }
 
+        if let Some(plan) = self.plan_grouped_similarity(select, &collection)? {
+            return Ok(plan);
+        }
+
         // Build scan setup: mappings, join flags, ordering-only fields
         let scan_setup = self.build_scan_setup(select, &collection)?;
         let mut scan_mapping = scan_setup.scan_mapping;
@@ -375,6 +371,7 @@ impl Planner {
         let filter_parts = self.prepare_filter(select, &collection, &computed_field_names)?;
         let scalar_filter = filter_parts.scalar_filter;
         let relation_filter = filter_parts.relation_filter;
+        let filter_for_relation_paths = filter_parts.filter_for_relation_paths;
         let filter_for_plan = filter_parts.filter_for_plan;
         let is_complex_filter = filter_parts.is_complex_filter;
 
@@ -394,16 +391,20 @@ impl Planner {
             || is_complex_filter
             || select.group_by.is_some()
             // prepare_filter removes computed aliases before classifying the filter.
-            || select.filter.as_ref().is_some_and(|filter| filter.has_alias_filter())
+            || select.filter.as_ref().is_some_and(|filter| filter.waits_for_scores())
             || (self.acp.is_some() && collection.policy.is_some())
-            || collection.chunk_of.is_some()
-            || self.app_gates_reads(&collection);
+            // A passage search checks every chunk in its scan, so read rules drop none above it.
+            || (collection.chunk_of.is_none() && self.app_gates_reads(&collection))
+            || (collection.chunk_of.is_some() && select.doc_ids.is_some())
+            // The route reads chunks before their own app check could hide them.
+            || self.chunks_gate_reads(&collection);
 
         let mut warnings: Vec<GqlWarning> = Vec::new();
 
         let sim_query = vector_routing::similarity_query(select);
+        let route_indexes = self.similarity_route_indexes(select, &collection);
         let warning_field =
-            vector_routing::first_indexed_similarity(&sim_query.similarities, &collection.indexes);
+            vector_routing::first_indexed_similarity(&sim_query.similarities, &route_indexes);
 
         let vector_route = if let Some(ref fetcher) = self.fetcher {
             let filter_has_conditions = select
@@ -425,7 +426,7 @@ impl Planner {
                 }
                 None
             } else {
-                match vector_routing::route(&sim_query, &collection.indexes) {
+                match vector_routing::route(&sim_query, &route_indexes) {
                     Ok(route) => Some(route),
                     Err(reason) => {
                         debug!(
@@ -486,8 +487,20 @@ impl Planner {
         // - Complex filters (_and/_or with mixed scalar+relation): Apply whole filter after join
         // - Multi-level relation filters: Apply after all joins (like complex filters)
 
+        let (chunk_scan, passage_scan) = match &vector_route {
+            Some(route) => (
+                self.chunk_route_scan(route, select, &collection, &scan_mapping)?,
+                self.passage_route_scan(route, select, &collection, &scan_mapping)?,
+            ),
+            None => (None, None),
+        };
+        let routes_chunks = chunk_scan.is_some();
+        let routes_passages = passage_scan.is_some();
+
         // 1. Choose between IndexScanNode and ScanNode based on index availability
-        let mut plan: Box<dyn PlanNode> = if let Some(ref params) = index_scan {
+        let mut plan: Box<dyn PlanNode> = if let Some(scan) = chunk_scan.or(passage_scan) {
+            scan
+        } else if let Some(ref params) = index_scan {
             let mut index_scan_node =
                 IndexScanNode::new((*collection).clone(), scan_mapping.clone(), params.clone())
                     .with_show_deleted(select.show_deleted);
@@ -500,9 +513,8 @@ impl Planner {
             // so remaining conditions are applied as post-filtering on the fetched documents.
             // Strip _alias for complex filters (same reason as ScanNode below).
             if let Some(ref filter) = scalar_filter {
-                if is_complex_filter && filter.has_alias_filter() {
-                    let (non_alias, _alias) = filter.split_alias();
-                    if let Some(f) = non_alias {
+                if is_complex_filter && filter.waits_for_scores() {
+                    if let Some(f) = filter.split_for_scores().0 {
                         index_scan_node = index_scan_node
                             .with_explain_filter(f.clone())
                             .with_residual_filter(f);
@@ -523,6 +535,8 @@ impl Planner {
             }
             if let Some(route) = vector_route {
                 scan = scan.with_vector_route(route);
+            } else if let Some(index) = self.chunk_source_index(select, &collection) {
+                scan = scan.with_chunk_source_index(index);
             }
             // Keep separately supplied document IDs out of the scan filter.
             if let Some(ref doc_ids) = select.doc_ids {
@@ -534,9 +548,8 @@ impl Planner {
             // the relation index. The full filter (including _alias) is applied after
             // joins at the complex filter SelectNode.
             if let Some(ref filter) = scalar_filter {
-                if is_complex_filter && filter.has_alias_filter() {
-                    let (non_alias, _alias) = filter.split_alias();
-                    if let Some(f) = non_alias {
+                if is_complex_filter && filter.waits_for_scores() {
+                    if let Some(f) = filter.split_for_scores().0 {
                         scan = scan.with_filter(f);
                     }
                 } else {
@@ -591,7 +604,7 @@ impl Planner {
         // already handles it via apply_multi_level_sub_joins.
         // Example: Book(filter: {author: {published: {rating: {_eq: 4.9}}}}) { name }
         // (no author selection, so we need to add the full join chain here)
-        if let Some(ref filter) = filter_for_plan {
+        if let Some(ref filter) = filter_for_relation_paths {
             // Get relation names from selection
             let selected_relation_names: Vec<&str> = select
                 .fields
@@ -605,25 +618,21 @@ impl Planner {
                 })
                 .collect();
 
-            let multi_level_paths = self.relation_filter_paths(filter, &collection);
-            for path in multi_level_paths {
-                // Only handle paths where the first relation is NOT in the selection set
-                if let Some(first_relation) = path.first() {
-                    if selected_relation_names.contains(&first_relation.as_str()) {
-                        // This path is handled by apply_joins via apply_multi_level_sub_joins
-                        continue;
-                    }
-                    let (new_plan, new_mapping) = self.apply_multi_level_filter_joins(
-                        plan,
-                        &path,
-                        &collection,
-                        filter,
-                        scan_mapping.clone(),
-                    )?;
-                    plan = new_plan;
-                    scan_mapping = new_mapping;
-                }
-            }
+            let paths = self.relation_filter_paths(filter, &collection);
+            let unselected_paths: Vec<_> = paths
+                .iter()
+                .map(Vec::as_slice)
+                .filter(|path| {
+                    path.first()
+                        .is_some_and(|name| !selected_relation_names.contains(&name.as_str()))
+                })
+                .collect();
+            (plan, scan_mapping) = self.apply_multi_level_filter_joins(
+                plan,
+                &unselected_paths,
+                &collection,
+                scan_mapping,
+            )?;
         }
 
         // 3c. Apply joins for single-level relation fields referenced in filter but NOT in selection set.
@@ -650,8 +659,7 @@ impl Planner {
                 .collect();
 
             // Get relation names that are already handled as part of multi-level paths
-            let multi_level_first_relations: Vec<String> = select
-                .filter
+            let multi_level_first_relations: Vec<String> = filter_for_relation_paths
                 .as_ref()
                 .map(|f| {
                     self.relation_filter_paths(f, &collection)
@@ -727,11 +735,10 @@ impl Planner {
         // that must be evaluated together on the merged document.
         if is_complex_filter {
             if let Some(ref filter) = select.filter {
-                // For grouped queries, strip _alias from pre-aggregation filter
                 let pre_agg_filter = if select.group_by.is_some() {
                     filter.split_alias().0
                 } else {
-                    Some(filter.clone())
+                    filter.split_for_scores().0
                 };
                 if let Some(f) = pre_agg_filter {
                     let mut select_node =
@@ -744,11 +751,7 @@ impl Planner {
             }
         }
 
-        // 4c. Add SimilarityNodes for _similarity fields.
-        // These score each document before filters/ordering can reference the result.
-        plan = self.add_similarity_nodes(plan, select, &scan_mapping, &collection.indexes)?;
-
-        // 4c2. Add BM25Nodes for BM25 full-text search fields.
+        // 4c. Add BM25Nodes for BM25 full-text search fields.
         plan = self.add_bm25_nodes(
             plan,
             select,
@@ -756,43 +759,16 @@ impl Planner {
             &[select.field.output_name().to_string()],
         )?;
 
-        // 4d. Apply deferred _alias filter for similarity results (non-grouped queries only).
-        // Only apply alias conditions that do NOT reference aggregate fields.
-        // Aggregate alias conditions (e.g., _alias: {publishedCount: {_gt: 0}}) must wait
-        // until after aggregate nodes compute their values (handled by compute_relation_aggregates).
-        if select.group_by.is_none() {
-            if let Some(ref filter) = select.filter {
-                let (_non_alias, alias_filter) = filter.split_alias();
-                if let Some(alias_f) = alias_filter {
-                    // Build a list of aggregate-only output names (not similarity).
-                    // Similarity alias conditions CAN be applied here (after SimilarityNode),
-                    // but aggregate alias conditions must be deferred.
-                    let aggregate_only_names: Vec<&str> = select
-                        .fields
-                        .iter()
-                        .filter_map(|f| {
-                            if let Requestable::Aggregate(agg) = f {
-                                Some(agg.output_name())
-                            } else {
-                                None
-                            }
-                        })
-                        .collect();
-                    let (stripped_alias, _) =
-                        alias_f.strip_aggregate_alias_conditions(&aggregate_only_names);
-                    // Only apply alias filter if there are non-aggregate alias conditions remaining
-                    if !stripped_alias.conditions().is_empty() {
-                        plan = Box::new(
-                            SelectNode::new(plan, scan_mapping.clone()).with_filter(stripped_alias),
-                        );
-                    }
-                }
-            }
+        // Check access before scoring, so a hidden document is never scored, then
+        // apply the alias filter on the scores. Before GroupBy/Aggregates/OrderBy/Limit.
+        if !routes_passages {
+            plan = self.maybe_wrap_with_acp_filter(plan, &collection);
         }
-
-        // Insert ACP permission filter for the root collection (if ACP-protected).
-        // Position: after Select/joins/similarity but before GroupBy/Aggregates/OrderBy/Limit.
-        plan = self.maybe_wrap_with_acp_filter(plan, &collection);
+        plan = self.add_similarity_nodes(plan, select, &scan_mapping, &collection)?;
+        if !routes_chunks {
+            plan = self.add_chunk_similarity_nodes(plan, select, &scan_mapping, &collection)?;
+        }
+        plan = Self::apply_similarity_alias_filter(plan, select, &scan_mapping);
 
         let ordered_prefix = if select.group_by.is_none()
             && select
@@ -842,6 +818,41 @@ impl Planner {
             aggregate_internal_keys,
             warnings,
         })
+    }
+
+    /// Applies the deferred `_alias` filter on similarity results (non-grouped queries only).
+    fn apply_similarity_alias_filter(
+        mut plan: Box<dyn PlanNode>,
+        select: &Select,
+        scan_mapping: &crate::document::DocumentMapping,
+    ) -> Box<dyn PlanNode> {
+        // Aggregate alias conditions wait for the aggregate nodes.
+        if select.group_by.is_none() {
+            if let Some(ref filter) = select.filter {
+                let (_row, alias_filter) = filter.split_for_scores();
+                if let Some(alias_f) = alias_filter {
+                    let aggregate_only_names: Vec<&str> = select
+                        .fields
+                        .iter()
+                        .filter_map(|f| {
+                            if let Requestable::Aggregate(agg) = f {
+                                Some(agg.output_name())
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    let (stripped_alias, _) =
+                        alias_f.strip_aggregate_alias_conditions(&aggregate_only_names);
+                    if !stripped_alias.conditions().is_empty() {
+                        plan = Box::new(
+                            SelectNode::new(plan, scan_mapping.clone()).with_filter(stripped_alias),
+                        );
+                    }
+                }
+            }
+        }
+        plan
     }
 
     /// Get a collection schema by name.

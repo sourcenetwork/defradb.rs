@@ -201,9 +201,18 @@ impl Planner {
             None
         };
 
-        let child_filter_for_index = match (&nested_select.filter, parent_rel_for_index) {
+        let (nested_scan_filter, filter_needs_secondary_id) = match &nested_select.filter {
+            Some(filter) => {
+                let stripped = filter.without_secondary_relation_ids(&target_collection);
+                let needs_id = stripped.nested
+                    || stripped.filter.conditions().len() != filter.conditions().len();
+                (Some(stripped.filter), needs_id)
+            }
+            None => (None, false),
+        };
+        let child_filter_for_index = match (nested_scan_filter, parent_rel_for_index) {
             (Some(child_f), Some(parent_rf)) => Some(child_f.and(parent_rf.clone())),
-            (Some(child_f), None) => Some(child_f.clone()),
+            (Some(child_f), None) => Some(child_f),
             (None, Some(parent_rf)) => Some(parent_rf.clone()),
             (None, None) => None,
         };
@@ -247,6 +256,7 @@ impl Planner {
                         | Requestable::FullTextSearch(_)
                 )
             })
+            && !filter_needs_secondary_id
             && !nested_select
                 .filter
                 .as_ref()

@@ -71,29 +71,25 @@ impl Planner {
                 continue; // Only handle secondary relations
             }
 
-            let already_joined = synthetic_order_relations.contains(relation_name)
-                || select
-                    .fields
+            let selected_join_owns_id = select.fields.iter().any(|field| {
+                matches!(field, Requestable::Select(select)
+                    if select.field.name == relation_name
+                        && select.filter.is_none()
+                        && select.doc_ids.is_none())
+            });
+            let already_joined =
+                synthetic_order_relations.contains(relation_name) || selected_join_owns_id;
+            let filtered_join_owns_id = select.filter.as_ref().is_some_and(|filter| {
+                filter
+                    .referenced_fields()
                     .iter()
-                    .any(|f| matches!(f, Requestable::Select(s) if s.field.name == relation_name));
+                    .any(|field| field == relation_name)
+            });
 
-            let filter_conditions = select
-                .filter
-                .as_ref()
-                .and_then(|filter| filter.conditions().get(field_name.as_str()));
-
-            if already_joined {
-                // The selection or order join owns this relation and fills its ID.
-                // A second join would discard the fields that join selected.
-                continue;
-            }
-
-            // The relation itself may have been joined for an object filter even
-            // when only its ID is filtered on.
-            if select.fields.iter().all(|requestable| {
-                !matches!(requestable, Requestable::Field(field) if field.name == *field_name)
-            }) && filter_conditions.is_none()
-            {
+            if already_joined || filtered_join_owns_id {
+                // An unfiltered selection or order join owns this relation and
+                // fills its ID. A relation-object filter owns it too: the
+                // filter sub-join fills the ID while evaluating that object.
                 continue;
             }
 
@@ -149,7 +145,8 @@ impl Planner {
             if let Some(ref fetcher) = self.fetcher {
                 child_scan = child_scan.with_fetcher(fetcher.clone());
             }
-            let child_plan: Box<dyn PlanNode> = Box::new(child_scan);
+            let child_plan =
+                self.maybe_wrap_with_acp_filter(Box::new(child_scan), &target_collection);
 
             // Get child relation field index
             let child_relation_index = target_relation_field

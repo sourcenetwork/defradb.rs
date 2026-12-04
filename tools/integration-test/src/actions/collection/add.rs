@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::client_type::network_edge;
 use crate::clients::{CliRun, HttpRun};
 use crate::scenario::{Common, Failure, Op, Text};
 use crate::test_case::State;
@@ -24,10 +25,17 @@ pub struct AddCollection {
     /// The stable code the refusal must carry; only a Rust node sends one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_error_code: Option<String>,
+    /// The status a refusal answers with over HTTP, checked under `RustHttp`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_http_status: Option<u16>,
     /// Index every field once the SDL's captures are resolved, for the
     /// secondary-index multiplier.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub index_every_field: bool,
+    /// Keep a collection that exists with the same definition, a Rust-only
+    /// option.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub if_missing: bool,
     #[serde(flatten)]
     pub common: Common,
 }
@@ -64,10 +72,17 @@ impl Op for AddCollection {
         let identity = self.common.client_identity(Self::name())?;
         let (node, scope) = (
             state.node_on(self.common.node())?,
-            state.scope_as(self.txn, identity),
+            state.scope_as_on(self.common.node(), self.txn, identity),
         );
+        let sdl = self.sdl.as_str();
         state
-            .block_on(async { scope.on(&node).add_collection(self.sdl.as_str()).await })
+            .block_on(async {
+                let scope = scope.on(&node);
+                match self.if_missing {
+                    true => scope.add_collection_if_missing(sdl).await,
+                    false => scope.add_collection(sdl).await,
+                }
+            })
             .map(|collections| json!({ "collections": collections }))
             .map_err(|e| Failure::operation(e.to_string()).with_code(e.code()))
     }
@@ -85,9 +100,55 @@ impl AddCollection {
         Ok(json!({ "collections": collections }))
     }
 
-    /// Fails on the Rust-only directives a Go node does not know.
+    /// The refusal of an add posted straight to the HTTP API, after its status
+    /// is checked: the client reports a refusal without one.
+    fn refused_with(&self, state: &State, expected: u16) -> Result<Value, Failure> {
+        self.common.plain(Self::name())?;
+        let query = if self.if_missing {
+            "?if-missing=true"
+        } else {
+            ""
+        };
+        let url = format!(
+            "{}/api/v0/collections{query}",
+            state.url_on(self.common.node())?
+        );
+        let (sdl, txn) = (self.sdl.as_str().to_owned(), state.txn_id(self.txn));
+        let (status, body) = state
+            .block_on(network_edge().spawn(async move {
+                let mut request = net::http::Client::new(network_edge())
+                    .post(url)
+                    .header("Content-Type", "text/plain");
+                if let Some(txn) = txn {
+                    request = request.header("x-defradb-tx", txn);
+                }
+                let response = request.body(sdl).send().await?;
+                let status = response.status().as_u16();
+                Ok::<_, net::http::Error>((status, response.text().await?))
+            }))
+            .map_err(|error| Failure::operation(error.to_string()))?
+            .map_err(|error| Failure::operation(error.to_string()))?;
+        // Without the text, so a wrong status never matches the expected error.
+        if status != expected {
+            return Err(Failure::operation(format!(
+                "the add answered {status}, not {expected}"
+            )));
+        }
+        let body: Value = serde_json::from_str(&body)
+            .map_err(|error| Failure::operation(format!("bad refusal {body:?}: {error}")))?;
+        let message = body["error"].as_str().unwrap_or_default().to_owned();
+        Err(Failure::operation(message).with_code(body["code"].as_str()))
+    }
+
+    /// Fails on the Rust-only directives and options a Go node does not know.
     fn check_go(&self, state: &State) -> Result<(), Failure> {
         let go = state.node(self.common.node())?.is_go();
+        if go && self.if_missing {
+            return Err(Failure::unsupported(format!(
+                "{} argument ifMissing on a Go node",
+                Self::name()
+            )));
+        }
         match go && self.sdl.as_str().contains("@chunk") {
             true => Err(Failure::unsupported(format!(
                 "{} directive @chunk on a Go node",
@@ -111,11 +172,18 @@ impl HttpRun for AddCollection {
         crate::scenario::execute_with(self, state, |action, state| {
             let identity = action.common.client_identity(Self::name())?;
             action.check_go(state)?;
+            if let Some(expected) = action.expected_http_status {
+                return action.refused_with(state, expected);
+            }
             let sdl = action.sdl.as_str().to_owned();
             let txn = state.txn_id(action.txn);
+            let if_missing = action.if_missing;
             state
                 .http_as(action.common.node(), identity, |client| async move {
-                    client.schema_add(&sdl, txn.as_deref()).await
+                    match if_missing {
+                        true => client.schema_add_if_missing(&sdl, txn.as_deref()).await,
+                        false => client.schema_add(&sdl, txn.as_deref()).await,
+                    }
                 })?
                 .map_err(|e| Failure::operation(e.to_string()).with_code(e.code()))
                 .and_then(|output| action.printed(output))
@@ -127,13 +195,12 @@ impl CliRun for AddCollection {
     fn execute_cli(&self, state: &mut State) {
         crate::scenario::execute_with(self, state, |action, state| {
             let identity = action.common.client_identity(Self::name())?;
+            let mut args = vec!["collection", "add", action.sdl.as_str()];
+            if action.if_missing {
+                args.push("--if-missing");
+            }
             state
-                .defra_client_as(
-                    action.common.node(),
-                    action.txn,
-                    identity,
-                    &["collection", "add", action.sdl.as_str()],
-                )
+                .defra_client_as(action.common.node(), action.txn, identity, &args)
                 .map_err(Failure::operation)
                 .and_then(|output| action.printed(output))
         });

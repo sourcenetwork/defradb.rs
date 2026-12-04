@@ -67,13 +67,34 @@ impl State {
         T: Send + 'static,
     {
         let url = self.url_on(name)?;
+        // A node that decides document ACP on Vera takes the identity's own
+        // Vera delegation as its bearer token, in place of an identity token.
         let token = identity.map(|seed| {
-            cli::commands::client::generate_auth_token(&private_key_hex(seed), &url)
-                .expect("a token for a test identity")
+            self.vera_delegation(name, seed).unwrap_or_else(|| {
+                cli::commands::client::generate_auth_token(&private_key_hex(seed), &url)
+                    .expect("a token for a test identity")
+            })
         });
         let client = HttpClient::new(&url, &network_edge())
             .expect("http client")
             .with_auth_token(token);
+        Ok(self
+            .block_on(network_edge().spawn(call(client)))
+            .expect("run on the network edge"))
+    }
+
+    /// [`State::http_on`] presenting `token` as its bearer. The token is sent
+    /// as given: the node verifies it, the same as any other caller.
+    pub fn http_bearer<F, Fut, T>(&self, name: &str, token: String, call: F) -> Result<T, Failure>
+    where
+        F: FnOnce(HttpClient) -> Fut,
+        Fut: Future<Output = T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let url = self.url_on(name)?;
+        let client = HttpClient::new(&url, &network_edge())
+            .expect("http client")
+            .with_auth_token(Some(token));
         Ok(self
             .block_on(network_edge().spawn(call(client)))
             .expect("run on the network edge"))

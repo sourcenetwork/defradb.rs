@@ -123,7 +123,9 @@ where
     }
 
     /// Take the index out of the definition this attempt reads, delete its
-    /// backfill record and write the drop record, all in `txn`.
+    /// backfill record and write the drop record, all in `txn`, whose commit
+    /// publishes the new definition to the collection cache before it
+    /// returns, so a create right after the drop works from it.
     pub(super) async fn stage_index_drop(
         &self,
         txn: &DbTxn<S>,
@@ -137,15 +139,28 @@ where
             .ok_or_else(|| Error::CollectionNotFound(collection_name.to_string()))?;
         crate::chunk::ensure_admin_changeable(collection.schema())?;
         let mut schema = collection.schema().clone();
-        let position = schema
+        let index = match schema
             .indexes
             .iter()
             .position(|index| index.name == index_name)
-            .ok_or_else(|| Error::IndexNotFound {
-                collection: collection_name.to_string(),
-                index: index_name.to_string(),
-            })?;
-        let index = schema.indexes.remove(position);
+        {
+            Some(position) => schema.indexes.remove(position),
+            None => {
+                let position = schema
+                    .fulltext_indexes
+                    .iter()
+                    .position(|fulltext| {
+                        crate::index::fulltext_index_name(&fulltext.field_name) == index_name
+                    })
+                    .ok_or_else(|| Error::IndexNotFound {
+                        collection: collection_name.to_string(),
+                        index: index_name.to_string(),
+                    })?;
+                let fulltext = schema.fulltext_indexes.remove(position);
+                crate::index::fulltext_index_description(&fulltext)
+            }
+        };
+        let index_id = index.id;
         retire_index_id(&txn.datastore()?, schema.resolved_root_id(), index.id).await?;
         let data = serde_json::to_vec(&schema).map_err(|error| {
             Error::collection_schema_json(
@@ -189,12 +204,8 @@ where
 
         let cached = Collection::load_index_actions(schema, &systemstore).await?;
         let cache = Arc::clone(&self.collections);
-        txn.on_commit(OnCommit::Ordered(Box::new(move || {
-            cache.rcu(|old| {
-                let mut cache = old.clone();
-                cache.put(cached.clone());
-                cache
-            });
+        txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
+            cache.publish(cached, &[(index_id, None)]);
         })))?;
         Ok(DroppedIndex {
             lease,

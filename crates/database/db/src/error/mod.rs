@@ -16,6 +16,9 @@ pub enum Error {
     #[error("document error: {0}")]
     Document(#[from] document::Error),
 
+    #[error("the database open did not run on its worker pool: {0}")]
+    OpenOffPool(#[source] workers::Error),
+
     #[error("failed to deserialize document at key {key:?}: {source}")]
     DocumentAtKey {
         key: String,
@@ -30,6 +33,19 @@ pub enum Error {
 
     #[error("collection '{0}' not found")]
     CollectionNotFound(String),
+
+    /// A history prune runs each document in a transaction of its own, so an
+    /// explicit transaction cannot hold it.
+    #[error("history prune cannot run in a transaction")]
+    HistoryPruneInTransaction,
+
+    /// A versioned read reached a commit a history prune deleted, so the
+    /// version cannot be rebuilt.
+    #[error(
+        "document {doc_id} cannot be read at a commit: its history was pruned to the \
+         collection's @retention depth (commit {cid} is gone); read it without a cid"
+    )]
+    HistoryPruned { doc_id: String, cid: String },
 
     #[error("collection not found. collection version: {0}")]
     CollectionVersionNotFound(String),
@@ -116,6 +132,9 @@ pub enum Error {
 
     #[error("an open reader, writer or iterator still holds the transaction")]
     TxnInUse,
+
+    #[error("a failed statement could not be undone: the transaction can only be discarded")]
+    TxnStatementNotUndone,
 
     #[error("explicit transaction must use force_commit/force_discard")]
     ExplicitTxnMustUseForce,
@@ -225,6 +244,8 @@ impl From<crate::index::Error> for Error {
             other @ (crate::index::Error::VectorEntryPointNotFound { .. }
             | crate::index::Error::DiskAnnCodeLength { .. }
             | crate::index::Error::DiskAnnCodeSlots { .. }
+            | crate::index::Error::MalformedVectorPending { .. }
+            | crate::index::Error::UnknownVectorPendingOp { .. }
             | crate::index::Error::DeferredDrain { .. }
             | crate::index::Error::DeferredDrainDocument { .. }) => Error::Other(other.to_string()),
             other @ crate::index::Error::VectorDimensionMismatch { .. } => {
@@ -316,9 +337,11 @@ impl Error {
 
 pub fn index_write_query_error(operation: &str, error: Error) -> query::error::QueryError {
     if let Error::UniqueViolation(message) = error {
-        query::error::QueryError::execution(message)
+        query::error::QueryError::UniqueViolation(message)
     } else if error.is_unique_constraint_violation() {
-        query::error::QueryError::execution(storage::corekv::UNIQUE_CONSTRAINT_VIOLATION_MESSAGE)
+        query::error::QueryError::UniqueViolation(
+            storage::corekv::UNIQUE_CONSTRAINT_VIOLATION_MESSAGE.to_owned(),
+        )
     } else {
         storage_query_error(error, &format!("{operation} error"))
     }
@@ -354,16 +377,22 @@ fn storage_query_error(error: Error, context: &str) -> query::error::QueryError 
         | Error::Datastore(datastore::Error::Storage(storage::Error::Io(cause))) => {
             query::error::QueryError::Storage(storage::Error::Io(cause.with_context(context)))
         }
+        Error::Storage(cause @ storage::Error::CommitIndeterminate(_))
+        | Error::Datastore(datastore::Error::Storage(
+            cause @ storage::Error::CommitIndeterminate(_),
+        )) => query::error::QueryError::Storage(cause),
         other => query::error::QueryError::execution(format!("{context}: {other}")),
     }
 }
 
 pub(crate) fn transaction_error(error: Error) -> query::error::TransactionError {
     match error {
-        Error::Storage(cause @ storage::Error::Io(_))
-        | Error::Datastore(datastore::Error::Storage(cause @ storage::Error::Io(_))) => {
-            query::error::TransactionError::Storage(cause)
-        }
+        Error::Storage(
+            cause @ (storage::Error::Io(_) | storage::Error::CommitIndeterminate(_)),
+        )
+        | Error::Datastore(datastore::Error::Storage(
+            cause @ (storage::Error::Io(_) | storage::Error::CommitIndeterminate(_)),
+        )) => query::error::TransactionError::Storage(cause),
         other => query::error::TransactionError::execution(other.to_string()),
     }
 }

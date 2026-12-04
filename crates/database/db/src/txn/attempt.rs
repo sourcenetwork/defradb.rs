@@ -11,12 +11,13 @@ use storage::corekv::{
 use crate::txn::{DbTxn, LentTxn};
 use crate::{Error, Result};
 
-struct DbAttempt<S, F>
+struct DbAttempt<S, F, E>
 where
     S: Store,
 {
     db: Arc<crate::database::DB<S>>,
     run: F,
+    ends: std::marker::PhantomData<fn() -> E>,
 }
 
 struct DbAttemptWithTxn<S, F>
@@ -27,11 +28,12 @@ where
     run: F,
 }
 
-impl<S, F, T> RetryAttemptFn for DbAttempt<S, F>
+impl<S, F, T, E> RetryAttemptFn for DbAttempt<S, F, E>
 where
     S: Store + 'static,
-    F: MaybeSend + for<'t> FnMut(&'t DbTxn<S>) -> MaybeBoxFuture<'t, Result<T>>,
+    F: MaybeSend + for<'t> FnMut(&'t DbTxn<S>) -> MaybeBoxFuture<'t, std::result::Result<T, E>>,
     T: Send + 'static,
+    E: MaybeSend + 'static,
 {
     fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
         Box::pin(async move {
@@ -91,22 +93,39 @@ where
         F: MaybeSend + 'static + for<'t> FnMut(&'t DbTxn<S>) -> MaybeBoxFuture<'t, Result<T>>,
         T: Send + 'static,
     {
+        self.transact_db_or_end(run).await
+    }
+
+    /// [`Self::transact_db`] for a closure that may end the attempt with
+    /// something for its caller to act on before it runs another.
+    pub(crate) async fn transact_db_or_end<T, E, F>(
+        self: &Arc<Self>,
+        run: F,
+    ) -> std::result::Result<T, E>
+    where
+        F: MaybeSend
+            + 'static
+            + for<'t> FnMut(&'t DbTxn<S>) -> MaybeBoxFuture<'t, std::result::Result<T, E>>,
+        T: Send + 'static,
+        E: From<Error> + MaybeSend + 'static,
+    {
         let attempt = DbAttempt {
             db: Arc::clone(self),
             run,
+            ends: std::marker::PhantomData,
         };
         let value = self
             .store()
             .transact_retry(self.options().retry_options(), Box::new(attempt))
             .await
-            .map_err(|error| match error.downcast_abort::<Error>() {
-                Ok(error) => error,
-                Err(error) => Error::Storage(error.into_storage()),
+            .map_err(|error| match error.downcast_abort::<E>() {
+                Ok(end) => end,
+                Err(error) => E::from(Error::Storage(error.into_storage())),
             })?;
         value
             .downcast::<T>()
             .map(|value| *value)
-            .map_err(|_| Error::Other("invalid retried attempt result".into()))
+            .map_err(|_| E::from(Error::Other("invalid retried attempt result".into())))
     }
 
     /// Run `run` in an engine-retried transaction, lending that transaction

@@ -43,7 +43,7 @@ use workers::{Pool, Submit};
 use actor::Message;
 use table::{Entry, Table};
 
-use crate::txn::fence::{CommitFences, Fence, Landing};
+use crate::txn::fence::{CommitFences, CommitToken, Fence, Landing};
 
 pub(crate) use id::TxnId;
 
@@ -88,11 +88,29 @@ pub(crate) enum Outcome {
     Committed,
     /// The transaction ended without a commit.
     Aborted,
+    /// The commit failed while the engine made it durable: it may have
+    /// landed, and only a read after a restart tells.
+    Indeterminate,
 }
 
 impl Outcome {
     fn is_final(self) -> bool {
-        matches!(self, Outcome::Committed | Outcome::Aborted)
+        matches!(
+            self,
+            Outcome::Committed | Outcome::Aborted | Outcome::Indeterminate
+        )
+    }
+
+    /// The outcome a finished commit attempt leaves: committed, aborted, or
+    /// indeterminate when its error says the commit may have landed.
+    pub(crate) fn of<T>(result: &Result<T, query::TransactionError>) -> Self {
+        match result {
+            Ok(_) => Outcome::Committed,
+            Err(error) => match error.commit_outcome() {
+                Some(defra_core::CommitOutcome::Indeterminate) => Outcome::Indeterminate,
+                _ => Outcome::Aborted,
+            },
+        }
     }
 
     pub(crate) fn store_committing_if_open(status: &AtomicU8) {
@@ -118,6 +136,7 @@ impl TryFrom<u8> for Outcome {
             1 => Ok(Outcome::Open),
             2 => Ok(Outcome::Committed),
             3 => Ok(Outcome::Aborted),
+            4 => Ok(Outcome::Indeterminate),
             _ => Err(value),
         }
     }
@@ -542,7 +561,7 @@ where
     pub(crate) async fn finish<R, L>(&self, id: TxnId, key: &K, last: L) -> Result<R, Unavailable>
     where
         R: MaybeSend + 'static,
-        L: FnOnce(T) -> LocalBoxFuture<'static, R> + MaybeSend + 'static,
+        L: FnOnce(T, CommitToken) -> LocalBoxFuture<'static, R> + MaybeSend + 'static,
     {
         let table = self.table(id);
         if !table.admits(id, key) {
@@ -556,9 +575,9 @@ where
         let fence_on_drop = FenceOnDrop(Some(Arc::clone(&fence)));
         let (reply, answer) = unbounded();
         let queued = entry.mailbox.try_send(Message::Finish {
-            last: Box::new(move |txn| {
+            last: Box::new(move |txn, token| {
                 Box::pin(async move {
-                    let _ = reply.try_send(last(txn).await);
+                    let _ = reply.try_send(last(txn, token).await);
                 })
             }),
             fence: Landing::new(fence),
@@ -586,7 +605,7 @@ where
     ) -> Result<R, Unavailable>
     where
         R: MaybeSend + 'static,
-        L: FnOnce(T) -> LocalBoxFuture<'static, R> + MaybeSend + 'static,
+        L: FnOnce(T, CommitToken) -> LocalBoxFuture<'static, R> + MaybeSend + 'static,
     {
         let table = self.table(id);
         if !table.admits(id, key) {
@@ -597,9 +616,9 @@ where
         let fence_on_drop = FenceOnDrop(Some(Arc::clone(&fence)));
         let (reply, answer) = unbounded();
         let queued = entry.mailbox.try_send(Message::Finish {
-            last: Box::new(move |txn| {
+            last: Box::new(move |txn, token| {
                 Box::pin(async move {
-                    let _ = reply.try_send(last(txn).await);
+                    let _ = reply.try_send(last(txn, token).await);
                 })
             }),
             fence: Landing::new(fence),
@@ -628,13 +647,13 @@ where
     ) -> Result<R, Unavailable>
     where
         R: MaybeSend + 'static,
-        L: FnOnce(T) -> LocalBoxFuture<'static, Ending<T, R>> + MaybeSend + 'static,
+        L: FnOnce(T, CommitToken) -> LocalBoxFuture<'static, Ending<T, R>> + MaybeSend + 'static,
     {
         let shared = Arc::downgrade(&self.shared);
         let keeper = key.clone();
-        self.finish(id, key, move |txn| {
+        self.finish(id, key, move |txn, token| {
             Box::pin(async move {
-                match last(txn).await {
+                match last(txn, token).await {
                     Ending::Ended(answer) => answer,
                     Ending::Kept(txn, answer) => {
                         reinstate(&shared, id, keeper, txn);

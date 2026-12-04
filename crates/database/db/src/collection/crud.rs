@@ -3,6 +3,9 @@ use storage::keys::doc_id_index::decode_doc_short_id;
 
 use super::*;
 
+/// How many document keys a capped count may examine per row it counts.
+const PROBE_KEYS_PER_ROW: u64 = 4;
+
 impl Collection {
     /// Read all schema fields used to materialize a document. Until the value
     /// merge operator is installed, whole-value writes still validate the blob.
@@ -117,6 +120,24 @@ impl Collection {
             }
             doc
         }))
+    }
+
+    /// [`read_hint`](Self::read_hint) without the version, for a reader that
+    /// reads every version as stored: only the deletion marker is validated.
+    pub(crate) async fn read_stored_hint(
+        &self,
+        datastore: &NamespaceView,
+        doc_short_id: u64,
+    ) -> Result<Option<Document>> {
+        if datastore
+            .has(&self.deleted_key(doc_short_id))
+            .await
+            .map_err(Error::Storage)?
+        {
+            return Ok(None);
+        }
+        self.read_document_unvalidated(datastore, doc_short_id)
+            .await
     }
 
     async fn fields_at(
@@ -375,6 +396,50 @@ impl Collection {
             .await
     }
 
+    /// Count the collection's document keys, including deleted document keys
+    /// only when `show_deleted` is set, stopping at `cap`. It examines at most
+    /// `PROBE_KEYS_PER_ROW` keys per counted row; when deleted keys use that
+    /// budget up first it returns `cap`, though fewer live documents may exist.
+    pub(crate) async fn count_documents_with_datastore(
+        &self,
+        datastore: &NamespaceView,
+        show_deleted: bool,
+        cap: u64,
+    ) -> Result<u64> {
+        if cap == 0 {
+            return Ok(0);
+        }
+
+        let prefix = self.collection_key_prefix();
+        let prefix_len = prefix.len();
+        let opts = IterOptions::new().with_prefix(prefix).with_keys_only(true);
+        let mut iter = datastore.iterator(opts).await.map_err(Error::Storage)?;
+        let mut count = 0;
+        // Deleted documents the probe passes count against a budget of their
+        // own, so a collection of mostly deleted documents cannot make it read
+        // without bound; running out reports the cap.
+        let mut examine = cap.saturating_mul(PROBE_KEYS_PER_ROW);
+
+        while count < cap {
+            if examine == 0 {
+                count = cap;
+                break;
+            }
+            examine -= 1;
+            let Some(pair) = iter.next().await.map_err(Error::Storage)? else {
+                break;
+            };
+            let Ok(doc_short_id) = decode_doc_short_id(&pair.key[prefix_len..]) else {
+                continue;
+            };
+            if show_deleted || !self.is_deleted(datastore, doc_short_id).await? {
+                count += 1;
+            }
+        }
+        iter.close().await.map_err(Error::Storage)?;
+        Ok(count)
+    }
+
     /// Read every live document and validate the scanned range, including
     /// concurrent inserts, before a transaction commits a decision based on it.
     pub async fn get_all_with_datastore_validated(
@@ -384,6 +449,22 @@ impl Collection {
     ) -> Result<Vec<Document>> {
         Ok(self
             .scan_documents(datastore, systemstore, false, None, true)
+            .await?
+            .into_iter()
+            .map(|(_, doc, _)| doc)
+            .collect())
+    }
+
+    /// Every retained document, deleted or live, validated as one scan.
+    /// Policy binding registers deleted history too, because the node keeps
+    /// those blocks and their readers still need the policy that governs them.
+    pub(crate) async fn get_all_with_datastore_including_deleted_validated(
+        &self,
+        datastore: &NamespaceView,
+        systemstore: &NamespaceView,
+    ) -> Result<Vec<Document>> {
+        Ok(self
+            .scan_documents(datastore, systemstore, true, None, true)
             .await?
             .into_iter()
             .map(|(_, doc, _)| doc)

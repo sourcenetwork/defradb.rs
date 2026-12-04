@@ -32,13 +32,20 @@ where
     HopscotchMap::with_hasher(rapidhash::fast::RandomState::default())
 }
 
+#[derive(Default)]
+struct ObservationHold {
+    started: regolith::sync::Event,
+    released: regolith::sync::Event,
+}
+
 /// A remote provider kept in memory. It holds [`OWNER`]'s key and those in
 /// `keys`, takes a token `delegation:<did>` as that DID's delegation and a
-/// token `request:<did>|<command>` ([`request_token`]) as that DID's
-/// delegation bound to one command, lets only an object's owner change its
-/// relationships, and rejects any other change with a receipt. It proves
-/// its decisions, as vera.rs does: only an owner or a `writer` updates or
-/// deletes an object, and a `reader` also holds every other permission.
+/// token `request:<did>|<command>` with an optional `|<tag>`
+/// ([`request_token`]) as that DID's delegation bound to one command, lets only
+/// an object's owner change its relationships, and rejects any other change
+/// with a receipt. It proves its decisions, as vera.rs does: only an owner or a
+/// `writer` updates or deletes an object, and a `reader` also holds every other
+/// permission.
 pub(super) struct Remote {
     policies: Map<String, String>,
     pub(super) owners: Map<String, String>,
@@ -48,6 +55,8 @@ pub(super) struct Remote {
     pub(super) keys: Map<String, ()>,
     /// Every delegation bound to one request has expired.
     pub(super) lapsed: AtomicBool,
+    /// Expired request-bound delegations, keyed by the full token.
+    pub(super) expired_requests: Map<String, ()>,
     /// How many access decisions the provider was asked to record.
     pub(super) decisions: std::sync::atomic::AtomicU64,
     pub(super) down: AtomicBool,
@@ -65,6 +74,7 @@ pub(super) struct Remote {
     /// fails as not delivered.
     stalled: AtomicBool,
     released: regolith::sync::Event,
+    observation_hold: Option<Arc<ObservationHold>>,
     /// An owner read waits, once, until `owner_reads_released`, after
     /// setting `owner_read_waiting`.
     pub(super) hold_owner_read: AtomicBool,
@@ -78,6 +88,12 @@ pub(super) struct Remote {
     /// Objects whose access checks fail as unavailable while every other
     /// call answers.
     pub(super) unchecked: Map<String, ()>,
+    /// The provider refuses every transfer of an object's ownership.
+    pub(super) refuse_transfers: AtomicBool,
+    /// The next transfer takes effect and its answer is lost.
+    pub(super) lose_transfer_answer: AtomicBool,
+    /// Transfers that took effect.
+    pub(super) transfers: std::sync::atomic::AtomicU32,
 }
 
 /// The words a delegation bound to one request names `command` by.
@@ -107,11 +123,12 @@ fn named(command: &PolicyCommand<'_>) -> String {
             subject: on,
         } => format!("delete {object} {relation} {}", subject(on)),
         PolicyAction::ArchiveObject => format!("archive {object}"),
+        PolicyAction::TransferObject { new_owner } => format!("transfer {object} to {new_owner}"),
     }
 }
 
-/// `did`'s delegation bound to the one command `command` names
-/// (`register <object>`, or `set`/`delete <object> <relation> <subject>`).
+/// `did`'s delegation bound to the named command, optionally followed by
+/// `|<tag>` to distinguish credentials for the same command.
 pub(super) fn request_token(did: &str, command: &str) -> String {
     format!("request:{did}|{command}")
 }
@@ -125,6 +142,7 @@ impl Remote {
             writes: SegQueue::new(),
             keys: map(),
             lapsed: AtomicBool::new(false),
+            expired_requests: map(),
             decisions: std::sync::atomic::AtomicU64::new(0),
             down: AtomicBool::new(false),
             cut_off: map(),
@@ -132,12 +150,16 @@ impl Remote {
             unverifying: AtomicBool::new(false),
             stalled: AtomicBool::new(false),
             released: regolith::sync::Event::new(),
+            observation_hold: None,
             hold_owner_read: AtomicBool::new(false),
             owner_read_waiting: regolith::sync::Event::new(),
             owner_reads_released: regolith::sync::Event::new(),
             hold_registrations: AtomicBool::new(false),
             registrations_released: regolith::sync::Event::new(),
             unchecked: map(),
+            refuse_transfers: AtomicBool::new(false),
+            lose_transfer_answer: AtomicBool::new(false),
+            transfers: std::sync::atomic::AtomicU32::new(0),
         })
     }
 
@@ -329,7 +351,10 @@ impl VeraProvider for Remote {
         command: &PolicyCommand<'_>,
     ) -> Option<Result<String, ProviderError>> {
         let (did, names) = token.strip_prefix("request:")?.split_once('|')?;
-        Some(if self.lapsed.load(Ordering::SeqCst) {
+        let names = names.split_once('|').map_or(names, |(command, _)| command);
+        let expired =
+            self.lapsed.load(Ordering::SeqCst) || self.expired_requests.contains_key(token);
+        Some(if expired {
             Err(ProviderError::Config("the delegation has expired".into()))
         } else if names != named(command) {
             Err(ProviderError::Config(
@@ -401,6 +426,47 @@ impl VeraProvider for Remote {
         Ok(())
     }
 
+    /// Only the owner gives an object away; the write is told as
+    /// `owner <new owner>`.
+    async fn transfer_object(
+        &self,
+        bearer_token: &str,
+        policy_id: &str,
+        resource: &str,
+        object_id: &str,
+        new_owner: &str,
+    ) -> Result<(), ProviderError> {
+        self.reachable()?;
+        if self.cut_off.contains_key(object_id) {
+            return Err(ProviderError::Unavailable(format!(
+                "stub provider is cut off from {object_id}"
+            )));
+        }
+        self.executes(
+            bearer_token,
+            &PolicyCommand {
+                policy_id,
+                resource,
+                object_id,
+                action: PolicyAction::TransferObject { new_owner },
+            },
+        )?;
+        if self.refuse_transfers.load(Ordering::SeqCst)
+            || self.owners.get(object_id).as_deref() != Some(Self::actor(bearer_token))
+        {
+            return Err(ProviderError::Transaction("submission was rejected".into()));
+        }
+        self.writes
+            .push((true, object_id.to_string(), format!("owner {new_owner}")));
+        self.owners
+            .insert(object_id.to_string(), new_owner.to_string());
+        self.transfers.fetch_add(1, Ordering::SeqCst);
+        if self.lose_transfer_answer.swap(false, Ordering::SeqCst) {
+            return Err(ProviderError::Unavailable("the answer was lost".into()));
+        }
+        Ok(())
+    }
+
     async fn set_relationship(
         &self,
         bearer_token: &str,
@@ -466,6 +532,22 @@ impl VeraProvider for Remote {
             "{subject_resource}:{subject_object_id}#{subject_relation}"
         ));
         self.write(true, bearer_token, object_id, relation, &subject)
+    }
+
+    async fn query_actor_relationship(
+        &self,
+        query: vera::ActorRelationshipQuery<'_>,
+    ) -> Result<bool, ProviderError> {
+        let Some(hold) = &self.observation_hold else {
+            return Err(ProviderError::Unsupported(
+                "exact relationship observation".into(),
+            ));
+        };
+        self.reachable()?;
+        let present = self.holds_as(query.object, query.relation, query.actor);
+        hold.started.set();
+        hold.released.wait().await;
+        Ok(present)
     }
 
     async fn query_object_owner(
@@ -601,7 +683,7 @@ pub(super) async fn provision(node: &Node) {
 }
 
 /// A node with a policy-bound collection, on local ACP or on `remote`.
-async fn node_on(remote: Option<&Arc<Remote>>) -> Node {
+pub(super) async fn node_on(remote: Option<&Arc<Remote>>) -> Node {
     let node = start(&node_identity(), remote, None).await;
     provision(&node).await;
     node
@@ -611,7 +693,23 @@ fn as_identity(query: impl Into<String>, did: &str) -> query::QueryRequest {
     query::QueryRequest::new(query).with_identity(Some(Did::new(did).unwrap()))
 }
 
-fn created(response: query::QueryResponse) -> String {
+/// The document ACP's refusal of `answer`, whether it came bare or, from a
+/// relationship change, wrapped in Go's `failed to <verb> document actor
+/// relationship with acp`.
+pub(super) fn acp_refusal<T>(answer: &crate::Result<T>) -> Option<&acp::Error> {
+    match answer {
+        Err(crate::Error::Acp(error)) => Some(error),
+        Err(crate::Error::DocAcp(db::DocAcpError::RelationshipAcp { source, .. })) => {
+            match source.as_ref() {
+                db::DocAcpError::Acp(error) => Some(error),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn created(response: query::QueryResponse) -> String {
     assert!(!response.has_errors(), "{:?}", response.errors);
     response.data.unwrap()["add_Record"][0]["_docID"]
         .as_str()
@@ -619,7 +717,7 @@ fn created(response: query::QueryResponse) -> String {
         .to_owned()
 }
 
-fn create(name: &str) -> query::QueryRequest {
+pub(super) fn create(name: &str) -> query::QueryRequest {
     as_identity(
         format!("mutation {{ add_Record(input: {{name: \"{name}\"}}) {{ _docID }} }}"),
         OWNER,
@@ -636,7 +734,7 @@ fn names(response: query::QueryResponse) -> Vec<String> {
         .collect()
 }
 
-async fn reads(node: &Node, did: &str) -> Vec<String> {
+pub(super) async fn reads(node: &Node, did: &str) -> Vec<String> {
     names(
         node.execute_request(as_identity("{ Record { name } }", did))
             .await,
@@ -772,6 +870,84 @@ fn a_local_provider_applies_in_the_transaction_and_a_remote_one_stages() {
         );
         assert!(remote.holds(&doc, READER));
         node.shutdown().await.unwrap();
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_remote_observation_rechecks_its_binding_and_owed_changes() {
+    use query::txn::{txn_job, TransactionRegistry as _};
+
+    workers::block_on(async {
+        let _serial = super::tests::SIGNING_STORE_GUARD.lock().await;
+        for change_binding in [false, true] {
+            let hold = Arc::new(ObservationHold::default());
+            let mut remote = Remote::new();
+            Arc::get_mut(&mut remote).unwrap().observation_hold = Some(hold.clone());
+            let node = node_on(Some(&remote)).await;
+            let doc = created(node.execute_request(create("remote observation")).await);
+            remote.finalize(&doc, "reader", READER, true);
+            let owner = actor(OWNER);
+            let handle = node.runner().begin_txn_as(&owner, false).await.unwrap();
+            let context = owner.clone().with_txn(handle.as_str().parse().ok());
+
+            let observe = async {
+                node.core()
+                    .observe_dac_actor_relationship(&context, "Record", &doc, "reader", READER)
+                    .await
+            };
+            let change = async {
+                hold.started.wait().await;
+                if change_binding {
+                    let collection = node.database().get_collection("Record").unwrap().unwrap();
+                    let mut version = collection.schema().clone();
+                    version.policy.as_mut().unwrap().id = "other-policy".to_owned();
+                    node.txn_registry()
+                        .run_as(
+                            &context,
+                            &handle,
+                            None,
+                            txn_job(move |turn| {
+                                Box::pin(async move { turn.pin_collection(Some(version)) })
+                            }),
+                        )
+                        .await
+                        .unwrap()
+                        .unwrap();
+                } else {
+                    let change = node
+                        .core()
+                        .change_dac_actor_relationship(
+                            &context, "Record", &doc, "reader", READER, true,
+                        )
+                        .await
+                        .unwrap();
+                    assert!(matches!(change, RelationshipChange::Staged { .. }));
+                }
+                hold.released.set();
+            };
+            let (observed, ()) = workers::timeout(
+                std::time::Duration::from_secs(5),
+                futures::future::join(observe, change),
+            )
+            .await
+            .expect("a remote observation must leave the transaction available");
+            let error = observed.unwrap_err();
+            let expected = if change_binding {
+                "collection policy changed during observation"
+            } else {
+                "relationship change is unsettled"
+            };
+            assert!(error.to_string().contains(expected), "{error}");
+            node.runner().discard_txn_as(&owner, &handle).await.unwrap();
+
+            assert!(node
+                .with_identity(Did::new(OWNER).unwrap())
+                .observe_dac_actor_relationship("Record", &doc, "reader", READER)
+                .await
+                .unwrap());
+            node.shutdown().await.unwrap();
+        }
     })
     .unwrap();
 }
@@ -941,15 +1117,18 @@ fn a_change_is_staged_only_with_authority_to_submit_it_later() {
         for context in [actor(CALLER), carrying(CALLER, "an.identity.token")] {
             assert!(matches!(
                 stage(context).await,
-                Err(crate::Error::Acp(acp::Error::OwedAuthorityUnavailable { actor, .. }))
-                    if actor == CALLER
+                Err(crate::Error::DocAcp(db::DocAcpError::RelationshipAcp { verb: "add", source }))
+                    if matches!(source.as_ref(), db::DocAcpError::Acp(
+                        acp::Error::OwedAuthorityUnavailable { actor, .. }
+                    ) if actor == CALLER)
             ));
         }
         assert!(matches!(
             stage(carrying(CALLER, &format!("delegation:{OWNER}"))).await,
-            Err(crate::Error::Acp(
-                acp::Error::OwedAuthorityUnavailable { .. }
-            ))
+            Err(crate::Error::DocAcp(db::DocAcpError::RelationshipAcp { verb: "add", source }))
+                if matches!(source.as_ref(), db::DocAcpError::Acp(
+                    acp::Error::OwedAuthorityUnavailable { .. }
+                ))
         ));
         let delegation = format!("delegation:{CALLER}");
         assert!(matches!(
@@ -962,7 +1141,8 @@ fn a_change_is_staged_only_with_authority_to_submit_it_later() {
                 .acting_for(identity::Did::new(OWNER).unwrap())
                 .change_dac_actor_relationship("Record", "bae-callers", "reader", READER, false)
                 .await,
-            Err(crate::Error::Acp(acp::Error::NotOwner { .. }))
+            Err(crate::Error::DocAcp(db::DocAcpError::RelationshipAcp { verb: "add", source }))
+                if matches!(source.as_ref(), db::DocAcpError::Acp(acp::Error::NotOwner { .. }))
         ));
         transaction.commit().await.unwrap();
 
@@ -1053,7 +1233,10 @@ fn a_revocation_is_not_staged_while_nobody_can_check_its_actor() {
         assert!(
             matches!(
                 revoked,
-                Err(crate::Error::Acp(acp::Error::OwedCheckUnavailable { .. }))
+                Err(crate::Error::DocAcp(db::DocAcpError::RelationshipAcp { verb: "delete", ref source }))
+                    if matches!(source.as_ref(), db::DocAcpError::Acp(
+                        acp::Error::OwedCheckUnavailable { .. }
+                    ))
             ),
             "{revoked:?}"
         );
@@ -1177,7 +1360,8 @@ fn a_userset_grant_is_decided_under_its_own_actors_authority() {
         let delegation = format!("delegation:{CALLER}");
         assert!(matches!(
             stage(carrying(CALLER, &delegation)).await,
-            Err(crate::Error::Acp(acp::Error::NotOwner { .. }))
+            Err(crate::Error::DocAcp(db::DocAcpError::RelationshipAcp { verb: "add", source }))
+                if matches!(source.as_ref(), db::DocAcpError::Acp(acp::Error::NotOwner { .. }))
         ));
         // With the provider down its add is staged unchecked, submitted
         // under its own delegation, refused by the provider and discarded.

@@ -140,6 +140,7 @@ impl RawIdentity {
                     .map_err(|e| Error::InvalidKeyBytes(KeyType::Secp256r1, e.to_string()))?;
                 Self::from_secp256r1(private_key)
             }
+            IdentityKeyType::Bls12381 => Err(Error::UnsupportedKeyType(KeyType::Bls12381)),
         }
     }
 

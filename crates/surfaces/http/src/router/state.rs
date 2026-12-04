@@ -8,10 +8,11 @@ use query::rest::RestOperations;
 use query::QueryLimits;
 use serde_json::Map;
 
+use crate::handlers::storage_stats::StorageStatsScans;
+
 use super::{
-    BackupOperations, BlockOperations, CollectionLookup, CollectionManagementOperations,
-    CollectionOperations, DocumentAcpOperations, DumpOperations, EncryptedIndexOperations,
-    IndexOperations, ManageRequester, NodeAcpOperations, P2POperations, ViewOperations,
+    CollectionLookup, CollectionManagementOperations, IndexOperations, ManageRequester,
+    NodeAcpOperations, P2POperations,
 };
 
 /// Application state shared across handlers.
@@ -31,17 +32,13 @@ pub struct AppStateFields {
     pub p2p: Option<Arc<dyn P2POperations>>,
     pub manage: Option<Arc<dyn ManageRequester>>,
     pub index: Option<Arc<dyn IndexOperations>>,
-    pub encrypted_index: Option<Arc<dyn EncryptedIndexOperations>>,
-    pub backup: Option<Arc<dyn BackupOperations>>,
-    pub block: Option<Arc<dyn BlockOperations>>,
-    pub schema: Option<Arc<dyn CollectionOperations>>,
+    /// The client API every operation of the node runs through.
+    pub client: Option<Arc<dyn db::Client>>,
+    pub(crate) storage_stats: Option<Arc<StorageStatsScans>>,
     pub nac: Option<Arc<dyn NodeAcpOperations>>,
     pub collection_mgmt: Option<Arc<dyn CollectionManagementOperations>>,
     /// What the event stream resolves an event's collection with.
     pub collection_lookup: Option<Arc<dyn CollectionLookup>>,
-    pub doc_acp: Option<Arc<dyn DocumentAcpOperations>>,
-    pub view: Option<Arc<dyn ViewOperations>>,
-    pub dump: Option<Arc<dyn DumpOperations>>,
     pub event_bus: Option<Arc<dyn events::Bus>>,
     pub node_options: Option<Arc<Map<String, serde_json::Value>>>,
     pub node_identity_did: Option<String>,
@@ -72,22 +69,7 @@ impl std::fmt::Debug for AppStateFields {
             .field("p2p", &self.p2p.as_ref().map(|_| "<P2POperations>"))
             .field("manage", &self.manage.as_ref().map(|_| "<ManageRequester>"))
             .field("index", &self.index.as_ref().map(|_| "<IndexOperations>"))
-            .field(
-                "encrypted_index",
-                &self
-                    .encrypted_index
-                    .as_ref()
-                    .map(|_| "<EncryptedIndexOperations>"),
-            )
-            .field(
-                "backup",
-                &self.backup.as_ref().map(|_| "<BackupOperations>"),
-            )
-            .field("block", &self.block.as_ref().map(|_| "<BlockOperations>"))
-            .field(
-                "schema",
-                &self.schema.as_ref().map(|_| "<CollectionOperations>"),
-            )
+            .field("client", &self.client.as_ref().map(|_| "<Client>"))
             .field("nac", &self.nac.as_ref().map(|_| "<NodeAcpOperations>"))
             .field(
                 "collection_mgmt",
@@ -96,12 +78,6 @@ impl std::fmt::Debug for AppStateFields {
                     .as_ref()
                     .map(|_| "<CollectionManagementOperations>"),
             )
-            .field(
-                "doc_acp",
-                &self.doc_acp.as_ref().map(|_| "<DocumentAcpOperations>"),
-            )
-            .field("view", &self.view.as_ref().map(|_| "<ViewOperations>"))
-            .field("dump", &self.dump.as_ref().map(|_| "<DumpOperations>"))
             .field("event_bus", &self.event_bus.as_ref().map(|_| "<EventBus>"))
             .field(
                 "node_options",
@@ -140,42 +116,39 @@ impl AppState {
         })
     }
 
-    /// Get encrypted index operations or return ServiceUnavailable error.
-    pub fn require_encrypted_index(
+    /// The client API, or ServiceUnavailable with `missing` when the server
+    /// runs without one.
+    fn require_client(
         &self,
-    ) -> Result<&Arc<dyn EncryptedIndexOperations>, crate::error::HttpError> {
-        self.encrypted_index.as_ref().ok_or_else(|| {
-            crate::error::HttpError::ServiceUnavailable(
-                "Encrypted index operations are not enabled.".into(),
-            )
-        })
+        missing: &'static str,
+    ) -> Result<&Arc<dyn db::Client>, crate::error::HttpError> {
+        self.client
+            .as_ref()
+            .ok_or_else(|| crate::error::HttpError::ServiceUnavailable(missing.into()))
     }
 
-    /// Get block operations or return ServiceUnavailable error.
-    pub fn require_block(&self) -> Result<&Arc<dyn BlockOperations>, crate::error::HttpError> {
-        self.block.as_ref().ok_or_else(|| {
-            crate::error::HttpError::ServiceUnavailable("Block operations are not enabled.".into())
-        })
+    /// The client API for encrypted index operations.
+    pub fn require_encrypted_index(&self) -> Result<&Arc<dyn db::Client>, crate::error::HttpError> {
+        self.require_client("Encrypted index operations are not enabled.")
     }
 
-    /// Get backup operations or return ServiceUnavailable error.
-    pub fn require_backup(&self) -> Result<&Arc<dyn BackupOperations>, crate::error::HttpError> {
-        self.backup.as_ref().ok_or_else(|| {
-            crate::error::HttpError::ServiceUnavailable(
-                "Backup operations are not enabled. Start the server with backup enabled to use this feature.".into()
-            )
-        })
+    /// The client API for block operations.
+    pub fn require_block(&self) -> Result<&Arc<dyn db::Client>, crate::error::HttpError> {
+        self.require_client("Block operations are not enabled.")
     }
 
-    /// Get schema operations or return ServiceUnavailable error.
-    pub fn require_schema(
-        &self,
-    ) -> Result<&Arc<dyn CollectionOperations>, crate::error::HttpError> {
-        self.schema.as_ref().ok_or_else(|| {
-            crate::error::HttpError::ServiceUnavailable(
-                "Schema operations are not enabled. Start the server with schema enabled to use this feature.".into()
-            )
-        })
+    /// The client API for backup operations.
+    pub fn require_backup(&self) -> Result<&Arc<dyn db::Client>, crate::error::HttpError> {
+        self.require_client(
+            "Backup operations are not enabled. Start the server with backup enabled to use this feature.",
+        )
+    }
+
+    /// The client API for schema operations.
+    pub fn require_schema(&self) -> Result<&Arc<dyn db::Client>, crate::error::HttpError> {
+        self.require_client(
+            "Schema operations are not enabled. Start the server with schema enabled to use this feature.",
+        )
     }
 
     /// Get collection management operations or return ServiceUnavailable error.
@@ -189,29 +162,31 @@ impl AppState {
         })
     }
 
-    /// Get document ACP operations or return ServiceUnavailable error.
-    pub fn require_doc_acp(
-        &self,
-    ) -> Result<&Arc<dyn DocumentAcpOperations>, crate::error::HttpError> {
-        self.doc_acp.as_ref().ok_or_else(|| {
-            crate::error::HttpError::ServiceUnavailable(
-                "Document ACP operations are not enabled. Start the server with ACP enabled to use this feature.".into(),
-            )
-        })
+    /// The client API for document ACP operations, on a node that runs
+    /// document ACP.
+    pub fn require_doc_acp(&self) -> Result<&Arc<dyn db::Client>, crate::error::HttpError> {
+        const MISSING: &str = "Document ACP operations are not enabled. Start the server with ACP enabled to use this feature.";
+        match self.require_client(MISSING)? {
+            client if client.serves_document_acp() => Ok(client),
+            _ => Err(crate::error::HttpError::ServiceUnavailable(MISSING.into())),
+        }
     }
 
-    /// Get dump operations or return ServiceUnavailable error.
-    pub fn require_dump(&self) -> Result<&Arc<dyn DumpOperations>, crate::error::HttpError> {
-        self.dump.as_ref().ok_or_else(|| {
-            crate::error::HttpError::ServiceUnavailable("Dump operations are not enabled.".into())
-        })
+    /// The client API, when the node runs document ACP.
+    pub(crate) fn document_acp(&self) -> Option<&dyn db::Client> {
+        self.client
+            .as_deref()
+            .filter(|client| client.serves_document_acp())
     }
 
-    /// Get view operations or return ServiceUnavailable error.
-    pub fn require_view(&self) -> Result<&Arc<dyn ViewOperations>, crate::error::HttpError> {
-        self.view.as_ref().ok_or_else(|| {
-            crate::error::HttpError::ServiceUnavailable("View operations are not enabled.".into())
-        })
+    /// The client API for dump operations.
+    pub fn require_dump(&self) -> Result<&Arc<dyn db::Client>, crate::error::HttpError> {
+        self.require_client("Dump operations are not enabled.")
+    }
+
+    /// The client API for view operations.
+    pub fn require_view(&self) -> Result<&Arc<dyn db::Client>, crate::error::HttpError> {
+        self.require_client("View operations are not enabled.")
     }
 
     /// Get NAC operations or return ServiceUnavailable error.
@@ -233,16 +208,11 @@ pub struct AppStateBuilder {
     p2p: Option<Arc<dyn P2POperations>>,
     manage: Option<Arc<dyn ManageRequester>>,
     index: Option<Arc<dyn IndexOperations>>,
-    encrypted_index: Option<Arc<dyn EncryptedIndexOperations>>,
-    backup: Option<Arc<dyn BackupOperations>>,
-    block: Option<Arc<dyn BlockOperations>>,
-    schema: Option<Arc<dyn CollectionOperations>>,
+    client: Option<Arc<dyn db::Client>>,
+    storage_stats: Option<Arc<StorageStatsScans>>,
     nac: Option<Arc<dyn NodeAcpOperations>>,
     collection_mgmt: Option<Arc<dyn CollectionManagementOperations>>,
     collection_lookup: Option<Arc<dyn CollectionLookup>>,
-    doc_acp: Option<Arc<dyn DocumentAcpOperations>>,
-    view: Option<Arc<dyn ViewOperations>>,
-    dump: Option<Arc<dyn DumpOperations>>,
     event_bus: Option<Arc<dyn events::Bus>>,
     node_options: Option<Arc<Map<String, serde_json::Value>>>,
     node_identity_did: Option<String>,
@@ -263,16 +233,11 @@ impl AppStateBuilder {
             p2p: None,
             manage: None,
             index: None,
-            encrypted_index: None,
-            backup: None,
-            block: None,
-            schema: None,
+            client: None,
+            storage_stats: None,
             nac: None,
             collection_mgmt: None,
             collection_lookup: None,
-            doc_acp: None,
-            view: None,
-            dump: None,
             event_bus: None,
             node_options: None,
             node_identity_did: None,
@@ -312,30 +277,14 @@ impl AppStateBuilder {
         self
     }
 
-    /// Set encrypted index operations.
-    pub fn with_encrypted_index(
-        mut self,
-        encrypted_index: Arc<dyn EncryptedIndexOperations>,
-    ) -> Self {
-        self.encrypted_index = Some(encrypted_index);
+    /// Set the client API every operation of the node runs through.
+    pub fn with_client(mut self, client: Arc<dyn db::Client>) -> Self {
+        self.client = Some(client);
         self
     }
 
-    /// Set backup operations.
-    pub fn with_backup(mut self, backup: Arc<dyn BackupOperations>) -> Self {
-        self.backup = Some(backup);
-        self
-    }
-
-    /// Set block operations.
-    pub fn with_block(mut self, block: Arc<dyn BlockOperations>) -> Self {
-        self.block = Some(block);
-        self
-    }
-
-    /// Set schema operations.
-    pub fn with_schema(mut self, schema: Arc<dyn CollectionOperations>) -> Self {
-        self.schema = Some(schema);
+    pub(crate) fn with_storage_stats(mut self, scans: Arc<StorageStatsScans>) -> Self {
+        self.storage_stats = Some(scans);
         self
     }
 
@@ -357,24 +306,6 @@ impl AppStateBuilder {
     /// Set the collection lookup the event stream uses, for a host without the management routes.
     pub fn with_collection_lookup(mut self, collection_lookup: Arc<dyn CollectionLookup>) -> Self {
         self.collection_lookup = Some(collection_lookup);
-        self
-    }
-
-    /// Set document ACP operations.
-    pub fn with_doc_acp(mut self, doc_acp: Arc<dyn DocumentAcpOperations>) -> Self {
-        self.doc_acp = Some(doc_acp);
-        self
-    }
-
-    /// Set view operations.
-    pub fn with_view(mut self, view: Arc<dyn ViewOperations>) -> Self {
-        self.view = Some(view);
-        self
-    }
-
-    /// Set dump operations.
-    pub fn with_dump(mut self, dump: Arc<dyn DumpOperations>) -> Self {
-        self.dump = Some(dump);
         self
     }
 
@@ -425,10 +356,8 @@ impl AppStateBuilder {
             p2p: self.p2p,
             manage: self.manage,
             index: self.index,
-            encrypted_index: self.encrypted_index,
-            backup: self.backup,
-            block: self.block,
-            schema: self.schema,
+            client: self.client,
+            storage_stats: self.storage_stats,
             nac: self.nac,
             collection_lookup: self.collection_lookup.or_else(|| {
                 self.collection_mgmt
@@ -436,9 +365,6 @@ impl AppStateBuilder {
                     .map(|collection_mgmt| collection_mgmt as Arc<dyn CollectionLookup>)
             }),
             collection_mgmt: self.collection_mgmt,
-            doc_acp: self.doc_acp,
-            view: self.view,
-            dump: self.dump,
             event_bus: self.event_bus,
             node_options: self.node_options,
             node_identity_did: self.node_identity_did,

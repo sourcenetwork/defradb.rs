@@ -118,4 +118,71 @@ theorem reclaim_shrinks (entries : Nat) (h : 0 < entries) : entries - 1 < entrie
   -- Removing an entry from a non-empty index leaves fewer entries.
   exact Nat.sub_lt h Nat.one_pos
 
+-- A frame stores its next parent, with the top frame first.
+structure Book where
+  frames : List Nat
+  marks : Nat
+  deriving DecidableEq
+
+def Book.keys (b : Book) : Nat := b.frames.length + b.marks
+
+def markBytes : Nat := 1
+
+def frameBytes (next : Nat) : Nat := 1 + next
+
+def frameTotal : List Nat → Nat
+  | [] => 0
+  | next :: rest => frameBytes next + frameTotal rest
+
+def Book.bytes (b : Book) : Nat := frameTotal b.frames + b.marks * markBytes
+
+def Book.advance (b : Book) : Book :=
+  { b with frames := match b.frames with
+    | [] => []
+    | next :: rest => (next + 1) :: rest }
+
+def Book.push (b : Book) : Book := { frames := 1 :: b.frames, marks := b.marks + 1 }
+
+def Book.pop (b : Book) (keep : Bool) : Book :=
+  { frames := b.frames.drop 1, marks := if keep then b.marks else b.marks - 1 }
+
+theorem push_accounts (b : Book) : b.push.keys = b.keys + 2 := by
+  simp [Book.push, Book.keys]; omega
+
+theorem push_bytes_accounted (b : Book) :
+    b.push.bytes = b.bytes + frameBytes 1 + markBytes := by
+  simp [Book.push, Book.bytes, frameTotal, markBytes]; omega
+
+theorem rewrite_frame_accounts_growth (next : Nat) (rest : List Nat) (marks : Nat) :
+    let b : Book := ⟨next :: rest, marks⟩
+    b.advance.keys = b.keys ∧
+      b.advance.bytes = b.bytes + (frameBytes (next + 1) - frameBytes next) := by
+  simp [Book.advance, Book.keys, Book.bytes, frameTotal, frameBytes]
+  omega
+
+theorem pop_applied_accounts (b : Book) (hf : 1 ≤ b.frames.length) (hm : 1 ≤ b.marks) :
+    (b.pop false).keys = b.keys - 2 := by
+  simp [Book.pop, Book.keys, List.length_drop]; omega
+
+theorem pop_applied_bytes_accounted (next : Nat) (rest : List Nat) (marks : Nat)
+    (hm : 1 ≤ marks) :
+    let b : Book := ⟨next :: rest, marks⟩
+    (b.pop false).bytes = b.bytes - frameBytes next - markBytes := by
+  simp [Book.pop, Book.bytes, frameTotal, markBytes]; omega
+
+theorem pop_skipped_accounts (b : Book) (hf : 1 ≤ b.frames.length) :
+    (b.pop true).keys = b.keys - 1 := by
+  simp [Book.pop, Book.keys, List.length_drop]; omega
+
+theorem pop_skipped_bytes_accounted (next : Nat) (rest : List Nat) (marks : Nat) :
+    let b : Book := ⟨next :: rest, marks⟩
+    (b.pop true).bytes = b.bytes - frameBytes next := by
+  simp [Book.pop, Book.bytes, frameTotal, markBytes]; omega
+
+theorem applied_node_retains_nothing (b : Book) : (b.push.pop false) = b := by
+  cases b; simp [Book.push, Book.pop]
+
+theorem applied_node_retains_no_bytes (b : Book) : (b.push.pop false).bytes = b.bytes := by
+  simp [applied_node_retains_nothing]
+
 end HistoryTurns

@@ -86,15 +86,43 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
         version_id: &str,
         is_active: bool,
     ) -> Result<schema::CollectionVersion> {
-        self.db
-            .check_node_access_as(context, acp::nac::NodePermission::CollectionPatch)
-            .await?;
         let db = self.db.clone();
+        let request = context.clone();
         let version_id = version_id.to_owned();
         self.in_txn(context, txn_id, move |owned| {
             Box::pin(async move {
                 let version_id = version_id.as_str();
+                let caches = owned.caches();
+                if is_active {
+                    owned.begin_operation_statement()?;
+                    let result = async {
+                        let txn = owned.alone()?;
+                        let target = db.stage_active_collection_version(txn, &request, version_id).await?;
+                        let commit_token = txn.commit_token();
+                        txn.on_commit(OnCommit::Async(Box::new(move || {
+                            Box::pin(async move {
+                                let commit = commit_token.load_clone();
+                                if let Some(commit) = &commit {
+                                    commit.landed();
+                                }
+                                db.settle_owed_reindexes_with_commit(commit.as_ref()).await
+                            })
+                        })))?;
+                        Ok(target)
+                    }.await;
+                    owned.end_operation_statement(result.is_ok())?;
+                    if result.is_ok() {
+                        caches.invalidate();
+                    }
+                    return result;
+                }
                 let txn = owned.alone()?;
+                db.check_node_access_in_txn(
+                    &request,
+                    txn.acpstore()?,
+                    acp::nac::NodePermission::CollectionPatch,
+                )
+                .await?;
                 let systemstore = txn.systemstore()?;
                 let key = storage::keys::systemstore::CollectionKey::new(version_id);
                 let data = systemstore
@@ -152,91 +180,23 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                     .map_err(Error::Storage)?;
 
                 let name_key = storage::keys::systemstore::CollectionNameKey::new(&target.name);
-                if is_active {
-                    let prefix = storage::keys::systemstore::CollectionVersionKey::collection_prefix(
-                        &target.collection_id,
-                    );
-                    let mut iter = systemstore
-                        .iterator(IterOptions::new().with_prefix(prefix))
-                        .await
-                        .map_err(Error::Storage)?;
-                    let pairs = iter.collect_all().await.map_err(Error::Storage)?;
-                    iter.close().await.map_err(Error::Storage)?;
-                    for pair in pairs {
-                        let Some(other_version_id) = String::from_utf8_lossy(&pair.key)
-                            .rsplit('/')
-                            .next()
-                            .map(str::to_string)
-                        else {
-                            continue;
-                        };
-                        if other_version_id == version_id {
-                            continue;
-                        }
-                        let other_key = storage::keys::systemstore::CollectionKey::new(&other_version_id);
-                        let Some(other_data) = systemstore
-                            .get(&other_key.bytes())
-                            .await
-                            .map_err(Error::Storage)?
-                        else {
-                            continue;
-                        };
-                        let Ok(mut other): std::result::Result<schema::CollectionVersion, _> =
-                            serde_json::from_slice(&other_data)
-                        else {
-                            continue;
-                        };
-                        crate::chunk::ensure_admin_changeable(&other)?;
-                        crate::chunk::user_writes::ensure_keeps_first_chunk_settings(
-                            &target, &other,
-                        )?;
-                        if other.is_active {
-                            other.is_active = false;
-                            systemstore
-                                .set(
-                                    &other_key.bytes(),
-                                    &serde_json::to_vec(&other).map_err(|error| {
-                                        Error::collection_schema_json(
-                                            "failed to serialize inactive schema version",
-                                            error,
-                                        )
-                                    })?,
-                                )
-                                .await
-                                .map_err(Error::Storage)?;
-                        }
-                    }
-                    systemstore
-                        .set(&name_key.bytes(), version_id.as_bytes())
-                        .await
-                        .map_err(Error::Storage)?;
-                    let collection = Collection::load_index_actions(target.clone(), &systemstore).await?;
-                    txn.cache_collection(collection);
-                } else if was_active {
-                    systemstore
-                        .delete(&name_key.bytes())
-                        .await
-                        .map_err(Error::Storage)?;
+                if was_active {
+                    systemstore.delete(&name_key.bytes()).await.map_err(Error::Storage)?;
                     txn.uncache_collection(&target.name);
                 }
                 drop(systemstore);
 
-                let db = db.clone();
-                let committed = Collection::load_index_actions(target.clone(), &txn.systemstore()?).await?;
-                txn.on_commit(OnCommit::Ordered(Box::new(move || {
-                    db.collections.rcu(|old| {
-                        let mut cache = old.clone();
-                        if committed.schema().is_active {
-                            // `committed` already carries the index action state this
-                            // transaction wrote; caching a plain Collection::new here
-                            // would drop it the moment the callback fired.
-                            cache.put_named(committed.name(), committed.clone());
-                        } else if was_active {
-                            cache.remove(committed.name());
-                        }
-                        cache
-                    });
-                })))?;
+                if was_active {
+                    let name = target.name.clone();
+                    txn.on_commit(OnCommit::Ordered(Box::new(move || {
+                        db.collections.rcu(|old| {
+                            let mut cache = old.clone();
+                            cache.remove(&name);
+                            cache
+                        });
+                    })))?;
+                    caches.invalidate();
+                }
 
                 Ok(target)
             })
@@ -267,13 +227,17 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                 "collection name required: pass at least one name to delete".into(),
             ));
         }
-        self.db
-            .check_node_access_as(context, acp::nac::NodePermission::CollectionPatch)
-            .await?;
         let db = self.db.clone();
+        let request = context.clone();
         self.in_txn(context, txn_id, move |owned| {
             Box::pin(async move {
                 let txn = owned.alone()?;
+                db.check_node_access_in_txn(
+                    &request,
+                    txn.acpstore()?,
+                    acp::nac::NodePermission::CollectionPatch,
+                )
+                .await?;
                 let systemstore = txn.systemstore()?;
                 let mut iter = systemstore
                     .iterator(
@@ -465,7 +429,7 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                         cache
                     });
                     for collection_id in &removed_collection_ids {
-                        let _ = db.forbid_collection_id(collection_id);
+                        db.forbid_collection_id(collection_id);
                     }
                 })))?;
 

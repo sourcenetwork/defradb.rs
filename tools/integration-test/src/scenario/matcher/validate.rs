@@ -4,7 +4,7 @@ use super::explain::{valid_explain_graph, valid_explain_scan};
 use super::scalar::{expected_length, valid_similarity};
 use crate::scenario::ScenarioError;
 
-const EXPECTED: &str = "expected cid, docID, nonempty, nonemptyString, introspectionTypes, \
+const EXPECTED: &str = "expected cid, docID, nonempty, nonemptyString, pincAddress, introspectionTypes, \
     explainScan metrics, explainPattern, explainTarget, named same/unique/branchableCreateGraph, \
     all/anyOf, optional value, firstWhere field/value/expect, object fields, unordered/contains \
     items, similarityScore vectors, length value, substring value, sortedStrings field, or sameSchema value";
@@ -76,10 +76,11 @@ fn validate_matcher(kind: &Value, map: &Map<String, Value>) -> Result<(), Scenar
                     .is_some_and(|v| expected_length(v).is_some())
         }
         "substring" => len == 2 && has_str(map, "value"),
+        "atLeast" => len == 2 && map.get("value").is_some_and(|v| v.as_u64().is_some()),
         "sortedStrings" => len == 2 && has_str(map, "field"),
         "sameSchema" => len == 2 && map.get("value").is_some_and(Value::is_object),
         "nonempty" | "positive" | "cid" | "docID" | "introspectionTypes" | "nonemptyString"
-        | "currentTimestamp" => len == 1,
+        | "pincAddress" | "currentTimestamp" => len == 1,
         "same" | "unique" | "branchableCreateGraph" => {
             len == 2
                 && map

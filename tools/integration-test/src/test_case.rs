@@ -20,6 +20,8 @@ use crate::scenario::{Bindings, Failure};
 #[derive(Clone, Default)]
 pub struct State {
     pub client_type: Option<ClientType>,
+    /// Nodes that need a gate for a staged action listing.
+    pub(crate) action_gate_nodes: rapidhash::RapidHashSet<String>,
     pub nodes: Nodes,
     pub captures: RapidHashMap<String, Value>,
     pub bindings: Bindings,
@@ -29,8 +31,14 @@ pub struct State {
     pub subscriptions: crate::actions::Subscriptions,
     /// Stream-protocol streams the test keeps open across actions.
     pub streams: crate::actions::stream::KeptStreams,
+    /// `defradb hub` processes by name, with the rootdir each keeps across
+    /// a stop.
+    pub cli_hubs: RapidHashMap<String, Arc<crate::actions::CliHub>>,
     /// How many nodes the test has started, Go's next node index.
     pub go_nodes_started: u64,
+    /// The Vera node the test's nodes share for document ACP, once a
+    /// `NewNode { isDocumentAcpTest }` started it.
+    pub vera: Option<Arc<crate::shared_vera::SharedVera>>,
 }
 
 /// The transactions a test has begun. Shared by every clone of the state, and
@@ -151,6 +159,9 @@ impl State {
     /// Start node `name` as `spec` says, closing any node of that name first.
     pub fn start_node(&mut self, name: &str, spec: NodeSpec) {
         self.stop_node(name, false);
+        let spec = self
+            .with_action_gate(name, spec)
+            .unwrap_or_else(|error| panic!("{}", error.message));
         let node = Arc::new(TestNode::start(self.client_type(), spec.clone()));
         let slot = Slot {
             spec,
@@ -169,6 +180,7 @@ impl State {
     /// Start node `name`, already stopped, keeping its stopped slot when the
     /// start is refused.
     fn start_stopped(&mut self, name: &str, spec: NodeSpec) -> Result<(), Failure> {
+        let spec = self.with_action_gate(name, spec)?;
         let node =
             TestNode::try_start(self.client_type(), spec.clone()).map_err(Failure::operation)?;
         let slot = Slot {
@@ -177,6 +189,40 @@ impl State {
         };
         self.nodes.0.insert(name.to_owned(), slot);
         Ok(())
+    }
+
+    fn with_action_gate(&self, name: &str, mut spec: NodeSpec) -> Result<NodeSpec, Failure> {
+        if self.action_gate_nodes.contains(name) && spec.action_gate.is_none() {
+            let gate = if self.client_type() == ClientType::GoHttp && !spec.needs_rust_node() {
+                crate::action_gate::TestActionGate::for_go().map_err(|error| {
+                    Failure::operation(format!("create Go action gate: {error}"))
+                })?
+            } else {
+                crate::action_gate::TestActionGate::default()
+            };
+            spec.action_gate = Some(Arc::new(gate));
+        }
+        Ok(spec)
+    }
+
+    /// Under go-http a node with a Rust node's options runs as a Rust node
+    /// and every other node as a Go one. A Rust node speaks pinc and a Go node
+    /// libp2p, so a scenario networking both kinds is a Rust-only scenario.
+    pub fn check_p2p_peers(&self, name: &str, spec: &NodeSpec) -> Result<(), Failure> {
+        if self.client_type() != ClientType::GoHttp || !spec.network {
+            return Ok(());
+        }
+        let rust = spec.needs_rust_node();
+        let mixed = self.nodes.0.iter().any(|(other, slot)| {
+            other != name && slot.spec.network && slot.spec.needs_rust_node() != rust
+        });
+        match mixed {
+            true => Err(Failure::unsupported(format!(
+                "node {name} under go-http: a Rust node's options next to a Go node, and pinc \
+                 and libp2p do not reach each other"
+            ))),
+            false => Ok(()),
+        }
     }
 
     /// Start stopped node `name` again with NAC options, as Go's `Start`:
@@ -198,16 +244,19 @@ impl State {
             .unwrap_or_default();
         spec.enable_nac = enable_nac;
         spec.nac_owner = owner;
+        // The restart's NAC options replace the ones its first start's flags named.
+        spec.node_acp_owner = None;
         configure(&mut spec);
+        self.check_p2p_peers(name, &spec)?;
         self.stop_node(name, true);
         self.start_stopped(name, spec)
     }
 
-    /// Start the in-process iroh node `name` as `spec` says, failing with the
-    /// builder's error, closing any node of that name first.
-    pub fn start_iroh_node(&mut self, name: &str, spec: NodeSpec) -> Result<(), String> {
+    /// Start the in-process stream node `name` as `spec` says, failing with
+    /// the builder's error, closing any node of that name first.
+    pub fn start_stream_node(&mut self, name: &str, spec: NodeSpec) -> Result<(), String> {
         self.stop_node(name, false);
-        let node = Arc::new(TestNode::start_iroh(spec.clone())?);
+        let node = Arc::new(TestNode::start_stream(spec.clone())?);
         let slot = Slot {
             spec,
             node: Some(node),
@@ -275,6 +324,11 @@ impl State {
             .slot(name)
             .map(|slot| (slot.node.is_some(), slot.spec.dir.is_some()))
             .ok_or_else(|| Failure::operation(format!("no node {name} to restart")))?;
+        // A store latches a failed log sync until it reopens: the node starts
+        // again on its files with the fault gone.
+        if let Some(fault) = self.slot(name).and_then(|slot| slot.spec.fault.clone()) {
+            fault.disarm();
+        }
         if running {
             if !persistent {
                 return Ok(());
@@ -285,8 +339,7 @@ impl State {
             .slot(name)
             .map(|slot| slot.spec.clone())
             .unwrap_or_default();
-        self.start_node(name, spec);
-        Ok(())
+        self.start_stopped(name, spec)
     }
 
     /// The context a request runs in: inside transaction number `txn` when
@@ -313,8 +366,10 @@ impl State {
                 ::identity::Did::new(crate::scenario::identity::did(seed))
                     .expect("a client identity has a valid DID")
             }),
+            bearer: None,
             signing: None,
             txn: self.context(txn).txn(),
+            origin: None,
         }
     }
 
@@ -333,7 +388,7 @@ impl State {
                 .context_on(node, txn, identity, enable_signing)
                 .signing()
                 .cloned(),
-            ..self.scope_as(txn, identity)
+            ..self.scope_as_on(node, txn, identity)
         }
     }
 
@@ -345,6 +400,28 @@ impl State {
             Some(seed) => context.with_identity(Some(crate::scenario::identity::did(seed))),
             None => context,
         }
+    }
+
+    /// [`State::scope_as`] with the acting identity's delegation to the
+    /// named node when it uses Vera for document ACP.
+    pub fn scope_as_on(
+        &self,
+        node: &str,
+        txn: Option<usize>,
+        identity: Option<u64>,
+    ) -> crate::node_scope::NodeScope {
+        crate::node_scope::NodeScope {
+            bearer: identity.and_then(|seed| self.vera_delegation(node, seed)),
+            ..self.scope_as(txn, identity)
+        }
+    }
+
+    /// The Vera delegation identity `seed` presents to node `name`, when the
+    /// node is a Rust node that decides document ACP on Vera.
+    pub fn vera_delegation(&self, name: &str, seed: u64) -> Option<String> {
+        let core = self.slot(name)?.node.as_ref()?.core()?;
+        crate::shared_vera::delegation(&core, seed)
+            .unwrap_or_else(|error| panic!("a Vera delegation for identity {seed}: {error}"))
     }
 
     /// [`State::context_as`] for an in-process write to node `node`, carrying
@@ -500,9 +577,25 @@ impl TestCase {
         trace_from_env();
         let actions = testo::multiplier::apply(&self.actions, &multipliers);
         let actions = with_stub_embedder(&actions);
+        let action_gate_nodes: rapidhash::RapidHashSet<_> = actions
+            .iter()
+            .filter_map(|instance| match instance {
+                ActionInstance::Sync(Actions::ListActions(list))
+                | ActionInstance::Async(Actions::ListActions(list))
+                    if list.after_action.is_some() =>
+                {
+                    Some(list.common.node().to_owned())
+                }
+                _ => None,
+            })
+            .collect();
         for client_type in clients {
             let actions = client_type.apply(&actions);
-            drop(testo::action::execute(State::default(), &actions));
+            let state = State {
+                action_gate_nodes: action_gate_nodes.clone(),
+                ..State::default()
+            };
+            drop(testo::action::execute(state, &actions));
         }
     }
 }

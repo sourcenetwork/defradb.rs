@@ -36,20 +36,6 @@ where
     tracer.map(|t| telemetry::otel_layer(t).with_filter(telemetry::OtelDedupFilter::new()))
 }
 
-fn with_default_transport_noise_filters(filter: EnvFilter) -> EnvFilter {
-    filter
-        .add_directive(
-            "iroh_quinn_proto::connection=error"
-                .parse()
-                .expect("valid tracing directive"),
-        )
-        .add_directive(
-            "noq_proto::connection=error"
-                .parse()
-                .expect("valid tracing directive"),
-        )
-}
-
 pub struct LoggingHandle {
     #[cfg(feature = "profiling")]
     profiling: Option<ProfilingTrace>,
@@ -110,9 +96,8 @@ pub fn init(
         LogLevel::Fatal => Level::ERROR,
     };
 
-    let filter = with_default_transport_noise_filters(
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(level.to_string())),
-    );
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(level.to_string()));
 
     let builder = fmt::layer()
         .with_target(true)
@@ -192,14 +177,12 @@ where
     let (telemetry_handle, tracer) = if config.telemetry_disabled || !enable_telemetry {
         (telemetry::TelemetryHandle::noop(), None)
     } else {
-        // Source a Go-style descriptive build string for service.version
-        // (`defradb <ver> (<commit8> <date>) built with ...`) so OTLP
+        // service.version is the line `defradb version` prints
+        // (`defradb <ver> (<commit8> <date>) built with ...`), so OTLP
         // receivers grouping on service.version see the same shape Go emits,
         // not the telemetry crate's bare semver.
-        let telemetry_config = telemetry::TelemetryConfig::new(
-            "DefraDB",
-            defra_version::VersionInfo::new().descriptive(),
-        );
+        let telemetry_config =
+            telemetry::TelemetryConfig::new("DefraDB", defra_version::VersionInfo::new().short());
         match telemetry::init(telemetry_config, edge.clone()) {
             Ok((handle, tracer)) => (handle, Some(tracer)),
             Err(err) => {

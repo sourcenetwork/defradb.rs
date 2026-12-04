@@ -1,9 +1,10 @@
 //! Start command implementation
 
+pub(crate) mod at_rest_key;
 mod fd_limit;
 mod node;
-mod node_identity;
-mod p2p;
+pub(crate) mod node_identity;
+pub(crate) mod p2p;
 mod pool_args;
 mod run;
 mod server;
@@ -41,9 +42,31 @@ pub struct StartArgs {
     #[arg(long)]
     pub profile: bool,
 
-    /// List of peers to connect to
+    /// Peers to dial at start, each `<peer id>@<udp address>`
     #[arg(long, value_delimiter = ',')]
     pub peers: Option<Vec<String>>,
+
+    /// The IP address the pinc endpoint binds (default: 127.0.0.1, so only
+    /// this host can connect; 0.0.0.0 listens on every interface)
+    #[arg(long)]
+    pub pinc_bind_addr: Option<std::net::IpAddr>,
+
+    /// The UDP port the pinc endpoint binds (default: one the OS picks)
+    #[arg(long)]
+    pub pinc_bind_port: Option<u16>,
+
+    /// Addresses peers reach this node at that are on none of its
+    /// interfaces (a public address in front of a NAT), each `<ip>:<port>`
+    #[arg(long, value_delimiter = ',')]
+    pub pinc_public_addrs: Option<Vec<std::net::SocketAddr>>,
+
+    /// The pinc hubs topics run through, each `<peer id>@<udp address>`
+    #[arg(long, value_delimiter = ',')]
+    pub pinc_hubs: Option<Vec<String>>,
+
+    /// Peer ids allowed to open an inbound connection (default: any peer)
+    #[arg(long, value_delimiter = ',')]
+    pub pinc_allowed_peers: Option<Vec<String>>,
 
     /// Specify the maximum number of retries per transaction
     #[arg(long)]
@@ -57,9 +80,10 @@ pub struct StartArgs {
     #[arg(long)]
     pub valuelogfilesize: Option<u64>,
 
-    /// Listen addresses for the p2p network (formatted as a libp2p MultiAddr)
-    #[arg(long, value_delimiter = ',')]
-    pub p2paddr: Option<Vec<String>>,
+    /// Bytes vector indexes may keep in memory between searches, across every
+    /// index on the node (default: 268435456, 256 MiB)
+    #[arg(long)]
+    pub vector_memory_budget: Option<u64>,
 
     /// Disable the peer-to-peer network synchronization system
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = crate::cli::bool_value_parser())]
@@ -105,6 +129,13 @@ pub struct StartArgs {
     /// - 32 bytes (64 hex chars) -> secp256k1
     #[arg(short = 'i', long)]
     pub identity: Option<String>,
+
+    /// Enable node access control owned by this DID, with no private key on
+    /// the node. The owner is set only the first time node access control is
+    /// set up on the store: a later start naming another keeps the first
+    /// and logs a warning. Takes precedence over `--identity` as the owner.
+    #[arg(long)]
+    pub node_acp_owner: Option<String>,
 
     /// Retry intervals for the replicator (comma-separated seconds)
     #[arg(long, value_delimiter = ',')]
@@ -176,43 +207,12 @@ pub struct StartArgs {
     #[arg(long)]
     pub max_concurrent_requests: Option<usize>,
 
-    /// Max P2P protocol message size in bytes (default: 16777216 = 16MiB)
-    #[arg(long)]
-    pub max_msg_size: Option<u64>,
-
-    /// Max P2P CAR file size in bytes (default: 67108864 = 64MiB)
-    #[arg(long)]
-    pub max_car_size: Option<u64>,
-
-    /// P2P stream read timeout in seconds (default: 30)
-    #[arg(long)]
-    pub stream_timeout: Option<u64>,
-
-    /// Max concurrent P2P stream handler tasks (default: 64)
-    #[arg(long)]
-    pub max_p2p_tasks: Option<usize>,
-
-    /// P2P established connection low watermark (default: 100)
-    #[arg(long)]
-    pub connection_manager_low_water: Option<u32>,
-
-    /// P2P established connection high watermark (default: 400)
-    #[arg(long)]
-    pub connection_manager_high_water: Option<u32>,
-
-    /// P2P connection manager grace period in milliseconds (default: 20000)
-    #[arg(long)]
-    pub connection_manager_grace_period_ms: Option<u64>,
-
-    /// Max established P2P connections per peer (default: 4)
-    #[arg(long)]
-    pub max_connections_per_peer: Option<u32>,
-
     /// DAG traversal depth limit; longer document histories resume in bounded turns
     #[arg(long)]
     pub max_merge_depth: Option<usize>,
 
-    /// Query execution timeout in seconds (0 = no timeout, default: 30)
+    /// Bound on each step of a GraphQL request, mutations included: preparing it, and each
+    /// attempt at running it. In seconds (0 = no timeout, default: 30)
     #[arg(long)]
     pub query_timeout: Option<u64>,
 
@@ -240,6 +240,10 @@ pub struct StartArgs {
     #[arg(long, env = "DEFRA_QUERY_MAX_FRAGMENT_NESTING")]
     pub query_max_fragment_nesting: Option<usize>,
 
+    /// Max target documents one general join (`_join`) indexes before its query is refused (0 = unlimited, default: 1000000)
+    #[arg(long, env = "DEFRA_QUERY_MAX_JOIN_ROWS")]
+    pub query_max_join_rows: Option<usize>,
+
     /// Per-peer rate limit burst capacity (max tokens). Default: 500.
     #[arg(long, env = "DEFRA_P2P_RATE_LIMIT_BURST")]
     pub p2p_rate_limit_burst: Option<u32>,
@@ -252,7 +256,7 @@ pub struct StartArgs {
     #[arg(long)]
     pub p2p_max_doc_sync_request_doc_ids: Option<usize>,
 
-    /// Max pending-DAG registrations awaiting Bitswap completion; overflow is
+    /// Max pending-DAG registrations awaiting block sync completion; overflow is
     /// nacked back to the pusher. Each source peer may use at most one quarter.
     /// Default: 1000.
     #[arg(long, env = "DEFRA_P2P_MAX_PENDING_DAGS")]
@@ -294,10 +298,6 @@ pub struct StartArgs {
     /// Max outbound push jobs concurrently in flight to one peer. Default: 4.
     #[arg(long, env = "DEFRA_P2P_MAX_ACTIVE_PUSHES_PER_PEER")]
     pub p2p_max_active_pushes_per_peer: Option<usize>,
-
-    /// P2P transport backend: "libp2p" (default) or "iroh"
-    #[arg(long)]
-    pub p2p_transport: Option<String>,
 
     /// Address for Postgres wire protocol compatibility (e.g., "127.0.0.1:5433")
     #[cfg(feature = "postgres")]
@@ -527,6 +527,24 @@ impl StartArgs {
         if let Some(ref peers) = self.peers {
             config.net.peers = peers.clone();
         }
+        if let Some(owner) = &self.node_acp_owner {
+            config.acp.node_owner = Some(owner.clone());
+        }
+        if let Some(addr) = self.pinc_bind_addr {
+            config.net.pinc_bind_addr = Some(addr);
+        }
+        if let Some(port) = self.pinc_bind_port {
+            config.net.pinc_bind_port = Some(port);
+        }
+        if let Some(addrs) = &self.pinc_public_addrs {
+            config.net.pinc_public_addrs = addrs.clone();
+        }
+        if let Some(ref hubs) = self.pinc_hubs {
+            config.net.pinc_hubs = hubs.clone();
+        }
+        if let Some(ref peers) = self.pinc_allowed_peers {
+            config.net.pinc_allowed_peers = peers.clone();
+        }
         if let Some(retries) = self.max_txn_retries {
             config.datastore.max_txn_retries = retries;
         }
@@ -536,8 +554,8 @@ impl StartArgs {
         if let Some(size) = self.valuelogfilesize {
             config.datastore.valuelogfilesize = Some(size);
         }
-        if let Some(ref addrs) = self.p2paddr {
-            config.net.p2p_addresses = addrs.clone();
+        if let Some(bytes) = self.vector_memory_budget {
+            config.datastore.vector_memory_budget = bytes;
         }
         if let Some(no_p2p) = self.no_p2p {
             config.net.p2p_disabled = no_p2p;
@@ -599,9 +617,6 @@ impl StartArgs {
         if let Some(cap) = self.p2p_max_active_pushes_per_peer {
             config.net.p2p_max_active_pushes_per_peer = cap;
         }
-        if let Some(ref transport) = self.p2p_transport {
-            config.net.transport = transport.parse()?;
-        }
         if let Some(ref durability) = self.durability {
             config.datastore.durability = match durability.as_str() {
                 "immediate" => DurabilityMode::Immediate,
@@ -632,30 +647,6 @@ impl StartArgs {
         if let Some(max) = self.max_concurrent_requests {
             config.api.max_concurrent_requests = max;
         }
-        if let Some(size) = self.max_msg_size {
-            config.net.max_msg_size = size;
-        }
-        if let Some(size) = self.max_car_size {
-            config.net.max_car_size = size;
-        }
-        if let Some(timeout) = self.stream_timeout {
-            config.net.stream_timeout = timeout;
-        }
-        if let Some(max) = self.max_p2p_tasks {
-            config.net.max_p2p_tasks = max;
-        }
-        if let Some(low_water) = self.connection_manager_low_water {
-            config.net.connection_manager_low_water = low_water;
-        }
-        if let Some(high_water) = self.connection_manager_high_water {
-            config.net.connection_manager_high_water = high_water;
-        }
-        if let Some(grace_period_ms) = self.connection_manager_grace_period_ms {
-            config.net.connection_manager_grace_period_ms = grace_period_ms;
-        }
-        if let Some(max) = self.max_connections_per_peer {
-            config.net.max_connections_per_peer = max;
-        }
         if let Some(depth) = self.max_merge_depth {
             config.datastore.max_merge_depth = depth;
         }
@@ -679,6 +670,9 @@ impl StartArgs {
         }
         if let Some(nesting) = self.query_max_fragment_nesting {
             config.api.query_max_fragment_nesting = nesting;
+        }
+        if let Some(rows) = self.query_max_join_rows {
+            config.api.query_max_join_rows = rows;
         }
         #[cfg(feature = "postgres")]
         if let Some(ref addr) = self.pg_address {

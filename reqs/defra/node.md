@@ -1,26 +1,29 @@
-# `defra.node.start.no_nameservers`: A libp2p node starts when the host lists no DNS nameservers
+# `defra.node.query_timeout`: The query timeout bounds every step of a GraphQL request
 
-- **Parents:** ["go.node"]
-- **Scenarios:** ["node::resolver::a_libp2p_node_starts_when_resolv_conf_lists_no_nameservers", "node::resolver::a_libp2p_node_starts_when_resolv_conf_does_not_parse"]
+- **Parents:** ["defra"]
 
-A node started with libp2p networking starts, listens and answers requests when the host's resolver configuration (`/etc/resolv.conf` on unix) lists no nameservers or has lines the resolver cannot parse: `PeerInfo` returns the addresses it listens on and an introspection query succeeds. Startup never fails with `no nameservers found in config`.
+A node stops a GraphQL request, a query or a mutation, when one of its steps runs longer than the node's query timeout. The steps are preparing a mutation's inputs, such as waiting on an embedding provider, and each attempt at running the request: the limit starts over for each, so a request of several steps can take longer than the limit in all. When an attempt ends because it needs a remote input, the limit does not bound fetching that input. The limit is 30 seconds unless the node sets another: `api.query_timeout` in a CLI node's config (`--query-timeout` on `defradb start`), `NodeBuilder::with_query_timeout` on an embedded Rust node, or `query_timeout_secs` in the C API's `DefraNodeInitOptions`. A zero value turns it off on the CLI and the builder; in the C options zero keeps the default and a negative value turns it off, because an all-zero struct is the default node. A browser (WASM) node keeps no limit.
 
-Which nameservers the node then uses (the host's accepted lines, or Go's `127.0.0.1:53` and `[::1]:53` fallback, never a public DNS service) is internal to the libp2p transport and no client can observe it, so it is a unit-level contract: the module docs of `crates/database/p2p/src/host/transport/resolver.rs`, its unit tests, and `proofs/lean/DnsResolverFallback.lean`.
+# `defra.node.query_timeout.names_the_setting`: A request stopped at the limit names the setting that lifts it
 
-# `defra.node.start.go_datastore`: A Go DefraDB datastore is refused at start with what to do
+- **Parents:** ["defra.node.query_timeout"]
+- **Scenarios:** ["node::query_timeout::a_write_past_the_query_timeout_names_the_setting_to_raise"]
 
-- **Parents:** ["go.node"]
-- **Scenarios:** ["node::go_datastore::a_go_badger_datastore_is_refused_with_what_to_do", "crates/entry-points/cli/tests/go_datastore.rs::the_binary_refuses_a_go_datastore_before_start_and_storage_stats"]
+A request with a step that runs past the limit fails, and its error says what to change: `query execution timed out after <n> seconds; raise or turn off the node's query timeout: api.query_timeout in its config, with_query_timeout on its NodeBuilder, or query_timeout_secs in its C options`, with `1 second` when the limit is one second. The text names every surface's setting because the node cannot tell which one its caller uses. A mutation stopped before its commit was handed to the transaction's owner writes nothing. One stopped after that can still land: its commit goes on after the request failed, so a client reads before it sends the write again.
 
-A node whose data directory holds the Badger datastore Go DefraDB writes there (a `MANIFEST` that starts with Badger's magic text `Bdgr`, or a `KEYREGISTRY` file), as a rootdir Go DefraDB created does, does not start. It fails before the storage engine opens the directory, so nothing in it changes, with `the data directory '<path>' holds a Badger datastore written by Go DefraDB, which defradb.rs cannot read; start this node on an empty data directory (another --rootdir or datastore.path), add the same schema to it first, then move the documents with Go's `defradb client backup export` (run against Go DefraDB on the old rootdir) and this node's `defradb client backup import``. The schema step is named because Go's export holds documents and not the schema, and this node's import looks each collection up by name, so it would fail on the first one. A read-only open of such a directory fails with the same error, and `defradb storage stats`, which opens the data path read-only, fails with it too. It never fails with the storage engine's `MANIFEST does not begin with the REGOMAN stamp`.
+# `defra.node.query_timeout.ffi`: A C host sets the query timeout in its node options
 
-`defradb start --rootdir <go rootdir>` opens `config.data_path()` in its own process, and `crates/entry-points/cli/tests/go_datastore.rs` runs the binary for both commands against a rootdir whose `data` folder holds Badger's `MANIFEST` header: it asserts the non-zero exit, the message above on stderr, and that the folder still holds only that `MANIFEST` with its bytes unchanged.
+- **Parents:** ["defra.node.query_timeout"]
+- **Scenarios:** ["node::tests::a_write_past_the_hosts_query_timeout_is_stopped"]
+
+`query_timeout_secs` in `DefraNodeInitOptions` sets the limit in seconds: `0` keeps the default of 30 seconds, a positive value is the limit, and a negative value turns it off. On a node opened with `query_timeout_secs` 1, a mutation whose embedding provider never answers fails with the text of `defra.node.query_timeout.names_the_setting`, stores nothing, and leaves the node reading and writing as before.
 
 # `defra.write_validator`: An embedder's validator of local writes
 
 - **Parents:** ["defra"]
+- **Scenarios:** ["mutation::upsert::write_validator::a_write_validator_refuses_an_upsert_that_would_add", "mutation::upsert::write_validator::a_write_validator_refuses_an_upsert_that_would_update", "mutation::upsert::write_validator::a_write_validator_keeps_the_nodes_read_validator"]
 
-An embedder may give a node a `query::access_hooks::WriteValidator` (`AccessHooks::with_write_validator`), asked `validate_write` for every local `add`, `update` and `delete` mutation a client sends, before ACP checks and before any block is built. `Err(message)` refuses the mutation with that message; `Ok(())` lets it run. `truncate` is not a document write and is not asked: its whole-collection delete collects no document inputs a validator could judge (#3501).
+An embedder may give a node a `query::access_hooks::WriteValidator` (`AccessHooks::with_write_validator`), asked `validate_write` for every local `add`, `update`, `upsert` and `delete` mutation a client sends, before ACP checks and before any block is built. `Err(message)` refuses the mutation with that message; `Ok(())` lets it run. An `upsert` is asked with both its `add` and its `update` input, whether its filter matches a document (the update arm) or not (the add arm), so a refusal blocks either arm and nothing is written. `truncate` collects no document inputs; it is asked with its effective filter instead (`defra.write_validator.truncate`). This embedding hook is Rust-specific; it changes no Go wire format.
 
 # `defra.write_validator.once`: The validator is asked once per mutation
 
@@ -28,3 +31,53 @@ An embedder may give a node a `query::access_hooks::WriteValidator` (`AccessHook
 - **Scenarios:** ["write_validation_once::a_write_validator_is_asked_once_per_mutation"]
 
 An autocommit `add`, `update` (by DocID or by filter) or `delete` asks the write validator once, while the request is prepared, and runs with that approval: its first attempt finds the answer and does not end asking for it again. This holds per mutation: a request of several, such as two `add_Note`, or an `update_Note` and an `add_Note` the validator refuses, asks once for each. A refusal is asked once too and fails the mutation with the validator's message, such as `a note needs a body`. The validator is asked again only when the attempt's question differs from the one preparation asked: an update of a document created earlier in the same request (preparation does not know that document's ID yet, so the attempt asks with it), other target documents, or another collection version.
+
+# `defra.write_validator.truncate`: Truncate validation
+
+- **Parents:** ["defra.write_validator"]
+- **Scenarios:** ["node::truncate_validator::truncate_validator_refusal_preserves_rows", "node::truncate_validator::truncate_validator_acceptance_preserves_selection", "node::truncate_validator::truncate_without_validator_preserves_selection", "node::truncate_validator::truncate_explain_does_not_ask_validator", "node::truncate_validator::truncate_validator_receives_exact_effective_filter"]
+
+Truncate asks the validator once, after rejecting mixed operations and explicit
+transactions, and before calling the collection truncator. The `WriteRequest`
+names the collection version, caller identity and `Truncate` kind. Its
+`truncate_filter` is the effective filter, including the intersection of `docID`
+and `filter`, or `None` for the whole collection. Document IDs and all mutation
+input maps are empty: truncate does not enumerate documents for this hook.
+An acceptance preserves existing NAC, DAC, filter, alias and boolean-result
+behavior; it does not grant permission. A refusal removes nothing.
+For example, a validator returning `Err("truncate refused by application")`
+returns a GraphQL error containing `truncate refused by application`, with all
+documents still queryable.
+Preparation asks the validator on the caller, outside database workers. The
+approval is reused only for the exact identity, collection version and effective
+filter, so a changed selection cannot reuse another truncate's approval.
+An execute-explain request reports `truncate mutations cannot be explained`
+without asking the validator or calling the truncator.
+
+# `defra.node_options`: Options every node entry point takes
+
+- **Parents:** ["defra"]
+
+Node options an embedder (`NodeBuilder`), a C caller (`NodeInitOptions`) and `defradb start` set the same way, read by the node itself rather than by one of its surfaces.
+
+# `defra.node_options.development`: Development mode is a node option
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["node::development::a_development_node_serves_the_dump", "node::development::a_node_is_not_in_development_mode_by_default", "node_settings_tests::development_mode_is_off_unless_the_caller_turns_it_on"]
+- **Scope:** "rust-http and cli in testo: the development-only operations are refused at the HTTP API until the core carries the gates (#3717), so the in-process client meets no gate and go-http runs Go's own node"
+
+Development mode is off unless the node is started with it: `NodeBuilder::with_development(true)`, the C option `enable_development = 1`, or `defradb start --development`, which feeds the same node option. The node's HTTP API reads it: a node in development mode serves `GET /api/v0/debug/dump` (and purge, backup import and export, and lens modules named by a path on the node's disk), and one without it answers `dump is only available in development mode`. `defra_node_options` reports it as `EnableDevelopment`, `false` by default.
+
+# `defra.node_options.nac_owner`: A node started with a node ACP owner is owned by that DID
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["node::node_acp_owner::a_node_started_with_a_node_acp_owner_is_owned_by_that_did", "node::node_acp_owner::a_node_started_without_a_node_acp_owner_runs_without_node_acp", "node_settings_tests::a_node_acp_owner_owns_node_access_control_without_its_key_on_the_node", "commands::start::server_acp::nac_tests::the_owner_flag_owns_nac_from_its_first_setup_on"]
+
+`defradb start --node-acp-owner <did>` (config `acp.node_owner`), the C option `node_acp_owner` and `NodeBuilder::with_node_acp_owner(<did>)` turn node ACP on at startup, owned by `<did>`, with no private key for it on the node: naming an owner enables node ACP without `--node-acp-enable` (or `enable_node_acp`), and it takes precedence over `--identity` as the owner. The owner reads status `enabled` and adds a node ACP relationship; another identity adding one fails with `not authorized to perform operation. Permission: add-nac-relation`. A value that is not a DID fails startup with `node ACP owner "<value>" is not a DID: <reason>`. A node started with neither an owner nor `--node-acp-enable` runs without node ACP: its status is `not configured`.
+
+# `defra.node_options.nac_owner.first_setup`: The node ACP owner is set only the first time
+
+- **Parents:** ["defra.node_options.nac_owner"]
+- **Scenarios:** ["node::node_acp_owner::a_restart_naming_another_owner_keeps_the_first", "commands::start::server_acp::nac_tests::the_owner_flag_owns_nac_from_its_first_setup_on"]
+
+The owner is recorded only when node ACP is first set up on the store. A later start naming another owner still starts, keeps the first owner and logs the warning `node ACP keeps the owner it was first set up with; the owner given at startup is ignored`: the first owner still adds a node ACP relationship, and the newly named one adding one fails with `not authorized to perform operation. Permission: add-nac-relation`.

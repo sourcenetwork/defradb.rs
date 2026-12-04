@@ -49,11 +49,6 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         let collection = self.get_collection(&select.collection_name).await?;
         super::super::plan::validate_select(select, &collection)?;
 
-        let restore = has_one_to_one_relation_select(select, &collection).then(|| {
-            let previous = fetcher.scans_validated();
-            fetcher.set_scans_validated(true);
-            RestoreScanValidation { fetcher, previous }
-        });
         let float32_targets = super::relation_aggregate::float32_relation_targets(
             select,
             &collection,
@@ -88,6 +83,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             .with_acp_registration_projection(self.acp_registration_projection.clone())
             .with_read_validator(self.read_validator.clone())
             .with_retry_inputs(self.retry_inputs.clone())
+            .with_chunk_cut_cache(self.chunk_cuts.clone())
             .with_index_estimates(index_estimates);
         if !fts_scores.is_empty() {
             planner = planner.with_fts_scores(fts_scores);
@@ -108,7 +104,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         // Execute the plan and collect results
         let outcome = async {
             let plan_init_start = Instant::now();
-            plan.init().await?;
+            self.init_query_plan(plan.as_mut()).await?;
             profile.plan_init_elapsed = plan_init_start.elapsed();
             let plan_start_start = Instant::now();
             plan.start().await?;
@@ -167,7 +163,6 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         let (results, plan_exec_info, cursor_page_info) =
             plan_drive::close_after(plan.as_mut(), outcome).await?;
         profile.plan_close_elapsed = plan_close_start.elapsed();
-        drop(restore);
 
         // Post-process relation-based aggregates
         // For aggregates like _count(books: {}), compute the value from joined data
@@ -366,6 +361,9 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                 if nested_select.field.name == "GROUP" {
                     continue; // _group is handled by GroupByNode
                 }
+                if nested_select.general_join.is_some() {
+                    continue; // GeneralJoinNode pages each parent's matches
+                }
                 if let Some(ref limit) = nested_select.limit {
                     let limit_val = limit.limit.unwrap_or(0); // 0 means no limit
                     let offset_val = limit.offset;
@@ -406,33 +404,6 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         }
 
         results
-    }
-}
-
-/// Restores the scan-validation setting a one-to-one relation join enabled,
-/// including if its execution future is dropped while suspended.
-struct RestoreScanValidation<'a> {
-    fetcher: &'a dyn DocFetcher,
-    previous: bool,
-}
-
-/// Whether this select joins a one-to-one relation. Those joins read the
-/// relation-linked documents their result depends on, so Go's SSI semantics
-/// validate that scan range while the join runs.
-fn has_one_to_one_relation_select(select: &Select, collection: &CollectionVersion) -> bool {
-    select.fields.iter().any(|field| {
-        let Requestable::Select(nested) = field else {
-            return false;
-        };
-        collection
-            .field_by_name(&nested.field.name)
-            .is_some_and(|field| field.kind.is_relation() && !field.kind.is_array())
-    })
-}
-
-impl Drop for RestoreScanValidation<'_> {
-    fn drop(&mut self) {
-        self.fetcher.set_scans_validated(self.previous);
     }
 }
 

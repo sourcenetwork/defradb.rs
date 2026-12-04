@@ -87,10 +87,31 @@ pub async fn authorized_signed_block_bytes_as<S: Store>(
         .new_txn(true)
         .await
         .map_err(|e| format!("failed to create transaction: {}", e))?;
-    let (_, _, block_bytes, signature_bytes) = load_authorized_block_signature(
+    authorized_signed_block_bytes_in_txn_as(
+        context,
         database,
         document_acp,
         &txn,
+        cid_str,
+        caller_identity,
+    )
+    .await
+}
+
+/// [`authorized_signed_block_bytes_as`] at `txn`'s view: a block the
+/// transaction wrote and has not committed is found, with the same checks.
+pub async fn authorized_signed_block_bytes_in_txn_as<S: Store>(
+    context: &RequestContext,
+    database: &Arc<DB<S>>,
+    document_acp: &dyn acp::DocumentACP,
+    txn: &DbTxn<S>,
+    cid_str: &str,
+    caller_identity: &acp::Identity,
+) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let (_, _, block_bytes, signature_bytes) = load_authorized_block_signature(
+        database,
+        document_acp,
+        txn,
         cid_str,
         caller_identity,
         context.dac_bypass(),
@@ -387,7 +408,8 @@ where
     // collection metadata.
     if let Some(collection_version_id) = block.delta.collection_version_id() {
         if let Some(collection) = database
-            .get_collection_by_version_id(collection_version_id)
+            .get_collection_by_version_id_full(collection_version_id)
+            .await
             .map_err(|e| format!("failed to get collection: {}", e))?
         {
             let mut collection = collection.schema().clone();
@@ -420,7 +442,10 @@ where
                 owners_override = Some(parents);
             }
             let collection = &collection;
-            if let Some(policy) = &collection.policy {
+            let effective_policy = database
+                .effective_policy_for_version(collection)
+                .map_err(|e| format!("failed to get collection policy: {}", e))?;
+            if let Some(policy) = &effective_policy {
                 // Field blocks can be shared across documents, so allow if the
                 // caller can read any owner. An ownerless document block is
                 // denied; only non-document blocks use collection-level access.

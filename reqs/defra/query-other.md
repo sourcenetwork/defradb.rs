@@ -130,9 +130,10 @@ Passing `null` for `depth`, `cid`, `docID`, `order`, `limit`, `offset` or `group
 # `go.query.json.in`: JSON membership
 
 - **Parents:** ["go.query.json"]
-- **Scenarios:** ["query.json.with-in-filter-should-filter", "query.json.with-not-in-filter-should-filter"]
+- **Scenarios:** ["query.json.with-in-filter-should-filter", "query.json.with-not-in-filter-should-filter", "query::json::with_in::query_json_with_in_filter_on_missing_key_matches_only_when_null_is_listed"]
 
 `{custom: {_in: [{tree: "oak", age: 450}]}}` matches docs whose JSON equals one of the listed objects and `_nin` returns the others.
+On a path inside a JSON object, `{meta: {score: {_in: [null, 5]}}}` matches documents with no `score` key and documents whose score is `5`. Removing `null` from that list excludes documents with no `score` key.
 
 # `go.query.json.ordering.greater`: Greater-than on JSON numbers
 
@@ -588,6 +589,13 @@ Separate `COUNT(books: {})` and `COUNT(articles: {})` count each relation; a sin
 
 An SDL with mutually referential named relations (`Player`/`Deck`/`Game` with `deck_player`, `game_players`, `game_decks` and an unnamed `winner: Player`) is added without error.
 
+# `defra.query.general-join`: Joining collections by arbitrary fields
+
+- **Parents:** []
+- **Scenarios:** ["query::general_join::joins_two_collections_by_scalar_fields", "query::general_join::applies_child_filter_order_and_limit", "query::general_join::joins_on_multiple_fields", "query::general_join::joins_on_doc_id_on_either_side", "query::general_join::rejects_an_unknown_join_field", "query::general_join::pages_each_parents_matches_once", "query::general_join::a_null_join_field_matches_nothing", "query::general_join::refuses_joins_it_cannot_render", "query::general_join::refuses_a_join_in_a_mutation_selection", "query::general_join::refuses_a_target_selection_over_the_configured_row_cap"]
+
+A nested field named `_join(collection: "Target", on: {sourceField: "targetField"}) { ... }` returns an array of the target documents whose target fields equal the source document's source fields for every pair in `on`. `_docID` names either side's document ID, null source or target fields never match, and a source document with no match returns an empty array. The nested selection accepts the normal filter, order, limit and offset arguments, and those apply to that source document's matching target array. A field named in `on` must exist on its side and must be a scalar or `_docID`; an unknown field fails with `unknown field: <field>`. The `offset` and `limit` page each source document's own matches once. A `_join` is accepted on a top-level selection only: one below a relation fails with `a general join is only supported on a top-level selection`, and a `_join` selection that holds a nested selection (a relation or another `_join`) fails with `general join selections do not support nested selections`. A `_join` with `groupBy` fails with `general join selections do not support groupBy`. A `_join` anywhere in a mutation's selection, below a relation too, fails with `a general join is not supported in a mutation's selection`, and the mutation writes nothing. A `_join` whose target selection reads more than the node's join-row limit (`QueryLimits::max_join_rows`, set with `--query-max-join-rows` or the `api.query_max_join_rows` config key; 1,000,000 by default, `0` for no limit) fails with `general join scanned more than <limit> target documents; narrow the target selection with a filter`. `_join` is read by the query parser only: it is not in the generated GraphQL schema, so introspection does not list it, and a client that validates requests against the introspected schema refuses it.
+
 # `go.query.one_to_two_many.named`: Named parallel relations
 
 - **Parents:** ["go.query.one_to_two_many"]
@@ -601,6 +609,14 @@ With `Book.author` / `Author.written` (`written_books`) and `Book.reviewedBy` / 
 - **Scenarios:** ["query::one_to_one::with_filter_secondary_relation_id::missing_relation_checks_all_conditions_against_null"]
 
 A missing relation's ID is null. An explicit ID predicate uses the ordinary null comparison rules, and other conditions on the same missing relation must also match.
+
+# `defra.query.one_to_one.nested_relation_id`: Secondary relation IDs inside logical filters
+
+- **Parents:** ["go.query.one_to_one.filter-relation-id"]
+- **Scenarios:** ["query::one_to_one::with_filter_nested_secondary_relation_id::or_with_secondary_relation_id_matches_related", "query::one_to_one::with_filter_nested_secondary_relation_id::not_with_null_secondary_relation_id_matches_related", "query::one_to_one::with_filter_nested_secondary_relation_id::not_with_related_secondary_relation_id_matches_orphans", "query::one_to_one::with_filter_nested_secondary_relation_id::or_with_secondary_relation_id_and_sibling_matches_either", "query::one_to_one::with_filter_nested_secondary_relation_id::deeply_nested_secondary_relation_id_is_evaluated", "query::one_to_one::with_filter_nested_secondary_relation_id::nested_secondary_relation_id_keeps_selected_relation", "query::one_to_one::with_filter_nested_secondary_relation_id::nested_secondary_relation_id_with_relation_object_filter", "query::one_to_one::with_filter_nested_secondary_relation_id::filtered_relation_selection_does_not_hide_the_parent_id", "query::one_to_one::with_filter_nested_secondary_relation_id::a_relation_path_in_a_dropped_logical_operator_still_gets_its_join", "query::one_to_one::with_filter_nested_secondary_relation_id::and_keeps_its_scalar_conjunct_at_the_scan", "query::one_to_one::with_filter_nested_secondary_relation_id::nested_secondary_relation_id_combines_with_similarity_filter", "query::one_to_one::with_filter_nested_secondary_relation_id::secondary_relation_id_equality_distinguishes_linked_rows", "query::one_to_one::with_filter_nested_secondary_relation_id::nested_selection_resolves_secondary_ids_before_filtering", "query::one_to_one::with_filter_nested_secondary_relation_id::inaccessible_secondary_relation_id_is_hidden", "query::one_to_many::with_filter_nested_secondary_relation_id::one_to_many_child_filter_resolves_secondary_relation_ids"]
+
+A secondary relation ID condition (`_publisherID` on `Book` where `Publisher { book: Book @primary }`) is evaluated at any depth of `_and`, `_or` and `_not`, after the relation is resolved, with a missing relation's ID as null: `{_or: [{_publisherID: {_eq: <id>}}, {title: {_eq: "Orphan 2"}}]}` returns the linked book and the matching orphan, and `{_not: {_publisherID: {_eq: null}}}` returns the linked book. The condition combines with sibling scalar and relation object conditions, and the selected `publisher` and `_publisherID` fields are returned unchanged when the caller may read the publisher. A publisher hidden by ACP has a null `_publisherID`, even though the parent document is public. An `_and` keeps its ID-free conjuncts in the scan filter; only `_or` and `_not` are withheld whole because removing one branch would change their meaning. A filter that also constrains a similarity alias runs after both the join and scoring. A filter on a nested selection evaluates secondary IDs relative to that selection, keeps rows matching either branch of an OR, and returns null for a missing selected relation and its ID. The same applies to a child selection on the many side of a one-to-many relation.
+
 
 # `defra.query.relation_order.filter_other_field`: Ordering by one field of a relation while filtering on another
 

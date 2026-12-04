@@ -6,15 +6,15 @@ use std::sync::Arc;
 use datastore::NamespaceView;
 use document::NormalValue;
 use lens::TransformStore;
-use rapidhash::{HashSetExt, RapidHashSet};
 use schema::IndexDescription;
-use storage::corekv::{IterOptions, MaybeSend, Reader};
+use storage::corekv::{MaybeSend, Reader};
 use storage::index::{Bound, ExactMatchIterator, IndexOverlay, OverlayReader, RangeIterator};
 use storage::keys::{index_pending_log, index_position_key, IndexDataStoreKey};
 
 use super::live::LiveDocs;
 use super::{IndexManager, IndexType};
 use crate::collection::Collection;
+use crate::index::deferred::Frame;
 use crate::index::error::{Error, Result};
 
 /// An index as a read sees it.
@@ -54,12 +54,14 @@ impl IndexManager {
             }));
         }
         let (mut hidden, mut added) = (Vec::new(), Vec::new());
-        let mut live_docs = LiveDocs::new(collection, datastore, systemstore, lens_store);
+        let prefix = IndexDataStoreKey::index_prefix(self.collection_short_id, desc.id);
+        let mut live_docs = LiveDocs::for_read(collection, datastore, systemstore, lens_store);
         for doc in owed {
             let record = index_position_key(self.collection_short_id, desc.id, doc);
             // It only says which stored keys to hide at this snapshot, so a
             // drain that moves it later is no conflict.
             hidden.extend(Self::recorded(
+                &Frame::new(&prefix, doc),
                 datastore
                     .get_parts(&record, &[])
                     .await
@@ -71,7 +73,6 @@ impl IndexManager {
                 added.extend(Self::entry_keys(index, doc, &values)?);
             }
         }
-        let prefix = IndexDataStoreKey::index_prefix(self.collection_short_id, desc.id);
         Ok(Some(IndexRead {
             index,
             overlay: Some(IndexOverlay::new(prefix, hidden, added)),
@@ -82,27 +83,11 @@ impl IndexManager {
     /// transaction appended, which have no position yet.
     async fn owed(&self, datastore: &NamespaceView, index: &IndexDescription) -> Result<Vec<u64>> {
         let log = index_pending_log(self.collection_short_id, index.id);
-        let mut owed = RapidHashSet::new();
-        let mut iter = datastore
-            .iterator(IterOptions::default().with_prefix(log.entry_prefix().to_vec()))
-            .await
-            .map_err(Error::Storage)?;
-        while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
-            owed.insert(doc_short_id(&pair.value)?);
-        }
-        iter.close().await.map_err(Error::Storage)?;
-        for entry in datastore.appended(&log).await.map_err(Error::Storage)? {
-            owed.insert(doc_short_id(&entry)?);
-        }
-        Ok(owed.into_iter().collect())
+        Ok(crate::owed::waiting(datastore, &log)
+            .await?
+            .into_iter()
+            .collect())
     }
-}
-
-fn doc_short_id(entry: &[u8]) -> Result<u64> {
-    entry
-        .try_into()
-        .map(u64::from_be_bytes)
-        .map_err(|_| Error::Other("deferred index log entry is not a document short id".into()))
 }
 
 impl IndexRead<'_> {

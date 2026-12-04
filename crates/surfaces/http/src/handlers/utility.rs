@@ -12,7 +12,7 @@ use axum::Json;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::error::{http_error_from_backend_message, HttpError};
+use crate::error::{http_error_from_backend_error, http_error_from_backend_message, HttpError};
 use crate::identity_extractor::ExtractIdentity;
 use crate::nac_guard::require_permission;
 use crate::request_scope::bound;
@@ -82,11 +82,11 @@ pub async fn dump(
         ));
     }
 
-    let dump_ops = state.require_dump()?;
-    let lines = dump_ops
-        .print_dump()
+    let lines = state
+        .require_dump()?
+        .print_dump(&identity.context())
         .await
-        .map_err(http_error_from_backend_message)?;
+        .map_err(http_error_from_backend_error)?;
     Ok(Json(lines))
 }
 
@@ -131,12 +131,14 @@ mod tests {
     #[test]
     fn test_node_identity_response_serialize() {
         let response = NodeIdentityResponse {
-            peer_id: Some("12D3KooWtest".to_string()),
+            peer_id: Some(
+                "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a".to_string(),
+            ),
             did: Some("did:key:zNodeSigner".to_string()),
         };
         let json = serde_json::to_string(&response).unwrap();
         assert!(json.contains("\"PeerID\""));
-        assert!(json.contains("12D3KooWtest"));
+        assert!(json.contains("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"));
         assert!(json.contains("\"DID\""));
         assert!(json.contains("did:key:zNodeSigner"));
     }

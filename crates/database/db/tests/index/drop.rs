@@ -145,7 +145,6 @@ async fn half_backfilled(
             .unwrap();
     }
     txn.commit().await.unwrap();
-    db.reload_cache().await.unwrap();
     (store, db, schema, index)
 }
 
@@ -311,7 +310,6 @@ fn a_restart_clears_a_failed_backfill_of_a_dropped_index() {
                 .unwrap();
         }
         txn.commit().await.unwrap();
-        db.reload_cache().await.unwrap();
         assert_eq!(actions_for(&db, Action::BACKFILL_INDEX).await.len(), 1);
         drop(db);
 
@@ -433,6 +431,7 @@ fn drop_index_removes_everything_the_index_wrote() {
             ivfflat: None,
             ssg: None,
             diskann: None,
+            maintenance: Default::default(),
         };
         for (field, name, vector) in [
             ("title", "by_title", None),
@@ -442,7 +441,7 @@ fn drop_index_removes_everything_the_index_wrote() {
                 name: field.to_string(),
                 descending: false,
             }];
-            let kind = IndexManager::requested_kind(&fields, false, vector).unwrap();
+            let kind = IndexManager::requested_kind(&fields, false, vector, None).unwrap();
             db.create_index("Note", Some(name), fields, kind)
                 .await
                 .unwrap();

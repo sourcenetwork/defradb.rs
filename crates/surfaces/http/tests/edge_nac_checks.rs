@@ -1,7 +1,9 @@
 //! The edge decides a collection handler route's two node permissions,
 //! `get-collection` and then the route's own, in one NAC call, and its
 //! refusal names the first one the caller is missing, as Go's
-//! `CollectionMiddleware` followed by the handler's check does.
+//! `CollectionMiddleware` followed by the handler's check does. In a
+//! transaction, a definition route leaves its permission to the operation,
+//! which reads it in that transaction.
 
 mod common;
 
@@ -189,5 +191,128 @@ fn health_probe_head_stays_public() {
         (batched, single),
         (0, 0),
         "an exempt route checks no permission"
+    );
+}
+
+/// Sends `method path` with `body` as a caller holding no permission, naming
+/// transaction 1 when `in_txn`, returning the status, the body and how many
+/// NAC calls the edge made.
+async fn definition_call(
+    method: &str,
+    path: &str,
+    body: &str,
+    in_txn: bool,
+) -> (StatusCode, String, usize) {
+    let (owner, _) = common::nac_owner();
+    let (_, token) = common::nac_owner();
+    let nac = Arc::new(Counting {
+        inner: MockNodeAcpOperations::enabled_with_owner(owner),
+        single: AtomicUsize::new(0),
+        batched: AtomicUsize::new(0),
+    });
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(HOST, TEST_HOST)
+        .header(AUTHORIZATION, token)
+        .header(CONTENT_TYPE, "application/json");
+    if in_txn {
+        request = request.header("x-defradb-tx", "1");
+    }
+    let response = Server::new(MockQueryExecutor::new(), edge::testing::edge())
+        .with_nac_arc(nac.clone())
+        .router()
+        .unwrap()
+        .oneshot(request.body(Body::from(body.to_owned())).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (
+        status,
+        String::from_utf8_lossy(&body).into_owned(),
+        nac.batched.load(Ordering::SeqCst) + nac.single.load(Ordering::SeqCst),
+    )
+}
+
+/// The definition routes whose operation decides their permission in the
+/// transaction the request names.
+const DEFINITION_ROUTES: &[(&str, &str, &str, NodePermission)] = &[
+    (
+        "PATCH",
+        "/api/v0/collections",
+        r#"{"Patch":"[]"}"#,
+        NodePermission::CollectionPatch,
+    ),
+    (
+        "POST",
+        "/api/v0/collections",
+        "type Users { name: String }",
+        NodePermission::CollectionPatch,
+    ),
+    (
+        "POST",
+        "/api/v0/collections/default",
+        "bafyreiciz2hrrmt7ritk5gf5fyruw46v2tfhq5dc7qto4wgpzluben2smu",
+        NodePermission::CollectionPatch,
+    ),
+    (
+        "POST",
+        "/api/v0/collections/migrations",
+        r#"{"SourceVersionID":"a","DestinationVersionID":"b","Lens":{"Lenses":[]}}"#,
+        NodePermission::MigrationSet,
+    ),
+];
+
+/// A permission revoked after the transaction began is still held at its
+/// snapshot, so the edge, which reads committed NAC state, must not decide it.
+#[test]
+fn definition_routes_in_a_txn_leave_their_permission_to_the_operation() {
+    for &(method, path, body, _) in DEFINITION_ROUTES {
+        let (status, response, calls) = edge::testing::edge()
+            .block_on(definition_call(method, path, body, true))
+            .unwrap();
+        assert!(
+            !response.contains("not authorized to perform operation"),
+            "{method} {path}: the edge refused it: {status} {response}"
+        );
+        assert_eq!(calls, 0, "{method} {path}: the edge checked NAC");
+    }
+}
+
+#[test]
+fn definition_routes_outside_a_txn_are_refused_at_the_edge() {
+    for &(method, path, body, permission) in DEFINITION_ROUTES {
+        let (status, response, calls) = edge::testing::edge()
+            .block_on(definition_call(method, path, body, false))
+            .unwrap();
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "{method} {path}: {response}"
+        );
+        assert!(
+            response.contains(&format!("Permission: {}", permission.as_str())),
+            "{method} {path}: {response}"
+        );
+        assert_eq!(calls, 1, "{method} {path}");
+    }
+}
+
+/// A route whose handler ignores the transaction keeps the edge check in one.
+#[test]
+fn a_route_its_operation_does_not_decide_in_a_txn_is_refused_at_the_edge() {
+    let (status, response, _) = edge::testing::edge()
+        .block_on(definition_call(
+            "DELETE",
+            "/api/v0/collections?name=Users",
+            "",
+            true,
+        ))
+        .unwrap();
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{response}");
+    assert!(
+        response.contains("Permission: patch-collection"),
+        "{response}"
     );
 }

@@ -44,30 +44,32 @@
 \*                                  PersistentAcpStore::delete_doc_tuples
 \*   crates/engine/storage/src/backends/regolith/iterator.rs  a validated scan is
 \*                                  regolith::ScanCheck::Range
-\* and regolith 0.2.1:
+\* and regolith, at the version Cargo.lock pins:
 \*   ScanCheck::Range               a write inside the scanned range newer than
-\*                                  the snapshot conflicts (commit/range_rule.rs)
+\*                                  the snapshot conflicts
+\*                                  (regolith:src/engine/commit/range_rule.rs)
 \*   IsolationLevel::DefraLevel     an ordinary key's put conflicts with a newer
 \*                                  commit to it, unless the key already holds
 \*                                  what the put would leave
 \*
 \* Correspondence table (model -> Rust):
-\*   Begin          persistent.rs register_doc_atomic: `new_txn(false)` takes the
+\*   Begin          crates/engine/acp/src/persistent.rs register_doc_atomic: `new_txn(false)` takes the
 \*                  snapshot, the prefix scan's `iter.next()` gives
 \*                  `already_registered`, and `return Ok(false)` when it is set
-\*   Commit         persistent.rs register_doc_atomic: `txn.set` of the owner
+\*   Commit         crates/engine/acp/src/persistent.rs register_doc_atomic: `txn.set` of the owner
 \*                  tuple, then `txn.commit()`; `Err(e) if e.is_txn_conflict()`
 \*                  becomes `Ok(false)`
-\*   ValidatedScan  persistent.rs register_doc_atomic: `.with_validation(true)`
+\*   ValidatedScan  crates/engine/acp/src/persistent.rs register_doc_atomic: `.with_validation(true)`
 \*                  on the scan's IterOptions; iterator.rs maps it to
 \*                  `ScanCheck::Range`, which regolith checks at commit
 \*   Sentinel       main before this change: `txn.set` of `/acp-reg/{c}/{d}` to
 \*                  `[1]`, judged by DefraLevel's rule for ordinary keys
-\*   Unregister     persistent.rs delete_doc_tuples: one transaction deletes every
+\*   Unregister     crates/engine/acp/src/persistent.rs delete_doc_tuples: one transaction deletes every
 \*                  key under the document's prefix; the sentinel stays
 \*   owners         the keys `/acp/{c}/{d}/owner/{did}` (relation.rs storage_key)
-\*   rangeSeq       the newest commit inside the prefix, what range_rule.rs
-\*                  `written_in_range` compares with the snapshot
+\*   rangeSeq       the newest commit inside the prefix, what
+\*                  regolith:src/engine/commit/range_rule.rs
+\*                  `RegolithEngine::written_in_range` compares with the snapshot
 \*   sentinel,
 \*   sentinelSeq    the `/acp-reg/{c}/{d}` key and its newest commit
 \*   seq, snap      regolith's commit sequence and each transaction's snapshot

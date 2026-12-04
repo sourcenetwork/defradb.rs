@@ -4,7 +4,7 @@
 //! downstream binaries can embed a DefraDB instance without duplicating
 //! wiring code.
 //!
-//! P2P runs over Iroh/QUIC, or over libp2p when the `libp2p` feature is on.
+//! P2P runs over pinc (`defra-pinc`).
 //!
 //! ## Cargo features
 //!
@@ -12,10 +12,7 @@
 //! - `vera` — on-chain document ACP. Default-on. Omit for local-only ACP.
 //! - `wasmtime-runtime` — Lens WASM execution. Default-on. Without it,
 //!   [`Node::set_migration`] returns an explicit error.
-//! - `p2p` — Iroh/QUIC replication. Implies `native`. Does **not** compile libp2p.
-//!   `iroh` is the same feature under its former name.
-//! - `libp2p` — libp2p replication. Implies `native`. Off by default, so the
-//!   default node's dependency graph has no libp2p.
+//! - `p2p` — pinc replication. Implies `native`.
 //! - `system-keyring` — the OS keyring backend for the peer keyring.
 //! - `http` — GraphQL HTTP server.
 //! - `otel` — OpenTelemetry exporter.
@@ -61,13 +58,11 @@ mod embedded_signer;
 mod embedded_vera;
 #[cfg(feature = "embedded-vera")]
 mod embedded_vera_config;
+#[cfg(feature = "embedded-vera")]
+mod embedded_vera_devices;
+#[cfg(feature = "embedded-vera")]
+mod embedded_vera_switch;
 mod error;
-#[cfg(feature = "libp2p")]
-mod libp2p_recovery;
-#[cfg(feature = "libp2p")]
-mod libp2p_runtime;
-#[cfg(feature = "libp2p")]
-mod libp2p_tasks;
 #[cfg(feature = "managed-p2p")]
 mod managed_p2p;
 mod network;
@@ -86,12 +81,12 @@ mod owed_drainer;
 mod storage_open_tests;
 pub use node_core::IndexListing;
 pub use ops::EncryptedIndexListing;
-#[cfg(any(feature = "p2p", feature = "libp2p"))]
+#[cfg(feature = "p2p")]
 mod p2p_runtime;
-#[cfg(any(feature = "p2p", feature = "libp2p"))]
+#[cfg(feature = "p2p")]
 mod peer_key;
 mod peer_keyring;
-#[cfg(feature = "pinc")]
+#[cfg(feature = "p2p")]
 mod pinc_runtime;
 mod request_path;
 mod scope;
@@ -127,32 +122,43 @@ pub use coding_search::{
 };
 #[cfg(feature = "http")]
 pub use config::HttpConfig;
-#[cfg(feature = "libp2p")]
-pub use config::Libp2pConfig;
-#[cfg(feature = "pinc")]
+#[cfg(feature = "p2p")]
+pub use config::PeerKeySource;
+#[cfg(feature = "p2p")]
 pub use config::PincConfig;
-#[cfg(any(feature = "p2p", feature = "libp2p"))]
+#[cfg(feature = "p2p")]
 pub use config::SyncTuning;
 pub use config::{
-    CommitGateHandle, DocumentAcpConfig, IndexBuildGateHandle, NodeConfig, NodeSigning,
-    Persistence, ReplicationFilterHandle, SigningKey, TransportConfig,
+    ActionStartGateHandle, CommitGateHandle, DocumentAcpConfig, IndexBuildGateHandle, NodeConfig,
+    NodeSigning, Persistence, ReplicationFilterHandle, SigningKey, TransportConfig,
 };
-#[cfg(feature = "p2p")]
-pub use config::{P2PConfig, PeerKeySource};
 /// The hook [`NodeBuilder::with_index_build_gate`] takes.
 pub use db::index::build_gate::{GateWait, IndexBuildGate};
 pub use db::merge::{ReplicaOwnership, ReplicaRegistration};
+/// The hook [`NodeBuilder::with_action_start_gate`] takes.
+pub use db::{ActionStartGate, ActionStartWait};
 pub use db::{CommitGate, CommitWait};
 #[cfg(feature = "managed-p2p")]
 pub use defra_p2p_adapter::{
     ReplicationFilter, ReplicationFilters, ReplicatorPushOptions, ReplicatorPushOptionsState,
 };
+/// The pinc transport crate whose types `PincConfig` and the stream
+/// protocol API name (`PincAllowlistConfig`, `StreamProtocol`,
+/// `StreamHandler`, `parse_public_peer_addr`, ...), so an embedder needs no
+/// dependency of its own pinned to the same revision.
+#[cfg(feature = "p2p")]
+pub use defra_pinc;
+/// Runs a pinc hub, which pinc topics travel through, and with
+/// [`PincHubConfig::relay`] the sessions of members that cannot reach each
+/// other directly.
+#[cfg(feature = "p2p")]
+pub use defra_pinc::{spawn_hub as spawn_pinc_hub, HubConfig as PincHubConfig};
 pub use dense_search::{DenseHybridSearchHit, DenseHybridSearchRequest, DenseHybridSearchResponse};
 pub use embedded_signer::{EmbeddedSigner, EmbeddedSignerError};
 #[cfg(feature = "embedded-vera")]
 pub use embedded_vera_config::{
-    EmbeddedVeraActor, EmbeddedVeraConfig, EmbeddedVeraDeployment, EmbeddedVeraPolicy,
-    EmbeddedVeraTrust,
+    EmbeddedVeraActor, EmbeddedVeraConfig, EmbeddedVeraDeployment, EmbeddedVeraDevice,
+    EmbeddedVeraNode, EmbeddedVeraPolicy, EmbeddedVeraTrust,
 };
 pub use error::{Error, Result};
 pub use events::EventName;
@@ -160,11 +166,8 @@ pub use keyring;
 pub use keyring::Keyring;
 pub use lens::{LensConfig, LensModule, TransformId};
 #[cfg(feature = "managed-p2p")]
-pub use managed_p2p::{ManagedP2PSystem, ShutdownHandle, TransportKind};
+pub use managed_p2p::{ManagedP2PSystem, ShutdownHandle};
 pub use node_builder::{NodeBuilder, StorageBackend, StoreProfile};
-/// Runs a pinc hub, which pinc topics travel through.
-#[cfg(feature = "pinc")]
-pub use p2p::pinc::spawn_hub as spawn_pinc_hub;
 pub use peer_keyring::PeerKeyring;
 pub use query::owners::{DocumentAccessDecision, DocumentAccessMode};
 pub use query::QueryLimits;
@@ -178,46 +181,13 @@ pub use telemetry::{ConflictMetricsSnapshot, RetryLayerSnapshot};
 pub use telemetry::{TelemetryConfig, TelemetryHandle};
 #[cfg(feature = "vera")]
 pub use vera_config::{VeraActor, VeraConfig};
+/// The embedded Vera host's types: a deployment's key material, the
+/// account's devices, term certificates and what a switch reports.
+#[cfg(feature = "embedded-vera")]
+pub use vera_embedded;
 pub use zeroize::Zeroizing;
 
 use network::NodeEdge;
-
-#[cfg(feature = "http")]
-struct HttpSchemaOps {
-    schema_ops: db_impls::DbSchemaOps,
-    /// The request these operations serve, for ones bound to it.
-    context: Option<RequestContext>,
-}
-
-#[cfg(feature = "http")]
-#[async_trait::async_trait]
-impl defra_http::router::CollectionOperations for HttpSchemaOps {
-    fn bind_request(
-        &self,
-        context: &RequestContext,
-    ) -> Option<Arc<dyn defra_http::router::CollectionOperations>> {
-        Some(Arc::new(Self {
-            schema_ops: self.schema_ops.clone(),
-            context: Some(context.clone()),
-        }))
-    }
-
-    async fn add_collection(
-        &self,
-        sdl: &str,
-    ) -> Result<Vec<CollectionVersion>, defra_http::router::CollectionRefusal> {
-        self.schema_ops
-            .add_collection(
-                &RequestContext::bound_or_ambient(self.context.as_ref()),
-                sdl,
-            )
-            .await
-            .map_err(|error| match error {
-                Error::AddCollection(refused) => refused.into(),
-                other => other.to_string().into(),
-            })
-    }
-}
 
 /// An embedded DefraDB node with query execution and event subscription.
 pub struct Node {
@@ -251,11 +221,11 @@ pub struct Node {
     network: Option<NodeEdge>,
     /// The database's worker pool: the node's data-path calls run there.
     pool: Option<workers::Pool>,
-    /// The Vera node this node runs for document ACP, until shutdown takes
-    /// it. A node dropped without [`Node::shutdown`] drops it here, which
-    /// tells it to stop and waits for nothing.
+    /// The Vera node this node runs for document ACP. Shutdown stops it; a
+    /// node dropped without [`Node::shutdown`] drops it here, which tells it
+    /// to stop and waits for nothing.
     #[cfg(feature = "embedded-vera")]
-    embedded_vera: kovan_queue::seg_queue::SegQueue<vera_embedded::HostedNode>,
+    embedded_vera: Option<vera_embedded::HostedNode>,
     #[cfg(feature = "embedded-vera")]
     embedded_vera_trust: Option<EmbeddedVeraTrust>,
     #[cfg(feature = "embedded-vera")]
@@ -294,7 +264,7 @@ struct TransactionCleanupConfig {
     sweep_interval: Duration,
 }
 
-#[cfg(any(feature = "otel", feature = "embedded-vera"))]
+#[cfg(feature = "otel")]
 fn single_slot<T>(value: Option<T>) -> kovan_queue::seg_queue::SegQueue<T>
 where
     T: 'static,
@@ -715,10 +685,32 @@ impl Node {
         self.embedded_vera_trust.as_ref()
     }
 
+    /// The Vera node this node runs for document ACP, for a host that moves
+    /// the deployment's active role between the account's devices
+    /// ([`EmbeddedVeraDevice`]). Document ACP reaches whichever node a switch
+    /// leaves running. `None` when this node runs no Vera node.
+    #[cfg(feature = "embedded-vera")]
+    pub fn embedded_vera(&self) -> Option<&EmbeddedVeraNode> {
+        self.embedded_vera.as_ref()
+    }
+
     /// The address bound at startup when the hosted Vera deployment serves JSON-RPC.
     #[cfg(feature = "embedded-vera")]
     pub fn embedded_vera_rpc_addr(&self) -> Option<std::net::SocketAddr> {
         self.embedded_vera_rpc_addr
+    }
+
+    /// The address the hosted Vera node's consensus listener is bound to,
+    /// with the port the system chose for port 0
+    /// ([`EmbeddedVeraNode::consensus_addr`]): where the account's other
+    /// devices reach it, unless [`EmbeddedVeraConfig::dialable`] announces
+    /// another address. A switch keeps it. `None` when this node runs no
+    /// Vera node.
+    #[cfg(feature = "embedded-vera")]
+    pub fn embedded_vera_consensus_addr(&self) -> Option<std::net::SocketAddr> {
+        self.embedded_vera
+            .as_ref()
+            .map(vera_embedded::HostedNode::consensus_addr)
     }
 
     /// The limits queries on this node run under.
@@ -785,11 +777,11 @@ impl Node {
         ops.deny_peer(&peer_id).await.map_err(Error::PeerRevoke)
     }
 
-    /// Open a stream for `protocol` to the iroh peer `peer` and write
-    /// `request` as its first message. The peer serves it if it registered
-    /// `protocol` with [`NodeBuilder::with_stream_protocol`]. Finish the send
-    /// half once the protocol has nothing more to send; dropping it
-    /// unfinished resets the stream.
+    /// Open a stream for `protocol` to the peer `peer` and write `request` as
+    /// its first message. The peer serves it if it registered `protocol` with
+    /// [`NodeBuilder::with_stream_protocol`]. Finish the send half once the
+    /// protocol has nothing more to send; dropping it unfinished resets the
+    /// stream.
     ///
     /// `peer` is a peer ID or any address `connect_peer` takes. The stream
     /// rides the connection the two nodes share; with none open, this dials
@@ -798,16 +790,19 @@ impl Node {
     pub async fn open_p2p_stream(
         &self,
         peer: &str,
-        protocol: &p2p::iroh::StreamProtocol,
+        protocol: &defra_pinc::StreamProtocol,
         request: Vec<u8>,
-    ) -> Result<(p2p::iroh::ProtocolSendStream, p2p::iroh::ProtocolRecvStream)> {
+    ) -> Result<(
+        defra_pinc::ProtocolSendStream,
+        defra_pinc::ProtocolRecvStream,
+    )> {
         let transport = self
             .p2p
             .as_ref()
             .ok_or(Error::P2pDisabled)?
-            .iroh_transport()
-            .ok_or(Error::StreamProtocolsNeedIroh)?;
-        let (peer_id, addrs) = p2p::iroh::parse_public_peer_addr(peer)?;
+            .pinc_transport()
+            .ok_or(Error::StreamProtocolsNeedP2P)?;
+        let (peer_id, addrs) = defra_pinc::parse_public_peer_addr(peer)?;
         Ok(transport
             .open_stream(&peer_id, addrs, protocol, request)
             .await?)
@@ -863,7 +858,7 @@ impl Node {
         // A failed stop is returned once the rest of the teardown has run: the
         // Vera node may still hold its directory.
         #[cfg(feature = "embedded-vera")]
-        let vera_stopped = match self.embedded_vera.pop() {
+        let vera_stopped = match &self.embedded_vera {
             Some(vera) => vera.stop().await,
             None => Ok(()),
         };
@@ -977,14 +972,27 @@ impl Node {
     }
 }
 
-/// The error of a transaction step whose request task never finished.
+/// The error of a transaction step whose request task never finished. A
+/// commit's task may end this way after the commit started (a shutdown cuts
+/// off a running task with the same `Closed` it refuses a new one with, and a
+/// panic or deadline can follow the storage commit), so a commit reports
+/// `indeterminate` (`defra.txn.commit_outcome.indeterminate`), never
+/// `aborted`.
 fn refused_transaction(error: edge::EdgeError, step: &str) -> query::TransactionError {
-    query::TransactionError::Execution(match error {
-        edge::EdgeError::Closed => {
-            format!("the node is shutting down; the transaction was not {step}")
+    match (step, error) {
+        ("committed", edge::EdgeError::Closed) => query::TransactionError::CommitUncertain(
+            "the node shut down before the commit answered".to_owned(),
+        ),
+        ("committed", error) => {
+            query::TransactionError::CommitUncertain(format!("transaction task failed: {error}"))
         }
-        error => format!("transaction task failed: {error}"),
-    })
+        (_, edge::EdgeError::Closed) => query::TransactionError::Execution(format!(
+            "the node is shutting down; the transaction was not {step}"
+        )),
+        (_, error) => {
+            query::TransactionError::Execution(format!("transaction task failed: {error}"))
+        }
+    }
 }
 
 /// How a request's task is admitted to the node's request scope.
@@ -1097,6 +1105,34 @@ mod tests {
     use super::HttpConfig;
 
     pub(super) static SIGNING_STORE_GUARD: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn a_commit_task_that_ends_without_an_answer_is_indeterminate() {
+        use std::time::Duration;
+
+        use defra_core::CommitOutcome;
+        use edge::EdgeError;
+
+        for error in [
+            EdgeError::Closed,
+            EdgeError::Cancelled,
+            EdgeError::Panicked("boom".into()),
+            EdgeError::Deadline(Duration::from_secs(1)),
+        ] {
+            let refused = super::refused_transaction(error.clone(), "committed");
+            assert_eq!(
+                refused.commit_outcome(),
+                Some(CommitOutcome::Indeterminate),
+                "{error:?}"
+            );
+            assert!(!refused.is_retryable(), "{error:?}");
+            assert_eq!(
+                super::refused_transaction(error, "begun").commit_outcome(),
+                None
+            );
+        }
+    }
+
     #[cfg(feature = "http")]
     #[test]
     fn http_config_accepts_extra_routes() {
@@ -1344,6 +1380,10 @@ mod delegated_relationship_tests;
 #[cfg(all(test, feature = "vera", not(target_arch = "wasm32")))]
 #[path = "../tests/unit/staged_relationship.rs"]
 mod staged_relationship_tests;
+
+#[cfg(all(test, feature = "vera", not(target_arch = "wasm32")))]
+#[path = "../tests/unit/transfer_owner.rs"]
+mod transfer_owner_tests;
 
 #[cfg(all(test, feature = "vera", not(target_arch = "wasm32")))]
 #[path = "../tests/unit/remote_owner_observation.rs"]

@@ -77,7 +77,7 @@ A parent's writes only create chunk documents, so they add no row to its `@chunk
 - **Parents:** ["defra.events.arrivals"]
 - **Scenarios:** ["subscription::delivery::arrivals::hidden_arrivals_are_passed_and_not_shown", "db::read::update_visibility::arrivals::a_deleted_private_documents_arrival_is_shown_to_nobody", "db::read::update_visibility::arrivals::a_purged_private_documents_arrival_is_shown_to_nobody"]
 
-In a collection with a `@policy`, `_documentArrivals` hands a reader only the rows of documents it may read that are neither deleted nor purged, as `_documentUpdates` does (`defra.events.delivery.visibility`). A hidden row still counts: `head` and `next` move past it and no error is raised. With Ann created by the owner and then Bob by another identity, the owner reads cursor "1" for Ann, the other identity cursor "2" for Bob, and a request with no identity no entries, each with `head` and `next` "2". The other identity reading `after: "0", limit: 1` gets no entries with `next` "1", then `after: "1", limit: 1` gets Bob. Once the owner deletes Ann, her row is shown to nobody, the owner included: a delete unregisters the document, and its row must not become readable to everyone. The other identity still reads only Bob, with `head` and `next` "2".
+In a collection with a `@policy`, `_documentArrivals` hands a reader only the rows of documents it may read that are neither deleted nor purged, as `_documentUpdates` does (`defra.events.delivery.visibility`). A hidden row still counts: `head` and `next` move past it and no error is raised. With Ann created by the owner and then Bob by another identity, the owner reads cursor "1" for Ann, the other identity cursor "2" for Bob, and a request with no identity no entries, each with `head` and `next` "2". The other identity reading `after: "0", limit: 1` gets no entries with `next` "1", then `after: "1", limit: 1` gets Bob. Once the owner deletes Ann, her row is shown to nobody, the owner included: the delete keeps the document registered, so its row must not become readable to everyone. The other identity still reads only Bob, with `head` and `next` "2". A purge unregisters the document and removes its history.
 
 # `defra.events.arrivals.chunk`: A chunk's arrival follows its parent
 
@@ -85,3 +85,16 @@ In a collection with a `@policy`, `_documentArrivals` hands a reader only the ro
 - **Scenarios:** ["chunk::journal_visibility::a_chunks_arrival_is_passed_for_a_reader_who_may_not_read_its_parent", "chunk::journal_visibility::without_a_policy_only_the_chunks_of_a_live_parents_text_are_shown"]
 
 `_documentArrivals` of a `@chunk` collection hands a reader only the rows of chunks its parent's current text uses, and only when the reader may read that parent; `head` and `next` move past the others. Under a policy, Alice's five-paragraph article shows Alice cursors "1" to "5", and with `limit: 2` cursors "1" and "2" with `next` "2"; Bob and a request with no identity get no entries, with `head` "5" and `next` "2" or "5". Without a policy, an article of two paragraphs shows cursors "1" and "2" to every reader; after its body is replaced by two other paragraphs only cursors "3" and "4" are shown (`head` "4"), and a page of the first two cursors has no entries with `next` "2"; once the article is deleted no reader is shown any entry, with `head` and `next` "4".
+
+# `defra.events.origin`: A client's own writes, tagged by origin
+
+- **Parents:** ["defra.events"]
+
+A request may carry an origin tag the client picks for itself: the `x-defradb-origin` header over HTTP, `Node::with_origin` through the embedded API. An empty header names no origin. The update events a tagged request's creates, updates and deletes publish carry the tag; an event merged from a peer, or made by an untagged request, carries none. The tag names a client, not an identity, so several clients acting as one identity are told apart. Rust-only: Go has no origin tag and ignores the header, so its subscriptions receive every update.
+
+# `defra.events.origin.skip-own`: A subscription skips the updates of its own origin
+
+- **Parents:** ["defra.events.origin"]
+- **Scenarios:** ["subscription::with_origin::a_subscription_skips_the_updates_its_own_origin_made"]
+
+A GraphQL subscription sent with an origin tag receives no result for an update whose event carries the same tag, and runs no query for it; it receives every other update as a subscription without a tag does. With one subscription tagged `writer` and one untagged open on `User`, a create of John (age 27) and an update of him to age 28 both tagged `writer`, a create of Addo (31) tagged `another-writer` and an untagged create of Kim (40): the untagged subscription receives John 27, John 28, Addo 31 and Kim 40, in that order; the `writer` subscription receives only Addo 31 and Kim 40. No request is refused for its tag.

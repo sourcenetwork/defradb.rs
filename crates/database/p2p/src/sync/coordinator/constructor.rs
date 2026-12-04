@@ -7,13 +7,11 @@ use std::time::Duration;
 use crate::rt::mpsc;
 use blockstore::Blockstore;
 
-#[cfg(feature = "libp2p-transport")]
-use super::authorizer::AccessAuthorizer;
 use super::authorizer::RuntimeAuthorizer;
 use super::{
     DagFetchLimiter, SyncAccessState, SyncCoordinator, SyncRuntime, SyncSubscriptionState,
 };
-use crate::bitswap::{
+use crate::access::{
     AccessMode, BlockClassifier, DefaultBlockClassifier, LateBoundServeAcp, ReplicatorRegistry,
 };
 use crate::error::Result;
@@ -229,13 +227,6 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             Arc::clone(&replicators),
             access_mode,
         ));
-        #[cfg(feature = "libp2p-transport")]
-        let pubsub_services = super::pubsub_services::PubsubServices::try_new(
-            &local_peer_id,
-            Arc::clone(&head_provider),
-            Arc::clone(&authorizer) as Arc<dyn AccessAuthorizer>,
-            max_doc_sync_request_doc_ids,
-        );
 
         let failure_tx: Arc<kovan::AtomOption<mpsc::Sender<super::PushFailure>>> =
             Arc::new(kovan::AtomOption::none());
@@ -267,6 +258,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                     transport,
                     broadcaster,
                     failure_tx,
+                    failure_recorder: Arc::default(),
                     dag_fetch_limiter: DagFetchLimiter::new(max_dag_fetches),
                     push_backlog,
                     broadcast_coalescer,
@@ -303,6 +295,8 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                     collections,
                     head_provider,
                 },
+                doc_sync_requests: crate::sync::doc_sync_continuation::DocSyncRequestTable::default(
+                ),
                 authorizer,
                 classifier,
                 serve_acp,
@@ -311,8 +305,6 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                 document_acp: regolith::sync::OnceCell::new(),
                 #[cfg(feature = "kms")]
                 kms_transport: regolith::sync::OnceCell::new(),
-                #[cfg(feature = "libp2p-transport")]
-                pubsub_services,
             },
             events,
         ))
@@ -321,6 +313,12 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
     /// Set the failure channel for reporting push failures to the FFI layer.
     pub fn set_failure_channel(&mut self, tx: mpsc::Sender<super::PushFailure>) {
         self.runtime.failure_tx.store_some(tx);
+    }
+
+    /// The counters the recorder draining this coordinator's failure channel
+    /// updates, reported in [`super::SyncStatus`].
+    pub fn failure_recorder_stats(&self) -> Arc<crate::sync::FailureRecorderStats> {
+        Arc::clone(&self.runtime.failure_recorder)
     }
 
     /// A bounded channel of `capacity` push failures, installed as this

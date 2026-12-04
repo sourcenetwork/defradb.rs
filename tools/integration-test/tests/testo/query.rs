@@ -45,12 +45,14 @@ mod bm25 {
     mod simple;
 }
 mod cyclic_fragments;
+mod general_join;
 mod mutation_introspection;
 mod optional_variables;
 mod relation_field_args;
 mod relation_order_with_filter;
 mod schema_descriptions;
 mod subscription_introspection;
+mod variable_positions;
 mod inline_array {
     mod simple;
     mod with_average;
@@ -124,6 +126,7 @@ mod one_to_many {
     mod with_doc_id;
     mod with_doc_ids;
     mod with_filter;
+    mod with_filter_nested_secondary_relation_id;
     mod with_filter_related_id;
     mod with_group;
     mod with_group_filter;
@@ -174,6 +177,7 @@ mod one_to_one {
     mod with_clashing_id_field;
     mod with_count_filter;
     mod with_filter;
+    mod with_filter_nested_secondary_relation_id;
     mod with_filter_order;
     mod with_filter_secondary_relation_id;
     mod with_fragments;
@@ -295,6 +299,7 @@ mod simple {
     mod with_max_order;
     mod with_min;
     mod with_min_filter;
+    mod with_min_max_large_int;
     mod with_min_order;
     mod with_multiple_types;
     mod with_null_input;
@@ -304,6 +309,8 @@ mod simple {
     mod with_order_filter;
     mod with_restart;
     mod with_similarity;
+    mod with_similarity_hnsw_small_index;
+    mod with_similarity_or_alias;
     mod with_similarity_vector_index;
     mod with_sum;
     mod with_sum_filter;

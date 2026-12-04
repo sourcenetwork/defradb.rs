@@ -4,10 +4,9 @@ use axum::Json;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
-use crate::error::{http_error_from_backend_message, HttpError};
+use crate::error::{http_error_from_backend_error, http_error_from_backend_message, HttpError};
 use crate::identity_extractor::ExtractIdentity;
 use crate::nac_guard::require_permission;
-use crate::request_scope::bound;
 use crate::router::{AppState, NodePermission};
 
 /// Query parameters for block verify-signature (Go-compatible).
@@ -40,12 +39,11 @@ pub async fn signed_block(
     Query(params): Query<SignedBlockParams>,
 ) -> Result<Json<SignedBlockResponse>, HttpError> {
     require_permission(&state, &identity, NodePermission::SignatureVerify).await?;
-    let block = bound(state.require_block()?, &identity.context());
-    let caller_did = identity.did().map(|did| did.to_string());
-    let (block_bytes, signature_bytes) = block
-        .signed_block_bytes(&params.cid, caller_did.as_deref())
+    let (block_bytes, signature_bytes) = state
+        .require_block()?
+        .signed_block_bytes(&identity.context(), &params.cid)
         .await
-        .map_err(http_error_from_backend_message)?;
+        .map_err(http_error_from_backend_error)?;
     let encoder = base64::engine::general_purpose::STANDARD;
     Ok(Json(SignedBlockResponse {
         cid: params.cid,
@@ -66,18 +64,30 @@ pub async fn verify_signature(
 ) -> Result<StatusCode, HttpError> {
     require_permission(&state, &identity, NodePermission::SignatureVerify).await?;
 
-    let block = bound(state.require_block()?, &identity.context());
-    let caller_did = identity.did().map(|d| d.to_string());
-    block
-        .verify_signature(
+    let client = state.require_block()?;
+    let key_type = key_type(params.key_type.as_deref())?;
+    client
+        .verify_block_signature(
+            &identity.context(),
             &params.cid,
             &params.public_key,
-            params.key_type.as_deref(),
-            caller_did.as_deref(),
+            key_type,
         )
         .await
-        .map_err(http_error_from_backend_message)?;
+        .map_err(http_error_from_backend_error)?;
     Ok(StatusCode::OK)
+}
+
+/// The key type `name` names; secp256k1 when it names none.
+fn key_type(name: Option<&str>) -> Result<crypto::KeyType, HttpError> {
+    match name.unwrap_or("secp256k1") {
+        "ed25519" => Ok(crypto::KeyType::Ed25519),
+        "secp256k1" => Ok(crypto::KeyType::Secp256k1),
+        "secp256r1" => Ok(crypto::KeyType::Secp256r1),
+        other => Err(http_error_from_backend_message(format!(
+            "unsupported key type: {other}"
+        ))),
+    }
 }
 
 #[cfg(test)]

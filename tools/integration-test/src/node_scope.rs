@@ -6,13 +6,15 @@ use defra_core::signing::SigningConfig;
 use defra_core::TxnId;
 use defra_node::{Node, ScopedNode, TxnNode};
 
-/// Who an in-process node call acts as, the key it signs with, and the
-/// transaction it runs in.
+/// Who an in-process node call acts as, the key it signs with, the
+/// transaction it runs in, and the client origin tag it carries.
 #[derive(Clone)]
 pub struct NodeScope {
     pub did: Option<::identity::Did>,
+    pub bearer: Option<String>,
     pub signing: Option<SigningConfig>,
     pub txn: Option<TxnId>,
+    pub origin: Option<String>,
 }
 
 impl NodeScope {
@@ -23,7 +25,16 @@ impl NodeScope {
             Some(did) => node.with_identity(did.clone()),
             None => node.anonymous(),
         };
-        scoped.with_signing(self.signing.clone())
+        scoped
+            .with_bearer(self.bearer.clone())
+            .with_signing(self.signing.clone())
+            .with_origin(self.origin.clone())
+    }
+
+    /// This scope carrying the client origin tag `origin`.
+    #[must_use]
+    pub fn with_origin(self, origin: Option<String>) -> Self {
+        Self { origin, ..self }
     }
 
     /// `node` acting as the scope's caller, in its transaction when it names
@@ -60,6 +71,9 @@ impl Scoped<'_> {
     dispatch! {
         fn execute_request(request: query::QueryRequest) -> query::QueryResponse;
         fn add_collection(sdl: &str) -> defra_node::Result<Vec<schema::CollectionVersion>>;
+        fn add_collection_if_missing(
+            sdl: &str,
+        ) -> defra_node::Result<Vec<schema::CollectionVersion>>;
         fn add_view(
             source_query: &str,
             target_sdl: &str,
@@ -118,6 +132,7 @@ impl Scoped<'_> {
             fields: Vec<schema::IndexedFieldDescription>,
             unique: bool,
             vector: Option<schema::VectorIndexDescription>,
+            fulltext: Option<schema::FullTextIndexDescription>,
         ) -> defra_node::Result<schema::IndexDescription>;
         fn start_index(
             collection: &str,
@@ -125,6 +140,7 @@ impl Scoped<'_> {
             fields: Vec<schema::IndexedFieldDescription>,
             unique: bool,
             vector: Option<schema::VectorIndexDescription>,
+            fulltext: Option<schema::FullTextIndexDescription>,
         ) -> defra_node::Result<schema::IndexDescription>;
         fn list_indexes(collection: &str) -> defra_node::Result<Vec<defra_node::IndexListing>>;
         fn delete_index(collection: &str, name: &str) -> defra_node::Result<()>;

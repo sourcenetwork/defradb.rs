@@ -5,9 +5,9 @@
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use document::{CommitRow, Document};
+use document::{CommitRow, Document, NormalValue};
 use identity::Did;
-use rapidhash::{HashMapExt, RapidHashMap};
+use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 use storage::corekv::MaybeSendSync;
 
 use crate::doc_stream::DocStream;
@@ -66,6 +66,13 @@ impl FetchByIdsResult {
     }
 }
 
+/// One index entry: the document it points to and the values it indexes, in field order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IndexEntryValues {
+    pub doc_short_id: u64,
+    pub values: Vec<document::NormalValue>,
+}
+
 /// Result of an index scan, including raw fetch count and deduplicated document IDs.
 ///
 /// For array-indexed fields, the same document can appear multiple times in the index
@@ -79,6 +86,13 @@ pub struct IndexScanResult {
     /// Raw number of index entries fetched (before deduplication)
     raw_fetches: u64,
     doc_short_ids: Option<Vec<u64>>,
+}
+
+/// One document named by an index entry, with the indexed values that named it.
+#[derive(Debug, Clone)]
+pub struct IndexScanEntry {
+    pub doc_id: String,
+    pub values: Vec<NormalValue>,
 }
 
 impl IndexScanResult {
@@ -133,6 +147,16 @@ impl IndexScanResult {
     pub fn raw_fetches(&self) -> u64 {
         self.raw_fetches
     }
+}
+
+/// What a vector index search answered.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VectorCandidates {
+    /// The nearest documents' short ids, nearest first.
+    pub short_ids: Vec<u64>,
+    /// Index entries the search read from storage, which an execute explain
+    /// reports as `indexFetches`.
+    pub index_reads: u64,
 }
 
 /// Storage abstraction for fetching documents.
@@ -245,6 +269,16 @@ pub trait DocFetcher: MaybeSendSync {
         _provider: std::sync::Arc<dyn acp::DocumentACP>,
     ) -> Result<Option<acp::TransactionOutbox>> {
         Ok(None)
+    }
+
+    /// Read the schema visible to this fetcher's transaction.
+    async fn transaction_collection(
+        &self,
+        _name: &str,
+    ) -> Result<Option<std::sync::Arc<schema::CollectionVersion>>> {
+        Err(crate::error::QueryError::execution(
+            "transaction-bound schema is unavailable",
+        ))
     }
 
     /// Read a DAC policy through the same transaction as its relationships.
@@ -499,6 +533,45 @@ pub trait DocFetcher: MaybeSendSync {
         ))
     }
 
+    /// For each prefix, the entries of `index_name` whose leading values equal
+    /// it, read from the index alone in one call; `None` when this fetcher
+    /// can't read entries.
+    async fn index_prefix_entries(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        prefixes: &[Vec<document::NormalValue>],
+    ) -> Result<Option<Vec<Vec<IndexEntryValues>>>> {
+        let _ = (collection_name, index_name, prefixes);
+        Ok(None)
+    }
+
+    /// The entries of `index_name` for documents outside `known`, stopping
+    /// after `limit` of them; `None` when this fetcher can't read entries.
+    async fn index_entries_outside(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        known: &RapidHashSet<u64>,
+        limit: usize,
+    ) -> Result<Option<Vec<IndexEntryValues>>> {
+        let _ = (collection_name, index_name, known, limit);
+        Ok(None)
+    }
+
+    /// Read the documents under an index prefix together with their indexed
+    /// values. Callers that need one field from many entries can then avoid a
+    /// separate index seek for every document. String keys can be returned
+    /// as raw UTF-8 bytes by the storage index.
+    async fn get_by_index_prefix_with_values(
+        &self,
+        _collection_name: &str,
+        _index_name: &str,
+        _prefix_values: &[NormalValue],
+    ) -> Result<Option<Vec<IndexScanEntry>>> {
+        Ok(None)
+    }
+
     /// Check if this fetcher supports index-based queries.
     ///
     /// Returns true if `get_by_index_scan` is implemented and functional.
@@ -523,9 +596,37 @@ pub trait DocFetcher: MaybeSendSync {
         Ok(None)
     }
 
+    /// Estimate the live document rows a collection scan would visit, bounded
+    /// by `cap`.
+    ///
+    /// Explain prediction uses this to report collection-scan costs without
+    /// materializing documents. Returning `cap` can mean the collection has at
+    /// least `cap` rows, so prediction marks the estimate bounded.
+    async fn estimate_document_scan(
+        &self,
+        collection_name: &str,
+        show_deleted: bool,
+        cap: u64,
+    ) -> Result<Option<u64>> {
+        let _ = (collection_name, show_deleted, cap);
+        Ok(None)
+    }
+
+    /// Whether `cid` names a state of a branchable collection's own history
+    /// rather than a document's version, or `None` when this fetcher cannot
+    /// tell.
+    ///
+    /// Explain prediction uses this to predict a collection CID as a scan and
+    /// a document CID as one point read.
+    async fn is_collection_cid(&self, cid: &str) -> Result<Option<bool>> {
+        let _ = cid;
+        Ok(None)
+    }
+
     /// Nearest documents to `query_vector` under a vector index, nearest first.
     ///
-    /// Returns document short ids, which is what a scan can be narrowed by.
+    /// Returns document short ids, which is what a scan can be narrowed by,
+    /// and how many index entries the search read.
     /// Returns candidates without applying query filters or access checks.
     /// The scan applies those checks, widens the candidate request as needed,
     /// and falls back to a full scan if the index cannot fill the result page.
@@ -541,7 +642,7 @@ pub trait DocFetcher: MaybeSendSync {
         query_vector: &[f64],
         k: usize,
         effort: Option<usize>,
-    ) -> Result<Vec<u64>> {
+    ) -> Result<VectorCandidates> {
         let _ = (collection_name, index_id, query_vector, k, effort);
         Err(crate::error::QueryError::execution(
             "Vector search is not supported by this fetcher".to_string(),
@@ -669,7 +770,7 @@ pub struct CommitsQueryOptions {
 /// Provides collection schemas on-demand.
 ///
 /// This trait abstracts collection resolution, allowing the QueryRunner to
-pub use crate::collection_provider::{CollectionProvider, StaticCollectionProvider};
+pub use crate::collection_provider::{CollectionProvider, StaticCollectionProvider, ViewStamp};
 
 #[cfg(test)]
 mod tests {

@@ -103,6 +103,29 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
             .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)))
     }
 
+    async fn estimate_document_scan(
+        &self,
+        collection_name: &str,
+        show_deleted: bool,
+        cap: u64,
+    ) -> query::error::Result<Option<u64>> {
+        let (collection, datastore, _) =
+            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+        collection
+            .count_documents_with_datastore(&datastore, show_deleted, cap)
+            .await
+            .map(Some)
+            .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)))
+    }
+
+    async fn is_collection_cid(&self, cid: &str) -> query::error::Result<Option<bool>> {
+        VersionedFetcher::new(self.shared_txn()?)
+            .is_collection_cid(cid)
+            .await
+            .map(Some)
+            .map_err(|e| query::error::QueryError::execution(e.to_string()))
+    }
+
     async fn vector_search(
         &self,
         collection_name: &str,
@@ -110,7 +133,7 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
         query_vector: &[f64],
         k: usize,
         effort: Option<usize>,
-    ) -> query::error::Result<Vec<u64>> {
+    ) -> query::error::Result<query::fetcher::VectorCandidates> {
         let (collection, datastore, _) =
             get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
         let codes = self.shared_txn()?.vector_codes().clone();
@@ -599,6 +622,48 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
             .with_doc_short_ids(ordered_short_ids)
     }
 
+    async fn index_prefix_entries(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        prefixes: &[Vec<document::NormalValue>],
+    ) -> query::error::Result<Option<Vec<Vec<query::fetcher::IndexEntryValues>>>> {
+        let (collection, datastore, systemstore, index_manager) =
+            get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
+        crate::read::index_entries::prefix_entries(
+            &index_manager,
+            &datastore,
+            &systemstore,
+            None,
+            &collection,
+            index_name,
+            prefixes,
+        )
+        .await
+    }
+
+    async fn index_entries_outside(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        known: &rapidhash::RapidHashSet<u64>,
+        limit: usize,
+    ) -> query::error::Result<Option<Vec<query::fetcher::IndexEntryValues>>> {
+        let (collection, datastore, systemstore, index_manager) =
+            get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
+        crate::read::index_entries::entries_outside(
+            &index_manager,
+            &datastore,
+            &systemstore,
+            None,
+            &collection,
+            index_name,
+            known,
+            limit,
+        )
+        .await
+    }
+
     fn supports_index_queries(&self) -> bool {
         true
     }
@@ -646,7 +711,12 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
         versioned_fetcher
             .get_document_at_cid(cid, expected_doc_id, collection.clone())
             .await
-            .map_err(|e| query::error::QueryError::execution(e.to_string()))
+            .map_err(|e| match e {
+                crate::error::Error::HistoryPruned { doc_id, cid } => {
+                    query::error::QueryError::HistoryPruned { doc_id, cid }
+                }
+                other => query::error::QueryError::execution(other.to_string()),
+            })
     }
 
     async fn get_documents_at_cid(
@@ -665,7 +735,12 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
                 collection.clone(),
             )
             .await
-            .map_err(|e| query::error::QueryError::execution(e.to_string()))
+            .map_err(|e| match e {
+                crate::error::Error::HistoryPruned { doc_id, cid } => {
+                    query::error::QueryError::HistoryPruned { doc_id, cid }
+                }
+                other => query::error::QueryError::execution(other.to_string()),
+            })
     }
 
     async fn search_fulltext_scored(
@@ -674,10 +749,10 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
         field_name: &str,
         query: &str,
     ) -> query::error::Result<rapidhash::RapidHashMap<String, f64>> {
-        let (_collection, datastore, systemstore, index_manager) =
+        let (collection, datastore, systemstore, index_manager) =
             get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
 
-        let idx_name = crate::index::fulltext_index_name(field_name);
+        let idx_name = collection.fulltext_index_for_query(field_name)?;
         let ft_index = index_manager
             .get_index(&idx_name)
             .and_then(|idx| idx.as_fulltext())

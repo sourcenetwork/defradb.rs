@@ -1,7 +1,7 @@
 # Survey: `crates/entry-points/cli/`
 
 ## Purpose
-The `defra` binary's library half: clap-based command parsing (`cli.rs`,
+The `defra` binary's library half: clap-based command parsing (`crates/entry-points/cli/src/cli.rs`,
 `commands/`), config loading (`config/`), logging, and a set of `*_adapter` /
 `*_syncer` / `*_pusher` modules. The adapters implement traits defined in other
 crates (`p2p`, `acp`, `db`, `db_merge`) by delegating to the real logic there.
@@ -12,13 +12,13 @@ into the node at `start` time and forwards client commands over HTTP.
 None native to this crate. A grep for `enum *State/Status/Phase`, `transition`,
 or `StateMachine` returns nothing. The modules that *look* stateful are pure
 forwarders:
-- `version_syncer.rs` / `transport_version_syncer.rs` — recursive CID ancestry
+- `transport_version_syncer.rs` — recursive CID ancestry
   walk (`VecDeque` + `HashSet`), but the merge decision lives in
   `db::merge::DbMergeHandler`; this is the same walk B3 abstracts from
   `dag_fetcher.rs`.
-- `p2p_doc_pusher.rs` / `transport_doc_pusher.rs` — one-line delegation to
+- `transport_doc_pusher.rs` — one-line delegation to
   `db::merge::push_existing_docs`.
-- `doc_acp_adapter.rs` and `nac_adapter.rs` — trait impls over `acp` / `db` calls.
+- Document ACP for the HTTP server is no longer in this crate: `defradb start` hands HTTP one `crates/database/db/src/client/db_client.rs` `DbClient`; its NAC adapter is `crates/surfaces/http/src/nac_adapter.rs`.
 
 ## Candidates
 | name | kind | property | already-modeled | priority |
@@ -36,4 +36,4 @@ The two behaviors a reviewer might flag are not owned here:
 config, and adapter wiring. All correctness-bearing protocol logic (DAG sync,
 replication, ACP gating, merge convergence) lives in `db_merge` / `p2p` / `acp`
 and is already modeled or surveyed under those crates. Integration tests
-(`--test basic`, `--test p2p`, `--test acp`) cover the command surface.
+(the testo `net` and `acp` suites, the legacy `basic` module) cover the command surface.

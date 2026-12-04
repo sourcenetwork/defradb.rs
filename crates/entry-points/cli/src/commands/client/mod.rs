@@ -15,8 +15,10 @@ mod node_identity;
 mod p2p;
 mod purge;
 mod query;
+mod storage;
 mod tx;
 mod validation;
+mod vera_delegation;
 pub mod view;
 
 use std::path::PathBuf;
@@ -37,6 +39,7 @@ pub use node_identity::NodeIdentityArgs;
 pub use p2p::P2pArgs;
 pub use purge::PurgeArgs;
 pub use query::QueryArgs;
+pub use storage::StorageArgs;
 pub use tx::TxArgs;
 pub use view::ViewArgs;
 
@@ -140,6 +143,8 @@ pub enum ClientCommand {
     Purge(PurgeArgs),
     /// Execute a GraphQL query
     Query(QueryArgs),
+    /// Inspect the running node's storage
+    Storage(StorageArgs),
     /// Manage transactions
     Tx(TxArgs),
     /// Manage views
@@ -168,12 +173,15 @@ impl ClientArgs {
 
         let auth_token = if let Some(ref key_bytes) = identity_key_bytes {
             let identity_name = self.identity_name.as_deref().unwrap_or("inline identity");
-            Some(generate_auth_token_from_key_bytes(
-                identity_name,
-                key_bytes,
-                &url,
-                authorized_account.as_deref(),
-            )?)
+            match vera_delegation::for_node(&url, identity_name, key_bytes, &edge).await? {
+                Some(delegation) => Some(delegation),
+                None => Some(generate_auth_token_from_key_bytes(
+                    identity_name,
+                    key_bytes,
+                    &url,
+                    authorized_account.as_deref(),
+                )?),
+            }
         } else {
             None
         };
@@ -204,6 +212,7 @@ impl ClientArgs {
             ClientCommand::P2p(args) => args.execute(&ctx).await,
             ClientCommand::Purge(args) => args.execute(&ctx).await,
             ClientCommand::Query(args) => args.execute(&ctx).await,
+            ClientCommand::Storage(args) => args.execute(&ctx).await,
             ClientCommand::Tx(args) => args.execute(&ctx).await,
             ClientCommand::View(args) => args.execute(&ctx).await,
         }
@@ -231,7 +240,12 @@ fn decode_identity_hex(identity_hex: &str) -> Result<Vec<u8>> {
     hex::decode(identity_hex).map_err(|e| Error::InvalidIdentity(format!("invalid hex: {}", e)))
 }
 
-fn key_type_from_identity_bytes(name: &str, key_bytes: &[u8]) -> Result<crypto::KeyType> {
+pub(crate) const AUTH_TOKEN_LIFETIME: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+pub(crate) fn key_type_from_identity_bytes(
+    name: &str,
+    key_bytes: &[u8],
+) -> Result<crypto::KeyType> {
     match key_bytes.len() {
         32 => Ok(crypto::KeyType::Secp256k1),
         64 => Ok(crypto::KeyType::Ed25519),
@@ -265,7 +279,7 @@ pub(crate) fn generate_auth_token_from_key_bytes(
 
     let token_bytes = new_token(
         &identity,
-        std::time::Duration::from_secs(15 * 60),
+        AUTH_TOKEN_LIFETIME,
         Some(audience_host.to_string()),
         authorized_account.map(str::to_string),
     )

@@ -13,7 +13,9 @@ use tracing::instrument;
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::limits::QueryLimits;
-use crate::mapper::{AggregateType, Field as SelectField, Limit, Mutation, Requestable, Select};
+use crate::mapper::{
+    AggregateType, Field as SelectField, GeneralJoin, Limit, Mutation, Requestable, Select,
+};
 
 use super::aggregates::{parse_aggregate_field, parse_group_by_value, parse_top_level_aggregate};
 use super::explain::{
@@ -37,6 +39,8 @@ pub enum ExplainType {
     Simple,
     /// Execute the query and return both the plan structure and execution metrics.
     Execute,
+    /// Predict the query's read cost without executing it.
+    Predict,
     /// Debug mode showing all plan nodes including internal ones.
     Debug,
 }
@@ -47,6 +51,7 @@ impl ExplainType {
         match s.to_lowercase().as_str() {
             "simple" => Some(Self::Simple),
             "execute" => Some(Self::Execute),
+            "predict" => Some(Self::Predict),
             "debug" => Some(Self::Debug),
             _ => None,
         }
@@ -56,6 +61,7 @@ impl ExplainType {
 impl ParsedOperation {
     /// Whether mutation preparation has work to do: mutations, with no
     /// explain request standing in their way.
+    #[cfg(test)]
     pub(crate) fn has_unexplained_mutations(&self) -> bool {
         matches!(
             self,
@@ -115,13 +121,14 @@ pub struct ExcludedMutation {
 }
 
 /// Type alias for fragment definitions map
-pub(super) type FragmentMap<'a> = RapidHashMap<String, &'a FragmentDefinition<'a, String>>;
+pub(super) type FragmentMap<'document, 'source> =
+    RapidHashMap<String, &'document FragmentDefinition<'source, String>>;
 
 /// Parse a selection into Select operations, handling fragments.
-fn parse_selection_to_selects<'a>(
-    selection: &'a Selection<'a, String>,
+fn parse_selection_to_selects<'source>(
+    selection: &Selection<'source, String>,
     variables: Option<&RapidHashMap<String, JsonValue>>,
-    fragments: &FragmentMap<'a>,
+    fragments: &FragmentMap<'_, 'source>,
     selects: &mut Vec<Select>,
     visiting: &mut FragmentPath,
 ) -> Result<()> {
@@ -133,6 +140,11 @@ fn parse_selection_to_selects<'a>(
             if field.name == "SIMILARITY" {
                 return Err(QueryError::parse(
                     "Cannot query field \"SIMILARITY\" on type \"Query\".".to_string(),
+                ));
+            }
+            if field.name == "_join" {
+                return Err(QueryError::parse(
+                    "Cannot query field \"_join\" on type \"Query\".".to_string(),
                 ));
             }
             // Cursor wrapper — descend into _cursor { ... }
@@ -252,10 +264,10 @@ struct MutationFields {
 
 /// Parse `selection` into `fields`; with `included` false, an enclosing
 /// directive already left it out.
-fn parse_selection_to_mutations<'a>(
-    selection: &'a Selection<'a, String>,
+fn parse_selection_to_mutations<'source>(
+    selection: &Selection<'source, String>,
     variables: Option<&RapidHashMap<String, JsonValue>>,
-    fragments: &FragmentMap<'a>,
+    fragments: &FragmentMap<'_, 'source>,
     fields: &mut MutationFields,
     included: bool,
     visiting: &mut FragmentPath,
@@ -481,14 +493,33 @@ pub fn parse_request_with_limits(
     operation_name: Option<&str>,
     limits: QueryLimits,
 ) -> Result<ParsedOperation> {
-    let mut doc: Document<'_, String> = graphql_parser::parse_query(query).map_err(|e| {
+    parse_request_document(
+        parse_document(query)?,
+        query,
+        variables,
+        operation_name,
+        limits,
+    )
+}
+
+pub(crate) fn parse_document(query: &str) -> Result<Document<'_, String>> {
+    graphql_parser::parse_query(query).map_err(|e| {
         let msg = e.to_string();
         if msg.contains("Parse error at") {
             QueryError::parse(format!("Syntax Error GraphQL: {}", msg))
         } else {
             QueryError::parse(msg)
         }
-    })?;
+    })
+}
+
+pub(crate) fn parse_request_document(
+    mut doc: Document<'_, String>,
+    query: &str,
+    variables: Option<&RapidHashMap<String, JsonValue>>,
+    operation_name: Option<&str>,
+    limits: QueryLimits,
+) -> Result<ParsedOperation> {
     super::fragment_cycles::check_fragment_cycles(&doc.definitions)?;
     super::variables::omit_unset_variables(&mut doc, variables, operation_name);
 
@@ -700,6 +731,7 @@ pub fn parse_request_with_limits(
         for mutation in mutations.iter_mut().chain(left_out) {
             apply_limits_to_mutation(mutation, limits)?;
             validate_requestable_limits_with(&mutation.fields, limits)?;
+            refuse_general_join(&mutation.fields)?;
         }
         Ok(ParsedOperation::Mutation {
             mutations,
@@ -717,6 +749,22 @@ pub fn parse_request_with_limits(
             exhaustive,
         })
     }
+}
+
+/// A mutation's selection renders its documents without the join a query
+/// plan runs, so a `_join` anywhere in it is refused rather than dropped.
+fn refuse_general_join(fields: &[Requestable]) -> Result<()> {
+    for field in fields {
+        if let Requestable::Select(select) = field {
+            if select.general_join.is_some() {
+                return Err(QueryError::parse(
+                    "a general join is not supported in a mutation's selection",
+                ));
+            }
+            refuse_general_join(&select.fields)?;
+        }
+    }
+    Ok(())
 }
 
 fn apply_limits_to_mutation(mutation: &mut Mutation, limits: QueryLimits) -> Result<()> {
@@ -768,26 +816,37 @@ fn apply_limit_to_filter(filter: &mut crate::mapper::Filter, limits: QueryLimits
 }
 
 /// Parse a single GraphQL field into a Select operation.
-pub(super) fn parse_field_to_select(
-    field: &Field<'_, String>,
+pub(super) fn parse_field_to_select<'source>(
+    field: &Field<'source, String>,
     variables: Option<&RapidHashMap<String, JsonValue>>,
-    fragments: &FragmentMap<'_>,
+    fragments: &FragmentMap<'_, 'source>,
     visiting: &mut FragmentPath,
 ) -> Result<Select> {
-    let (collection_name, is_encrypted) = if field.name.starts_with("encrypted_") {
+    let (mut collection_name, is_encrypted) = if field.name.starts_with("encrypted_") {
         (field.name["encrypted_".len()..].to_string(), true)
     } else {
         (field.name.clone(), false)
     };
     let alias = field.alias.clone();
 
+    let general_join = if field.name == "_join" {
+        let (target, join) = parse_general_join_arguments(field, variables)?;
+        collection_name = target;
+        Some(join)
+    } else {
+        None
+    };
+
     let mut select = Select::new(&collection_name);
     select.is_encrypted = is_encrypted;
-    // Preserve original field name (e.g. "encrypted_User") as the response key
-    if is_encrypted {
+    select.general_join = general_join;
+    if field.name == "_join" {
+        select.field =
+            SelectField::with_alias("_join", alias.as_deref().unwrap_or("_join").to_string());
+    } else if is_encrypted {
+        // Preserve original field name (e.g. "encrypted_User") as the response key.
         select.field = SelectField::with_alias(&collection_name, field.name.clone());
-    }
-    if let Some(a) = alias {
+    } else if let Some(a) = alias {
         select.field = SelectField::with_alias(&collection_name, a);
     }
 
@@ -818,6 +877,7 @@ pub(super) fn parse_field_to_select(
             ));
         }
         match arg_name.as_str() {
+            "collection" | "on" if select.general_join.is_some() => {}
             "collection" if collection_name == "_jsonConflicts" => {
                 select.arrival_collection =
                     Some(resolve_string_value(arg_value, variables, "collection")?);
@@ -1007,6 +1067,52 @@ pub(super) fn parse_field_to_select(
     Ok(select)
 }
 
+fn parse_general_join_arguments(
+    field: &Field<'_, String>,
+    variables: Option<&RapidHashMap<String, JsonValue>>,
+) -> Result<(String, GeneralJoin)> {
+    let collection = field
+        .arguments
+        .iter()
+        .find_map(|(name, value)| (name == "collection").then_some(value))
+        .ok_or_else(|| QueryError::parse("_join requires a 'collection' string argument"))?;
+    let collection = resolve_string_value(collection, variables, "collection")?;
+
+    let on = field
+        .arguments
+        .iter()
+        .find_map(|(name, value)| (name == "on").then_some(value))
+        .ok_or_else(|| QueryError::parse("_join requires an 'on' object argument"))?;
+    let Value::Object(on) = on else {
+        return Err(QueryError::parse(
+            "_join requires a non-empty 'on' object argument",
+        ));
+    };
+    if on.is_empty() {
+        return Err(QueryError::parse(
+            "_join requires a non-empty 'on' object argument",
+        ));
+    }
+
+    let mut conditions = Vec::with_capacity(on.len());
+    for (parent_field, target_value) in on {
+        if parent_field.is_empty() {
+            return Err(QueryError::parse(
+                "_join 'on' field names must not be empty",
+            ));
+        }
+        let target_field = resolve_string_value(target_value, variables, "on")?;
+        if target_field.is_empty() {
+            return Err(QueryError::parse(
+                "_join 'on' field names must not be empty",
+            ));
+        }
+        conditions.push((parent_field.clone(), target_field));
+    }
+
+    Ok((collection, GeneralJoin::new(conditions)))
+}
+
 /// Record a parsed selection, dropping it if an identical one was already taken.
 ///
 /// GraphQL merges selections sharing a response key, so an identical repeat
@@ -1051,11 +1157,11 @@ fn push_unique(
 }
 
 /// Parse a selection set into fields and document mapping.
-pub(super) fn parse_selection_set(
-    selection_set: &SelectionSet<'_, String>,
+pub(super) fn parse_selection_set<'source>(
+    selection_set: &SelectionSet<'source, String>,
     _collection_name: &str,
     variables: Option<&RapidHashMap<String, JsonValue>>,
-    fragments: &FragmentMap<'_>,
+    fragments: &FragmentMap<'_, 'source>,
     visiting: &mut FragmentPath,
 ) -> Result<(Vec<Requestable>, DocumentMapping)> {
     let mut fields = Vec::new();

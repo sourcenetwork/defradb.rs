@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use vera::vera_rs::{NativeWorker, VeraRsProvider};
 use vera::{AcpTuning, VeraProvider};
-use vera_embedded::{Deployment, HostConfig, HostedNode};
+use vera_embedded::{
+    Deployment, DeviceChange, HostConfig, HostError, HostedNode, SignedAdministrativeRequest,
+};
 
 const DEPLOYMENT: u64 = 9404;
 const ACCOUNT_KEY: &str = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
@@ -32,8 +34,11 @@ fn config(directory: &Path) -> HostConfig {
             operator_keys: vec![ACCOUNT_KEY.to_string()],
             created: now(),
             policies: Vec::new(),
+            devices: Vec::new(),
         },
+        device: vera_embedded::HostDevice::Alone,
         listen: "127.0.0.1:0".parse().expect("address"),
+        dialable: None,
         start_deadline: Duration::from_secs(60),
         stop_deadline: Duration::from_secs(30),
     }
@@ -58,7 +63,7 @@ async fn once_the_node_stops_the_provider_verifies_no_new_decision() {
         transport.clone(),
         transport,
         node.consensus_key(),
-        vera::vera_rs::GenesisSource::Hosted,
+        vera::vera_rs::GenesisSource::Hosted(node.genesis_id()),
         &[42; 32],
         worker,
         &tuning,
@@ -189,7 +194,7 @@ async fn a_dropped_provider_lets_go_of_its_worker_at_once() {
         transport.clone(),
         transport.clone(),
         node.consensus_key(),
-        vera::vera_rs::GenesisSource::Hosted,
+        vera::vera_rs::GenesisSource::Hosted(node.genesis_id()),
         &[42; 32],
         NativeWorker::open(&worker_dir, &keyring, DEPLOYMENT).expect("worker"),
         &tuning,
@@ -206,5 +211,207 @@ async fn a_dropped_provider_lets_go_of_its_worker_at_once() {
     let worker = NativeWorker::open(&worker_dir, &keyring, DEPLOYMENT)
         .expect("the dropped provider let go of its worker");
     assert_eq!(worker.next_sequence(), 1);
+    node.stop().await.expect("stop");
+}
+
+/// A node asked for port 0 reports the port the system chose, which no
+/// other node can then bind; a lone validator, started without switching,
+/// admits no device.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_embedded_devices")]
+async fn a_node_on_port_zero_reports_the_port_it_bound() {
+    let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let edge = edge::testing::edge();
+    let node = HostedNode::start(config(directories[0].path()), &edge)
+        .await
+        .expect("hosted node");
+    let address = node.consensus_addr();
+    assert_ne!(address.port(), 0, "the port the system chose");
+
+    let mut taken = config(directories[1].path());
+    taken.listen = address;
+    let refused = HostedNode::start(taken, &edge)
+        .await
+        .expect_err("the address is the first node's");
+    assert!(refused.is_p2p_bind(), "{refused}");
+
+    node.set_devices(Vec::new())
+        .await
+        .expect("an empty list changes nothing");
+    let device = vera_embedded::Device {
+        key: vera_embedded::DeviceKey::generate()
+            .expect("transport key")
+            .public_key(),
+        address: "127.0.0.1:1".parse().expect("address"),
+    };
+    let refused = node
+        .set_devices(vec![device])
+        .await
+        .expect_err("a lone validator does not switch");
+    assert!(
+        matches!(
+            refused,
+            vera_embedded::HostError::Devices(vera_embedded::DeviceRefusal::NotSwitching)
+        ),
+        "{refused}"
+    );
+    assert!(refused.node_runs());
+    node.stop().await.expect("stop");
+    assert!(matches!(
+        node.set_devices(Vec::new()).await,
+        Err(vera_embedded::HostError::NotRunning)
+    ));
+}
+
+/// An active device whose host holds the key material and passes no
+/// switching is a lone validator: it refuses any device listed at runtime
+/// and goes on serving, under the same consensus key.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_embedded_devices")]
+async fn a_host_held_lone_validator_refuses_devices_and_runs_on() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let mut config = config(directory.path());
+    let deployment = config.deployment.deal(config.listen).expect("deployment");
+    config.device = vera_embedded::HostDevice::Active {
+        deployment: Box::new(deployment),
+        switching: None,
+    };
+    let node = HostedNode::start(config, &edge).await.expect("hosted node");
+    let key = node.consensus_key().to_owned();
+
+    let device = vera_embedded::Device {
+        key: vera_embedded::DeviceKey::generate()
+            .expect("transport key")
+            .public_key(),
+        address: "127.0.0.1:1".parse().expect("address"),
+    };
+    let refused = node
+        .set_devices(vec![device])
+        .await
+        .expect_err("a lone validator does not switch");
+    assert!(
+        matches!(
+            refused,
+            vera_embedded::HostError::Devices(vera_embedded::DeviceRefusal::NotSwitching)
+        ),
+        "{refused}"
+    );
+    assert!(refused.node_runs());
+
+    let transport = node.transport(Duration::from_secs(5));
+    vera::vera_rs::RpcTransport::call(&transport, "vera_nodeStatus", serde_json::json!([]), 4096)
+        .await
+        .expect("the node serves on");
+    assert_eq!(node.consensus_key(), key);
+    node.stop().await.expect("stop");
+}
+
+/// The account key, whose public key is [`ACCOUNT_KEY`].
+fn account() -> vera_client::Secp256k1SigningKey {
+    let mut secret = [0u8; 32];
+    secret[31] = 1;
+    vera_client::Secp256k1SigningKey::from_bytes((&secret).into()).expect("account key")
+}
+
+/// `request` approved by the account key.
+fn approved(request: vera_embedded::AdministrativeRequest) -> SignedAdministrativeRequest {
+    let approval = vera_client::administration::approve_administration(&request, 0, &account())
+        .expect("approval");
+    SignedAdministrativeRequest {
+        request,
+        approvals: vec![approval],
+    }
+}
+
+/// Whether `node`'s state lists `key` and has not removed it.
+async fn lists(node: &HostedNode, key: &vera_embedded::PublicKey) -> bool {
+    let listed = <[u8; 32]>::try_from(key.as_ref()).expect("transport key");
+    node.devices()
+        .await
+        .is_ok_and(|devices| devices.listed().any(|device| device == listed))
+}
+
+/// A host that crashed or dropped its wait after sending a device change
+/// sends it again. The first send applied and took the request's
+/// administrative sequence, so Vera refuses the second; the device list
+/// shows the change, and the resend returns as applied. A refused request
+/// whose change the list does not show still fails, also a removal of a
+/// device the list never held.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_embedded_device_terms")]
+async fn a_device_change_sent_again_after_it_applied_returns_as_applied() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let node = HostedNode::start(config(directory.path()), &edge)
+        .await
+        .expect("hosted node");
+    let key = vera_embedded::DeviceKey::generate()
+        .expect("transport key")
+        .public_key();
+    let request = node
+        .device_request(DeviceChange::Add(key.clone()), now() + 300)
+        .await
+        .expect("request");
+    let added = approved(request.clone());
+
+    // The first send's wait is dropped once the change is visible, as a
+    // host that stopped waiting does; it may also have returned first.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let visible = async {
+        while !lists(&node, &key).await {
+            assert!(std::time::Instant::now() < deadline, "the device is listed");
+            edge.sleep(Duration::from_millis(50)).await;
+        }
+    };
+    futures::future::select(
+        std::pin::pin!(node.administer(&added)),
+        std::pin::pin!(visible),
+    )
+    .await;
+    assert!(lists(&node, &key).await);
+
+    node.administer(&added)
+        .await
+        .expect("a resend of an applied change returns as applied");
+    assert!(lists(&node, &key).await);
+
+    // A removal under the sequence the addition took is refused, and the
+    // list, which still holds the device, does not show it.
+    let removal = approved(vera_embedded::AdministrativeRequest {
+        command: vera_embedded::AdministrativeCommand::RemoveDevice(
+            <[u8; 32]>::try_from(key.as_ref()).expect("transport key"),
+        ),
+        ..request.clone()
+    });
+    let refused = node
+        .administer(&removal)
+        .await
+        .expect_err("a removal at a taken sequence");
+    assert!(
+        matches!(refused, HostError::AdministrationRefused(_)),
+        "{refused}"
+    );
+    assert!(lists(&node, &key).await);
+
+    // Nor is a removal, under that sequence, of a device the list never
+    // held: the list does not hold it, but nothing removed it.
+    let never = vera_embedded::DeviceKey::generate()
+        .expect("transport key")
+        .public_key();
+    let unlisted = approved(vera_embedded::AdministrativeRequest {
+        command: vera_embedded::AdministrativeCommand::RemoveDevice(
+            <[u8; 32]>::try_from(never.as_ref()).expect("transport key"),
+        ),
+        ..request
+    });
+    let refused = node
+        .administer(&unlisted)
+        .await
+        .expect_err("a removal of a device never listed, at a taken sequence");
+    assert!(
+        matches!(refused, HostError::AdministrationRefused(_)),
+        "{refused}"
+    );
     node.stop().await.expect("stop");
 }

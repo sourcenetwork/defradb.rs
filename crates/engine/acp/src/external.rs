@@ -55,16 +55,22 @@ mod archive_tests;
 #[path = "external/deadline_tests.rs"]
 mod deadline_tests;
 mod drain;
+mod drainer;
 mod owed;
 mod recovery;
 mod registration;
 mod registration_batch;
 mod replica;
 mod settle;
+mod transfer_order;
+#[cfg(test)]
+#[path = "external/transfer_tests.rs"]
+mod transfer_tests;
 mod voided;
 
 pub use drain::MAX_CHANGES_PER_REQUEST;
-pub use settle::{OwedScope, OwedSettlement, MAX_FAILED_SUBMISSIONS};
+pub use drainer::drain_owed_changes;
+pub use settle::{OwedScope, OwedSettlement, MAX_FAILED_SUBMISSIONS, MAX_SCOPED_PASS_OBJECTS};
 pub use voided::{OweAgain, VoidedEffect};
 
 /// Records read into memory per redrive page, bounded by their encoded size.
@@ -124,6 +130,8 @@ where
     /// Told when a transaction that staged changes has committed: wakes the
     /// node's drainer, or leaves it a permit when it is busy.
     wake: Arc<regolith::sync::Notify>,
+    /// Wakes the node when a final local create refusal is recorded.
+    create_cleanup: Arc<regolith::sync::Notify>,
     /// Told of every owed change the provider refuses for good.
     refusals: Arc<regolith::sync::OnceCell<Arc<dyn crate::OwedRefusalListener>>>,
     /// The request `provider` serves and carries the credentials of, when
@@ -157,6 +165,7 @@ where
             settling: Arc::default(),
             changed: Arc::new(regolith::sync::Notify::new()),
             wake: Arc::new(regolith::sync::Notify::new()),
+            create_cleanup: Arc::default(),
             refusals: Arc::default(),
             serving: None,
             watcher: Arc::default(),
@@ -254,9 +263,12 @@ where
         }
     }
 
-    /// Whether an archive is owed, unsettled, on an object.
-    async fn archive_owed(
+    /// Whether what is owed, unsettled, on an object denies `identity`
+    /// whatever else is asked: the object's archive, or a transfer of the
+    /// object away from it.
+    async fn denied_outright(
         &self,
+        identity: &Identity,
         policy_id: &str,
         resource_name: &str,
         object_id: &str,
@@ -265,13 +277,13 @@ where
         let denial = owed_denial(
             &txn,
             &*self.provider,
-            &Identity::Anonymous,
+            identity,
             policy_id,
             resource_name,
             object_id,
         )
         .await?;
-        Ok(matches!(denial, OwedDenial::Archived))
+        Ok(matches!(denial, OwedDenial::Archived | OwedDenial::Always))
     }
 
     /// Wait until nothing is owed on `tuple`, woken whenever a record of
@@ -395,6 +407,31 @@ where
         }
     }
 
+    /// Wait for a committed refusal, including one recorded before the wait.
+    pub async fn refused_create_committed(&self) {
+        self.create_cleanup.notified().await;
+    }
+
+    /// Read one bounded page of owed registrations and return the next cursor.
+    /// The caller can process final refusals after this snapshot closes.
+    pub async fn refused_create_page(
+        &self,
+        start: Option<&[u8]>,
+    ) -> Result<(Vec<PendingRegistration>, Option<Vec<u8>>)> {
+        let page = self.owed_page(start.unwrap_or(PENDING_PREFIX)).await?;
+        let next = page.last().map(|last| {
+            let mut key = last.key();
+            key.push(0);
+            key
+        });
+        Ok((
+            page.into_iter()
+                .filter(PendingRegistration::needs_create_cleanup)
+                .collect(),
+            next,
+        ))
+    }
+
     /// Refuse while the store owes changes in the layout before the owed
     /// counts were split: this version neither submits them nor denies by
     /// them, so a revocation among them would stop denying unseen. Every
@@ -466,6 +503,7 @@ where
             settling: Arc::clone(&self.settling),
             changed: Arc::clone(&self.changed),
             wake: Arc::clone(&self.wake),
+            create_cleanup: Arc::clone(&self.create_cleanup),
             refusals: Arc::clone(&self.refusals),
             serving: Some(context.clone()),
             root: Arc::clone(&self.root),
@@ -591,6 +629,15 @@ where
         self.provider.command_authority(actor, command)
     }
 
+    fn request_bound_authority(
+        &self,
+        actor: &Did,
+        token: &str,
+        command: crate::ProviderCommand<'_>,
+    ) -> Result<crate::outbox::OwedAuthority> {
+        self.provider.request_bound_authority(actor, token, command)
+    }
+
     async fn submit_owed_change(
         &self,
         change: &crate::outbox::OwedChange,
@@ -598,7 +645,7 @@ where
         self.provider.submit_owed_change(change).await
     }
 
-    async fn settle_owed_changes(&self, scope: OwedScope) -> Result<OwedSettlement> {
+    async fn settle_owed_changes(&self, scope: OwedScope<'_>) -> Result<OwedSettlement> {
         self.settle_owed_changes_once(scope).await
     }
 
@@ -652,6 +699,10 @@ where
         doc_id: &str,
     ) -> Result<()> {
         self.settle_if_owed(policy_id, resource_name, doc_id).await
+    }
+
+    async fn redrive_owed_registrations(&self) -> Result<RedriveReport> {
+        self.redrive_owed().await
     }
 
     async fn redrive_registrations(&self, objects: &[crate::AcpObject<'_>]) -> Vec<Result<()>> {
@@ -784,9 +835,13 @@ where
         doc_id: &str,
     ) -> Result<bool> {
         self.owed_layout().await?;
-        // A deleted document's owed archive denies before a registration
-        // still owed to its creator could grant it anything.
-        if self.archive_owed(policy_id, resource_name, doc_id).await? {
+        // A deleted document's owed archive, and a transfer owed away from
+        // the identity, deny before a registration still owed to its
+        // creator could grant it anything.
+        if self
+            .denied_outright(identity, policy_id, resource_name, doc_id)
+            .await?
+        {
             return Ok(false);
         }
         if let Some(owed) = self.owed(policy_id, resource_name, doc_id).await? {

@@ -13,6 +13,7 @@ mod one_to_one {
 }
 mod simple {
     mod materialized;
+    mod refresh_atomic;
     mod simple;
     mod transform_cid_presence;
     mod transform_restart;
@@ -23,6 +24,7 @@ mod simple {
     mod with_filter;
     mod with_introspection;
     mod with_multiple_sources;
+    mod with_policy;
     mod with_transform;
     mod with_transform_aggregate;
     mod with_transform_cid;

@@ -160,6 +160,52 @@ impl<S: Store + 'static> DocFetcher for AutoCommitFetcher<S> {
         result
     }
 
+    async fn estimate_document_scan(
+        &self,
+        collection_name: &str,
+        show_deleted: bool,
+        cap: u64,
+    ) -> query::error::Result<Option<u64>> {
+        let collection = self
+            .db
+            .get_collection(collection_name)
+            .map_err(|e| query::error::QueryError::execution(format!("db error: {}", e)))?
+            .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
+        let txn = self.db.new_txn(true).await.map_err(|e| {
+            query::error::QueryError::execution(format!("failed to create txn: {}", e))
+        })?;
+        let datastore = txn.datastore().map_err(|e| {
+            query::error::QueryError::execution(format!(
+                "failed to get datastore for collection '{}': {}",
+                collection_name, e
+            ))
+        })?;
+        let result = collection
+            .count_documents_with_datastore(&datastore, show_deleted, cap)
+            .await
+            .map(Some)
+            .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)));
+        if let Err(e) = txn.discard() {
+            warn!(
+                collection = %collection_name,
+                error = %e,
+                "Failed to discard read-only transaction after estimate_document_scan"
+            );
+        }
+        result
+    }
+
+    async fn is_collection_cid(&self, cid: &str) -> query::error::Result<Option<bool>> {
+        self.db
+            .read_lent(|txn| async move { VersionedFetcher::new(txn).is_collection_cid(cid).await })
+            .await
+            .map_err(|e| {
+                query::error::QueryError::execution(format!("failed to create txn: {}", e))
+            })?
+            .map(Some)
+            .map_err(|e| query::error::QueryError::execution(e.to_string()))
+    }
+
     async fn stream_by_doc_short_ids(
         &self,
         collection_name: &str,
@@ -401,7 +447,12 @@ impl<S: Store + 'static> DocFetcher for AutoCommitFetcher<S> {
             .map_err(|e| {
                 query::error::QueryError::execution(format!("failed to create txn: {}", e))
             })?
-            .map_err(|e| query::error::QueryError::execution(e.to_string()))
+            .map_err(|e| match e {
+                crate::error::Error::HistoryPruned { doc_id, cid } => {
+                    query::error::QueryError::HistoryPruned { doc_id, cid }
+                }
+                other => query::error::QueryError::execution(other.to_string()),
+            })
     }
 
     async fn get_documents_at_cid(
@@ -427,7 +478,12 @@ impl<S: Store + 'static> DocFetcher for AutoCommitFetcher<S> {
             .map_err(|e| {
                 query::error::QueryError::execution(format!("failed to create txn: {}", e))
             })?
-            .map_err(|e| query::error::QueryError::execution(e.to_string()))
+            .map_err(|e| match e {
+                crate::error::Error::HistoryPruned { doc_id, cid } => {
+                    query::error::QueryError::HistoryPruned { doc_id, cid }
+                }
+                other => query::error::QueryError::execution(other.to_string()),
+            })
     }
 
     async fn get_view_cache_items(&self, collection_id: u32) -> query::error::Result<Vec<Bytes>> {

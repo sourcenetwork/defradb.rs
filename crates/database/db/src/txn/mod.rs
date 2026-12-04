@@ -79,7 +79,7 @@ impl datastore::multistore::ProjectionAcpInputs for ProjectionInputs {
 }
 
 #[derive(Clone)]
-struct OwedAcpRegistration {
+pub(crate) struct OwedAcpRegistration {
     acp: Arc<dyn acp::DocumentACP>,
     creator: identity::Did,
     request_bearer_token: Option<String>,
@@ -88,7 +88,16 @@ struct OwedAcpRegistration {
 }
 
 impl OwedAcpRegistration {
-    async fn run(self) -> Result<()> {
+    /// The collections whose ACP objects it registers.
+    pub(crate) fn object_ids(&self) -> Vec<String> {
+        self.schemas
+            .iter()
+            .filter(|schema| schema.is_branchable && schema.policy.is_some())
+            .map(|schema| schema.collection_id.clone())
+            .collect()
+    }
+
+    pub(crate) async fn run(self) -> Result<()> {
         let creator = self.creator;
         let schemas = self.schemas;
         let restoration = self.shared_transport_sentinel;
@@ -183,7 +192,7 @@ pub struct DbTxn<S: Store> {
     /// loads with the same definition reuses the cached handle's decoded state.
     shared_collections: Option<Arc<crate::collection::epoch::EpochedCollections>>,
     /// Where a commit that owes a deferred index asks for its drain.
-    deferred_drains: Option<crate::index::deferred::DrainRequests>,
+    owed_requests: Option<crate::owed::Requests>,
     statement_savepoint: Option<StatementSavepoint>,
     /// How many relationship changes owed to an external ACP provider this
     /// transaction has staged (see [`acp::outbox`]). Made when the first one
@@ -203,6 +212,10 @@ pub struct DbTxn<S: Store> {
     /// The store `DB::new_txn` began this transaction on, for a later
     /// snapshot of it. `None` for a transaction begun any other way.
     store: Option<Arc<S>>,
+    /// The fence of this transaction's explicit commit, once its owner hands
+    /// it over. Post-commit work uses it to wait for every other landing
+    /// commit without waiting on its own.
+    commit_token: Arc<regolith::sync::Atom<Option<fence::CommitToken>>>,
 }
 
 /// What a statement's rollback puts back beside the engine's own savepoint.
@@ -263,13 +276,22 @@ impl<S: Store> DbTxn<S> {
             catalog: Catalog::new(),
             vector_codes,
             shared_collections: None,
-            deferred_drains: None,
+            owed_requests: None,
             statement_savepoint: None,
             owed_staged: regolith::sync::OnceCell::new(),
             observed_owners: regolith::sync::OnceCell::new(),
             commit_registrations: regolith::sync::OnceCell::new(),
             store: None,
+            commit_token: Arc::new(regolith::sync::Atom::new(None)),
         }
+    }
+
+    pub(crate) fn commit_token(&self) -> Arc<regolith::sync::Atom<Option<fence::CommitToken>>> {
+        Arc::clone(&self.commit_token)
+    }
+
+    fn set_commit_token(&self, token: fence::CommitToken) {
+        self.commit_token.store(Some(token));
     }
 
     pub(crate) fn on_store(mut self, store: Arc<S>) -> Self {
@@ -300,16 +322,13 @@ impl<S: Store> DbTxn<S> {
         &self.vector_codes
     }
 
-    pub(crate) fn with_deferred_drains(
-        mut self,
-        drains: crate::index::deferred::DrainRequests,
-    ) -> Self {
-        self.deferred_drains = Some(drains);
+    pub(crate) fn with_owed_requests(mut self, drains: crate::owed::Requests) -> Self {
+        self.owed_requests = Some(drains);
         self
     }
 
-    pub(crate) fn deferred_drains(&self) -> Option<&crate::index::deferred::DrainRequests> {
-        self.deferred_drains.as_ref()
+    pub(crate) fn owed_requests(&self) -> Option<&crate::owed::Requests> {
+        self.owed_requests.as_ref()
     }
 
     pub(crate) fn with_shared_collections(
@@ -434,6 +453,17 @@ impl<S: Store> DbTxn<S> {
     /// Returns an error if the transaction has been committed or discarded.
     pub fn id(&self) -> Result<u64> {
         self.txn.as_ref().map(|t| t.id()).ok_or(Error::TxnNotActive)
+    }
+
+    /// What this transaction's view of the collections depends on, besides
+    /// the committed collections: which transaction it is, the changes its
+    /// catalog took, and the writes it made to the keys collections are read
+    /// from. While all three are unchanged, so is every collection the
+    /// transaction reads. `None` once it has been committed or discarded.
+    pub fn view_stamp(&self) -> Option<[u64; 3]> {
+        let writes = self.txn.as_ref()?.catalog_writes();
+        let (serial, generation) = self.catalog.stamp();
+        Some([serial, generation, writes])
     }
 
     /// Check if this is a read-only transaction.
@@ -1050,6 +1080,24 @@ impl<S: Store> DbTxn<S> {
         });
     }
 
+    /// Run the staged collection ACP registrations whose ACP joins this
+    /// transaction, and return the rest: an attempt cannot call out.
+    pub(crate) async fn join_collection_acp_registrations(
+        &self,
+    ) -> Result<Vec<OwedAcpRegistration>> {
+        let mut outside = Vec::new();
+        for mut registration in self.catalog.take_owed() {
+            match registration.acp.bind_transaction(self.acpstore()?) {
+                Some(scoped) => {
+                    registration.acp = scoped;
+                    registration.run().await?;
+                }
+                None => outside.push(registration),
+            }
+        }
+        Ok(outside)
+    }
+
     async fn run_pending_collection_acp_registrations(&mut self) -> Result<()> {
         for mut registration in self.catalog.take_owed() {
             if let Some(scoped) = registration.acp.bind_transaction(self.acpstore()?) {
@@ -1114,6 +1162,15 @@ impl<S: Store> DbTxn<S> {
     ///
     /// This should only be called by the transaction creator.
     pub async fn force_commit(mut self) -> Result<()> {
+        self.commit_without_fence().await
+    }
+
+    pub(crate) async fn force_commit_with_token(mut self, token: fence::CommitToken) -> Result<()> {
+        self.set_commit_token(token);
+        self.commit_without_fence().await
+    }
+
+    async fn commit_without_fence(&mut self) -> Result<()> {
         if let Err(error) = self.run_pending_collection_acp_registrations().await {
             if let Err(discard_error) = self.discard_active_txn() {
                 tracing::warn!(

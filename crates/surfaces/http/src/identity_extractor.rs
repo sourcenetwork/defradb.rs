@@ -142,7 +142,7 @@ pub(crate) struct MiddlewareIdentity(pub Option<Did>);
 /// checks it.
 pub(crate) fn caller_from_headers(
     headers: &axum::http::HeaderMap,
-    delegations: Option<&dyn crate::router::DocumentAcpOperations>,
+    delegations: Option<&dyn db::Client>,
 ) -> Result<Option<acp::AuthenticatedCaller>, IdentityExtractionError> {
     let delegated = delegations.and_then(|acp| {
         let token = headers.get(AUTHORIZATION)?.to_str().ok()?;
@@ -231,6 +231,7 @@ impl IntoResponse for IdentityExtractionError {
             Json(ErrorResponse {
                 error: message,
                 code: None,
+                outcome: None,
             }),
         )
             .into_response()
@@ -316,7 +317,10 @@ where
         // Fallback: parse from headers (for routes/tests without the middleware).
         let caller = parse_identity_from_headers(&parts.headers)?;
         let context = context
-            .unwrap_or_default()
+            .unwrap_or_else(|| {
+                RequestContext::default()
+                    .with_origin(crate::auth_middleware::origin_from_headers(&parts.headers))
+            })
             .with_authorization_expiration(caller.as_ref().map(|caller| caller.expires_at));
         Ok(ExtractIdentity {
             did: caller.map(|caller| caller.did),

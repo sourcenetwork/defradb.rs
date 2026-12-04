@@ -106,6 +106,37 @@ fn nonempty_string_needs_a_string_with_length() {
 }
 
 #[test]
+fn pinc_address_needs_a_hex_key_and_a_socket_address() {
+    let key = "a".repeat(64);
+    assert!(matches(
+        m::pinc_address(),
+        json!(format!("{key}@127.0.0.1:9171"))
+    ));
+    assert!(matches(
+        m::pinc_address(),
+        json!(format!("{key}@[::1]:9171"))
+    ));
+    for malformed in [
+        "@:".to_owned(),
+        "not-a-key@not-an-ip:port".to_owned(),
+        format!("{key}@not-an-ip:port"),
+        format!("{key}@127.0.0.1"),
+        format!("{key}@127.0.0.1:9171,127.0.0.2:9171"),
+        format!("{}@127.0.0.1:9171", "a".repeat(63)),
+        format!("{}@127.0.0.1:9171", "A".repeat(64)),
+        format!("{}@127.0.0.1:9171", "g".repeat(64)),
+        key.clone(),
+        format!("/ip4/127.0.0.1/tcp/9171/p2p/{key}"),
+    ] {
+        assert!(
+            !matches(m::pinc_address(), json!(malformed)),
+            "{malformed} is not a pinc address"
+        );
+    }
+    assert!(!matches(m::pinc_address(), json!(1)));
+}
+
+#[test]
 fn nonempty_accepts_arrays_objects_and_strings() {
     assert!(matches(m::nonempty(), json!([1])));
     assert!(matches(m::nonempty(), json!({"a": 1})));
@@ -366,6 +397,24 @@ fn explain_scan_reads_the_requested_counters() {
     ));
     assert!(!matches(
         m::explain_scan_at(json!({"iterations": 4}), json!(["root"])),
+        actual
+    ));
+}
+
+#[test]
+fn explain_scan_looks_through_aggregate_and_group_nodes() {
+    let select = json!({"filterMatches": 2, "typeIndexJoin": {"typeJoinOne": {"root": {"scanNode": {"indexFetches": 2}}}}});
+    let actual = json!({"explain": {
+        "executionSuccess": true,
+        "operationNode": [{"selectTopNode": {"sumNode": {"countNode": {"groupNode": {"selectNode": select}}}}}]
+    }});
+    let metrics = json!({"indexFetches": 2, "filterMatches": 2});
+    assert!(matches(
+        m::explain_scan_at(metrics, json!(["root"])),
+        actual.clone()
+    ));
+    assert!(!matches(
+        m::explain_scan_at(json!({"indexFetches": 0}), json!(["root"])),
         actual
     ));
 }

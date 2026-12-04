@@ -12,6 +12,18 @@ use crate::planner::index_selection::{
 };
 
 impl super::Planner {
+    /// The index scan the plan for `select` reads, chosen exactly as
+    /// planning chooses it: by filter, upgraded to a compound index that
+    /// serves more of the order, then by `_or`, then by order alone.
+    pub(crate) fn select_index(
+        &self,
+        select: &Select,
+        collection: &CollectionVersion,
+    ) -> Option<IndexScanParams> {
+        self.try_select_index(select, collection)
+            .map(|(params, _)| params)
+    }
+
     /// Try to select an index for the given query.
     ///
     /// Returns `Some((IndexScanParams, index_provides_ordering))` if an index
@@ -90,11 +102,12 @@ impl super::Planner {
                     limit,
                     offset,
                 ) {
-                    let provides_ordering = select
-                        .order_by
-                        .as_ref()
-                        .map(|o| can_be_ordered_by_filtered_index(o, best_index, filter).0)
-                        .unwrap_or(false);
+                    let provides_ordering = !is_merged(&params)
+                        && select
+                            .order_by
+                            .as_ref()
+                            .map(|o| can_be_ordered_by_filtered_index(o, best_index, filter).0)
+                            .unwrap_or(false);
                     return Some((params, provides_ordering));
                 }
             }
@@ -157,9 +170,12 @@ impl super::Planner {
                     limit,
                     offset,
                 ) {
-                    let provides_ordering = order_by
-                        .map(|order| can_be_ordered_by_filtered_index(order, best_index, filter).0)
-                        .unwrap_or(false);
+                    let provides_ordering = !is_merged(&params)
+                        && order_by
+                            .map(|order| {
+                                can_be_ordered_by_filtered_index(order, best_index, filter).0
+                            })
+                            .unwrap_or(false);
                     return Some((params, provides_ordering));
                 }
             }
@@ -178,6 +194,11 @@ impl super::Planner {
         }
         None
     }
+}
+
+/// A merge of scans, as `_all` adds its empty arrays, is in no index order.
+fn is_merged(params: &IndexScanParams) -> bool {
+    matches!(params.scan_type, IndexScanType::OrScan { .. })
 }
 
 fn order_index_scan_params(

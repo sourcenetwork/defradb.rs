@@ -114,16 +114,6 @@ where
         Ok(())
     }
 
-    async fn get_collection_by_name(
-        &self,
-        name: &str,
-    ) -> Result<Option<schema::CollectionVersion>, String> {
-        self.database
-            .get_collection(name)
-            .map(|opt| opt.map(|c| c.schema().clone()))
-            .map_err(|e| format!("{}", e))
-    }
-
     async fn has_collection(&self, name: &str) -> Result<bool, String> {
         self.database
             .has_collection(name)
@@ -153,5 +143,25 @@ where
             .delete_collections_as(&self.context(), names, active_only)
             .await
             .map_err(|e| format!("{}", e))
+    }
+
+    async fn prune_history(&self, name: &str) -> Result<usize, String> {
+        let (database, context, name) = (
+            Arc::clone(&self.database),
+            self.context().into_owned(),
+            name.to_owned(),
+        );
+        workers::run_on(
+            self.database.pool(),
+            workers::Target::LeastLoaded,
+            move || async move {
+                database
+                    .prune_history_as(&context, &name)
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+        )
+        .await
+        .map_err(|error| error.report("history prune").to_string())?
     }
 }

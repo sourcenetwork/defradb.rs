@@ -19,9 +19,7 @@ mod join;
 mod pending_dag;
 mod pushlog;
 
-pub(crate) use block_sync::{
-    BlockSyncCompletionTracker, FetchCompletion, RootedCarCompletionTracker,
-};
+pub(crate) use block_sync::{BlockSyncCompletionTracker, FetchCompletion};
 pub(crate) use pending_dag::PendingDagLease;
 
 use crate::rt::mpsc;
@@ -95,8 +93,9 @@ pub struct SyncManager<B: Blockstore> {
     /// Coalesced wakeup for the sole bounded receiver dispatch owner.
     pub(super) pending_dag_ready: regolith::sync::Notify,
 
-    /// Wakes the resync loop when a durable-only record may now fit a slot.
-    pub(super) durable_only_ready: regolith::sync::Notify,
+    /// Wakes the resync loop when a durable root without an entry may now
+    /// fit a place: a record left, or an entry gave its place up.
+    pub(super) durable_only_ready: Arc<regolith::sync::Notify>,
     /// How much of the pending map each source peer holds, over minutes.
     pub(super) pending_occupancy: crate::sync::arbitration::PendingOccupancy,
 
@@ -105,9 +104,6 @@ pub struct SyncManager<B: Blockstore> {
 
     /// Completion waiters for poll-owned exact-CID queries.
     pub(super) block_sync_completions: BlockSyncCompletionTracker,
-
-    /// Completion waiters for libp2p's separately streamed rooted CAR replies.
-    pub(super) rooted_car_completions: RootedCarCompletionTracker,
 
     /// Observability counters (see `SyncDiagnostics`).
     pub(crate) diagnostics: Arc<SyncDiagnostics>,
@@ -221,13 +217,12 @@ impl<B: Blockstore + 'static> SyncManager<B> {
             peer_state,
             pending_dags: Arc::new(SharedPendingDags::default()),
             pending_dag_ready: regolith::sync::Notify::new(),
-            durable_only_ready: regolith::sync::Notify::new(),
+            durable_only_ready: Arc::new(regolith::sync::Notify::new()),
             pending_occupancy: crate::sync::arbitration::PendingOccupancy::default(),
             query_to_root: HopscotchMap::with_hasher(RandomState::default()),
             block_sync_completions: BlockSyncCompletionTracker::with_capacity(
                 config.max_pending_dags.max(1),
             ),
-            rooted_car_completions: RootedCarCompletionTracker::default(),
             diagnostics: Arc::new(SyncDiagnostics::default()),
             receive_gate: regolith::sync::OnceCell::new(),
             // A zero cap would reject every missing-link push forever
@@ -453,8 +448,8 @@ impl<B: Blockstore + 'static> SyncManager<B> {
         };
         match store.remove(root_cid, &self.persisted).await {
             Ok(removed) => {
-                if removed && self.persisted.len() > self.pending_dag_count() {
-                    self.durable_only_ready.notify_one();
+                if removed {
+                    self.notify_if_durable_root_fits();
                 }
                 removed
             }

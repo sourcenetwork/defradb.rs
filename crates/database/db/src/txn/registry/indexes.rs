@@ -25,11 +25,12 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
             Box::pin(async move {
                 let txn = owned.alone()?;
                 check_access_in(&db, &acting, txn, NodePermission::IndexCreate).await?;
-                txn.set_statement_savepoint()?;
+                owned.begin_operation_statement()?;
+                let txn = owned.alone()?;
                 let created = db
                     .create_index_in(txn, &collection, name.as_deref(), fields, kind)
                     .await;
-                finish_statement(txn, created)
+                finish_statement(owned, created)
             })
         })
         .await
@@ -52,9 +53,10 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
             Box::pin(async move {
                 let txn = owned.alone()?;
                 check_access_in(&db, &acting, txn, NodePermission::IndexDelete).await?;
-                txn.set_statement_savepoint()?;
+                owned.begin_operation_statement()?;
+                let txn = owned.alone()?;
                 let dropped = db.drop_index_in(txn, &collection, &name).await;
-                finish_statement(txn, dropped)
+                finish_statement(owned, dropped)
             })
         })
         .await
@@ -101,16 +103,31 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
         collection: &str,
         field: &str,
     ) -> Result<()> {
+        self.add_encrypted_index_in_txn_for(context, context, txn_id, collection, field)
+            .await
+    }
+
+    /// [`Self::add_encrypted_index_in_txn`] where `owner` admits the turn and
+    /// `context` is the caller whose node access is checked.
+    pub async fn add_encrypted_index_in_txn_for(
+        &self,
+        owner: &RequestContext,
+        context: &RequestContext,
+        txn_id: &str,
+        collection: &str,
+        field: &str,
+    ) -> Result<()> {
         let db = self.db.clone();
         let acting = context.clone();
         let (collection, field) = (collection.to_owned(), field.to_owned());
-        self.in_txn(context, txn_id, move |owned| {
+        self.in_txn_for(owner, context, txn_id, move |owned| {
             Box::pin(async move {
                 let txn = owned.alone()?;
                 check_access_in(&db, &acting, txn, NodePermission::EncryptedIndexAdd).await?;
-                txn.set_statement_savepoint()?;
+                owned.begin_operation_statement()?;
+                let txn = owned.alone()?;
                 let added = db.add_encrypted_index_in(txn, &collection, &field).await;
-                finish_statement(txn, added)
+                finish_statement(owned, added)
             })
         })
         .await
@@ -124,16 +141,31 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
         collection: &str,
         field: &str,
     ) -> Result<()> {
+        self.delete_encrypted_index_in_txn_for(context, context, txn_id, collection, field)
+            .await
+    }
+
+    /// [`Self::delete_encrypted_index_in_txn`] where `owner` admits the turn
+    /// and `context` is the caller whose node access is checked.
+    pub async fn delete_encrypted_index_in_txn_for(
+        &self,
+        owner: &RequestContext,
+        context: &RequestContext,
+        txn_id: &str,
+        collection: &str,
+        field: &str,
+    ) -> Result<()> {
         let db = self.db.clone();
         let acting = context.clone();
         let (collection, field) = (collection.to_owned(), field.to_owned());
-        self.in_txn(context, txn_id, move |owned| {
+        self.in_txn_for(owner, context, txn_id, move |owned| {
             Box::pin(async move {
                 let txn = owned.alone()?;
                 check_access_in(&db, &acting, txn, NodePermission::EncryptedIndexDelete).await?;
-                txn.set_statement_savepoint()?;
+                owned.begin_operation_statement()?;
+                let txn = owned.alone()?;
                 let deleted = db.delete_encrypted_index_in(txn, &collection, &field).await;
-                finish_statement(txn, deleted)
+                finish_statement(owned, deleted)
             })
         })
         .await
@@ -147,10 +179,23 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
         txn_id: &str,
         collection: &str,
     ) -> Result<Vec<String>> {
+        self.encrypted_indexes_in_txn_for(context, context, txn_id, collection)
+            .await
+    }
+
+    /// [`Self::encrypted_indexes_in_txn`] where `owner` admits the turn and
+    /// `context` is the caller whose node access is checked.
+    pub async fn encrypted_indexes_in_txn_for(
+        &self,
+        owner: &RequestContext,
+        context: &RequestContext,
+        txn_id: &str,
+        collection: &str,
+    ) -> Result<Vec<String>> {
         let db = self.db.clone();
         let acting = context.clone();
         let collection = collection.to_owned();
-        self.in_txn(context, txn_id, move |owned| {
+        self.in_txn_for(owner, context, txn_id, move |owned| {
             Box::pin(async move {
                 let txn = owned.alone()?;
                 check_access_in(&db, &acting, txn, NodePermission::EncryptedIndexList).await?;
@@ -169,9 +214,21 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
         context: &RequestContext,
         txn_id: &str,
     ) -> Result<Vec<(String, Vec<String>)>> {
+        self.all_encrypted_indexes_in_txn_for(context, context, txn_id)
+            .await
+    }
+
+    /// [`Self::all_encrypted_indexes_in_txn`] where `owner` admits the turn
+    /// and `context` is the caller whose node access is checked.
+    pub async fn all_encrypted_indexes_in_txn_for(
+        &self,
+        owner: &RequestContext,
+        context: &RequestContext,
+        txn_id: &str,
+    ) -> Result<Vec<(String, Vec<String>)>> {
         let db = self.db.clone();
         let acting = context.clone();
-        self.in_txn(context, txn_id, move |owned| {
+        self.in_txn_for(owner, context, txn_id, move |owned| {
             Box::pin(async move {
                 let txn = owned.alone()?;
                 db.check_node_access_in_txn(

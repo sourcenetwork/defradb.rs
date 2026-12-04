@@ -24,13 +24,13 @@ const PARAGRAPHS: usize = 4;
 const ARTICLES: usize = 3;
 
 /// An embedding provider that counts the requests it answers.
-struct Provider {
+pub(super) struct Provider {
     requests: Arc<AtomicUsize>,
     server: HttpServer,
 }
 
 impl Provider {
-    fn start() -> Self {
+    pub(super) fn start() -> Self {
         let requests = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&requests);
         let server = HttpServer::start(&["/embeddings"], move |request| {
@@ -58,7 +58,7 @@ impl Provider {
     }
 
     /// `Article` with an embedded chunked `body`, and `extra` fields.
-    fn sdl(&self, extra: &str) -> String {
+    pub(super) fn sdl(&self, extra: &str) -> String {
         format!(
             "type Article {{ body: String @chunk(maxChars: 64) body_v: [Float32!] {} {extra} }}",
             self.embedding("body")
@@ -86,26 +86,30 @@ fn chunk_count(text: &str) -> u64 {
     split(&text.replace("\\n", "\n"), &CONFIG).len() as u64
 }
 
-type Runner = QueryRunner<
+pub(super) type Runner = QueryRunner<
     LensedAutoCommitFetcher<storage::RegolithStore>,
     DbTransactionRegistry<storage::RegolithStore>,
 >;
 
-async fn setup(sdl: &str) -> (Arc<db::DB<storage::RegolithStore>>, Runner) {
+pub(super) async fn setup(sdl: &str) -> (Arc<db::DB<storage::RegolithStore>>, Runner) {
     let (db, _bus) = make_test_db_with_bus().await;
     db.add_collection(&defra_core::RequestContext::ambient(), sdl)
         .await
         .expect("schema");
-    let runner = QueryRunner::with_arc_registry_and_provider(
-        LensedAutoCommitFetcher::new(Arc::clone(&db)),
-        DbCollectionProvider::new_arc(Arc::clone(&db)),
-        Arc::new(DbTransactionRegistry::new(Arc::clone(&db))),
-    )
-    .with_mutator(Arc::new(AutoCommitMutator::new(Arc::clone(&db))));
+    let runner = runner(&db);
     (db, runner)
 }
 
-async fn run(runner: &Runner, query: &str) -> Value {
+pub(super) fn runner(db: &Arc<db::DB<storage::RegolithStore>>) -> Runner {
+    QueryRunner::with_arc_registry_and_provider(
+        LensedAutoCommitFetcher::new(Arc::clone(db)),
+        DbCollectionProvider::new_arc(Arc::clone(db)),
+        Arc::new(DbTransactionRegistry::new(Arc::clone(db))),
+    )
+    .with_mutator(Arc::new(AutoCommitMutator::new(Arc::clone(db))))
+}
+
+pub(super) async fn run(runner: &Runner, query: &str) -> Value {
     let response = runner.execute(QueryRequest::new(query)).await;
     assert!(!response.has_errors(), "{:?}", response.errors);
     response.data.expect("data")
@@ -313,8 +317,10 @@ fn an_edit_does_not_ask_for_its_unchanged_chunks() {
     .unwrap()
 }
 
+/// The edit deleted the chunk the revert brings back, so the revert makes it
+/// again under its own commit and asks for its vector in one wave.
 #[test]
-fn a_revert_reuses_the_old_chunks_and_asks_for_nothing() {
+fn a_revert_embeds_only_the_chunk_it_makes_again() {
     workers::block_on(async {
         let provider = Provider::start();
         let (_db, runner) = setup(&provider.sdl("")).await;
@@ -330,7 +336,7 @@ fn a_revert_reuses_the_old_chunks_and_asks_for_nothing() {
 
         run(&runner, &set_body(book(0, None))).await;
 
-        assert_eq!(waves_and_inputs(), (waves, inputs));
+        assert_eq!(waves_and_inputs(), (waves + 1, inputs + 1));
     })
     .unwrap()
 }
@@ -444,4 +450,55 @@ fn a_chunk_write_without_prepared_inputs_is_refused() {
         );
     })
     .unwrap()
+}
+
+#[test]
+fn a_failed_sibling_starts_no_further_embedding_windows() {
+    use query::prepared::{PreparedInputKind, PreparedInputRequest};
+
+    workers::block_on(async {
+        let texts = Arc::new(AtomicUsize::new(0));
+        let server = HttpServer::start(&["/embeddings"], {
+            let texts = Arc::clone(&texts);
+            move |request| {
+                let inputs: Vec<String> = match &request.body["input"] {
+                    Value::String(text) => vec![text.clone()],
+                    other => serde_json::from_value(other.clone()).unwrap(),
+                };
+                texts.fetch_add(inputs.len(), Ordering::SeqCst);
+                let data: Vec<Value> = (0..inputs.len())
+                    .map(|index| json!({ "index": index, "embedding": [1] }))
+                    .collect();
+                json!({ "data": data })
+            }
+        });
+        let (db, _bus) = make_test_db_with_bus().await;
+        let mutator = AutoCommitMutator::new(db);
+        // The ambient context has no signer, so this input fails at once.
+        let mut wave = vec![PreparedInputRequest::new(
+            PreparedInputKind::Signature,
+            b"unsigned".to_vec(),
+        )];
+        wave.extend((0..2049).map(|index| {
+            PreparedInputRequest::new(
+                PreparedInputKind::Embedding,
+                serde_json::to_vec(&json!({
+                    "provider": "openai", "url": server.url(), "model": "sibling-failure",
+                    "api_key": "", "text": format!("text {index}"),
+                }))
+                .unwrap(),
+            )
+        }));
+        let error = mutator.resolve_prepared_inputs(wave).await.unwrap_err();
+        assert!(
+            error.to_string().contains("no configured signer"),
+            "{error}"
+        );
+        let embedded = texts.load(Ordering::SeqCst);
+        assert!(
+            embedded <= 1024,
+            "{embedded} texts embedded after a sibling input had already failed the wave"
+        );
+    })
+    .unwrap();
 }

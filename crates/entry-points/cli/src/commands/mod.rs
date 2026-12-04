@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 pub mod client;
+mod hub;
 mod identity;
 mod keyring_cmd;
 mod sdl;
@@ -10,8 +11,10 @@ mod server_dump;
 pub mod start;
 mod storage;
 mod version;
+pub(crate) mod wizard;
 
 pub use client::ClientArgs;
+pub use hub::HubArgs;
 pub use identity::IdentityArgs;
 pub use keyring_cmd::KeyringArgs;
 pub use sdl::SdlArgs;
@@ -19,6 +22,7 @@ pub use server_dump::ServerDumpArgs;
 pub use start::{Node, StartArgs, StartCommand, WorkerArgs};
 pub use storage::StorageArgs;
 pub use version::VersionArgs;
+pub use wizard::WizardArgs;
 
 use crate::config::Config;
 use crate::error::{Error, Result};

@@ -21,7 +21,8 @@
 \* refused the request; a request that ends with only some of its collections.
 \*
 \* Code it models (crates/database/db/src/collection/ops/add/mod.rs):
-\*   DB::add_collection              the whole sequence
+\*   DB::add_collection              the whole sequence, through DB::add_collection_with;
+\*     what a collection that already exists does there is AddCollectionIfMissing.tla
 \*   check_collection_patch          nac
 \*   prepare_new_collections         parse, validate, policy (check_policies)
 \*   create_collections_atomic       the all-or-nothing create: one transaction,

@@ -25,7 +25,17 @@
 //!
 //! ```text
 //! Record   4 neighbor count  per neighbor: 8 id
-//! Code     m code of a node in the graph
+//! Code     m code of a node in the graph  [4 cluster]
+//! ```
+//!
+//! A resident-codes record is keyed by its cluster, then its id, so the
+//! records of a cluster sort together and one page read serves several hops
+//! of a walk. The cluster is the last four bytes of the node's code value;
+//! a node written before clusters has neither, and its record stays keyed by
+//! its id alone:
+//!
+//! ```text
+//! Key      [4 cluster big-endian]  8 id big-endian
 //! ```
 //!
 //! What training fixes and what a merge changes are separate keys: an insert
@@ -162,6 +172,85 @@ pub fn record_key(id: NodeId) -> [u8; 8] {
     id.0.to_be_bytes()
 }
 
+/// The bits a cluster tag keeps, so no tag is [`NO_CLUSTER`].
+pub const CLUSTER_TAG_MASK: u32 = 0x7fff_ffff;
+
+/// What an in-memory code slot holds for a node without a cluster.
+pub const NO_CLUSTER: u32 = u32::MAX;
+
+/// The tag of the cluster `founder` starts: its id cut to 31 bits. Two
+/// founders can share a tag, which only puts their clusters side by side:
+/// every key still carries the full id.
+pub fn cluster_tag(founder: NodeId) -> u32 {
+    (founder.0 as u32) & CLUSTER_TAG_MASK
+}
+
+/// A graph record's key: the cluster tag then the id, or the id alone for a
+/// node without a cluster.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraphKey {
+    bytes: [u8; 12],
+    len: usize,
+}
+
+impl std::ops::Deref for GraphKey {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+}
+
+pub fn graph_key(id: NodeId, cluster: Option<u32>) -> GraphKey {
+    let mut bytes = [0u8; 12];
+    match cluster {
+        Some(tag) => {
+            bytes[..4].copy_from_slice(&tag.to_be_bytes());
+            bytes[4..].copy_from_slice(&id.0.to_be_bytes());
+            GraphKey { bytes, len: 12 }
+        }
+        None => {
+            bytes[..8].copy_from_slice(&id.0.to_be_bytes());
+            GraphKey { bytes, len: 8 }
+        }
+    }
+}
+
+/// The id a graph record's key names, in either layout.
+pub fn graph_id(key: &[u8]) -> Result<NodeId> {
+    match key.len() {
+        12 => id_from_key(&key[4..]),
+        _ => id_from_key(key),
+    }
+}
+
+/// A resident code's stored value: the code, then its cluster tag if it has
+/// one.
+pub fn encode_code(code: &[u8], cluster: Option<u32>) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(code.len() + 4);
+    buf.extend_from_slice(code);
+    if let Some(tag) = cluster {
+        buf.extend_from_slice(&tag.to_le_bytes());
+    }
+    buf
+}
+
+/// The code of `m` bytes and the cluster a stored code value holds.
+pub fn decode_code(bytes: &[u8], m: usize) -> Result<(&[u8], Option<u32>)> {
+    if bytes.len() == m {
+        return Ok((bytes, None));
+    }
+    if bytes.len() != m + 4 {
+        return Err(invalid("DISKANN code has the wrong width"));
+    }
+    let (code, tag) = bytes.split_at(m);
+    let tag = u32::from_le_bytes(tag.try_into().unwrap());
+    if tag > CLUSTER_TAG_MASK {
+        return Err(invalid("DISKANN code names an impossible cluster"));
+    }
+    Ok((code, Some(tag)))
+}
+
 pub fn id_from_key(key: &[u8]) -> Result<NodeId> {
     key.try_into()
         .map(|bytes| NodeId(u64::from_be_bytes(bytes)))
@@ -278,27 +367,67 @@ pub fn add_edges(
 
 /// A resident-codes record: the neighbours' ids, their codes left behind.
 pub fn encode_ids(neighbors: &[(NodeId, Vec<u8>)]) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(4 + neighbors.len() * 8);
-    buf.extend_from_slice(&(neighbors.len() as u32).to_le_bytes());
-    for (id, _) in neighbors {
+    encode_resident_ids(neighbors.iter().map(|(id, _)| *id))
+}
+
+/// A resident-codes record of these ids.
+pub fn encode_id_list(ids: &[NodeId]) -> Vec<u8> {
+    encode_resident_ids(ids.iter().copied())
+}
+
+fn encode_resident_ids<I>(ids: I) -> Vec<u8>
+where
+    I: ExactSizeIterator<Item = NodeId>,
+{
+    let mut buf = Vec::with_capacity(4 + ids.len() * 8);
+    buf.extend_from_slice(&(ids.len() as u32).to_le_bytes());
+    for id in ids {
         buf.extend_from_slice(&id.0.to_le_bytes());
     }
     buf
 }
 
-pub fn decode_ids(bytes: &[u8]) -> Result<Vec<NodeId>> {
+/// A resident-codes record's neighbour count, checked against its length.
+fn id_count(bytes: &[u8]) -> Result<usize> {
     let Some((count, ids)) = bytes.split_first_chunk::<4>() else {
         return Err(invalid("DISKANN record is truncated"));
     };
-    if ids.len() != (u32::from_le_bytes(*count) as usize).saturating_mul(8) {
+    let count = u32::from_le_bytes(*count) as usize;
+    if ids.len() != count.saturating_mul(8) {
         return Err(invalid("DISKANN record length disagrees with its count"));
     }
-    Ok(ids
+    Ok(count)
+}
+
+pub fn decode_ids(bytes: &[u8]) -> Result<Vec<NodeId>> {
+    id_count(bytes)?;
+    Ok(bytes[4..]
         .as_chunks::<8>()
         .0
         .iter()
         .map(|id| NodeId(u64::from_le_bytes(*id)))
         .collect())
+}
+
+/// Adds edges to an encoded resident-codes record in place, writing the ids
+/// that adding each edge to the record with codes and dropping the codes
+/// again would: an id already there stays, a new one goes on the end, and an
+/// edge to `target` is skipped. The edges' codes are not looked at. Returns
+/// the record's neighbour count.
+pub fn add_ids(bytes: &mut Vec<u8>, target: NodeId, edges: &[(NodeId, Vec<u8>)]) -> Result<usize> {
+    let mut count = id_count(bytes)?;
+    for (id, _) in edges {
+        if *id == target {
+            continue;
+        }
+        let key = id.0.to_le_bytes();
+        if !bytes[4..].as_chunks::<8>().0.contains(&key) {
+            bytes.extend_from_slice(&key);
+            count += 1;
+        }
+    }
+    bytes[..4].copy_from_slice(&(count as u32).to_le_bytes());
+    Ok(count)
 }
 
 /// The neighbour ids of a record in either layout.

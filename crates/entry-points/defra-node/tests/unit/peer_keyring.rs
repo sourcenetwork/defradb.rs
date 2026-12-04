@@ -138,7 +138,7 @@ struct FailingKeyring {
 fn legacy_key_files_are_preserved_and_require_migration() {
     workers::block_on(async {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("iroh.key");
+        let path = dir.path().join("node.key");
         std::fs::write(&path, [7; 32]).unwrap();
         let peerstore = store();
         let keyring = crate::PeerKeyring::new(Arc::new(FailingKeyring { fail_read: true }));

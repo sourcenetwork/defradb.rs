@@ -15,6 +15,7 @@ use crate::DB;
 pub(crate) struct SetMigrationInTxnOutcome {
     pub(crate) transform_id: TransformId,
     pub(crate) updated_destination: schema::CollectionVersion,
+    pub(crate) config: LensConfig,
 }
 
 impl<S: Store> DB<S> {
@@ -51,193 +52,18 @@ impl<S: Store> DB<S> {
     ) -> Result<TransformId> {
         self.check_node_access_as(context, acp::nac::NodePermission::MigrationSet)
             .await?;
-        let dest_version_id = config.destination_collection_version_id.clone();
-        let source_version_id = config.source_collection_version_id.clone();
-        let lens = PreparedLens::new(config.clone(), self.pool()).await?;
-
+        let lens = PreparedLens::new(config, self.pool()).await?;
         let txn = self.new_txn(false).await?;
-
-        let (source_col, mut dst_col) = {
-            let systemstore = txn.systemstore()?;
-
-            let src_key = CollectionKey::new(&source_version_id);
-            let src_data = systemstore
-                .get(&src_key.bytes())
-                .await
-                .map_err(Error::Storage)?;
-            let mut source_col: schema::CollectionVersion = match src_data {
-                Some(data) => serde_json::from_slice(&data).map_err(|e| {
-                    Error::collection_schema_json(
-                        format!(
-                            "failed to deserialize source schema '{}'",
-                            source_version_id
-                        ),
-                        e,
-                    )
-                })?,
-                None => {
-                    let mut placeholder = create_orphan_placeholder(&source_version_id, "", "");
-                    placeholder.root_id = crate::collection::ensure_persisted_collection_short_id(
-                        &systemstore,
-                        &placeholder.collection_id,
-                    )
-                    .await?;
-                    let data = serde_json::to_vec(&placeholder).map_err(|e| {
-                        Error::collection_schema_json(
-                            format!(
-                                "failed to serialize source placeholder '{}'",
-                                source_version_id
-                            ),
-                            e,
-                        )
-                    })?;
-                    systemstore
-                        .set(&src_key.bytes(), &data)
-                        .await
-                        .map_err(Error::Storage)?;
-                    placeholder
-                }
-            };
-
-            crate::chunk::ensure_admin_changeable(&source_col)?;
-            let dst_key = CollectionKey::new(&dest_version_id);
-            let dst_data = systemstore
-                .get(&dst_key.bytes())
-                .await
-                .map_err(Error::Storage)?;
-            let mut dst_col: schema::CollectionVersion = match dst_data {
-                Some(data) => serde_json::from_slice(&data).map_err(|e| {
-                    Error::collection_schema_json(
-                        format!(
-                            "failed to deserialize destination schema '{}'",
-                            dest_version_id
-                        ),
-                        e,
-                    )
-                })?,
-                None => {
-                    let mut placeholder = create_placeholder_with_source(
-                        &dest_version_id,
-                        &source_col.name,
-                        &source_col.collection_id,
-                    );
-                    placeholder.root_id = crate::collection::ensure_persisted_collection_short_id(
-                        &systemstore,
-                        &placeholder.collection_id,
-                    )
-                    .await?;
-                    let data = serde_json::to_vec(&placeholder).map_err(|e| {
-                        Error::collection_schema_json(
-                            format!(
-                                "failed to serialize destination placeholder '{}'",
-                                dest_version_id
-                            ),
-                            e,
-                        )
-                    })?;
-                    systemstore
-                        .set(&dst_key.bytes(), &data)
-                        .await
-                        .map_err(Error::Storage)?;
-                    placeholder
-                }
-            };
-            crate::chunk::ensure_admin_changeable(&dst_col)?;
-
-            if !source_col.collection_id.is_empty() {
-                source_col.root_id = crate::collection::ensure_persisted_collection_short_id(
-                    &systemstore,
-                    &source_col.collection_id,
-                )
-                .await?;
-            }
-            if !dst_col.collection_id.is_empty() {
-                dst_col.root_id = crate::collection::ensure_persisted_collection_short_id(
-                    &systemstore,
-                    &dst_col.collection_id,
-                )
-                .await?;
-            }
-
-            (source_col, dst_col)
-        };
-
-        if let Some(ref prev) = dst_col.previous_version {
-            if prev.source_collection_id != source_col.version_id {
-                return Err(Error::InvalidPatch(format!(
-                    "cannot migrate between non-adjacent collection versions. \
-                     Destination '{}' already has previous version '{}', but migration source is '{}'",
-                    dest_version_id, prev.source_collection_id, source_version_id
-                )));
-            }
-        }
-
-        let transform_id = lens.id.clone();
-        self.lens_store
-            .add_with_id(transform_id.clone(), config)
-            .await
-            .map_err(|e| Error::Lens(e.to_string()))?;
-
-        dst_col.previous_version = Some(CollectionSource {
-            source_collection_id: source_col.version_id.clone(),
-            transform: Some(transform_id.to_string()),
-        });
-
-        tracing::debug!(
-            dest_version_id = %dest_version_id,
-            source_version_id = %source_version_id,
-            is_placeholder = dst_col.is_placeholder,
-            transform_id = %transform_id,
-            "set_migration: storing destination version with transform"
-        );
-
+        let SetMigrationInTxnOutcome {
+            transform_id,
+            updated_destination: dst_col,
+            ..
+        } = self
+            .stage_migration(&txn, self.lens_store().as_ref(), lens)
+            .await?;
         let collection_name = dst_col.name.clone();
-        let dst_key = CollectionKey::new(&dest_version_id);
-        let dst_data = serde_json::to_vec(&dst_col).map_err(|e| {
-            Error::collection_schema_json(
-                format!(
-                    "failed to serialize destination schema '{}'",
-                    dest_version_id
-                ),
-                e,
-            )
-        })?;
+        let dest_version_id = dst_col.version_id.clone();
 
-        {
-            let systemstore = txn.systemstore()?;
-            systemstore
-                .set(&dst_key.bytes(), &dst_data)
-                .await
-                .map_err(Error::Storage)?;
-
-            if !source_col.collection_id.is_empty() {
-                let src_version_key =
-                    CollectionVersionKey::new(&source_col.collection_id, &source_version_id);
-                systemstore
-                    .set(&src_version_key.bytes(), b"1")
-                    .await
-                    .map_err(Error::Storage)?;
-            }
-            if !dst_col.collection_id.is_empty() {
-                let dst_version_key =
-                    CollectionVersionKey::new(&dst_col.collection_id, &dest_version_id);
-                systemstore
-                    .set(&dst_version_key.bytes(), b"1")
-                    .await
-                    .map_err(Error::Storage)?;
-            }
-
-            lens.write(&txn.blockstore()?, &systemstore).await?;
-            if !dst_col.name.is_empty() {
-                super::owe_reindex(
-                    &systemstore,
-                    &self.collections,
-                    &dst_col.collection_id,
-                    Some(&dest_version_id),
-                )
-                .await?;
-            }
-        }
         if !collection_name.is_empty() {
             let cached_collection = crate::collection::Collection::load_index_actions(
                 dst_col.clone(),
@@ -254,7 +80,13 @@ impl<S: Store> DB<S> {
                         .get(collection_name.as_str())
                         .is_some_and(|cached| cached.schema().version_id == dest_version_id);
                     if matches_dest {
-                        cache.put_named(collection_name.as_str(), cached_collection.clone());
+                        cache.put_named(
+                            collection_name.as_str(),
+                            cached_collection.with_current_index_actions(
+                                old.by_id(cached_collection.collection_id()),
+                                &[],
+                            ),
+                        );
                     }
                     cache
                 });
@@ -297,7 +129,7 @@ impl<S: Store> DB<S> {
     ) -> Result<TransformId> {
         self.check_node_access_as(context, acp::nac::NodePermission::MigrationSet)
             .await?;
-        self.set_migration_in_txn_with_store(txn, self.lens_store.clone(), config)
+        self.set_migration_in_txn_with_store(txn, self.lens_store().clone(), config)
             .await
             .map(|outcome| outcome.transform_id)
     }
@@ -312,9 +144,18 @@ impl<S: Store> DB<S> {
         lens_store: std::sync::Arc<dyn lens::TransformStore>,
         config: LensConfig,
     ) -> Result<SetMigrationInTxnOutcome> {
-        let dest_version_id = config.destination_collection_version_id.clone();
-        let source_version_id = config.source_collection_version_id.clone();
-        let lens = PreparedLens::new(config.clone(), self.pool()).await?;
+        let lens = PreparedLens::new(config, self.pool()).await?;
+        self.stage_migration(txn, lens_store.as_ref(), lens).await
+    }
+
+    async fn stage_migration(
+        &self,
+        txn: &DbTxn<S>,
+        lens_store: &dyn lens::TransformStore,
+        lens: PreparedLens,
+    ) -> Result<SetMigrationInTxnOutcome> {
+        let dest_version_id = lens.config.destination_collection_version_id.clone();
+        let source_version_id = lens.config.source_collection_version_id.clone();
 
         let (source_col, mut dst_col) = {
             let systemstore = txn.systemstore()?;
@@ -421,7 +262,7 @@ impl<S: Store> DB<S> {
             (source_col, dst_col)
         };
 
-        if let Some(ref prev) = dst_col.previous_version {
+        if let Some(prev) = &dst_col.previous_version {
             if prev.source_collection_id != source_col.version_id {
                 return Err(Error::InvalidPatch(format!(
                     "cannot migrate between non-adjacent collection versions. \
@@ -431,9 +272,35 @@ impl<S: Store> DB<S> {
             }
         }
 
+        // A later registration replaces the lens its destination's edge holds,
+        // so it is held to the same rule as the patch that made the edge: an
+        // empty lens converts nothing, and a rename's or kind change's values
+        // would stop moving.
+        if lens.config.lenses.is_empty() {
+            use schema::definition_validation::{
+                existing_field_mutations, ExistingFieldMutationRefusal,
+            };
+            for mutation in existing_field_mutations(&source_col, &dst_col)
+                .iter()
+                .filter(|mutation| mutation.requires_lens())
+            {
+                let field = mutation.field_name().to_string();
+                if mutation.changes_kind() {
+                    return Err(Error::InvalidPatch(
+                        ExistingFieldMutationRefusal::KindLensEmpty { field }.to_string(),
+                    ));
+                }
+                if mutation.renames() {
+                    return Err(Error::InvalidPatch(
+                        ExistingFieldMutationRefusal::RenameLensEmpty { field }.to_string(),
+                    ));
+                }
+            }
+        }
+
         let transform_id = lens.id.clone();
         lens_store
-            .add_with_id(transform_id.clone(), config)
+            .add_with_id(transform_id.clone(), lens.config.clone())
             .await
             .map_err(Error::from)?;
 
@@ -447,7 +314,7 @@ impl<S: Store> DB<S> {
             source_version_id = %source_version_id,
             is_placeholder = dst_col.is_placeholder,
             transform_id = %transform_id,
-            "set_migration_in_txn: storing destination version with transform"
+            "Storing destination version with transform"
         );
 
         let dst_key = CollectionKey::new(&dest_version_id);
@@ -500,6 +367,7 @@ impl<S: Store> DB<S> {
         Ok(SetMigrationInTxnOutcome {
             transform_id,
             updated_destination: dst_col,
+            config: lens.config,
         })
     }
 }

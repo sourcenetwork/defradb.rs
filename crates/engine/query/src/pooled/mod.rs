@@ -243,8 +243,9 @@ impl QueryExecutor for PooledExecutor {
         &self,
         context: &RequestContext,
         sdl: &str,
+        if_exists: schema::IfExists,
     ) -> std::result::Result<Vec<schema::CollectionVersion>, TransactionError> {
-        self.inner.add_collection_as(context, sdl).await
+        self.inner.add_collection_as(context, sdl, if_exists).await
     }
 
     async fn get_collections_as(
@@ -302,45 +303,6 @@ impl QueryExecutor for PooledExecutor {
         TransactionError,
     > {
         self.inner.indexes_in_txn_as(context, collection).await
-    }
-
-    async fn add_encrypted_index_in_txn_as(
-        &self,
-        context: &RequestContext,
-        collection: &str,
-        field: &str,
-    ) -> std::result::Result<(), TransactionError> {
-        self.inner
-            .add_encrypted_index_in_txn_as(context, collection, field)
-            .await
-    }
-
-    async fn delete_encrypted_index_in_txn_as(
-        &self,
-        context: &RequestContext,
-        collection: &str,
-        field: &str,
-    ) -> std::result::Result<(), TransactionError> {
-        self.inner
-            .delete_encrypted_index_in_txn_as(context, collection, field)
-            .await
-    }
-
-    async fn encrypted_indexes_in_txn_as(
-        &self,
-        context: &RequestContext,
-        collection: &str,
-    ) -> std::result::Result<Vec<String>, TransactionError> {
-        self.inner
-            .encrypted_indexes_in_txn_as(context, collection)
-            .await
-    }
-
-    async fn all_encrypted_indexes_in_txn_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<Vec<(String, Vec<String>)>, TransactionError> {
-        self.inner.all_encrypted_indexes_in_txn_as(context).await
     }
 
     async fn set_active_collection_version_as(

@@ -1,9 +1,12 @@
 //! Vector index engines, quantization and recall gates.
 
 mod diskann_back_edges;
+mod diskann_clusters;
 mod diskann_engine;
+mod diskann_memory_budget;
 mod diskann_pending_cache;
 mod diskann_resident;
+mod diskann_resident_back_edges;
 mod diskann_shared_quantizer;
 mod diskann_streaming;
 mod diskann_write_cost;
@@ -16,6 +19,7 @@ mod ivfpq_engine;
 mod ivfpq_recall_baseline;
 mod ivfpq_recall_gate;
 mod kmeans_real_corpus;
+mod pending_entry;
 mod quantize_kmeans;
 mod quantize_pq;
 mod quantize_sample;
@@ -32,6 +36,7 @@ mod vector_filtered_search;
 mod vector_flat_algorithm;
 mod vector_kv_built_state;
 mod vector_kv_cost;
+mod vector_kv_read_count;
 mod vector_kv_store;
 mod vector_recall_baseline;
 mod vector_recall_gate;

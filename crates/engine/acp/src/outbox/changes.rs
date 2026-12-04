@@ -237,13 +237,40 @@ impl OwedChanges {
         resource: &str,
         object: &str,
     ) -> Result<u64> {
+        self.drop_unsent_on_with_reason(policy_id, resource, object, DROPPED_WITH_DELETE)
+            .await
+    }
+
+    /// Drop changes staged for an object whose create was finally refused.
+    pub async fn drop_unsent_on_refused_create(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        object: &str,
+    ) -> Result<u64> {
+        self.drop_unsent_on_with_reason(
+            policy_id,
+            resource,
+            object,
+            "its document's create was refused",
+        )
+        .await
+    }
+
+    async fn drop_unsent_on_with_reason(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        object: &str,
+        reason: &str,
+    ) -> Result<u64> {
         let view = self.active_view()?;
         let mut dropped = 0;
         for seq in ops::live_on(&view, policy_id, resource, object).await? {
             let Some(change) = ops::change(&view, seq).await? else {
                 continue;
             };
-            if change.in_flight.is_none() && ops::discard(&view, seq, DROPPED_WITH_DELETE).await? {
+            if change.in_flight.is_none() && ops::discard(&view, seq, reason).await? {
                 dropped += 1;
             }
         }
@@ -341,6 +368,11 @@ impl OwedChanges {
     /// What is unsettled on `tuple`, if anything is.
     pub async fn tuple(&self, tuple: &OwedTuple) -> Result<Option<OwedTupleState>> {
         ops::tuple_state(&self.active_view()?, tuple).await
+    }
+
+    /// The sequences unsettled on one object, in queue order.
+    pub async fn live_on(&self, policy_id: &str, resource: &str, object: &str) -> Result<Vec<u64>> {
+        ops::live_on(&self.active_view()?, policy_id, resource, object).await
     }
 
     /// How many changes are unsettled on one object.

@@ -30,6 +30,14 @@ pub enum Error {
     #[error("DiskANN resident codes outgrow a u32 slot at node {id}")]
     DiskAnnCodeSlots { id: u64 },
 
+    /// Go's `newErrMalformedPending`.
+    #[error("malformed vector pending entry. NodeID: {node}, Length: {length}")]
+    MalformedVectorPending { node: u64, length: usize },
+
+    /// Go's `newErrUnknownPendingOp`.
+    #[error("unknown vector pending entry op. NodeID: {node}, Op: {op}")]
+    UnknownVectorPendingOp { node: u64, op: u8 },
+
     #[error("{0}")]
     Other(String),
 
@@ -63,6 +71,15 @@ pub enum Error {
     /// A unique violation by an update, wrapped as Go's `NewErrUpdateIndex` wraps it.
     #[error("failed to update index: {source}. IndexName: {index}")]
     UpdateIndex { index: String, source: Box<Error> },
+}
+
+impl From<crate::owed::Error> for Error {
+    fn from(error: crate::owed::Error) -> Self {
+        match error {
+            crate::owed::Error::Storage(error) => Error::Storage(error),
+            other => Error::Other(other.to_string()),
+        }
+    }
 }
 
 impl Error {

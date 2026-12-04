@@ -22,9 +22,9 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_IndexMatchesWinner — indexed filters equal the converged CRDT value",
         axis: Tla,
         anchor: "crates/database/db (merge) LWW materialization; crates/database/db (index) on_document_update",
-        model_ref: "MC_IndexReconciliation_Green.cfg",
-        tiers: &[Behavioral],
-        bound_by: "proofs/tests/behavioral/index.rs index_reconciles_lww_merge_after_restart",
+        model_ref: "MC_IndexReconciliation_{Green,Red_SaveOnly}.cfg",
+        tiers: &[Pending(3411)],
+        bound_by: "",
     },
     Property {
         family: "Index-maintenance consistency",
@@ -108,7 +108,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Index-maintenance consistency",
         name: "INV_PlanBounded — no drain plan takes more log entries than the largest cap",
         axis: Tla,
-        anchor: "crates/database/db/src/index/deferred/drain.rs PlanSize::after; crates/database/db/src/index/deferred/task.rs drain_turn",
+        anchor: "crates/database/db/src/owed/size.rs PageSize::after; crates/database/db/src/owed/turn.rs turn",
         model_ref: "MC_DeferredIndex_{Green,Green_Deep,Green_Poison,Red_UncappedPlan}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/database/db/tests/index/deferred/plan_size.rs",
@@ -126,7 +126,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Index-maintenance consistency",
-        name: "INV_FreshAttempt / INV_OpenCompatible / INV_FailureKeepsStamp / INV_FutureRefusedUntouched / INV_LegacyIntact — rebuild older indexes before stamping, only the JSON ones from format 5; refuse future formats",
+        name: "INV_FreshAttempt / INV_OpenCompatible / INV_FailureKeepsStamp / INV_FutureRefusedUntouched / INV_StampOnlyNoWrites / INV_LegacyIntact — rebuild older indexes before stamping, only the JSON ones from format 5, stamp format 6 without a format rebuild, and refuse future formats",
         axis: Tla,
         anchor: "crates/database/db/src/definition/migration/format.rs CURRENT_INDEX_FORMAT, DB::stored_index_format, DB::migrate_index_format, DB::rebuild_indexes_owed; crates/database/db/src/database/mod.rs DB::finish_open; crates/database/db/src/index/deferred/drain.rs; crates/database/db/src/index/manager/deferred.rs",
         model_ref: "MC_IndexFormatGuard_{Green,Red_SkipRebuild,Red_EarlyStamp,Red_DeleteLegacy,Red_UnguardedRecord,Red_StaleProgress,Red_Future,Red_SkipJson}.cfg",
@@ -143,35 +143,23 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "crates/database/db/tests/definition/keyspace.rs index_keyspace_scans_stay_per_collection_across_short_ids; crates/engine/storage/src/keys/datastore/index_key.rs index_keyspace_is_tagged_across_the_byte_boundary, index_integer_encodings_are_prefix_free",
     },
     Property {
-        // Every write that owes a deferred index asks for its drain; the
-        // drain task keeps a failed index for the sweep, and the sweep runs
-        // on a fixed deadline that requests cannot push back.
-        family: "Index-maintenance consistency",
-        name: "INV_OwedKept — work a deferred index owes is always asked for or being drained",
-        axis: Tla,
-        anchor: "crates/database/db/src/index/deferred/task.rs",
-        model_ref: "MC_DeferredDrainTask_{Green,Red_StopAtFailure,Red_DropFailed,Red_NoRequeue,Red_SilentPurge,Red_RearmSweep,Red_NoSweep,Red_RequestFirst,Red_SharedNote}.cfg",
-        tiers: &[Boundary],
-        bound_by: "crates/database/db/tests/index/deferred_task.rs",
-    },
-    Property {
-        // A batch asks for each deferred index's drain once per attempt, not
-        // once per document it owes.
-        family: "Index-maintenance consistency",
-        name: "INV_OneAsk — an attempt registers one drain callback per deferred index it owes",
-        axis: Tla,
-        anchor: "crates/database/db/src/index/manager/deferred.rs IndexManager::owe",
-        model_ref: "MC_DeferredDrainTask_{Green,Red_AskPerDoc}.cfg",
-        tiers: &[Boundary],
-        bound_by: "crates/database/db/tests/index/deferred/requests.rs",
-    },
-    Property {
         // The drain finds a document's old entries only through its position
         // record, so the record must read back as the keys it names.
         family: "Index-maintenance consistency",
-        name: "decode_encode — a position record reads back as exactly its entry keys",
+        name: "decodeRecord_encodeValues — a position record of field values reads back as exactly its entry keys",
         axis: Lean,
         anchor: "crates/database/db/src/index/deferred/record.rs encode_record, decode_record",
+        model_ref: "PositionRecord (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // Stores written before records kept field values hold whole keys;
+        // such a record is never taken for one of values and still reads back.
+        family: "Index-maintenance consistency",
+        name: "decodeRecord_encode — a position record of whole keys still reads back as exactly its entry keys",
+        axis: Lean,
+        anchor: "crates/database/db/src/index/deferred/record.rs decode_record, decode_keys",
         model_ref: "PositionRecord (lake build)",
         tiers: &[Boundary],
         bound_by: "",

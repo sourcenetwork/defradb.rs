@@ -6,8 +6,8 @@
 //!
 //! Most counters live on the `SyncDiagnostics` struct and are scoped to one
 //! `SyncManager`. Gossip decode failures are kept in a process-global static
-//! because the libp2p and iroh gossip paths run in the transport layer and do
-//! not have direct access to a `SyncManager`.
+//! because the pinc gossip path runs in the transport layer and does not
+//! have direct access to a `SyncManager`.
 
 use std::{
     collections::VecDeque,
@@ -22,7 +22,7 @@ use super::walk_stats::{MissingLinkWalkSnapshot, MissingLinkWalkStats, WalkEndin
 
 /// Process-global counter of gossip payload decode failures.
 ///
-/// Both the libp2p and iroh gossip paths increment this via
+/// The pinc gossip path increments this via
 /// `record_gossip_decode_failure`. Exposed through every
 /// `SyncDiagnostics::snapshot()` so tests see the same number across all
 /// managers in the process.
@@ -34,30 +34,8 @@ static RECENT_GOSSIP_DECODE_FAILURES: Lazy<Atom<VecDeque<GossipDecodeFailureSamp
 
 const GOSSIP_DECODE_FAILURE_SAMPLE_LIMIT: usize = 16;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GossipTransport {
-    Iroh,
-    Libp2p,
-}
-
-impl GossipTransport {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Iroh => "iroh",
-            Self::Libp2p => "libp2p",
-        }
-    }
-}
-
-impl std::fmt::Display for GossipTransport {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GossipDecodeFailureSample {
-    pub transport: GossipTransport,
     pub peer_id: String,
     pub topic: String,
     pub message_size: usize,
@@ -73,29 +51,19 @@ pub struct GossipDecodeFailureSample {
 /// 1st/2nd/4th/8th… occurrence, debug otherwise) without maintaining their
 /// own atomic.
 ///
-/// Crate-internal: only the libp2p and iroh transport paths call this.
-/// Downstream consumers read the total via `SyncDiagnostics::snapshot()`
-/// rather than synthesizing failures.
-#[cfg_attr(
-    not(any(feature = "libp2p-transport", feature = "iroh-transport")),
-    allow(dead_code)
-)]
-pub(crate) fn record_gossip_decode_failure() -> u64 {
+/// Only a transport's gossip path calls this. Downstream consumers read the
+/// total via `SyncDiagnostics::snapshot()` rather than synthesizing failures.
+pub fn record_gossip_decode_failure() -> u64 {
     GOSSIP_DECODE_FAILURES.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 /// Record a gossip payload decode failure and retain a deduplicated sample.
-#[cfg_attr(
-    not(any(feature = "libp2p-transport", feature = "iroh-transport")),
-    allow(dead_code)
-)]
-pub(crate) fn record_gossip_decode_failure_sample(sample: GossipDecodeFailureSample) -> u64 {
+pub fn record_gossip_decode_failure_sample(sample: GossipDecodeFailureSample) -> u64 {
     let total = record_gossip_decode_failure();
     RECENT_GOSSIP_DECODE_FAILURES.rcu(|current| {
         let mut recent = current.clone();
         let matched = recent.iter().position(|existing| {
-            existing.transport == sample.transport
-                && existing.peer_id == sample.peer_id
+            existing.peer_id == sample.peer_id
                 && existing.topic == sample.topic
                 && existing.payload_fingerprint == sample.payload_fingerprint
                 && existing.payload_shape_hint == sample.payload_shape_hint
@@ -159,6 +127,11 @@ pub struct SyncDiagnostics {
     pending_dag_terminal_merged: AtomicU64,
     pending_dag_terminal_quarantined: AtomicU64,
     pending_dag_tie_reorders: AtomicU64,
+    doc_sync_continuations_dropped: AtomicU64,
+    doc_sync_requests_evicted: AtomicU64,
+    receive_gate_refusals: AtomicU64,
+    broadcast_announced: AtomicU64,
+    broadcast_failed: AtomicU64,
     dag_fetch_logs: DagFetchLogThrottles,
 }
 
@@ -207,6 +180,21 @@ pub struct SyncDiagnosticsSnapshot {
     pub pending_dag_terminal_quarantined: u64,
     /// Dispatch passes whose due order the tie-break would have changed.
     pub pending_dag_tie_reorders: u64,
+    /// DocSync replies dropped because their continuation did not match the
+    /// request this node sent, or exceeded its page bound.
+    pub doc_sync_continuations_dropped: u64,
+    /// Live requests displaced when the bounded pending request table filled.
+    pub doc_sync_requests_evicted: u64,
+    /// Pushed documents the receive gate refused, each counted once settled:
+    /// on arrival, nothing stored; on a fetched CAR, nothing of it imported
+    /// and its root discharged.
+    pub receive_gate_refusals: u64,
+    /// Committed writes' gossip broadcasts that reached their topics, a
+    /// topic no peer subscribes to included.
+    pub broadcast_announced_total: u64,
+    /// Committed writes' gossip broadcasts that failed: the write is stored
+    /// but was not announced.
+    pub broadcast_failed_total: u64,
     /// Process-global; see `record_gossip_decode_failure`.
     pub gossip_decode_failures: u64,
     /// Process-global recent samples captured by
@@ -262,6 +250,13 @@ impl SyncDiagnostics {
                 .pending_dag_terminal_quarantined
                 .load(Ordering::Relaxed),
             pending_dag_tie_reorders: self.pending_dag_tie_reorders.load(Ordering::Relaxed),
+            doc_sync_continuations_dropped: self
+                .doc_sync_continuations_dropped
+                .load(Ordering::Relaxed),
+            doc_sync_requests_evicted: self.doc_sync_requests_evicted.load(Ordering::Relaxed),
+            receive_gate_refusals: self.receive_gate_refusals.load(Ordering::Relaxed),
+            broadcast_announced_total: self.broadcast_announced.load(Ordering::Relaxed),
+            broadcast_failed_total: self.broadcast_failed.load(Ordering::Relaxed),
             gossip_decode_failures: GOSSIP_DECODE_FAILURES.load(Ordering::Relaxed),
             recent_gossip_decode_failures: RECENT_GOSSIP_DECODE_FAILURES
                 .peek(|recent| recent.iter().cloned().collect()),
@@ -378,6 +373,10 @@ impl SyncDiagnostics {
         self.gossip_heads_shed.fetch_add(1, Ordering::Relaxed);
     }
 
+    pub fn record_receive_gate_refusal(&self) {
+        self.receive_gate_refusals.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn record_pending_dag_retry_dispatched(&self) {
         self.pending_dag_retry_dispatched
             .fetch_add(1, Ordering::Relaxed);
@@ -435,6 +434,25 @@ impl SyncDiagnostics {
         self.pending_dag_tie_reorders
             .fetch_add(1, Ordering::Relaxed);
     }
+
+    pub(crate) fn record_doc_sync_request_evicted(&self) {
+        self.doc_sync_requests_evicted
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_doc_sync_continuation_dropped(&self) {
+        self.doc_sync_continuations_dropped
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Counts one committed write's gossip broadcast as announced or failed.
+    pub fn record_broadcast_outcome(&self, failed: bool) {
+        let counter = match failed {
+            true => &self.broadcast_failed,
+            false => &self.broadcast_announced,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 #[cfg(test)]
@@ -466,6 +484,7 @@ mod tests {
         assert_eq!(snap.pending_dag_fetch_exhausted, 0);
         assert_eq!(snap.pending_dag_terminal_merged, 0);
         assert_eq!(snap.pending_dag_terminal_quarantined, 0);
+        assert_eq!(snap.doc_sync_continuations_dropped, 0);
     }
 
     #[test]
@@ -493,6 +512,7 @@ mod tests {
         diag.record_pending_dag_fetch_exhausted();
         diag.record_pending_dag_terminal_merged();
         diag.record_pending_dag_terminal_quarantined();
+        diag.record_doc_sync_continuation_dropped();
 
         let snap = diag.snapshot();
         assert_eq!(snap.car_empty_responses, 2);
@@ -516,6 +536,7 @@ mod tests {
         assert_eq!(snap.pending_dag_fetch_exhausted, 1);
         assert_eq!(snap.pending_dag_terminal_merged, 1);
         assert_eq!(snap.pending_dag_terminal_quarantined, 1);
+        assert_eq!(snap.doc_sync_continuations_dropped, 1);
     }
 
     #[test]
@@ -543,7 +564,6 @@ mod tests {
         let topic = format!("topic-{}", uuid::Uuid::new_v4());
         let prefix = format!("deadbeef-{}", uuid::Uuid::new_v4());
         let sample = GossipDecodeFailureSample {
-            transport: GossipTransport::Iroh,
             peer_id: "peer-123".to_string(),
             topic: topic.clone(),
             message_size: 128,
@@ -557,10 +577,7 @@ mod tests {
         let snapshot = SyncDiagnostics::default().snapshot();
         assert!(snapshot.gossip_decode_failures >= total);
         assert!(snapshot.recent_gossip_decode_failures.iter().any(|entry| {
-            entry.transport == GossipTransport::Iroh
-                && entry.topic == topic
-                && entry.payload_fingerprint == prefix
-                && entry.occurrences >= 1
+            entry.topic == topic && entry.payload_fingerprint == prefix && entry.occurrences >= 1
         }));
     }
 

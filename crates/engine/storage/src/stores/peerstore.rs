@@ -16,7 +16,10 @@ use bytes::Bytes;
 use std::sync::Arc;
 use tracing;
 
+mod scope_batch;
 mod selected_car;
+
+pub use scope_batch::{ScopeOutcome, ScopeRecord, ScopeRun};
 
 const RETRY_MARKER_GENERATION_MAGIC: &[u8] = b"DFRGMARKER1";
 
@@ -165,6 +168,7 @@ struct RegisterScopeMarkerAttempt {
 
 struct RefreshPushFailureAttempt {
     peer_id: String,
+    expected_incarnation: Option<u64>,
     doc_id: String,
     collection_id: String,
     retry_info_bytes: Vec<u8>,
@@ -612,6 +616,18 @@ impl RetryAttemptFn for RefreshPushFailureAttempt {
                 .is_none()
             {
                 return Ok(Box::new(None::<u64>) as crate::corekv::RetryAttemptValue);
+            }
+            if let Some(expected) = self.expected_incarnation {
+                let incarnation = match txn
+                    .get(&ReplicatorIncarnationKey::new(&self.peer_id).bytes())
+                    .await?
+                {
+                    Some(bytes) => decode_retry_marker_generation(&bytes),
+                    None => Some(0),
+                };
+                if incarnation != Some(expected) {
+                    return Ok(Box::new(None::<u64>) as crate::corekv::RetryAttemptValue);
+                }
             }
 
             let marker = if self.doc_id.is_empty() {
@@ -1140,6 +1156,49 @@ impl<S: Store> Peerstore<S> {
         expected_generation: u64,
         retry_info_bytes: &[u8],
     ) -> Result<Option<u64>> {
+        self.refresh_push_failure_with_generation_inner(
+            peer_id,
+            None,
+            doc_id,
+            collection_id,
+            expected_generation,
+            retry_info_bytes,
+        )
+        .await
+    }
+
+    /// Refresh a replay failure only while both its install incarnation and
+    /// marker generation still own the scope. A reconfigured peer neither
+    /// receives the old install's retry marker nor has its status rewritten.
+    pub async fn refresh_replay_failure_with_generation(
+        &self,
+        peer_id: &str,
+        expected_incarnation: u64,
+        doc_id: &str,
+        collection_id: &str,
+        expected_generation: u64,
+        retry_info_bytes: &[u8],
+    ) -> Result<Option<u64>> {
+        self.refresh_push_failure_with_generation_inner(
+            peer_id,
+            Some(expected_incarnation),
+            doc_id,
+            collection_id,
+            expected_generation,
+            retry_info_bytes,
+        )
+        .await
+    }
+
+    async fn refresh_push_failure_with_generation_inner(
+        &self,
+        peer_id: &str,
+        expected_incarnation: Option<u64>,
+        doc_id: &str,
+        collection_id: &str,
+        expected_generation: u64,
+        retry_info_bytes: &[u8],
+    ) -> Result<Option<u64>> {
         if doc_id.is_empty() && collection_id.is_empty() {
             return Ok(None);
         }
@@ -1154,6 +1213,7 @@ impl<S: Store> Peerstore<S> {
             .end;
         self.transact_conflicts(Box::new(RefreshPushFailureAttempt {
             peer_id,
+            expected_incarnation,
             doc_id,
             collection_id,
             retry_info_bytes,
@@ -1267,32 +1327,6 @@ impl<S: Store> Peerstore<S> {
             doc_id,
             collection_id,
             &initial,
-            install_incarnation,
-        )
-        .await
-    }
-
-    /// Record a replay's unfinished document only while `install_incarnation`
-    /// is still the peer's incarnation, checked in the marker's own
-    /// transaction. Only [`ReplayMarkerWrite::InstallReplaced`] means the peer
-    /// was removed or rewritten; a newer marker already holding the scope is
-    /// [`ReplayMarkerWrite::Superseded`].
-    pub async fn record_push_failure_for_incarnation(
-        &self,
-        peer_id: &str,
-        doc_id: &str,
-        collection_id: &str,
-        retry_info_bytes: &[u8],
-        install_incarnation: u64,
-    ) -> Result<ReplayMarkerWrite> {
-        if doc_id.is_empty() && collection_id.is_empty() {
-            return Ok(ReplayMarkerWrite::Superseded);
-        }
-        self.register_scope_marker_once(
-            peer_id,
-            doc_id,
-            collection_id,
-            retry_info_bytes,
             install_incarnation,
         )
         .await
@@ -1619,6 +1653,28 @@ impl<S: Store> Peerstore<S> {
         expected_generation: Option<u64>,
         acked_heads: &[String],
     ) -> Result<bool> {
+        self.transact_conflicts(Box::new(self.complete_marker_attempt(
+            peer_id,
+            doc_id,
+            collection_id,
+            is_collection,
+            expected_generation,
+            acked_heads,
+        )))
+        .await
+    }
+
+    /// The attempt that completes one scope, for [`Self::complete_scope`] and
+    /// a batch of scope records.
+    fn complete_marker_attempt(
+        &self,
+        peer_id: &str,
+        doc_id: &str,
+        collection_id: &str,
+        is_collection: bool,
+        expected_generation: Option<u64>,
+        acked_heads: &[String],
+    ) -> PeerstoreRetryAttempt {
         let scope_id = if is_collection { collection_id } else { doc_id };
         let key = if is_collection {
             ReplicatorRetryCollectionKey::new(peer_id, collection_id).bytes()
@@ -1628,15 +1684,14 @@ impl<S: Store> Peerstore<S> {
         let acked_key = ReplicatorAckedHeadsKey::new(peer_id, scope_id, is_collection).bytes();
         let mut acked = acked_heads.to_vec();
         acked.sort_unstable();
-        self.transact_conflicts(Box::new(PeerstoreRetryAttempt::CompleteMarker {
+        PeerstoreRetryAttempt::CompleteMarker {
             peer_id: peer_id.to_owned(),
             key,
             expected_generation,
             acked_key,
             acked: acked.join("\n").into_bytes(),
             schedule: self.retry_schedule.clone(),
-        }))
-        .await
+        }
     }
 
     /// Return the current replicator incarnation, defaulting to zero for a

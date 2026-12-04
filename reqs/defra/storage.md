@@ -36,12 +36,33 @@ For a field whose CRDT merges by value (text, JSON), the index holds only the cu
 
 A counter field can be indexed. After local increments, or after two nodes increment concurrently and replicate to each other, an equality or range filter on the total fetches one index entry and one document, and a filter on any earlier total fetches none. An index on a counter can be created through the index API or `@index`, alone, in a composite, unique or collection-level index. Go rejects an index on a counter field.
 
+# `defra.index.counter.restart`: Increments a counter index still owes survive a restart
+
+- **Parents:** ["defra.index.counter"]
+- **Scenarios:** ["index::merged_field::counter::a_counter_index_follows_increments_made_before_a_restart"]
+
+An increment whose commit has returned is never lost by its counter index, even when the node stops before the index catches up. With `Note { count: Int @crdt(type: pcounter) @index }` on a node that keeps its data, a note created at 1 and incremented by 2 and then by 3, and the node restarted, `Note(filter: {count: {_eq: 6}})` returns the note, the same filter explained fetches one index entry and one document, and `Note(filter: {count: {_in: [1, 3]}})` fetches none. The index catches up by itself after the node starts, with no further write.
+
 # `defra.index.offset_limit`: Ordered index paging reserves offset in its scan budget
 
 - **Parents:** ["defra.index"]
 - **Scenarios:** ["index::index_offset_limit::ordered_index_offset_limit_returns_the_requested_page"]
 
 An ordered query over an indexed field with `limit: 3, offset: 2` reads `limit + offset` index entries, returns exactly the page after skipping two, and leaves the query offset to the limit node so it is not applied twice. The same paging is correct when the ordered field is not indexed.
+
+# `defra.index.json.matches-scan`: A JSON index answers a filter as a full scan does
+
+- **Parents:** ["defra.index"]
+- **Scenarios:** ["index::json_index_matches_scan::ne_under_all_matches_a_full_scan", "index::json_index_matches_scan::nested_array_operators_match_a_full_scan", "index::json_index_matches_scan::bare_negatives_match_a_full_scan", "index::json_index_matches_scan::positive_all_and_any_match_a_full_scan", "index::json_index_matches_scan::array_operators_on_a_path_match_a_full_scan", "index::json_index_matches_scan::an_object_filter_under_all_fails_with_and_without_the_index", "index::json_index_matches_scan::the_index_serves_positive_all_and_not_negative_all", "index::json_index_matches_scan::a_composite_json_index_matches_a_full_scan", "index::json_index_matches_scan::a_descending_json_index_matches_a_full_scan", "index::json_index_matches_scan::a_unique_json_index_matches_a_full_scan", "index::json_index_matches_scan::updates_and_deletes_keep_the_index_matching_a_full_scan", "index::json_index_matches_scan::updates_and_deletes_keep_a_unique_json_index_matching_a_full_scan", "index::json_index_matches_scan::an_in_listing_an_object_matches_a_full_scan", "index::json_index_matches_scan::a_json_field_second_in_a_composite_index_matches_a_full_scan", "index::json_index_matches_scan::null_checks_at_a_path_match_a_full_scan", "index::json_index_matches_scan::the_index_serves_positive_filters_and_not_its_fallbacks", "index::json_index_matches_scan::all_with_a_page_matches_a_full_scan", "index::json_index_matches_scan::any_beside_all_on_one_path_matches_a_full_scan", "index::json_range_paths::ne_under_all_on_two_paths_finds_the_empty_array", "index::json_range_paths::like_under_all_on_two_paths_finds_the_empty_array"]
+
+On `custom: JSON @index`, a filter served by the index returns what the same filter returns on an unindexed field, and when the index cannot answer a filter exactly the query reads every document instead, with `indexFetches` 0. The empty-array entries `defra.index.json.all-empty` describes are read only by `_all`: `{custom: {tags: {_all: {_eq: 1}}}}` returns the documents whose `tags` is `[]` along with those whose elements pass, and `{custom: {_all: {_eq: 1}}}` does the same for a top-level `[]`, both served by the index. `_any`, `_eq`, ranges, `_like` and `_eq: null` never return a document for its `[]`, and a range or `_like` over an array path stops below the empty-array entries, so `{custom: {tags: {_any: {_gt: 0}}}}` counts no `indexFetches` for a `[]`. An `_any` beside `_all` on the same array, `{custom: {tags: {_all: {_eq: 1}, _any: {_eq: 1}}}}`, does not read the empty-array entries either, since `_any` fails `[]`. `_ne`, `_nin` and `_nlike` return `[]` as a full scan would (`[] _ne 5` is true): at the top level they read every index entry, so `{custom: {_ne: 5}}` returns `[]`, `{"tags": []}` and `[[]]`, and at a path inside the value, as in `{custom: {tags: {_ne: 5}}}`, they read every document, because an array or object at the path has its entries deeper. The index serves `_all` and `_any` only with `_eq`, `_in`, a range, `_like` or `_ilike` at one array level, and `explain` shows its `indexFetches`; with `_ne`, `_nin`, `_nlike`, `_nilike`, or an array operator inside another (`_all` in `_all`, `_all` in `_any`, `_all` in `_none`), the query reads every document, because an element that is an object or an array has no entry. The query also reads every document in three more cases. A property under `_all` or `_any`, as in `{custom: {tags: {_all: {a: {_eq: 1}}}}}`, fails with `unknown operator in array condition: a` with or without the index. `_eq: null`, or an `_in` that lists null, at a path inside the value returns a document without that path, as `{"other": 1}` for `{custom: {title: {_eq: null}}}`, since a missing property reads as null and has no entry. An `_in` or `_nin` that lists an object or an array, as `{custom: {tags: {_all: {_in: [1, {x: 1}]}}}}`, returns `{"tags": [{"x": 1}]}`. A top-level `{custom: {_in: [null, 5]}}` is served by the index and returns a null `custom`. On a composite index the same rules hold for each JSON field whose `_eq` narrows the scan, not only the first: with `@index(includes: [{field: "age"}, {field: "custom"}])`, `{age: {_eq: 25}, custom: {tags: {_none: {_any: {_eq: 1}}}}}` reads every document and returns `{"tags": [[2]]}`, and `{age: {_eq: 25}, custom: {_eq: 3}}` returns `{"age": 25, "custom": 3}` from one index fetch. `_all` with `limit`, `offset` and `order`, on `name` or on `custom`, returns the same page as without the index. A descending, composite or unique JSON index answers `_all` and `_any` with `_eq`, `_in` and ranges as a full scan does, and a unique one keeps doing so across updates and deletes. With `_all` on two paths of one JSON index, `{custom: {a: {_all: {_ne: 25}}, b: {_all: {_ne: 25}}}}` still returns both `{"a": [1], "b": []}` and `{"a": [], "b": [1]}`, by a full scan; with `_like` in place of `_ne` the index serves the query and the same two documents return.
+
+# `defra.index.json_range_paths`: Range conditions on two JSON paths each keep their path
+
+- **Parents:** ["defra.index"]
+- **Scenarios:** ["index::json_range_paths::ranges_on_two_paths", "index::json_range_paths::all_ranges_on_two_paths", "index::json_range_paths::a_range_and_ne_on_two_paths", "index::json_range_paths::two_bounds_on_one_path_still_narrow", "index::json_range_paths::like_and_ne_on_two_paths", "index::json_range_paths::a_range_and_like_on_two_paths", "index::json_range_paths::like_and_a_range_on_two_paths", "index::json_range_paths::eq_and_like_on_two_paths", "index::json_range_paths::a_range_and_like_on_one_path", "index::json_range_paths::nin_and_like_with_a_missing_nin_path", "index::json_range_paths::ne_and_like_with_a_missing_ne_path", "index::json_range_paths::ranges_from_two_any_clauses_on_one_path", "index::json_range_paths::two_bounds_in_one_any_clause", "index::json_index_matches_scan::a_pattern_from_another_any_clause_matches_a_full_scan", "index::json_index_matches_scan::a_pattern_from_another_any_clause_on_a_typed_array_matches_a_full_scan"]
+
+On `custom: JSON @index`, `{custom: {a: {_gt: 10}, b: {_lt: 20}}}` returns `{"a": 30, "b": 5}`, the same holds under `_all` for `{"a": [30], "b": [5]}`, and `{a: {_gt: 10}, b: {_ne: 25}}` returns it too. A bound is never applied at a path other than its own: when the range conditions name different paths, the index scan keeps one path and leaves the other to the filter. Two bounds on one path, `{a: {_gt: 10, _lt: 20}}`, still narrow the scan to that range. A `_like` pattern is never tested at another path either: `{a: {_like: "x%"}, b: {_ne: 25}}` returns `{"a": "xa", "b": 5}`, because the full scan reads the path of its first `_like`-family condition with that condition's pattern, and the filter checks the rest. A bare `_ne` or `_nin` at a path never gives the scan its path, since an array or object there has its entries deeper and passes it; with nothing else to narrow the scan, the query reads every document. When an `_eq`, `_in` or range on another path narrows the scan, the pattern is left to the filter: `{a: {_gt: 10}, b: {_like: "x%"}}` returns `{"a": 15, "b": "xa"}`, in either order, and so does `{a: {_eq: 15}, b: {_like: "x%"}}`. A pattern on the scanned path still filters the scan: `{a: {_gt: "xa", _like: "x%"}}` returns `{"a": "xb"}` and not `{"a": "yb"}`. A bare `_nin` passes a document without its path, so `{a: {_nin: [25]}, b: {_like: "x%"}}` returns `{"b": "xa"}`, as without the index. `_ne` does not pass a missing path, so `{a: {_ne: 25}, b: {_like: "x%"}}` returns `{"a": null, "b": "xa"}` but not `{"b": "xa"}`, as without the index. Bounds from two `_any` clauses on one path are never joined into one range, since each may match a different element: `{_and: [{custom: {a: {_any: {_gt: 10}}}}, {custom: {a: {_any: {_lt: 20}}}}]}` returns `{"a": [5, 30]}`. Two bounds inside one `_any`, `{a: {_any: {_gt: 10, _lt: 20}}}`, still bound one element, so `[5, 30]` does not match. For the same reason a `_like` pattern from another `_any` clause is never tested on the scanned element: `{_and: [{custom: {tags: {_any: {_eq: 5}}}}, {custom: {tags: {_any: {_like: "x%"}}}}]}` returns `{"tags": [5, "xa"]}`, and so does the same filter with `_lt: 100` in place of `_eq: 5`; on `tags: [String] @index`, `{_and: [{tags: {_any: {_eq: "a"}}}, {tags: {_any: {_like: "x%"}}}]}` returns `["a", "xa"]`.
 
 # `defra.index.partial_lens_read`: A partial lens read is indexed but not stamped
 
@@ -84,6 +105,24 @@ A collection patch that removes a field named by an index, full-text index, or v
 
 An index created while documents of its collection are updated is built: its backfill completes, the listing shows no failed backfill, and a filter on the indexed field fetches through the index, for a value an update wrote during the build as for an untouched one. The backfill identifies its index by ID in the definition it reads from the store, so a node whose collection cache is behind the committed index definition still completes it and never fails with `index '<name>' disappeared during backfill`.
 
+# `defra.index.ddl_under_writes`: An index dropped or created under writes is used once built
+
+- **Parents:** ["defra.index"]
+- **Scenarios:** ["index::ddl_under_writes::an_index_dropped_and_created_again_under_updates_is_built_and_used", "index::ddl_under_writes::indexes_created_one_after_another_under_updates_are_built", "index::ddl_under_writes::activating_a_version_publishes_its_indexes", "db::index::publication::an_index_created_while_a_commit_hook_holds_events_is_used", "db::index::publication::an_index_dropped_while_a_commit_hook_holds_events_can_be_created_again", "db::index::under_writes::an_index_recreated_while_updates_run_is_built", "db::index::under_writes::a_second_index_created_while_updates_run_is_built", "db::index::under_writes::two_indexes_created_together_are_built"]
+
+An index created, or dropped and created again under the same name, while documents of its collection are updated behaves as it does with no writes running. A drop or a create returns only once the node's own view of the collection has the change, so a create right after a drop succeeds and is never refused with `cached schema differs from persisted version '<version>'`. When the backfill completes, the listing shows the index's execution as completed and a filter on the indexed field fetches through the index from then on, without a restart. A backfill that fails is covered by `defra.index.backfill_failed`.
+
+Activating a collection version exposes that version's index definitions. A schema patch that adds a one-to-one relation index exposes the index as soon as the patch commits. A refresh racing a completed backfill keeps the completed index available. A backfill cannot settle an index belonging to a different collection that took the same name.
+
+Reconciling an already built index returns its definition without consuming an index ID. New IDs are above existing and retired IDs. Exhausting the available IDs reports `the index ID sequence exceeded u32`.
+
+# `defra.index.backfill_failed`: A failed backfill stops maintaining its index
+
+- **Parents:** ["defra.index"]
+- **Scenarios:** ["index::failed_backfill::a_failed_unique_backfill_stops_maintaining_the_index"]
+
+A unique index whose backfill fails because existing documents share a value stays in the listing with status `2` and the backfill's `can not index` reason. Writers stop maintaining it: another document with that same value is accepted without a restart, and queries scan the collection instead of fetching through the failed index.
+
 # `defra.collection`: Collection-wide operations
 
 - **Parents:** ["defra"]
@@ -96,6 +135,15 @@ Operations on a collection's documents as a whole.
 - **Scenarios:** ["db::collection::truncate::truncate_removes_doc_id_mappings_and_block_ownership"]
 
 Each block records the DocIDs that own it; field blocks are content-addressed and carry no document identity, so ownership is a set. Before `Truncate`, a document's genesis field block is owned by its DocID. After `Truncate`, the DocID no longer resolves on this node and the block has no owner.
+
+# `defra.collection.truncate_under_writers`: Truncate finishes while clients update the collection
+
+- **Parents:** ["defra.collection"]
+- **Scenarios:** ["collection.truncate.under_writers.truncate_finishes_while_writers_update_the_collection", "collection.truncate.under_writers.truncate_finishes_while_writers_update_an_unindexed_field", "db::collection::truncate_under_writers::an_unfiltered_truncate_finishes_while_every_attempt_meets_a_writer", "db::collection::truncate_under_writers::a_failed_purge_leaves_marked_documents_and_a_rerun_finishes"]
+
+An unfiltered truncate (`truncate_<Collection>`, `DELETE /api/v0/collections/<name>/truncate`, `defradb client collection truncate`) succeeds while other clients keep updating documents that exist when it starts, with or without an index on the updated field: the updates never make it fail with a transaction conflict. Once it has started on a document, an update of that document no longer commits: GraphQL `update_<Collection>` returns `[]` for it whether selected by filter or by `docID`. The collection API returns `document not found: <docID>` for an update of a marked document. If a purge fails after marking, a later truncate can finish removing the marked documents. When the truncate returns, a query of the collection with `showDeleted: true` returns `[]`.
+
+The guarantee does not cover creates, deletes, peer merges, or updates that create chunks for a `@chunk` parent. Those can still make a purge run out of retries. If a truncate returns an error after it marked documents, those documents remain deleted but not purged: ordinary reads return nothing, `showDeleted: true` lists them, and running the same truncate again finishes removing them.
 
 # `defra.save_many`: Save many documents in one transaction
 
@@ -225,7 +273,33 @@ A signature block received over P2P starts out marked to-merge. Merging a block 
 - **Parents:** ["defra.orphan_gc"]
 - **Scenarios:** ["db::block::orphan_gc::the_sweep_is_off_by_default_and_runs_every_five_minutes_for_half_hour_marks", "db::block::orphan_gc::with_the_sweep_on_an_abandoned_fetch_goes_once_its_mark_ages"]
 
-The node configuration's `Libp2pConfig::orphan_sweep` sets whether the sweep runs (off by default), the interval between sweeps (5 minutes by default) and how long a to-merge block is kept (30 minutes by default). The node runs it only on a persistent store; an in-memory store never sweeps. The first sweep waits one TTL; each sweep examines at most 100,000 marks and resumes where the previous one stopped. With the sweep on, a block put through the P2P blockstore and never merged is deleted once its mark ages past the TTL.
+The node configuration's `PincConfig::orphan_sweep` sets whether the sweep runs (off by default), the interval between sweeps (5 minutes by default) and how long a to-merge block is kept (30 minutes by default). The node runs it only on a persistent store; an in-memory store never sweeps. The first sweep waits one TTL; each sweep examines at most 100,000 marks and resumes where the previous one stopped. With the sweep on, a block put through the P2P blockstore and never merged is deleted once its mark ages past the TTL.
+
+# `defra.retention`: Keeping only the recent history of each document
+
+- **Parents:** ["defra"]
+
+A collection can declare how much of each document's commit history it keeps with `@retention(maxDepth: N)`. Nothing happens on write: the operator applies it with a history prune of the collection (`DB::prune_history_as`, `POST /api/v0/collections/{name}/history/prune`, `defradb client collection --collection-name <name> prune-history`), which runs on this node only and replicates nothing. The depth is this node's own: it is not part of the collection's identity, so nodes that keep different depths share one collection, and the definition a peer receives over P2P does not carry it; a peer that should prune declares `@retention` in the collection it adds. Go has no history retention.
+
+# `defra.retention.directive`: Declaring a retention depth
+
+- **Parents:** ["defra.retention"]
+- **Scenarios:** ["collection::retention::retention_needs_a_positive_max_depth", "collection::retention::a_branchable_collection_refuses_retention"]
+
+`type User @retention(maxDepth: 2) { name: String age: Int }` records `"RetentionMaxDepth": 2` in the collection definition; a collection without the directive has no such field. A `maxDepth` that is missing, not an integer, zero or negative fails with `@retention directive requires a positive integer 'maxDepth' argument`. A `@branchable` collection keeps its whole history, since its collection DAG links every commit, so `@retention` on one fails with `invalid retention configuration: a branchable collection keeps its whole history. Collection: User`.
+
+# `defra.retention.prune`: A history prune keeps the top N heights of each document
+
+- **Parents:** ["defra.retention"]
+- **Scenarios:** ["collection::retention::prune_keeps_the_top_heights_and_the_value", "collection::retention::a_pruned_document_takes_updates_and_prunes_again", "collection::retention::a_collection_without_retention_keeps_its_history", "collection::retention::a_field_head_kept_by_a_prune_goes_once_superseded", "collection::retention::a_deleted_document_is_pruned_the_same_way", "collection::retention::a_block_another_document_owns_is_kept", "collection::retention::a_version_read_past_a_prune_fails", "collection::retention::access::a_prune_inside_a_transaction_is_refused", "collection::retention::access::a_prune_needs_the_truncate_permission", "collection::retention::access::a_pruned_version_read_checks_the_app_read_first", "collection::retention::p2p::a_concurrent_head_below_the_window_is_kept", "collection::retention::p2p::pruned_history_a_peer_sends_back_goes_in_the_next_prune", "collection::retention::p2p::a_replicated_deletion_without_a_document_row_is_pruned"]
+
+With `maxDepth: 2`, a document created as `{"name":"John","age":21}` and updated three times (`age` 22, 23, 24) has composite commits at heights 1 to 4. A prune removes the composites at heights 1 and 2 and reports `{"count": 2}`: `_commits` then returns composite and `age` commits at heights 4 and 3 only (a walk from the heads stops where the history was cut, with no error), while the `name` commit at height 1 stays because it is still that field's head, and the document still reads `{"name":"John","age":24}`. Once a later write replaces that `name` value, the next prune removes the old `name` commit too: every field commit that no kept composite links and that is no field's head goes. A composite that is a live head is never pruned, even below the window (a concurrent branch a peer merged), and a block another document owns is kept (it stays in the `_commits` of both documents). Running the prune again removes nothing and counts 0; after another update it removes the one composite that fell below the window. A collection without `@retention` keeps its whole history and counts 0. Deleted documents are pruned the same way.
+
+A version read (`User(cid: "...")`) rebuilds a document from its whole history, so once that history is pruned it fails with `document <docID> cannot be read at a commit: its history was pruned to the collection's @retention depth (commit <cid> is gone); read it without a cid` instead of returning the fields the kept commits hold. The error names the document, so it reaches only a caller who may read the document: a caller that document ACP or the node's application read check refuses gets an empty result (`{"User": []}`), as it does from a version that is not pruned.
+
+A prune is checked against the node permission of a collection truncate before the collection is looked up, so an identity without it is denied (`not authorized to perform operation`) whether or not the collection exists; an unknown collection then fails with `collection '<name>' not found`. Each document is pruned in a transaction of its own, so a prune sent inside an explicit transaction (in process, or with the transaction header over HTTP or the CLI's `--tx`) fails with `history prune cannot run in a transaction`.
+
+Peers: a pruned commit cannot be fetched from this node any more. A pruned commit a peer sends again, or fetches back as the parent of a commit built on it, is recognised as already applied: it never becomes a head again, and it is stored with no owner until the next prune removes it again (or the orphan sweep, when on, after its TTL). A peer whose copy of a document is older than the window cannot catch up from this node alone: the history it is missing is gone here, so its fetch stays incomplete and is retried (a pushed head stays a pending DAG, retried at most every 60 seconds) until a peer that still holds that history serves it. Catching a peer up past a pruned window is left to #559.
 
 # `defra.replication_filter`: An embedder's filter on replicated documents
 
@@ -336,16 +410,23 @@ Over the index suite's ten users (ages 20, 23, 28, 30, 32, 33, 42, 44, 48, 55), 
 
 Transaction behaviour beyond what Go's integration suite checks.
 
+# `defra.http.write-outcome`: A refused write says whether it ran
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["txn::write_outcome::a_refused_graphql_write_carries_aborted"]
+
+A GraphQL write error carries `extensions.outcome`, and a REST write error body carries `outcome`, whenever the server knows the result. It is `aborted` for a refusal the server knows did not commit, such as invalid input, denial, a unique-index refusal, a transaction conflict, or a closed database; it is `indeterminate` when a storage failure may have followed the commit. An error whose commit state the server cannot classify carries no outcome, and no HTTP write path classifies an overload refusal because admission queues the request instead. Go sends no `outcome` and its clients discard the extra field, so this is a Rust-only addition. A client may resend an unchanged write only when the answer says `aborted`, or when its connection was never established; a retryable status alone is not enough. GraphQL reads are POSTs but are still retried on a retryable status, while the decision to resend a GraphQL write comes from its mutation operation.
+
 # `defra.txn.http_commit_bound`: A live server bounds its answer on a commit
 
 - **Parents:** ["defra.txn"]
 - **Scenarios:** ["http::commit_bound::a_commit_past_its_bound_answers_unknown_and_keeps_running", "http::commit_bound::the_bound_is_only_for_transaction_commits", "http::commit_bound::a_begin_is_not_bounded_as_a_commit", "txn::http_commit_bound::an_http_commit_past_its_bound_answers_unknown_and_lands"]
 
-The HTTP server bounds only how long it waits to answer an explicit transaction commit. Past that bound, it answers `503` with JSON naming the bound and `outcome: "unknown"`. It does not cancel the commit: the worker-local commit keeps its ticket and lands or fails on its own, so the caller must not treat this as an abort. A transaction begin is not bounded this way, and a bound of `0` disables it.
+The HTTP server bounds only how long it waits to answer an explicit transaction commit. Past that bound, it answers `503` with JSON naming the bound and `outcome: "indeterminate"` ([`defra.txn.commit_outcome.indeterminate`](#defratxncommit_outcomeindeterminate-a-commit-the-node-cannot-vouch-for-says-indeterminate)). It does not cancel the commit: the worker-local commit keeps its ticket and lands or fails on its own, so the caller must not treat this as an abort. A transaction begin is not bounded this way, and a bound of `0` disables it.
 
 The bound is `commit_timeout_ms`, in milliseconds, on the HTTP server, and it is opt in: `0`, the default, disables it.
 
-The CLI's `client tx commit` sends a commit once and never retries it, so it reports the bound's answer, `commit outcome unknown after <bound> milliseconds`, rather than a later attempt's "not found".
+The CLI's `client tx commit` sends a commit once and never retries it, so it reports the bound's answer, `commit outcome unknown after <bound> milliseconds`, rather than a later attempt's "not found", and exits with status 4.
 
 # `defra.txn.crash_recovery`: A node killed during a commit recovers whole transactions
 
@@ -381,6 +462,68 @@ A transaction that reads document alice and updates her `age` to 10 commits succ
 
 A transaction runs `update_Snap(input: {status: "claimed"}) { content }` and gets `content: "init"`; another writer sets `content` to `"changed"` and commits first. The transaction still commits, and the document reads `status: "claimed"`, `content: "changed"`. What an update returns is read, not decided on, so it is not validated at commit. Go conflicts here.
 
+# `defra.txn.relation_join_read`: A query's one-to-one join does not fail its transaction's commit
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["txn::relation_join_read::a_one_to_one_join_read_does_not_fail_the_commit", "txn::relation_join_read::a_writer_of_the_same_link_still_loses_the_commit", "mutation::add::field_kinds::one_to_one_to_one::with_txn::transactional_creation_and_linking_of_relational_documents_backward"]
+
+With `Book { name: String publisher: Publisher @primary }` and `Publisher { name: String published: Book }` and publishers Website and Online, an explicit transaction adds `{name: "Mine", _publisherID: <Website>}` and runs `Book { name publisher { name } }`, which returns only its own book. An autocommit `add_Book` of `{name: "Theirs", _publisherID: <Online>}` then succeeds, and committing the transaction succeeds too: the join's read of the books decides nothing, so it is not checked at commit. `Book { name publisher { name } }` then returns both books. If the autocommit book links Website instead, committing the transaction fails with `transaction conflict. Please retry` and only the autocommit book is stored: the transaction's own check that Website was free is still validated. The same holds for two explicit transactions that each add a book for a different publisher and then query books: both commit. Go fails the second of those commits with `transaction conflict. Please retry`; that is a deliberate divergence.
+
+# `defra.txn.commit_outcome`: Every failed commit says whether it committed
+
+- **Parents:** ["defra.http.write-outcome"]
+
+A commit that fails tells its caller which of two things happened: nothing was committed, or the node cannot know whether it was. That is a typed decision made where the storage engine answers, `defra_core::CommitOutcome` (`Committed`, `NotCommitted`, `Indeterminate`), carried through the database, query and registry layers. The query layer converts it once into the wire's `query::txn::WriteOutcome`: `NotCommitted` is `aborted`, `Indeterminate` is `indeterminate`, and a commit that landed carries no outcome because only a failure reports one. The wire that then carries it is [`defra.http.write-outcome`](#defrahttpwrite-outcome-a-refused-write-says-whether-it-ran): `extensions.outcome` on a GraphQL write error, `outcome` on a REST write error body, and `outcome` on a commit failure's body from `POST /api/v0/tx/{id}`. The CLI's exit status and the in-process `commit_outcome()` read the same class. Go has no outcome field, so a Go node is not checked for it. `GET /api/v0/tx/{id}` keeps `unknown` for an ID it will not answer for (a foreign caller, an ID that names nothing, an expired record, an earlier start).
+
+# `defra.txn.commit_outcome.committed`: An acknowledged commit stays
+
+- **Parents:** ["defra.txn.commit_outcome"]
+- **Scenarios:** ["txn::commit_outcome::an_acknowledged_commit_reads_back_after_restart", "txn::crash::a_commit_answered_success_survives_a_kill"]
+
+A document created in an explicit transaction whose commit answered success reads back in a new transaction, and again after the node stops in order and starts on the same directory. A commit answered success is also there after the process is killed with SIGKILL and started again (`defra.txn.crash_recovery.committed`).
+
+# `defra.txn.commit_outcome.not_committed`: A refused commit leaves nothing and says `aborted`
+
+- **Parents:** ["defra.txn.commit_outcome"]
+- **Scenarios:** ["txn::commit_outcome::a_conflict_refusal_leaves_nothing_and_reports_aborted", "txn::commit_outcome::a_before_commit_refusal_leaves_nothing_and_reports_aborted"]
+
+A commit refused before anything is durable (a write conflict, a unique-index violation, a validation or ACP refusal, any error before the storage commit, or a storage refusal regolith documents as applying nothing: a stall, a closed store, a content mismatch, a panicking callback) answers `"outcome": "aborted"`, and none of its writes is visible. Every commit failure that is not `indeterminate` below is such a refusal: it keeps its HTTP status and text and carries `"outcome": "aborted"`, as `GET /api/v0/tx/{id}` then does. A store latched by an earlier failed log sync refuses every later commit with that I/O error, and such a refusal is reported `indeterminate`, the safe side. A commit that loses a write conflict answers HTTP 409 with `{"error": "transaction conflict. Please retry", "outcome": "aborted"}`, and the CLI exits with status 3. `GET /api/v0/tx/{id}` then answers `{"outcome": "aborted"}`. This is also the class #3587's variant mapping gives a write refusal decided before any commit (invalid input, denial, a closed database), so both routes end in one classifier: the carried class wins where a commit decided one, and the variant mapping answers only refusals that never reached a commit.
+
+# `defra.txn.commit_outcome.indeterminate`: A commit the node cannot vouch for says `indeterminate`
+
+- **Parents:** ["defra.txn.commit_outcome"]
+- **Scenarios:** ["txn::commit_outcome::an_injected_io_failure_at_commit_reports_indeterminate", "txn::commit_outcome::an_autocommit_write_that_fails_at_commit_is_all_or_nothing", "txn::commit_outcome::an_autocommit_write_that_fails_at_commit_carries_indeterminate", "txn::commit_outcome::an_autocommit_document_write_that_finds_the_store_full_keeps_its_code", "txn::http_commit_bound::an_http_commit_past_its_bound_answers_unknown_and_lands"]
+
+A commit whose storage commit fails with an I/O error, corruption, a failed merge or an engine error the node does not know answers `"outcome": "indeterminate"` with the storage error's text, which for an I/O failure names it: `Input/output error (os error 5)`. The HTTP status stays what it was: 507 for full storage, 500 otherwise. A full store keeps its `STORAGE_FULL` code too, on a REST document write as on a commit: the outcome is carried beside the failure's kind, never in its place. The CLI exits with status 4. `GET /api/v0/tx/{id}` then answers `{"outcome": "indeterminate"}`. After the node starts again without the fault, the transaction's writes are either all there or all absent. A GraphQL write committed on its own carries `extensions.outcome: "indeterminate"` for the same failure. A commit whose node task ends without an answer (the node shuts down while it runs, or the task panics or passes its deadline) is `indeterminate` too, with the text `the node shut down before the commit answered` or `transaction task failed: <reason>`, since the commit may have started. The server's commit bound answers `503` with `"outcome": "indeterminate"` (`defra.txn.http_commit_bound`). At the client, a request that commits (any request other than GET, except a GraphQL query, a statement sent in an open transaction, a transaction begin and a transaction discard) is `indeterminate`, and the CLI exits with status 4, when its answer is a 408 (the server stops waiting, but the request runs on) or a 5xx other than 503 and carries no `outcome`, or when its answer did not come back whole after the request was sent (a timeout, a connection closed before or during the reply, a body cut off, whatever its status, a 503's included). An error answer whose body was cut off keeps its status in the error's text. An `outcome` the server sent wins. A success body that arrived whole but does not decode says nothing of the commit, so its error carries no outcome. A GraphQL query, a statement in an open transaction, a begin and a discard commit nothing, so their errors carry no outcome, not even one the server sent, and the CLI exits with status 1 for them. A request the client could not build, or whose connection never opened, never reached the server and carries no outcome.
+
+# `defra.txn.commit_outcome.no_open_txn`: A commit that finds no open transaction reports what is known of it
+
+- **Parents:** ["defra.txn.commit_outcome"]
+- **Scenarios:** ["txn::commit_outcome::a_commit_on_a_finished_transaction_reports_retained_status"]
+
+A commit of an ID that names no open transaction answers HTTP 404 `transaction not found`, as before, with the outcome its owner would read from `GET /api/v0/tx/{id}`: `aborted` after a discard, an expiry or a refused commit, and `indeterminate` when nothing is retained or the retained status is `committed` (a repeated commit cannot tell its caller that this request committed). A caller that does not own the transaction gets the same answer as for an ID that names nothing. A malformed ID has no outcome: it answers HTTP 400 `invalid transaction id`, and the CLI exits with status 1.
+
+# `defra.txn.commit_outcome.no_resend`: A write the server may have applied is not sent again
+
+- **Parents:** ["defra.txn.commit_outcome", "defra.http.write-outcome"]
+- **Scenarios:** ["txn::commit_outcome::an_indeterminate_commit_is_not_resent", "txn::write_outcome::a_refused_graphql_write_carries_aborted"]
+
+The HTTP client sends a write (a commit, a REST write, a GraphQL mutation) again only when the connection failed before the request was sent, or the answer's body says `"outcome": "aborted"`; no status alone is enough. A node that stops while it holds a request answers it 503 with `{"error": "node is shutting down", "outcome": "indeterminate"}`, since its handler may have committed; that answer is not resent and the CLI exits with status 4. A GET, or another safe method, commits nothing, so its 503 carries no `outcome`; a `GET /api/v0/graphql` whose operation is a mutation is the exception, since the node runs it as it runs a POST, so its 503 carries `indeterminate`. A 408, a 429, an unmarked 503, any other 5xx answer, or a timeout after the request was sent goes back to the caller at once: an indeterminate commit reaches its caller as the I/O error, never as `transaction not found`, and the server sees one commit request. An unmarked 503 or a 429 says nothing of the commit, so the client concludes no outcome from it and the CLI exits with status 1. No HTTP write path returns 429 or an unmarked 503 for a write: admission queues the request instead of refusing it, which is why the status says nothing. A 408 is not resent because the server's request timeout drops only its wait: the handler and the commit it started run on. `POST /api/v0/graphql` answers a failed mutation, a commit failure included, with HTTP 200 and GraphQL errors, so there is nothing to resend. A commit is sent once whatever the answer: its failure is reported as the failure, never as a repeated commit's `transaction not found`. Every GET and every GraphQL query keeps the client's retries on 408, 429, 500, 502, 503 and 504, and on a timeout, the shutdown 503 included.
+
+# `defra.txn.commit_outcome.cli_exit`: The CLI's exit status names the outcome
+
+- **Parents:** ["defra.txn.commit_outcome"]
+- **Scenarios:** ["txn::commit_outcome::a_conflict_refusal_leaves_nothing_and_reports_aborted", "txn::commit_outcome::a_before_commit_refusal_leaves_nothing_and_reports_aborted", "txn::commit_outcome::an_injected_io_failure_at_commit_reports_indeterminate", "txn::commit_outcome::an_autocommit_graphql_write_that_fails_at_commit_exits_indeterminate", "txn::commit_outcome::a_commit_on_a_finished_transaction_reports_retained_status"]
+
+`defradb client` exits 0 on success, 1 for an error with no commit outcome (as Go's does for every error), 3 when the server answered `"outcome": "aborted"`, and 4 when it answered `"outcome": "indeterminate"` or when the client concluded `indeterminate` itself for a request that commits ([`defra.txn.commit_outcome.indeterminate`](#defratxncommit_outcomeindeterminate-a-commit-the-node-cannot-vouch-for-says-indeterminate): a 408 or a 5xx other than 503 with no `outcome`, or an answer that did not come back whole after the request was sent). The server's answer is the `outcome` of a REST error body, or the `extensions.outcome` of a GraphQL mutation's errors, where `indeterminate` wins over `aborted` when they differ. Status 2 stays clap's usage error. Every failure still prints `Error: <message>` on stderr. The status is read from the typed outcome, the one the client parsed out of the `outcome` field (`query::txn::WriteOutcome`) or the one it concluded, not from any response header.
+
+# `defra.txn.commit_outcome.statement_atomicity`: A failed statement in an explicit transaction leaves nothing of itself
+
+- **Parents:** ["defra.txn.commit_outcome"]
+- **Scenarios:** ["txn::commit_outcome::a_failed_statement_in_an_explicit_transaction_leaves_nothing_and_keeps_earlier_ones"]
+
+In an explicit transaction, a document created by an earlier statement stays after a later statement fails, and the failed statement leaves nothing: a second create of the same document fails with `a document with the given ID already exists`, the transaction commits, and exactly one document reads back. A statement's failure carries no commit outcome, because the transaction is still open.
+
 # `defra.document`: Documents
 
 - **Parents:** ["defra"]
@@ -411,9 +554,9 @@ Adding `type Foo { name: String } type FooBar { name: String }` to a fresh node 
 # `defra.replication_filter.receive_gate`: A refused push is not fetched or stored
 
 - **Parents:** ["defra.replication_filter"]
-- **Scenarios:** ["db::merge::receive_gate::the_filter_sees_the_values_at_hand_and_keeps_a_head_alone", "db::merge::receive_gate::a_node_without_a_filter_has_no_gate", "p2p::sync::coordinator::access_tests::a_push_the_gate_refuses_on_arrival_stores_nothing", "p2p::sync::coordinator::access_tests::a_fetched_car_the_gate_refuses_is_not_imported", "p2p::sync::coordinator::access_tests::a_two_stream_push_the_gate_refuses_stores_nothing"]
+- **Scenarios:** ["db::merge::receive_gate::the_filter_sees_the_values_at_hand_and_keeps_a_head_alone", "db::merge::receive_gate::a_node_without_a_filter_has_no_gate", "p2p::sync::coordinator::access_tests::a_push_the_gate_refuses_on_arrival_stores_nothing", "p2p::sync::coordinator::access_tests::a_fetched_car_the_gate_refuses_is_not_imported", "p2p::sync::coordinator::access_tests::a_two_stream_push_the_gate_refuses_stores_nothing", "net::receive_gate::a_replicator_push_the_receive_gate_refuses_is_not_stored", "net::receive_gate::a_topic_push_the_receive_gate_refuses_is_not_stored"]
 
-A node with a replication filter also asks it in the P2P receive path. On arrival (gossip, pushlog and a replicator's direct push), before the head is stored or a fetch registered, the filter sees the values of the blocks the head links that the node already stores; a composite head alone gives `{}`, so the filter keeps it. A refusal stores nothing and registers no pending DAG. On a fetched CAR, after CID verification and before import, the filter sees the CAR's values; a refusal imports nothing and discharges the root, so it is not fetched again. The merge asks again as the backstop. A node without a filter installs no gate, and its receive path is unchanged.
+A node with a replication filter also asks it in the P2P receive path. On arrival (gossip, pushlog and a replicator's direct push), before the head is stored or a fetch registered, the filter sees the values of the blocks the head links that the node already stores; a composite head alone gives `{}`, so the filter keeps it. A refusal stores nothing and registers no pending DAG. On a fetched CAR, after CID verification and before import, the filter sees the CAR's values; a refusal imports nothing and discharges the root, so it is not fetched again. Each refusal adds one to the sync status's `receive_gate_refusals` once it is settled: an arrival refusal once it has stored no block; a fetched-CAR refusal once it has imported none of the CAR's blocks (the head kept on arrival stays stored) and its root is discharged. A fetched-CAR refusal whose root could not be discharged is not counted, and a document the gate keeps is not counted. The merge asks again as the backstop. A node without a filter installs no gate, and its receive path is unchanged.
 
 # `defra.p2p.gossip_admission`: A gossip head refused at admission is kept or reported
 
@@ -422,26 +565,26 @@ A node with a replication filter also asks it in the P2P receive path. On arriva
 
 Gossip has no reply and no retry, so a gossip head a node refuses for its per-peer rate limit or its pending-DAG capacity is kept as a durable pending record that takes no slot, and is fetched once a slot frees: a burst over both limits loses no document. These records are bounded by bytes, per source peer (`gossip_deferral_peer_bytes`) and in all (`gossip_deferral_total_bytes`). Past a budget the head is dropped, and the node reports a `p2p-gossip-head-dropped` event naming the peer and the root, so the application can resync it.
 
+# `defra.p2p.large_update`: An update too large for gossip still replicates
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["net::large_update::a_document_too_large_for_gossip_replicates", "net::large_update::an_update_too_large_for_gossip_replicates"]
+
+A create or an update whose head block is larger than one pinc topic message holds (64 KiB) reaches the same peers a small one would, every subscriber of the collection connected to the writer: a document of a 160-field collection whose long field names make its head about 75 KB, created with every field set or updated in every field on one node, is queried with the same values on the other. Such an update goes to every connected peer as a signed direct PushLog request instead of a topic message; a peer that does not subscribe declines it, and the write's broadcast reports any subscriber that did not take it.
+
+# `defra.p2p.peerless_broadcast`: A write no peer subscribes to is not a failed broadcast
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["net::peerless_writes::writes_on_a_networked_node_with_no_peer_succeed", "net::peerless_writes::writes_reach_a_peer_subscribed_to_the_collection_topic_alone", "db::merge::broadcast_mutator_broadcast::a_write_whose_gossip_is_not_admitted_is_counted_as_failed"]
+
+A node with P2P on announces each committed write on its document and collection topics. A topic no peer subscribes to reaches no one, which is not a failure, as Go publishes such a write silently. On a node with no other peer, creates, a batched create (one `add_` field given a list of documents, each of which is announced) and an update all succeed and read back, and the node's `p2p status` counts each of their broadcasts in `broadcast_announced_total` and none in `broadcast_failed_total`. When a peer subscribes to the collection topic but none to the document's, the usual case until a peer subscribes to that document, the write reaches that peer and its broadcast is not counted as failed either. A broadcast that does fail is counted in `broadcast_failed_total` and logged at WARN or ERROR; so is each root of a write whose gossip is dropped because the pending-gossip budget stayed full past its wait deadline. Its write still succeeds, since a write is announced once, when it commits, and gossip never retries it.
+
 # `defra.p2p.cid_check`: A block that does not hash to its CID is refused on every arrival path
 
 - **Parents:** ["defra"]
-- **Scenarios:** ["net::cid_check::a_pushed_block_not_matching_its_cid_stores_no_document", "p2p::sync::coordinator::access_tests::cid_check::a_pushed_head_not_matching_its_cid_is_refused", "p2p::sync::coordinator::access_tests::cid_check::the_receive_gate_leaves_a_head_not_matching_its_cid_to_the_ingest", "p2p::sync::coordinator::access_tests::cid_check::a_synced_block_not_matching_its_cid_is_refused", "p2p::sync::coordinator::access_tests::cid_check::a_fetched_car_with_a_block_not_matching_its_cid_is_refused", "p2p::sync::manager::process::gossip_deferral::tests::a_deferred_gossip_head_not_matching_its_cid_is_refused"]
+- **Scenarios:** ["p2p::sync::coordinator::access_tests::cid_check::a_pushed_head_not_matching_its_cid_is_refused", "p2p::sync::coordinator::access_tests::cid_check::the_receive_gate_leaves_a_head_not_matching_its_cid_to_the_ingest", "p2p::sync::coordinator::access_tests::cid_check::a_synced_block_not_matching_its_cid_is_refused", "p2p::sync::coordinator::access_tests::cid_check::a_fetched_car_with_a_block_not_matching_its_cid_is_refused", "p2p::sync::manager::process::gossip_deferral::tests::a_deferred_gossip_head_not_matching_its_cid_is_refused"]
 
 A block the node admits for processing whose bytes do not hash to the CID it names is refused before anything of it is stored, whichever way it arrives: a PushLog (gossip, pubsub or a replicator's direct push), a gossip head kept for later, a block fetched by block sync, or a fetched CAR, which is refused whole. An admitted push is answered with `block CID verification failed for <cid>: content hash does not match`, and no document is stored from it. The receive gate does not judge such a head, so a push it would refuse is still answered with that error rather than as a handled skip. A CAR refused this way leaves its document waiting for another provider. A push or gossip head the node sheds before processing it (at pending-DAG or byte-budget capacity) is not checked.
-
-# `defra.p2p.iroh_large_update`: An update too large for gossip still replicates over iroh
-
-- **Parents:** ["defra"]
-- **Scenarios:** ["net::iroh_large_update::a_document_too_large_for_gossip_replicates_over_iroh", "net::iroh_large_update::an_update_too_large_for_gossip_replicates_over_iroh"]
-
-Over iroh, a create or an update whose head block is larger than one gossip broadcast holds (4,023 bytes of payload) reaches the same peers a small one would, every subscriber of the collection connected to the writer: a document of a 160-field collection, created with every field set or updated in every field on one node, is queried with the same values on the other. Such an update goes to every connected peer as a direct PushLog request instead of a broadcast; a peer that does not subscribe declines it, and the write's broadcast reports any subscriber that did not take it.
-
-# `defra.p2p.peerless_broadcast`: A write no peer subscribes to is not logged as a failure
-
-- **Parents:** ["defra"]
-- **Scenarios:** ["net::peerless_writes::writes_on_a_networked_node_with_no_peer_succeed", "net::peerless_writes::writes_reach_a_peer_subscribed_to_the_collection_topic_alone", "p2p::peerless_broadcast::rust_p2p_writes_without_peers_log_no_broadcast_error", "p2p::peerless_broadcast::rust_p2p_write_announced_on_the_collection_topic_alone_logs_no_broadcast_error"]
-
-A node with P2P on announces each committed write on its document and collection topics. A topic no peer subscribes to reaches no one, which is not a failure: in all three combinations the write succeeds, nothing is logged at WARN or ERROR for it, and the node reports its broadcast as a success. When no peer subscribes to either topic, as on a node with no peers, the node logs only `No peer subscribed to the write's topics; nothing to announce` at DEBUG, as Go publishes such a write silently. When a peer subscribes to the collection topic but none to the document's, the usual case until a peer subscribes to that document, the write is announced on the collection topic and the node logs `No peer subscribed to the document topic; announced on the collection topic` at DEBUG, not a WARN. When a peer subscribes to the document topic but none to the collection's, the write is announced on the document topic and the node logs `No peer subscribed to the collection topic; announced on the document topic` at DEBUG, not a WARN. A publish that fails for any other reason, such as a transport error or a peer subscribed to a topic that the publish did not reach, is still logged at WARN or ERROR. The testo scenario checks that creates, a batched create and an update succeed and read back on such a node and that a second node subscribed only to the collection topic receives them; the legacy test reads the node's own log, which testo nodes do not write, for a writer with no peer and for one whose only peer subscribes to the collection topic alone.
 
 # `defra.commits`: Commit history queries beyond Go
 
@@ -475,6 +618,22 @@ The `@immutable` fields of a document share one block. `_commits(cid: <that bloc
 - **Parents:** ["defra"]
 
 `BM25(query:, fields:)` scores each document on its `@fulltext` fields. defradb.rs only; Go has no full-text search.
+
+# `defra.bm25.english_analysis`: English stemming and stop-word filtering
+
+- **Parents:** ["defra.bm25"]
+- **Scenarios:** ["query::bm25::simple::english_stems_inflections_and_filters_stop_words"]
+
+Native and browser BM25 match `running` with `runs` on an English full-text field, and a query containing only `the` scores zero. English is the default when `@fulltext` omits `language`.
+
+# `defra.bm25.browser_language`: Full-text language support by target
+
+- **Parents:** ["defra.bm25"]
+- **Scenarios:** ["query::bm25::simple::native_fulltext_retains_spanish_analysis", "query::bm25::simple::english_fallback_names_use_english_analysis"]
+
+Browser full-text indexes accept every name that native resolves to English, including `en` and unrecognized names. Creating a browser full-text index with a recognized non-English language fails with `unsupported browser full-text language '<language>'; use 'english'`. Native full-text indexes retain their multilingual support.
+
+Existing non-English indexes do not prevent ordinary browser reads, writes, replication, or index removal. The browser does not maintain their postings. BM25 queries targeting those indexed fields fail with `fulltext search error: unsupported browser full-text language '<language>'; use 'english'`. Rebuild those indexes before using their postings on a build with the corresponding analyzer.
 
 # `defra.bm25.score`: Matching documents score above zero
 

@@ -12,11 +12,10 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::error::{http_error_from_backend_message, HttpError};
+use crate::error::{http_error_from_backend_error, HttpError};
 use crate::identity_extractor::ExtractIdentity;
 use crate::nac_guard::require_permission;
-use crate::request_scope::bound;
-use crate::router::{AppState, DocRelationshipChange, NodePermission};
+use crate::router::{AppState, NodePermission};
 
 /// Response for adding a policy.
 #[derive(Debug, Clone, Serialize)]
@@ -124,16 +123,17 @@ pub async fn get_status(
     Ok(Json(status))
 }
 
-/// Request body for document ACP relationship operations (Go-compatible).
+/// Request body for document ACP relationship operations. Go's client sends
+/// `{"CollectionName", "DocID", "Relation", "TargetActor"}`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct DocRelationshipRequest {
-    #[serde(alias = "collection")]
+    #[serde(alias = "CollectionName")]
     pub collection: String,
-    #[serde(alias = "docID")]
+    #[serde(alias = "DocID", alias = "docID")]
     pub doc_id: String,
-    #[serde(alias = "relation")]
+    #[serde(alias = "Relation")]
     pub relation: String,
-    #[serde(alias = "actor")]
+    #[serde(alias = "TargetActor", alias = "actor")]
     pub target_actor: String,
 }
 
@@ -164,10 +164,10 @@ pub struct StagedRelationship {
     pub authority_checked: bool,
 }
 
-fn staged(change: DocRelationshipChange) -> Option<StagedRelationship> {
+fn staged(change: db::RelationshipChange) -> Option<StagedRelationship> {
     match change {
-        DocRelationshipChange::Applied { .. } => None,
-        DocRelationshipChange::Staged {
+        db::RelationshipChange::Applied { .. } => None,
+        db::RelationshipChange::Staged {
             seq,
             authority_checked,
         } => Some(StagedRelationship {
@@ -177,25 +177,29 @@ fn staged(change: DocRelationshipChange) -> Option<StagedRelationship> {
     }
 }
 
-fn relationship_operations(
-    state: &AppState,
+/// The client API that changes relationships for a request in `context`: in
+/// the transaction it names, only on a node whose document ACP joins it or
+/// stages changes owed to it there.
+fn relationship_operations<'a>(
+    state: &'a AppState,
     context: &defra_core::RequestContext,
-) -> Result<std::sync::Arc<dyn crate::router::DocumentAcpOperations>, HttpError> {
-    let operations = state.require_doc_acp()?;
-    if context.txn().is_none() {
-        return Ok(bound(operations, context));
-    }
-    // A provider that joins the transaction changes the relationship in it;
-    // a remote one has it staged in it, as owed, by the caller's credential.
-    let bound = operations.bind_request(context).ok_or_else(|| {
-        HttpError::NotImplemented("transaction-bound document relationships are unavailable".into())
-    })?;
-    if !bound.supports_transactional_relationships() {
+) -> Result<&'a dyn db::Client, HttpError> {
+    let client = state.require_doc_acp()?;
+    if context.txn().is_some() && !client.relationships_in_transactions() {
         return Err(HttpError::NotImplemented(
             "transaction-bound document relationships are unavailable".into(),
         ));
     }
-    Ok(bound)
+    Ok(client.as_ref())
+}
+
+fn relationship(body: &DocRelationshipRequest) -> db::DocRelationship<'_> {
+    db::DocRelationship {
+        collection: &body.collection,
+        doc_id: &body.doc_id,
+        relation: &body.relation,
+        target: &body.target_actor,
+    }
 }
 
 /// Known documents whose ownership the authenticated caller asks about.
@@ -298,21 +302,14 @@ fn validate_add_doc_relationship(body: &DocRelationshipRequest) -> Result<(), Ht
 }
 
 async fn apply_add_doc_relationship(
-    doc_acp: &dyn crate::router::DocumentAcpOperations,
-    requestor: Option<&identity::Did>,
+    client: &dyn db::Client,
+    context: &defra_core::RequestContext,
     body: &DocRelationshipRequest,
 ) -> Result<DocRelationshipResponse, HttpError> {
-    let change = doc_acp
-        .change_doc_relationship(
-            requestor,
-            &body.target_actor,
-            &body.collection,
-            &body.doc_id,
-            &body.relation,
-            false,
-        )
+    let change = client
+        .change_doc_relationship(context, relationship(body), false)
         .await
-        .map_err(http_error_from_backend_message)?;
+        .map_err(http_error_from_backend_error)?;
 
     Ok(DocRelationshipResponse {
         existed_already: change.existed_already(),
@@ -380,9 +377,10 @@ pub async fn decide_doc_access(
         .map_err(|e| HttpError::BadRequest(format!("invalid actor DID: {}", e)))?;
     let permission = parse_doc_permission(&body.permission)?;
 
-    let doc_acp = bound(state.require_doc_acp()?, &identity.context());
-    let allowed = doc_acp
+    let allowed = state
+        .require_doc_acp()?
         .check_doc_access(
+            &identity.context(),
             &actor,
             permission,
             &body.policy_id,
@@ -390,7 +388,7 @@ pub async fn decide_doc_access(
             &body.doc_id,
         )
         .await
-        .map_err(http_error_from_backend_message)?;
+        .map_err(http_error_from_backend_error)?;
 
     Ok(Json(DocDecisionResponse { allowed }))
 }
@@ -406,15 +404,10 @@ pub async fn add_doc_relationship(
     headers: HeaderMap,
     Json(body): Json<DocRelationshipRequest>,
 ) -> Result<Json<DocRelationshipResponse>, HttpError> {
-    require_permission(&state, &identity, NodePermission::DacRelationAdd).await?;
-
-    let requestor = identity.did();
-
-    validate_add_doc_relationship(&body)?;
     let context = super::txn_header::call_context(&identity, &headers)?;
-    let doc_acp = relationship_operations(&state, &context)?;
+    let client = relationship_operations(&state, &context)?;
     Ok(Json(
-        apply_add_doc_relationship(doc_acp.as_ref(), requestor, &body).await?,
+        apply_add_doc_relationship(client, &context, &body).await?,
     ))
 }
 
@@ -422,10 +415,10 @@ pub async fn add_doc_relationship(
 ///
 /// POST /api/v0/acp/document/relationships
 ///
-/// The request and response arrays have matching order. All entries are validated
-/// before the first write. A backend error stops processing without rolling back
-/// earlier entries. In a named transaction the caller may discard those entries
-/// with the rest of the transaction.
+/// The request and response arrays have matching order. All entries are
+/// structurally validated before the first write. A backend refusal stops
+/// processing without rolling back earlier entries; in a named transaction the
+/// caller may discard all of them with the transaction.
 pub async fn add_doc_relationships(
     State(state): State<AppState>,
     identity: ExtractIdentity,
@@ -434,17 +427,15 @@ pub async fn add_doc_relationships(
 ) -> Result<Json<Vec<DocRelationshipResponse>>, HttpError> {
     require_permission(&state, &identity, NodePermission::DacRelationAdd).await?;
 
-    let requestor = identity.did();
-
     for body in &bodies {
         validate_add_doc_relationship(body)?;
     }
 
     let context = super::txn_header::call_context(&identity, &headers)?;
-    let doc_acp = relationship_operations(&state, &context)?;
+    let client = relationship_operations(&state, &context)?;
     let mut results = Vec::with_capacity(bodies.len());
     for body in &bodies {
-        results.push(apply_add_doc_relationship(doc_acp.as_ref(), requestor, body).await?);
+        results.push(apply_add_doc_relationship(client, &context, body).await?);
     }
     Ok(Json(results))
 }
@@ -472,9 +463,11 @@ pub async fn observe_doc_actor_relationship(
     identity: ExtractIdentity,
     axum::extract::Query(query): axum::extract::Query<DocActorRelationshipQuery>,
 ) -> Result<Json<bool>, HttpError> {
-    let requestor = identity
-        .did()
-        .ok_or_else(|| HttpError::Unauthorized("identity required for document ACP".into()))?;
+    if identity.did().is_none() {
+        return Err(HttpError::Unauthorized(
+            "identity required for document ACP".into(),
+        ));
+    }
     if [
         &query.collection,
         &query.doc_id,
@@ -488,18 +481,20 @@ pub async fn observe_doc_actor_relationship(
             "collection, docID, relation and targetActor are required".into(),
         ));
     }
-    let doc_acp = bound(state.require_doc_acp()?, &identity.context());
-    doc_acp
-        .observe_doc_actor_relationship(
-            requestor,
-            &query.collection,
-            &query.doc_id,
-            &query.relation,
-            &query.target,
+    state
+        .require_doc_acp()?
+        .observe_doc_relationship(
+            &identity.context(),
+            db::DocRelationship {
+                collection: &query.collection,
+                doc_id: &query.doc_id,
+                relation: &query.relation,
+                target: &query.target,
+            },
         )
         .await
         .map(Json)
-        .map_err(http_error_from_backend_message)
+        .map_err(http_error_from_backend_error)
 }
 
 /// List a document's ACP relationships.
@@ -514,20 +509,22 @@ pub async fn list_doc_relationships(
     identity: ExtractIdentity,
     axum::extract::Query(query): axum::extract::Query<DocRelationshipsQuery>,
 ) -> Result<Json<Vec<acp::DocumentRelationship>>, HttpError> {
-    let requestor = identity
-        .did()
-        .ok_or_else(|| HttpError::Unauthorized("identity required for document ACP".into()))?;
+    if identity.did().is_none() {
+        return Err(HttpError::Unauthorized(
+            "identity required for document ACP".into(),
+        ));
+    }
     if query.collection.is_empty() || query.doc_id.is_empty() {
         return Err(HttpError::BadRequest(
             "collection and docID are required".into(),
         ));
     }
-    let doc_acp = bound(state.require_doc_acp()?, &identity.context());
-    doc_acp
-        .list_doc_relationships(requestor, &query.collection, &query.doc_id)
+    state
+        .require_doc_acp()?
+        .list_doc_relationships(&identity.context(), &query.collection, &query.doc_id)
         .await
         .map(Json)
-        .map_err(http_error_from_backend_message)
+        .map_err(http_error_from_backend_error)
 }
 
 /// Remove a document ACP relationship.
@@ -541,43 +538,13 @@ pub async fn remove_doc_relationship(
     headers: HeaderMap,
     Json(body): Json<DocRelationshipRequest>,
 ) -> Result<Json<DocRelationshipDeleteResponse>, HttpError> {
-    require_permission(&state, &identity, NodePermission::DacRelationDelete).await?;
-
-    let requestor = identity.did();
-
-    if body.collection.is_empty() {
-        return Err(HttpError::BadRequest(
-            "collection name can't be empty".into(),
-        ));
-    }
-    if body.target_actor.is_empty() || body.doc_id.is_empty() || body.relation.is_empty() {
-        return Err(HttpError::BadRequest(
-            "missing a required argument needed to delete doc actor relationship.".into(),
-        ));
-    }
-
-    if body.relation == "owner" {
-        return Err(HttpError::BadRequest(
-            "failed to delete document actor relationship with acp: \
-             OPERATION_FORBIDDEN: cannot delete owner relation"
-                .into(),
-        ));
-    }
-
     let context = super::txn_header::call_context(&identity, &headers)?;
-    let doc_acp = relationship_operations(&state, &context)?;
+    let client = relationship_operations(&state, &context)?;
 
-    let change = doc_acp
-        .change_doc_relationship(
-            requestor,
-            &body.target_actor,
-            &body.collection,
-            &body.doc_id,
-            &body.relation,
-            true,
-        )
+    let change = client
+        .change_doc_relationship(&context, relationship(&body), true)
         .await
-        .map_err(http_error_from_backend_message)?;
+        .map_err(http_error_from_backend_error)?;
 
     Ok(Json(DocRelationshipDeleteResponse {
         record_found: change.record_found(),
@@ -588,8 +555,8 @@ pub async fn remove_doc_relationship(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mock::{MockDocumentAcpOperations, MockQueryExecutor};
-    use crate::router::{AppStateBuilder, DocumentAcpOperations};
+    use crate::mock::{MockClient, MockNodeAcpOperations, MockQueryExecutor};
+    use crate::router::AppStateBuilder;
     use query::executor::QueryExecutor;
     use std::sync::Arc;
 
@@ -600,6 +567,21 @@ mod tests {
             relation: relation.into(),
             target_actor: target_actor.into(),
         }
+    }
+
+    #[test]
+    fn doc_relationship_request_takes_gos_field_names() {
+        let body: DocRelationshipRequest = serde_json::from_value(serde_json::json!({
+            "CollectionName": "Users",
+            "DocID": "bae-123",
+            "Relation": "reader",
+            "TargetActor": "did:key:z6Mk",
+        }))
+        .unwrap();
+        assert_eq!(body.collection, "Users");
+        assert_eq!(body.doc_id, "bae-123");
+        assert_eq!(body.relation, "reader");
+        assert_eq!(body.target_actor, "did:key:z6Mk");
     }
 
     #[test]
@@ -662,7 +644,7 @@ mod tests {
     /// waits and whether its actor was checked.
     #[test]
     fn a_staged_change_is_answered_with_its_place_and_an_applied_one_as_go() {
-        let applied = DocRelationshipChange::Applied { existed: true };
+        let applied = db::RelationshipChange::Applied { existed: true };
         let add = DocRelationshipResponse {
             existed_already: applied.existed_already(),
             staged: staged(applied),
@@ -671,7 +653,7 @@ mod tests {
             serde_json::to_value(&add).unwrap(),
             serde_json::json!({"ExistedAlready": true})
         );
-        let change = DocRelationshipChange::Staged {
+        let change = db::RelationshipChange::Staged {
             seq: 7,
             authority_checked: false,
         };
@@ -720,30 +702,16 @@ mod tests {
     }
 
     #[nuclei::test]
-    async fn add_doc_relationships_validates_every_item_before_writing() {
-        let doc_acp = Arc::new(MockDocumentAcpOperations::new());
+    async fn add_doc_relationships_delegates_every_item_in_order() {
+        let client = Arc::new(MockClient::new());
         let state = AppStateBuilder::new(
             Arc::new(MockQueryExecutor::new()) as Arc<dyn QueryExecutor>,
             edge::testing::edge(),
         )
-        .with_doc_acp(Arc::clone(&doc_acp) as Arc<dyn DocumentAcpOperations>)
+        .with_client(Arc::clone(&client) as Arc<dyn db::Client>)
         .build();
         let requestor = identity::Did::new("did:key:requestor").unwrap();
         let identity = ExtractIdentity::from_did(Some(requestor));
-
-        let result = add_doc_relationships(
-            State(state.clone()),
-            identity.clone(),
-            HeaderMap::new(),
-            Json(vec![
-                doc_relationship("reader", "did:key:first"),
-                doc_relationship("owner", "did:key:second"),
-            ]),
-        )
-        .await;
-
-        assert!(matches!(result, Err(HttpError::BadRequest(_))));
-        assert_eq!(doc_acp.add_count(), 0);
 
         let Json(results) = add_doc_relationships(
             State(state),
@@ -759,17 +727,65 @@ mod tests {
 
         assert_eq!(results.len(), 2);
         assert!(results.iter().all(|result| !result.existed_already));
-        assert_eq!(doc_acp.add_count(), 2);
+        assert_eq!(client.add_count(), 2);
     }
 
     #[nuclei::test]
-    async fn transaction_header_never_falls_back_to_an_unbound_backend() {
-        let doc_acp = Arc::new(MockDocumentAcpOperations::new());
+    async fn add_doc_relationships_checks_permission_before_validation() {
+        let owner = identity::Did::new("did:key:owner").unwrap();
         let state = AppStateBuilder::new(
             Arc::new(MockQueryExecutor::new()) as Arc<dyn QueryExecutor>,
             edge::testing::edge(),
         )
-        .with_doc_acp(Arc::clone(&doc_acp) as Arc<dyn DocumentAcpOperations>)
+        .with_nac(Arc::new(MockNodeAcpOperations::enabled_with_owner(owner)))
+        .build();
+        let identity =
+            ExtractIdentity::from_did(Some(identity::Did::new("did:key:requestor").unwrap()));
+        let result = add_doc_relationships(
+            State(state),
+            identity,
+            HeaderMap::new(),
+            Json(vec![doc_relationship("owner", "did:key:second")]),
+        )
+        .await;
+        assert!(matches!(result, Err(HttpError::Unauthorized(_))));
+    }
+
+    #[nuclei::test]
+    async fn add_doc_relationships_validates_every_item_before_writing() {
+        let client = Arc::new(MockClient::new());
+        let state = AppStateBuilder::new(
+            Arc::new(MockQueryExecutor::new()) as Arc<dyn QueryExecutor>,
+            edge::testing::edge(),
+        )
+        .with_client(Arc::clone(&client) as Arc<dyn db::Client>)
+        .build();
+        let identity =
+            ExtractIdentity::from_did(Some(identity::Did::new("did:key:requestor").unwrap()));
+
+        let result = add_doc_relationships(
+            State(state),
+            identity,
+            HeaderMap::new(),
+            Json(vec![
+                doc_relationship("reader", "did:key:first"),
+                doc_relationship("owner", "did:key:second"),
+            ]),
+        )
+        .await;
+
+        assert!(matches!(result, Err(HttpError::BadRequest(_))));
+        assert_eq!(client.add_count(), 0);
+    }
+
+    #[nuclei::test]
+    async fn transaction_header_never_falls_back_to_an_unbound_backend() {
+        let client = Arc::new(MockClient::new());
+        let state = AppStateBuilder::new(
+            Arc::new(MockQueryExecutor::new()) as Arc<dyn QueryExecutor>,
+            edge::testing::edge(),
+        )
+        .with_client(Arc::clone(&client) as Arc<dyn db::Client>)
         .build();
         let identity =
             ExtractIdentity::from_did(Some(identity::Did::new("did:key:caller").unwrap()));
@@ -783,6 +799,6 @@ mod tests {
         )
         .await;
         assert!(matches!(result, Err(HttpError::NotImplemented(_))));
-        assert_eq!(doc_acp.add_count(), 0);
+        assert_eq!(client.add_count(), 0);
     }
 }

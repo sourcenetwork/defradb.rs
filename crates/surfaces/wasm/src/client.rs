@@ -3,6 +3,8 @@
 //! Provides a high-level API for browser applications to interact with DefraDB.
 //! This wraps the `db` crate's `DB` type with a JavaScript-friendly interface.
 
+mod collection_ops;
+
 use std::sync::Arc;
 
 use wasm_bindgen::prelude::*;
@@ -12,23 +14,21 @@ use db::{
 };
 use events::Bus;
 use query::runner::QueryRunner;
-use query::QueryExecutor;
 use query::{
     parse_request_with_limits, ParsedOperation, QueryError, QueryLimits, TransactionError,
 };
+use query::{QueryExecutor, QueryRequest};
 use rapidhash::RapidHashMap;
 use storage::RegolithStore;
 
 type WasmRunner =
     QueryRunner<LensedAutoCommitFetcher<RegolithStore>, DbTransactionRegistry<RegolithStore>>;
 
-use crate::bindings::{
-    config_from_js, to_js, ClientConfig, CollectionInfo, ExecRequestOptions, FieldInfo,
-};
+use crate::bindings::{config_from_js, to_js, ClientConfig, ExecRequestOptions};
+use crate::collection_js::collections_to_js;
 use crate::document_changes::DocumentChanges;
 use crate::error::{Result, WasmError};
 use crate::identity::ClientIdentity;
-use crate::p2p::P2PRuntime;
 
 /// DefraDB client for browser applications.
 ///
@@ -63,8 +63,6 @@ pub struct DefraClient {
     db: Option<Arc<DB<RegolithStore>>>,
     runner: Option<WasmRunner>,
     pub(crate) event_bus: Arc<events::ChannelBus>,
-    pub(crate) document_acp: Arc<dyn acp::DocumentACP>,
-    pub(crate) p2p: Option<P2PRuntime>,
     pub(crate) identity: Option<ClientIdentity>,
     deferred_drain: futures::future::AbortHandle,
     closed: bool,
@@ -114,7 +112,23 @@ impl DefraClient {
     /// ```
     #[wasm_bindgen(js_name = addCollection)]
     pub async fn add_collection(&mut self, sdl: &str) -> std::result::Result<JsValue, JsValue> {
-        self.add_collection_impl(sdl).await.map_err(|e| e.into())
+        self.add_collection_impl(sdl, schema::IfExists::Refuse)
+            .await
+            .map_err(|e| e.into())
+    }
+
+    /// [`addCollection`](Self::add_collection), for a page that adds its
+    /// schema on every load: a collection that exists with the same
+    /// definition is kept and listed as if added, and one that exists with
+    /// a different definition rejects.
+    #[wasm_bindgen(js_name = addCollectionIfMissing)]
+    pub async fn add_collection_if_missing(
+        &mut self,
+        sdl: &str,
+    ) -> std::result::Result<JsValue, JsValue> {
+        self.add_collection_impl(sdl, schema::IfExists::KeepSame)
+            .await
+            .map_err(|e| e.into())
     }
 
     /// Execute a GraphQL request, a query or a mutation, as Go's `execRequest`
@@ -185,11 +199,6 @@ impl DefraClient {
         key_type: &str,
     ) -> std::result::Result<String, JsValue> {
         self.ensure_open()?;
-        // A running peer keeps proving the identity it started with, so a new
-        // one would sign writes as a DID its peers cannot tie to this endpoint.
-        if self.p2p.is_some() {
-            return Err(WasmError::P2P("stop P2P before changing identity".into()).into());
-        }
         let identity = ClientIdentity::from_private_key(private_key_hex, key_type)?;
         let did = identity.did().to_string();
         self.identity = Some(identity);
@@ -225,9 +234,11 @@ impl DefraClient {
             .auth_token(audience)?)
     }
 
-    /// Get information about all registered collections.
+    /// Get the version object for every registered collection.
     ///
-    /// Returns an array of collection info objects.
+    /// This data-only client returns snapshots with Go's
+    /// `CollectionVersion` JavaScript shape. Go's `getCollections` instead
+    /// returns collection handles with methods.
     #[wasm_bindgen(js_name = getCollections)]
     pub fn get_collections(&self) -> std::result::Result<JsValue, JsValue> {
         self.get_collections_impl().map_err(|e| e.into())
@@ -306,7 +317,7 @@ impl DefraClient {
         let db = Arc::new(db);
         let (deferred_drain, registration) = futures::future::AbortHandle::new_pair();
         wasm_bindgen_futures::spawn_local({
-            let drain = DB::run_deferred_index_drain(Arc::downgrade(&db), |every| {
+            let drain = DB::run_owed_work(Arc::downgrade(&db), |every| {
                 gloo_timers::future::TimeoutFuture::new(
                     u32::try_from(every.as_millis()).unwrap_or(u32::MAX),
                 )
@@ -319,7 +330,7 @@ impl DefraClient {
             Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
                 acp::PersistentZanzibarStore::from_store(Arc::clone(db.store())),
             )));
-        let runner = build_runner(&db, &document_acp, None);
+        let runner = build_runner(&db, &document_acp);
 
         let identity = match (config.private_key.as_deref(), config.key_type.as_deref()) {
             (Some(private_key), key_type) => Some(ClientIdentity::from_private_key(
@@ -333,20 +344,10 @@ impl DefraClient {
             db: Some(db),
             runner: Some(runner),
             event_bus,
-            document_acp,
-            p2p: None,
             identity,
             deferred_drain,
             closed: false,
         })
-    }
-
-    /// Swap in a runner whose writes go through the P2P mutator while a peer
-    /// is running, and through plain auto-commit otherwise.
-    pub(crate) fn rebuild_runner(&mut self) {
-        if let Some(db) = self.db.as_ref() {
-            self.runner = Some(build_runner(db, &self.document_acp, self.p2p.as_ref()));
-        }
     }
 
     /// Who document ACP sees as the caller: the identity this client authors as.
@@ -372,11 +373,15 @@ impl DefraClient {
         Ok(())
     }
 
-    async fn add_collection_impl(&mut self, sdl: &str) -> Result<JsValue> {
+    async fn add_collection_impl(
+        &mut self,
+        sdl: &str,
+        if_exists: schema::IfExists,
+    ) -> Result<JsValue> {
         let db = self.ensure_open()?;
 
         let added = db
-            .add_collection(&defra_core::RequestContext::default(), sdl)
+            .add_collection_with(&defra_core::RequestContext::default(), sdl, if_exists)
             .await
             .map_err(|e| WasmError::Schema(e.to_string()))?
             .into_iter()
@@ -505,9 +510,20 @@ impl DefraClient {
                     .await
             }
             _ => {
-                runner
-                    .execute_query_with_identity_and_vars(request, self.caller(), variables)
-                    .await
+                let mut request = QueryRequest::new(request).with_identity(self.caller());
+                request.variables = variables.map(|variables| {
+                    serde_json::Value::Object(
+                        variables
+                            .iter()
+                            .map(|(name, value)| (name.clone(), value.clone()))
+                            .collect(),
+                    )
+                });
+                let response = runner.execute(request).await;
+                if let Some(error) = response.errors.into_iter().next() {
+                    return Err(QueryError::execution(error.message));
+                }
+                Ok(response.data.unwrap_or(serde_json::Value::Null))
             }
         }
     }
@@ -520,22 +536,16 @@ impl DefraClient {
             .list_collections()
             .map_err(|e| WasmError::Storage(format!("Failed to list collections: {}", e)))?;
 
-        // Get each collection's info
         let mut collections = Vec::new();
         for name in names {
             if let Some(col) = db.get_collection(&name).map_err(|e| {
                 WasmError::Storage(format!("Failed to get collection '{}': {}", name, e))
             })? {
-                let schema = col.schema();
-                collections.push(CollectionInfo {
-                    name: schema.name.clone(),
-                    collection_version_id: schema.version_id.clone(),
-                    fields: schema.fields.iter().map(FieldInfo::from).collect(),
-                });
+                collections.push(col);
             }
         }
 
-        to_js(&collections)
+        collections_to_js(collections.iter().map(|col| col.schema()))
     }
 
     async fn close_impl(&mut self) -> Result<()> {
@@ -543,7 +553,6 @@ impl DefraClient {
             return Ok(());
         }
 
-        self.stop_p2p_impl().await;
         self.event_bus.close();
 
         // Drop runner first — it holds Arc<DB> refs via fetcher, mutator, and provider
@@ -585,27 +594,13 @@ impl DefraClient {
 fn build_runner(
     db: &Arc<DB<RegolithStore>>,
     document_acp: &Arc<dyn acp::DocumentACP>,
-    p2p: Option<&P2PRuntime>,
 ) -> WasmRunner {
-    let (mutator, registry): (Arc<dyn query::DocMutator>, _) = match p2p {
-        Some(runtime) => (
-            Arc::clone(&runtime.mutator),
-            DbTransactionRegistry::with_broadcaster(
-                Arc::clone(db),
-                Arc::clone(&runtime.txn_broadcaster),
-            ),
-        ),
-        None => (
-            Arc::new(AutoCommitMutator::new(Arc::clone(db))),
-            DbTransactionRegistry::new(Arc::clone(db)),
-        ),
-    };
     QueryRunner::with_arc_registry_and_provider(
         LensedAutoCommitFetcher::new(Arc::clone(db)),
         DbCollectionProvider::new_arc(Arc::clone(db)),
-        Arc::new(registry),
+        Arc::new(DbTransactionRegistry::new(Arc::clone(db))),
     )
-    .with_mutator(mutator)
+    .with_mutator(Arc::new(AutoCommitMutator::new(Arc::clone(db))))
     .with_collection_truncator(db::DbCollectionTruncator::new_arc(Arc::clone(db)))
     .with_acp(Arc::clone(document_acp))
 }
@@ -1084,16 +1079,16 @@ mod tests {
             .await
             .unwrap();
         let result = client.get_collections().unwrap();
-        let collections: Vec<CollectionInfo> = serde_wasm_bindgen::from_value(result).unwrap();
+        let collections: Vec<serde_json::Value> = serde_wasm_bindgen::from_value(result).unwrap();
         // A fresh DB should have no user-defined collections (may have system ones)
         let user_types: Vec<_> = collections
             .iter()
-            .filter(|c| !c.name.starts_with('_'))
+            .filter(|c| !c["Name"].as_str().unwrap().starts_with('_'))
             .collect();
         assert!(
             user_types.is_empty(),
             "Fresh DB should have no user collections, found: {:?}",
-            user_types.iter().map(|c| &c.name).collect::<Vec<_>>()
+            user_types.iter().map(|c| &c["Name"]).collect::<Vec<_>>()
         );
     }
 
@@ -1107,10 +1102,99 @@ mod tests {
         client.add_collection(sdl).await.unwrap();
 
         let result = client.get_collections().unwrap();
-        let collections: Vec<CollectionInfo> = serde_wasm_bindgen::from_value(result).unwrap();
-        let user_col = collections.iter().find(|c| c.name == "User");
+        let collections: Vec<serde_json::Value> = serde_wasm_bindgen::from_value(result).unwrap();
+        let user_col = collections.iter().find(|c| c["Name"] == "User");
         assert!(user_col.is_some(), "User collection should exist");
-        assert!(user_col.unwrap().fields.len() >= 2);
+        assert!(user_col.unwrap()["Fields"].as_array().unwrap().len() >= 2);
+    }
+
+    #[mantra_macros::req_test("defra.wasm.collection_objects")]
+    #[wasm_bindgen_test]
+    async fn test_get_collections_returns_gos_js_collection_objects() {
+        let mut client = DefraClient::create(test_config("test_go_collection_objects"))
+            .await
+            .unwrap();
+        client
+            .add_collection(
+                "type User {
+                    name: String
+                    points: Int @crdt(type: pcounter)
+                    high: Int @default(value: 9007199254740993)
+                    low: Int @default(value: -9007199254740993)
+                }",
+            )
+            .await
+            .unwrap();
+
+        let result = client.get_collections().unwrap();
+        let user = js_sys::Array::from(&result)
+            .iter()
+            .find(|c| {
+                js_sys::Reflect::get(c, &"Name".into())
+                    .unwrap()
+                    .as_string()
+                    .as_deref()
+                    == Some("User")
+            })
+            .unwrap();
+        let keys: Vec<String> = js_sys::Object::keys(&user.clone().into())
+            .iter()
+            .map(|key| key.as_string().unwrap())
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "Name",
+                "VersionID",
+                "CollectionID",
+                "CollectionSet",
+                "Query",
+                "PreviousVersion",
+                "Fields",
+                "Indexes",
+                "EncryptedIndexes",
+                "Policy",
+                "IsActive",
+                "IsMaterialized",
+                "IsBranchable",
+                "IsEmbeddedOnly",
+                "IsPlaceholder",
+                "VectorEmbeddings",
+            ]
+        );
+        assert!(js_sys::Reflect::get(&user, &"Policy".into())
+            .unwrap()
+            .is_null());
+
+        let fields = js_sys::Reflect::get(&user, &"Fields".into()).unwrap();
+        let fields = js_sys::Array::from(&fields);
+        for (name, expected) in [
+            ("high", 9_007_199_254_740_992.0),
+            ("low", -9_007_199_254_740_992.0),
+        ] {
+            let field = fields
+                .iter()
+                .find(|field| {
+                    js_sys::Reflect::get(field, &"Name".into())
+                        .unwrap()
+                        .as_string()
+                        .as_deref()
+                        == Some(name)
+                })
+                .unwrap();
+            let value = js_sys::Reflect::get(&field, &"DefaultValue".into()).unwrap();
+            assert_eq!(value.as_f64(), Some(expected));
+        }
+
+        let user: serde_json::Value = serde_wasm_bindgen::from_value(user).unwrap();
+        let points = user["Fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["Name"] == "points")
+            .unwrap();
+        assert_eq!(points["Kind"], 4);
+        assert_eq!(points["Typ"], 5);
     }
 
     #[wasm_bindgen_test]
@@ -1149,14 +1233,12 @@ mod tests {
                 .contains("relation name is not unique within collection"));
         }
 
-        let collections: Vec<CollectionInfo> =
+        let collections: Vec<serde_json::Value> =
             serde_wasm_bindgen::from_value(client.get_collections().unwrap()).unwrap();
-        assert!(
-            collections
-                .iter()
-                .all(|collection| collection.name != "ZeroPrimary"
-                    && collection.name != "BothPrimary")
-        );
+        assert!(collections
+            .iter()
+            .all(|collection| collection["Name"] != "ZeroPrimary"
+                && collection["Name"] != "BothPrimary"));
     }
 
     #[wasm_bindgen_test]
@@ -1187,8 +1269,11 @@ mod tests {
             .unwrap();
 
         let result = client.get_collections().unwrap();
-        let collections: Vec<CollectionInfo> = serde_wasm_bindgen::from_value(result).unwrap();
-        let names: Vec<&str> = collections.iter().map(|c| c.name.as_str()).collect();
+        let collections: Vec<serde_json::Value> = serde_wasm_bindgen::from_value(result).unwrap();
+        let names: Vec<&str> = collections
+            .iter()
+            .map(|c| c["Name"].as_str().unwrap())
+            .collect();
         assert!(names.contains(&"Book"), "Book collection should exist");
         assert!(names.contains(&"Author"), "Author collection should exist");
     }

@@ -1,4 +1,4 @@
-//! The reindex a schema change owes its collection.
+//! The reindex a committed schema change or off-version merge owes its collection.
 //!
 //! Registering a migration, or switching a collection's active version, commits
 //! first; rebuilding the collection's secondary indexes over the documents the
@@ -7,9 +7,10 @@
 //! transaction records the reindex it owes the collection, and only the rebuild
 //! page that finishes clears the record, in its own transaction. The follow-up
 //! after the commit settles it; one that fails is reported and stays owed,
-//! settled again after the next schema change commits and at every open, from
+//! settled again on maintenance sweeps, after schema changes and at open, from
 //! the last page that committed. A crash between the commit and the rebuild
-//! loses nothing.
+//! loses nothing. Off-version merges queue settlement on the maintenance task
+//! through their commit callbacks, without waiting for the rebuild.
 //!
 //! Each record carries a random token, and a settle clears only the record it
 //! read: a reindex owed by a later change is never cleared by a rebuild that
@@ -29,13 +30,11 @@ use std::sync::Arc;
 use datastore::NamespaceView;
 use serde::{Deserialize, Serialize};
 use storage::corekv::{IterOptions, OnCommit, Store};
+use storage::keys::systemstore::REINDEX_OWED_PREFIX as OWED_PREFIX;
 
 use crate::collection::epoch::EpochedCollections;
 use crate::error::{Error, Result};
 use crate::DB;
-
-/// Start of every owed-reindex key in the system store; the collection ID follows.
-const OWED_PREFIX: &[u8] = b"/reindex/owed/";
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct OwedReindex {
@@ -317,7 +316,17 @@ where
 {
     /// The IDs of the collections owed a reindex.
     pub async fn owed_reindexes(&self) -> Result<Vec<String>> {
-        let txn = self.new_txn(true).await?;
+        self.owed_reindexes_after_commit(None).await
+    }
+
+    async fn owed_reindexes_after_commit(
+        &self,
+        commit: Option<&crate::txn::fence::CommitToken>,
+    ) -> Result<Vec<String>> {
+        let txn = match commit {
+            Some(token) => self.new_txn_after_commit(true, token).await?,
+            None => self.new_txn(true).await?,
+        };
         let mut collection_ids = Vec::new();
         {
             let systemstore = txn.systemstore()?;
@@ -340,19 +349,35 @@ where
         Ok(collection_ids)
     }
 
-    /// Settles every owed reindex once. A rebuild that fails is reported and
-    /// stays owed.
+    /// Waits for any in-flight settlement on each owed collection, then
+    /// attempts its current debt once. Failures stay owed and are reported;
+    /// a newer token that supersedes an attempt is handed to maintenance.
     pub async fn settle_owed_reindexes(&self) -> Result<ReindexReport> {
+        self.settle_owed_reindexes_with(None).await
+    }
+
+    async fn settle_owed_reindexes_with(
+        &self,
+        commit: Option<&crate::txn::fence::CommitToken>,
+    ) -> Result<ReindexReport> {
         let mut report = ReindexReport::default();
-        for collection_id in self.owed_reindexes().await? {
-            match self.settle_owed_reindex(&collection_id).await {
-                Ok(()) => report.settled += 1,
+        for collection_id in self.owed_reindexes_after_commit(commit).await? {
+            // Post-commit work never waits for another settlement: its owner
+            // may be waiting in a begin for this commit to land, which it
+            // cannot while its post-commit work waits. The owner re-reads the
+            // debt when it releases.
+            match self
+                .settle_owed_reindex(&collection_id, commit.is_none(), commit)
+                .await
+            {
+                Ok(true) => report.settled += 1,
+                Ok(false) => {}
                 Err(error) => {
                     report.failed += 1;
                     tracing::warn!(
                         %collection_id,
                         %error,
-                        "A reindex owed after a schema change failed; it runs again after the next schema change and at open"
+                        "An owed reindex failed; maintenance, schema changes and open retry it"
                     );
                 }
             }
@@ -363,16 +388,65 @@ where
     /// The follow-up of a committed schema change: settle what is owed. The
     /// change stands whatever happens here; a failure is reported and stays owed.
     pub(crate) async fn settle_owed_reindexes_after_commit(&self) {
-        if let Err(error) = self.settle_owed_reindexes().await {
+        self.settle_owed_reindexes_with_commit(None).await;
+    }
+
+    /// Settles owed reindexes from a commit's post-commit work. Transactions
+    /// this opens wait only for landing commits that are not durable yet.
+    pub(crate) async fn settle_owed_reindexes_with_commit(
+        &self,
+        token: Option<&crate::txn::fence::CommitToken>,
+    ) {
+        if let Err(error) = self.settle_owed_reindexes_with(token).await {
             tracing::warn!(
                 %error,
-                "Owed reindexes could not be read; they are settled at the next schema change and at open"
+                "Owed reindexes could not be read; maintenance, schema changes and open retry them"
             );
         }
     }
 
-    async fn settle_owed_reindex(&self, collection_id: &str) -> Result<()> {
-        let txn = self.new_txn(true).await?;
+    /// Runs one settlement turn. Maintenance never waits behind a schema
+    /// caller. An owner releases before re-reading debt: a request maintenance
+    /// took while the owner was busy is then either satisfied or re-queued.
+    /// From a commit's post-commit work, the transactions this opens wait for
+    /// every landing commit except `commit`'s own.
+    pub(super) async fn settle_owed_reindex(
+        &self,
+        collection_id: &str,
+        wait_for_owner: bool,
+        commit: Option<&crate::txn::fence::CommitToken>,
+    ) -> Result<bool> {
+        let ownership = self.reindex_settlements.for_collection(collection_id);
+        let Some(owner) = (if wait_for_owner {
+            Some(ownership.acquire(1).await)
+        } else {
+            ownership.try_acquire(1)
+        }) else {
+            return Ok(false);
+        };
+        self.settle_owed_reindex_once(collection_id, commit).await?;
+        drop(owner);
+        let txn = match commit {
+            Some(token) => self.new_txn_after_commit(true, token).await?,
+            None => self.new_txn(true).await?,
+        };
+        let remains = reindex_owed(&txn.systemstore()?, collection_id).await?;
+        txn.discard()?;
+        if remains {
+            self.owed.requests.request_reindex(collection_id.to_owned());
+        }
+        Ok(!remains)
+    }
+
+    async fn settle_owed_reindex_once(
+        &self,
+        collection_id: &str,
+        commit: Option<&crate::txn::fence::CommitToken>,
+    ) -> Result<()> {
+        let txn = match commit {
+            Some(token) => self.new_txn_after_commit(true, token).await?,
+            None => self.new_txn(true).await?,
+        };
         let owed = read_owed(&txn.systemstore()?, collection_id).await?;
         txn.discard()?;
         let Some(owed) = owed else {
@@ -380,7 +454,7 @@ where
         };
         let rebuild = match self.find_collection_by_id(collection_id)? {
             Some(collection) => self
-                .reindex_needed(&collection, owed.migration_destination.as_deref())
+                .reindex_needed(&collection, owed.migration_destination.as_deref(), commit)
                 .await?
                 .then(|| collection.name().to_string()),
             None => None,
@@ -388,7 +462,10 @@ where
         match rebuild {
             Some(name) => self.rebuild_settling(&name, owed.token).await,
             None => {
-                let txn = self.new_txn(false).await?;
+                let txn = match commit {
+                    Some(token) => self.new_txn_after_commit(false, token).await?,
+                    None => self.new_txn(false).await?,
+                };
                 clear_owed_reindex(
                     &txn.systemstore()?,
                     &self.collections,

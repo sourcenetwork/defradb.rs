@@ -313,6 +313,23 @@ pub trait VeraProvider: MaybeSendSync {
         object_id: &str,
     ) -> Result<(), ProviderError>;
 
+    /// Give the object to `new_owner` under `bearer_token`, its owner's.
+    /// A provider that moves no object between owners refuses it as
+    /// unsupported.
+    async fn transfer_object(
+        &self,
+        bearer_token: &str,
+        policy_id: &str,
+        resource: &str,
+        object_id: &str,
+        new_owner: &str,
+    ) -> Result<(), ProviderError> {
+        let _ = (bearer_token, policy_id, resource, object_id, new_owner);
+        Err(ProviderError::Unsupported(
+            "this provider moves no object to another owner".into(),
+        ))
+    }
+
     async fn set_relationship(
         &self,
         bearer_token: &str,
@@ -536,15 +553,16 @@ pub trait VeraProvider: MaybeSendSync {
     /// The verified ACP state a decision is read at, when the provider
     /// proves one and it is still fresh (the vera.rs light client's module
     /// state root, within its freshness limit). A decision cached under it
-    /// is exact: a new state is a new key, and a state that aged out is no
-    /// key at all.
+    /// is exact: a new state is a new key, and an aged-out state yields
+    /// `None`. The default opts out of reuse across completed checks.
     fn decision_state(&self) -> Option<String> {
         None
     }
 
     /// Whether [`Self::verify_access`] proves every decision against the
     /// provider's finalized state at a revision within its freshness limit,
-    /// and fails when it cannot: the vera.rs light client does.
+    /// and fails when it cannot. Host providers must opt in when they can
+    /// make that guarantee. The vera.rs light client does.
     fn proves_decisions(&self) -> bool {
         false
     }

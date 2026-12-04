@@ -5,7 +5,7 @@
 \*   * the ACP redrive (acp::redrive_owed), which settles registrations a
 \*     previous run left owed. It runs on the worker pool and reads and
 \*     writes storage;
-\*   * a node service on the network edge (the libp2p host, its event
+\*   * a node service on the network edge (the pinc peer, its event
 \*     handler, the replication loop), which also reaches storage.
 \* Requests (signed queries, HTTP requests, an accepted connection's included)
 \* arrive while the node admits them. So do in-process writes: an unsigned
@@ -33,7 +33,8 @@
 \*      await them. From its start no write can register its marker any more;
 \*      With the embedded-vera feature the node's own Vera node stops here,
 \*      after P2P and before the network drain; that step and its deadline
-\*      are modeled apart, in EmbeddedVeraStop.tla;
+\*      are modeled apart, in EmbeddedVeraStop.tla, and the switches of the
+\*      active device it waits for, in EmbeddedVeraSwitch.tla;
 \*   4. stop accepting the rest of the node's network work and drain it, up
 \*      to a deadline (NodeEdge::drain). This closes the node's scope, and
 \*      with it the request scope if it was still open;
@@ -65,7 +66,7 @@
 \*   6. shutdown never finishes - LIVE_ShutdownTerminates.
 \*
 \* The Rust code each guard models:
-\*   RedriveInSet    crates/entry-points/defra-node/src/node_acp.rs gate_external_acp: the
+\*   RedriveInSet    crates/entry-points/defra-node/src/assemble.rs assemble: the
 \*                   redrive is a workers::spawn_background task the node pushes
 \*                   into BackgroundTasks, instead of drop(network.spawn(..));
 \*   AwaitServices   crates/foundation/edge/src/task.rs Service::stopped, called by

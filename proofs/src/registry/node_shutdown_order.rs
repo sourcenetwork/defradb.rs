@@ -1,7 +1,8 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "defra-node, embedded, edge, vera-embedded, acp, http, query, db, storage";
+pub(super) const CRATES: &str =
+    "defra-node, embedded, edge, vera-embedded, acp, http, query, db, storage";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
@@ -15,7 +16,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Node shutdown order",
         name: "INV_NoStorageAfterClose / INV_NothingDetached / INV_CallerNeverJoinsExporter / INV_AdmittedWritesMarked / INV_CloseWaitsForNoTransaction / LIVE_ShutdownTerminates: no task reaches storage after regolith closes, none outlives shutdown, every admitted write is marked, the close waits for no transaction left open, shutdown returns",
         axis: Tla,
-        anchor: "crates/entry-points/defra-node/src/lib.rs Node::shutdown, Node::as_request; crates/entry-points/defra-node/src/node_core/transaction.rs NodeCore::begin, NodeCore::commit, NodeCore::commit_begun; crates/entry-points/defra-node/src/network.rs NodeEdge::drain_requests; crates/surfaces/http/src/server.rs Server::router; crates/entry-points/defra-node/src/node_acp.rs gate_external_acp; crates/entry-points/defra-node/src/managed_p2p.rs ShutdownHandle::stop, stop_services; crates/foundation/edge/src/task.rs Service::stopped; crates/foundation/edge/src/handle.rs Scope::drain; crates/building-blocks/net/src/server.rs serve, until_closing",
+        anchor: "crates/entry-points/defra-node/src/lib.rs Node::shutdown, Node::as_request; crates/entry-points/defra-node/src/node_core/transaction.rs NodeCore::begin, NodeCore::commit, NodeCore::commit_begun; crates/entry-points/defra-node/src/network.rs NodeEdge::drain_requests; crates/surfaces/http/src/server.rs Server::router; crates/entry-points/defra-node/src/owed_drainer.rs redrive; crates/entry-points/defra-node/src/managed_p2p.rs ShutdownHandle::stop; crates/foundation/edge/src/task.rs Service::stopped; crates/foundation/edge/src/handle.rs Scope::drain; crates/building-blocks/net/src/server.rs serve, until_closing",
         model_ref: "MC_NodeShutdown_{Green,Red_RedriveDetached,Red_ServicesNotAwaited,Red_NoDrainDeadline,Red_FlushOnCaller,Red_RequestsDuringP2P,Red_CommitNotAdmitted,Red_OpenTransaction}.cfg",
         tiers: &[Boundary],
         bound_by: "",
@@ -46,6 +47,66 @@ pub(super) const PROPERTIES: &[Property] = &[
         model_ref: "MC_EmbeddedVeraStop_{Green,Red_StaleDecision,Red_StopBeforeRequests,Red_NoStopDeadline,Red_LinkStaysOpen,Red_NoStartDeadline}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/engine/vera-embedded/tests/hosted_node.rs once_the_node_stops_the_provider_verifies_no_new_decision; crates/engine/vera-embedded/tests/stopped_node_decisions.rs a_remembered_decision_is_not_given_past_the_freshness_limit",
+    },
+    Property {
+        // A device's Vera node is replaced by a switch while the host
+        // watches it, reads it and may stop it: a watch lets go when a
+        // switch or the stop asks for the node, a stop drops a switch in
+        // progress at its next poll, returns success only once every node
+        // thread released the directory, and leaves a bounded reaper at its
+        // deadline or when its caller drops it, a switch that left the node
+        // halted empties the slot and a restart with keys Vera takes starts
+        // it again, the slot records the device its node runs as and a
+        // refused certificate records nothing, a switch that finds no node
+        // leaves the device a failed switch recorded, and a closed link
+        // stays closed.
+        family: "Node shutdown order",
+        name: "INV_ClosedAfterStop / INV_NoStartAfterStop / INV_SlotRuns / INV_StoppedMeansEnded / INV_DeviceNamesNode / INV_CommittedLink / INV_EmptyKeepsTarget / LIVE_NoNodeAfterStop / LIVE_DropStops / LIVE_SwitchEnds / LIVE_WatchWakes / LIVE_StopReturns / LIVE_Recovers: once the hosted Vera node's stop returned no transport reaches a Vera node, no poll of a switch or restart that begins after the stop began launches a node (one already running may spawn a node, which a successful stop waits for), an unwritten slot never holds a halted node, a stop that reports success leaves no Vera node thread holding the directory (a stop deadline does not establish it), an unwritten slot records the device its node runs as, including after a refused switch, and the open link reaches the replacement, a slot a switch emptied keeps the device that switch was heading to, no node runs on after the stop unless the reaper gave up and none after the host dropped it, a switch ends, a watch parked for writers wakes once they are gone, the stop returns, and a switch that left no node is undone by a restart with keys Vera takes",
+        axis: Tla,
+        anchor: "crates/engine/vera-embedded/src/host/held.rs Held::replace, Held::watch, Asking; crates/engine/vera-embedded/src/host/switch.rs HostedNode::switch, Settling::settle, Settling::drop, settle, committed; crates/engine/vera-embedded/src/host/restart.rs HostedNode::start_again, HostedNode::stop_foreign; crates/engine/vera-embedded/src/host.rs HostedNode::stop, Reaper::drop, HostedNode::unless_stopped; crates/engine/vera-embedded/src/host/release.rs released; crates/engine/vera-embedded/src/link.rs Link::open; crates/entry-points/defra-node/src/lib.rs Node::shutdown",
+        model_ref: "MC_EmbeddedVeraSwitch_{Green,Green_ReportFails,Red_WatchHolds,Red_AskStays,Red_NoReaper,Red_NoAbort,Red_NoSwitchDeadline,Red_KeepsHalted,Red_NoRestart,Red_LinkReopens,Red_NoReleaseWait,Red_KeepsDevice,Red_ReportForgetsCommit,Red_DropKeepsHalted,Red_ReportKeepsLink,Red_EmptyRewritesDevice,Red_RecognizesByTerm}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/entry-points/defra-node/tests/embedded_vera/switching.rs two_devices_switch_the_active_role_and_settle_what_the_backup_owed; crates/entry-points/defra-node/tests/embedded_vera/switch_recovery.rs a_stop_during_a_switch_starts_no_node, a_stop_during_a_switch_waits_for_the_node, a_failed_take_over_is_completed_in_place, a_failed_follow_report_leaves_the_started_backup_running, a_dropped_switch_leaves_a_recoverable_slot; crates/engine/vera-embedded/src/host/tests.rs a_stop_dropped_while_a_call_reads_the_node_still_stops_it; crates/engine/vera-embedded/src/host/switch/tests.rs a_refused_certificate_of_an_earlier_term_is_no_commit",
+    },
+    Property {
+        // The host changes the hosted Vera node's devices beside switches,
+        // restarts and the stop: the slot records a list only once Vera
+        // took it, a switch heads to a device built from the slot's, a
+        // change ends at the start deadline or when a stop begins, and a
+        // restart listens where the first node bound.
+        family: "Node shutdown order",
+        name: "INV_ListMatches / INV_AddressStable / LIVE_DevicesEnd / LIVE_StopReturns: an unwritten slot records the list of devices its node holds, including after a refused or cut-short change and across a switch and a restart, a node started again in place listens on the consensus address the first bound, a change of the list returns, and the stop returns",
+        axis: Tla,
+        anchor: "crates/engine/vera-embedded/src/host/devices.rs HostedNode::set_devices, with_devices; crates/engine/vera-embedded/src/host/switch.rs HostedNode::switch, activated, following; crates/engine/vera-embedded/src/host/restart.rs HostedNode::start_again; crates/engine/vera-embedded/src/host.rs HostedNode::unless_stopped, HostedNode::consensus_addr; crates/entry-points/defra-node/src/embedded_vera_devices.rs Node::set_embedded_vera_devices",
+        model_ref: "MC_EmbeddedVeraDevices_{Green,Red_RecordsEarly,Red_HeadsFromConfig,Red_Unbounded,Red_PicksAgain}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/entry-points/defra-node/tests/embedded_vera/devices.rs a_device_list_set_at_runtime_outlives_a_handover_and_its_return; crates/entry-points/defra-node/tests/embedded_vera/device_rebind.rs a_restart_after_a_failed_switch_binds_the_port_the_first_node_bound; crates/engine/vera-embedded/src/host/tests.rs a_stop_begun_under_a_device_change_drops_the_change",
+    },
+    Property {
+        // A backup's host records the address its active device moved to
+        // before it reports it, a start dials the recorded address in place
+        // of the configured one, and the record replaces only the
+        // configured address it was recorded for, so a backup that follows
+        // another device after a switch ignores it.
+        family: "Node shutdown order",
+        name: "INV_DialsActive / LIVE_WatchEnds: a backup that starts again dials the active device whenever its host's configuration names that device's address or its host was told where the device moved, and a watch that saw a new address records it",
+        axis: Tla,
+        anchor: "crates/engine/vera-embedded/src/host/active.rs HostedNode::active_moved, applied, dialed, recorded, load, store; crates/engine/vera-embedded/src/host/device.rs settings",
+        model_ref: "MC_EmbeddedVeraActiveAddress_{Green,Red_NotFromRecord,Red_ReportsFirst,Red_Unkeyed}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/entry-points/defra-node/tests/embedded_vera/device_terms.rs a_backup_dials_the_address_its_active_device_moved_to_after_its_own_restart; crates/engine/vera-embedded/src/host/active.rs a_backup_starts_against_the_recorded_address, a_record_replaces_only_the_address_it_was_recorded_for",
+    },
+    Property {
+        // Each write of a backup's record of where its active device moved
+        // stages it in a file of its own, so two `active_moved` calls that
+        // overlap each publish a whole record, and a crash leaves one.
+        family: "Node shutdown order",
+        name: "INV_RecordWhole / INV_WritesSucceed: the record of the active device's address holds one whole record at every moment, a crash included, and overlapping writes both publish theirs",
+        axis: Tla,
+        anchor: "crates/engine/vera-embedded/src/host/active.rs store, Staged::open, Staged::publish, HostedNode::active_moved",
+        model_ref: "MC_EmbeddedVeraActiveRecord_{Green,Red_SharedStaging}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/engine/vera-embedded/src/host/active.rs overlapping_writes_each_publish_a_whole_record, a_stored_record_is_read_back_and_an_unfinished_write_leaves_the_old_one",
     },
     Property {
         // A signed query or transformed route keeps a request-scope permit

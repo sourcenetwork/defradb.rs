@@ -59,8 +59,20 @@ pub fn positive() -> Value {
     json!({"$match": "positive"})
 }
 
+/// Matches any number of at least `floor`, for a count whose exact size
+/// depends on the data's shape (the entries a vector search reads).
+pub fn at_least(floor: u64) -> Value {
+    json!({"$match": "atLeast", "value": floor})
+}
+
 pub fn nonempty_string() -> Value {
     json!({"$match": "nonemptyString"})
+}
+
+/// Matches a pinc address of one socket, `<peer id>@<ip>:<port>`, whose
+/// peer ID is 64 lowercase hex digits (an Ed25519 public key).
+pub fn pinc_address() -> Value {
+    json!({"$match": "pincAddress"})
 }
 
 pub fn length(count: u64) -> Value {

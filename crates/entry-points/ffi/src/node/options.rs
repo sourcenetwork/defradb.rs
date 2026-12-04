@@ -75,14 +75,20 @@ pub(crate) unsafe fn read(options: &NodeInitOptions) -> Result<NodeSetup, String
         None => defra_node::NodeSigning::Disabled,
     };
 
+    // An owner enables node ACP, as `NodeBuilder::with_node_acp_owner` does.
+    let node_acp_owner = non_empty(options.node_acp_owner);
     let config = defra_node::NodeConfig {
         signing,
         document_acp: document_acp(options)?,
         max_txn_retries: positive_int(options.max_transaction_retries)
             .map(|retries| retries as u32),
         chunk_size: positive_int(options.chunk_size).map(|size| size as usize),
-        node_acp_enabled: options.enable_node_acp != 0,
+        node_acp_enabled: options.enable_node_acp != 0 || node_acp_owner.is_some(),
+        node_acp_owner,
+        development: options.enable_development != 0,
         replication_filter: crate::replication_filter::from_options(options),
+        peer_keyring: crate::peer_keyring::from_options(options)?,
+        query_timeout: query_timeout(options.query_timeout_secs),
         ..Default::default()
     };
 
@@ -118,6 +124,15 @@ pub(crate) unsafe fn read(options: &NodeInitOptions) -> Result<NodeSetup, String
     })
 }
 
+/// `None` keeps the engine default; a zero duration turns the limit off.
+fn query_timeout(secs: i64) -> Option<std::time::Duration> {
+    match secs {
+        0 => None,
+        secs if secs < 0 => Some(std::time::Duration::ZERO),
+        secs => Some(std::time::Duration::from_secs(secs as u64)),
+    }
+}
+
 /// Go options this implementation does not support yet: set, they fail the
 /// call rather than leave the caller believing they took effect.
 ///
@@ -151,12 +166,14 @@ unsafe fn reject_unsupported(options: &NodeInitOptions) -> Result<(), String> {
             "node_acp_path: node ACP lives in the node's store",
         ),
         (
+            // Older callers can still pass empty C strings in these slots.
             non_empty(options.remote_dac_log_id).is_some()
                 || non_empty(options.remote_dac_grpc_address).is_some()
                 || non_empty(options.remote_dac_comet_rpc_address).is_some()
                 || non_empty(options.vera_chain_id).is_some()
-                || !options.vera_signer_key.is_null(),
-            REMOTE_DOCUMENT_ACP,
+                || !options.vera_signer_key.is_null()
+                || options.vera_signer_key_len != 0,
+            "remote document ACP options (remote_dac_ and vera_) must be unset",
         ),
     ];
     match unsupported.iter().find(|(set, _)| *set) {
@@ -182,11 +199,7 @@ unsafe fn document_acp(options: &NodeInitOptions) -> Result<defra_node::Document
     }
 }
 
-/// Go's remote document ACP runs against the Go chain, which this
-/// implementation has no client for: its document ACP beyond the local engine
-/// is native Vera, which these options do not configure.
-const REMOTE_DOCUMENT_ACP: &str =
-    "remote document ACP (document_acp_type \"remote\", the remote_dac_ and vera_ options)";
+const REMOTE_DOCUMENT_ACP: &str = "remote document ACP (use document_acp_type \"local\")";
 
 /// A key the caller passed as a buffer and its length, or `None` for none.
 ///

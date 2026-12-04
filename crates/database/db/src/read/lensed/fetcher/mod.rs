@@ -23,7 +23,7 @@ mod scan;
 pub mod stream;
 
 use bytes::Bytes;
-use rapidhash::RapidHashMap;
+use rapidhash::{RapidHashMap, RapidHashSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -418,6 +418,22 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
         Ok(provider.transaction_outbox(&view, txn.owed_staged()))
     }
 
+    async fn transaction_collection(
+        &self,
+        name: &str,
+    ) -> query::error::Result<Option<Arc<schema::CollectionVersion>>> {
+        let txn = self.shared_txn()?;
+        if let Some(pinned) = txn.pinned_collection(name) {
+            return Ok(Some(pinned.schema_for_queries()));
+        }
+        let systemstore = txn
+            .systemstore()
+            .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+        let collection =
+            crate::collection::loader::load_collection_from_systemstore(&systemstore, name).await?;
+        Ok(collection.map(|collection| collection.schema_for_queries()))
+    }
+
     async fn transaction_dac_policy(&self, id: &str) -> query::error::Result<Option<acp::Policy>> {
         use acp::ZanzibarStore;
         let txn = self.shared_txn()?;
@@ -459,6 +475,32 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
     ) -> query::error::Result<Vec<(Document, bool)>> {
         self.get_all_with_deleted_impl(collection_name, show_deleted)
             .await
+    }
+
+    async fn estimate_document_scan(
+        &self,
+        collection_name: &str,
+        show_deleted: bool,
+        cap: u64,
+    ) -> query::error::Result<Option<u64>> {
+        let (collection, datastore, _) = crate::collection::loader::get_collection_with_lazy_load(
+            &*self.shared_txn()?,
+            collection_name,
+        )
+        .await?;
+        collection
+            .count_documents_with_datastore(&datastore, show_deleted, cap)
+            .await
+            .map(Some)
+            .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)))
+    }
+
+    async fn is_collection_cid(&self, cid: &str) -> query::error::Result<Option<bool>> {
+        crate::read::versioned::VersionedFetcher::new(self.shared_txn()?)
+            .is_collection_cid(cid)
+            .await
+            .map(Some)
+            .map_err(|e| query::error::QueryError::execution(e.to_string()))
     }
 
     async fn stream_all_with_deleted(
@@ -593,7 +635,7 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
             query::error::QueryError::execution(format!("failed to create index manager: {}", e))
         })?;
 
-        let idx_name = crate::index::fulltext_index_name(field_name);
+        let idx_name = collection.fulltext_index_for_query(field_name)?;
         let ft_index = index_manager
             .get_index(&idx_name)
             .and_then(|idx| idx.as_fulltext())
@@ -626,8 +668,52 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
         self.get_by_index_scan_impl(collection_name, params).await
     }
 
+    async fn get_by_index_prefix_with_values(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        prefix_values: &[document::NormalValue],
+    ) -> query::error::Result<Option<Vec<query::fetcher::IndexScanEntry>>> {
+        let (collection, datastore, systemstore) =
+            crate::collection::loader::get_collection_with_lazy_load(
+                &*self.shared_txn()?,
+                collection_name,
+            )
+            .await?;
+        super::index_prefix::read_index_prefix(
+            &collection,
+            &datastore,
+            &systemstore,
+            &self.lens_store,
+            index_name,
+            prefix_values,
+        )
+        .await
+    }
+
     fn supports_index_queries(&self) -> bool {
         true
+    }
+
+    async fn index_prefix_entries(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        prefixes: &[Vec<document::NormalValue>],
+    ) -> query::error::Result<Option<Vec<Vec<query::fetcher::IndexEntryValues>>>> {
+        self.index_prefix_entries_impl(collection_name, index_name, prefixes)
+            .await
+    }
+
+    async fn index_entries_outside(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        known: &RapidHashSet<u64>,
+        limit: usize,
+    ) -> query::error::Result<Option<Vec<query::fetcher::IndexEntryValues>>> {
+        self.index_entries_outside_impl(collection_name, index_name, known, limit)
+            .await
     }
 
     async fn estimate_index_scan(
@@ -647,7 +733,7 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
         query_vector: &[f64],
         k: usize,
         effort: Option<usize>,
-    ) -> query::error::Result<Vec<u64>> {
+    ) -> query::error::Result<query::fetcher::VectorCandidates> {
         let (collection, datastore, _) = crate::collection::loader::get_collection_with_lazy_load(
             &*self.shared_txn()?,
             collection_name,
@@ -704,6 +790,9 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
             .await
             .map_err(|error| match error {
                 crate::error::Error::Query(error) => error,
+                crate::error::Error::HistoryPruned { doc_id, cid } => {
+                    query::error::QueryError::HistoryPruned { doc_id, cid }
+                }
                 error => query::error::QueryError::execution(error.to_string()),
             })
     }
@@ -733,6 +822,9 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
             .await
             .map_err(|error| match error {
                 crate::error::Error::Query(error) => error,
+                crate::error::Error::HistoryPruned { doc_id, cid } => {
+                    query::error::QueryError::HistoryPruned { doc_id, cid }
+                }
                 error => query::error::QueryError::execution(error.to_string()),
             })
     }
