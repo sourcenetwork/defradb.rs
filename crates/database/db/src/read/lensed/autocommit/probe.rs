@@ -3,7 +3,7 @@
 use rapidhash::RapidHashSet;
 use storage::corekv::Store;
 
-use crate::error::storage_query_error;
+use crate::error::index_read_query_error;
 use crate::index::IndexManager;
 use query::planner::index_selection::IndexScanParams;
 
@@ -63,7 +63,7 @@ where
             Err(e) => Err(e),
         };
         let _ = txn.discard();
-        let count = count.map_err(|e| storage_query_error(e, "index count error"))?;
+        let count = count.map_err(|e| index_read_query_error(e, Some("index count error")))?;
         Ok(count.map(|count| count as u64))
     }
 

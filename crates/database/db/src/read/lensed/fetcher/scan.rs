@@ -8,7 +8,7 @@ use storage::corekv::Store;
 use storage::index::IndexIterator;
 
 use crate::collection::loader::get_collection_with_lazy_load_query;
-use crate::error::{index_read_query_error, storage_query_error};
+use crate::error::index_read_query_error;
 use crate::index::IndexManager;
 use crate::read::seek::apply_cursor_seek_to_iterator;
 
@@ -43,7 +43,7 @@ where
                 &params.index_name,
             )
             .await
-            .map_err(|e| storage_query_error(e, "index count error"))?
+            .map_err(|e| index_read_query_error(e, None))?
         else {
             return Ok(None);
         };
@@ -54,7 +54,7 @@ where
             usize::try_from(cap).unwrap_or(usize::MAX),
         )
         .await
-        .map_err(|e| storage_query_error(e, "index count error"))?;
+        .map_err(|e| index_read_query_error(e, Some("index count error")))?;
         Ok(Some(count as u64))
     }
 
