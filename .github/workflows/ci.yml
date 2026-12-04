@@ -619,6 +619,11 @@ jobs:
           DEFRA_RUST_BINARY=/usr/bin/false DEFRA_VERA_BINARY=/usr/bin/false \
             cargo nextest run --cargo-profile super-dev -p integration-test --test vera -E 'test(/^create_gate::/)'
           cargo nextest run --cargo-profile super-dev -p defra-node --features embedded-vera,p2p --test embedded_vera_replication
+      # Ignored for its length: a node runs past its retained history for minutes.
+      - if: matrix.group == 'vera' && github.event_name == 'schedule'
+        run: |
+          cargo nextest run --cargo-profile super-dev -p vera-embedded --features node --lib --run-ignored only \
+            -E 'test(=host::pruned_tests::a_device_request_names_the_genesis_after_block_one_is_pruned)'
       - if: matrix.group == 'p2p'
         run: |
           cargo nextest run --cargo-profile super-dev -p defra-node --features p2p

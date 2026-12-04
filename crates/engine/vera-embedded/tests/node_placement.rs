@@ -23,6 +23,7 @@ fn config(directory: &Path) -> HostConfig {
             operator_keys: vec![ACCOUNT_KEY.to_string()],
             created: now(),
             policies: Vec::new(),
+            devices: Vec::new(),
         },
         device: vera_embedded::HostDevice::Alone,
         listen: "127.0.0.1:0".parse().expect("address"),

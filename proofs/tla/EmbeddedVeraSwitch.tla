@@ -5,12 +5,13 @@
 \* an account (vera-embedded HostedNode, crates/engine/vera-embedded/src/host.rs).
 \* Four callers reach that Vera node at once:
 \*   * a watch: the host waits to hear that another device took the active
-\*     role (HostedNode::demoted, HostedNode::contested). It reads the node
+\*     role (HostedNode::demoted, HostedNode::contested), or that the
+\*     active device moved (HostedNode::active_moved). It reads the node
 \*     for as long as it waits, possibly for ever;
 \*   * a call that reads the node until it ends by itself: a handover, a
-\*     resume, a takeover change (HostedNode::hand_over, resume,
-\*     takeover_change). Vera bounds each, though maybe past the stop's
-\*     deadline;
+\*     resume, a takeover change, an approval of a term change, the device
+\*     list (HostedNode::hand_over, resume, takeover_change, approve_term,
+\*     devices). Vera bounds each, though maybe past the stop's deadline;
 \*   * a switch: the host makes this device the active one, or a backup of
 \*     another (HostedNode::take_over, HostedNode::follow). Vera stops the
 \*     old node ("halts" it: it tells the node's thread to stop and waits
