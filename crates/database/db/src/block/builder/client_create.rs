@@ -231,7 +231,10 @@ impl ClientCreateSignatures {
 
     /// Return only signatures over the complete expected wave; reject extra,
     /// missing, altered or repeated blocks before releasing any signature.
-    pub fn respond(&mut self, wave: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, ClientCreateError> {
+    pub fn respond<B>(&mut self, wave: &[B]) -> Result<Vec<Vec<u8>>, ClientCreateError>
+    where
+        B: AsRef<[u8]>,
+    {
         self.waves
             .respond(wave)
             .ok_or(ClientCreateError::UnexpectedWave)

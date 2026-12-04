@@ -289,7 +289,10 @@ impl ClientUpdateSignatures {
     }
 
     /// Release only the complete expected wave, once.
-    pub fn respond(&mut self, wave: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, ClientUpdateError> {
+    pub fn respond<B>(&mut self, wave: &[B]) -> Result<Vec<Vec<u8>>, ClientUpdateError>
+    where
+        B: AsRef<[u8]>,
+    {
         self.waves
             .respond(wave)
             .ok_or(ClientUpdateError::UnexpectedWave)

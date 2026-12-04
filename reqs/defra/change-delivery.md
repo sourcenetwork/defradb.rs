@@ -4,6 +4,13 @@
 
 A node tells its clients what changed through event subscriptions and through journals read by cursor. The delivery contract each one keeps is in `docs/book/src/events/index.md`.
 
+# `defra.events.subscription.loss`: A subscription whose queue lost an update asks for a resync
+
+- **Parents:** ["defra.events"]
+- **Scope:** "crate test, not testo: a testo client cannot shrink a node's event buffer, so it cannot make the bus drop an update; the core stream and the HTTP SSE route are driven directly with a one-slot buffer"
+
+A subscription's bounded queue drops an update it cannot hold and counts the loss. The stream checks that counter before each update and once more when its queue ends: a loss recorded after the last message, just before the queue closed, still ends the stream with a resync notice rather than a plain complete, so the client reopens and reads the current state instead of trusting stale results. A queue that ends with no loss to report simply completes. The client sees this through the core's `DeliveryFrame::ResyncRequired`; over SSE the adapter ends the stream there and the client reopens it.
+
 # `defra.events.delivery`: The update journal's delivery guarantees
 
 - **Parents:** ["defra.events"]

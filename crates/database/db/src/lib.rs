@@ -69,6 +69,7 @@ pub mod receive_gate;
 pub(crate) mod remote_inputs;
 pub mod replication_filter;
 pub mod search;
+pub mod stream;
 pub mod txn;
 pub(crate) mod view;
 pub mod write;

@@ -753,7 +753,7 @@ jobs:
                 | test(=merge::gate_conformance_tests::the_acp_hook_matches_the_executed_gate_model)
                 | test(=merge::governance::deferred_conformance_tests::the_index_matches_the_executed_model))
               | binary_id(defra-http) & (
-                test(=client_signer_tests::admission_and_token_lifetime_match_the_model)
+                test(=client_signing::tests::admission_and_token_lifetime_match_the_model)
                 | test(=server::router_transform_tests::forwarding_filter_matches_executed_model))
               | binary_id(db::merge) & (
                 test(selected_document_transfers_match_executed_model)
