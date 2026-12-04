@@ -24,6 +24,13 @@ use crate::planner::{Doc, ExecInfo, PlanNode};
 /// before it falls back to scoring the whole collection.
 pub(crate) const MAX_VECTOR_CANDIDATES: usize = 4096;
 
+/// A scan inspects at most this many storage entries before yielding.
+///
+/// The limit is deliberately below the existing 128-row similarity slice: it
+/// covers filtered and deleted entries that never become result rows, while
+/// keeping the scheduler handoff amortized over a useful batch.
+pub(super) const ROWS_PER_SLICE: u32 = 64;
+
 /// ScanNode scans documents from a collection.
 ///
 /// This is the primary data source node in query plans.
@@ -91,6 +98,7 @@ pub struct ScanNode {
     docs: Vec<Doc>,
     /// Current position in docs
     position: usize,
+    scan_budget: workers::Budget,
     /// Streaming source, used when no docs were pre-provided.
     stream: Option<Box<dyn DocStream>>,
     /// Whether the node has been initialized
@@ -139,6 +147,7 @@ impl ScanNode {
             current_doc: Doc::default(),
             docs: Vec::new(),
             position: 0,
+            scan_budget: workers::Budget::new(ROWS_PER_SLICE),
             stream: None,
             initialized: false,
             fetcher: None,
@@ -553,7 +562,7 @@ impl PlanNode for ScanNode {
         if self.stream.is_some() {
             loop {
                 let pulled = match self.stream.as_mut() {
-                    Some(stream) => stream.next().await?,
+                    Some(stream) => stream.next_with_budget(&mut self.scan_budget).await?,
                     None => None,
                 };
                 let doc = match pulled {
@@ -632,6 +641,7 @@ impl PlanNode for ScanNode {
                 return Ok(false);
             }
 
+            self.scan_budget.spend(1).await;
             let doc = &self.docs[self.position];
             self.position += 1;
 
@@ -1067,6 +1077,29 @@ mod stream_tests {
                 assert!(node.next().await.unwrap());
             }
             assert_eq!(pulled.load(Ordering::SeqCst), 10);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_scan_yields_even_when_it_rejects_every_row() {
+        workers::block_on(async {
+            let pulled = Arc::new(AtomicUsize::new(0));
+            let rows = 2 * ROWS_PER_SLICE as usize;
+            let fetcher = Arc::new(CountingFetcher::with_docs(rows, pulled.clone()));
+            let mut node = ScanNode::new(collection_fixture(), mapping_fixture())
+                .with_fetcher(fetcher)
+                .with_filter(Filter::from_conditions(serde_json::Map::from_iter([(
+                    "name".into(),
+                    serde_json::json!({"_eq": "not present"}),
+                )])));
+            node.init().await.unwrap();
+
+            let mut next = std::pin::pin!(node.next());
+            assert!(futures::poll!(next.as_mut()).is_pending());
+            assert_eq!(pulled.load(Ordering::SeqCst), ROWS_PER_SLICE as usize - 1);
+            assert!(!next.await.unwrap());
+            assert_eq!(pulled.load(Ordering::SeqCst), rows);
         })
         .unwrap()
     }
