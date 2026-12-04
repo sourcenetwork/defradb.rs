@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-8c8bb8b8.js";
+            window.path_to_searchindex_js = "../searchindex-04626688.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-88eb4745.js"></script>
@@ -212,7 +212,7 @@ backup import and the store-upgrade re-key of legacy documents (below). Requirem
 <tr><td>Node-signed, explicit transaction</td><td>the mutation response, before commit</td><td>the commit keeps it</td><td><code>txn::signed_doc_id::a_node_signed_create_in_a_txn_commits_the_id_it_returned_{ed25519,secp256k1}</code></td></tr>
 <tr><td>Client-signed, embedded</td><td><code>graph.doc_id()</code>, before sending</td><td><code>TxnNode::execute_verified_create</code> commits <code>graph.doc_id()</code> or discards the transaction</td><td><code>signature::client_signed::*</code> (in-process)</td></tr>
 <tr><td>Client-signed, rust-http</td><td><code>graph.doc_id()</code>, before sending</td><td>the Rust client refuses an out-of-graph wave and a different <code>_docID</code></td><td><code>signature::client_signed::*</code> (rust-http)</td></tr>
-<tr><td>P2P merge</td><td>the creator’s response</td><td>the peer keeps a block only when it hashes to the CID it arrived under (<code>verify_block_cid</code> on a replicator push, gossip, block sync and CAR fetch; <code>verify_hash</code> on a bitswap fetch) and derives the ID from that CID</td><td><code>signature::doc_id_determinism::a_peer_shows_the_creators_doc_id</code>, <code>signature::peer::*</code></td></tr>
+<tr><td>P2P merge</td><td>the creator’s response</td><td>the peer keeps a block only when it hashes to the CID it arrived under (<code>verify_block_cid</code> on a replicator push, gossip, block sync and CAR fetch) and derives the ID from that CID</td><td><code>signature::doc_id_determinism::a_peer_shows_the_creators_doc_id</code>, <code>signature::peer::*</code></td></tr>
 <tr><td>Lens migration</td><td>unchanged</td><td>a migration rewrites field values, never the genesis, so the document is read under its ID</td><td><code>collection_version::migrations::query::with_doc_id::collection_migration_query_by_doc_id</code> (unsigned)</td></tr>
 <tr><td>Store-upgrade re-key</td><td>not kept for a legacy ID</td><td><code>resolve_legacy_identities</code> maps a legacy document to its genesis’s ID; a stored ID that differs becomes an alias</td><td>none: no legacy-store fixture</td></tr>
 <tr><td>Backup import</td><td>kept only when the same genesis is rebuilt</td><td>a new create under its genesis’s ID; a file ID that differs becomes an alias</td><td><code>backup::simple::import_alias::*</code></td></tr>

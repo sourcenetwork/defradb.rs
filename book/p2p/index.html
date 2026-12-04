@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-8c8bb8b8.js";
+            window.path_to_searchindex_js = "../searchindex-04626688.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-88eb4745.js"></script>
@@ -182,7 +182,9 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="replication"><a class="header" href="#replication">Replication</a></h1>
-<p>Documents replicate as blocks, over pinc. This
+<p>Documents replicate as blocks, over pinc. Go DefraDB nodes speak libp2p, so a Go node
+and a Rust node cannot connect and do not replicate with each other: a network is all
+Rust nodes or all Go nodes. This
 part covers the transports, the push/pull mechanisms, and the discovery and admission
 machinery around them.</p>
 <ul>

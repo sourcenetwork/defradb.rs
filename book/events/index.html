@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-8c8bb8b8.js";
+            window.path_to_searchindex_js = "../searchindex-04626688.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-88eb4745.js"></script>
@@ -285,6 +285,29 @@ wakes nobody (<code>Red_CounterNoWake</code>).</p>
 <tr><td>Resubscription</td><td>A new stream sees only what is published after it. Subscribe, then read the journal.</td><td><code>ChangeDelivery.tla</code> <code>Red_ReadBeforeSubscribe</code></td></tr>
 <tr><td>Gap detection</td><td>The stream ends, and the end wakes a reader that already drained what it had.</td><td><code>crates/foundation/events/tests/unit/channel_bus.rs</code> <code>overflow_wakes_reader_that_drained_before_loss_was_recorded</code>; <code>SseDelivery</code> <code>LossEndsStream</code></td></tr>
 <tr><td>Combination</td><td>Supported: on every result and on the end of the stream (subscribing again first), read the update journal from the cursor.</td><td><code>ChangeDelivery.tla</code> <code>MC_ChangeDelivery_Green_Closing.cfg</code></td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="skipping-a-clients-own-writes"><a class="header" href="#skipping-a-clients-own-writes">Skipping a client’s own writes</a></h3>
+<p>A client that both writes and subscribes can tag its requests with an origin of its
+own choosing: the <code>x-defradb-origin</code> header over HTTP (<code>HttpClient::with_origin</code> in
+the CLI’s client), <code>Node::with_origin</code> through the embedded API. The <code>Update</code> events a
+tagged request’s create, update or delete publishes carry that tag (<code>Update::origin</code>);
+an event merged from a peer, or made by an untagged request, carries none. A GraphQL
+subscription sent with the same header skips the events carrying its tag before it
+runs the subscription’s query, so it never spends a query on, or sends, a change its
+own client made, even one whose response has not reached the client yet. The tag is
+the client’s, not its identity’s: several client processes acting as one identity each
+pick their own tag and still see each other’s writes. It filters only the event
+stream: the update journal still holds every row, so the supported pattern above
+reads a client’s own updates back. Go has no such header and ignores it.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Question</th><th>Answer</th><th>Evidence</th></tr>
+</thead>
+<tbody>
+<tr><td>Which events are skipped</td><td>Exactly the events whose tag equals the subscription’s; a subscription or event without a tag skips nothing.</td><td><code>reqs/defra/change-delivery.md</code> <code>defra.events.origin.skip-own</code>; <code>tools/integration-test/tests/testo/subscription/with_origin.rs</code>; <code>SseDelivery</code> <code>origin_skips_only_own</code>; <code>SubscriptionOrigin.tla</code> <code>INV_NoQueryForOwn</code>, <code>INV_OthersDelivered</code></td></tr>
 </tbody>
 </table>
 </div>
