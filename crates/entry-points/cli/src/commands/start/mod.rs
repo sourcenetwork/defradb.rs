@@ -336,12 +336,18 @@ impl StartArgs {
                     )
                 })?;
                 let did = super::yubikey::owner_did(&config, slot)?;
-                tracing::info!("YubiKey node ACP owner DID: {did}");
+                tracing::debug!("YubiKey identity available as node ACP owner: {did}");
                 config.keyring.backend = crate::config::KeyringBackend::File;
                 (None, Some(did))
             } else {
                 (self.parse_user_identity()?, None)
             };
+
+        if user_identity.is_none() && config.acp.document_type.is_vera() {
+            return Err(Error::InvalidConfig(
+                "YubiKey identities can own node ACP, but Vera document ACP requires an inline secp256k1 --identity".into(),
+            ));
+        }
 
         // Set up Orbis remote signer if configured
         #[cfg(feature = "orbis")]

@@ -177,6 +177,14 @@ impl ClientArgs {
         let authorized_account =
             (!config.acp.remote_address.is_empty()).then(|| config.acp.remote_address.clone());
 
+        if yubikey_name.is_some()
+            && matches!(&self.command, ClientCommand::P2p(args) if args.requires_inline_identity())
+        {
+            return Err(Error::MissingInput(
+                "YubiKey identities cannot mint local P2P actor capabilities; pass --identity with a private key for this command".into(),
+            ));
+        }
+
         let auth_token = if let Some(name) = yubikey_name {
             Some(super::yubikey::auth_token(
                 &config,

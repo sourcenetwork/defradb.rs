@@ -297,6 +297,10 @@ jobs:
               cargo clippy -p defra-node --features embedded-vera,p2p --all-targets -- -D warnings
               cargo clippy -p cli --features embedded-vera --all-targets -- -D warnings
               cargo clippy -p cli --features model-trace --all-targets -- -D warnings
+          - group: optional-yubikey
+            commands: |
+              cargo clippy -p keyring@0.5.0 --features yubikey --all-targets -- -D warnings
+              cargo clippy -p cli --features yubikey --all-targets -- -D warnings
           - group: minimal
             commands: |
               cargo clippy -p defra-node --no-default-features --features native --all-targets -- -D warnings

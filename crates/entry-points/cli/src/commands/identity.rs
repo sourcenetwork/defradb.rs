@@ -30,7 +30,8 @@ pub enum IdentityCommand {
 /// Arguments for identity new command
 #[derive(Args, Debug)]
 pub struct IdentityNewArgs {
-    /// Key type to generate (secp256k1, ed25519, or secp256r1)
+    /// Key type to generate (secp256k1, ed25519, or secp256r1).
+    /// File, system, and systemd-creds default to secp256k1; YubiKey accepts only secp256r1.
     #[arg(long = "type")]
     pub key_type: Option<String>,
 

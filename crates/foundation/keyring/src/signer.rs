@@ -109,13 +109,20 @@ impl KeyHandle {
     /// Returns an error if the key doesn't exist or has incorrect length
     /// for the specified key type.
     pub fn verify_key(&self) -> Result<()> {
-        let key_bytes = self.keyring.get_private_key(self.key_name.as_str())?;
-        let expected_len = self.key_type.expected_length();
-        if key_bytes.len() != expected_len {
+        let (key_bytes, expected_lengths): (Zeroizing<Vec<u8>>, &'static [usize]) =
+            match self.keyring.get_private_key(self.key_name.as_str()) {
+                Ok(key_bytes) => (key_bytes, private_key_lengths(self.key_type)),
+                Err(Error::YubiKeyPrivateOperation) if self.key_type == KeyType::Secp256r1 => {
+                    let key_bytes = self.keyring.public_key(self.key_name.as_str())?;
+                    (key_bytes, &[33, 65])
+                }
+                Err(error) => return Err(error),
+            };
+        if !expected_lengths.contains(&key_bytes.len()) {
             return Err(Error::Decryption(format!(
-                "invalid key length for {:?}: expected {} bytes, got {}",
+                "invalid key length for {:?}: expected one of {:?} bytes, got {}",
                 self.key_type,
-                expected_len,
+                expected_lengths,
                 key_bytes.len()
             )));
         }
@@ -149,6 +156,18 @@ impl KeyHandle {
     /// to ensure the key material is securely cleared on drop.
     pub fn get_key_bytes(&self) -> Result<Zeroizing<Vec<u8>>> {
         self.keyring.get_private_key(self.key_name.as_str())
+    }
+}
+
+fn private_key_lengths(key_type: KeyType) -> &'static [usize] {
+    const SECP256K1: &[usize] = &[32];
+    const SECP256R1: &[usize] = &[32];
+    const ED25519: &[usize] = &[64];
+
+    match key_type {
+        KeyType::Secp256k1 => SECP256K1,
+        KeyType::Secp256r1 => SECP256R1,
+        KeyType::Ed25519 => ED25519,
     }
 }
 

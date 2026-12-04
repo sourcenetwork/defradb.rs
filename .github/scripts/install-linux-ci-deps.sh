@@ -9,6 +9,7 @@ sudo apt-get install -y --no-install-recommends \
   cmake \
   libclang-dev \
   libdbus-1-dev \
+  libpcsclite-dev \
   libssl-dev \
   pkg-config \
   protobuf-compiler

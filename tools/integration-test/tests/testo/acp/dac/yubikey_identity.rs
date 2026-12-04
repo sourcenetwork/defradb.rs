@@ -7,7 +7,11 @@ use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
 
-const CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp];
+const CLIENTS: &[ClientType] = &[
+    ClientType::InProcess,
+    ClientType::RustHttp,
+    ClientType::GoHttp,
+];
 
 const POLICY: &str = r#"
 name: test

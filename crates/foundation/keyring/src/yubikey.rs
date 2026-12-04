@@ -112,6 +112,12 @@ impl Keyring for YubiKeyKeyring {
         }
         let mut device = self.connect()?;
         read_public_key(&mut device, slot, name)?;
+        let pin_retries = device.get_pin_retries().map_err(device_error)?;
+        if pin_retries < 2 {
+            return Err(Error::YubiKey(format!(
+                "refusing to verify the PIN with {pin_retries} retry remaining"
+            )));
+        }
         device.verify_pin(pin.as_bytes()).map_err(device_error)?;
         let signature = piv::sign_data(
             &mut device,
