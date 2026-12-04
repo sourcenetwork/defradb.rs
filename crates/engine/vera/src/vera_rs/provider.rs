@@ -131,8 +131,10 @@ impl VeraRsProvider {
         // A bad key is reported before either client is built.
         trusted_key(trusted_consensus_key)?;
         let acp = NetworkHeaders {
-            inner: HttpWsTransport::new(&rpc_url, &derive_ws_url(&rpc_url))
-                .map_err(|e| ProviderError::Config(format!("light client: {e}")))?,
+            inner: Arc::new(
+                HttpWsTransport::new(&rpc_url, &derive_ws_url(&rpc_url))
+                    .map_err(|e| ProviderError::Config(format!("light client: {e}")))?,
+            ),
             timeout: tuning.request_timeout,
             edge: edge.clone(),
         };
@@ -165,8 +167,10 @@ impl VeraRsProvider {
     ) -> crate::Result<Self> {
         trusted_key(trusted_consensus_key)?;
         let acp = NetworkHeaders {
-            inner: HttpWsTransport::new(&rpc_url, &derive_ws_url(&rpc_url))
-                .map_err(|e| ProviderError::Config(format!("light client: {e}")))?,
+            inner: Arc::new(
+                HttpWsTransport::new(&rpc_url, &derive_ws_url(&rpc_url))
+                    .map_err(|e| ProviderError::Config(format!("light client: {e}")))?,
+            ),
             timeout: tuning.request_timeout,
             edge: edge.clone(),
         };

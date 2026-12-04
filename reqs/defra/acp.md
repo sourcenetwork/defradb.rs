@@ -283,4 +283,7 @@ An identity token whose JWT header algorithm is `BLS_AUG_V1` and whose `key_type
 
 # `defra.acp.vera_header_catchup`: A network subscription catches up to an already finalized revocation
 
-When opening or reopening a Vera header subscription, a networked DefraDB node reads the newest finalized head after the subscription is accepted. It can verify that head and stop using decisions from the prior root without waiting for another block. The fetched head goes through the same certificate and freshness checks as streamed headers. A failed head lookup leaves the subscription usable, and queued headers are delivered even when the fetched head has the same or a higher height.
+- **Parents:** ["defra.acp"]
+- **Scenarios:** ["acp::dac::vera_revocation_visibility::revocation_is_visible_on_a_subscription_opened_after_finalization"]
+
+After a reconnect or restart, a revocation finalized before a networked DefraDB node opens its Vera header subscription is enforced without waiting for another block. The fetched head goes through the same certificate and freshness checks as streamed headers. A failed head lookup leaves the subscription usable, and headers that finalize after it opens are still delivered.

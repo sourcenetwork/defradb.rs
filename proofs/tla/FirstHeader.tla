@@ -16,7 +16,10 @@
 \* those ten seconds. A network reconnect can miss a revocation in the
 \* same way: the revoking block already finalized before the new subscription.
 \*
-\* Both transports start the stream with the newest finalized header.
+\* Both transports start the stream with the newest finalized header when the
+\* head read succeeds and that header is fresh. Otherwise the stream starts
+\* without a fetched head and remains usable; the unit tests in
+\* header_catchup.rs cover a failed lookup and the subscription-first order.
 \* See EmbeddedTransport::subscribe_headers in
 \* crates/engine/vera-embedded/src/acp.rs and NetworkHeaders::subscribe_headers
 \* in crates/engine/vera/src/vera_rs/header_catchup.rs. Both call finalized
