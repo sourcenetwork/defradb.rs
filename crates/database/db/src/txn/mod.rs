@@ -355,6 +355,13 @@ where
             .peek(|map| map.get(name).cloned())
     }
 
+    /// The database's cached current handle for `version_id`, if it has one.
+    pub(crate) fn shared_collection_by_version_id(&self, version_id: &str) -> Option<Collection> {
+        self.shared_collections
+            .as_ref()?
+            .peek(|map| map.by_version(version_id).cloned())
+    }
+
     /// Create a new explicit DbTxn.
     pub fn new_explicit(txn: BasicTxn) -> Self {
         Self::with_codes(txn, true, Arc::default())
