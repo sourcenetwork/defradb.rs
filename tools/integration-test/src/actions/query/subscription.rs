@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use events::{EventName, Message};
+use events::EventName;
 use query::subscription::{
     open_failure, response_has_data, subscription_accepts_doc_id, subscription_accepts_origin,
     subscription_doc_ids, subscription_to_scoped_query, validate_subscription, OpenFailure,
@@ -65,7 +65,7 @@ pub struct OpenSubscription {
 /// Where an open subscription's responses come from.
 enum Source {
     /// The in-process node's update events, each answered here.
-    Node(async_channel::Receiver<Message>),
+    Node(events::SubscriptionReceiver),
     /// The `next` events of the node's SSE stream, read on the network edge
     /// until the stream ends or `reader` is aborted.
     Http {
@@ -297,7 +297,7 @@ impl SubscriptionRequest {
         &self,
         state: &State,
         open: &OpenSubscription,
-        events: &async_channel::Receiver<Message>,
+        events: &events::SubscriptionReceiver,
     ) -> Result<Vec<Value>, Failure> {
         let node = state.node_on(&open.node)?;
         let doc_ids = subscription_doc_ids(&open.query, open.variables.as_ref(), None);
@@ -306,7 +306,7 @@ impl SubscriptionRequest {
             .expected
             .is_none_or(|expected| delivered.len() < expected)
         {
-            let Ok(Ok(message)) = state.block_on(workers::timeout(open.wait(), events.recv()))
+            let Ok(Some(message)) = state.block_on(workers::timeout(open.wait(), events.recv()))
             else {
                 break;
             };

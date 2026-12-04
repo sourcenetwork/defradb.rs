@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use cli::commands::client::http_client::HttpClient;
 use defra_node::{HttpConfig, Node};
-use events::{EventName, Message, MessageData};
+use events::{EventName, MessageData};
 use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 use regolith::sync::Atom;
 use tempfile::TempDir;
@@ -761,12 +761,12 @@ struct EventLog {
 
 /// A node's recorded events.
 pub struct Events {
-    receiver: async_channel::Receiver<Message>,
+    receiver: events::SubscriptionReceiver,
     log: Atom<EventLog>,
 }
 
 impl Events {
-    fn new(receiver: async_channel::Receiver<Message>) -> Self {
+    fn new(receiver: events::SubscriptionReceiver) -> Self {
         Self {
             receiver,
             log: Atom::new(EventLog::default()),
@@ -785,8 +785,8 @@ impl Events {
     /// Receive one event within `deadline` and record it.
     async fn receive(&self, deadline: Duration) -> Result<(), String> {
         let message = match workers::timeout(deadline, self.receiver.recv()).await {
-            Ok(Ok(message)) => message,
-            Ok(Err(_)) => return Err("the node's event stream closed".into()),
+            Ok(Some(message)) => message,
+            Ok(None) => return Err("the node's event stream closed".into()),
             Err(_) => return Err(format!("no event within {deadline:?}")),
         };
         match message.data {

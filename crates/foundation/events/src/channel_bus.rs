@@ -1,7 +1,8 @@
 //! Channel-based event bus implementation.
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use async_channel::{Sender, TrySendError};
 use kovan::Atom;
@@ -10,14 +11,16 @@ use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 use crate::bus::Bus;
 use crate::document_changes::{ChangePublisher, DocumentChangeSubscription};
 use crate::event::{EventName, Message};
-use crate::subscription::Subscription;
+use crate::subscription::{Subscription, SubscriptionReceiver};
 
 /// Configuration for the channel-based event bus.
 #[derive(Debug, Clone)]
 pub struct ChannelBusConfig {
-    /// Buffer size for raw event channels, and the maximum number of distinct
-    /// pending documents for current-state observers.
-    /// When the buffer is full, new messages are dropped with a warning.
+    /// The most messages one raw subscriber may hold unread, and the maximum
+    /// number of distinct pending documents for current-state observers.
+    /// A raw subscriber allocates for the messages it queues, never for this
+    /// bound. When the bound is reached, new messages are dropped with a
+    /// warning.
     /// Default: 4096
     pub event_buffer_size: usize,
     /// Whether to send a resync signal when messages are dropped due to buffer overflow.
@@ -48,24 +51,71 @@ impl ChannelBusConfig {
     }
 }
 
-/// Subscriber entry with channel and event filter.
+/// Why a subscriber did not take a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NotTaken {
+    /// Below no bound: the subscriber's queue is at `event_buffer_size`.
+    Full,
+    /// The subscriber's channel closed.
+    Closed,
+}
+
+/// Subscriber entry with a lazily allocated queue and event filter.
 #[derive(Clone)]
 struct Subscriber {
-    /// Sender channel for messages.
-    sender: Sender<Message>,
+    /// Messages accepted for this subscriber and not yet taken. A message is
+    /// accepted only while this is below the bus's buffer size, so the bound
+    /// is the same as a bounded channel's, but only the queued messages hold
+    /// memory.
+    queue: Sender<Message>,
+    queued: Arc<AtomicUsize>,
     /// Events this subscriber is interested in.
     events: Vec<EventName>,
     /// Shared count of messages dropped due to buffer overflow.
     /// Used to signal clients that they may need to resync.
-    dropped_count: std::sync::Arc<AtomicU64>,
+    dropped_count: Arc<AtomicU64>,
     close_on_overflow: bool,
 }
 
 impl Subscriber {
+    /// Accept `msg` if the subscriber is below its bound.
+    ///
+    /// The count is claimed before the message is queued, as a bounded
+    /// channel claims its slot before writing it, so two publishers racing at
+    /// the bound drop the same message a bounded channel would.
+    fn try_send(&self, msg: Message, capacity: usize) -> Result<(), NotTaken> {
+        // A receiver dropped while its queue is full never releases a slot,
+        // so the bound alone would report `Full` forever and keep it
+        // registered.
+        if self.queue.is_closed() {
+            return Err(NotTaken::Closed);
+        }
+        if self
+            .queued
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |queued| {
+                (queued < capacity).then_some(queued + 1)
+            })
+            .is_err()
+        {
+            return Err(NotTaken::Full);
+        }
+        if let Err(TrySendError::Closed(_)) = self.queue.try_send(msg) {
+            // The receiver is gone: the slot reserved above will never be
+            // released by a take.
+            let _ = self
+                .queued
+                .try_update(Ordering::AcqRel, Ordering::Relaxed, |queued| {
+                    queued.checked_sub(1)
+                });
+            return Err(NotTaken::Closed);
+        }
+        Ok(())
+    }
+
     fn record_overflow(&self) -> u64 {
         let previous = self.dropped_count.fetch_add(1, Ordering::Relaxed);
         if self.close_on_overflow {
-            self.sender.close();
+            self.queue.close();
         }
         previous
     }
@@ -73,9 +123,10 @@ impl Subscriber {
 
 /// Channel-based event bus using runtime-neutral async channels.
 ///
-/// This implementation uses bounded channels per subscriber.
+/// Each subscriber has a buffer bounded by [`ChannelBusConfig::event_buffer_size`].
 /// Messages are fan-out to all matching subscribers.
-/// When a subscriber's buffer is full, messages are dropped (non-blocking).
+/// When a subscriber's buffer is at its bound, messages are dropped
+/// (non-blocking).
 pub struct ChannelBus {
     /// Counter for generating unique subscription IDs.
     next_id: AtomicU64,
@@ -171,7 +222,7 @@ impl Bus for ChannelBus {
         self.subscribers.rcu(|old| {
             let mut m = old.clone();
             if let Some(subscriber) = m.remove(&sub_id) {
-                subscriber.sender.close();
+                subscriber.queue.close();
             }
             m
         });
@@ -186,7 +237,7 @@ impl Bus for ChannelBus {
         // before dropping the maps that held them.
         let old_subscribers = self.subscribers.swap(RapidHashMap::new());
         for subscriber in old_subscribers.values() {
-            subscriber.sender.close();
+            subscriber.queue.close();
         }
         let old_observers = self.document_observers.swap(RapidHashMap::new());
         for observer in old_observers.values() {
@@ -291,10 +342,9 @@ impl ChannelBus {
                 continue;
             }
 
-            // Try to send (non-blocking) - use try_send to avoid blocking
-            match subscriber.sender.try_send(msg.clone()) {
+            match subscriber.try_send(msg.clone(), self.config.event_buffer_size) {
                 Ok(()) => delivered += 1,
-                Err(TrySendError::Full(_)) => {
+                Err(NotTaken::Full) => {
                     // Buffer full - track dropped count for resync signaling
                     let prev_dropped = subscriber.record_overflow();
                     tracing::warn!(
@@ -305,7 +355,7 @@ impl ChannelBus {
                     );
                     buffer_full += 1;
                 }
-                Err(TrySendError::Closed(_)) => {
+                Err(NotTaken::Closed) => {
                     // Subscriber channel closed, mark for cleanup
                     tracing::debug!(
                         sub_id = *id,
@@ -359,13 +409,18 @@ impl ChannelBus {
         }
 
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = async_channel::bounded(self.config.event_buffer_size);
+        // Unbounded on the queue and bounded by the subscriber's own count:
+        // the bound is `config.event_buffer_size`, but an idle subscriber
+        // holds no slots at all.
+        let (tx, rx) = async_channel::unbounded();
 
         // Create shared dropped counter for both Subscriber and Subscription
-        let dropped_count = std::sync::Arc::new(AtomicU64::new(0));
+        let dropped_count = Arc::new(AtomicU64::new(0));
+        let queued = Arc::new(AtomicUsize::new(0));
 
         let subscriber = Subscriber {
-            sender: tx,
+            queue: tx,
+            queued: queued.clone(),
             events: events.to_vec(),
             dropped_count: dropped_count.clone(),
             close_on_overflow,
@@ -396,7 +451,7 @@ impl ChannelBus {
             "New subscription"
         );
 
-        Subscription::with_dropped_counter(id, rx, dropped_count)
+        Subscription::with_dropped_counter(id, SubscriptionReceiver::new(rx, queued), dropped_count)
     }
 }
 

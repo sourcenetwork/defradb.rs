@@ -50,4 +50,6 @@ pub use event::{
     SEArtifactReceivedData, TopicPeerEventData, UniqueIndexConflictData, Update,
 };
 pub use noop_bus::NoOpBus;
+#[cfg(feature = "channel")]
+pub use subscription::SubscriptionReceiver;
 pub use subscription::{Subscription, TryRecvError};
