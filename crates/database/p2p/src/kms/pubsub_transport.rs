@@ -603,6 +603,7 @@ mod tests {
     }
 
     #[test]
+    #[mantra_macros::req_test("defra.encryption.peer.hybrid_key_envelope.legacy_topic")]
     fn legacy_request_gets_only_a_correlated_refusal() {
         workers::block_on(async {
             let transport = RacyTransport::new(0);

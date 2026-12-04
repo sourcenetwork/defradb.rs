@@ -526,9 +526,27 @@ With node ACP enabled, a backup export is checked for the `read-document` node p
 
 # `defra.encryption.peer.hybrid_key_envelope`: Peer key replies require X25519 and ML-KEM-768
 
+# `defra.encryption.peer.hybrid_key_envelope.fetch`: A granted peer obtains a hybrid key reply
+
+- **Parents:** ["defra.encryption.peer.hybrid_key_envelope"]
 - **Scenarios:** ["encryption::peer_node_identity_grant::a_granted_peer_obtains_the_key"]
 
 A Rust node requests document keys on the versioned encryption topic with fresh
 X25519 and ML-KEM-768 public keys for the request. An authorized reply contains
-versioned envelopes that open only with both private keys. A request on the
-previous topic gets the error `ML-KEM-768 key required` and no key blocks.
+versioned envelopes that the granted peer opens to read the document.
+
+# `defra.encryption.peer.hybrid_key_envelope.legacy_topic`: A request on the previous topic is refused
+
+- **Parents:** ["defra.encryption.peer.hybrid_key_envelope"]
+
+A request published on the previous `encryption` topic receives the error
+`ML-KEM-768 key required` and an empty response.
+
+# `defra.encryption.peer.hybrid_key_envelope.both_keys`: A hybrid envelope needs both private keys
+
+- **Parents:** ["defra.encryption.peer.hybrid_key_envelope"]
+
+A version 1 envelope opens only with the requester's X25519 and ML-KEM-768
+private keys, the responder public key, the original ML-KEM ciphertext and the
+request context. A missing private key, a changed ciphertext, a truncated
+envelope or a different version is refused.

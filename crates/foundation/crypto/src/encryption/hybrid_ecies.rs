@@ -172,10 +172,11 @@ mod tests {
     use super::*;
 
     #[test]
+    #[mantra_macros::req_test("defra.encryption.peer.hybrid_key_envelope.both_keys")]
     fn key_derivation_requires_both_secrets_with_the_same_public_transcript() {
-        let private = crate::generate_x25519().unwrap();
-        let other_private = crate::generate_x25519().unwrap();
-        let public = PublicKey::from(&crate::generate_x25519().unwrap());
+        let private = StaticSecret::from([5; 32]);
+        let other_private = StaticSecret::from([6; 32]);
+        let public = PublicKey::from([7; 32]);
         let recipient = [3; PUBLIC_KEY_SIZE];
         let ciphertext = [4; KEM_CIPHERTEXT_SIZE];
         let derive = |private: &StaticSecret, kem_secret: &[u8; 32]| {
@@ -194,6 +195,16 @@ mod tests {
         let keys = derive(&private, &[1; 32]);
         let wrong_kem = derive(&private, &[2; 32]);
         let wrong_x25519 = derive(&other_private, &[1; 32]);
+        assert_eq!(
+            keys.as_slice(),
+            &[
+                0x1e, 0x9b, 0x0f, 0xb8, 0xd9, 0xc2, 0x05, 0xcc, 0x67, 0x1f, 0x92, 0xff, 0x42, 0xbc,
+                0x13, 0xd3, 0xc7, 0x06, 0xd4, 0x73, 0xd6, 0x48, 0x1b, 0xc6, 0xff, 0xb0, 0xbe, 0xc0,
+                0xb4, 0x1e, 0x7f, 0x19, 0x0e, 0x8a, 0x76, 0xae, 0xe7, 0x39, 0x91, 0xe4, 0x2e, 0x57,
+                0x20, 0xf7, 0xe5, 0x84, 0xf4, 0x86, 0x6f, 0x27, 0x43, 0xd8, 0xb0, 0x30, 0xf3, 0xcf,
+                0x56, 0x49, 0x61, 0x91, 0x68, 0xf2, 0x26, 0xa4,
+            ]
+        );
         for wrong in [wrong_kem, wrong_x25519] {
             assert!(keys[..AES_KEY_SIZE] != wrong[..AES_KEY_SIZE]);
             assert!(keys[AES_KEY_SIZE..] != wrong[AES_KEY_SIZE..]);
@@ -201,6 +212,7 @@ mod tests {
     }
 
     #[test]
+    #[mantra_macros::req_test("defra.encryption.peer.hybrid_key_envelope.both_keys")]
     fn both_private_keys_and_the_original_ciphertext_are_required() {
         let classical = crate::generate_x25519().unwrap();
         let mut requester = RequestKey::generate(classical.clone());

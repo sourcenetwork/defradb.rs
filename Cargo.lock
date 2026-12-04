@@ -2774,6 +2774,7 @@ dependencies = [
  "hkdf",
  "hmac 0.12.1",
  "k256 0.14.0",
+ "mantra-macros",
  "ml-kem",
  "multibase",
  "multihash-codetable",
