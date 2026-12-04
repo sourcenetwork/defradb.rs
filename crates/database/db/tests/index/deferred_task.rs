@@ -65,6 +65,22 @@ pub(crate) fn timeless_pool() -> workers::Pool {
     workers::Pool::start(storage::with_worker_io(config)).unwrap()
 }
 
+pub(crate) async fn start_owed_work_on_stopped_clock(
+    db: &Arc<DB<RegolithStore>>,
+) -> db::Background {
+    let pool = db.pool().unwrap();
+    let db = Arc::clone(db);
+    // start_owed_work stays on its caller's worker. Submit explicitly so the
+    // drain uses the stopped clock while the test can still wait on real timers.
+    pool.submit(workers::Target::Worker(0), move || async move {
+        db.start_owed_work()
+    })
+    .await
+    .unwrap()
+    .await
+    .unwrap()
+}
+
 async fn pause() {
     workers::sleep(Duration::from_millis(20)).unwrap().await;
 }
