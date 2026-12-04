@@ -227,3 +227,56 @@ single worker. Set exactly one of `sign` and `sign_async`:
 It typechecks [swift-import-smoke.swift](swift-import-smoke.swift)
 against the generated `target/apple-ffi/include` module and fails if the
 header regresses to `Option_DefraRemoteSignCallback`.
+
+## Post-link iOS app size
+
+Run the probe on macOS with full Xcode and its iOS SDK selected. Build the
+default FFI configuration, then measure the device slice. The packaging step
+needs a simulator slice too, so this example builds only the arm64 simulator
+slice alongside the arm64 device slice.
+
+```bash
+FEATURES=p2p,native NO_DEFAULT_FEATURES=1 APPLE_DEPLOYMENT_TARGET=15.0 \
+  SIM_TARGETS=aarch64-apple-ios-sim tools/apple/build-ffi.sh
+APPLE_DEPLOYMENT_TARGET=15.0 tools/apple/measure-app-size.sh
+```
+
+Pass the path to a packaged `DefraFFI.xcframework` as the first argument to
+measure it directly. Set `APPLE_DEPLOYMENT_TARGET` to match the package if it
+was built for a different minimum iOS version. See [issue #1340](https://github.com/sourcenetwork/defradb.rs/issues/1340).
+
+The probe builds the same minimal SwiftUI app with `swiftc -O` for arm64
+iOS. In the Defra variant, the button opens a node, adds a collection, runs a
+GraphQL query, and closes the node. The baseline button has an empty action.
+Each variant is compiled once and linked twice. One link passes
+`-dead_strip` to ld64 and the other uses the linker default with no dead
+stripping. The Defra links use normal static archive extraction.
+
+Sizes are logical bytes of the app executable and its identical Info.plist
+in each bundle. The harness performs no separate symbol strip, distribution
+signing, IPA compression, or App Store processing. The **dead-strip delta**
+is the Defra bundle size minus the baseline bundle size in that row. It is
+the cost of the API paths this probe links. A consumer that calls more API
+entry points can retain additional code. The script also reports how many
+bytes dead stripping saves in the Defra bundle.
+
+Keep the printed archive SHA-256, target, Xcode, SDK, Swift version, and
+table alongside the DefraDB revision and Rust build features when sharing
+a measurement.
+
+### Baseline for #1340
+
+Two runs against the same device archive produced identical byte counts.
+The archive was built at revision `c4f312c3e1a40a57e5207cec9e686c94c63bafb7`
+with Rust 1.100.0, the `release` profile, `p2p,native`, and default features
+disabled. The probe targeted arm64 iOS 15.0 with Xcode 27.2 (27B52),
+the iOS 27.2 SDK, and Swift 6.4.2. The 407,511,224-byte device archive had
+SHA-256 `e6fe8802ac4d9f7fb89872d1dc0c4b8f65e491963fd6562a73457d477a238e3d`.
+
+| Link mode | Baseline app (bytes) | Defra app (bytes) | Defra delta (bytes) |
+| --- | ---: | ---: | ---: |
+| Without dead stripping | 84,392 | 66,359,864 | +66,275,472 |
+| With `-dead_strip` | 78,680 | 52,883,960 | +52,805,280 |
+
+Dead stripping saved 13,475,904 bytes in the Defra app. The post-link
+size increase with dead stripping was **50.36 MiB**.
