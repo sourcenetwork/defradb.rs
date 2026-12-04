@@ -25,7 +25,7 @@ tempfile = "3"
 # Pure Rust: keeps OpenSSL out of every cli graph. See crates/foundation/keyring/src/jwe.rs.
 aes-gcm.workspace = true
 aes-kw = { version = "0.3", default-features = false, features = ["zeroize"] }
-pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 sha2.workspace = true
 rand.workspace = true
 serde_json.workspace = true
@@ -52,7 +52,7 @@ sha2 = { workspace = true, features = ["asm"] }
 [dev-dependencies]
 # Asserts our tokens are readable by the josekit/Go-jwx format. Dev-only, so
 # OpenSSL stays out of every shipped cli graph.
-josekit = "0.10"
+josekit = "0.11"
 serial_test = "4.0"
 
 [lints]
