@@ -185,10 +185,17 @@ impl NacAdapter {
 
 #[async_trait]
 impl query::NacChecker for NacAdapter {
-    async fn check_permission(&self, identity: &Did, permission: NodePermission) -> bool {
-        NodeAcpOperations::check_permission(self, identity, permission)
-            .await
-            .unwrap_or(false)
+    async fn decide(
+        &self,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> acp::nac::NodeDecision {
+        match NodeAcpOperations::check_permissions(self, identity, permissions).await {
+            PermissionCheck::Granted => acp::nac::NodeDecision::Granted,
+            PermissionCheck::Denied(permission) | PermissionCheck::Failed(permission, _) => {
+                acp::nac::NodeDecision::Refused(permission)
+            }
+        }
     }
 }
 

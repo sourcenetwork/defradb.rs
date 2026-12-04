@@ -242,33 +242,33 @@ where
             .map_err(query::error::QueryError::from)
     }
 
-    async fn check_verified_node_permission(
+    async fn check_verified_node_permissions(
         &self,
         identity: &identity::Did,
-        permission: acp::nac::NodePermission,
-    ) -> query::error::Result<Option<bool>> {
+        permissions: &[acp::nac::NodePermission],
+    ) -> query::error::Result<Option<acp::nac::NodeDecision>> {
         let Some(nac) = self.db.nac_manager() else {
-            return Ok(Some(true));
+            return Ok(Some(acp::nac::NodeDecision::Granted));
         };
         let txn = &*self.shared_txn()?;
         let view = txn
             .acpstore()
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
         let bound = nac
-            .check_bound_permission_in_txn(view, identity, permission, false)
+            .decide_bound_in_txn(view, identity, permissions, false)
             .await
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
         if bound.is_none() && !nac.is_enabled().await {
-            return Ok(Some(true));
+            return Ok(Some(acp::nac::NodeDecision::Granted));
         }
         Ok(bound)
     }
 
-    async fn check_node_permission(
+    async fn check_node_permissions(
         &self,
         identity: &identity::Did,
-        permission: acp::nac::NodePermission,
-    ) -> query::error::Result<Option<bool>> {
+        permissions: &[acp::nac::NodePermission],
+    ) -> query::error::Result<Option<acp::nac::NodeDecision>> {
         let Some(nac) = self.db.nac_manager() else {
             return Ok(None);
         };
@@ -276,18 +276,18 @@ where
         let view = txn
             .acpstore()
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-        nac.check_permission_in_txn(view, identity, permission)
+        nac.decide_in_txn(view, identity, permissions)
             .await
             .map(Some)
             .map_err(|error| query::error::QueryError::execution(error.to_string()))
     }
 
-    async fn check_bound_node_permission(
+    async fn check_bound_node_permissions(
         &self,
         identity: &identity::Did,
-        permission: acp::nac::NodePermission,
+        permissions: &[acp::nac::NodePermission],
         require_active: bool,
-    ) -> query::error::Result<Option<bool>> {
+    ) -> query::error::Result<Option<acp::nac::NodeDecision>> {
         let Some(nac) = self.db.nac_manager() else {
             return Ok(None);
         };
@@ -295,7 +295,7 @@ where
         let view = txn
             .acpstore()
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-        nac.check_bound_permission_in_txn(view, identity, permission, require_active)
+        nac.decide_bound_in_txn(view, identity, permissions, require_active)
             .await
             .map_err(|error| query::error::QueryError::execution(error.to_string()))
     }
@@ -402,9 +402,9 @@ where
             return Ok(false);
         }
         Ok(self
-            .check_node_permission(identity, acp::nac::NodePermission::DacBypass)
+            .check_node_permissions(identity, &[acp::nac::NodePermission::DacBypass])
             .await?
-            .unwrap_or(false))
+            .is_some_and(acp::nac::NodeDecision::is_granted))
     }
 
     async fn transaction_acp(

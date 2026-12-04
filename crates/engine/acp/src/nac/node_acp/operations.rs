@@ -97,16 +97,12 @@ where
         identity: &Did,
         permission: NodePermission,
     ) -> Result<bool> {
-        let status = *self.status.load();
-
-        // If NAC is not enabled, allow all operations
-        if status != NacStatus::Enabled {
+        if *self.status.load() != NacStatus::Enabled {
             return Ok(true);
         }
-
-        // Use the engine to check permission
-        let engine = self.engine.snapshot();
-        let has_permission = engine
+        let granted = self
+            .engine
+            .snapshot()
             .check(
                 NODE_POLICY_ID,
                 NODE_RESOURCE_NAME,
@@ -115,26 +111,43 @@ where
                 identity,
             )
             .await?;
+        audit(identity, permission, granted);
+        Ok(granted)
+    }
 
-        if has_permission {
-            tracing::debug!(
-                target: "nac::audit",
-                event = "permission_granted",
-                identity = %identity,
-                permission = %permission,
-                "NAC permission granted"
-            );
-        } else {
-            tracing::info!(
-                target: "nac::audit",
-                event = "permission_denied",
-                identity = %identity,
-                permission = %permission,
-                "NAC permission denied"
-            );
+    /// Check `permissions` in order, in one evaluation, up to and including
+    /// the first the identity does not hold or whose check fails: one
+    /// outcome per permission checked. NAC that is not enabled grants them
+    /// all.
+    pub async fn check_in_order(
+        &self,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> Vec<Result<bool>> {
+        if *self.status.load() != NacStatus::Enabled {
+            return permissions.iter().map(|_| Ok(true)).collect();
         }
-
-        Ok(has_permission)
+        let outcomes = self
+            .engine
+            .snapshot()
+            .check_in_order(
+                NODE_POLICY_ID,
+                NODE_RESOURCE_NAME,
+                NODE_OBJECT_ID,
+                permissions.iter().map(NodePermission::as_str),
+                identity,
+            )
+            .await;
+        permissions
+            .iter()
+            .zip(outcomes)
+            .map(|(&permission, outcome)| {
+                if let Ok(granted) = outcome {
+                    audit(identity, permission, granted);
+                }
+                outcome.map_err(Into::into)
+            })
+            .collect()
     }
 
     /// Whether `identity` holds `permission` in the stored relationships,
@@ -455,5 +468,26 @@ where
         }
 
         Ok(deleted)
+    }
+}
+
+/// Record a node permission decision in the NAC audit log.
+fn audit(identity: &Did, permission: NodePermission, granted: bool) {
+    if granted {
+        tracing::debug!(
+            target: "nac::audit",
+            event = "permission_granted",
+            identity = %identity,
+            permission = %permission,
+            "NAC permission granted"
+        );
+    } else {
+        tracing::info!(
+            target: "nac::audit",
+            event = "permission_denied",
+            identity = %identity,
+            permission = %permission,
+            "NAC permission denied"
+        );
     }
 }

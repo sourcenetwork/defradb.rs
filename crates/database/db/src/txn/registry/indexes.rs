@@ -249,7 +249,8 @@ where
 
 /// Node access for an operation on a collection, read in `txn`:
 /// `get-collection`, as Go's collection lookup checks first, then
-/// `permission`. A revocation that commits first aborts the decision.
+/// `permission`, decided in one evaluation. A revocation that commits first
+/// aborts the decision.
 pub(super) async fn check_access_in<S>(
     db: &DB<S>,
     context: &RequestContext,
@@ -259,9 +260,10 @@ pub(super) async fn check_access_in<S>(
 where
     S: Store,
 {
-    for needed in [NodePermission::CollectionGet, permission] {
-        db.check_node_access_in_txn(context, txn.acpstore()?, needed)
-            .await?;
-    }
-    Ok(())
+    db.check_node_permissions_in_txn(
+        context,
+        txn.acpstore()?,
+        &[NodePermission::CollectionGet, permission],
+    )
+    .await
 }
