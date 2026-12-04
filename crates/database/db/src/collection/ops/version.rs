@@ -34,12 +34,17 @@ pub(crate) async fn registered_collection_names(
         .collect())
 }
 
-/// The registered lookup name of the active version in `collection_id`.
+/// The registered lookup name of `collection_id`.
+///
+/// An active binding wins. If the only binding still names an inactive
+/// version, that name is kept: branching from the inactive version must not
+/// move the collection to the definition's new name.
 pub(crate) async fn registered_name_for_collection(
     systemstore: &NamespaceView,
     collection_id: &str,
 ) -> Result<Option<String>> {
     let names = registered_name_entries(systemstore).await?;
+    let mut inactive_binding = None;
 
     for (name, version_id) in names {
         let version_key = CollectionKey::new(&version_id);
@@ -56,11 +61,14 @@ pub(crate) async fn registered_name_for_collection(
                 error,
             )
         })?;
-        if version.collection_id == collection_id && version.is_active {
-            return Ok(Some(name));
+        if version.collection_id == collection_id {
+            if version.is_active {
+                return Ok(Some(name));
+            }
+            inactive_binding.get_or_insert(name);
         }
     }
-    Ok(None)
+    Ok(inactive_binding)
 }
 
 impl<S: Store> crate::database::DB<S> {

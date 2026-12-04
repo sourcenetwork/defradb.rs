@@ -312,6 +312,65 @@ fn rename_patch_stages_and_loads_only_the_registered_name() {
 }
 
 #[test]
+fn branching_from_an_inactive_renamed_version_keeps_the_registered_name() {
+    workers::block_on(async {
+        let context = RequestContext::ambient();
+        let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        db.add_collection(&context, SDL).await.unwrap();
+        let base_id = db
+            .get_collection("Users")
+            .unwrap()
+            .unwrap()
+            .version_id()
+            .to_owned();
+
+        let mut txn = db.new_txn(false).await.unwrap();
+        patch(
+            &db,
+            &mut txn,
+            json!([{ "op": "replace", "path": "/Users/IsPlaceholder", "value": true }]),
+        )
+        .await;
+        patch(
+            &db,
+            &mut txn,
+            json!([
+                { "op": "replace", "path": "/Users/Name", "value": "Actors" },
+                { "op": "replace", "path": "/Users/IsPlaceholder", "value": false },
+            ]),
+        )
+        .await;
+        txn.commit().await.unwrap();
+        let renamed_id = db
+            .get_collection("Users")
+            .unwrap()
+            .unwrap()
+            .version_id()
+            .to_owned();
+
+        db.set_active_collection_version(&base_id).await.unwrap();
+        db.patch_collection(
+            &context,
+            &json!([{
+                "op": "add",
+                "path": format!("/{renamed_id}/Fields/-"),
+                "value": { "Name": "age", "Kind": 11 },
+            }])
+            .to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+
+        let collection = db.get_collection("Users").unwrap().unwrap();
+        assert_eq!(collection.name(), "Actors");
+        assert_ne!(collection.version_id(), renamed_id);
+        assert!(db.get_collection("Actors").unwrap().is_none());
+    })
+    .unwrap();
+}
+
+#[test]
 fn transactional_collection_delete_refreshes_the_selected_schema_head() {
     workers::block_on(async {
         let context = RequestContext::ambient();

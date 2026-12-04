@@ -1,7 +1,8 @@
 use integration_test::actions::{
-    AddCollection, DeleteCollection, GetCollections, PatchCollection, Request, TxnBegin, TxnCommit,
-    TxnDiscard,
+    AddCollection, DeleteCollection, GetCollections, PatchCollection, Request,
+    SetActiveCollectionVersion, TxnBegin, TxnCommit, TxnDiscard,
 };
+use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use integration_test::{m, ClientType};
 use serde_json::{json, Value};
@@ -251,6 +252,22 @@ fn rename_patch_keeps_the_registered_lookup_name() {
             TxnCommit::default().into(),
             registered(None).into(),
             unregistered(None, "collection 'Actors'").into(),
+            GetCollections {
+                collection_name: Some("Actors".into()),
+                expected_data: json!({
+                    "collections": [m::object(json!({
+                        "Name": "Actors",
+                        "VersionID": m::cid(),
+                        "IsActive": true,
+                    }))],
+                }),
+                common: Common {
+                    capture: captures([("renamed", "/collections/0/VersionID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
             PatchCollection {
                 patch: json!([{
                     "op": "add",
@@ -259,6 +276,22 @@ fn rename_patch_keeps_the_registered_lookup_name() {
                 }])
                 .to_string()
                 .into(),
+                ..Default::default()
+            }
+            .into(),
+            registered(None).into(),
+            unregistered(None, "collection 'Actors'").into(),
+            SetActiveCollectionVersion {
+                version_id: BASE.into(),
+                ..Default::default()
+            }
+            .into(),
+            PatchCollection {
+                patch: Text::concat([
+                    Text::from(r#"[{"op":"add","path":"/"#),
+                    Text::reference("renamed"),
+                    Text::from(r#"/Fields/-","value":{"Name":"age","Kind":11}}]"#),
+                ]),
                 ..Default::default()
             }
             .into(),
