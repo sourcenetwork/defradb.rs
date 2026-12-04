@@ -702,7 +702,7 @@
       "crates/database/p2p/src/kms/pubsub_transport.rs::empty_reply_does_not_hide_later_key_reply"
     ],
     "evidence": "p2p_iroh/schema/encryption.rs:92,111,130,149,168 assert the receiver reads John/21 for doc-, field- and doc+field-encrypted public docs; :391-417 assert the receiver has >=3 commits with non-null field deltas; :555-565 accept empty or fully decrypted before key sync; cross_runtime_p2p.rs:86-94 assert decrypted fields over libp2p; pubsub_transport.rs:1031 asserts an empty KMS reply does not hide a later key reply",
-    "note": "Unverified: receiver deltas equal the source's encrypted deltas (only non-null is checked); the pre-key empty result is race-tolerant, not asserted; multi-peer holder fetch is only a transport unit test, not a 3-node run; no test of a GraphQL subscription on the receiver delivering the decrypted doc."
+    "note": "Rust peer key requests use a separate versioned topic and hybrid envelopes, which Go peers do not implement. A legacy request receives a refusal with no wrapped key. Unverified: receiver deltas equal the source's encrypted deltas (only non-null is checked); the pre-key empty result is race-tolerant, not asserted; multi-peer holder fetch is only a transport unit test, not a 3-node run; no test of a GraphQL subscription on the receiver delivering the decrypted doc."
   },
   {
     "id": "go.encryption.peer.merge",

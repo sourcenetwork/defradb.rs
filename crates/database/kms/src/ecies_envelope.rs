@@ -1,4 +1,4 @@
-//! ECIES wrap/unwrap helpers for KMS pubsub replies.
+//! ECIES compatibility helpers and the peer envelope context.
 //!
 //! Byte-wire compatible with Go's `internal/kms/pubsub.go`:
 //! - The ephemeral pubkey is NOT prepended into the ciphertext
@@ -9,8 +9,15 @@
 
 use crate::error::{Error, Result};
 
+pub(crate) fn hybrid_context(cid: &cid::Cid, peer_id: &str) -> Vec<u8> {
+    let mut context = cid.to_bytes();
+    context.extend_from_slice(peer_id.as_bytes());
+    context
+}
+
 /// Build the ECIES associated data exactly as Go's `makeAssociatedData`:
 /// `base64_std(requester_ephemeral_pubkey_bytes ++ peer_id_utf8_bytes)`.
+#[cfg(test)]
 pub fn make_associated_data(requester_eph_pub: &[u8], peer_id: &str) -> Vec<u8> {
     use base64::Engine;
     let mut joined = Vec::with_capacity(requester_eph_pub.len() + peer_id.len());

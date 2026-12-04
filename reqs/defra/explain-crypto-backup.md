@@ -471,7 +471,7 @@ After a subscribed peer receives an encrypted document's blocks but not yet its 
 - **Parents:** ["go.encryption.peer"]
 - **Scenarios:** ["encryption::peer_kms_batch::a_peer_gets_the_keys_of_more_encrypted_documents_than_one_topic_message_holds", "tests::topics::an_oversized_raw_publish_fails_its_caller_and_is_counted", "tests::topics::a_raw_publish_of_one_whole_topic_message_is_delivered", "kms::request_keys::tests::a_request_and_its_reply_fit_one_pinc_topic_message"]
 
-A peer that receives more encrypted documents at once than one 64 KiB pinc topic message holds keys for (470) gets every key, and every document becomes queryable: the KMS sends its key request in chunks whose request and reply each fit one topic message. A raw topic publish over 64 KiB fails its caller with `GossipTooLarge` before anything is sent, and is counted and logged at warn; a publish that fails after its caller was answered is also counted and logged at warn.
+A peer that receives more encrypted documents at once than one 64 KiB pinc topic message holds keys for (53) gets every key, and every document becomes queryable: the KMS sends its key request in chunks whose request and reply each fit one topic message. A raw topic publish over 64 KiB fails its caller with `GossipTooLarge` before anything is sent, and is counted and logged at warn; a publish that fails after its caller was answered is also counted and logged at warn.
 
 # `defra.backup.import.signed_and_replicated`: An imported document is signed and replicated as a created one is
 
@@ -523,3 +523,12 @@ With node ACP enabled, a backup export is checked for the `read-document` node p
 - **Scenarios:** ["backup::print_dump::a_dump_lists_the_keys_of_the_store"]
 
 `dump` (Go's `PrintDump`, `GET /api/v0/debug/dump`) lists every key of the node's store, one line each naming its namespace, the key and its value's size, through the embedded node, its HTTP server and the CLI. After a collection and a document are added the list is not empty. The HTTP API answers it only in development mode, and with node ACP enabled only for a caller with the `read-document` node permission, since it hands the store's keys to the caller where Go only logs them.
+
+# `defra.encryption.peer.hybrid_key_envelope`: Peer key replies require X25519 and ML-KEM-768
+
+- **Scenarios:** ["encryption::peer_node_identity_grant::a_granted_peer_obtains_the_key"]
+
+A Rust node requests document keys on the versioned encryption topic with fresh
+X25519 and ML-KEM-768 public keys for the request. An authorized reply contains
+versioned envelopes that open only with both private keys. A request on the
+previous topic gets the error `ML-KEM-768 key required` and no key blocks.

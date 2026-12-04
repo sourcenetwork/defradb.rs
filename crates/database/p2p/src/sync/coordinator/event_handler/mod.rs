@@ -1640,7 +1640,7 @@ mod tests {
                 propagation_source: PeerId::new("relay-peer".to_string()),
                 source: PeerId::new("asker-peer".to_string()),
                 message_id: MessageId::new("m".to_string()),
-                topic: crate::topics::ENCRYPTION_TOPIC.to_string(),
+                topic: crate::topics::HYBRID_ENCRYPTION_TOPIC.to_string(),
                 data: defra_core::cbor::to_vec(&request).unwrap(),
             })
             .await

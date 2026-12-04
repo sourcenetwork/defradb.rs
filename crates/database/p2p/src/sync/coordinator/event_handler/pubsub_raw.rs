@@ -27,7 +27,8 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         // so match the base topic and its `_response` sub-topics here.
         #[cfg(feature = "kms")]
         {
-            let is_kms_base = topic == crate::topics::ENCRYPTION_TOPIC;
+            let is_kms_base = topic == crate::topics::ENCRYPTION_TOPIC
+                || topic == crate::topics::HYBRID_ENCRYPTION_TOPIC;
             let is_kms_response = topic
                 .starts_with(&format!("{}/", crate::topics::ENCRYPTION_TOPIC))
                 && topic.ends_with("/_response");

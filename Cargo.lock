@@ -2774,6 +2774,7 @@ dependencies = [
  "hkdf",
  "hmac 0.12.1",
  "k256 0.14.0",
+ "ml-kem",
  "multibase",
  "multihash-codetable",
  "p256 0.14.0",
