@@ -34,6 +34,7 @@ fn default_start_args() -> StartArgs {
         default_key_type: None,
         no_searchable_encryption: None,
         identity: None,
+        node_acp_owner: None,
         replicator_retry_intervals: None,
         durability: None,
         #[cfg(feature = "orbis")]
@@ -163,6 +164,9 @@ fn test_apply_to_config_all_flags() {
         default_key_type: Some("ed25519".to_string()),
         no_searchable_encryption: Some(true),
         identity: None, // identity is handled in Node::new, not apply_to_config
+        node_acp_owner: Some(
+            "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK".to_string(),
+        ),
         replicator_retry_intervals: Some(vec![10, 20, 30]),
         durability: Some("eventual".to_string()),
         #[cfg(feature = "orbis")]
@@ -266,6 +270,10 @@ fn test_apply_to_config_all_flags() {
     assert_eq!(config.api.pg_address, "127.0.0.1:5433");
     assert_eq!(config.acp.request_timeout, 10);
     assert_eq!(config.acp.receipt_timeout, 90);
+    assert_eq!(
+        config.acp.node_owner.as_deref(),
+        Some("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK")
+    );
     assert_eq!(config.embedding.url, "http://localhost:11434/v1");
     assert_eq!(config.embedding.model, "nomic-embed-text");
     assert_eq!(config.embedding.api_key_env, "CUSTOM_EMBEDDING_KEY");
@@ -411,7 +419,11 @@ const QUERY_START_FLAGS: &[&str] = &[
 ];
 
 // Consumed by start/server_acp.rs provider construction.
-const ACP_START_FLAGS: &[&str] = &["acp-request-timeout", "acp-receipt-timeout"];
+const ACP_START_FLAGS: &[&str] = &[
+    "acp-request-timeout",
+    "acp-receipt-timeout",
+    "node-acp-owner",
+];
 
 // Consumed by start/server.rs when constructing DbOptions.
 const EMBEDDING_START_FLAGS: &[&str] =

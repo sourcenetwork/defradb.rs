@@ -6,10 +6,17 @@ use std::ptr;
 use crate::acp::{defra_acp_nac_purge, defra_acp_nac_status};
 use crate::dump::defra_print_dump;
 use crate::identities::{defra_identity_free, defra_identity_new};
+use crate::node::defra_node_options;
 use crate::test_support::{
-    add_collection, close, err, local_options, node, node_with, ok, ok_json,
+    add_collection, close, cstr, err, local_options, node, node_with, ok, ok_json,
 };
 use crate::types::NodeInitOptions;
+
+fn new_identity() -> usize {
+    let result = unsafe { defra_identity_new(ptr::null()) };
+    assert_eq!(result.status, 0);
+    result.identity_ptr
+}
 
 #[test]
 fn print_dump_logs_the_stores_keys() {
@@ -44,4 +51,48 @@ fn purging_node_access_control_resets_it() {
     );
     close(node);
     defra_identity_free(owner);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.node_options.nac_owner")]
+fn a_node_acp_owner_owns_node_access_control_without_its_key_on_the_node() {
+    let (owner, stranger) = (new_identity(), new_identity());
+    let did = crate::state::IDENTITIES
+        .get(owner)
+        .expect("the owner's identity")
+        .did
+        .clone();
+    let did = cstr(&did);
+    let node = node_with(NodeInitOptions {
+        node_acp_owner: did.as_ptr(),
+        ..local_options()
+    });
+    assert_eq!(
+        ok_json(defra_acp_nac_status(node, owner))["status"],
+        "enabled"
+    );
+    let refused = err(defra_acp_nac_status(node, stranger));
+    assert!(refused.contains("not authorized"), "{refused}");
+    let options = ok_json(defra_node_options(node));
+    assert_eq!(options["NodeACP"]["IsEnabled"], true, "{options}");
+    close(node);
+    defra_identity_free(owner);
+    defra_identity_free(stranger);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.node_options.development")]
+fn development_mode_is_off_unless_the_caller_turns_it_on() {
+    let node = node_with(local_options());
+    assert_eq!(
+        ok_json(defra_node_options(node))["EnableDevelopment"],
+        false
+    );
+    close(node);
+    let node = node_with(NodeInitOptions {
+        enable_development: 1,
+        ..local_options()
+    });
+    assert_eq!(ok_json(defra_node_options(node))["EnableDevelopment"], true);
+    close(node);
 }
