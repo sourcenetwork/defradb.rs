@@ -60,3 +60,10 @@ How a write that would put a second document on a unique index value is refused.
 - **Scenarios:** ["index::unique_refusal_code::a_create_refused_by_a_unique_index_carries_its_code", "index::unique_refusal_code::an_update_refused_by_a_unique_index_carries_its_code", "index::unique_refusal_code::a_document_add_refused_by_a_unique_index_carries_its_code"]
 
 A GraphQL mutation refused by a unique index reports `extensions.code` `UNIQUE_CONSTRAINT_VIOLATION` beside its message, which is unchanged: `can not index a doc's field(s) that violates unique index. DocID: <writer's DocID>, name: alice` for `add_User`, and `failed to update index: can not index a doc's field(s) that violates unique index. DocID: <writer's DocID>, name: alice. IndexName: User_name_ASC` for an `update_User` that changes `name` to a value another document holds. The REST document API (`POST /collections/User` with `{"name": "alice", "age": 2}`) answers the same refusal with status 409 and the body `{"error": <message>, "code": "UNIQUE_CONSTRAINT_VIOLATION"}`, stores nothing, and the Rust HTTP client returns it as a unique violation with the message unchanged. Go reports no code; the CLI prints only the message, without the `server returned error: ` prefix it printed before this requirement.
+
+# `defra.txn.cooperative-requests`: Queued transaction requests share a worker
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["txn::cooperative::queued_requests_let_other_work_run_on_the_transaction_worker"]
+
+On a single worker, a transaction with a backlog of ready requests allows other runnable work to proceed before the backlog finishes. The transaction still handles each request in arrival order.

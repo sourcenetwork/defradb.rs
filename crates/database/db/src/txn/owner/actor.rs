@@ -111,6 +111,7 @@ pub(super) async fn own<T, K>(
     // Whether the loop ended on the message of whoever took the entry out of
     // the table: a commit, a discard or an abandon.
     let mut taker_seen = false;
+    let mut mailbox_budget = workers::Budget::new(16);
     while let Some(message) = mailbox.recv_async().await {
         match message {
             Message::Run(work) => {
@@ -157,6 +158,7 @@ pub(super) async fn own<T, K>(
                 }
             }
         }
+        mailbox_budget.spend(1).await;
     }
     // Ended before the mailbox empties, so a request still queued behind the
     // end is told "not found" only once the transaction is already gone.

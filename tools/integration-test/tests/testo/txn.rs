@@ -3,6 +3,7 @@ mod add_doc;
 mod add_lens;
 mod add_view;
 mod commit_outcome;
+mod cooperative;
 mod crash;
 mod delete_doc;
 mod delete_encrypted_index;
