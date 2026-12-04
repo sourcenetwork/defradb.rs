@@ -25,5 +25,6 @@ mod arrivals;
 
 mod owner_observation;
 
+mod update_filter_index;
 mod update_page;
 mod update_visibility;
