@@ -66,4 +66,4 @@ A GraphQL mutation refused by a unique index reports `extensions.code` `UNIQUE_C
 - **Parents:** ["defra.txn"]
 - **Scenarios:** ["txn::cooperative::queued_requests_let_other_work_run_on_the_transaction_worker"]
 
-On a single worker, a transaction with a backlog of ready requests allows other runnable work to proceed before the backlog finishes. The transaction still handles each request in arrival order.
+On a single worker, a transaction processes a bounded turn of at most 16 ready requests, then yields so other runnable work can proceed. Shorter backlogs may finish before yielding. The transaction still handles each request in arrival order.

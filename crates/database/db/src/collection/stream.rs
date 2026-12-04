@@ -194,7 +194,16 @@ impl ShortIdDocStream {
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl DocStream for ShortIdDocStream {
     async fn next(&mut self) -> query::error::Result<Option<(Document, bool)>> {
+        let mut budget = workers::Budget::new(64);
+        self.next_with_budget(&mut budget).await
+    }
+
+    async fn next_with_budget(
+        &mut self,
+        budget: &mut workers::Budget,
+    ) -> query::error::Result<Option<(Document, bool)>> {
         while self.position < self.doc_short_ids.len() {
+            budget.spend(1).await;
             let doc_short_id = self.doc_short_ids[self.position];
             self.position += 1;
 
