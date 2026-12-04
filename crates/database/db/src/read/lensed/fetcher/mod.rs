@@ -269,16 +269,16 @@ where
         identity: &identity::Did,
         permission: acp::nac::NodePermission,
     ) -> query::error::Result<Option<bool>> {
-        let Some(nac) = self.db.nac_manager() else {
+        if self.db.nac_manager().is_none() {
             return Ok(None);
-        };
+        }
         let txn = &*self.shared_txn()?;
         let view = txn
             .acpstore()
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-        nac.check_permission_in_txn(view, identity, permission)
+        self.db
+            .holds_node_permission_in_txn(view, Some(identity), permission)
             .await
-            .map(Some)
             .map_err(|error| query::error::QueryError::execution(error.to_string()))
     }
 
@@ -401,10 +401,15 @@ where
         if !nac.is_enabled().await {
             return Ok(false);
         }
-        Ok(self
-            .check_node_permission(identity, acp::nac::NodePermission::DacBypass)
-            .await?
-            .unwrap_or(false))
+        // The node's own identity holds every node permission, but Go's DAC
+        // bypass (`canDACBypass`) is granted, never implied by it.
+        let txn = &*self.shared_txn()?;
+        let view = txn
+            .acpstore()
+            .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+        nac.check_permission_in_txn(view, identity, acp::nac::NodePermission::DacBypass)
+            .await
+            .map_err(|error| query::error::QueryError::execution(error.to_string()))
     }
 
     async fn transaction_acp(

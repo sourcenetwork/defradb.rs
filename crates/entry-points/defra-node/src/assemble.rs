@@ -346,7 +346,6 @@ where
             .manage_hooks
             .set(defra_p2p_adapter::manage::hooks::ManageHooks {
                 ops: setup.manage_controller.clone(),
-                nac: nac_manager.clone(),
                 correlator: setup.manage_correlator.clone(),
                 query_correlator: setup.manage_query_correlator.clone(),
             });

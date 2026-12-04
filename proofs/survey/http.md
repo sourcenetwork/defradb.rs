@@ -10,16 +10,15 @@ header parsing, JSON (de)serialization, and delegation to operation traits
 boundary, not the source of the behaviors being enforced.
 
 ## State machines
-- **Request auth gate** (`auth_middleware.rs` + `route_permissions.rs` +
-  `nac_guard.rs`): per-request transition
-  `unverified -> verified -> authorized -> executed | rejected`. Route is
-  classified `Exempt | IdentityOnly | Required(perm) | Dynamic`; non-exempt
-  routes hand the `Authorization` header to the shared
+- **Request auth gate** (`auth_middleware.rs` + `route_permissions.rs`):
+  per-request transition `unverified -> verified -> executed | rejected`.
+  Route is classified `Exempt | IdentityOnly | Dynamic`; non-exempt routes
+  hand the `Authorization` header to the shared
   `identity::auth::authenticate` (`crates/building-blocks/identity/src/auth/authenticate.rs`),
   which verifies a Bearer JWT (signature, exp/nbf, audience = Host or an
-  allowed origin's host) to a DID, then `Required` routes check the NAC grant
-  set (with wildcard fallback only for anonymous). This is the only nontrivial
-  state machine in the crate; the token decision itself is `RequestAuth.tla`.
+  allowed origin's host) to a DID. The node permission is then checked by the
+  database core inside the operation the handler calls, as on every other
+  surface (`NodeAccessCore.tla`). The token decision itself is `RequestAuth.tla`.
 - Token decision (`identity::auth::authenticate`, shared with P2P, pinc and
   pg-compat): `absent | invalid | valid | expired` reduced to an optional caller.
 - No persistent/lifecycle status enums of its own; transactions, replicators,
@@ -28,7 +27,7 @@ boundary, not the source of the behaviors being enforced.
 ## Candidates
 | name | kind | property | already-modeled | priority |
 |------|------|----------|-----------------|----------|
-| Management-auth gate | TLA+ | no remote config mutation without fresh, scope-correct actor-DID authorization; invalid/expired/revoked creds never authorize | yes (`Auth.tla` / `Auth_DESIGN.md`, anchored directly on `auth_middleware.rs`, `nac_guard.rs`, `route_permissions.rs`; the token decision is `RequestAuth.tla` on `identity::auth::authenticate`) | low |
+| Management-auth gate | TLA+ | no remote config mutation without fresh, scope-correct actor-DID authorization; invalid/expired/revoked creds never authorize | yes (`Auth.tla` / `Auth_DESIGN.md`, anchored on `auth_middleware.rs` and the core's `DB::check_node_access_as`; the one core decision for every surface is `NodeAccessCore.tla`; the token decision is `RequestAuth.tla` on `identity::auth::authenticate`) | low |
 | Route-permission completeness | none | every registered route maps to a permission; unknown -> safe default | covered by exhaustive unit test `all_registered_routes_return_expected_permission` + `Auth.tla` gating assumption | low |
 | JSON wire / Go-compat shape | none | response format parity | integration tests (`tools/integration-test`) + FFI Go suite | low |
 

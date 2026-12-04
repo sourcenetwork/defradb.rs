@@ -440,13 +440,6 @@ With NAC enabled, adding a collection, deleting a collection, patching a collect
 
 With NAC enabled, getting a collection by ID, by name, by version and listing collections succeed for the NAC owner and fail without identity or with a wrong identity with `not authorized to perform operation. Permission: get-collection`. Getting by an unknown version as the owner fails with `collection not found`, showing authorization passed.
 
-# `go.acp.nac.gates.documents`: Document operations are gated
-
-- **Parents:** ["go.acp.nac.gates"]
-- **Go-Tests:** ["acp/nac/add_document_test.go::TestNAC_GatesAddDocument_AuthorizedIdentity_AllowAccess", "acp/nac/add_document_test.go::TestNAC_GatesAddDocument_NoIdentity_NotAuthorizedError", "acp/nac/add_document_test.go::TestNAC_GatesAddDocument_WrongIdentity_NotAuthorizedError", "acp/nac/delete_document_test.go::TestNAC_GatesDeleteDocument_AuthorizedIdentity_AllowAccess", "acp/nac/delete_document_test.go::TestNAC_GatesDeleteDocument_NoIdentity_NotAuthorizedError", "acp/nac/delete_document_test.go::TestNAC_GatesDeleteDocument_WrongIdentity_NotAuthorizedError", "acp/nac/read_document_test.go::TestNAC_GatesReadDocument_AuthorizedIdentity_AllowAccess", "acp/nac/read_document_test.go::TestNAC_GatesReadDocument_NoIdentity_NotAuthorizedError", "acp/nac/read_document_test.go::TestNAC_GatesReadDocument_WrongIdentity_NotAuthorizedError", "acp/nac/update_document_test.go::TestNAC_GatesUpdateDocument_AuthorizedIdentity_AllowAccess", "acp/nac/update_document_test.go::TestNAC_GatesUpdateDocument_NoIdentity_NotAuthorizedError", "acp/nac/update_document_test.go::TestNAC_GatesUpdateDocument_WrongIdentity_NotAuthorizedError", "acp/nac/update_document_with_filter_test.go::TestNAC_GatesUpdateDocumentWithFilter_AuthorizedIdentity_AllowAccess", "acp/nac/update_document_with_filter_test.go::TestNAC_GatesUpdateDocumentWithFilter_NoIdentity_NotAuthorizedError", "acp/nac/update_document_with_filter_test.go::TestNAC_GatesUpdateDocumentWithFilter_WrongIdentity_NotAuthorizedError"]
-
-With NAC enabled, adding, reading (GraphQL query), updating (by ID or with a filter) and deleting documents succeed for the NAC owner; without identity or with a wrong identity they fail with `not authorized to perform operation. Permission: get-collection`.
-
 # `go.acp.nac.gates.indexes`: Index operations are gated
 
 - **Parents:** ["go.acp.nac.gates"]
