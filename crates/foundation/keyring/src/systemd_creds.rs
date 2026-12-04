@@ -176,7 +176,7 @@ impl Keyring for SystemdCredsKeyring {
     /// a readable credential never leaves its place.
     fn delete_unreadable(&self, name: &str) -> Result<bool> {
         let path = self.key_path(name)?;
-        crate::file::take_unreadable(&self.dir, &path, |encrypted| {
+        crate::file::take_unreadable(&self.dir, &path, |encrypted: &[u8]| {
             match self.decrypt(encrypted) {
                 Ok(_) => Ok(false),
                 Err(Error::Decryption(_)) => Ok(true),
