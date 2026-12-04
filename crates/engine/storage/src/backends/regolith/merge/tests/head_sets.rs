@@ -133,14 +133,22 @@ fn head_set_touches_obey_the_engine_contract() {
     assert!(checked.folds > 0);
 }
 
-/// An id without the head-set name flag is not a name's part, so an operand
-/// holding only such ids is conservatively reported as touching each part.
+/// A requested part without the head-set name flag cannot name a stored name,
+/// so it is conservatively reported as touched. This applies even when the
+/// operand holds only names whose parts carry the flag.
 #[test]
-fn an_operand_with_non_part_ids_touches_every_requested_part() {
+fn a_non_part_id_is_touched_conservatively() {
     let operand = adds(&[(b"a", 1)]).operand();
-    for parts in [&[][..], &[1], &[1, 2]] {
+    for parts in [&[1][..], &[1, 2]] {
         assert!(DefraMergeOperator::default().touches(b"set", &operand, parts));
     }
+}
+
+/// An empty request asks for no parts, so it touches every operand.
+#[test]
+fn no_requested_parts_touches_the_operand() {
+    let operand = adds(&[(b"a", 1)]).operand();
+    assert!(DefraMergeOperator::default().touches(b"set", &operand, &[]));
 }
 
 #[test]
