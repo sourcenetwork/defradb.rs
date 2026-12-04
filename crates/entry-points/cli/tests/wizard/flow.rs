@@ -578,6 +578,30 @@ fn a_backend_set_in_the_environment_is_the_only_keyring_offered() {
 }
 
 #[test]
+fn yubikey_backend_stores_operational_keys_in_the_file_keyring() {
+    let labels = overridden("yubikey", Some(Storage::File));
+    let Step::Choice { choices, .. } = step(StepId::KeyringStorage, &labels, &Answers::default())
+    else {
+        panic!("the storage screen is a choice");
+    };
+    assert_eq!(
+        choices,
+        vec![
+            format!("Use the filesystem keyring ({})", labels.keyring_path),
+            "Quit".to_owned(),
+        ]
+    );
+
+    let mut fake = Fake::holding(&[], true);
+    let mut keys = through_config();
+    keys.push(ENTER);
+    let run = drive_with(&mut fake, &keys, &labels);
+
+    assert_eq!(fake.tasks[1], Task::UseKeyring(Storage::File));
+    assert_eq!(run.answers.storage, Some(Storage::File));
+}
+
+#[test]
 fn quitting_at_an_overridden_backend_does_not_complete() {
     let labels = overridden("file", Some(Storage::File));
     let mut fake = Fake::holding(&[], true);

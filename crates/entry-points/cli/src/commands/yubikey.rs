@@ -38,11 +38,12 @@ pub(super) fn generate(config: &Config, args: &IdentityNewArgs) -> Result<()> {
             keyring::Error::YubiKeyPrivateOperation.to_string(),
         ));
     }
-    if args
-        .key_type
-        .as_deref()
-        .is_some_and(|key_type| !key_type.eq_ignore_ascii_case("secp256r1"))
-    {
+    if args.key_type.as_deref().is_some_and(|key_type| {
+        !matches!(
+            key_type.to_ascii_lowercase().as_str(),
+            "secp256r1" | "p256" | "p-256"
+        )
+    }) {
         return Err(Error::Keyring(
             "YubiKey identities require --type secp256r1".into(),
         ));

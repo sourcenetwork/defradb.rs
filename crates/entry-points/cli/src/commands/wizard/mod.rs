@@ -68,7 +68,7 @@ fn labels(config: &Config) -> Result<Labels> {
     })
 }
 
-/// What `DEFRA_KEYRING_BACKEND` chooses, if it is set.
+/// What `DEFRA_KEYRING_BACKEND` chooses for operational keys, if it is set.
 fn backend_override() -> Option<BackendOverride> {
     let value = std::env::var(BACKEND_ENV).ok()?;
     let storage = match value.parse::<KeyringBackend>() {
@@ -77,7 +77,9 @@ fn backend_override() -> Option<BackendOverride> {
         Ok(KeyringBackend::SystemdCreds) if systemd_creds_supported() => {
             Some(Storage::SystemdCreds)
         }
-        Ok(KeyringBackend::YubiKey) | Ok(KeyringBackend::SystemdCreds) | Err(_) => None,
+        // A YubiKey owns node ACP. Node-owned keys remain in the file keyring.
+        Ok(KeyringBackend::YubiKey) => Some(Storage::File),
+        Ok(KeyringBackend::SystemdCreds) | Err(_) => None,
     };
     Some(BackendOverride { value, storage })
 }
