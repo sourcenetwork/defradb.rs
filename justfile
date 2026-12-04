@@ -671,6 +671,13 @@ integration-suite suite *args: build-lenses
 integration-one-worker *args:
     DEFRA_WORKERS=1 cargo nextest run -p integration-test --test legacy -E 'test(/^(basic|query)::/)' --cargo-profile {{ profile }} {{ args }}
 
+# `defradb wizard` driven through a terminal from first screen to last, health
+# check included, as CI's wizard job runs it. Needs expect.
+[group('test')]
+wizard-test:
+    cargo build -p cli --bin defradb --profile {{ profile }}
+    bash tools/wizard-test.sh target/{{ if profile == "dev" { "debug" } else { profile } }}/defradb
+
 # The ffi-test tool's own unit tests. No Go checkout or generated header needed.
 [group('test')]
 test-ffi:

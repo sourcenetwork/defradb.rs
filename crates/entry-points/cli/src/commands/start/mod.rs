@@ -1,9 +1,10 @@
 //! Start command implementation
 
+pub(crate) mod at_rest_key;
 mod fd_limit;
 mod node;
-mod node_identity;
-mod p2p;
+pub(crate) mod node_identity;
+pub(crate) mod p2p;
 mod pool_args;
 mod run;
 mod server;
