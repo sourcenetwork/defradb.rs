@@ -54,6 +54,9 @@ where
     statement_open: bool,
     /// The transaction-local lenses visible when that statement began.
     statement_lenses: Option<rapidhash::RapidHashSet<lens::TransformId>>,
+    /// A failed statement could not be undone: only a discard may end the
+    /// transaction, so none of its writes ever commit.
+    statement_stuck: bool,
 }
 
 impl<S> OwnedTxn<S>
@@ -77,11 +80,21 @@ where
             broadcaster,
             statement_open: false,
             statement_lenses: None,
+            statement_stuck: false,
         })
+    }
+
+    /// Fails once a failed statement could not be undone.
+    fn usable(&self) -> Result<()> {
+        if self.statement_stuck {
+            return Err(Error::TxnStatementNotUndone);
+        }
+        Ok(())
     }
 
     /// The transaction for a request's handles to share.
     pub(crate) fn lend(&mut self) -> Result<LentTxn<S>> {
+        self.usable()?;
         let lent = match std::mem::replace(&mut self.txn, Lending::Gone) {
             Lending::Held(txn) => Arc::new(txn),
             Lending::Lent(txn) => txn,
@@ -93,6 +106,12 @@ where
 
     /// The transaction, held alone: every handle lent to a request is gone.
     pub(crate) fn alone(&mut self) -> Result<&mut DbTxn<S>> {
+        self.usable()?;
+        self.held()
+    }
+
+    /// The transaction held alone, usable or not: to undo or discard it.
+    fn held(&mut self) -> Result<&mut DbTxn<S>> {
         if let Lending::Lent(_) = &self.txn {
             let Lending::Lent(lent) = std::mem::replace(&mut self.txn, Lending::Gone) else {
                 return Err(Error::TxnNotActive);
@@ -113,7 +132,7 @@ where
 
     /// Takes the transaction out, held alone, to end it.
     fn take(&mut self) -> Result<DbTxn<S>> {
-        self.alone()?;
+        self.held()?;
         match std::mem::replace(&mut self.txn, Lending::Gone) {
             Lending::Held(txn) => Ok(txn),
             _ => Err(Error::TxnNotActive),
@@ -137,13 +156,15 @@ where
     }
 
     /// After a request: a statement it opened and never closed (it failed,
-    /// it was cancelled, its deadline passed) is undone.
+    /// it was cancelled, its deadline passed) is undone. One that cannot be
+    /// undone leaves the transaction stuck: every later request and its
+    /// commit fail, and only a discard ends it.
     pub(crate) fn after_request(&mut self) {
         if !std::mem::take(&mut self.statement_open) {
             return;
         }
         let undone = self
-            .alone()
+            .held()
             .and_then(|txn| txn.rollback_statement_savepoint());
         match undone {
             Ok(()) => {
@@ -152,10 +173,11 @@ where
                 }
             }
             Err(error) => {
+                self.statement_stuck = true;
                 error!(
                     txn_id = %self.id,
                     %error,
-                    "failed to undo the statement a request left open"
+                    "failed to undo the statement a request left open; the transaction can only be discarded"
                 );
             }
         }
@@ -187,6 +209,7 @@ where
 
     /// Commits the transaction, after every request queued before this.
     pub(crate) async fn commit(mut self, token: CommitToken) -> Result<()> {
+        self.usable()?;
         self.take()?.force_commit_with_token(token).await
     }
 
@@ -215,6 +238,7 @@ where
         token: CommitToken,
         confirmations: &[query::txn::OwnerAnswer],
     ) -> Result<()> {
+        self.usable()?;
         let txn = self.take()?;
         if let Err(changed) = txn.observed_owners().confirm(confirmations) {
             txn.force_discard()?;

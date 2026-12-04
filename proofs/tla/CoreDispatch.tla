@@ -11,9 +11,13 @@
 \*
 \*   - It checks the caller may do the operation (NAC) before it does anything.
 \*   - A request that carries a transaction runs inside that transaction, so
-\*     its writes stay private until the caller commits. Its NAC check reads
-\*     the grants inside that transaction too: the grants as they were when
-\*     the transaction began, plus a read the commit validates.
+\*     its writes stay private until the caller commits. For a definition
+\*     change (add, patch, set active, set migration, delete), its NAC check
+\*     reads the grants inside that transaction too: the grants as they were
+\*     when the transaction began, plus a read the commit validates. Adding
+\*     and listing lenses and listing collections check the committed grants
+\*     even in a transaction; the requests this model sends are definition
+\*     changes, so it says nothing about those three.
 \*   - A request with no transaction runs on its own (autocommit) and its
 \*     writes reach the shared store at once, decided on the grants as they
 \*     are then.
@@ -44,6 +48,9 @@
 \*      the committed grants for a patch that named a transaction.
 \*      (INV_TxnDecidesAtItsSnapshot)
 \*   4. A failed statement leaves writes behind. (INV_FailedStatementRollsBack)
+\*   5. A failed statement whose undo also failed reaches the store: its
+\*      transaction must refuse every later request and its commit, so only
+\*      a discard ends it. (INV_StuckNeverCommits)
 \*
 \* The Rust code this models:
 \*   - NodeCore's patch_collection, set_active_collection_version,
@@ -60,6 +67,8 @@
 \*     crates/database/db/src/txn/registry/schemas.rs add_collection, set_migration_in_txn_as,
 \*     crates/database/db/src/txn/registry/collections.rs set_collection_active_in_txn_as,
 \*     delete_collections_in_txn_as
+\*   - the stuck transaction                       crates/database/db/src/txn/registry/owned.rs
+\*     OwnedTxn::after_request, usable, lend, alone, commit, commit_confirmed
 \*   - the edge leaving them to the core           crates/surfaces/http/src/auth_middleware.rs auth_middleware,
 \*     crates/surfaces/http/src/route_table.rs row_txn, crates/surfaces/http/src/route_permissions.rs decided_in_txn
 \*   - the edges that call it                      crates/entry-points/defra-node/src/node_core/collection.rs,
@@ -76,7 +85,8 @@ CONSTANTS
 
 \* A request carries no transaction when its txn is NoTxn.
 NoTxn == "none"
-\* The operations with statement savepoints, and every other write as one.
+\* The definition changes with statement savepoints, and every other
+\* definition change (add, set migration, delete) as one.
 Ops == {"patch", "setActive", "other"}
 
 \* RED NoNac: the core skips the check. RED IgnoreTxn: the edge drops the
@@ -85,9 +95,10 @@ Ops == {"patch", "setActive", "other"}
 \* the core checks a transaction's request on the committed grants, outside
 \* the transaction, so its commit validates nothing. RED KeepFailed: a failed
 \* statement is not rolled back. RED KeepFailedSetActive: a failed set-active
-\* statement is not.
+\* statement is not. RED CommitStuck: a transaction whose failed statement
+\* could not be undone still commits.
 ASSUME Bug \in {"None", "NoNac", "IgnoreTxn", "EdgeOutsideTxn", "CommittedRead",
-                "KeepFailed", "KeepFailedSetActive"}
+                "KeepFailed", "KeepFailedSetActive", "CommitStuck"}
 
 VARIABLES
   allowed,     \* the committed grants: who may do these operations now
@@ -100,10 +111,12 @@ VARIABLES
   leaked,      \* TRUE once a request that named a transaction wrote the store
   unpermitted, \* TRUE once a write landed for a caller the grants refused
   overRefused, \* TRUE once a transaction's request was refused its grants allow
-  keptFailed   \* TRUE once a failed statement leaves writes behind
+  keptFailed,  \* TRUE once a failed statement leaves writes behind
+  stuck,       \* the transactions holding a failed statement whose undo failed
+  landedStuck  \* TRUE once a stuck transaction's writes reached the store
 
 vars == <<allowed, snap, reads, store, private, done, sent, leaked, unpermitted, overRefused,
-          keptFailed>>
+          keptFailed, stuck, landedStuck>>
 
 TypeOK ==
   /\ allowed \subseteq Callers                             \* the grants name callers
@@ -117,6 +130,8 @@ TypeOK ==
   /\ unpermitted \in BOOLEAN
   /\ overRefused \in BOOLEAN
   /\ keptFailed \in BOOLEAN
+  /\ stuck \subseteq Txns                                  \* the stuck transactions
+  /\ landedStuck \in BOOLEAN
 
 Init ==
   /\ allowed = Allowed                                     \* the starting grants
@@ -130,6 +145,8 @@ Init ==
   /\ unpermitted = FALSE                                   \* nothing landed unpermitted
   /\ overRefused = FALSE                                   \* nothing refused wrongly
   /\ keptFailed = FALSE                                    \* no failed writes kept
+  /\ stuck = {}                                            \* no transaction stuck
+  /\ landedStuck = FALSE                                   \* nothing stuck landed
 
 \* Whether the core lets caller c through in transaction t (or NoTxn).
 CoreGrants(c, t) ==
@@ -144,14 +161,16 @@ Revoke(c) ==
   /\ c \in allowed
   /\ allowed' = allowed \ {c}
   /\ UNCHANGED <<snap, reads, store, private, done, sent, leaked, unpermitted, overRefused,
-                 keptFailed>>
+                 keptFailed, stuck, landedStuck>>
 
-\* Caller c sends operation op, carrying transaction t (or NoTxn).
-Request(c, op, t, fails) ==
+\* Caller c sends operation op, carrying transaction t (or NoTxn). A failing
+\* statement's undo itself may fail (undoFails).
+Request(c, op, t, fails, undoFails) ==
   /\ sent < 3                                              \* keep the run finite
   /\ t = NoTxn \/ t \notin done                            \* a finished transaction takes nothing
+  /\ t = NoTxn \/ t \notin stuck                           \* a stuck transaction takes nothing
   /\ sent' = sent + 1                                      \* count it
-  /\ UNCHANGED <<allowed, snap, done>>
+  /\ UNCHANGED <<allowed, snap, done, landedStuck>>
   /\ IF t # NoTxn /\ Bug # "IgnoreTxn" /\ Bug # "CommittedRead"
        THEN reads' = [reads EXCEPT ![t] = @ \cup {c}]      \* the check read c's grant in t
        ELSE UNCHANGED reads
@@ -159,41 +178,52 @@ Request(c, op, t, fails) ==
        \* Refused: nothing changes, and a transaction that grants c says the
        \* refusal was not its own.
        THEN /\ overRefused' = (overRefused \/ (t # NoTxn /\ c \in snap[t]))
-            /\ UNCHANGED <<store, private, leaked, unpermitted, keptFailed>>
+            /\ UNCHANGED <<store, private, leaked, unpermitted, keptFailed, stuck>>
      ELSE IF t = NoTxn \/ Bug = "IgnoreTxn"
        \* No transaction (or, under RED IgnoreTxn, a transaction the edge
        \* dropped): the operation commits on its own.
        THEN /\ store' = store \cup {<<c, op>>}
             /\ leaked' = (leaked \/ t # NoTxn)              \* a named transaction was bypassed
             /\ unpermitted' = (unpermitted \/ c \notin allowed)
-            /\ UNCHANGED <<private, overRefused, keptFailed>>
+            /\ UNCHANGED <<private, overRefused, keptFailed, stuck>>
+     ELSE IF fails /\ undoFails
+       \* The undo failed: the writes stay, but the transaction is stuck, so
+       \* only a discard ends it.
+       THEN /\ private' = [private EXCEPT ![t] = @ \cup {<<c, op>>}]
+            /\ stuck' = stuck \cup {t}
+            /\ unpermitted' = (unpermitted \/ c \notin snap[t])
+            /\ UNCHANGED <<store, leaked, overRefused, keptFailed>>
      ELSE IF fails /\ (Bug \notin {"KeepFailed", "KeepFailedSetActive"}
                        \/ (Bug = "KeepFailedSetActive" /\ op # "setActive"))
        \* The failed statement rolls back to its savepoint.
-       THEN UNCHANGED <<store, private, leaked, unpermitted, overRefused, keptFailed>>
+       THEN UNCHANGED <<store, private, leaked, unpermitted, overRefused, keptFailed, stuck>>
      ELSE /\ private' = [private EXCEPT ![t] = @ \cup {<<c, op>>}]  \* held by its transaction
           /\ unpermitted' = (unpermitted \/ c \notin snap[t])
           /\ keptFailed' = (keptFailed \/ fails)           \* a failed write escaped rollback
-          /\ UNCHANGED <<store, leaked, overRefused>>
+          /\ UNCHANGED <<store, leaked, overRefused, stuck>>
 
 \* Transaction t commits: a grant it read that a revoke has since changed
-\* fails it as a conflict, and nothing it holds lands.
+\* fails it as a conflict, and nothing it holds lands. A stuck transaction's
+\* commit is refused too (RED CommitStuck lets it through).
 Commit(t) ==
   /\ t \notin done
   /\ done' = done \cup {t}
   /\ private' = [private EXCEPT ![t] = {}]
-  /\ IF \E c \in reads[t] : (c \in snap[t]) # (c \in allowed)
-       THEN UNCHANGED <<store, unpermitted>>
+  /\ IF (\E c \in reads[t] : (c \in snap[t]) # (c \in allowed))
+        \/ (t \in stuck /\ Bug # "CommitStuck")
+       THEN UNCHANGED <<store, unpermitted, landedStuck>>
        ELSE /\ store' = store \cup private[t]
             /\ unpermitted' = (unpermitted \/ \E w \in private[t] : w[1] \notin allowed)
-  /\ UNCHANGED <<allowed, snap, reads, sent, leaked, overRefused, keptFailed>>
+            /\ landedStuck' = (landedStuck \/ t \in stuck)  \* a stuck statement's writes landed
+  /\ UNCHANGED <<allowed, snap, reads, sent, leaked, overRefused, keptFailed, stuck>>
 
 Next ==
   \/ \E c \in Callers : Revoke(c)
   \* Failed patch and set-active statements run in explicit transactions.
-  \/ \E c \in Callers, op \in Ops, t \in Txns \cup {NoTxn}, fails \in BOOLEAN :
+  \/ \E c \in Callers, op \in Ops, t \in Txns \cup {NoTxn}, fails, undoFails \in BOOLEAN :
        /\ (fails => op \in {"patch", "setActive"} /\ t # NoTxn)
-       /\ Request(c, op, t, fails)
+       /\ (undoFails => fails)
+       /\ Request(c, op, t, fails, undoFails)
   \/ \E t \in Txns : Commit(t)
 
 Spec == Init /\ [][Next]_vars
@@ -212,4 +242,8 @@ INV_TxnDecidesAtItsSnapshot == ~overRefused
 
 \* A failed statement leaves none of its writes in the enclosing transaction.
 INV_FailedStatementRollsBack == ~keptFailed
+
+\* A failed statement that could not be undone never reaches the store: its
+\* transaction can only be discarded.
+INV_StuckNeverCommits == ~landedStuck
 ====
