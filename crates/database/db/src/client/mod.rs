@@ -16,7 +16,7 @@ use identity::Did;
 use schema::{CollectionSelector, CollectionVersion};
 
 use crate::backup::{ImportHost, ImportStats};
-use crate::{DocAcpError, DocRelationship, RelationshipChange};
+use crate::{DocRelationship, RelationshipChange};
 
 pub use db_client::DbClient;
 
@@ -130,7 +130,7 @@ pub trait Client: MaybeSendSync {
     ) -> crate::Result<()>;
 
     /// Whether the node runs document ACP: without it the relationship
-    /// operations below are refused with [`DocAcpError::NotEnabled`].
+    /// operations below are refused with [`crate::DocAcpError::NotEnabled`].
     fn serves_document_acp(&self) -> bool;
 
     /// The DID that signed `token`, when `token` is a delegation the node's
