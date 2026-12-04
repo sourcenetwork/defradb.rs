@@ -42,6 +42,7 @@ fn config(directory: &Path) -> HostConfig {
                 .expect("clock")
                 .as_secs(),
             policies: Vec::new(),
+            devices: Vec::new(),
         },
         device: vera_embedded::HostDevice::Alone,
         listen: "127.0.0.1:0".parse().expect("address"),
@@ -72,7 +73,7 @@ async fn writes_are_confirmed_at_their_blocks_header_and_not_at_the_fallback() {
         transport.clone(),
         transport,
         node.consensus_key(),
-        GenesisSource::Hosted,
+        GenesisSource::Hosted(node.genesis_id()),
         &[42; 32],
         worker,
         &tuning,

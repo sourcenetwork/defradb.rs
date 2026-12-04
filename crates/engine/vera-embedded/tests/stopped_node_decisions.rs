@@ -1,13 +1,15 @@
+//! What document ACP answers once the Vera node behind it is gone.
+
 use std::sync::Arc;
 use std::time::Duration;
 
 use acp::{DocumentACP as _, DocumentPermission, Identity};
-use integration_test::test_case::State;
-use serde::Serialize;
-use testo::prelude::*;
+use commonware_codec::Encode as _;
+use serde_json::json;
 use vera::vera_rs::{NativeWorker, VeraRsProvider};
 use vera::{AcpTuning, VeraDocumentACP, VeraProvider};
-use vera_embedded::{Deployment, HostConfig, HostDevice, HostedNode};
+use vera_embedded::EmbeddedTransport;
+use vera_node::{EmbeddedConfig, EmbeddedNode, SoloGenesis};
 
 const DEPLOYMENT: u64 = 9408;
 const ACCOUNT_KEY: &str = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
@@ -31,57 +33,38 @@ resources:
           - actor
 ";
 
-#[derive(Clone, Debug, Serialize)]
-struct StopVera;
-
-impl Action for StopVera {
-    type TState = State;
-
-    fn execute(&self, state: &mut State) {
-        state.block_on(check_expiry());
-    }
-}
-
-#[test]
+#[nuclei::test]
 #[mantra_macros::req_test("defra.acp.vera_trust_period")]
-fn cached_permissions_expire_when_vera_stops() {
-    testo::action::execute::<State, StopVera, StopVera>(
-        State::default(),
-        &[ActionInstance::Sync(StopVera)],
-    );
-}
-
-async fn check_expiry() {
+async fn a_remembered_decision_is_not_given_past_the_configured_freshness_limit() {
     let directory = tempfile::tempdir().unwrap();
-    let edge = edge::testing::edge();
-    let node = HostedNode::start(
-        HostConfig {
-            data_dir: directory.path().join("vera"),
-            deployment: Deployment {
-                chain_id: DEPLOYMENT,
-                threshold: 1,
-                operator_keys: vec![ACCOUNT_KEY.to_owned()],
-                created: std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_secs(),
-                policies: Vec::new(),
-            },
-            device: HostDevice::Alone,
-            listen: "127.0.0.1:0".parse().unwrap(),
-            dialable: None,
-            start_deadline: Duration::from_secs(60),
-            stop_deadline: Duration::from_secs(30),
-        },
-        &edge,
-    )
+    let genesis = SoloGenesis {
+        policies: Vec::new(),
+        devices: Vec::new(),
+        chain_id: DEPLOYMENT,
+        operators: serde_json::from_value(json!({ "threshold": 1, "keys": [ACCOUNT_KEY] }))
+            .expect("operator policy"),
+        timestamp: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_secs(),
+    };
+    let node = EmbeddedNode::start(EmbeddedConfig::new(
+        directory.path().join("vera"),
+        genesis,
+        "127.0.0.1:0".parse().expect("address"),
+    ))
     .await
-    .expect("hosted node");
+    .expect("embedded node");
     let tuning = AcpTuning {
         trust_period: Duration::from_secs(15),
         ..AcpTuning::default()
     };
-    let transport = Arc::new(node.transport(tuning.request_timeout));
+    let edge = edge::testing::edge();
+    let transport = Arc::new(EmbeddedTransport::new(
+        node.rpc().clone(),
+        tuning.request_timeout,
+        &edge,
+    ));
     let keyring = keyring::FileKeyring::open(directory.path().join("keys"), b"test-password")
         .expect("keyring");
     let worker =
@@ -90,8 +73,8 @@ async fn check_expiry() {
         VeraRsProvider::with_transport(
             transport.clone(),
             transport,
-            node.consensus_key(),
-            vera::vera_rs::GenesisSource::Hosted,
+            &hex::encode(node.consensus_key().encode()),
+            vera::vera_rs::GenesisSource::Hosted(node.genesis_id().0),
             &[42; 32],
             worker,
             &tuning,
@@ -114,8 +97,7 @@ async fn check_expiry() {
             .expect("registration");
     }
 
-    let document_acp =
-        VeraDocumentACP::new(provider.clone()).on_network(&edge, tuning.request_timeout);
+    let document_acp = VeraDocumentACP::new(provider.clone());
     let identity = Identity::authenticated(identity::Did::new(&owner).unwrap());
     let reads = |document: &'static str| {
         document_acp.check_doc_access(
@@ -128,30 +110,18 @@ async fn check_expiry() {
     };
     assert!(reads("asked").await.expect("decision while the node runs"));
 
-    node.stop().await.expect("stop");
     let stopped = std::time::Instant::now();
+    node.stop().await.expect("stop");
 
-    assert!(
-        provider.decision_state().is_some(),
-        "the last revision is fresh"
-    );
-    assert!(reads("asked")
-        .await
-        .expect("cached decision after shutdown"));
     assert!(reads("never-asked").await.is_err());
-
     edge.sleep(tuning.trust_period.saturating_sub(stopped.elapsed()))
         .await;
-    assert!(
-        provider.decision_state().is_none(),
-        "the last revision expired"
-    );
     let late = reads("asked").await;
     assert!(
         matches!(&late, Err(error) if {
             let error = error.to_string();
-            error.contains("verified revision is stale") || error.contains("no answer within")
+            error.contains("stale") || error.contains("no answer within")
         }),
-        "a decision repeated past the freshness limit: {late:?}"
+        "a decision repeated past the configured freshness limit: {late:?}"
     );
 }

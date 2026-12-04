@@ -9,6 +9,10 @@
 //! documents from its first create after the switch on. The phone
 //! stops without a handover, the laptop takes the deployment over through
 //! the node, which sends what it owes, and the registration settles.
+//!
+//! The deployment's genesis lists both devices, so the two of them approve
+//! the handover. The laptop, left alone, cannot approve the take-over by
+//! itself: the account key approves it.
 
 use std::net::SocketAddr;
 use std::path::Path;
@@ -17,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use defra_node::vera_embedded::{
     Device, DeviceKey, HostError, SoloDeployment, Switching, TermCertificate, TermChange,
-    TermRefusal,
+    TermError, TermRefusal,
 };
 use defra_node::{
     EmbeddedVeraActor, EmbeddedVeraConfig, EmbeddedVeraDeployment, EmbeddedVeraDevice, Node,
@@ -129,18 +133,37 @@ pub(super) fn identity() -> EmbeddedVeraDeployment {
         operator_keys: vec![ACCOUNT_KEY.to_string()],
         created: now(),
         policies: Vec::new(),
+        devices: Vec::new(),
     }
 }
 
-/// `change` approved by the deployment's only operator, whose secret key is 1.
-pub(super) fn certify(change: TermChange) -> TermCertificate {
+/// [`identity`] with `devices` as the devices its genesis lists.
+pub(super) fn listing(devices: &[&DeviceKey]) -> EmbeddedVeraDeployment {
+    EmbeddedVeraDeployment {
+        devices: devices.iter().map(|key| key.public_key()).collect(),
+        ..identity()
+    }
+}
+
+/// The account key: the deployment's only operator, whose secret key is 1.
+pub(super) fn account() -> vera_client::Secp256k1SigningKey {
     let mut secret = [0u8; 32];
     secret[31] = 1;
-    let key = vera_client::Secp256k1SigningKey::from_bytes((&secret).into()).unwrap();
-    TermCertificate {
-        change,
-        approvals: vec![approve_term(&change, 0, &key).unwrap()],
+    vera_client::Secp256k1SigningKey::from_bytes((&secret).into()).unwrap()
+}
+
+/// `change` approved by the account key.
+pub(super) fn certify(change: TermChange) -> TermCertificate {
+    TermCertificate::by_operators(change, vec![approve_term(&change, 0, &account()).unwrap()])
+}
+
+/// `change` approved by the devices `nodes` run, each with its transport key.
+pub(super) async fn approved_by(change: TermChange, nodes: &[&Node]) -> TermCertificate {
+    let mut approvals = Vec::new();
+    for node in nodes {
+        approvals.push(vera(node).approve_term(&change).await.expect("approval"));
     }
+    TermCertificate::by_devices(change, approvals)
 }
 
 pub(super) fn vera(node: &Node) -> &defra_node::EmbeddedVeraNode {
@@ -212,7 +235,9 @@ fn two_devices_switch_the_active_role_and_settle_what_the_backup_owed() {
     workers::block_on(async {
         let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
         let [laptop_device, phone_device] = pair();
-        let deployment: SoloDeployment = identity().deal(laptop_device.listen).expect("deployment");
+        let deployment: SoloDeployment = listing(&[&laptop_device.key, &phone_device.key])
+            .deal(laptop_device.listen)
+            .expect("deployment");
         let held = |deployment: &SoloDeployment, paired: &Paired| EmbeddedVeraDevice::Active {
             deployment: Box::new(deployment.clone()),
             switching: paired.switching(),
@@ -292,7 +317,8 @@ fn two_devices_switch_the_active_role_and_settle_what_the_backup_owed() {
         // committed, which is when the node owes the registration.
         let successor = phone_device.key.public_key();
         let change = until_settled(|| vera(&laptop).hand_over(&successor)).await;
-        let certificate = certify(change);
+        let certificate = approved_by(change, &[&laptop, &phone]).await;
+        assert!(certificate.approvals.is_empty() && certificate.devices.len() == 2);
         let settled = owed(&laptop, &laptop_owner).await;
         assert!(settled.is_empty(), "{settled:?}");
         let (in_flight, discarded) = futures::join!(
@@ -389,6 +415,26 @@ fn two_devices_switch_the_active_role_and_settle_what_the_backup_owed() {
         drop(phone);
         let change = until_settled(|| vera(&laptop).takeover_change()).await;
         assert_eq!(change.term, 2);
+        let alone = approved_by(change, &[&laptop]).await;
+        match laptop
+            .take_over_embedded_vera(deployment.keys().clone(), alone)
+            .await
+        {
+            Err(defra_node::Error::EmbeddedVera(error)) => {
+                assert!(
+                    matches!(
+                        error.term_refusal(),
+                        Some(TermRefusal::Certificate(TermError::Devices { required: 2 }))
+                    ),
+                    "{error}"
+                );
+                assert!(
+                    error.node_runs(),
+                    "a refused certificate leaves the backup running"
+                );
+            }
+            other => panic!("one device approved the take-over by itself: {other:?}"),
+        }
         laptop
             .take_over_embedded_vera(deployment.keys().clone(), certify(change))
             .await

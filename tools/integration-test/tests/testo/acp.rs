@@ -95,7 +95,6 @@ mod dac {
     mod relation_objects;
     mod remote_dac_cli;
     mod similarity;
-    mod vera_trust_period;
     mod relationship {
         mod doc_actor {
             mod checks;

@@ -7,9 +7,7 @@ use crate::provider::{
     ProviderError, ProviderPolicyInfo, SubjectRef, VeraProvider,
 };
 use crate::tuning::AcpTuning;
-use acp_light_client::{
-    AcpLightClient, AcpTransport, FreshnessPolicy, HttpWsTransport, ProofClient,
-};
+use acp_light_client::{AcpLightClient, AcpTransport, FreshnessPolicy, HttpWsTransport};
 use alloy_primitives::{Bytes, FixedBytes, B256};
 use alloy_sol_types::SolCall;
 use async_trait::async_trait;
@@ -69,8 +67,8 @@ pub struct VeraRsProvider {
     worker_did: String,
     actor_did: String,
     deployment: u64,
-    /// The deployment's genesis identity, once the light client has proven
-    /// the first block.
+    /// The deployment's genesis identity: configured, given by the hosted
+    /// node, or once the light client has proven the first block.
     genesis_id: Arc<regolith::sync::OnceCell<[u8; 32]>>,
     trusted: ConsensusPublicKey,
     signer: Arc<dyn DelegationSigner>,
@@ -259,18 +257,7 @@ impl VeraRsProvider {
         let genesis_id = Arc::new(regolith::sync::OnceCell::new());
         let light_client = edge::compat(async {
             let named = match genesis {
-                GenesisSource::Configured(id) => Some(id),
-                GenesisSource::Hosted => {
-                    let proofs = ProofClient::with_transport(acp.clone(), trusted_consensus_key)
-                        .map_err(|e| ProviderError::Config(format!("light client: {e}")))?;
-                    Some(
-                        genesis::read_within(&proofs, &trusted, tuning.receipt_timeout)
-                            .await
-                            .map_err(|e| {
-                                ProviderError::Config(format!("hosted genesis identity: {e}"))
-                            })?,
-                    )
-                }
+                GenesisSource::Configured(id) | GenesisSource::Hosted(id) => Some(id),
                 GenesisSource::Unnamed => {
                     tracing::warn!(
                         "no Vera genesis identifier is configured: after a switch of the \
@@ -303,7 +290,15 @@ impl VeraRsProvider {
                 .wait_for_height(1, tuning.receipt_timeout)
                 .await
                 .map_err(|e| ProviderError::Config(format!("initial verified state: {e}")))?;
-            match genesis::read(light_client.proof_client(), &trusted).await {
+            // A hosted node's identifier is its own genesis record's, and its
+            // first block may already be pruned.
+            let served = match genesis {
+                GenesisSource::Hosted(_) => return Ok(light_client),
+                GenesisSource::Configured(_) | GenesisSource::Unnamed => {
+                    genesis::read(light_client.proof_client(), &trusted).await
+                }
+            };
+            match served {
                 Ok(served) => match named {
                     Some(id) if id != served => {
                         return Err(ProviderError::Config(format!(
