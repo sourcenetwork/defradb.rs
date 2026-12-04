@@ -43,18 +43,22 @@ fn replicate(from: &str, to: &str) -> Actions {
 
 fn read_chunk(node: &str, text: &str, version: &str) -> Actions {
     let identity = |field: &str| {
-        let mut checks = vec![m::nonempty_string(), m::same(&format!("{version}.{field}"))];
-        if version == "followup" {
-            checks.push(m::not(m::same(&format!("merged.{field}"))));
-        }
-        m::all(json!(checks))
+        m::all(json!([
+            m::nonempty_string(),
+            m::same(&format!("{version}.{field}")),
+        ]))
+    };
+    let source = match version {
+        "merged" => m::all(json!([m::nonempty_string(), m::r("merged.source")])),
+        "followup" => m::all(json!([m::nonempty_string(), m::not(m::r("merged.source"))])),
+        _ => identity("source"),
     };
     eventually(
         Request {
             request: format!("query {{ Note {{ body }} {CHUNKS} {{ _docID text sourceCID }} }}").into(),
             expected_data: json!({
                 "Note": [{"body": text}],
-                CHUNKS: [{"_docID": identity("chunk"), "text": text, "sourceCID": identity("source")}],
+                CHUNKS: [{"_docID": identity("chunk"), "text": text, "sourceCID": source}],
             }),
             common: on(Some(node)),
             ..Default::default()
