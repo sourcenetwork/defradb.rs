@@ -160,6 +160,7 @@ pub struct ShortIdDocStream {
     doc_short_ids: Vec<u64>,
     position: usize,
     show_deleted: bool,
+    budget: workers::Budget,
 }
 
 impl ShortIdDocStream {
@@ -177,6 +178,7 @@ impl ShortIdDocStream {
             doc_short_ids,
             position: 0,
             show_deleted,
+            budget: workers::Budget::new(64),
         }
     }
 }
@@ -186,6 +188,7 @@ impl ShortIdDocStream {
 impl DocStream for ShortIdDocStream {
     async fn next(&mut self) -> query::error::Result<Option<(Document, bool)>> {
         while self.position < self.doc_short_ids.len() {
+            self.budget.spend(1).await;
             let doc_short_id = self.doc_short_ids[self.position];
             self.position += 1;
 

@@ -28,6 +28,7 @@ impl TypeJoinMany {
         filter_plan.init().await?;
         filter_plan.start().await?;
 
+        let mut budget = workers::Budget::new(64);
         while filter_plan.next().await? {
             let doc = filter_plan.value();
             if let Some(fk_idx) = self.filter_child_fk_index {
@@ -43,6 +44,7 @@ impl TypeJoinMany {
                     }
                 }
             }
+            budget.spend(1).await;
         }
 
         let info = filter_plan.exec_info();

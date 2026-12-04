@@ -77,6 +77,9 @@ where
             })?;
         schema::definition_validation::validate_new_collections(&collections)
             .map_err(|e| AddCollectionError::Validation(format!("schema error: {e}")))?;
+        if collections.len() > 1 {
+            workers::yield_now().await;
+        }
         self.check_policies(&collections).await?;
         self.check_policy_bindings(&collections).await?;
         Ok(collections)

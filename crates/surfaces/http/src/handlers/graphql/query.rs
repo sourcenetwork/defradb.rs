@@ -60,14 +60,18 @@ fn escaped_conflict_surface(response: &QueryResponse) -> Option<&'static str> {
 /// Parses the query into an AST to avoid false positives from `encrypted_`
 /// appearing inside string literals (e.g. filter values).
 pub(crate) fn check_encrypted_fields(state: &AppState, query: &str) -> Result<(), HttpError> {
-    if state.p2p.is_some() {
+    if state.p2p.is_some() || !query.contains("encrypted_") {
         return Ok(());
     }
     let parsed = match parse_request_with_limits(query, None, None, state.query_limits) {
         Ok(p) => p,
         Err(_) => return Ok(()),
     };
-    let encrypted_select = match &parsed {
+    check_encrypted_fields_parsed(&parsed)
+}
+
+fn check_encrypted_fields_parsed(parsed: &ParsedOperation) -> Result<(), HttpError> {
+    let encrypted_select = match parsed {
         ParsedOperation::Query { selects, .. } => selects.iter().find(|s| s.is_encrypted),
         ParsedOperation::Subscription { select, .. } => {
             if select.is_encrypted {
@@ -139,6 +143,11 @@ fn graphql_operation(
     operation_name: Option<&str>,
     limits: QueryLimits,
 ) -> (NodePermission, bool) {
+    // Only an operation spelled with the `mutation` keyword is a mutation;
+    // queries and subscriptions always require `DocumentRead` and never write.
+    if !query.contains("mutation") {
+        return (NodePermission::DocumentRead, false);
+    }
     match parse_request_with_limits(query, None, operation_name, limits) {
         Ok(ParsedOperation::Mutation { mutations, .. }) => {
             if mutations
@@ -773,6 +782,24 @@ mod tests {
         );
         assert_eq!(
             graphql_operation(document, Some("Read"), QueryLimits::default()),
+            (NodePermission::DocumentRead, false)
+        );
+    }
+
+    #[test]
+    fn read_queries_without_mutation_or_encrypted_prefix_bypass_extra_parses() {
+        let state = state_with_limits(QueryLimits::default());
+        assert!(check_encrypted_fields(&state, "{ User { name } }").is_ok());
+        assert_eq!(
+            graphql_operation("{ User { name } }", None, QueryLimits::default()),
+            (NodePermission::DocumentRead, false)
+        );
+        assert_eq!(
+            graphql_operation(
+                "query GetUsers { User(filter: { name: { _eq: \"a\" } }) { _docID } }",
+                Some("GetUsers"),
+                QueryLimits::default()
+            ),
             (NodePermission::DocumentRead, false)
         );
     }

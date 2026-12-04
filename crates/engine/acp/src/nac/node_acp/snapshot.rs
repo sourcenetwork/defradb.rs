@@ -36,16 +36,19 @@ where
         );
         let mut visited = RapidHashSet::new();
         let mut pending = vec![(NODE_RESOURCE_NAME.to_owned(), NODE_OBJECT_ID.to_owned())];
+        let mut budget = workers::Budget::new(16);
         while let Some((resource, object)) = pending.pop() {
             if !visited.insert((resource.clone(), object.clone())) {
                 continue;
             }
             for &relation in &relations {
+                budget.spend(1).await;
                 let subjects = self
                     .store
                     .get_relation_subjects(NODE_POLICY_ID, &resource, &object, relation)
                     .await?;
                 for subject in subjects {
+                    budget.spend(1).await;
                     if let Subject::Entity(identity) = &subject {
                         named.push(identity.clone());
                     }
