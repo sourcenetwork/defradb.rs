@@ -1,8 +1,11 @@
-use integration_test::actions::{AddCollection, AddDoc, Request};
+use integration_test::actions::{AddCollection, AddDoc, NewNode, Request};
 use integration_test::m;
 use integration_test::scenario::{captures, Common};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::json;
+
+const RUST_CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
 
 #[test]
 #[mantra_macros::req_test("defra.query.general-join")]
@@ -474,5 +477,61 @@ fn refuses_a_join_in_a_mutation_selection() {
         }
         .into(),
     ])
+    .execute();
+}
+
+/// A target selection of at most the node's join-row limit is joined; one over
+/// it is refused with the limit and the advice to narrow it.
+#[test]
+#[mantra_macros::req_test("defra.query.general-join")]
+fn refuses_a_target_selection_over_the_configured_row_cap() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        actions: vec![
+            NewNode {
+                query_max_join_rows: Some(2),
+                ..Default::default()
+            }
+            .into(),
+            sdl("type Book { title: String authorKey: String } type Author { name: String key: String }")
+                .into(),
+            add("Book", json!({"title": "One", "authorKey": "x"})).into(),
+            add("Author", json!({"name": "A", "key": "x"})).into(),
+            add("Author", json!({"name": "B", "key": "x"})).into(),
+            Request {
+                request: r#"query {
+                    Book {
+                        title
+                        a: _join(collection: "Author", on: {authorKey: "key"}, filter: {key: {_eq: "x"}}) { name }
+                    }
+                }"#
+                .into(),
+                expected_data: json!({
+                    "Book": [{"title": "One", "a": [{"name": "A"}, {"name": "B"}]}],
+                }),
+                ..Default::default()
+            }
+            .into(),
+            add("Author", json!({"name": "C", "key": "x"})).into(),
+            Request {
+                request: r#"query {
+                    Book {
+                        title
+                        a: _join(collection: "Author", on: {authorKey: "key"}, filter: {key: {_eq: "x"}}) { name }
+                    }
+                }"#
+                .into(),
+                expected_error: Some(
+                    "general join scanned more than 2 target documents; narrow the target selection \
+                     with a filter"
+                        .into(),
+                ),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
     .execute();
 }

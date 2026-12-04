@@ -77,14 +77,32 @@ impl GeneralJoinNode {
         }
 
         self.child_cache.clear();
-        self.child_plan.init().await?;
-        self.child_plan.start().await?;
+        if let Err(error) = self.child_plan.init().await {
+            let _ = self.child_plan.close().await;
+            return Err(error);
+        }
+        if let Err(error) = self.child_plan.start().await {
+            let _ = self.child_plan.close().await;
+            return Err(error);
+        }
 
         let mut scanned = 0usize;
-        while self.child_plan.next().await? {
+        loop {
+            let next = match self.child_plan.next().await {
+                Ok(next) => next,
+                Err(error) => {
+                    // A scan that failed still holds what it opened: close it,
+                    // but the refusal the caller sees is the scan's own.
+                    let _ = self.child_plan.close().await;
+                    return Err(error);
+                }
+            };
+            if !next {
+                break;
+            }
             scanned += 1;
             if scanned > self.fields.max_rows {
-                self.child_plan.close().await?;
+                let _ = self.child_plan.close().await;
                 tracing::warn!(
                     max_rows = self.fields.max_rows,
                     "general join refused: its target selection is over the row cap"

@@ -76,6 +76,10 @@ pub struct NewNode {
     /// between searches, in place of the default budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vector_memory_budget: Option<u64>,
+    /// A Rust node whose general join (`_join`) indexes at most this many
+    /// target documents before refusing the query, in place of the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_max_join_rows: Option<usize>,
     /// A Rust node whose query timeout, the bound on preparing a request and
     /// on each attempt at running it, is this many seconds; 0 means no limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -238,6 +242,7 @@ impl Op for NewNode {
         probe.deferred_index_sweep_ms = None;
         probe.vector_memory_budget = None;
         probe.query_timeout_secs = None;
+        probe.query_max_join_rows = None;
         probe.own_process = false;
         probe.write_validator = None;
         probe.replication_filter = None;
@@ -375,6 +380,7 @@ impl Op for NewNode {
             deferred_index_sweep: self.deferred_index_sweep_ms.map(Duration::from_millis),
             vector_memory_budget,
             query_timeout: self.query_timeout_secs.map(Duration::from_secs),
+            max_join_rows: self.query_max_join_rows,
             vera: Self::shared_vera(state)?,
             own_process: self.own_process,
             fault,

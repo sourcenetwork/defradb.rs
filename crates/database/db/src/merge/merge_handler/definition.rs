@@ -110,8 +110,9 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                         .map(ToString::to_string)
                         .find(|head| prev_fields.iter().any(|field| field.id == *head))
                         .unwrap_or_else(|| field_cid.to_string());
+                    let replaced = prev_fields.iter().find(|field| field.id == field_id);
                     let field_desc =
-                        self.field_definition_to_description(field_payload, &field_id)?;
+                        self.field_definition_to_description(field_payload, &field_id, replaced)?;
                     changed_fields.push(field_desc);
                 } else {
                     tracing::warn!(
@@ -123,17 +124,16 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         }
 
         // Overlay changed fields by stable identity, then append genuinely
-        // new fields. A changed field's block carries only its name, kind and
-        // CRDT type, the properties a lensed change may touch, so the others
-        // (default value, size, ...) are kept from the field it replaces, as
-        // the author's patch kept them. A new field whose name an existing
-        // field already has is dropped, as before field changes existed.
+        // new fields. A changed field's description starts from the field it
+        // replaces and carries only what its block states, so a block that
+        // omits a member keeps the value the field already holds and only an
+        // initial definition takes the defaults. A new field whose name an
+        // existing field already has is dropped, as before field changes
+        // existed.
         let mut fields = prev_fields;
         for field in changed_fields {
             if let Some(existing) = fields.iter_mut().find(|existing| existing.id == field.id) {
-                existing.name = field.name;
-                existing.kind = field.kind;
-                existing.crdt_type = field.crdt_type;
+                *existing = field;
             } else if !fields.iter().any(|existing| existing.name == field.name) {
                 fields.push(field);
             }
@@ -430,46 +430,68 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
     }
 
     /// Convert a FieldDefinitionDeltaPayload to a FieldDescription.
+    ///
+    /// `replaced` is the field this block supersedes, when the peer's block is
+    /// a change rather than an initial definition. A member the payload omits
+    /// keeps the value that field holds; only an initial definition falls back
+    /// to the defaults, because a partial block must not rewrite a field it
+    /// only partly restates.
     pub(crate) fn field_definition_to_description(
         &self,
         payload: &FieldDefinitionDeltaPayload,
         field_id: &str,
+        replaced: Option<&FieldDescription>,
     ) -> Result<FieldDescription, MergeError> {
         let name = payload
             .name
             .clone()
+            .or_else(|| replaced.map(|field| field.name.clone()))
             .unwrap_or_else(|| format!("field_{}", field_id));
 
         // Determine the FieldKind from the payload
+        let existing_is_array = replaced.is_some_and(|field| match &field.kind {
+            FieldKind::Relation { is_array, .. } | FieldKind::SelfRef { is_array, .. } => *is_array,
+            _ => false,
+        });
         let kind = if let Some(collection_id) = &payload.collection_id {
-            // Relation field
             FieldKind::Relation {
                 collection_id: collection_id.clone(),
-                is_array: false, // Default; actual value would need additional info
+                is_array: existing_is_array,
             }
         } else if let Some(relative_id) = payload.relative_id {
-            // Self-referencing field
             FieldKind::SelfRef {
                 relative_id: relative_id.to_string(),
-                is_array: false,
+                is_array: existing_is_array,
             }
         } else if let Some(scalar_kind_u8) = payload.scalar_kind {
             FieldKind::from_numeric_kind(scalar_kind_u8)
         } else {
-            // Default to None scalar
-            FieldKind::Scalar(ScalarKind::None)
+            replaced
+                .map(|field| field.kind.clone())
+                .unwrap_or(FieldKind::Scalar(ScalarKind::None))
         };
 
         // Determine CRDT type
-        let crdt_type = payload.crdt.map_or(CType::None, |code| {
-            CType::from_definition(code, payload.custom_crdt.as_deref())
-        });
+        let crdt_type = payload
+            .crdt
+            .map(|code| CType::from_definition(code, payload.custom_crdt.as_deref()))
+            .or_else(|| replaced.map(|field| field.crdt_type))
+            .unwrap_or(CType::None);
 
-        let mut field = FieldDescription::new(field_id.to_string(), name, kind, crdt_type);
+        let mut field = replaced.cloned().unwrap_or_else(|| {
+            FieldDescription::new(field_id.to_string(), name.clone(), kind.clone(), crdt_type)
+        });
+        field.id = field_id.to_string();
+        field.name.clone_from(&name);
+        field.kind = kind;
+        field.crdt_type = crdt_type;
         // Immutability and a policy relation binding are in the field's own
-        // identity, so they round-trip.
-        field.immutable = payload.immutable;
-        field.policy_relation = payload.policy_relation.clone();
+        // identity, so they round-trip; an absent one keeps what the field
+        // holds, since neither is a change a patch may make.
+        field.immutable |= payload.immutable;
+        if payload.policy_relation.is_some() {
+            field.policy_relation.clone_from(&payload.policy_relation);
+        }
         Ok(field)
     }
 }
