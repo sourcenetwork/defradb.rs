@@ -83,15 +83,17 @@ app_bytes() {
 }
 
 print_comparison() {
-    local mode="$1"
-    local defra="$2"
+    local label="$1"
+    local mode="$2"
+    local defra="$3"
     local baseline
     baseline="$(app_bytes "$mode" baseline)"
-    printf '%-16s %16d %16d %+16d\n' "$mode" "$baseline" "$defra" "$((defra - baseline))"
+    printf '%-20s %16d %16d %+20d\n' "$label" "$baseline" "$defra" "$((defra - baseline))"
 }
 
 archive_sha256="$(shasum -a 256 "$library" | cut -d ' ' -f 1)"
 echo "XCFramework: $xcframework"
+echo "Archive bytes: $(stat -f %z "$library")"
 echo "Archive SHA-256: $archive_sha256"
 echo "App target: arm64-apple-ios$deployment_target"
 echo "iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
@@ -104,9 +106,23 @@ link_app defra no-dead-strip "${defra_link[@]}"
 link_app baseline dead-strip -Xlinker -dead_strip
 link_app defra dead-strip "${defra_link[@]}" -Xlinker -dead_strip
 
-printf '\n%-16s %16s %16s %16s\n' "Link mode" "Baseline bytes" "Defra bytes" "Delta bytes"
+printf '\n%-20s %16s %16s %20s\n' "Link mode" "Baseline bytes" "Defra bytes" "Defra delta (bytes)"
 defra_no_dead_strip="$(app_bytes no-dead-strip defra)"
 defra_dead_strip="$(app_bytes dead-strip defra)"
-print_comparison no-dead-strip "$defra_no_dead_strip"
-print_comparison dead-strip "$defra_dead_strip"
+print_comparison no-dead-strip no-dead-strip "$defra_no_dead_strip"
+print_comparison dead-strip dead-strip "$defra_dead_strip"
 echo "Defra app bytes saved by -dead_strip: $((defra_no_dead_strip - defra_dead_strip))"
+
+strip_app() {
+    local mode="$1"
+    local variant="$2"
+    xcrun strip -S -x "$work_dir/$mode/$variant/SizeProbe.app/SizeProbe"
+}
+
+strip_app no-dead-strip baseline
+strip_app no-dead-strip defra
+print_comparison no-dead-strip+strip no-dead-strip "$(app_bytes no-dead-strip defra)"
+
+strip_app dead-strip baseline
+strip_app dead-strip defra
+print_comparison dead-strip+strip dead-strip "$(app_bytes dead-strip defra)"

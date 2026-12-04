@@ -253,12 +253,13 @@ Each variant is compiled once and linked twice. One link passes
 stripping. The Defra links use normal static archive extraction.
 
 Sizes are logical bytes of the app executable and its identical Info.plist
-in each bundle. The harness performs no separate symbol strip, distribution
-signing, IPA compression, or App Store processing. The **dead-strip delta**
-is the Defra bundle size minus the baseline bundle size in that row. It is
-the cost of the API paths this probe links. A consumer that calls more API
-entry points can retain additional code. The script also reports how many
-bytes dead stripping saves in the Defra bundle.
+in each bundle. The harness reports both linked binaries and copies stripped
+the way an Xcode release archive strips an installed product. Distribution
+signing, IPA compression, and App Store processing are not included. The
+**Defra delta (bytes)** is the Defra bundle size minus the baseline bundle size
+in the same row. It is the cost of the API paths this probe links. A consumer
+that calls more API entry points can retain additional code. The script also
+reports how many bytes dead stripping saves in the Defra bundle.
 
 Keep the printed archive SHA-256, target, Xcode, SDK, Swift version, and
 table alongside the DefraDB revision and Rust build features when sharing
@@ -270,13 +271,16 @@ Two runs against the same device archive produced identical byte counts.
 The archive was built at revision `c4f312c3e1a40a57e5207cec9e686c94c63bafb7`
 with Rust 1.100.0, the `release` profile, `p2p,native`, and default features
 disabled. The probe targeted arm64 iOS 15.0 with Xcode 27.2 (27B52),
-the iOS 27.2 SDK, and Swift 6.4.2. The 407,511,224-byte device archive had
-SHA-256 `e6fe8802ac4d9f7fb89872d1dc0c4b8f65e491963fd6562a73457d477a238e3d`.
+the iOS 27.2 SDK, and Swift 6.4.2. The 407,511,600-byte device archive had
+SHA-256 `7ebc73286874832641abc8b4b8da8478197e82b404bf4364f43cd3f1b1bdd648`.
 
 | Link mode | Baseline app (bytes) | Defra app (bytes) | Defra delta (bytes) |
 | --- | ---: | ---: | ---: |
-| Without dead stripping | 84,392 | 66,359,864 | +66,275,472 |
-| With `-dead_strip` | 78,680 | 52,883,960 | +52,805,280 |
+| Without dead stripping | 84,392 | 66,359,368 | +66,274,976 |
+| With `-dead_strip` | 78,680 | 52,883,480 | +52,804,800 |
+| Stripped, without dead stripping | 72,800 | 56,015,816 | +55,943,016 |
+| Stripped, with `-dead_strip` | 70,944 | 44,061,512 | +43,990,568 |
 
-Dead stripping saved 13,475,904 bytes in the Defra app. The post-link
-size increase with dead stripping was **50.36 MiB**.
+Dead stripping saved 13,475,888 bytes in the unstripped Defra app and
+11,954,304 bytes after stripping. The stripped post-link size increase with
+dead stripping was **41.95 MiB**.
