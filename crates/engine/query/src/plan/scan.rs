@@ -24,6 +24,11 @@ use crate::planner::{Doc, ExecInfo, PlanNode};
 /// before it falls back to scoring the whole collection.
 pub(crate) const MAX_VECTOR_CANDIDATES: usize = 4096;
 
+/// A scan inspects at most this many storage entries before yielding.
+///
+/// The limit is deliberately below the existing 128-row similarity slice: it
+/// covers filtered and deleted entries that never become result rows, while
+/// keeping the scheduler handoff amortized over a useful batch.
 pub(super) const ROWS_PER_SLICE: u32 = 64;
 
 /// ScanNode scans documents from a collection.
@@ -556,9 +561,8 @@ impl PlanNode for ScanNode {
         // examined document instead of only the returned ones.
         if self.stream.is_some() {
             loop {
-                self.scan_budget.spend(1).await;
                 let pulled = match self.stream.as_mut() {
-                    Some(stream) => stream.next().await?,
+                    Some(stream) => stream.next_with_budget(&mut self.scan_budget).await?,
                     None => None,
                 };
                 let doc = match pulled {

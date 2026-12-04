@@ -3,7 +3,9 @@
 \* pauses so another runnable task can run. It resumes at the same place.
 \* Rust: ScanNode::next in crates/engine/query/src/plan/scan.rs,
 \* IndexScanNode::next in crates/engine/query/src/plan/index_scan.rs,
-\* and own in crates/database/db/src/txn/owner/actor.rs.
+\* DocStream::next_with_budget in crates/engine/query/src/doc_stream.rs,
+\* the index and collection stream loops that implement it, and own in
+\* crates/database/db/src/txn/owner/actor.rs.
 
 \* Natural numbers count the work completed in each poll.
 EXTENDS Naturals

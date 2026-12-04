@@ -70,11 +70,20 @@ impl CollectionDocStream {
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl DocStream for CollectionDocStream {
     async fn next(&mut self) -> query::error::Result<Option<(Document, bool)>> {
+        let mut budget = workers::Budget::new(64);
+        self.next_with_budget(&mut budget).await
+    }
+
+    async fn next_with_budget(
+        &mut self,
+        budget: &mut workers::Budget,
+    ) -> query::error::Result<Option<(Document, bool)>> {
         if self.exhausted {
             return Ok(None);
         }
 
         loop {
+            budget.spend(1).await;
             let pair = match self.iter.next().await {
                 Ok(Some(pair)) => pair,
                 Ok(None) => {

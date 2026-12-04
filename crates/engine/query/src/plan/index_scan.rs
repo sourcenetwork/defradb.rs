@@ -226,8 +226,7 @@ impl PlanNode for IndexScanNode {
 
         if let Some(stream) = self.stream.as_mut() {
             loop {
-                self.scan_budget.spend(1).await;
-                let next = stream.next().await?;
+                let next = stream.next_with_budget(&mut self.scan_budget).await?;
                 self.index_fetches = self.index_fetches.max(stream.index_fetches());
                 let Some((document, deleted)) = next else {
                     break;
