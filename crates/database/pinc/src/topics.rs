@@ -40,6 +40,7 @@ use std::time::{Duration, Instant};
 
 use ed25519_dalek::Verifier as _;
 use pinc::{Event, Hosted, NodeId};
+use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
 use p2p::error::{Error, Result};
@@ -48,10 +49,11 @@ use p2p::rt::oneshot;
 use p2p::transport::{MessageId, PeerId, TransportEvent};
 
 use super::addr::node_to_peer_id;
-use super::command::Reply;
+use super::command::{Outbound, Reply};
 use super::endpoint::Node;
 use super::hub::MAX_TOPIC_MESSAGE;
-use super::wire::pinc_error;
+use super::services;
+use super::wire::{self, pinc_error};
 
 /// How long a waiting publish holds for a member of its topic.
 const NEIGHBOR_WAIT: Duration = Duration::from_secs(10);
@@ -95,6 +97,15 @@ pub struct PublishStats {
     pub oversized: u64,
     /// Waiting publishes that failed after their caller was answered.
     pub failed_after_reply: u64,
+}
+
+/// A topic message sent directly to a connected peer when the node names no
+/// hub. The stream authenticates the sender; the payload keeps the topic
+/// envelope it would have carried through a hub.
+#[derive(Serialize, Deserialize)]
+pub(super) struct DirectTopicMessage {
+    pub(super) topic: String,
+    pub(super) payload: Vec<u8>,
 }
 
 impl<H: Hosted + 'static> Node<H> {
@@ -297,6 +308,28 @@ impl<H: Hosted + 'static> Node<H> {
             }));
             return;
         }
+        if !self.has_hubs {
+            let id = self.next_message_id();
+            let publisher = Rc::clone(self);
+            let topic_for_task = topic.clone();
+            let spawned = self.spawn(async move {
+                if let Err(error) = publisher
+                    .publish_directly(&topic_for_task, &payload)
+                    .await
+                {
+                    publisher
+                        .publishes
+                        .failed_after_reply
+                        .fetch_add(1, Ordering::Relaxed);
+                    warn!(topic = topic_for_task, %error, "pinc direct publish failed after its caller was answered");
+                }
+            });
+            let _ = reply.send(match spawned {
+                Some(_) => Ok(id),
+                None => Err(Error::Transport("the pinc endpoint is busy".to_owned())),
+            });
+            return;
+        }
         // The hub tells a topic's members only to its members, so a waiting
         // publish must be on the topic to see one arrive.
         self.hold_fanout(&topic).await;
@@ -346,11 +379,50 @@ impl<H: Hosted + 'static> Node<H> {
     }
 
     pub(super) fn topic_peers(&self, topic: &str) -> Vec<PeerId> {
+        if !self.has_hubs {
+            return self.peers.borrow().keys().map(node_to_peer_id).collect();
+        }
         self.ep
             .neighbors(topic.as_bytes())
             .iter()
             .map(node_to_peer_id)
             .collect()
+    }
+
+    async fn publish_directly(self: &Rc<Self>, topic: &str, payload: &[u8]) -> Result<()> {
+        let body = wire::encode(&DirectTopicMessage {
+            topic: topic.to_owned(),
+            payload: payload.to_vec(),
+        })?;
+        let peers: Vec<PeerId> = self.peers.borrow().keys().map(node_to_peer_id).collect();
+        if peers.is_empty() {
+            return Err(Error::TopicPublish("InsufficientPeers".to_owned()));
+        }
+        let mut failed = Vec::new();
+        for peer in peers {
+            let (answer, replied) = oneshot::channel();
+            Rc::clone(self)
+                .request(
+                    peer.clone(),
+                    services::STREAM_GOSSIP,
+                    body.clone(),
+                    Outbound::Tell,
+                    answer,
+                )
+                .await;
+            match replied.await.map_err(|_| Error::ChannelReceive)? {
+                Ok(_) => {}
+                Err(error) => failed.push(format!("{peer}: {error}")),
+            }
+        }
+        if failed.is_empty() {
+            return Ok(());
+        }
+        Err(Error::TopicPublish(format!(
+            "direct topic publish failed for {} peer(s): {}",
+            failed.len(),
+            failed.join("; ")
+        )))
     }
 
     /// Turn the endpoint's topic events into transport events until it stops.
@@ -461,7 +533,7 @@ impl<H: Hosted + 'static> Node<H> {
 
     /// The transport event a message becomes, or `None` when it is not
     /// delivered.
-    fn delivery(
+    pub(super) fn delivery(
         &self,
         topic: String,
         origin: NodeId,
