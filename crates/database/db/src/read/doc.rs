@@ -687,7 +687,7 @@ where
                 &params.index_name,
             )
             .await
-            .map_err(|e| storage_query_error(e, "index count error"))?
+            .map_err(|e| index_read_query_error(e, None))?
         else {
             return Ok(None);
         };
@@ -698,7 +698,7 @@ where
             usize::try_from(cap).unwrap_or(usize::MAX),
         )
         .await
-        .map_err(|e| storage_query_error(e, "index count error"))?;
+        .map_err(|e| index_read_query_error(e, Some("index count error")))?;
         Ok(Some(count as u64))
     }
 
