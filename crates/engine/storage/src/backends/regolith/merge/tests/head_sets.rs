@@ -134,7 +134,7 @@ fn head_set_touches_obey_the_engine_contract() {
 }
 
 /// An id that is no name's part is touched by every operand, even one whose
-/// names all carry the head-set flag.
+/// names' parts all carry the head-set flag.
 #[test]
 fn a_non_part_id_is_touched_conservatively() {
     let operand = adds(&[(b"a", 1)]).operand();
@@ -145,7 +145,7 @@ fn a_non_part_id_is_touched_conservatively() {
 
 /// A request for no parts is touched by every operand.
 #[test]
-fn no_requested_parts_touches_the_operand() {
+fn every_operand_touches_a_request_for_no_parts() {
     let operand = adds(&[(b"a", 1)]).operand();
     assert!(DefraMergeOperator::default().touches(b"set", &operand, &[]));
 }
