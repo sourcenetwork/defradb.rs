@@ -45,7 +45,7 @@ fn a_document_above_one_car_reply_budget_replicates() {
         .join(", ");
     let filters = FIELDS
         .iter()
-        .map(|name| format!("{name}: {{_like: \"{name}%{name}\"}}"))
+        .map(|name| format!("{name}: {{_eq: \"{}\"}}", name.repeat(FIELD_BYTES)))
         .collect::<Vec<_>>()
         .join(", ");
     actions.extend([
@@ -106,7 +106,18 @@ fn a_document_above_one_car_reply_budget_replicates() {
         }
         .into(),
         SyncCounters {
+            at_least: [("car_requested_cids".into(), 2)].into(),
+            common: on("sender"),
+            ..Default::default()
+        }
+        .into(),
+        SyncCounters {
             at_most: [("peer_fetches/0/fetches".into(), 2)].into(),
+            common: on("receiver"),
+            ..Default::default()
+        }
+        .into(),
+        SyncCounters {
             at_least: [(
                 "peer_fetches/0/bytes".into(),
                 (FIELDS.len() * FIELD_BYTES) as u64,
@@ -129,9 +140,9 @@ fn a_document_above_one_car_reply_budget_replicates() {
     ]);
     TestCase {
         id: integration_test::scenario_id!(),
-        // The 63 MiB write exceeds the HTTP and CLI request-body limits. The
-        // pinc receiver still exercises the same transport path in-process.
-        client_types: Some(&[ClientType::InProcess]),
+        // The CLI client passes the 63 MiB query as one process argument,
+        // which exceeds the operating system's argument limit.
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp]),
         ..TestCase::from_actions(actions)
     }
     .execute();
