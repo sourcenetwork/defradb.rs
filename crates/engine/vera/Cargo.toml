@@ -71,7 +71,7 @@ alloy-sol-types.workspace = true
 alloy-primitives.workspace = true
 
 # Authenticated ACP records and permission evaluation
-acp-light-client = { package = "vera-light-client", git = "https://github.com/sourcenetwork/vera.rs", rev = "e94201f6319db350605deb2edcf0fa31ebee5914" }
+acp-light-client = { package = "vera-light-client", git = "https://github.com/sourcenetwork/vera.rs", rev = "3c6af3a1dfc11b5d012c9803942b2483bc04bc30" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # HTTP for JSON-RPC on nuclei sockets; the browser's fetch on wasm32 (below).
@@ -93,6 +93,8 @@ kovan-queue.workspace = true
 mantra-macros = "0.9"
 # The store the recovery tests put a gate over.
 storage = { path = "../../engine/storage" }
+# The transaction the gate tests record a no-owner statement in.
+datastore = { path = "../../engine/datastore" }
 
 [lints]
 workspace = true

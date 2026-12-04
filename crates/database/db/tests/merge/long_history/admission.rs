@@ -16,6 +16,7 @@ impl CompositeMergeHook for AdmissionHook {
         _: &str,
         _: &schema::CollectionVersion,
         _: &BlockMetadata<'_>,
+        _: bool,
     ) -> Result<Option<MergeOutcome>, MergeError> {
         Ok(
             (!self.0.load(Ordering::SeqCst))
@@ -65,6 +66,7 @@ impl CompositeMergeHook for ConcurrentAdmission {
         _: &str,
         _: &schema::CollectionVersion,
         _: &BlockMetadata<'_>,
+        _: bool,
     ) -> Result<Option<MergeOutcome>, MergeError> {
         if self.calls.fetch_add(1, Ordering::SeqCst) < 2 {
             self.ready.wait().await;

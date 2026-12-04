@@ -1409,6 +1409,10 @@ mod verified_edit_tests;
 #[path = "../tests/unit/owed_report.rs"]
 mod owed_report_tests;
 
+#[cfg(all(test, feature = "vera", not(target_arch = "wasm32")))]
+#[path = "../tests/unit/vera_mode_signing.rs"]
+mod vera_mode_signing_tests;
+
 #[cfg(all(test, feature = "http"))]
 mod http_signing_tests;
 

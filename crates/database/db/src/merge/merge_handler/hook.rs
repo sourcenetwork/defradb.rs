@@ -37,6 +37,12 @@ pub trait CompositeMergeHook: MaybeSendSync {
         None
     }
 
+    /// Whether an unsigned document of `collection` is refused outright
+    /// ([`crate::merge::unsigned`]).
+    fn refuses_unsigned(&self, _collection: &CollectionVersion) -> bool {
+        false
+    }
+
     /// Whether `on_protected_update` can refuse anything, so the merge path
     /// only pays for per-frame signature verification when it matters.
     fn guards_protected_updates(&self) -> bool {
@@ -82,20 +88,41 @@ pub trait CompositeMergeHook: MaybeSendSync {
         Ok(crate::merge::replica::ReplicaStep::Gate)
     }
 
+    /// Whether a later frame of `doc_id` must let its genesis merge here
+    /// first: the provider holds no registration for the document, and only
+    /// the genesis says whether it has an owner to wait for
+    /// ([`defra_core::Block::no_owner`]). Asked only about a document this
+    /// node does not hold yet.
+    async fn awaits_genesis(
+        &self,
+        _doc_id: &str,
+        _collection: &CollectionVersion,
+    ) -> Result<bool, MergeError> {
+        Ok(false)
+    }
+
+    /// `no_owner` says the frame is the document's first block and states
+    /// that the document has no owner. The statement is recorded only under
+    /// the block's verified signature, which covers it, when the block is
+    /// stored.
     async fn on_protected_composite(
         &self,
         _doc_id: &str,
         _collection: &CollectionVersion,
         _metadata: &BlockMetadata<'_>,
+        _no_owner: bool,
     ) -> Result<Option<MergeOutcome>, MergeError> {
         Ok(None)
     }
 
+    /// `no_owner` is as for
+    /// [`on_protected_composite`](Self::on_protected_composite).
     async fn on_encrypted_link(
         &self,
         _doc_id: &str,
         _collection: &CollectionVersion,
         _metadata: &BlockMetadata<'_>,
+        _no_owner: bool,
     ) -> Result<Option<MergeOutcome>, MergeError> {
         Ok(None)
     }

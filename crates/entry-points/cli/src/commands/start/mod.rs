@@ -695,6 +695,7 @@ impl StartArgs {
         }
         config.api.validate()?;
         config.retry_schedule()?;
+        config.signs_blocks()?;
         Ok(())
     }
 }

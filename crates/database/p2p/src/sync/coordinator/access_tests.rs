@@ -3,6 +3,9 @@
 //! Verifies that DocSync and BranchableSync handlers enforce access checks
 //! in Controlled mode before processing requests.
 
+#[path = "../../../tests/unit/arrival_refusal.rs"]
+mod arrival_refusal;
+
 #[path = "../../../tests/unit/car_serving.rs"]
 mod car_serving;
 

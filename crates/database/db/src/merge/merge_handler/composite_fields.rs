@@ -428,8 +428,14 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                     .filter(|collection| !self.is_governed(collection.schema())),
                 self.composite_merge_hook(),
             ) {
+                let no_owner = context.block.states_no_owner();
                 if let Some(outcome) = hook
-                    .on_encrypted_link(context.doc_id_str, collection.schema(), context.metadata)
+                    .on_encrypted_link(
+                        context.doc_id_str,
+                        collection.schema(),
+                        context.metadata,
+                        no_owner,
+                    )
                     .await?
                 {
                     return Ok(EffectiveLinkedDelta::Skip(outcome));

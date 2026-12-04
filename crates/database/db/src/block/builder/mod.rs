@@ -614,6 +614,7 @@ mod prepared_signature_tests {
             Some(&config),
             None,
             Some(&memo),
+            false,
         )
         .unwrap_err();
         let BuildError::NeedsInput(request) = error else {

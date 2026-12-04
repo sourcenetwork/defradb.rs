@@ -20,6 +20,7 @@ mod held;
 mod pruned_tests;
 mod release;
 mod restart;
+mod submission;
 mod switch;
 #[cfg(test)]
 mod tests;

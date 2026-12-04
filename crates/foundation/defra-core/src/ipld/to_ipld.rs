@@ -45,6 +45,10 @@ impl TryFrom<&Block> for Ipld {
             map.insert("signature".to_string(), Ipld::Link(*sig));
         }
 
+        if block.no_owner {
+            map.insert("noOwner".to_string(), Ipld::Bool(true));
+        }
+
         Ok(Ipld::Map(map))
     }
 }

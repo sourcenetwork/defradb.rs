@@ -66,6 +66,9 @@ mod transfer_order;
 #[cfg(test)]
 #[path = "external/transfer_tests.rs"]
 mod transfer_tests;
+#[cfg(test)]
+#[path = "external/unowned_tests.rs"]
+mod unowned_tests;
 mod voided;
 
 pub use drain::MAX_CHANGES_PER_REQUEST;
@@ -214,6 +217,49 @@ where
             .map_err(storage_error)?
             .map(|bytes| PendingRegistration::decode(&bytes))
             .transpose()
+    }
+
+    /// Whether a committed record says the document has no owner
+    /// ([`crate::unowned`]).
+    async fn unowned(&self, policy_id: &str, resource_name: &str, doc_id: &str) -> Result<bool> {
+        let txn = self.store.new_txn(true).await.map_err(storage_error)?;
+        txn.has(&crate::unowned::unowned_key(
+            policy_id,
+            resource_name,
+            doc_id,
+        ))
+        .await
+        .map_err(storage_error)
+    }
+
+    /// The provider's answer about an object, read with what this node
+    /// knows of it. A document recorded as having no owner is public
+    /// whatever registration the provider holds for it, since it cannot be
+    /// given an owner later. An archived registration somebody made under
+    /// its id does not close it either; a retired policy does. An object the
+    /// provider waits a registration for is public only with that record.
+    async fn stated(
+        &self,
+        answer: crate::DocumentRegistration,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> Result<crate::DocumentRegistration> {
+        use crate::DocumentRegistration::{Awaited, Closed, Live, Public};
+        Ok(match answer {
+            Closed
+                if self.unowned(policy_id, resource_name, doc_id).await?
+                    && self
+                        .provider
+                        .is_doc_archived(policy_id, resource_name, doc_id)
+                        .await? =>
+            {
+                Public
+            }
+            Closed | Public => answer,
+            Live | Awaited if self.unowned(policy_id, resource_name, doc_id).await? => Public,
+            Live | Awaited => answer,
+        })
     }
 
     /// The relationship changes owed to the provider, through the transaction
@@ -487,6 +533,25 @@ where
         self.provider.unregistered_documents_are_public()
     }
 
+    fn vera_mode(&self) -> bool {
+        self.provider.vera_mode()
+    }
+
+    async fn record_unowned(
+        &self,
+        view: &datastore::NamespaceView,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> Result<()> {
+        if !self.provider.vera_mode() {
+            return Ok(());
+        }
+        crate::UnownedDocuments::new(view)
+            .record(policy_id, resource_name, doc_id)
+            .await
+    }
+
     fn proves_decisions(&self) -> bool {
         self.provider.proves_decisions()
     }
@@ -758,6 +823,12 @@ where
         doc_id: &str,
         relationships: &[crate::DerivedRelationship],
     ) -> Result<()> {
+        if self.unowned(policy_id, resource_name, doc_id).await? {
+            return Err(Error::UnownedDocument {
+                doc_id: doc_id.to_owned(),
+                identity: identity.to_string(),
+            });
+        }
         let fact = RecoveryFact::registered(
             policy_id,
             resource_name,
@@ -807,9 +878,59 @@ where
         if self.owed(policy_id, resource_name, doc_id).await?.is_some() {
             return Ok(true);
         }
+        // A document with no owner holds no registration here, whatever
+        // somebody registered under its id on the provider.
+        if self.unowned(policy_id, resource_name, doc_id).await? {
+            return Ok(false);
+        }
         self.provider
             .is_doc_registered(policy_id, resource_name, doc_id)
             .await
+    }
+
+    // An owed registration is live here. Anything else is the provider's
+    // state read with this node's no-owner records, so an archived object or
+    // a retired policy stays closed and a registration still on its way is
+    // not taken for absence.
+    async fn is_doc_unregistered(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> Result<bool> {
+        Ok(self
+            .document_registration(policy_id, resource_name, doc_id)
+            .await?
+            == crate::DocumentRegistration::Public)
+    }
+
+    async fn is_doc_registered_or_public(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> Result<bool> {
+        Ok(matches!(
+            self.document_registration(policy_id, resource_name, doc_id)
+                .await?,
+            crate::DocumentRegistration::Live | crate::DocumentRegistration::Public
+        ))
+    }
+
+    async fn document_registration(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> Result<crate::DocumentRegistration> {
+        if self.owed(policy_id, resource_name, doc_id).await?.is_some() {
+            return Ok(crate::DocumentRegistration::Live);
+        }
+        let answer = self
+            .provider
+            .document_registration(policy_id, resource_name, doc_id)
+            .await?;
+        self.stated(answer, policy_id, resource_name, doc_id).await
     }
 
     async fn get_doc_owner(
@@ -820,6 +941,9 @@ where
     ) -> Result<Option<Did>> {
         if let Some(owed) = self.owed(policy_id, resource_name, doc_id).await? {
             return Ok((!owed.hidden()).then_some(owed.creator));
+        }
+        if self.unowned(policy_id, resource_name, doc_id).await? {
+            return Ok(None);
         }
         self.provider
             .get_doc_owner(policy_id, resource_name, doc_id)
@@ -852,6 +976,15 @@ where
                 return Ok(false);
             }
             return Ok(matches!(identity, Identity::Authenticated(did) if *did == owed.creator));
+        }
+        // A document with no owner is open to everyone unless its policy
+        // retired: nothing it registers under the document's id grants,
+        // denies or closes it.
+        if self.unowned(policy_id, resource_name, doc_id).await? {
+            return Ok(self
+                .document_registration(policy_id, resource_name, doc_id)
+                .await?
+                != crate::DocumentRegistration::Closed);
         }
         if self
             .revoked(identity, policy_id, resource_name, doc_id)

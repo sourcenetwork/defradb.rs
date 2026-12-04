@@ -360,7 +360,14 @@ impl<S: Store + 'static> DocMutator for DbDocMutator<S> {
         // it. Keys are never minted here: the builder asks the memo for them.
         let identity = self.create_identity(&collection, ordinal).await?;
         pipeline::seed_identity(&self.db, &mut doc, identity);
-        let computed = pipeline::compute(&collection, &doc, identity, context, inputs)?;
+        let computed = pipeline::compute(
+            &collection,
+            &doc,
+            identity,
+            context,
+            inputs,
+            self.db.states_no_owner(collection.schema(), context),
+        )?;
 
         let created = {
             let txn = &*self.shared_txn()?;
