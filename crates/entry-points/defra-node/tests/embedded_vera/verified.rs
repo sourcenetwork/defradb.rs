@@ -99,6 +99,7 @@ impl Deployed {
                         operator_keys: vec![ACCOUNT_KEY.to_string()],
                         created: now(),
                         policies: Vec::new(),
+                        devices: Vec::new(),
                     },
                     device: defra_node::EmbeddedVeraDevice::Alone,
                     listen: "127.0.0.1:0".parse().expect("address"),

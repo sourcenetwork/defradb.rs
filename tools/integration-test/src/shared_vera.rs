@@ -64,6 +64,7 @@ impl SharedVera {
                         .map_err(|e| format!("clock: {e}"))?
                         .as_secs(),
                     policies: Vec::new(),
+                    devices: Vec::new(),
                 },
                 device: HostDevice::Alone,
                 listen: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
