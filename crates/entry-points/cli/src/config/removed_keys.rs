@@ -221,7 +221,7 @@ mod tests {
             ),
             (
                 format!(
-                    "  iroh_allowed_peers: ['{peer}', '{other}']\n  pinc_allowed_peers: ['{}', '{}']\n",
+                    "  iroh_allowed_peers: ['{peer}', '{peer}', '{other}']\n  pinc_allowed_peers: ['{}', '{}']\n",
                     other.to_uppercase(),
                     peer
                 ),

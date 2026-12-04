@@ -14,7 +14,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Legacy network config",
-        name: "restricted_migration / empty_migration / bind_preserved / unset_bind: a successful load preserves legacy restrictions and binds or keeps the current setting when legacy is empty",
+        name: "normalized_migration / equivalent_lists_migrate / empty_migration / bind_preserved / unset_bind: equivalent peer lists compare as sorted sets while successful loads preserve restrictions and binds",
         axis: Lean,
         anchor: "crates/entry-points/cli/src/config/removed_keys.rs migrate_allowlist; crates/entry-points/cli/src/config/removed_keys.rs migrate_bind",
         model_ref: "LegacyNetConfig (lake build)",

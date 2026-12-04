@@ -8,6 +8,11 @@ after validating the old list's shape and peer IDs. It also models
 migrate_bind after parsing, using natural numbers for typed bind values.
 -/
 
+-- The loader compares canonical peer IDs as sorted sets, independent of input
+-- order or duplicates, while keeping whichever list is already stored.
+def normalize (peers : List String) : List String :=
+  peers.eraseDups.mergeSort (· ≤ ·)
+
 -- The output is either a conflict or the optional current list.
 def migrate (old : List String) (current : Option (List String)) :
     Except Unit (Option (List String)) :=
@@ -16,17 +21,28 @@ def migrate (old : List String) (current : Option (List String)) :
   -- A missing current list takes the legacy list.
   else match current with
   | none => .ok (some old)
-  -- Both lists can be present only when they agree.
-  | some peers => if peers = old then .ok current else .error ()
+  -- Both lists can be present only when they name the same peers.
+  | some peers => if normalize peers = normalize old then .ok current else .error ()
 
--- A nonempty legacy list survives every successful migration unchanged.
-theorem restricted_migration (old : List String) (current result : Option (List String))
+-- A successful nonempty migration preserves the legacy restriction after
+-- normalizing order and duplicates.
+theorem normalized_migration (old : List String) (current result : Option (List String))
     (restricted : old.isEmpty = false) (loaded : migrate old current = .ok result) :
-    result = some old := by
-  -- An absent or equal current list keeps the old list. A conflict cannot load.
+    result.map normalize = some (normalize old) := by
+  -- An absent current list keeps the old list. A present list normalizes equal.
   cases current <;> simp [migrate, restricted] at loaded
-  · exact loaded.symm
+  · subst result
+    simp
   · split at loaded <;> simp_all
+    subst result
+    simp_all
+
+-- Equivalent lists in any order, with duplicates, are accepted as the same
+-- restriction and the current list is left unchanged.
+theorem equivalent_lists_migrate (old current : List String)
+    (restricted : old.isEmpty = false) (equivalent : normalize current = normalize old) :
+    migrate old (some current) = .ok (some current) := by
+  simp [migrate, restricted, equivalent]
 
 -- An empty legacy list preserves the current setting, including its absence.
 theorem empty_migration (current : Option (List String)) : migrate [] current = .ok current :=
