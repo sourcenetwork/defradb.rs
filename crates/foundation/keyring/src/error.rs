@@ -9,6 +9,9 @@ pub enum Error {
     #[error("key not found: {0}")]
     NotFound(String),
 
+    #[error("key already exists: {0}")]
+    AlreadyExists(String),
+
     #[error("invalid key name: {0}")]
     InvalidKeyName(String),
 

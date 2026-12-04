@@ -107,3 +107,56 @@ fn disabled_keyring_only_generates_an_identity_in_development() {
     assert_eq!(first.identity_key_type(), IdentityKeyType::Ed25519);
     assert_ne!(first.did().unwrap(), second.did().unwrap());
 }
+
+/// A keyring the wizard stored an identity into just after this start looked
+/// and found none: the first lookup misses, every later one sees the key.
+struct StoredMeanwhile {
+    inner: keyring::FileKeyring,
+    looked: std::sync::atomic::AtomicBool,
+}
+
+impl Keyring for StoredMeanwhile {
+    fn set(&self, name: &str, key: &[u8]) -> keyring::Result<()> {
+        self.inner.set(name, key)
+    }
+
+    fn create(&self, name: &str, key: &[u8]) -> keyring::Result<()> {
+        self.inner.create(name, key)
+    }
+
+    fn get(&self, name: &str) -> keyring::Result<Zeroizing<Vec<u8>>> {
+        if self.looked.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            self.inner.get(name)
+        } else {
+            Err(keyring::Error::NotFound(name.to_owned()))
+        }
+    }
+
+    fn delete(&self, name: &str) -> keyring::Result<()> {
+        self.inner.delete(name)
+    }
+
+    fn list(&self) -> keyring::Result<Vec<String>> {
+        self.inner.list()
+    }
+}
+
+#[test]
+fn an_identity_stored_while_starting_is_used_not_replaced() {
+    let root = tempfile::tempdir().unwrap();
+    let inner = keyring::FileKeyring::open(root.path(), b"test-secret").unwrap();
+    let stored = generate("ed25519").unwrap();
+    inner.set(NODE_IDENTITY_KEY, &encode(&stored)).unwrap();
+    let keyring = StoredMeanwhile {
+        inner,
+        looked: std::sync::atomic::AtomicBool::new(false),
+    };
+
+    let loaded = load_or_create(&keyring, "secp256k1").unwrap();
+
+    assert_eq!(loaded.did().unwrap(), stored.did().unwrap());
+    assert_eq!(
+        keyring.inner.get(NODE_IDENTITY_KEY).unwrap(),
+        encode(&stored)
+    );
+}

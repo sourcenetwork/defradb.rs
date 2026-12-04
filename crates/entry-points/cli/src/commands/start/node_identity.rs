@@ -6,7 +6,7 @@ use zeroize::Zeroizing;
 use crate::config::Config;
 use crate::error::{Error, Result};
 
-const NODE_IDENTITY_KEY: &str = "node-identity-key";
+pub(crate) const NODE_IDENTITY_KEY: &str = "node-identity-key";
 
 pub(super) fn resolve(
     config: &Config,
@@ -28,7 +28,7 @@ pub(super) fn resolve(
         .map(|identity| Some(Arc::new(identity)))
 }
 
-fn generate(key_type: &str) -> Result<RawIdentity> {
+pub(crate) fn generate(key_type: &str) -> Result<RawIdentity> {
     let key_type = match key_type.parse::<IdentityKeyType>() {
         Ok(
             key_type @ (IdentityKeyType::Ed25519
@@ -45,11 +45,16 @@ fn generate(key_type: &str) -> Result<RawIdentity> {
     Ok(RawIdentity::from_identity_key_type(key_type, key.raw())?)
 }
 
-fn persist(keyring: &dyn keyring::Keyring, identity: &RawIdentity) -> Result<()> {
+/// The identity as the keyring holds it: its key type, `:`, its private key.
+pub(crate) fn encode(identity: &RawIdentity) -> Zeroizing<Vec<u8>> {
     let mut encoded = Zeroizing::new(format!("{}:", identity.identity_key_type()).into_bytes());
     encoded.extend_from_slice(identity.priv_key().raw());
+    encoded
+}
+
+fn persist(keyring: &dyn keyring::Keyring, identity: &RawIdentity) -> Result<()> {
     keyring
-        .set(NODE_IDENTITY_KEY, &encoded)
+        .set(NODE_IDENTITY_KEY, &encode(identity))
         .map_err(|error| Error::Keyring(error.to_string()))
 }
 
@@ -58,16 +63,36 @@ fn load_or_create(keyring: &dyn keyring::Keyring, default_type: &str) -> Result<
         Ok(encoded) => encoded,
         Err(keyring::Error::NotFound(_)) => {
             let identity = generate(default_type)?;
-            persist(keyring, &identity)?;
-            return Ok(identity);
+            match keyring.create(NODE_IDENTITY_KEY, &encode(&identity)) {
+                Ok(()) => return Ok(identity),
+                // Another process (the wizard, another start) stored one
+                // first: that one is the node's identity.
+                Err(keyring::Error::AlreadyExists(_)) => keyring
+                    .get(NODE_IDENTITY_KEY)
+                    .map_err(|error| Error::Keyring(error.to_string()))?,
+                Err(error) => return Err(Error::Keyring(error.to_string())),
+            }
         }
         Err(error) => return Err(Error::Keyring(error.to_string())),
     };
 
-    // Legacy Go identities are raw secp256k1 keys; their random bytes may contain ':'.
-    let legacy = encoded.len() == 32;
-    let (key_type, key_bytes) = if legacy {
-        (IdentityKeyType::Secp256k1, encoded.as_slice())
+    let identity = decode(&encoded)?;
+    if is_legacy(&encoded) {
+        persist(keyring, &identity)?;
+    }
+    Ok(identity)
+}
+
+/// Legacy Go identities are raw secp256k1 keys; their random bytes may contain ':'.
+fn is_legacy(encoded: &[u8]) -> bool {
+    encoded.len() == 32
+}
+
+/// The identity a stored `node-identity-key` holds: the one parser for it,
+/// for start and for the wizard deciding whether a stored key can be kept.
+pub(crate) fn decode(encoded: &[u8]) -> Result<RawIdentity> {
+    let (key_type, key_bytes) = if is_legacy(encoded) {
+        (IdentityKeyType::Secp256k1, encoded)
     } else {
         let separator = encoded
             .iter()
@@ -81,12 +106,8 @@ fn load_or_create(keyring: &dyn keyring::Keyring, default_type: &str) -> Result<
             .ok_or_else(|| Error::InvalidIdentity("invalid node-identity-key type".into()))?;
         (key_type, &encoded[separator + 1..])
     };
-    let identity = RawIdentity::from_identity_key_type(key_type, key_bytes)
-        .map_err(|_| Error::InvalidIdentity("invalid node-identity-key bytes".into()))?;
-    if legacy {
-        persist(keyring, &identity)?;
-    }
-    Ok(identity)
+    RawIdentity::from_identity_key_type(key_type, key_bytes)
+        .map_err(|_| Error::InvalidIdentity("invalid node-identity-key bytes".into()))
 }
 
 #[cfg(test)]

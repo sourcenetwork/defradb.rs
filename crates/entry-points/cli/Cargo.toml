@@ -107,17 +107,18 @@ url = "2.5"
 # URL encoding for query parameters
 urlencoding = "2.1"
 
+# The `wizard` command's terminal screens and key events.
+crossterm = { version = "0.29", features = ["event-stream"] }
+
 # The `defra` binary's process allocator (src/main.rs).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 mimalloc.workspace = true
 
 # Raises the open-file soft limit at `start` (commands::start::fd_limit).
+# libc reads `kern.maxfilesperproc` there on the BSDs and macOS, and sends the
+# wizard's health-check node its interrupt (commands::wizard::health_check).
 [target.'cfg(unix)'.dependencies]
 rlimit = "0.11"
-
-# Reads `kern.maxfilesperproc`, the per-process ceiling `setrlimit` is
-# capped by on these systems (commands::start::fd_limit).
-[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "dragonfly"))'.dependencies]
 libc = "0.2"
 
 [features]

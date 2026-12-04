@@ -112,19 +112,12 @@ impl Node {
                 let generated = crypto::generate_aes256().map_err(|e| {
                     Error::Keyring(format!("failed to generate encryption key: {}", e))
                 })?;
-                kr.set(ENCRYPTION_KEY, &generated)
-                    .map_err(|e| Error::Keyring(e.to_string()))?;
-                generated
+                create_or_load(kr.as_ref(), ENCRYPTION_KEY, generated)?
             }
             Err(e) => return Err(Error::Keyring(e.to_string())),
         };
 
-        <[u8; 32]>::try_from(key_bytes.as_slice()).map_err(|_| {
-            Error::Keyring(format!(
-                "keyring encryption-key must be 32 bytes, got {}",
-                key_bytes.len()
-            ))
-        })
+        super::at_rest_key::aes_key(ENCRYPTION_KEY, &key_bytes)
     }
 
     /// Load the keyring `searchable-encryption-key`, generating and persisting
@@ -153,20 +146,12 @@ impl Node {
                         e
                     ))
                 })?;
-                kr.set(SEARCHABLE_ENCRYPTION_KEY, &generated)
-                    .map_err(|e| Error::Keyring(e.to_string()))?;
-                generated
+                create_or_load(kr.as_ref(), SEARCHABLE_ENCRYPTION_KEY, generated)?
             }
             Err(e) => return Err(Error::Keyring(e.to_string())),
         };
 
-        let key = <[u8; 32]>::try_from(key_bytes.as_slice()).map_err(|_| {
-            Error::Keyring(format!(
-                "keyring searchable-encryption-key must be 32 bytes, got {}",
-                key_bytes.len()
-            ))
-        })?;
-        Ok(Some(key))
+        super::at_rest_key::aes_key(SEARCHABLE_ENCRYPTION_KEY, &key_bytes).map(Some)
     }
 
     /// The keyring's previous at-rest keys, kept after a key rotation so the
@@ -181,14 +166,7 @@ impl Node {
             Err(keyring::Error::NotFound(_)) => return Ok(Vec::new()),
             Err(e) => return Err(Error::Keyring(e.to_string())),
         };
-        let (keys, rest) = bytes.as_chunks::<32>();
-        if !rest.is_empty() || keys.is_empty() {
-            return Err(Error::Keyring(format!(
-                "keyring {PREVIOUS_ENCRYPTION_KEYS} must hold one or more 32-byte keys, got {} bytes",
-                bytes.len()
-            )));
-        }
-        Ok(keys.to_vec())
+        super::at_rest_key::previous_keys(PREVIOUS_ENCRYPTION_KEYS, &bytes)
     }
 
     /// Resolve encryption before opening the engine. Diagnostics never create keys.
@@ -270,16 +248,7 @@ impl Node {
         hardware_owner: Option<identity::Did>,
         edge: edge::Edge,
     ) -> Result<Self> {
-        if config.api.pubkey_path.is_empty() && config.api.privkey_path.is_empty() {
-            let cert = config.rootdir.join("certs/server.crt");
-            let key = config.rootdir.join("certs/server.key");
-            if cert.is_file() {
-                config.api.pubkey_path = cert.display().to_string();
-            }
-            if key.is_file() {
-                config.api.privkey_path = key.display().to_string();
-            }
-        }
+        config.discover_api_certificates();
         config.api.validate()?;
         // Reject invalid TLS before starting stores or background tasks.
         let tls = if config.api.tls_enabled() {
@@ -432,6 +401,26 @@ fn regolith_options(config: &Config) -> storage::RegolithStoreOptions {
         opts.engine = opts.engine.target_file_size(bytes);
     }
     opts
+}
+
+/// Stores `generated` under `name` unless a key is already there, and returns
+/// the key the keyring then holds: `generated`, or the one another process
+/// (the wizard, another start) stored first, which is never replaced.
+fn create_or_load(
+    keyring: &dyn keyring::Keyring,
+    name: &str,
+    generated: Vec<u8>,
+) -> Result<Vec<u8>> {
+    use crate::error::Error;
+
+    match keyring.create(name, &generated) {
+        Ok(()) => Ok(generated),
+        Err(keyring::Error::AlreadyExists(_)) => keyring
+            .get(name)
+            .map(|stored| stored.to_vec())
+            .map_err(|e| Error::Keyring(e.to_string())),
+        Err(e) => Err(Error::Keyring(e.to_string())),
+    }
 }
 
 /// Message to log when the flag was set but cannot be honoured. Accepting

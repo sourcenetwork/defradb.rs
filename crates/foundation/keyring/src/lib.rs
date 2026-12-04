@@ -30,6 +30,8 @@ mod yubikey;
 pub use yubikey::YubiKeyKeyring;
 
 pub use error::{Error, Result};
+#[cfg(windows)]
+pub use file::restrict_file_to_owner;
 pub use file::FileKeyring;
 pub use key_name::KeyName;
 pub use keyring::Keyring;
