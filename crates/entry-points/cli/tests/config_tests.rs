@@ -31,6 +31,8 @@ fn cli_with_defaults() -> Cli {
         #[cfg(feature = "vera")]
         vera_address: None,
         #[cfg(feature = "vera")]
+        vera_trust_period: None,
+        #[cfg(feature = "vera")]
         vera_consensus_key: None,
         #[cfg(feature = "vera")]
         vera_genesis_id: None,
@@ -160,6 +162,7 @@ fn test_apply_cli_flags_valid_values_succeed() {
     #[cfg(feature = "vera")]
     {
         cli.vera_address = Some("http://localhost:8545".to_string());
+        cli.vera_trust_period = Some(60);
         cli.vera_consensus_key = Some("trusted-key".to_string());
         cli.vera_deployment_id = Some(9001);
     }
@@ -186,6 +189,7 @@ fn test_apply_cli_flags_valid_values_succeed() {
     #[cfg(feature = "vera")]
     {
         assert_eq!(config.acp.vera_address, "http://localhost:8545");
+        assert_eq!(config.acp.vera_trust_period, 60);
         assert_eq!(config.acp.vera_consensus_key, "trusted-key");
         assert_eq!(config.acp.vera_deployment_id, Some(9001));
     }
@@ -207,6 +211,8 @@ const CONFIG_BACKED_GLOBAL_FLAGS: &[&str] = &[
     "no-keyring",
     #[cfg(feature = "vera")]
     "vera-address",
+    #[cfg(feature = "vera")]
+    "vera-trust-period",
     #[cfg(feature = "vera")]
     "vera-consensus-key",
     #[cfg(feature = "vera")]

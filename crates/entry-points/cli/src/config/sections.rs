@@ -524,6 +524,11 @@ pub struct AcpConfig {
     #[serde(default)]
     pub vera_address: String,
 
+    /// Maximum age in seconds of a verified Vera ACP revision.
+    #[cfg(feature = "vera")]
+    #[serde(default = "default_vera_trust_period")]
+    pub vera_trust_period: u64,
+
     /// Trusted Vera consensus public key from operator configuration (hex).
     #[cfg(feature = "vera")]
     #[serde(default)]
@@ -576,6 +581,11 @@ pub struct AcpConfig {
     pub receipt_timeout: u64,
 }
 
+#[cfg(feature = "vera")]
+fn default_vera_trust_period() -> u64 {
+    vera::AcpTuning::default().trust_period.as_secs()
+}
+
 fn default_acp_request_timeout() -> u64 {
     5
 }
@@ -594,6 +604,8 @@ impl Default for AcpConfig {
             document_type: AcpDocumentType::None,
             #[cfg(feature = "vera")]
             vera_address: String::new(),
+            #[cfg(feature = "vera")]
+            vera_trust_period: default_vera_trust_period(),
             #[cfg(feature = "vera")]
             vera_consensus_key: String::new(),
             #[cfg(feature = "vera")]
@@ -616,6 +628,11 @@ impl Default for AcpConfig {
 impl AcpConfig {
     /// Validate ACP tuning parameters.
     pub fn validate(&self) -> Result<()> {
+        #[cfg(feature = "vera")]
+        vera::AcpTuning::validate_trust_period(std::time::Duration::from_secs(
+            self.vera_trust_period,
+        ))
+        .map_err(|error| Error::InvalidConfig(error.to_string()))?;
         if self.request_timeout == 0 {
             return Err(Error::InvalidConfig(
                 "acp_request_timeout must be > 0: \

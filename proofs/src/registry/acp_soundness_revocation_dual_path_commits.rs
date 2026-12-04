@@ -157,6 +157,24 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "",
     },
     Property {
+        family: "ACP soundness + revocation + dual-path commits",
+        name: "INV_Minimum / INV_Fresh / INV_Root: a Vera provider admits a trust period at the floor or above, and a remembered decision requires an unexpired revision of the current root",
+        axis: Tla,
+        anchor: "crates/engine/vera/src/tuning.rs AcpTuning::validate_trust_period; crates/engine/vera/src/vera_rs/provider.rs connect, decision_state; crates/engine/vera/src/dac.rs check_doc_access",
+        model_ref: "MC_VeraTrustPeriod_{Green_Floor,Green_Long,Green_Invalid,Red_NoFloor,Red_NoAge,Red_NoRoot}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/acp/dac/vera_trust_period.rs cached_permissions_expire_when_vera_stops; crates/entry-points/cli/tests/vera_names.rs cli_rejects_a_trust_period_below_the_floor",
+    },
+    Property {
+        family: "ACP soundness + revocation + dual-path commits",
+        name: "VerifiedRemoteAuthority.no_reuse_at_expiry / no_reuse_at_changed_root / reuse_inside_period",
+        axis: Lean,
+        anchor: "crates/engine/vera/src/vera_rs/provider.rs decision_state; crates/engine/vera/src/dac.rs check_doc_access",
+        model_ref: "VerifiedRemoteAuthority (lake build)",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/acp/dac/vera_trust_period.rs cached_permissions_expire_when_vera_stops",
+    },
+    Property {
         // When a direct proof RPC returns a root that disagrees with an
         // earlier or cached proof, `reconcile_overtaken_root` evicts stale
         // cache entries synchronously before the retry, while guarding

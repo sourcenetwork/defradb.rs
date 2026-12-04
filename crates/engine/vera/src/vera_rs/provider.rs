@@ -250,6 +250,11 @@ impl VeraRsProvider {
         event_bus: Option<Arc<dyn Bus>>,
         edge: &edge::Edge,
     ) -> Result<Self, ProviderError> {
+        AcpTuning::validate_trust_period(tuning.trust_period)?;
+        let freshness = FreshnessPolicy {
+            max_age: tuning.trust_period,
+            ..FreshnessPolicy::default()
+        };
         let trusted = trusted_key(trusted_consensus_key)?;
         let genesis_id = Arc::new(regolith::sync::OnceCell::new());
         let light_client = edge::compat(async {
@@ -282,14 +287,14 @@ impl VeraRsProvider {
                         trusted_consensus_key,
                         B256::from(id),
                         ROOT_BOUND_CACHE_STALENESS,
-                        FreshnessPolicy::default(),
+                        freshness,
                     )
                 }
                 None => AcpLightClient::with_transport(
                     acp,
                     trusted_consensus_key,
                     ROOT_BOUND_CACHE_STALENESS,
-                    FreshnessPolicy::default(),
+                    freshness,
                 ),
             }
             .map_err(|e| ProviderError::Config(format!("light client: {}", e)))?;
@@ -1056,7 +1061,7 @@ impl VeraProvider for VeraRsProvider {
     }
 
     /// Every decision is a permission proof the light client verifies at a
-    /// revision no older than `FreshnessPolicy::default().max_age`.
+    /// revision younger than the configured trust period.
     fn proves_decisions(&self) -> bool {
         true
     }

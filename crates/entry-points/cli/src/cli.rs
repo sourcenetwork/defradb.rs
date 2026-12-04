@@ -84,6 +84,11 @@ pub struct Cli {
     #[arg(long, global = true, env = "DEFRA_VERA_ADDRESS")]
     pub vera_address: Option<String>,
 
+    /// Maximum age in seconds of a verified Vera ACP revision (default 300, minimum 15).
+    #[cfg(feature = "vera")]
+    #[arg(long, global = true, env = "DEFRA_VERA_TRUST_PERIOD")]
+    pub vera_trust_period: Option<u64>,
+
     /// Trusted Vera consensus public key from operator configuration (hex)
     #[cfg(feature = "vera")]
     #[arg(long, global = true, env = "DEFRA_VERA_CONSENSUS_KEY")]

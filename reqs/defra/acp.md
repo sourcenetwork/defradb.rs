@@ -260,3 +260,12 @@ An HTTP request accepts an identity token whose JWT header algorithm is `BLS_AUG
 - **Scenarios:** ["handler::auth::tests::a_bls_password_is_invalid", "tests::peer_identity::a_bls_identity_token_is_a_transport_error", "manage::auth::tests::a_bls_actor_token_is_refused"]
 
 An identity token whose JWT header algorithm is `BLS_AUG_V1` and whose `key_type` claim is `bls12381` is refused everywhere it would authenticate a caller except an HTTP request, with `Bls12381 is not supported for identity operations`: a Postgres cleartext password, a pinc peer-identity challenge, and a P2P management actor token. The Postgres client sees an invalid password. The challenge and the management token fail before a DID is accepted.
+
+# `defra.acp.vera_trust_period`: Vera permission decisions expire with their verified state
+
+- **Parents:** ["defra.acp"]
+- **Scenarios:** ["acp::dac::vera_trust_period::cached_permissions_expire_when_vera_stops", "vera_names::cli_rejects_a_trust_period_below_the_floor"]
+
+Vera document ACP defaults to a trust period of 300 seconds. Operators set it in whole seconds with `--vera-trust-period`, `DEFRA_VERA_TRUST_PERIOD`, or `acp.vera_trust_period` in the configuration file, with the usual override order. Embedded callers set `AcpTuning::trust_period` for either Vera provider. A period below 15 seconds is rejected with `Vera trust period must be at least 15 seconds`. The floor budgets 10 seconds for Vera's idle heartbeat and 5 seconds for header delivery and proof verification together. Deployments with longer delays can configure a longer period.
+
+A cached decision requires the current authenticated ACP root and an authenticated revision whose age is strictly less than the trust period, subject to the light client's clock-skew and monotonic age checks. Reading the cache does not renew the revision. A changed ACP root stops reuse as soon as its header is verified. A disconnected header stream leaves the same expiry in effect. At expiry the provider refuses the stale revision with `verified revision is stale; wait for a fresh finalized revision`. An access check that requires a remote decision may wait within its existing deadline for fresh evidence and fails closed if that evidence does not arrive.
