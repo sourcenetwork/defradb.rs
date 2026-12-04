@@ -27,13 +27,13 @@ impl HostedNode {
     /// change is the one it approved. A refusal fails with
     /// [`HostError::Approve`], [`HostError::term_refusal`] says which, and
     /// the node runs on.
-    pub async fn approve_term(&self, change: &TermChange) -> Result<DeviceApproval, HostError> {
+    pub async fn approve_term(&self, change: &TermChange) -> crate::Result<DeviceApproval> {
         let slot = self.held.read().await;
         slot.node
             .as_ref()
             .ok_or(HostError::NotRunning)?
             .approve_term(change)
             .await
-            .map_err(HostError::Approve)
+            .map_err(|error| HostError::Approve(error).into())
     }
 }

@@ -21,9 +21,17 @@ use super::HostDevice;
 
 /// A watch on one node: a future that borrows it. The node's own watches
 /// are not `Send`, so neither is this.
-type Watch<'node, T> = Pin<Box<dyn Future<Output = T> + 'node>>;
+pub(super) type Watch<'node, T> = Pin<Box<dyn Future<Output = T> + 'node>>;
 
-type WatchNode<T> = for<'node> fn(&'node EmbeddedNode, &'node HostDevice) -> Watch<'node, T>;
+pub(super) trait WatchNode<T>:
+    for<'node> Fn(&'node EmbeddedNode, &'node HostDevice) -> Watch<'node, T>
+{
+}
+
+impl<T, Callback> WatchNode<T> for Callback where
+    Callback: for<'node> Fn(&'node EmbeddedNode, &'node HostDevice) -> Watch<'node, T>
+{
+}
 
 /// What the slot holds: the node, `None` once stopped, and the device it
 /// runs as. A switch that left no node behind records there the device it
@@ -85,7 +93,10 @@ impl Held {
     /// What `watch` resolves to on the node that runs, across switches,
     /// given that node and the device the slot records it runs as. `None`
     /// once the node is stopped.
-    pub(super) async fn watch<T>(&self, watch: WatchNode<T>) -> Option<T> {
+    pub(super) async fn watch<T, W>(&self, watch: W) -> Option<T>
+    where
+        W: WatchNode<T>,
+    {
         loop {
             // Both notifications reach a future created before they are sent.
             let released = self.released.notified();

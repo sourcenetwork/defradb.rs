@@ -337,6 +337,12 @@ pub struct HostedNode {
     stop_deadline: Duration,
 }
 
+#[cfg(test)]
+trait ConfigureTestNode: FnOnce(&mut EmbeddedConfig) {}
+
+#[cfg(test)]
+impl<Callback> ConfigureTestNode for Callback where Callback: FnOnce(&mut EmbeddedConfig) {}
+
 impl HostedNode {
     /// Creates or reopens the deployment and returns once the node serves
     /// requests. Its threads run on `edge`'s CPUs when `edge` holds cores of
@@ -359,19 +365,17 @@ impl HostedNode {
         edge: &Edge,
     ) -> crate::Result<Self> {
         let (settings, threads) = placed(&config, rpc_listen, edge)?;
-        Self::start_placed(config, settings, threads, edge).await
+        Self::start_placed(config, settings, threads, edge)
+            .await
+            .map_err(crate::Error::Host)
     }
 
     /// [`start`](Self::start) with the node's settings changed by `tune`,
     /// for a test that needs what no host configures.
     #[cfg(test)]
-    pub(crate) async fn start_tuned<T>(
-        config: HostConfig,
-        edge: &Edge,
-        tune: T,
-    ) -> Result<Self, HostError>
+    async fn start_tuned<T>(config: HostConfig, edge: &Edge, tune: T) -> Result<Self, HostError>
     where
-        T: FnOnce(&mut EmbeddedConfig),
+        T: ConfigureTestNode,
     {
         let (mut settings, threads) = placed(&config, None, edge)?;
         tune(&mut settings);
@@ -394,10 +398,9 @@ impl HostedNode {
                 return Err(HostError::StartElapsed {
                     directory: config.data_dir.clone(),
                     deadline: config.start_deadline,
-                }
-                .into())
+                });
             }
-            Err(error) => return Err(HostError::Runtime(error).into()),
+            Err(error) => return Err(HostError::Runtime(error)),
         };
         Ok(Self {
             link: Link::new(node.rpc().clone()),

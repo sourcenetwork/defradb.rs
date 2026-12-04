@@ -187,6 +187,9 @@ async fn an_unreadable_active_record_fails_only_a_backups_start() {
     let refused = HostedNode::start(backup, &edge)
         .await
         .expect_err("a backup that cannot read its record");
+    let Error::Host(refused) = refused else {
+        panic!("expected a host error, got {refused}");
+    };
     assert!(
         matches!(refused, HostError::ActiveRecordUnreadable(_)),
         "{refused}"

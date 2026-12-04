@@ -400,7 +400,7 @@ async fn a_device_change_sent_again_after_it_applied_returns_as_applied() {
         .await
         .expect_err("a removal at a taken sequence");
     assert!(
-        matches!(refused, HostError::AdministrationRefused(_)),
+        matches!(refused, Error::Host(HostError::AdministrationRefused(_))),
         "{refused}"
     );
     assert!(lists(&node, &key).await);
@@ -421,7 +421,7 @@ async fn a_device_change_sent_again_after_it_applied_returns_as_applied() {
         .await
         .expect_err("a removal of a device never listed, at a taken sequence");
     assert!(
-        matches!(refused, HostError::AdministrationRefused(_)),
+        matches!(refused, Error::Host(HostError::AdministrationRefused(_))),
         "{refused}"
     );
     node.stop().await.expect("stop");
