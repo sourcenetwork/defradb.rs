@@ -73,6 +73,7 @@ mod replicate_protected;
 mod replicate_same_ids;
 mod replicate_saturated;
 mod replicate_signed;
+mod replicate_subscription;
 mod support;
 mod write_cleanup;
 mod write_concurrent;
