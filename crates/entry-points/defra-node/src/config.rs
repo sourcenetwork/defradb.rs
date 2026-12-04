@@ -205,7 +205,9 @@ pub struct PincConfig {
     pub secret_key_path: Option<std::path::PathBuf>,
     /// Where the secret key lives.
     pub peer_key: PeerKeySource,
-    /// The most sessions at once.
+    /// The most sessions with peers at once, 1 to 65,536 (default 64); see
+    /// [`defra_pinc::PincEndpointConfig::max_connections`] for how the hubs
+    /// share the table and what a refused peer sees.
     pub max_connections: usize,
     /// How long a block sync waits for a provider's blocks, Go's
     /// `P2PBlockSyncTimeout`. Defaults to 30 s.
