@@ -29,6 +29,7 @@ pub struct DbTransportVersionSyncer<S: storage::corekv::Store, B: Blockstore, T:
     merge_handler: Arc<db::merge::DbMergeHandler<S, B>>,
     db: Arc<db::DB<S>>,
     transport: T,
+    block_sync_timeout: std::time::Duration,
 }
 
 impl<S: storage::corekv::Store, B: Blockstore, T: P2PTransport> Clone
@@ -40,6 +41,7 @@ impl<S: storage::corekv::Store, B: Blockstore, T: P2PTransport> Clone
             merge_handler: Arc::clone(&self.merge_handler),
             db: Arc::clone(&self.db),
             transport: self.transport.clone(),
+            block_sync_timeout: self.block_sync_timeout,
         }
     }
 }
@@ -66,12 +68,14 @@ impl<S: storage::corekv::Store + 'static, B: Blockstore + 'static, T: P2PTranspo
         merge_handler: Arc<db::merge::DbMergeHandler<S, B>>,
         db: Arc<db::DB<S>>,
         transport: T,
+        block_sync_timeout: std::time::Duration,
     ) -> Self {
         Self {
             blockstore,
             merge_handler,
             db,
             transport,
+            block_sync_timeout,
         }
     }
 
@@ -80,8 +84,15 @@ impl<S: storage::corekv::Store + 'static, B: Blockstore + 'static, T: P2PTranspo
         merge_handler: Arc<db::merge::DbMergeHandler<S, B>>,
         db: Arc<db::DB<S>>,
         transport: T,
+        block_sync_timeout: std::time::Duration,
     ) -> Arc<dyn TransportVersionSyncer> {
-        Arc::new(Self::new(blockstore, merge_handler, db, transport))
+        Arc::new(Self::new(
+            blockstore,
+            merge_handler,
+            db,
+            transport,
+            block_sync_timeout,
+        ))
     }
 }
 
@@ -91,7 +102,7 @@ async fn fetch_block<B: Blockstore, T: P2PTransport>(
     network: &p2p::network::Network,
     transport: &T,
     peers: &[PeerId],
-    timeout_secs: u64,
+    timeout: std::time::Duration,
 ) -> P2PResult<bytes::Bytes> {
     if let Ok(Some(data)) = blockstore.get(&target_cid).await {
         return Ok(data);
@@ -101,7 +112,6 @@ async fn fetch_block<B: Blockstore, T: P2PTransport>(
         .await
         .map_err(|error| P2PError::transport(format!("block sync for {target_cid}: {error}")))?;
 
-    let timeout = std::time::Duration::from_secs(timeout_secs);
     let start = web_time::Instant::now();
     while start.elapsed() < timeout {
         if let Ok(Some(data)) = blockstore.get(&target_cid).await {
@@ -121,6 +131,7 @@ async fn sync_lens<S: storage::corekv::Store + 'static, B: Blockstore, T: P2PTra
     transport: &T,
     db: &Arc<db::DB<S>>,
     connected_peers: &[PeerId],
+    block_sync_timeout: std::time::Duration,
 ) -> P2PResult<()> {
     use defra_core::{LensConfigBlock, LensModuleBlock, LensWasmBlock};
 
@@ -134,7 +145,7 @@ async fn sync_lens<S: storage::corekv::Store + 'static, B: Blockstore, T: P2PTra
         &network,
         transport,
         connected_peers,
-        10,
+        block_sync_timeout,
     )
     .await?;
     let config_block: LensConfigBlock = serde_ipld_dagcbor::from_slice(&config_data)
@@ -148,7 +159,7 @@ async fn sync_lens<S: storage::corekv::Store + 'static, B: Blockstore, T: P2PTra
             &network,
             transport,
             connected_peers,
-            10,
+            block_sync_timeout,
         )
         .await?;
         let module_block: LensModuleBlock =
@@ -162,7 +173,7 @@ async fn sync_lens<S: storage::corekv::Store + 'static, B: Blockstore, T: P2PTra
             &network,
             transport,
             connected_peers,
-            10,
+            block_sync_timeout,
         )
         .await?;
         let wasm_block: LensWasmBlock =
@@ -181,7 +192,7 @@ async fn sync_lens<S: storage::corekv::Store + 'static, B: Blockstore, T: P2PTra
                         &network,
                         transport,
                         connected_peers,
-                        10,
+                        block_sync_timeout,
                     )
                     .await?;
                     let decoded: serde_bytes::ByteBuf = serde_ipld_dagcbor::from_slice(&chunk_data)
@@ -265,7 +276,7 @@ impl<S: storage::corekv::Store + 'static, B: Blockstore + 'static, T: P2PTranspo
                 continue;
             }
 
-            let timeout = std::time::Duration::from_secs(30);
+            let timeout = self.block_sync_timeout;
             let start = web_time::Instant::now();
             let mut block_found = false;
             while start.elapsed() < timeout {
@@ -348,7 +359,7 @@ impl<S: storage::corekv::Store + 'static, B: Blockstore + 'static, T: P2PTranspo
                         continue;
                     }
 
-                    let link_timeout = std::time::Duration::from_secs(10);
+                    let link_timeout = self.block_sync_timeout;
                     let link_start = web_time::Instant::now();
                     let mut link_found = false;
                     while link_start.elapsed() < link_timeout {
@@ -404,6 +415,7 @@ impl<S: storage::corekv::Store + 'static, B: Blockstore + 'static, T: P2PTranspo
                             &self.transport,
                             &self.db,
                             &connected_peers,
+                            self.block_sync_timeout,
                         )
                         .await
                         {

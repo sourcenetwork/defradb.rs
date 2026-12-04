@@ -1,6 +1,7 @@
 //! Accessor methods for the sync coordinator.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use acp::DocumentACP;
 use blockstore::Blockstore;
@@ -62,6 +63,10 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
     /// Get the sync manager reference.
     pub fn manager(&self) -> &SyncManager<B> {
         &self.manager
+    }
+
+    pub fn block_sync_timeout(&self) -> Duration {
+        self.manager.block_sync_timeout()
     }
 
     /// Wire document ACP into the coordinator.

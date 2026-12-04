@@ -112,6 +112,36 @@ fn a_go_config_runs_p2p_on_pinc() {
     .execute();
 }
 
+/// Go's block-sync timeout is a real CLI setting now, so a value above the
+/// old fixed 35-second watchdog starts the same pinc node without special
+/// handling.
+#[test]
+#[mantra_macros::req_test("defra.cli.config.go_layout")]
+#[mantra_macros::req_test("defra.cli.pinc.block_sync_timeout")]
+fn a_go_config_carries_a_long_block_sync_timeout() {
+    let config = go_config("/ip4/127.0.0.1/tcp/9171", false)
+        .replace("p2pblocksynctimeout: 30", "p2pblocksynctimeout: 40");
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            NewNode {
+                go_config: Some(config),
+                ..Default::default()
+            }
+            .into(),
+            PeerInfo {
+                expected_data: json!({
+                    "addresses": [m::substring("@127.0.0.1:")],
+                }),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
 /// `net.pinc_public_addrs` are listed ahead of the addresses the node binds.
 #[test]
 #[mantra_macros::req_test("defra.cli.pinc.public_addrs")]

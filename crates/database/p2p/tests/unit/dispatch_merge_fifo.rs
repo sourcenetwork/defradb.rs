@@ -445,7 +445,6 @@ async fn sourceless_latched_completion_does_not_block_merge_loop() {
     )
     .await
     .unwrap();
-    transport.set_early_success_completion(coordinator.manager().block_sync_completion_tracker());
     coordinator.install_pending_dag_store(pending_store).await;
     coordinator
         .manager()

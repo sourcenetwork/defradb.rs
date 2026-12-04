@@ -36,6 +36,8 @@ impl Node {
             None => defra_pinc::generate_seed().map_err(Error::P2P)?,
         };
         let mut endpoint = defra_pinc::PincEndpointConfig::new(seed, bind);
+        endpoint.block_sync_timeout =
+            std::time::Duration::from_secs(config.net.p2p_block_sync_timeout);
         endpoint.public_addrs = config.net.pinc_public_addrs.clone();
         endpoint.node_identity = node_identity;
         endpoint.allowlist = if config.net.pinc_allowed_peers.is_empty() {

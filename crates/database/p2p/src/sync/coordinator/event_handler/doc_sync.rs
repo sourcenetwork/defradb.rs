@@ -494,7 +494,8 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                             )
                             .with_explicit_replicator_collections(
                                 self.access.replicators.get_collections(peer_id.as_str()),
-                            );
+                            )
+                            .with_block_sync_timeout(self.block_sync_timeout());
                             context.fill_missing_from_block(&data);
                             tracing::info!(
                                 cid = %cid,
@@ -550,6 +551,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             let limiter = self.runtime.dag_fetch_limiter.clone();
             let diagnostics = self.manager.diagnostics();
             let completions = self.manager.block_sync_completion_tracker();
+            let block_sync_timeout = self.block_sync_timeout();
             let source_peer = peer_id.clone();
             let explicit_replicator_collections =
                 self.access.replicators.get_collections(peer_id.as_str());
@@ -607,7 +609,8 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                                 .with_explicit_replicator_collections(
                                     explicit_replicator_collections,
                                 )
-                                .with_block_sync_completions(completions),
+                                .with_block_sync_completions(completions)
+                                .with_block_sync_timeout(block_sync_timeout),
                             limiter,
                             diagnostics,
                         )
