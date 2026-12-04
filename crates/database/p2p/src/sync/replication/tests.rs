@@ -138,16 +138,21 @@ impl NoopTransport {
         self.replicators.store(replicators);
     }
 
-    fn pushlog_request_count(&self) -> usize {
-        self.pushlog_requests.len()
-    }
-
     fn take_pushlog_requests(&self) -> Vec<(PeerId, PushLogRequest)> {
         let mut requests = Vec::new();
         while let Some(request) = self.pushlog_requests.pop() {
             requests.push(request);
         }
         requests
+    }
+
+    async fn next_pushlog_request(&self) -> (PeerId, PushLogRequest) {
+        loop {
+            if let Some(request) = self.pushlog_requests.pop() {
+                return request;
+            }
+            crate::rt::yield_now().await;
+        }
     }
 }
 
@@ -2739,20 +2744,18 @@ async fn merged_head_forwards_to_configured_replicator_without_gossip_rebroadcas
         results.as_slice(),
         [ReplicationResult::Merged { cid: merged_cid, .. }] if *merged_cid == cid
     ));
-    crate::rt::time::timeout(Duration::from_secs(1), async {
-        while transport_handle.pushlog_request_count() == 0 {
-            crate::rt::yield_now().await;
-        }
-    })
+    let (requested_peer, request) = crate::rt::time::timeout(
+        Duration::from_secs(1),
+        transport_handle.next_pushlog_request(),
+    )
     .await
     .expect("merged head should be forwarded to the configured downstream replicator");
 
-    let requests = transport_handle.take_pushlog_requests();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].0, downstream);
-    assert_eq!(requests[0].1.cid.as_ref(), cid.to_bytes());
-    assert_eq!(requests[0].1.block.as_ref(), block);
-    assert_eq!(requests[0].1.creator, "did:key:creator");
+    assert_eq!(requested_peer, downstream);
+    assert_eq!(request.cid.as_ref(), cid.to_bytes());
+    assert_eq!(request.block.as_ref(), block);
+    assert_eq!(request.creator, "did:key:creator");
+    assert!(transport_handle.take_pushlog_requests().is_empty());
     assert_eq!(transport_handle.publish_calls(), 0);
 }
 
