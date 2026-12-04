@@ -287,7 +287,9 @@ impl<S: ZanzibarStore + ?Sized + 'static> NacManager<S> {
     /// Initialize NAC from config and possibly enable it.
     ///
     /// This should be called during node startup. If NAC is configured to be
-    /// enabled and an owner identity is provided, NAC will be activated.
+    /// enabled and an owner identity is provided, NAC will be activated. The
+    /// owner is set only the first time: a store whose NAC was set up before
+    /// keeps its owner, and a start naming another one logs a warning.
     pub async fn initialize(&self, owner_identity: Option<&Did>) -> Result<()> {
         if let Some(scope) = self
             .nac
@@ -342,6 +344,7 @@ impl<S: ZanzibarStore + ?Sized + 'static> NacManager<S> {
                         target: "nac::startup",
                         "NAC already enabled from previous session"
                     );
+                    self.warn_on_another_owner(owner_identity).await;
                 }
                 // Go starts a disabled NAC disabled: only re-enable turns it
                 // back on.
@@ -350,12 +353,30 @@ impl<S: ZanzibarStore + ?Sized + 'static> NacManager<S> {
                         target: "nac::startup",
                         "NAC starts temporarily disabled; re-enable it to turn it back on"
                     );
+                    self.warn_on_another_owner(owner_identity).await;
                 }
                 _ => return Err(Error::Other("unexpected NacStatus variant".to_string())),
             }
         }
 
         Ok(())
+    }
+
+    /// Logs a warning when a start names an owner other than the one NAC
+    /// was first set up with, which it keeps.
+    async fn warn_on_another_owner(&self, given: Option<&Did>) {
+        let Some(given) = given else {
+            return;
+        };
+        let owner = self.nac.owner().await;
+        if owner.as_ref() != Some(given) {
+            tracing::warn!(
+                target: "nac::startup",
+                given = %given,
+                owner = ?owner,
+                "node ACP keeps the owner it was first set up with; the owner given at startup is ignored"
+            );
+        }
     }
 
     /// Get the current NAC status.

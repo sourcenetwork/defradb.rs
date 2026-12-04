@@ -158,6 +158,11 @@ pub enum Error {
     #[error("keyring error: {0}")]
     Keyring(String),
 
+    #[error(
+        "the keyring already holds the {0}, and it was not chosen to be replaced; nothing was overwritten"
+    )]
+    KeyExists(&'static str),
+
     #[error("identity error: {0}")]
     Identity(#[from] identity::Error),
 
@@ -233,6 +238,29 @@ pub enum Error {
 
     #[error("invalid URL '{0}': {1}")]
     InvalidUrl(String, String),
+
+    /// Names where the key is not hex, never the character found there: the
+    /// message is shown on screen, and the key is a secret.
+    #[error("invalid hex key: {0}")]
+    InvalidHexKey(String),
+
+    #[error("invalid AES-256 key length: {0} bytes, expected 32")]
+    InvalidAes256KeyLength(usize),
+
+    #[error("invalid Ed25519 key length: {0} bytes, expected 64")]
+    InvalidEd25519KeyLength(usize),
+
+    #[error("invalid peer key: {0}")]
+    InvalidPeerKey(String),
+
+    #[error("failed to resolve binary: {0}")]
+    ResolveBinary(std::io::Error),
+
+    #[error("failed to start defradb: {0}")]
+    StartDefraDb(String),
+
+    #[error("setup did not complete: {0}")]
+    SetupIncomplete(String),
 }
 
 impl Error {

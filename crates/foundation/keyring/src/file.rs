@@ -77,10 +77,8 @@ impl FileKeyring {
             .map_err(|e| Error::Decryption(format!("invalid token format: {}", e)))?;
         jwe::decrypt(&self.password, token)
     }
-}
 
-impl Keyring for FileKeyring {
-    fn set(&self, name: &str, key: &[u8]) -> Result<()> {
+    fn store(&self, name: &str, key: &[u8], placement: Placement) -> Result<()> {
         let path = self.key_path(name)?;
         let cipher = self.encrypt(key)?;
 
@@ -93,11 +91,97 @@ impl Keyring for FileKeyring {
         restrict_owner_access(file.path(), WindowsObjectKind::File)?;
         file.write_all(&cipher)?;
         file.as_file().sync_all()?;
-        file.persist(&path).map_err(|e| Error::Io(e.error))?;
+        match placement {
+            Placement::Replace => file.persist(&path).map(drop),
+            Placement::IfAbsent => file.persist_noclobber(&path).map(drop),
+        }
+        .map_err(|e| match e.error.kind() {
+            std::io::ErrorKind::AlreadyExists => Error::AlreadyExists(name.to_string()),
+            _ => Error::Io(e.error),
+        })?;
         #[cfg(unix)]
         fs::File::open(&self.dir)?.sync_all()?;
 
         Ok(())
+    }
+}
+
+/// Removes the file at `path` if `unreadable` says its contents cannot be
+/// read, and returns whether it did; `false` if there was none.
+///
+/// A readable key never leaves `path`: it is read where it is. Only a file
+/// found unreadable is taken away, by a rename into a staging directory in
+/// `dir`, and removed if what was taken is still unreadable. Should a writer
+/// have replaced it in between with a key that can be read, that key goes
+/// back without replacing anything stored since; if something was, the
+/// taken key is kept in the staging directory and the error names it.
+pub(crate) fn take_unreadable<F>(dir: &Path, path: &Path, unreadable: F) -> Result<bool>
+where
+    F: Fn(&[u8]) -> Result<bool>,
+{
+    let contents = match fs::read(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(Error::Io(error)),
+    };
+    if !unreadable(&contents)? {
+        return Ok(false);
+    }
+    let staging = tempfile::tempdir_in(dir)?;
+    let taken = staging.path().join("taken");
+    match fs::rename(path, &taken) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(Error::Io(error)),
+    }
+    let decided = match fs::read(&taken) {
+        Ok(now) if now == contents => Ok(true),
+        Ok(now) => unreadable(&now),
+        Err(error) => Err(Error::Io(error)),
+    };
+    if let Ok(true) = decided {
+        if let Ok(metadata) = fs::metadata(&taken) {
+            let _ = fs::write(&taken, vec![0u8; metadata.len() as usize]);
+        }
+        return Ok(true);
+    }
+    // Put back without replacing: a rename would overwrite a key created
+    // at `path` meanwhile.
+    let restored = tempfile::TempPath::try_from_path(&taken).and_then(|temp| {
+        temp.persist_noclobber(path).map_err(|error| {
+            // A temporary path deletes its file when dropped.
+            let _ = error.path.keep();
+            error.error
+        })
+    });
+    if let Err(error) = restored {
+        // Never lose a key: the staging directory stays, holding it.
+        let kept = staging.keep();
+        return Err(Error::Io(std::io::Error::other(format!(
+            "could not put the key back at {}: {error}; it is kept at {}",
+            path.display(),
+            kept.join("taken").display()
+        ))));
+    }
+    decided
+}
+
+/// What storing a key does to a key already stored under its name.
+#[derive(Clone, Copy)]
+enum Placement {
+    Replace,
+    IfAbsent,
+}
+
+impl Keyring for FileKeyring {
+    fn set(&self, name: &str, key: &[u8]) -> Result<()> {
+        self.store(name, key, Placement::Replace)
+    }
+
+    /// Links the new key file in only if the name is free: a key another
+    /// process stored meanwhile is never replaced.
+    fn create(&self, name: &str, key: &[u8]) -> Result<()> {
+        self.store(name, key, Placement::IfAbsent)
     }
 
     fn get(&self, name: &str) -> Result<Zeroizing<Vec<u8>>> {
@@ -111,6 +195,18 @@ impl Keyring for FileKeyring {
         })?;
         let decrypted = self.decrypt(&cipher)?;
         Ok(Zeroizing::new(decrypted))
+    }
+
+    /// Decrypts the key file where it is, and takes it away only once it is
+    /// found unreadable; what is removed is the version found unreadable, so
+    /// a readable key never leaves its place.
+    fn delete_unreadable(&self, name: &str) -> Result<bool> {
+        let path = self.key_path(name)?;
+        take_unreadable(&self.dir, &path, |cipher| match self.decrypt(cipher) {
+            Ok(_) => Ok(false),
+            Err(Error::Decryption(_)) => Ok(true),
+            Err(error) => Err(error),
+        })
     }
 
     fn delete(&self, name: &str) -> Result<()> {
@@ -153,6 +249,13 @@ impl Keyring for FileKeyring {
 enum WindowsObjectKind {
     Directory,
     File,
+}
+
+/// Lets only the owner of the file at `path` open it, dropping the
+/// permissions it inherited from its directory, as key files are kept.
+#[cfg(windows)]
+pub fn restrict_file_to_owner(path: &Path) -> Result<()> {
+    restrict_owner_access(path, WindowsObjectKind::File)
 }
 
 #[cfg(windows)]

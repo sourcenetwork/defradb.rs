@@ -275,8 +275,8 @@ pub struct DB<S: Store> {
     pub(crate) collections: Arc<crate::collection::epoch::EpochedCollections>,
     /// PQ codes of resident-codes DiskANN indexes, shared by every search.
     pub(crate) vector_codes: Arc<crate::index::vector::engine::diskann::CodeCaches>,
-    /// The deferred indexes a commit owes a drain.
-    pub(crate) deferred_drains: crate::index::deferred::DrainRequests,
+    /// Work commits owe, and how it stands (`crate::owed`).
+    pub(crate) owed: crate::owed::Owed,
     pub(crate) reindex_settlements: crate::definition::migration::Settlements,
     document_projector: regolith::sync::OnceCell<Arc<dyn datastore::DocumentMutationProjector>>,
     /// The actor and document ACP the installed projector was bound to.
@@ -395,7 +395,7 @@ impl<S: Store> DB<S> {
             closed: AtomicBool::new(false),
             closing: regolith::sync::Event::new(),
             commit_fences: Arc::default(),
-            deferred_drains: Default::default(),
+            owed: Default::default(),
             reindex_settlements: Default::default(),
             collections: Arc::new(crate::collection::epoch::EpochedCollections::new(
                 crate::collection::CollectionMap::default(),
@@ -474,7 +474,7 @@ impl<S: Store> DB<S> {
             closed: AtomicBool::new(false),
             closing: regolith::sync::Event::new(),
             commit_fences: Arc::default(),
-            deferred_drains: Default::default(),
+            owed: Default::default(),
             reindex_settlements: Default::default(),
             collections: Arc::new(crate::collection::epoch::EpochedCollections::new(
                 crate::collection::CollectionMap::default(),
@@ -830,19 +830,50 @@ impl<S: Store> DB<S> {
     /// If `readonly` is true, the transaction cannot perform writes.
     /// Returns `Error::DatabaseClosed` if the database has been closed.
     pub async fn new_txn(&self, readonly: bool) -> Result<DbTxn<S>> {
+        self.new_txn_except(readonly, None).await
+    }
+
+    /// Creates a transaction from work running after `token`'s commit is
+    /// durable. It waits for every landing commit except that one.
+    pub(crate) async fn new_txn_after_commit(
+        &self,
+        readonly: bool,
+        token: &crate::txn::fence::CommitToken,
+    ) -> Result<DbTxn<S>> {
+        self.new_txn_except(readonly, Some(token)).await
+    }
+
+    async fn new_txn_except(
+        &self,
+        readonly: bool,
+        token: Option<&crate::txn::fence::CommitToken>,
+    ) -> Result<DbTxn<S>> {
+        self.ready_to_begin_except(token).await?;
+        let id = self.next_txn_id();
+        let basic_txn = BasicTxn::new(&*self.store, id, readonly)
+            .await
+            .map_err(Error::Storage)?;
+        Ok(self.new_db_txn(basic_txn).on_store(Arc::clone(&self.store)))
+    }
+
+    /// Wait until what begins now may begin.
+    pub(crate) async fn ready_to_begin(&self) -> Result<()> {
+        self.ready_to_begin_except(None).await
+    }
+
+    async fn ready_to_begin_except(
+        &self,
+        token: Option<&crate::txn::fence::CommitToken>,
+    ) -> Result<()> {
         if self.closed.load(Ordering::SeqCst) {
             return Err(Error::DatabaseClosed);
         }
         // A commit whose caller stopped waiting may still be landing; what
         // begins now must see it.
         if self.commit_fences.any() {
-            self.commit_fences.cleared().await;
+            self.commit_fences.cleared_except(token).await;
         }
-        let id = self.next_txn_id();
-        let basic_txn = BasicTxn::new(&*self.store, id, readonly)
-            .await
-            .map_err(Error::Storage)?;
-        Ok(self.new_db_txn(basic_txn).on_store(Arc::clone(&self.store)))
+        Ok(())
     }
 
     /// Runs `read` against a read-only transaction lent to it, then discards
@@ -875,7 +906,7 @@ impl<S: Store> DB<S> {
         }
         DbTxn::of_database(basic_txn, self.vector_codes.clone())
             .with_shared_collections(Arc::clone(&self.collections))
-            .with_deferred_drains(self.deferred_drains.clone())
+            .with_owed_requests(self.owed.requests.clone())
     }
 
     /// Install a trusted host projection before the database serves requests.
@@ -988,15 +1019,15 @@ impl<S: Store> DB<S> {
     /// committed.
     pub fn evict_index_caches(&self, collection_short_id: u32, index_id: u32) {
         self.vector_codes.evict(collection_short_id, index_id);
-        self.deferred_drains
+        self.owed
+            .requests
             .backlogs()
             .forget(collection_short_id, index_id);
     }
 
-    /// The drains this database owes, and the pending counts of its deferred
-    /// vector indexes.
-    pub fn deferred_drains(&self) -> &crate::index::deferred::DrainRequests {
-        &self.deferred_drains
+    /// The pending counts of this database's deferred vector indexes.
+    pub fn vector_backlogs(&self) -> &crate::index::vector::pending::Backlogs {
+        self.owed.requests.backlogs()
     }
 
     /// Execute a function within a transaction.

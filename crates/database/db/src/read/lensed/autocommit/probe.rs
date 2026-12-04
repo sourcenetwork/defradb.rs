@@ -1,5 +1,6 @@
 //! Index reads of LensedAutoCommitFetcher that return counts and entries, not documents.
 
+use rapidhash::RapidHashSet;
 use storage::corekv::Store;
 
 use crate::index::IndexManager;
@@ -100,6 +101,49 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
             &collection,
             index_name,
             prefixes,
+        )
+        .await;
+        let _ = txn.discard();
+        entries
+    }
+
+    pub(super) async fn index_entries_outside_impl(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        known: &RapidHashSet<u64>,
+        limit: usize,
+    ) -> query::error::Result<Option<Vec<query::fetcher::IndexEntryValues>>> {
+        let collection = self
+            .db
+            .get_collection(collection_name)
+            .map_err(|e| query::error::QueryError::execution(format!("db error: {e}")))?
+            .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
+        let index_manager = IndexManager::from_indexes(
+            collection.resolved_root_id(),
+            collection.schema(),
+            collection.write_indexes(),
+            collection.crdts(),
+        )
+        .map_err(|e| query::error::QueryError::execution(format!("index manager error: {e}")))?;
+        let txn = self.db.new_txn(true).await.map_err(|e| {
+            query::error::QueryError::execution(format!("failed to create txn: {e}"))
+        })?;
+        let datastore = txn.datastore().map_err(|e| {
+            query::error::QueryError::execution(format!("failed to get datastore: {e}"))
+        })?;
+        let systemstore = txn.systemstore().map_err(|e| {
+            query::error::QueryError::execution(format!("failed to get systemstore: {e}"))
+        })?;
+        let entries = crate::read::index_entries::entries_outside(
+            &index_manager,
+            &datastore,
+            &systemstore,
+            Some(self.db.lens_store()),
+            &collection,
+            index_name,
+            known,
+            limit,
         )
         .await;
         let _ = txn.discard();

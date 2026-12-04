@@ -277,12 +277,12 @@ impl<S: Store + 'static> TransactionRegistry for DbTransactionRegistry<S> {
             }
             self.owners()
                 .map_err(|error| unavailable(error, handle))?
-                .finish(id, &self.caller(context), move |owned| {
+                .finish(id, &self.caller(context), move |owned, token| {
                     Box::pin(async move {
                         report_slow_phase("commit", "queue", queued);
                         let started = Instant::now();
                         let result = owned
-                            .commit()
+                            .commit(token)
                             .await
                             .map_err(|error| commit_error(&label, error));
                         if let Some(outcome) = outcome.as_ref() {
@@ -318,12 +318,12 @@ impl<S: Store + 'static> TransactionRegistry for DbTransactionRegistry<S> {
             }
             self.owners()
                 .map_err(|error| unavailable(error, handle))?
-                .finish_detached(id, &self.caller(context), move |owned| {
+                .finish_detached(id, &self.caller(context), move |owned, token| {
                     Box::pin(async move {
                         report_slow_phase("commit", "queue", queued);
                         let started = Instant::now();
                         let result = owned
-                            .commit()
+                            .commit(token)
                             .await
                             .map_err(|error| commit_error(&label, error));
                         if let Some(outcome) = outcome.as_ref() {
@@ -360,11 +360,11 @@ impl<S: Store + 'static> TransactionRegistry for DbTransactionRegistry<S> {
                 }
                 self.owners()
                     .map_err(|error| unavailable(error, handle))?
-                    .finish_unless(id, &self.caller(context), move |owned| {
+                    .finish_unless(id, &self.caller(context), move |owned, token| {
                         Box::pin(async move {
                             report_slow_phase("commit", "queue", queued);
                             let started = Instant::now();
-                            let ending = match owned.commit_unless_told().await {
+                            let ending = match owned.commit_unless_told(token).await {
                                 crate::txn::owner::Ending::Ended(result) => {
                                     let result =
                                         result.map_err(|error| commit_error(&label, error));
@@ -415,10 +415,10 @@ impl<S: Store + 'static> TransactionRegistry for DbTransactionRegistry<S> {
             }
             self.owners()
                 .map_err(|error| unavailable(error, handle))?
-                .finish(id, &self.caller(context), move |owned| {
+                .finish(id, &self.caller(context), move |owned, token| {
                     Box::pin(async move {
                         let result = owned
-                            .commit_confirmed(&confirmations)
+                            .commit_confirmed(token, &confirmations)
                             .await
                             .map_err(|error| commit_error(&label, error));
                         if let Some(outcome) = outcome.as_ref() {
@@ -437,9 +437,10 @@ impl<S: Store + 'static> TransactionRegistry for DbTransactionRegistry<S> {
         &self,
         context: &RequestContext,
         sdl: &str,
+        if_exists: schema::IfExists,
     ) -> std::result::Result<Vec<schema::CollectionVersion>, TransactionError> {
         let id = context_txn(context)?;
-        self.add_collection(context, &id, sdl)
+        self.add_collection(context, &id, sdl, if_exists)
             .await
             .map_err(operation_error)
     }
@@ -473,16 +474,14 @@ impl<S: Store + 'static> TransactionRegistry for DbTransactionRegistry<S> {
         patch: &str,
         migration: Option<lens::LensConfig>,
     ) -> std::result::Result<(), TransactionError> {
-        if let Some(id) = context.txn() {
-            return self
-                .patch_collection_in_txn(context, &id.to_string(), patch, migration)
-                .await
-                .map_err(operation_error);
-        }
-        self.db
-            .patch_collection(context, patch, migration)
-            .await
-            .map_err(operation_error)
+        let patched = match context.txn() {
+            Some(id) => {
+                self.patch_collection_in_txn_as(context, &id.to_string(), patch, migration)
+                    .await
+            }
+            None => self.db.patch_collection(context, patch, migration).await,
+        };
+        patched.map_err(operation_error)
     }
 
     async fn create_index_in_txn_as(
@@ -822,7 +821,7 @@ impl<S: Store + 'static> TransactionRegistry for DbTransactionRegistry<S> {
             .outcome_status(id, &self.caller(context));
         self.owners()
             .map_err(|error| unavailable(error, handle))?
-            .finish(id, &self.caller(context), move |owned| {
+            .finish(id, &self.caller(context), move |owned, _token| {
                 Box::pin(async move {
                     owned
                         .discard()

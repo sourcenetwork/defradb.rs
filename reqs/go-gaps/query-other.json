@@ -27,13 +27,15 @@
   },
   {
     "id": "go.query.commits.branchable.sync",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/sync/branchable.rs::one_node_empty_another_with_docs",
-      "tools/integration-test/tests/legacy/p2p_iroh/sync/branchable.rs::documents_from_peers_new_head_after_sync_identical_dag"
+      "tools/integration-test/tests/testo/query/commits/branchables/peer_update.rs::query_commits_branchables_handles_concurrent_updates_across_peer_connection",
+      "tools/integration-test/tests/testo/query/commits/branchables/peer.rs::query_commits_branchables_syncs_across_peer_connection",
+      "tools/integration-test/tests/testo/query/commits/branchables/peer.rs::query_commits_branchables_syncs_multiple_across_peer_connection",
+      "tools/integration-test/tests/testo/query/commits/branchables/peer_index.rs::query_commits_branchables_syncs_index_across_peer_connection"
     ],
-    "evidence": "branchable.rs:110-111 asserts docs created on node0 reach node1 for a @branchable collection; branchable.rs:270-288 polls until the updated age 31 arrives",
-    "note": "Rust tests use explicit sync_branchable, not a collection subscription, and only check document values. Unverified: identical `_commits` graph on both nodes (8 commits, collection root/head), convergence of concurrent offline updates, and finding the synced doc through its secondary index."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.query.commits.listing",

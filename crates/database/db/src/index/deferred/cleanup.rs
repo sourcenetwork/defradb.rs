@@ -4,8 +4,8 @@ use datastore::NamespaceView;
 use storage::corekv::IterOptions;
 use storage::keys::{index_pending_log, index_position_prefix};
 
-use super::drain::position;
 use crate::index::error::{Error, Result};
+use crate::owed::position;
 
 /// Whether `key` is past the entries of the index: one of its records or
 /// log entries, where a drop's cleanup carries on from.

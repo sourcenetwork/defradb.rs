@@ -103,6 +103,29 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
             .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)))
     }
 
+    async fn estimate_document_scan(
+        &self,
+        collection_name: &str,
+        show_deleted: bool,
+        cap: u64,
+    ) -> query::error::Result<Option<u64>> {
+        let (collection, datastore, _) =
+            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+        collection
+            .count_documents_with_datastore(&datastore, show_deleted, cap)
+            .await
+            .map(Some)
+            .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)))
+    }
+
+    async fn is_collection_cid(&self, cid: &str) -> query::error::Result<Option<bool>> {
+        VersionedFetcher::new(self.shared_txn()?)
+            .is_collection_cid(cid)
+            .await
+            .map(Some)
+            .map_err(|e| query::error::QueryError::execution(e.to_string()))
+    }
+
     async fn vector_search(
         &self,
         collection_name: &str,
@@ -615,6 +638,28 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
             &collection,
             index_name,
             prefixes,
+        )
+        .await
+    }
+
+    async fn index_entries_outside(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        known: &rapidhash::RapidHashSet<u64>,
+        limit: usize,
+    ) -> query::error::Result<Option<Vec<query::fetcher::IndexEntryValues>>> {
+        let (collection, datastore, systemstore, index_manager) =
+            get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
+        crate::read::index_entries::entries_outside(
+            &index_manager,
+            &datastore,
+            &systemstore,
+            None,
+            &collection,
+            index_name,
+            known,
+            limit,
         )
         .await
     }

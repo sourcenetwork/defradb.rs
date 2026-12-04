@@ -1,4 +1,4 @@
-use crate::actions::shared::{IndexGate, KeyType, NodeClient, RefuseWrites};
+use crate::actions::shared::{IndexGate, KeyType, NodeClient, RefuseReplication, RefuseWrites};
 use crate::client_type::ClientType;
 use std::sync::Arc;
 use std::time::Duration;
@@ -76,6 +76,14 @@ pub struct NewNode {
     /// between searches, in place of the default budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vector_memory_budget: Option<u64>,
+    /// A Rust node whose general join (`_join`) indexes at most this many
+    /// target documents before refusing the query, in place of the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_max_join_rows: Option<usize>,
+    /// A Rust node whose query timeout, the bound on preparing a request and
+    /// on each attempt at running it, is this many seconds; 0 means no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_timeout_secs: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database_dir: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -166,6 +174,11 @@ pub struct NewNode {
     /// it is not networked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub write_validator: Option<RefuseWrites>,
+    /// A Rust node whose embedder's replication filter refuses the
+    /// replicated documents this describes. Boxed to keep `Actions` within
+    /// clippy's `large_enum_variant` bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replication_filter: Option<Box<RefuseReplication>>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -228,8 +241,11 @@ impl Op for NewNode {
         probe.max_txn_retries = None;
         probe.deferred_index_sweep_ms = None;
         probe.vector_memory_budget = None;
+        probe.query_timeout_secs = None;
+        probe.query_max_join_rows = None;
         probe.own_process = false;
         probe.write_validator = None;
+        probe.replication_filter = None;
         if probe != Self::default() {
             let options = serde_json::to_string(&probe).unwrap_or_default();
             return Err(Failure::unsupported(format!("{} {options}", Self::name())));
@@ -282,6 +298,12 @@ impl Op for NewNode {
             ));
         }
         let vector_memory_budget = self.vector_memory_budget(state.client_type())?;
+        if self.query_timeout_secs.is_some() && state.client_type() == ClientType::GoHttp {
+            return Err(Failure::unsupported(format!(
+                "{} argument queryTimeoutSecs under GoHttp",
+                Self::name()
+            )));
+        }
         let registered_identity = self.registered_identity(state.client_type())?;
         let fault = self.commit_fault(state.client_type())?;
         let dir = match (self.database_dir.is_some() || self.go_datastore, &fault) {
@@ -307,26 +329,31 @@ impl Op for NewNode {
             };
             state.check_p2p_peers(self.common.node(), &rust)?;
         }
-        let (network, pinc_bind, pinc_public_addrs, bootstrap_peers) = match cli_config {
+        let start = match cli_config {
             true => {
                 let args: Vec<&str> = self.start_args.iter().map(Text::as_str).collect();
-                cli_config_network(self.go_config.as_deref(), &args)?
+                cli_config_start(self.go_config.as_deref(), &args)?
             }
-            false => (
-                self.network,
-                self.default_pinc_bind
+            false => CliStart {
+                network: self.network,
+                pinc_bind: self
+                    .default_pinc_bind
                     .then(|| defra_node::PincConfig::default().bind),
-                Vec::new(),
-                Vec::new(),
-            ),
+                pinc_public_addrs: Vec::new(),
+                bootstrap_peers: Vec::new(),
+                development: None,
+                node_acp_owner: None,
+            },
         };
         let spec = NodeSpec {
-            network,
+            network: start.network,
             dir,
-            pinc_bind,
-            pinc_public_addrs,
+            pinc_bind: start.pinc_bind,
+            pinc_public_addrs: start.pinc_public_addrs,
             go_config: cli_config,
-            bootstrap_peers,
+            bootstrap_peers: start.bootstrap_peers,
+            development: start.development,
+            node_acp_owner: start.node_acp_owner,
             relay_hub: self.relay_hub,
             go_datastore: self.go_datastore,
             admission: self.admission.clone(),
@@ -352,11 +379,16 @@ impl Op for NewNode {
             max_txn_retries,
             deferred_index_sweep: self.deferred_index_sweep_ms.map(Duration::from_millis),
             vector_memory_budget,
+            query_timeout: self.query_timeout_secs.map(Duration::from_secs),
+            max_join_rows: self.query_max_join_rows,
             vera: Self::shared_vera(state)?,
             own_process: self.own_process,
             fault,
             write_validator: self.write_validator.clone().map(|validator| {
                 Arc::new(validator) as Arc<dyn query::access_hooks::WriteValidator>
+            }),
+            replication_filter: self.replication_filter.clone().map(|filter| {
+                Arc::new(*filter) as Arc<dyn db::replication_filter::ReplicationFilter>
             }),
             ..Default::default()
         };
@@ -375,23 +407,32 @@ const GO_BADGER_MANIFEST: [u8; 32] = [
     0x00, 0x00, 0x00, 0x08, 0xb1, 0xdb, 0xb0, 0x99, 0x0a, 0x06, 0x08, 0x01, 0x20, 0x01, 0x30, 0x01,
 ];
 
-/// Whether a node runs P2P, its pinc bind, the public addresses it lists and
-/// the peers it dials at start.
-type CliNetwork = (
-    bool,
-    Option<std::net::SocketAddr>,
-    Vec<std::net::SocketAddr>,
-    Vec<String>,
-);
+/// What `defradb start` would run a node with, as far as the harness's node
+/// takes it from the CLI's config.
+struct CliStart {
+    /// Whether the node runs P2P.
+    network: bool,
+    /// Where its pinc endpoint binds.
+    pinc_bind: Option<std::net::SocketAddr>,
+    /// The addresses it lists first.
+    pinc_public_addrs: Vec<std::net::SocketAddr>,
+    /// The peers it dials at start.
+    bootstrap_peers: Vec<String>,
+    /// `--development`; `None` keeps the harness's default.
+    development: Option<bool>,
+    /// `--node-acp-owner`: node ACP on at start, owned by this DID.
+    node_acp_owner: Option<String>,
+}
 
 /// Loads a Go-written `config.yaml` (when given) and `defradb start` flags
 /// (when given) through the CLI's loader, as `defradb --rootdir <dir> start
 /// <flags>` does, and answers whether the node runs P2P, where `defradb
 /// start` binds its pinc endpoint for it, the public addresses it lists
-/// first and the peers (`net.peers`, `--peers`) it dials once started. Go's
-/// listen addresses are libp2p's, which a pinc node has no use for, so the
-/// bind is the CLI's own: loopback unless `net.pinc_bind_addr` names another.
-fn cli_config_network(body: Option<&str>, start_args: &[&str]) -> Result<CliNetwork, Failure> {
+/// first, the peers (`net.peers`, `--peers`) it dials once started, whether
+/// it runs in development mode and who owns its node ACP. Go's listen
+/// addresses are libp2p's, which a pinc node has no use for, so the bind is
+/// the CLI's own: loopback unless `net.pinc_bind_addr` names another.
+fn cli_config_start(body: Option<&str>, start_args: &[&str]) -> Result<CliStart, Failure> {
     use clap::Parser;
     let root = tempfile::tempdir()
         .map_err(|e| Failure::operation(format!("could not make the node's rootdir: {e}")))?;
@@ -418,12 +459,14 @@ fn cli_config_network(body: Option<&str>, start_args: &[&str]) -> Result<CliNetw
             .and_then(|()| config.validate())
             .map_err(|e| Failure::operation(format!("invalid start flags: {e}")))?;
     }
-    Ok((
-        !config.net.p2p_disabled,
-        Some(config.net.pinc_bind()),
-        config.net.pinc_public_addrs.clone(),
-        config.net.peers.clone(),
-    ))
+    Ok(CliStart {
+        network: !config.net.p2p_disabled,
+        pinc_bind: Some(config.net.pinc_bind()),
+        pinc_public_addrs: config.net.pinc_public_addrs.clone(),
+        bootstrap_peers: config.net.peers.clone(),
+        development: Some(config.development),
+        node_acp_owner: config.acp.node_owner.clone(),
+    })
 }
 
 impl NewNode {

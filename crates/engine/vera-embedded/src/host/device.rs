@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 
 use vera_node::{EmbeddedConfig, SoloDeployment, Switching};
 
-use super::{genesis, HostConfig, HostError};
+use super::{active, genesis, HostConfig, HostError};
 
 /// Which device of the account a hosted node is, and where its deployment's
 /// key material lives.
@@ -127,7 +127,10 @@ fn same_switching(ours: Option<&Switching>, theirs: Option<&Switching>) -> bool 
 /// The settings of the node `config` describes, before the host places its
 /// threads.
 pub(super) fn settings(config: &HostConfig) -> Result<EmbeddedConfig, HostError> {
-    let mut settings = match &config.device {
+    // A backup dials the address its active device moved to, as the host's
+    // record keeps it.
+    let device = active::applied(&config.device, active::recorded(config)?);
+    let mut settings = match &device {
         HostDevice::Alone => EmbeddedConfig::new(
             config.data_dir.clone(),
             genesis(config.deployment.clone())?,

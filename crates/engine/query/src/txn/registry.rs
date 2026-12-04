@@ -210,8 +210,9 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         &self,
         context: &RequestContext,
         sdl: &str,
+        if_exists: schema::IfExists,
     ) -> std::result::Result<Vec<schema::CollectionVersion>, TransactionError> {
-        let _ = (context, sdl);
+        let _ = (context, sdl, if_exists);
         Err(TransactionError::not_supported(
             "transaction-scoped schema changes are not supported in this configuration",
         ))

@@ -23,7 +23,7 @@ mod scan;
 pub mod stream;
 
 use bytes::Bytes;
-use rapidhash::RapidHashMap;
+use rapidhash::{RapidHashMap, RapidHashSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -477,6 +477,32 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
             .await
     }
 
+    async fn estimate_document_scan(
+        &self,
+        collection_name: &str,
+        show_deleted: bool,
+        cap: u64,
+    ) -> query::error::Result<Option<u64>> {
+        let (collection, datastore, _) = crate::collection::loader::get_collection_with_lazy_load(
+            &*self.shared_txn()?,
+            collection_name,
+        )
+        .await?;
+        collection
+            .count_documents_with_datastore(&datastore, show_deleted, cap)
+            .await
+            .map(Some)
+            .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)))
+    }
+
+    async fn is_collection_cid(&self, cid: &str) -> query::error::Result<Option<bool>> {
+        crate::read::versioned::VersionedFetcher::new(self.shared_txn()?)
+            .is_collection_cid(cid)
+            .await
+            .map(Some)
+            .map_err(|e| query::error::QueryError::execution(e.to_string()))
+    }
+
     async fn stream_all_with_deleted(
         &self,
         collection_name: &str,
@@ -676,6 +702,17 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
         prefixes: &[Vec<document::NormalValue>],
     ) -> query::error::Result<Option<Vec<Vec<query::fetcher::IndexEntryValues>>>> {
         self.index_prefix_entries_impl(collection_name, index_name, prefixes)
+            .await
+    }
+
+    async fn index_entries_outside(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        known: &RapidHashSet<u64>,
+        limit: usize,
+    ) -> query::error::Result<Option<Vec<query::fetcher::IndexEntryValues>>> {
+        self.index_entries_outside_impl(collection_name, index_name, known, limit)
             .await
     }
 

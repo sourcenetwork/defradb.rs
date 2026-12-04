@@ -83,6 +83,23 @@ impl State {
             .expect("run on the network edge"))
     }
 
+    /// [`State::http_on`] presenting `token` as its bearer. The token is sent
+    /// as given: the node verifies it, the same as any other caller.
+    pub fn http_bearer<F, Fut, T>(&self, name: &str, token: String, call: F) -> Result<T, Failure>
+    where
+        F: FnOnce(HttpClient) -> Fut,
+        Fut: Future<Output = T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let url = self.url_on(name)?;
+        let client = HttpClient::new(&url, &network_edge())
+            .expect("http client")
+            .with_auth_token(Some(token));
+        Ok(self
+            .block_on(network_edge().spawn(call(client)))
+            .expect("run on the network edge"))
+    }
+
     /// Waits until node `name` is building no index, as Go's suite does after
     /// a patch, a version switch or a migration outside a transaction
     /// (`WaitForNodeIndexesBuilt`). Go rebuilds indexes in the background, and

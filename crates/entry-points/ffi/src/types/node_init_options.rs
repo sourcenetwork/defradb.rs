@@ -214,6 +214,23 @@ pub struct NodeInitOptions {
     >,
     /// Passed back to the host keyring's callbacks on every call.
     pub peer_keyring_context: usize,
+    /// Seconds a query or mutation may spend preparing its inputs, and again
+    /// on each attempt at running it. A commit already handed over when an
+    /// attempt is stopped still lands. 0 keeps the default of 30; a negative
+    /// value turns the limit off.
+    pub query_timeout_secs: i64,
+    /// The DID that owns node access control, which the node enables at
+    /// startup without holding the owner's key, or null for none. Setting it
+    /// enables node access control whatever `enable_node_acp` says. The owner
+    /// is set only the first time node access control is set up on the store:
+    /// a later start naming another keeps the first one and logs a warning.
+    pub node_acp_owner: *const c_char,
+    /// Run the node in development mode (1=true, 0=false), as
+    /// `defradb start --development`: off by default.
+    pub enable_development: c_int,
+    /// Reserved, so the struct has no padding: leave it zero. Short of a C API
+    /// break (`c-api:break`), it never becomes a field and new fields go last.
+    pub _reserved5: u32,
 }
 
 impl Default for NodeInitOptions {
@@ -277,6 +294,10 @@ impl Default for NodeInitOptions {
             peer_keyring_get: None,
             peer_keyring_set: None,
             peer_keyring_context: 0,
+            query_timeout_secs: 0,
+            node_acp_owner: ptr::null(),
+            enable_development: 0,
+            _reserved5: 0,
         }
     }
 }

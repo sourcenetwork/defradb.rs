@@ -1,4 +1,5 @@
-//! The node's report of owed relationship changes a provider refuses for good.
+//! The node's start of the owed-registration redrive and drainer, and its
+//! report of owed relationship changes a provider refuses for good.
 
 use std::sync::Arc;
 
@@ -25,4 +26,25 @@ impl acp::OwedRefusalListener for PublishRefusals {
             },
         ));
     }
+}
+
+/// Settle the registrations a previous run left owed, then run the shared
+/// owed-change drainer for as long as the node does.
+pub(crate) async fn redrive<S>(gate: Arc<acp::ExternalDocumentAcp<S>>)
+where
+    S: storage::corekv::Store + 'static,
+{
+    match gate.redrive_owed().await {
+        Ok(report) if report.settled > 0 => tracing::info!(
+            settled = report.settled,
+            failed = report.failed,
+            "Settled ACP registrations owed from a previous run"
+        ),
+        Ok(_) => {}
+        Err(error) => tracing::warn!(
+            %error,
+            "Could not read owed ACP registrations; their documents stay readable only by their creators"
+        ),
+    }
+    acp::drain_owed_changes(gate).await;
 }

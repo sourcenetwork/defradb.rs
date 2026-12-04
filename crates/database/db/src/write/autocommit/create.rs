@@ -330,7 +330,7 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
             })?;
             let index_manager = index_manager
                 .with_vector_caches(self.db.vector_codes())
-                .with_drains(Some(&self.db.deferred_drains));
+                .with_drains(Some(&self.db.owed.requests));
             let stores = WriteStores {
                 datastore: &datastore,
                 systemstore: &systemstore,

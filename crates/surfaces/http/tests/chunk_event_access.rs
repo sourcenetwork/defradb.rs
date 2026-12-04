@@ -4,7 +4,7 @@ use axum::body::Body;
 use axum::http::header::{AUTHORIZATION, HOST};
 use axum::http::Request;
 use defra_http::router::{AppStateBuilder, CollectionLookup, CollectionManagementOperations};
-use defra_http::{MockDocumentAcpOperations, MockNodeAcpOperations};
+use defra_http::{MockClient, MockNodeAcpOperations};
 use document::{DocID, Document, NormalValue};
 use events::{Bus, ChannelBus, Message, Update};
 use futures::StreamExt;
@@ -51,13 +51,6 @@ impl CollectionManagementOperations for Collections {
 
     async fn purge(&self) -> Result<(), String> {
         Ok(())
-    }
-
-    async fn get_collection_by_name(
-        &self,
-        name: &str,
-    ) -> Result<Option<schema::CollectionVersion>, String> {
-        Ok(self.0.iter().find(|c| c.name == name).cloned())
     }
 
     async fn has_collection(&self, name: &str) -> Result<bool, String> {
@@ -296,7 +289,7 @@ async fn first_delivered_with(acp_enabled: bool, management: bool, message: Mess
         builder.with_collection_lookup(Arc::new(Collections(collections())))
     };
     if acp_enabled {
-        builder = builder.with_doc_acp(Arc::new(MockDocumentAcpOperations::new()));
+        builder = builder.with_client(Arc::new(MockClient::new()));
     }
     let response = defra_http::create_router_with_state(builder.build())
         .oneshot(

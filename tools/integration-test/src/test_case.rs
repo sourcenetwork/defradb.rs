@@ -244,6 +244,8 @@ impl State {
             .unwrap_or_default();
         spec.enable_nac = enable_nac;
         spec.nac_owner = owner;
+        // The restart's NAC options replace the ones its first start's flags named.
+        spec.node_acp_owner = None;
         configure(&mut spec);
         self.check_p2p_peers(name, &spec)?;
         self.stop_node(name, true);

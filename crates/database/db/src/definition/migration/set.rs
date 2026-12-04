@@ -262,13 +262,39 @@ impl<S: Store> DB<S> {
             (source_col, dst_col)
         };
 
-        if let Some(ref prev) = dst_col.previous_version {
+        if let Some(prev) = &dst_col.previous_version {
             if prev.source_collection_id != source_col.version_id {
                 return Err(Error::InvalidPatch(format!(
                     "cannot migrate between non-adjacent collection versions. \
                      Destination '{}' already has previous version '{}', but migration source is '{}'",
                     dest_version_id, prev.source_collection_id, source_version_id
                 )));
+            }
+        }
+
+        // A later registration replaces the lens its destination's edge holds,
+        // so it is held to the same rule as the patch that made the edge: an
+        // empty lens converts nothing, and a rename's or kind change's values
+        // would stop moving.
+        if lens.config.lenses.is_empty() {
+            use schema::definition_validation::{
+                existing_field_mutations, ExistingFieldMutationRefusal,
+            };
+            for mutation in existing_field_mutations(&source_col, &dst_col)
+                .iter()
+                .filter(|mutation| mutation.requires_lens())
+            {
+                let field = mutation.field_name().to_string();
+                if mutation.changes_kind() {
+                    return Err(Error::InvalidPatch(
+                        ExistingFieldMutationRefusal::KindLensEmpty { field }.to_string(),
+                    ));
+                }
+                if mutation.renames() {
+                    return Err(Error::InvalidPatch(
+                        ExistingFieldMutationRefusal::RenameLensEmpty { field }.to_string(),
+                    ));
+                }
             }
         }
 

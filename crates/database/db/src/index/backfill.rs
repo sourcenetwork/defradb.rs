@@ -389,7 +389,7 @@ impl<S: Store> DB<S> {
             plan: plan.clone(),
             last,
             lens_store: Arc::clone(self.lens_store()),
-            drains: self.deferred_drains.clone(),
+            drains: self.owed.requests.clone(),
         };
         self.run_page(page, max_docs).await
     }
@@ -401,7 +401,7 @@ struct BackfillPage {
     plan: BackfillPlan,
     last: u64,
     lens_store: Arc<dyn TransformStore>,
-    drains: crate::index::deferred::DrainRequests,
+    drains: crate::owed::Requests,
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -499,7 +499,7 @@ struct MigratingSource {
     systemstore: NamespaceView,
     lens_store: Arc<dyn TransformStore>,
     history: History,
-    drains: crate::index::deferred::DrainRequests,
+    drains: crate::owed::Requests,
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]

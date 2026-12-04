@@ -40,7 +40,7 @@ where
         systemstore: &NamespaceView,
         collection_id: &str,
     ) -> Result<()> {
-        let requests = self.deferred_drains.clone();
+        let requests = self.owed.requests.clone();
         let collection_id = collection_id.to_owned();
         systemstore
             .on_commit(OnCommit::Sync(Box::new(move || {
@@ -55,7 +55,7 @@ where
         backoff: &mut ReindexBackoff,
         sweep: bool,
     ) -> Vec<String> {
-        let requested = self.deferred_drains.take_reindexes();
+        let requested = self.owed.requests.take_reindexes();
         let collections = if sweep {
             backoff.tick();
             match self.owed_reindexes().await {
@@ -79,7 +79,7 @@ where
         backoff: &mut ReindexBackoff,
         collection_id: String,
     ) {
-        if let Err(error) = self.settle_owed_reindex(&collection_id, false).await {
+        if let Err(error) = self.settle_owed_reindex(&collection_id, false, None).await {
             tracing::warn!(%collection_id, %error, "Post-commit reindex failed; maintenance retries durable debt after backoff");
             backoff.record(collection_id, &error, self.options().deferred_index_sweep());
         }

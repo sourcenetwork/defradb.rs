@@ -81,6 +81,35 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
         .await
     }
 
+    pub(super) async fn index_entries_outside_impl(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        known: &RapidHashSet<u64>,
+        limit: usize,
+    ) -> query::error::Result<Option<Vec<query::fetcher::IndexEntryValues>>> {
+        let (collection, datastore, systemstore) =
+            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+        let index_manager = IndexManager::from_indexes(
+            collection.resolved_root_id(),
+            collection.schema(),
+            collection.write_indexes(),
+            collection.crdts(),
+        )
+        .map_err(|e| query::error::QueryError::execution(format!("index manager error: {e}")))?;
+        crate::read::index_entries::entries_outside(
+            &index_manager,
+            &datastore,
+            &systemstore,
+            Some(&self.lens_store),
+            &collection,
+            index_name,
+            known,
+            limit,
+        )
+        .await
+    }
+
     pub(super) fn get_by_index_scan_impl<'a>(
         &'a self,
         collection_name: &'a str,

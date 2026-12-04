@@ -395,14 +395,17 @@
   },
   {
     "id": "go.mutation.update.collection_filter_errors",
-    "verdict": "diverges",
+    "verdict": "partial",
     "rust_tests": [
-      "crates/surfaces/http/tests/filtered_document_update.rs::a_json_patch_updater_is_refused_rather_than_silently_doing_nothing",
-      "crates/surfaces/http/tests/filtered_document_update.rs::an_incomplete_request_is_refused",
-      "crates/surfaces/http/tests/filtered_document_update.rs::an_unknown_collection_is_not_a_success"
+      "tools/integration-test/tests/testo/mutation/update/with_filter_action.rs::update_with_empty_filter_returns_error",
+      "tools/integration-test/tests/testo/mutation/update/with_filter_action.rs::update_with_invalid_filter_type_returns_error",
+      "tools/integration-test/tests/testo/mutation/update/with_filter_action.rs::update_with_invalid_filter_type_with_go_client_returns_error",
+      "tools/integration-test/tests/testo/mutation/update/with_filter_action.rs::update_with_invalid_json_returns_error",
+      "tools/integration-test/tests/testo/mutation/update/with_filter_action.rs::update_with_invalid_updater_returns_error",
+      "tools/integration-test/tests/testo/mutation/update/with_filter_action.rs::update_with_patch_does_nothing"
     ],
-    "evidence": "filtered_document_update.rs:214 asserts a JSON-array (patch) updater returns 400 and :216 that nothing changed; :162 asserts a non-JSON updater returns 400",
-    "note": "Go accepts a JSON-array updater and silently does nothing; Rust refuses it with 400 (deliberate, documented in the test). Error messages (`unsupported filter type`, `filter cannot be empty`, `cannot parse JSON`, `the updater of a document is of invalid type`) are not asserted on the update route; empty/unsupported filter types are only checked on the delete route (filtered_document_delete.rs::an_unsupported_filter_type_is_refused). Unknown collection only asserts non-200. All against a mock store."
+    "evidence": "Every testo port of the leaf's Go tests passes in-process (#3755), the patch port included: a JSON-array updater changes nothing, as in Go.",
+    "note": "The invalid-filter-type port fails over rust-http and the CLI, whose errors differ from Go's (#2711)."
   },
   {
     "id": "go.mutation.update.set_null",
@@ -618,15 +621,16 @@
   },
   {
     "id": "go.net.peers.connect",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/connection/connection.rs::peers_empty",
-      "tools/integration-test/tests/legacy/p2p_iroh/connection/connection.rs::connect_peers",
-      "tools/integration-test/tests/legacy/p2p_iroh/connection/connection.rs::connect_multiple_peers",
-      "tools/integration-test/tests/legacy/p2p_iroh/connection/connection.rs::no_p2p_configured"
+      "tools/integration-test/tests/testo/net/info/connect_peers.rs::net_info_connect_multiple_peers",
+      "tools/integration-test/tests/testo/net/info/connect_peers.rs::net_info_connect_peers_source_p2_p_disabled",
+      "tools/integration-test/tests/testo/net/info/connect_peers.rs::net_info_connect_peers",
+      "tools/integration-test/tests/testo/net/info/connect_peers.rs::net_info_peers_no_p2_p_configured",
+      "tools/integration-test/tests/testo/net/info/connect_peers.rs::net_info_peers"
     ],
-    "evidence": "connection.rs:75 asserts a fresh node has 0 active peers; connection.rs:116-118 asserts exactly the connected peer is listed; connection.rs:175 asserts node0 lists >=2 peers",
-    "note": "Unverified: the exact 'no p2p system configured' error (no_p2p_configured calls p2p_info, not active peers or connect, and accepts any error containing 'error' or an empty Ok at connection.rs:30-43); connecting from a P2P-disabled node; nodes 1 and 2 listing each other after both connect to node 0."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": "The multiple-peers port is a known failure under go-http only: Go's active peers lag a connect (#2726)."
   },
   {
     "id": "go.net.peers.disconnect",
@@ -641,40 +645,41 @@
   },
   {
     "id": "go.net.peer_events.doc_sync",
-    "verdict": "diverges",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/events.rs::on_connect_join_event_doc_sync_topic",
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/events.rs::on_connect_bidirectional_join_events",
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/events.rs::on_connect_multiple_peers_all_join_events"
+      "tools/integration-test/tests/testo/net/peer_events/simple.rs::peer_events_on_connect_bidirectional_both_nodes_should_receive_join_events",
+      "tools/integration-test/tests/testo/net/peer_events/simple.rs::peer_events_on_connect_multiple_peers_should_receive_all_join_events",
+      "tools/integration-test/tests/testo/net/peer_events/simple.rs::peer_events_on_connect_should_receive_join_event_on_doc_sync_topic"
     ],
-    "evidence": "events.rs:151 asserts a JOINED event only after both nodes subscribe to a collection; events.rs:203/208 both sides see JOINED; events.rs:258 >=2 JOINED with two peers",
-    "note": "Iroh emits no join on a 'doc-sync' topic at connect time (events.rs:119-120: 'peer events come from gossip topic subscriptions, not raw connections'), so the ports subscribe to a collection first. No test checks the topic name or which peer joined."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.net.peer_events.collection",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/events.rs::subscribe_collection_join_event",
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/events.rs::subscribe_multiple_collections_join_events",
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/events.rs::multiple_nodes_subscribed_collection_join_events",
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/events.rs::unsubscribe_collection_left_event",
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/events.rs::unsubscribe_multiple_collections_left_events"
+      "tools/integration-test/tests/testo/net/peer_events/collection.rs::peer_events_multiple_nodes_subscribed_to_collection_should_receive_all_join_events",
+      "tools/integration-test/tests/testo/net/peer_events/collection.rs::peer_events_on_subscribe_to_collection_should_receive_join_event_on_collection_topic",
+      "tools/integration-test/tests/testo/net/peer_events/collection.rs::peer_events_on_subscribe_to_multiple_collections_should_receive_join_events_on_all_topics",
+      "tools/integration-test/tests/testo/net/peer_events/collection.rs::peer_events_on_unsubscribe_from_collection_should_receive_left_event",
+      "tools/integration-test/tests/testo/net/peer_events/collection.rs::peer_events_on_unsubscribe_from_multiple_collections_should_receive_left_events"
     ],
-    "evidence": "events.rs:301 JOINED on subscribe; events.rs:357 >=2 JOINED for 2 collections; events.rs:406 >=2 JOINED from 2 peers; events.rs:454 LEFT on unsubscribe; events.rs:516 >=2 LEFT for 2 collections",
-    "note": "Only event counts by type are asserted. Unverified: that each event names the right collection topic and the right peer."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.net.peer_events.document",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/events.rs::subscribe_document_join_event",
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/events.rs::subscribe_multiple_documents_join_events",
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/events.rs::unsubscribe_document_left_event",
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/events.rs::unsubscribe_multiple_documents_left_events",
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/events.rs::all_topic_types_join_events"
+      "tools/integration-test/tests/testo/net/peer_events/document.rs::peer_events_all_topic_types_should_receive_join_events_on_all",
+      "tools/integration-test/tests/testo/net/peer_events/document.rs::peer_events_document_and_doc_sync_topics_should_receive_join_events_on_both",
+      "tools/integration-test/tests/testo/net/peer_events/document.rs::peer_events_on_subscribe_to_document_should_receive_join_event_on_document_topic",
+      "tools/integration-test/tests/testo/net/peer_events/document.rs::peer_events_on_subscribe_to_multiple_documents_should_receive_join_events_on_all_topics",
+      "tools/integration-test/tests/testo/net/peer_events/document.rs::peer_events_on_unsubscribe_from_document_should_receive_left_event",
+      "tools/integration-test/tests/testo/net/peer_events/document.rs::peer_events_on_unsubscribe_from_multiple_documents_should_receive_left_events"
     ],
-    "evidence": "events.rs:563 JOINED on doc subscribe; events.rs:614 >=2 JOINED for 2 docs; events.rs:667 LEFT on doc unsubscribe; events.rs:724 >=2 LEFT; events.rs:785 >=2 JOINED for collection+document",
-    "note": "Only counts by type. Unverified: the topic or peer named in each event. The 'alongside doc-sync' part has no counterpart in iroh (see go.net.peer_events.doc_sync)."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.net.subscribe.collection_list",
@@ -687,199 +692,226 @@
       "tools/integration-test/tests/testo/net/simple/peer/subscribe/collection/with_get.rs::p2_p_collection_get_all"
     ],
     "evidence": "Every generated testo test for this requirement passes in-process, on rust-http and on go-http (#2383).",
-    "note": "Go adds, lists and removes P2P collections by collection ID; Rust takes and returns collection names (crates/surfaces/p2p-adapter/src/iroh.rs:855-905 maps names to IDs and back). A Go client sending collection IDs would get 'not found'. The list/remove semantics match. The multi-collection checks assert counts only, not which collection is left."
+    "note": "Go adds, lists and removes P2P collections by collection ID; Rust takes and returns collection names (crates/surfaces/p2p-adapter/src/pinc.rs `add_collections` maps names to IDs). A Go client sending collection IDs would get 'not found'. The list/remove semantics match. The multi-collection checks assert counts only, not which collection is left."
   },
   {
     "id": "go.net.subscribe.collection_sync",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/sync/overlay_origin.rs::overlay_delivered_hint_from_unknown_origin_leaves_no_pending_root",
-      "tools/integration-test/tests/legacy/p2p_iroh/replication/collection_sub.rs::collection_add_none",
-      "tools/integration-test/tests/legacy/p2p_iroh/replication/collection_sub.rs::collection_add_single_remove_none"
+      "tools/integration-test/tests/testo/net/simple/peer/subscribe/collection/with_add_remove.rs::p2_p_collection_add_and_remove_multiple",
+      "tools/integration-test/tests/testo/net/simple/peer/subscribe/collection/with_add_remove.rs::p2_p_collection_add_and_remove_single",
+      "tools/integration-test/tests/testo/net/simple/peer/subscribe/collection/with_add_remove.rs::p2_p_collection_add_single_and_remove_none",
+      "tools/integration-test/tests/testo/net/simple/peer/subscribe/collection/with_add.rs::p2_p_collection_add_multiple",
+      "tools/integration-test/tests/testo/net/simple/peer/subscribe/collection/with_add.rs::p2_p_collection_add_none",
+      "tools/integration-test/tests/testo/net/simple/peer/subscribe/collection/with_add.rs::p2_p_collection_add_single"
     ],
-    "evidence": "overlay_origin.rs:110-121 polls until A's docs reach B with only collection subscriptions (no replicator); collection_sub.rs:264 empty add leaves list empty; collection_sub.rs:364 empty remove keeps the subscription",
-    "note": "Unverified: docs in an unsubscribed collection are not received; docs stop arriving after the subscription is removed; docs created on the subscriber are not pushed back. Rust's HTTP handler rejects an empty list with 400 ('at least one collection is required') where Go accepts it; the tests ignore the result."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.net.subscribe.collection_errors",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/replication/collection_sub.rs::collection_add_erroneous_id",
-      "tools/integration-test/tests/legacy/p2p_iroh/replication/collection_sub.rs::collection_add_mixed_batch_preserves_prior_subscription",
-      "tools/integration-test/tests/legacy/p2p_iroh/replication/collection_sub.rs::collection_add_valid_then_erroneous",
-      "tools/integration-test/tests/legacy/p2p_iroh/replication/collection_sub.rs::collection_add_single_remove_erroneous"
+      "tools/integration-test/tests/testo/net/simple/peer/subscribe/collection/with_add_remove.rs::p2_p_collection_add_single_and_remove_erroneous",
+      "tools/integration-test/tests/testo/net/simple/peer/subscribe/collection/with_add.rs::p2_p_collection_add_single_erroneous_collection_id",
+      "tools/integration-test/tests/testo/net/simple/peer/subscribe/collection/with_add.rs::p2_p_collection_add_valid_and_erroneous_collection_id",
+      "tools/integration-test/tests/testo/net/simple/peer/subscribe/collection/with_add.rs::p2_p_collection_add_valid_then_erroneous_collection_id"
     ],
-    "evidence": "collection_sub.rs:212 unknown collection errors; collection_sub.rs:226-233 a mixed valid+unknown batch errors and adds nothing; collection_sub.rs:249 earlier subscription still listed; collection_sub.rs:345-348 subscription kept after a bad remove",
-    "note": "The error text 'collection not found' is not asserted. A bad remove's result is ignored, so whether it errors is unverified. 'Still working' is checked through the list, not by syncing a doc."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.net.subscribe.collection_inactive",
-    "verdict": "missing",
-    "rust_tests": [],
-    "evidence": "",
-    "note": "Searched for tests that subscribe to, unsubscribe from or list a collection that has a synced but inactive version: rg 'inactive|NoActiveVersion' in tools/integration-test/tests; p2p_iroh/sync/version.rs syncs inactive versions but never calls p2p_collection_add on them. Rust resolves subscriptions by name through the active definition (crates/surfaces/p2p-adapter/src/iroh.rs:883), so an inactive-only collection may fail; this is untested."
+    "verdict": "covered",
+    "rust_tests": [
+      "tools/integration-test/tests/testo/net/peer_events/collection_inactive.rs::peer_events_delete_subscription_on_collection_with_no_active_version_should_succeed",
+      "tools/integration-test/tests/testo/net/peer_events/collection_inactive.rs::peer_events_list_collections_with_no_active_version_should_succeed",
+      "tools/integration-test/tests/testo/net/peer_events/collection_inactive.rs::peer_events_subscribe_to_collection_with_no_active_version_should_succeed"
+    ],
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.net.subscribe.document_list",
     "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p/document.rs::p2p_document_test",
-      "tools/integration-test/tests/legacy/p2p_iroh/replication/document_sub.rs::document_get_all_none_configured",
-      "tools/integration-test/tests/legacy/p2p_iroh/replication/document_sub.rs::document_add_get_multiple",
-      "tools/integration-test/tests/legacy/p2p_iroh/replication/document_sub.rs::document_add_remove_get_multiple"
+      "tools/integration-test/tests/testo/net/simple/peer/subscribe/document/with_add_get.rs::p2_p_document_add_get_multiple",
+      "tools/integration-test/tests/testo/net/simple/peer/subscribe/document/with_add_get.rs::p2_p_document_add_get_single",
+      "tools/integration-test/tests/testo/net/simple/peer/subscribe/document/with_get.rs::p2_p_document_get_all_with_none_configured_should_succeed",
+      "tools/integration-test/tests/testo/net/simple/peer/subscribe/document/with_add_get_remove.rs::p2_p_document_add_remove_get_multiple",
+      "tools/integration-test/tests/testo/net/simple/peer/subscribe/document/with_add_get_remove.rs::p2_p_document_add_remove_get_single"
     ],
-    "evidence": "document.rs:43 empty initially, document.rs:69-74 the added docID is listed, document.rs:85 empty after remove (rust/go/go_rust via for_each_runtime); document_sub.rs:68, :99 (2 listed), :150 (1 left after removing one)",
-    "note": "The multi-doc checks assert counts, not which docID is left."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.net.subscribe.document_sync",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/replication/document_sub.rs::document_add_single_should_sync",
-      "tools/integration-test/tests/legacy/p2p_iroh/replication/document_sub.rs::document_add_single_remove_none"
+      "tools/integration-test/tests/testo/net/simple/peer/subscribe/document/with_add_remove.rs::p2_p_document_add_and_remove_multiple",
+      "tools/integration-test/tests/testo/net/simple/peer/subscribe/document/with_add_remove.rs::p2_p_document_add_and_remove_single",
+      "tools/integration-test/tests/testo/net/simple/peer/subscribe/document/with_add_remove.rs::p2_p_document_add_single_and_remove_none",
+      "tools/integration-test/tests/testo/net/simple/peer/subscribe/document/with_add.rs::p2_p_document_add_single_should_sync"
     ],
-    "evidence": "document_sub.rs:206-224 polls until the tracked doc reaches node1; document_sub.rs:342-346 an empty remove keeps the subscription",
-    "note": "document_add_single_should_sync also sets a collection subscription and a 0->1 replicator (document_sub.rs:200-202), so delivery is never shown to come from the doc subscription alone. Unverified: other docs not delivered; updates stop after the doc subscription is removed while other subscribed docs keep syncing."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.net.subscribe.document_errors",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/replication/document_sub.rs::document_add_single_remove_erroneous",
-      "tools/integration-test/tests/legacy/p2p_iroh/replication/document_sub.rs::document_add_erroneous_should_not_sync"
+      "tools/integration-test/tests/testo/net/simple/peer/subscribe/document/with_add_remove.rs::p2_p_document_add_single_and_remove_erroneous",
+      "tools/integration-test/tests/testo/net/simple/peer/subscribe/document/with_add.rs::p2_p_document_add_single_erroneous_doc_id_should_not_sync"
     ],
-    "evidence": "document_sub.rs:323-326 the valid subscription is still listed after removing a bogus docID",
-    "note": "document_add_erroneous_should_not_sync accepts success or failure (document_sub.rs:247-255), and no test asserts 'malformed document ID, missing either version or cid' (implemented at crates/surfaces/p2p-adapter/src/iroh.rs:972/999). Unverified: a failed add syncs nothing; the kept subscription still syncs."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.net.peer.isolation",
     "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/create.rs::create_does_not_sync",
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/update.rs::update_does_not_sync_to_non_peer",
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/update.rs::update_does_not_sync_from_unmapped_node"
+      "tools/integration-test/tests/testo/net/disjoint_groups.rs::p2p_update_does_not_cross_to_an_unconnected_group",
+      "tools/integration-test/tests/testo/net/simple/peer/with_add.rs::p2_p_add_does_not_sync",
+      "tools/integration-test/tests/testo/net/simple/peer/with_update.rs::p2_p_with_single_document_single_update_does_not_sync_from_unmapped_node",
+      "tools/integration-test/tests/testo/net/simple/peer/with_update.rs::p2_p_with_single_document_single_update_does_not_sync_to_non_peer_node"
     ],
-    "evidence": "create.rs:66-68 connected peers without subscriptions do not receive new docs; update.rs:439-441 an unconnected third node has 0 docs; update.rs:504-510 docs from an unconnected node2 do not reach node0 or node1",
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
     "note": ""
   },
   {
     "id": "go.net.peer.collection_topic",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/sync/overlay_origin.rs::overlay_delivered_hint_from_unknown_origin_leaves_no_pending_root",
-      "tools/integration-test/tests/legacy/p2p_iroh/sync/overlay_rebroadcast.rs::third_hop_converges_through_rebroadcasting_relay",
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/create.rs::create_with_collection_and_subscription",
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/update.rs::multiple_updates_per_node",
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/update.rs::multiple_updates_per_node_with_p2p_collection"
+      "tools/integration-test/tests/testo/net/simple/peer/with_add.rs::p2_p_add_with_p2_p_collection_and_subscription_should_succeed",
+      "tools/integration-test/tests/testo/net/simple/peer/with_add.rs::p2_p_add_with_p2_p_collection_on_last_node_in_node_chain_should_propagate_update",
+      "tools/integration-test/tests/testo/net/simple/peer/with_add.rs::p2_p_add_with_p2_p_collection_with_node_chain_should_succeed",
+      "tools/integration-test/tests/testo/net/simple/peer/with_add.rs::p2_p_add_with_p2_p_collection",
+      "tools/integration-test/tests/testo/net/simple/peer/with_update.rs::p2_p_with_multiple_document_updates_per_node_with_p2_p_collection",
+      "tools/integration-test/tests/testo/net/simple/peer/with_update.rs::p2_p_with_single_document_single_update_from_child_with_p2_p_collection"
     ],
-    "evidence": "overlay_origin.rs:110-121 subscription-only delivery A->B; overlay_rebroadcast.rs:102-107 a 3-node subscription-only chain reaches C; create.rs:573-575 a GraphQL subscription on the receiver fires with the synced doc; update.rs:607-630 concurrent updates converge to 47 or 62; update.rs:724-746 later updates propagate",
-    "note": "Unverified: docs created on the subscriber are not pushed back (create_with_p2p_collection subscribes both nodes and asserts Fred does reach node0, create.rs:201); Go's 5-node chain and the case where only the last node subscribes; the GraphQL-subscription and convergence tests also configure replicators, so collection-topic delivery is not isolated there."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.net.peer.doc_updates",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/update.rs::single_update_from_child",
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/update.rs::single_update_from_parent",
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/update.rs::update_per_node",
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/update.rs::multiple_updates_per_node",
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/update.rs::single_update_from_child_and_restart"
+      "tools/integration-test/tests/testo/net/simple/peer/with_update_restart.rs::p2_p_with_single_document_single_update_from_child_and_restart",
+      "tools/integration-test/tests/testo/net/simple/peer/with_update.rs::p2_p_with_multiple_document_updates_per_node",
+      "tools/integration-test/tests/testo/net/simple/peer/with_update.rs::p2_p_with_single_document_single_update_from_child",
+      "tools/integration-test/tests/testo/net/simple/peer/with_update.rs::p2_p_with_single_document_single_update_from_parent",
+      "tools/integration-test/tests/testo/net/simple/peer/with_update.rs::p2_p_with_single_document_update_per_node"
     ],
-    "evidence": "update.rs:103-119 an age=60 update reaches node1; update.rs:205-221 an update on node1 reaches node0; update.rs:307-330 concurrent updates converge to the same 45/60; update.rs:871 update arrives after both nodes restart",
-    "note": "Every port uses collection subscriptions plus replicators (one-way or bidirectional) instead of a doc subscription on the receiver, so propagation via doc subscriptions specifically is unverified."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.net.peer.deletes",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/delete.rs::multiple_docs_single_delete",
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/delete.rs::multiple_docs_single_delete_show_deleted",
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/delete.rs::update_before_connect_then_delete_show_deleted",
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/delete.rs::multiple_updates_before_connect_then_delete_show_deleted"
+      "tools/integration-test/tests/testo/net/simple/peer/with_delete.rs::p2_p_with_multiple_documents_single_delete_with_show_deleted",
+      "tools/integration-test/tests/testo/net/simple/peer/with_delete.rs::p2_p_with_multiple_documents_single_delete",
+      "tools/integration-test/tests/testo/net/simple/peer/with_delete.rs::p2_p_with_multiple_documents_with_multiple_updates_before_connect_single_delete_with_show_deleted",
+      "tools/integration-test/tests/testo/net/simple/peer/with_delete.rs::p2_p_with_multiple_documents_with_single_update_before_connect_single_delete_with_show_deleted",
+      "tools/integration-test/tests/testo/net/simple/peer/with_delete.rs::p2_p_with_single_document_concurrent_delete_and_update"
     ],
-    "evidence": "delete.rs:108-125 after the delete node1 has only Andy; delete.rs:180-181 showDeleted shows John _deleted:true with age 43; delete.rs:279 tombstone keeps the pre-connect update (60); delete.rs:385 tombstone with final age 62",
-    "note": "Delivery goes through a replicator (delete.rs:46), not doc subscriptions. Unverified: a delete concurrent with an update ends deleted on both nodes (TestP2PWithSingleDocumentConcurrentDeleteAndUpdate has no port)."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.net.peer.no_head_exchange",
-    "verdict": "missing",
-    "rust_tests": [],
-    "evidence": "",
-    "note": "Port update_and_delete_before_connect_show_deleted (p2p_iroh/peer/delete.rs:398) drops Go's step where node1 updates the doc to 66 after connecting. On node1 it asserts only conditionally (delete.rs:508-519: if John appears, it is deleted at 62). So neither Go's divergence (deleted at 62 vs live at 66) nor a Rust convergence outcome is asserted. Rust probably converges through replicator backfill (haven't verified)."
+    "verdict": "covered",
+    "rust_tests": [
+      "tools/integration-test/tests/testo/net/simple/peer/with_delete.rs::p2_p_with_multiple_documents_with_update_and_delete_before_connect_single_delete_with_show_deleted"
+    ],
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.net.peer_replicator",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/replication/replicator.rs::replicator_with_create",
-      "tools/integration-test/tests/legacy/p2p_iroh/replication/replicator.rs::replicator_with_update",
-      "tools/integration-test/tests/legacy/p2p_iroh/replication/replicator.rs::replicator_with_delete_show_deleted",
-      "tools/integration-test/tests/legacy/p2p_iroh/replication/replicator.rs::replicator_with_update_and_restart"
+      "tools/integration-test/tests/testo/net/simple/peer_replicator/with_add.rs::p2_p_peer_replicator_with_add",
+      "tools/integration-test/tests/testo/net/simple/peer_replicator/with_update_restart.rs::p2_p_peer_replicator_with_update_and_restart",
+      "tools/integration-test/tests/testo/net/simple/peer_replicator/with_delete.rs::p2_p_peer_replicator_with_delete_show_deleted",
+      "tools/integration-test/tests/testo/net/simple/peer_replicator/with_update.rs::p2_p_peer_replicator_with_update"
     ],
-    "evidence": "replicator.rs:70-88 the created doc reaches the target; replicator.rs:136-151 the update arrives; replicator.rs:215-217 tombstone with _deleted:true; replicator.rs:629 the update arrives after a restart",
-    "note": "The ports use 2 nodes with a replicator only. Go's 3-node topology (node1 peered via doc subscription, node2 a replicator target) is not reproduced. Unverified: a new doc does NOT reach the peer node1; updates and deletes reach the doc-subscribed peer."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.net.replicator.push",
     "verdict": "partial",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p/replication.rs::replication_test",
-      "tools/integration-test/tests/legacy/p2p/replication.rs::go_rust_replicator_backfills_existing_lww_document",
-      "tools/integration-test/tests/legacy/p2p/replication_advanced.rs::replication_crud_test",
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/create.rs::head_hint_fanout_above_car_worker_bound_quiesces"
+      "tools/integration-test/tests/testo/net/simple/replicator/with_add_restart.rs::p2_p_one_to_one_replicator_with_restart",
+      "tools/integration-test/tests/testo/net/simple/replicator/with_no_collections.rs::a_replicator_with_no_collections_receives_no_documents",
+      "tools/integration-test/tests/testo/net/simple/replicator/with_add.rs::p2_p_one_to_many_replicator_many_docs",
+      "tools/integration-test/tests/testo/net/simple/replicator/with_add.rs::p2_p_one_to_many_replicator",
+      "tools/integration-test/tests/testo/net/simple/replicator/with_add.rs::p2_p_one_to_one_of_many_replicator",
+      "tools/integration-test/tests/testo/net/simple/replicator/with_add.rs::p2_p_one_to_one_replicator_does_not_sync_existing",
+      "tools/integration-test/tests/testo/net/simple/replicator/with_add.rs::p2_p_one_to_one_replicator_many_docs",
+      "tools/integration-test/tests/testo/net/simple/replicator/with_add.rs::p2_p_one_to_one_replicator"
     ],
-    "evidence": "replication.rs:77-79 the replicated doc keeps its docID and values (rust_rust/go_go/go_rust); replication.rs:164 a doc created before the replicator is backfilled to a Go target; replication_advanced.rs:102 10 docs arrive with exact values; create.rs:371-389 one source reaches 9 replicator targets",
-    "note": "Unverified: an unconfigured third node gets nothing; creates after a restart (the restart port covers updates only); a large (200-doc) backfill count."
+    "evidence": "The testo ports of the leaf's Go tests run on pinc nodes and pass in-process (#3755).",
+    "note": "No testo port: net/simple/replicator/with_backfill_test.go::TestP2POneToOneReplicator_BackfillSyncsAllExistingDocs (a large backfill of existing documents)."
   },
   {
     "id": "go.net.replicator.direction",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p/filtered_replication.rs::rust_filtered_replication_delete_stops_push",
-      "tools/integration-test/tests/legacy/p2p/filtered_replication.rs::rust_filtered_replication_delete_stops_push_iroh"
+      "tools/integration-test/tests/testo/net/simple/replicator/with_add.rs::p2_p_one_to_one_replicator_does_not_sync_from_deleted_replicator",
+      "tools/integration-test/tests/testo/net/simple/replicator/with_add.rs::p2_p_one_to_one_replicator_does_not_sync_from_target_to_source",
+      "tools/integration-test/tests/testo/net/simple/replicator/with_add_update.rs::p2_p_one_to_one_replicator_does_not_update_doc_existing_only_on_target"
     ],
-    "evidence": "filtered_replication.rs:2392-2396 after p2p_replicator_delete, a new matching doc is not pushed (libp2p); filtered_replication.rs:2485 same over iroh",
-    "note": "Both tests use a filtered replicator rather than a plain one. Unverified: docs created or updated only on the target are not pushed to the source; every Rust replication test that writes on the target sets a reverse replicator too."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.net.replicator.updates",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p/replication_advanced.rs::replication_crud_test",
-      "tools/integration-test/tests/legacy/p2p_iroh/replication/replicator.rs::replicator_with_delete_show_deleted",
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/delete.rs::update_before_connect_then_delete_show_deleted"
+      "tools/integration-test/tests/testo/net/simple/replicator/with_add_update.rs::p2_p_one_to_one_replicator_with_add_with_update_on_recipient_node",
+      "tools/integration-test/tests/testo/net/simple/replicator/with_add_update.rs::p2_p_one_to_one_replicator_with_add_with_update",
+      "tools/integration-test/tests/testo/net/simple/replicator/with_delete.rs::p2_p_one_to_one_replicator_deletes_doc_added_before_replicator_config_with_nodes_inversed",
+      "tools/integration-test/tests/testo/net/simple/replicator/with_delete.rs::p2_p_one_to_one_replicator_deletes_doc_added_before_replicator_config",
+      "tools/integration-test/tests/testo/net/simple/replicator/with_update.rs::p2_p_one_to_one_replicator_updates_doc_added_before_replicator_config_with_nodes_inversed",
+      "tools/integration-test/tests/testo/net/simple/replicator/with_update.rs::p2_p_one_to_one_replicator_updates_doc_added_before_replicator_config"
     ],
-    "evidence": "replication_advanced.rs:145 updates arrive with exact values and 205-227 deletions arrive; replicator.rs:215-217 showDeleted tombstone; delete.rs:279 a doc created and updated before the replicator, then deleted, arrives deleted with its updated age",
-    "note": "Unverified: an update to a doc created before the replicator was configured (only the delete case is tested); an update on the target reaching the source through a doc subscription on the source."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.net.replicator.offline_target",
     "verdict": "partial",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p/filtered_replication.rs::rust_filtered_replication_retry_respects_filter"
+      "tools/integration-test/tests/testo/net/simple/replicator/with_add.rs::p2_p_one_to_one_replicator_many_docs_with_target_node_temporarily_offline_should_succeed",
+      "tools/integration-test/tests/testo/net/simple/replicator/with_update.rs::p2_p_one_to_one_replicator_many_docs_update_with_target_node_temporarily_offline_after_add_should_succeed",
+      "tools/integration-test/tests/testo/net/simple/replicator/with_update.rs::p2_p_one_to_one_replicator_many_docs_update_with_target_node_temporarily_offline_should_succeed"
     ],
-    "evidence": "filtered_replication.rs:3119 and :3140 a matching doc created while node1 was killed arrives after node1 restarts and reconnects",
-    "note": "Filtered replicator only; a single create. Unverified: many creates while offline; updates made while the target is offline arriving with final values; a retry from the doc's heads after the source patched the collection to a new version."
+    "evidence": "The testo ports of the leaf's Go tests run on pinc nodes and pass in-process (#3755).",
+    "note": "No testo port: net/simple/replicator/with_update_add_field_test.go::TestP2PReplicatorUpdateWithNewFieldWithTargetNodeTemporarilyOffline_SyncsUpdate (a retry from the doc's heads after the source patched the collection)."
   },
   {
     "id": "go.net.replicator.determinism",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p/replication.rs::replication_test",
-      "crates/engine/query/src/sdl_parse/parser_tests.rs::test_fields_sorted_alphabetically_after_docid"
+      "crates/engine/query/src/sdl_parse/parser_tests.rs::test_fields_sorted_alphabetically_after_docid",
+      "tools/integration-test/tests/testo/net/simple/replicator/with_add.rs::p2_p_one_to_one_replicator_order_independent_direct_add",
+      "tools/integration-test/tests/testo/net/simple/replicator/with_add.rs::p2_p_one_to_one_replicator_order_independent",
+      "tools/integration-test/tests/testo/net/simple/replicator/with_shared_field.rs::p2_p_replicator_shared_field_value_syncs_for_both_documents"
     ],
-    "evidence": "replication.rs:77 the replicated doc has the source's _docID; parser_tests.rs:1876-1880 fields are canonically sorted, which makes the collection ID independent of declaration order",
-    "note": "Unverified end-to-end: two nodes declaring fields in different orders get the same collection version ID and _version{collectionVersionId}; two docs with the same field value ('Shared') both return it on the target. The parser test checks one declaration order only and does not compare two."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.net.replicator.cross_version",
-    "verdict": "partial",
+    "verdict": "diverges",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p/replication.rs::go_rust_replicator_backfills_existing_lww_document",
-      "tools/integration-test/tests/legacy/p2p/replication.rs::replication_test"
+      "tools/integration-test/tests/testo/net/simple/replicator/cross_version.rs::p2_p_cross_version_head_to_v1_doc_syncs",
+      "tools/integration-test/tests/testo/net/simple/replicator/cross_version.rs::p2_p_cross_version_v1_to_head_doc_syncs"
     ],
-    "evidence": "replication.rs:149-165 a doc on a Rust node replicates to a Go node (pinned GO_COMPAT_COMMIT build); replication_test's go_rust variant asserts the same at replication.rs:77-79",
-    "note": "The Rust analogue of cross-version is Rust<->Go interop, and only against the pinned Go build, not the v1.0.0 release. These tests cover Rust->Go only. Go->Rust is covered only for encrypted docs (encryption/cross_runtime_p2p.rs::go_to_rust_encrypted_p2p_replication, not read here)."
+    "evidence": "The two testo ports start a node at `releaseVersion` v1.0.0, which every Rust client reports as an unsupported action, so neither runs.",
+    "note": "Go's leaf replicates between a head node and a v1.0.0 Go node. A Rust node speaks pinc and a Go node libp2p, so a Rust node replicates with no Go node of any version (defra.net.peers.pinc_address); the Rust-to-Go interop that stood in for this leaf ended with #3415."
   },
   {
     "id": "go.net.replicator.branchable",
@@ -890,90 +922,102 @@
   },
   {
     "id": "go.net.relations",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/one_to_many.rs::one_to_many_replicator",
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/one_to_many.rs::create_update_link_synced_to_unsynced"
+      "tools/integration-test/tests/testo/net/one_to_many/peer/with_add_update.rs::p2_p_one_to_many_peer_with_add_update_linking_synced_doc_to_unsynced_doc",
+      "tools/integration-test/tests/testo/net/one_to_many/replicator/with_add.rs::p2_p_one_to_many_replicator"
     ],
-    "evidence": "one_to_many.rs:221 polls (asserts) that Author and Book both arrive on the target; one_to_many.rs:236/247-248 assert the book name either via the relation or via a plain Book query",
-    "note": "The link itself is not required: when Author { published } is empty the test falls back to a plain Book query and only eprintln!s (one_to_many.rs:238-249); a failed Book create is tolerated as 'KNOWN GAP' (one_to_many.rs:252). The peer case (book pointed at an author the receiver lacks syncs, returns _AuthorID with Author: null) is not asserted: create_update_link_synced_to_unsynced only asserts the Author's own fields (one_to_many.rs:139-141) and never checks _AuthorID or a null relation."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.net.schema_drift.sync",
     "verdict": "partial",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/schema_migration.rs::replicator_create_new_field_older_version",
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/schema_migration.rs::replicator_create_new_field_newer_version",
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/schema_migration.rs::replicator_create_new_field_updated_version",
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/schema_migration.rs::replicator_update_new_field_older_version",
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/schema_migration.rs::replicator_update_new_field_older_version_multistep"
+      "tools/integration-test/tests/testo/net/simple/peer/with_update_add_field.rs::p2_p_peer_update_with_new_field_syncs_docs_to_older_collection_version_multistep",
+      "tools/integration-test/tests/testo/net/simple/peer/with_update_add_field.rs::p2_p_peer_update_with_new_field_syncs_docs_to_older_collection_version",
+      "tools/integration-test/tests/testo/net/simple/peer/with_add_add_field.rs::p2_p_peer_add_with_new_field_syncs_docs_to_newer_collection_version",
+      "tools/integration-test/tests/testo/net/simple/peer/with_add_add_field.rs::p2_p_peer_add_with_new_field_syncs_docs_to_older_collection_version",
+      "tools/integration-test/tests/testo/net/simple/peer/with_add_add_field.rs::p2_p_peer_add_with_new_field_syncs_docs_to_updated_collection_version",
+      "tools/integration-test/tests/testo/net/simple/replicator/with_add_add_field.rs::p2_p_one_to_one_replicator_add_with_new_field_syncs_docs_to_newer_collection_version",
+      "tools/integration-test/tests/testo/net/simple/replicator/with_add_add_field.rs::p2_p_one_to_one_replicator_add_with_new_field_syncs_docs_to_older_collection_version",
+      "tools/integration-test/tests/testo/net/simple/replicator/with_add_add_field.rs::p2_p_one_to_one_replicator_add_with_new_field_syncs_docs_to_updated_collection_version"
     ],
-    "evidence": "schema_migration.rs:136 (newer-source doc reaches older node), :182 (older-source doc reaches newer node), :238-241 (Email value syncs when both have it), :304 (Name update with Email reaches older node), :374 (Email-only update then Name update: Name 'Shahzad' arrives on older node)",
-    "note": "The replicator half is asserted strictly. The peer (pubsub doc/collection subscription) half is not: the peer/schema.rs ports (create_new_field_syncs_to_older_version, update_new_field_syncs_to_older_version_multistep, etc.) actually use p2p_replicator_set, and they early-return or eprintln on 'KNOWN GAP' when the patch or create fails (peer/schema.rs:47-49, 71-74, 132-134), so they can pass without asserting."
+    "evidence": "The peer and replicator add ports and the peer update ports run on pinc nodes and pass in-process (#3755).",
+    "note": "No testo port: net/simple/replicator/with_update_add_field_test.go::TestP2PReplicatorUpdateWithNewFieldSyncsDocsToOlderCollectionVersionMultistep; net/simple/replicator/with_update_add_field_test.go::TestP2PReplicatorUpdateWithNewFieldSyncsDocsToOlderCollectionVersion (replicated updates with a new field reaching a node on an older version)."
   },
   {
     "id": "go.net.schema_drift.late_patch",
-    "verdict": "missing",
-    "rust_tests": [],
-    "evidence": "",
-    "note": "Go-Bug-Suspect leaf. peer/schema.rs::create_synced_before_schema_update_no_new_field reproduces the scenario but asserts nothing about Email: it only eprintln!s when Email is visible (peer/schema.rs:465-470) and returns early on patch failure. So neither Go's Email: null nor a fixed behaviour (returning the synced value) is asserted. Searched p2p_iroh/peer, p2p_iroh/schema, p2p/ for 'email' assertions after a late patch."
+    "verdict": "covered",
+    "rust_tests": [
+      "tools/integration-test/tests/testo/net/simple/peer/with_add_add_field.rs::p2_p_peer_add_with_new_field_doc_synced_before_receiving_node_schema_updated_does_not_return_new_field"
+    ],
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.net.crdt.lww",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/update.rs::update_per_node"
+      "tools/integration-test/tests/testo/net/simple/peer/crdt/lww.rs::p2_p_update_with_lww_concurrent_different_fields_both_fields_preserved",
+      "tools/integration-test/tests/testo/net/simple/peer/crdt/lww.rs::p2_p_update_with_lww_concurrent_same_field_converges_to_same_value"
     ],
-    "evidence": "update.rs:324 poll_until asserts both nodes agree on one value (45 or 60) after concurrent updates to the same field",
-    "note": "Only two nodes, joined by bidirectional replicators rather than three fully subscribed peers. Concurrent updates to different fields (name, age, score) all surviving the merge is not asserted anywhere across nodes. Searched for 'different fields', 'score', concurrent multi-field P2P tests; crates/database/db/tests/write/disjoint_parts.rs covers disjoint-field updates only inside one node's transactions."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.net.crdt.counters_peer",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/crdt.rs::update_with_pcounter",
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/crdt.rs::update_with_pcounter_simultaneous",
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/crdt.rs::update_with_pncounter",
-      "tools/integration-test/tests/legacy/p2p_iroh/peer/crdt.rs::update_with_pncounter_simultaneous"
+      "tools/integration-test/tests/testo/net/simple/peer/crdt/pncounter_convergence.rs::p2_p_update_with_pn_counter_five_nodes_repeated_updates_all_converge",
+      "tools/integration-test/tests/testo/net/simple/peer/crdt/pncounter_convergence.rs::p2_p_update_with_pn_counter_repeated_simultaneous_updates_converges",
+      "tools/integration-test/tests/testo/net/simple/peer/crdt/pcounter.rs::p2_p_update_with_p_counter_no_error",
+      "tools/integration-test/tests/testo/net/simple/peer/crdt/pcounter.rs::p2_p_update_with_p_counter_simultaneous_update_no_error",
+      "tools/integration-test/tests/testo/net/simple/peer/crdt/pcounter.rs::p2_p_update_with_p_counter_three_node_simultaneous_update_no_error",
+      "tools/integration-test/tests/testo/net/simple/peer/crdt/pncounter.rs::p2_p_update_with_pn_counter_no_error",
+      "tools/integration-test/tests/testo/net/simple/peer/crdt/pncounter.rs::p2_p_update_with_pn_counter_simultaneous_update_no_error",
+      "tools/integration-test/tests/testo/net/simple/peer/crdt/pncounter.rs::p2_p_update_with_pn_counter_three_node_simultaneous_update_no_error"
     ],
-    "evidence": "crdt.rs:109/125 pcounter 10+10=20 on both nodes; crdt.rs:240-241 two nodes each +45 give 90 (pcounter); crdt.rs:299/314 pncounter 20; crdt.rs:429-430 pncounter 90",
-    "note": "Not asserted: three nodes adding 10, 20, 30 giving 60; pncounter at 100 with 10, -30, 50 giving 130; twenty interleaved +1 on each of two nodes giving 40; five fully connected nodes each +10 giving 50. The Rust tests also link nodes with replicators, not pure doc-subscription pubsub. No 3- or 5-node counter test found (searched 'pcounter'/'pncounter' across tools/integration-test/tests/p2p*)."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.net.crdt.counters_replicator",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/replication/replicator.rs::replicator_create_pcounter",
-      "tools/integration-test/tests/legacy/p2p_iroh/replication/replicator.rs::replicator_update_pcounter",
-      "tools/integration-test/tests/legacy/p2p_iroh/replication/replicator.rs::replicator_create_pncounter",
-      "tools/integration-test/tests/legacy/p2p_iroh/replication/replicator.rs::replicator_update_pncounter"
+      "tools/integration-test/tests/testo/net/simple/peer_replicator/crdt/pcounter.rs::p2_p_peer_replicator_with_add_p_counter_no_error",
+      "tools/integration-test/tests/testo/net/simple/peer_replicator/crdt/pcounter.rs::p2_p_peer_replicator_with_update_p_counter_no_error",
+      "tools/integration-test/tests/testo/net/simple/peer_replicator/crdt/pncounter.rs::p2_p_peer_replicator_with_add_pn_counter_no_error",
+      "tools/integration-test/tests/testo/net/simple/peer_replicator/crdt/pncounter.rs::p2_p_peer_replicator_with_update_pn_counter_no_error",
+      "tools/integration-test/tests/testo/net/simple/replicator/crdt/pcounter.rs::p2_p_one_to_one_replicator_update_p_counter_no_error",
+      "tools/integration-test/tests/testo/net/simple/replicator/crdt/pncounter.rs::p2_p_one_to_one_replicator_update_pn_counter_no_error"
     ],
-    "evidence": "replicator.rs:270 created counter (10) arrives on target with its value; replicator.rs:359 and :504 the replicator target reads 20 after a +10 increment (pcounter and pncounter)",
-    "note": "The doc-subscribed third peer of the Go peer_replicator topology (increment visible on source, replicator target AND peer) is not exercised: the Rust tests are two-node. The source-side value 20 is not asserted in the replicator tests either."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.net.sync.documents",
     "verdict": "partial",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/sync/doc.rs::docs_on_single_node",
-      "tools/integration-test/tests/legacy/p2p_iroh/sync/doc.rs::docs_on_multiple_nodes",
-      "tools/integration-test/tests/legacy/p2p_iroh/sync/doc.rs::single_doc_on_multiple_nodes",
-      "tools/integration-test/tests/legacy/p2p_iroh/sync/doc.rs::different_versions_sync_latest",
-      "tools/integration-test/tests/legacy/p2p_iroh/sync/doc.rs::after_sync_no_auto_subscribe"
+      "tools/integration-test/tests/testo/net/sync/documents_complete.rs::a_document_sync_returns_once_every_asked_document_merged",
+      "tools/integration-test/tests/testo/net/sync/documents_complete.rs::a_document_already_held_does_not_hold_up_the_sync"
     ],
-    "evidence": "doc.rs:99-100 docs pulled from one peer; doc.rs:188-190 docs pulled from two peers; doc.rs:264 one doc only; doc.rs:360 re-sync gets latest age 30; doc.rs:455-456 later source update not received (no subscription)",
-    "note": "Not asserted: four concurrent sync calls for the same docID all succeeding (no concurrent-sync test found; crates/surfaces/p2p-adapter/src/doc_sync unit tests cover deadlines/timeouts only). 'Diverged versions across peers merge to the latest' is only approximated: Rust updates on one node then re-syncs, not two peers holding different versions. single_doc_on_multiple_nodes has the doc on only one node, not on several."
+    "evidence": "net/sync/documents_complete.rs: `SyncDocuments` over pinc, asking one peer for six documents the node lacks, returns once all six have merged, and a document already held does not hold it up. Both pass in-process (#3755).",
+    "note": "Go's net/sync/documents_test.go scenarios have no testo port; the iroh ports that covered them (p2p_iroh/sync/doc.rs) were deleted in #3415 (pending #3411). Unverified: documents pulled from several peers, the latest of diverged versions, no subscription after a sync, and concurrent syncs of one document."
   },
   {
     "id": "go.net.sync.branchable_copy",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/sync/branchable.rs::one_node_empty_another_with_docs",
-      "tools/integration-test/tests/legacy/p2p_iroh/sync/branchable.rs::different_docs_on_both_nodes",
-      "tools/integration-test/tests/legacy/p2p_iroh/sync/branchable.rs::should_not_subscribe"
+      "tools/integration-test/tests/testo/net/sync/branchable_collection/complex_network.rs::branchable_collection_sync_with_multiple_docs_in_complex_linked_network_should_sync_all",
+      "tools/integration-test/tests/testo/net/sync/branchable_collection/complex_network.rs::branchable_collection_sync_with_multiple_document_heads_received_from_peers_should_sync_all",
+      "tools/integration-test/tests/testo/net/sync/branchable_collection/versions.rs::branchable_collection_sync_with_branched_versions_and_docs_should_sync",
+      "tools/integration-test/tests/testo/net/sync/branchable_collection/simple.rs::branchable_collection_sync_one_node_empty_another_with_docs_should_copy_all",
+      "tools/integration-test/tests/testo/net/sync/branchable_collection/simple.rs::branchable_collection_sync_should_not_subscribe",
+      "tools/integration-test/tests/testo/net/sync/branchable_collection/simple.rs::branchable_collection_sync_with_different_docs_on_both_nodes_should_sync"
     ],
-    "evidence": "branchable.rs:110-111 empty node gets all docs; branchable.rs:150/165 both nodes end with the union of 4 docs; branchable.rs:534-535 no auto-subscribe, then :550 next sync brings the new docs",
-    "note": "Multi-hop topologies are not tested: the complex-network ports (multiple_docs_complex_linked_network, multiple_heads_from_peers) are 2-node. branched_versions_and_docs only asserts node1 is non-empty (branchable.rs:418-422) after a 3 s sleep; it never checks five docs on each node or per-node field values (email vs score), and only one node patches."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.net.sync.branchable_dag",
@@ -984,46 +1028,41 @@
   },
   {
     "id": "go.net.sync.branchable_errors",
-    "verdict": "diverges",
+    "verdict": "partial",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/sync/branchable.rs::non_existent_collection_error",
-      "tools/integration-test/tests/legacy/p2p_iroh/sync/sync.rs::iroh_sync_branchable_invalid",
-      "tools/integration-test/tests/legacy/p2p/sync.rs::sync_branchable_test",
-      "tools/integration-test/tests/legacy/p2p_iroh/sync/branchable.rs::non_branchable_collection_error"
+      "tools/integration-test/tests/testo/net/sync/branchable_collection/simple.rs::branchable_collection_sync_with_non_branchable_collection_should_error"
     ],
-    "evidence": "sync.rs (p2p_iroh):65-69 and p2p/sync.rs:178-182 assert an unknown collection fails with a 'not found'/'collection' lookup error instead of Go's 'index out of range'; branchable.rs:451 asserts a non-branchable collection fails",
-    "note": "Rust reports a collection-lookup error for a non-existent collection instead of Go's runtime 'index out of range' (the Go-Bug-Suspect part). The non-branchable case asserts only is_err(); the message 'collection is not branchable' (raised in crates/surfaces/p2p-adapter/src/transport_doc_pusher.rs:593) is never asserted."
+    "evidence": "simple.rs:637 syncs a collection without @branchable on a pinc node and gets the node's 'collection is not branchable', passing in-process (#3755).",
+    "note": "Unverified: a node's error for a non-existent collection. Its port, simple.rs::branchable_collection_sync_with_non_existent_collection_should_error (simple.rs:751-754), names collection index 99, and the harness fails it with 'index out of range' before calling the node (tools/integration-test/src/actions/collection/sync_branchable.rs:59-68), as Go's harness does; no test asks a node to sync a collection it does not hold."
   },
   {
     "id": "go.net.sync.branchable_deadline",
-    "verdict": "partial",
-    "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/sync/branchable.rs::one_node_empty_another_with_docs"
-    ],
-    "evidence": "branchable.rs:110-111 a branchable sync with no caller deadline completes and the docs arrive (HTTP/CLI surface)",
-    "note": "The Go leaf is C-client only (deadline serialization over the C bindings). The Rust FFI p2p_sync_branchable_collection (crates/entry-points/ffi/src/p2p/sync.rs:75) takes no deadline argument and has no test; the finite-deadline case is neither expressible nor tested."
+    "verdict": "missing",
+    "rust_tests": [],
+    "evidence": "",
+    "note": "The two testo ports start a C-client node, which no testo client supports (unsupported in-process), so neither runs. The iroh port that showed a branchable sync without a deadline (p2p_iroh/sync/branchable.rs) was deleted in #3415 (pending #3411). The Rust FFI p2p_sync_branchable_collection takes no deadline argument."
   },
   {
     "id": "go.net.sync.collection_version",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/sync/version.rs::initial_col_version",
-      "tools/integration-test/tests/legacy/p2p_iroh/sync/version.rs::initial_col_version_activated_and_queried",
-      "tools/integration-test/tests/legacy/p2p_iroh/sync/version.rs::patch_version_of_known_collection",
-      "tools/integration-test/tests/legacy/p2p_iroh/sync/version.rs::patch_version_of_unknown_collection"
+      "tools/integration-test/tests/testo/net/sync/collection_version/patch.rs::sync_col_version_with_patch_version_of_known_collection",
+      "tools/integration-test/tests/testo/net/sync/collection_version/patch.rs::sync_col_version_with_patch_version_of_unknown_collection",
+      "tools/integration-test/tests/testo/net/sync/collection_version/simple.rs::sync_col_version_with_initial_col_version_can_be_activated_and_queried",
+      "tools/integration-test/tests/testo/net/sync/collection_version/simple.rs::sync_col_version_with_initial_col_version"
     ],
-    "evidence": "version.rs:81-93 synced version ID arrives on node1; version.rs:147-163 after collection_set_active the synced collection accepts a synced doc and is queryable (John, 4); version.rs:226-238 patched version arrives",
-    "note": "Not asserted: that the synced version arrives inactive (listed only with get-inactive); that syncing a patched version also fetches the unknown predecessor with PreviousVersion set (patch_version_of_unknown_collection only checks some VersionID exists, version.rs:305); that a locally active version stays active. The crates/database/db merge tests assert !is_active only for a policy-bound version (crates/database/db/tests/merge/governance/definition.rs:503), not the plain case."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.net.sync.collection_version_view",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/sync/version.rs::with_view_activated_and_queried",
-      "tools/integration-test/tests/legacy/p2p_iroh/sync/version.rs::with_view"
+      "tools/integration-test/tests/testo/net/sync/collection_version/view.rs::sync_col_version_with_view_can_be_activated_and_queried",
+      "tools/integration-test/tests/testo/net/sync/collection_version/view.rs::sync_col_version_with_view"
     ],
-    "evidence": "version.rs:529-545 after activating the synced UserView, UserView { fullName } returns 'John' computed by the synced lens; version.rs:416-428 the view version arrives",
-    "note": "That the synced view arrives inactive and non-materialized is not asserted (with_view only checks a VersionID exists). Both tests need the Go repo's copy lens WASM and fail when it is missing (require_lens_wasm)."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.net.sync.collection_version_kinds",

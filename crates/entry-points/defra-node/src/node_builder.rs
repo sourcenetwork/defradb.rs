@@ -317,17 +317,30 @@ impl NodeBuilder {
     }
 
     /// Enable Node Access Control (NAC) owned by `owner`, the identity
-    /// starting the node, as Go's `start` with NAC enabled does. A node whose
-    /// NAC was set up before keeps its owner.
+    /// starting the node, as Go's `start` with NAC enabled does. The owner
+    /// needs no key on the node: only its DID is stored. The owner is set
+    /// only the first time NAC is set up on the store; a later start that
+    /// names another owner keeps the first one and logs a warning.
     pub fn with_node_acp_owner(mut self, owner: impl Into<String>) -> Self {
         self.config.node_acp_enabled = true;
         self.config.node_acp_owner = Some(owner.into());
         self
     }
 
-    /// Set the query execution timeout.
+    /// Run the node in development mode, as `defradb start --development`
+    /// does: it serves what only a development node may (purge, dump, backup
+    /// import and export, lens modules named by a path on the node's disk).
+    /// Off by default.
+    pub fn with_development(mut self, development: bool) -> Self {
+        self.config.development = development;
+        self
+    }
+
+    /// Set the bound on each step of a GraphQL request, mutations included:
+    /// preparing it, and each attempt at running it. A commit already handed
+    /// over when an attempt is stopped still lands.
     ///
-    /// `Duration::ZERO` disables query execution timeouts.
+    /// `Duration::ZERO` disables it. The default is 30 seconds.
     pub fn with_query_timeout(mut self, timeout: Duration) -> Self {
         self.config.query_timeout = Some(timeout);
         self
@@ -658,7 +671,7 @@ impl NodeBuilder {
         let config = self.config.clone();
         let query_limits = config.query_limits;
         #[cfg(feature = "http")]
-        let identity_only = config.identity_only;
+        let (identity_only, development) = (config.identity_only, config.development);
         #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
         let node_acp_enabled = config.node_acp_enabled;
         query_limits.check_fragment_nesting()?;
@@ -686,19 +699,13 @@ impl NodeBuilder {
             .with_rest_arc(node.rest.clone())
             .with_storage_stats(Arc::clone(node.database()))
             .with_pool(node.pool.clone())
-            .with_dev_mode(http_cfg.dev_mode)
-            .with_schema_arc(Arc::new(crate::HttpSchemaOps {
-                schema_ops: node.schema_ops.clone(),
-                context: None,
-            }));
-            let ops = crate::ops::HttpNodeOps::new(node.ops());
-            let server = server
-                .with_view_arc(ops.clone())
-                .with_backup_arc(ops.clone())
-                .with_dump_arc(ops.clone())
-                .with_doc_acp_arc(ops.clone())
-                .with_encrypted_index_arc(ops.clone())
-                .with_block_arc(ops);
+            .with_dev_mode(development)
+            .with_client_arc(Arc::new(db::DbClient::new(
+                Arc::clone(&node.txn_registry),
+                node.runner.clone(),
+                Arc::clone(&node.document_acp),
+                query_limits,
+            )));
 
             #[cfg(not(target_arch = "wasm32"))]
             let server = server.with_index_arc(defra_http::index_adapter::IndexAdapter::new_arc(

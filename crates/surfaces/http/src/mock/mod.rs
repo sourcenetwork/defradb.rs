@@ -2,22 +2,16 @@
 
 use kovan::Atom;
 
-mod backup;
-mod block;
+mod client;
 mod collections;
-mod doc_acp;
-mod encrypted_index;
 mod index;
 mod nac;
 mod p2p;
 mod query;
 mod rest;
 
-pub use backup::{FailingMockBackupOperations, MockBackupOperations};
-pub use block::MockBlockOperations;
+pub use client::{MockCall, MockClient, MOCK_BLOCK, MOCK_SIGNATURE};
 pub use collections::MockCollectionManagementOperations;
-pub use doc_acp::MockDocumentAcpOperations;
-pub use encrypted_index::MockEncryptedIndexOperations;
 pub use index::{FailingMockIndexOperations, MockIndexOperations};
 pub use nac::{FailingMockNodeAcpOperations, MockNodeAcpOperations};
 pub use p2p::{FailingMockP2POperations, MockP2POperations};

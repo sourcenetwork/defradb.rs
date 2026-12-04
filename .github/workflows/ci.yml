@@ -416,15 +416,23 @@ jobs:
           git fetch --depth=1 origin "$BASE"
           bash .github/scripts/check-c-api.sh "$BASE"
 
-  # Mirrors `just check-openapi-snapshot`: the Go document the HTTP crate merges
-  # into its own is Go's at GO_COMPAT_COMMIT.
+  # Mirrors `just check-openapi` and `just check-openapi-snapshot`: the served
+  # HTTP document is generated from the current route table, and the Go document
+  # it merges is Go's at GO_COMPAT_COMMIT.
   openapi-snapshot:
-    name: OpenAPI snapshot
+    name: OpenAPI
     needs: ci-scope
     if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.reused != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: openapi
+          save-if: ${{ env.SAVE_CACHE == 'true' }}
+      - name: Check the generated HTTP OpenAPI document
+        run: bash .github/scripts/check-openapi.sh
       - name: Check the Go snapshot is Go's document at the pin
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -559,6 +567,25 @@ jobs:
           path: artifacts/ci
           retention-days: 1
 
+  # `defradb wizard` run through a terminal on the binary just built, from the
+  # first screen to the health check (Go's check-wizard-health workflow).
+  wizard:
+    name: Wizard
+    needs: [ci-scope, build-binaries]
+    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.full == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y expect
+      - uses: actions/download-artifact@v8
+        with:
+          name: defra-ci-binaries
+          path: target/ci
+      - run: chmod +x target/ci/defradb
+      - name: Run the wizard
+        run: bash tools/wizard-test.sh target/ci/defradb
+
   build:
     name: Build & Test
     needs: [ci-scope, unit-tests, build-binaries, feature-tests]
@@ -615,6 +642,11 @@ jobs:
           DEFRA_RUST_BINARY=/usr/bin/false DEFRA_VERA_BINARY=/usr/bin/false \
             cargo nextest run --cargo-profile super-dev -p integration-test --test vera -E 'test(/^create_gate::/)'
           cargo nextest run --cargo-profile super-dev -p defra-node --features embedded-vera,p2p --test embedded_vera_replication
+      # Ignored for its length: a node runs past its retained history for minutes.
+      - if: matrix.group == 'vera' && github.event_name == 'schedule'
+        run: |
+          cargo nextest run --cargo-profile super-dev -p vera-embedded --features node --lib --run-ignored only \
+            -E 'test(=host::pruned_tests::a_device_request_names_the_genesis_after_block_one_is_pruned)'
       - if: matrix.group == 'p2p'
         run: |
           cargo nextest run --cargo-profile super-dev -p defra-node --features p2p
@@ -1161,6 +1193,7 @@ jobs:
       - unit-tests
       - go-defradb
       - build-binaries
+      - wizard
       - build
       - feature-tests
       - wasm-check
@@ -1268,6 +1301,7 @@ jobs:
           UNIT_TESTS: ${{ needs.unit-tests.result }}
           GO_DEFRADB: ${{ needs.go-defradb.result }}
           BUILD_BINARIES: ${{ needs.build-binaries.result }}
+          WIZARD: ${{ needs.wizard.result }}
           BUILD: ${{ needs.build.result }}
           FEATURE_TESTS: ${{ needs.feature-tests.result }}
           WASM: ${{ needs.wasm-check.result }}
@@ -1301,6 +1335,7 @@ jobs:
           check "Unit tests" "$UNIT_TESTS" "$FULL"
           check "Go DefraDB binary" "$GO_DEFRADB" "$FULL"
           check "Build integration binaries" "$BUILD_BINARIES" "$FULL"
+          check "Wizard" "$WIZARD" "$FULL"
           check "Build & Test" "$BUILD" "$FULL"
           check "Feature tests" "$FEATURE_TESTS" "$RUN_FEATURE_TESTS"
           check "WASM Build Check" "$WASM" "$RUN_WASM"
