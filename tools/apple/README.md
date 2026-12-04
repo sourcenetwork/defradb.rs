@@ -226,7 +226,9 @@ single worker. Set exactly one of `sign` and `sign_async`:
 `tools/apple/build-ffi.sh` now runs a Swift import smoke test after packaging.
 It typechecks [swift-import-smoke.swift](swift-import-smoke.swift)
 against the generated `target/apple-ffi/include` module and fails if the
-header regresses to `Option_DefraRemoteSignCallback`.
+header regresses to `Option_DefraRemoteSignCallback`. It also typechecks
+[app-size.swift](app-size.swift) with the generated module so the size probe
+cannot drift from the C API.
 
 ## Post-link iOS app size
 
@@ -267,12 +269,15 @@ a measurement.
 
 ### Baseline for #1340
 
-Two runs against the same device archive produced identical byte counts.
-The archive was built at revision `c4f312c3e1a40a57e5207cec9e686c94c63bafb7`
+Two runs against the same device archive produced identical byte counts. The
+archive was rebuilt from a clean tree at revision
+`c4f312c3e1a40a57e5207cec9e686c94c63bafb7`
 with Rust 1.100.0, the `release` profile, `p2p,native`, and default features
 disabled. The probe targeted arm64 iOS 15.0 with Xcode 27.2 (27B52),
 the iOS 27.2 SDK, and Swift 6.4.2. The 407,511,600-byte device archive had
 SHA-256 `7ebc73286874832641abc8b4b8da8478197e82b404bf4364f43cd3f1b1bdd648`.
+An earlier build of the same revision produced a different archive and
+linked-app byte counts, so the table is specific to the archive hash above.
 
 | Link mode | Baseline app (bytes) | Defra app (bytes) | Defra delta (bytes) |
 | --- | ---: | ---: | ---: |
