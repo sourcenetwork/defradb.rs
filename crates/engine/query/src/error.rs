@@ -506,6 +506,7 @@ impl QueryError {
     /// failure while the engine made the commit durable.
     pub fn commit_outcome(&self) -> Option<defra_core::CommitOutcome> {
         match self {
+            Self::Transaction(source) => source.commit_outcome(),
             Self::Storage(source) => source.commit_outcome(),
             Self::TransactionConflict(_)
             | Self::TransactionRetryExhausted(_)
