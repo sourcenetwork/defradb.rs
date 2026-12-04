@@ -166,6 +166,12 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                 schema.version_id.clone_from(&version_id);
                 schema.collection_id.clone_from(&collection_id);
                 schema.fields = fields;
+                // A patch may rename an existing field, and the block names
+                // the fields it replaces by identity. Its indexes carried the
+                // old name in the version it supersedes, so they follow the
+                // field to its new name here exactly as the author's patch did.
+                let renames = schema::field_renames(previous, &schema);
+                schema::carry_field_renames(&mut schema, &renames);
                 schema
             }
             None => CollectionVersion::new(&collection_name, &version_id, &collection_id, fields),
@@ -258,6 +264,19 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
 
         if let Some(error) = definition_chunks::chunk_settings_error(previous.as_ref(), &schema) {
             return Ok(definition_chunks::reject_chunk_settings(&schema, &error));
+        }
+        // The fields it carries replace the ones they name by identity, and
+        // its indexes follow them over a rename above. An index still naming a
+        // field this version does not have describes another collection, so it
+        // is refused rather than served with an index that cannot answer.
+        if let Some(missing) = schema.missing_index_fields().into_iter().next() {
+            tracing::warn!(
+                collection_name = %schema.name,
+                version_id = %schema.version_id,
+                %missing,
+                "Synced collection definition rejected: an index names a field it does not carry"
+            );
+            return Ok(MergeOutcome::rejected(missing));
         }
         if let Err(error) = schema::check_synced_policy_bindings(&schema) {
             tracing::warn!(
