@@ -38,7 +38,7 @@ use serde::Serialize;
 use crate::did::Did;
 use crate::error::Error;
 use crate::key_type::IdentityKeyType;
-use crate::{FullIdentity, Result};
+use crate::{Result, SigningIdentity};
 
 /// Default clock skew tolerance in seconds.
 /// This allows for minor time differences between token issuer and verifier.
@@ -57,7 +57,7 @@ pub use identity::TokenIdentity;
 /// Generates a new JWT bearer token for the given identity.
 ///
 /// # Parameters
-/// * `identity` - The full identity (with private key) to generate the token for
+/// * `identity` - The signing identity to generate the token for
 /// * `duration` - How long the token should be valid
 /// * `audience` - Optional audience claim for the token
 /// * `authorized_account` - Optional authorized account to include in the token
@@ -67,12 +67,15 @@ pub use identity::TokenIdentity;
 ///
 /// # Errors
 /// Returns an error if token encoding fails.
-pub fn new_token<I: FullIdentity>(
+pub fn new_token<I>(
     identity: &I,
     duration: Duration,
     audience: Option<String>,
     authorized_account: Option<String>,
-) -> Result<Vec<u8>> {
+) -> Result<Vec<u8>>
+where
+    I: SigningIdentity + ?Sized,
+{
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|e| Error::TokenEncoding(format!("system time error: {}", e)))?;
@@ -110,13 +113,17 @@ pub fn new_token<I: FullIdentity>(
 ///
 /// This preserves DefraDB's standard identity claims and signature format while
 /// allowing callers to bind request-specific authorization metadata into the JWT.
-pub fn new_token_with_custom_claims<I: FullIdentity, T: Serialize>(
+pub fn new_token_with_custom_claims<I, T>(
     identity: &I,
     duration: Duration,
     audience: Option<String>,
     authorized_account: Option<String>,
     custom_claims: T,
-) -> Result<Vec<u8>> {
+) -> Result<Vec<u8>>
+where
+    I: SigningIdentity + ?Sized,
+    T: Serialize,
+{
     #[derive(Serialize)]
     struct CombinedClaims<T> {
         #[serde(flatten)]

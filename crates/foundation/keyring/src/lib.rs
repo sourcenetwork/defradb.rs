@@ -18,6 +18,17 @@ mod system;
 #[cfg(target_os = "linux")]
 mod systemd_creds;
 
+#[cfg(all(
+    feature = "yubikey",
+    any(target_os = "macos", target_os = "linux", target_os = "windows")
+))]
+mod yubikey;
+#[cfg(all(
+    feature = "yubikey",
+    any(target_os = "macos", target_os = "linux", target_os = "windows")
+))]
+pub use yubikey::YubiKeyKeyring;
+
 pub use error::{Error, Result};
 pub use file::FileKeyring;
 pub use key_name::KeyName;

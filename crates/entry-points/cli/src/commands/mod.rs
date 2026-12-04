@@ -11,6 +11,7 @@ mod server_dump;
 pub mod start;
 mod storage;
 mod version;
+mod yubikey;
 
 pub use client::ClientArgs;
 pub use hub::HubArgs;
@@ -37,6 +38,7 @@ pub(crate) fn open_keyring(config: &Config) -> Result<Box<dyn keyring::Keyring>>
     }
 
     match config.keyring.backend {
+        KeyringBackend::YubiKey => yubikey::open(),
         KeyringBackend::File => {
             let path = resolve_keyring_path(config)?;
             let secret =

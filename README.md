@@ -127,6 +127,40 @@ The CLI exposes GraphQL query guardrails on `defradb start`:
 | `--query-max-filter-depth` | `50` | Max recursive filter nesting depth (`0` = unlimited). |
 | `--query-max-fragment-nesting` | `32` | Max fragments one spread chain nests, from 1 to what a query thread's stack holds (checked at startup; 85 on a debug build, 341 on release, with the default 2 MiB stack). Env `DEFRA_QUERY_MAX_FRAGMENT_NESTING`. |
 
+### YubiKey service identities
+
+Build with `cargo build -p cli --features yubikey`. The backend uses PC/SC on
+macOS, Linux, and Windows. On Linux, install the PC/SC development libraries
+and run the PC/SC service. Use a YubiKey with PIV enabled and firmware 5.3 or
+newer. Set `DEFRA_YUBIKEY_SERIAL` to the decimal serial number of the device.
+The feature disables trace records from the `log` facade to keep PIV PIN
+bytes out of diagnostics.
+
+Set `DEFRA_YUBIKEY_MANAGEMENT_KEY` to the configured PIV management key in hex
+for provisioning. Provision one slot at a time with exclusive administrative
+use of the card. Slot names are `9a` and `9c`. The CLI creates P-256 keys with
+PIN verification for every signature and no touch requirement, suitable for
+unattended clients. Importing, exporting, and deleting private keys through
+DefraDB are unavailable. Manage slot deletion with YubiKey tooling.
+
+```sh
+defradb identity new --keyring-backend yubikey --name 9c
+defradb identity export --keyring-backend yubikey --name 9c --output json
+defradb client query --keyring-backend yubikey --identity-name 9c 'query { Users { name } }'
+```
+
+Grant access to the exported P-256 DID. Set `DEFRA_YUBIKEY_PIN` for the client
+command. The client sends an ES256 bearer token signed by the card. Clients
+that specifically require ES256K or Vera delegations need a compatible
+identity instead.
+
+For node access control, run
+`defradb start --keyring-backend yubikey --identity 9c --node-acp-enable`
+to use the slot's public DID as the initial NAC owner. It uses the
+file keyring configuration and `DEFRA_KEYRING_SECRET` for the node's
+operational keys, including its peer key and block signer. The card signs the
+owner's client tokens.
+
 ## Telemetry (OpenTelemetry)
 
 Opt in at compile time with `--features otel`:

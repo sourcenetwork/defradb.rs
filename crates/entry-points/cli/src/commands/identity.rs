@@ -19,7 +19,7 @@ pub struct IdentityArgs {
 pub enum IdentityCommand {
     /// Generate a new identity
     New(IdentityNewArgs),
-    /// Export a named identity as JWK
+    /// Export a named identity as JWK or a YubiKey public identity
     Export(IdentityExportArgs),
     /// Import a JWK identity into the keyring
     Import(IdentityImportArgs),
@@ -31,8 +31,8 @@ pub enum IdentityCommand {
 #[derive(Args, Debug)]
 pub struct IdentityNewArgs {
     /// Key type to generate (secp256k1, ed25519, or secp256r1)
-    #[arg(long = "type", default_value = "secp256k1")]
-    pub key_type: String,
+    #[arg(long = "type")]
+    pub key_type: Option<String>,
 
     /// Store the key in the keyring under this name (outputs only DID)
     #[arg(long)]
@@ -106,7 +106,11 @@ impl IdentityNewArgs {
     pub fn execute(&self, config: Config) -> Result<()> {
         use identity::{Identity, RawIdentity};
 
-        let identity = match self.key_type.to_lowercase().as_str() {
+        if config.keyring.backend == crate::config::KeyringBackend::YubiKey {
+            return super::yubikey::generate(&config, self);
+        }
+        let key_type = self.key_type.as_deref().unwrap_or("secp256k1");
+        let identity = match key_type.to_lowercase().as_str() {
             "secp256k1" => {
                 let private_key = crypto::generate_secp256k1().map_err(|e| {
                     Error::Keyring(format!("failed to generate secp256k1 key: {}", e))
@@ -128,7 +132,7 @@ impl IdentityNewArgs {
             _ => {
                 return Err(Error::InvalidIdentity(format!(
                     "unknown key type: '{}'. Valid types: secp256k1, ed25519, secp256r1",
-                    self.key_type
+                    key_type
                 )));
             }
         };
@@ -187,8 +191,11 @@ impl IdentityNewArgs {
 impl IdentityExportArgs {
     pub fn execute(&self, config: Config) -> Result<()> {
         let keyring = open_keyring(&config)?;
+        if config.keyring.backend == crate::config::KeyringBackend::YubiKey {
+            return super::yubikey::export(keyring, &self.name, &self.output);
+        }
         let raw_bytes = keyring
-            .get(&self.name)
+            .get_private_key(&self.name)
             .map_err(|e| Error::Keyring(e.to_string()))?;
         let key_type = detect_key_type(&raw_bytes)?;
         let jwk = build_jwk(key_type, &raw_bytes)?;
@@ -201,6 +208,11 @@ impl IdentityImportArgs {
     pub fn execute(&self, config: Config) -> Result<()> {
         use identity::{Identity, RawIdentity};
 
+        if config.keyring.backend == crate::config::KeyringBackend::YubiKey {
+            return Err(Error::Keyring(
+                keyring::Error::YubiKeyPrivateOperation.to_string(),
+            ));
+        }
         let jwk_text = if self.stdin {
             use std::io::Read;
             let mut buf = String::new();

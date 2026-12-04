@@ -30,6 +30,18 @@ pub enum Error {
     #[error("systemd-creds error: {0}")]
     SystemdCreds(String),
 
+    #[error("keyring does not support on-device signing")]
+    SigningUnsupported,
+
+    #[error("YubiKey identities do not support private key import, export, or deletion")]
+    YubiKeyPrivateOperation,
+
+    #[error("YubiKey slot {0} is already occupied")]
+    YubiKeyOccupied(String),
+
+    #[error("YubiKey: {0}")]
+    YubiKey(String),
+
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }

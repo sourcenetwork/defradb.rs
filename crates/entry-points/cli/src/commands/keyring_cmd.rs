@@ -21,7 +21,7 @@ pub enum KeyringCommand {
     /// Create new private keys
     New(NewArgs),
 
-    /// Get a private key
+    /// Get key bytes (public key for YubiKey slots)
     Get(GetArgs),
 
     /// Add a private key
@@ -68,6 +68,12 @@ pub struct NewArgs {
 impl NewArgs {
     pub fn execute(self, config: Config) -> Result<()> {
         use crypto::Key;
+
+        if config.keyring.backend == crate::config::KeyringBackend::YubiKey {
+            return Err(Error::Keyring(
+                "use identity new --name 9a or --name 9c to provision a YubiKey".into(),
+            ));
+        }
 
         let keyring = super::open_keyring(&config)?;
 
@@ -206,6 +212,11 @@ pub struct AddArgs {
 impl AddArgs {
     pub fn execute(self, config: Config) -> Result<()> {
         require_development(&config)?;
+        if config.keyring.backend == crate::config::KeyringBackend::YubiKey {
+            return Err(Error::Keyring(
+                keyring::Error::YubiKeyPrivateOperation.to_string(),
+            ));
+        }
 
         let keyring = super::open_keyring(&config)?;
 

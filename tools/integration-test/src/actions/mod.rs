@@ -200,6 +200,7 @@ client_actions! {
         Await,
         Benchmark,
         BlsBearer,
+        PivBearer,
         ClientSigningSession,
         Close,
         CrashCommit,

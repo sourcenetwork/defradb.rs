@@ -121,6 +121,7 @@ rlimit = "0.11"
 libc = "0.2"
 
 [features]
+yubikey = ["keyring/yubikey", "identity/keyring-signing"]
 default = []
 release-full = ["postgres", "vera", "orbis"]
 postgres = ["dep:pg-compat"]

@@ -1,6 +1,7 @@
-//! Key handle backed by keyring
+//! Key handle backed by a keyring.
 //!
-//! Provides access to keys stored in a keyring with on-demand fetching.
+//! Supports on-demand private key access for byte stores and public key access
+//! and signing for devices.
 //! The key is fetched from the keyring on each request rather than
 //! being cached, minimizing the risk of key material being leaked via
 //! memory paging.
@@ -19,8 +20,8 @@ use crate::Keyring;
 /// the key material in memory. This minimizes the risk of key material being
 /// leaked through memory paging or other side channels.
 ///
-/// The handle stores a reference to the keyring and the key name, fetching
-/// the actual key bytes only when needed.
+/// The handle stores a reference to the keyring and the key name.
+/// Signing devices use the handle to sign without releasing private material.
 ///
 /// # Example
 ///
@@ -49,6 +50,8 @@ pub struct KeyHandle {
 pub enum KeyType {
     /// secp256k1 ECDSA key (32 bytes scalar)
     Secp256k1,
+    /// P-256 ECDSA key (32 bytes scalar).
+    Secp256r1,
     /// Ed25519 key (64 bytes: 32-byte seed + 32-byte public key)
     ///
     /// This matches Go's ed25519.PrivateKey type which stores the full keypair.
@@ -59,7 +62,7 @@ impl KeyType {
     /// Get the expected key length in bytes for this key type.
     pub fn expected_length(&self) -> usize {
         match self {
-            KeyType::Secp256k1 => 32,
+            KeyType::Secp256k1 | KeyType::Secp256r1 => 32,
             KeyType::Ed25519 => 64,
         }
     }
@@ -106,7 +109,7 @@ impl KeyHandle {
     /// Returns an error if the key doesn't exist or has incorrect length
     /// for the specified key type.
     pub fn verify_key(&self) -> Result<()> {
-        let key_bytes = self.keyring.get(self.key_name.as_str())?;
+        let key_bytes = self.keyring.get_private_key(self.key_name.as_str())?;
         let expected_len = self.key_type.expected_length();
         if key_bytes.len() != expected_len {
             return Err(Error::Decryption(format!(
@@ -129,13 +132,23 @@ impl KeyHandle {
         self.key_type
     }
 
+    /// Read the public key of a signing device.
+    pub fn public_key_bytes(&self) -> Result<Zeroizing<Vec<u8>>> {
+        self.keyring.public_key(self.key_name.as_str())
+    }
+
+    /// Ask the device to sign the message.
+    pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>> {
+        self.keyring.sign(self.key_name.as_str(), message)
+    }
+
     /// Get the raw key bytes from the keyring.
     ///
     /// Returns an error if the key doesn't exist or can't be decrypted.
     /// The key is fetched fresh from the keyring on each call, wrapped in Zeroizing
     /// to ensure the key material is securely cleared on drop.
     pub fn get_key_bytes(&self) -> Result<Zeroizing<Vec<u8>>> {
-        self.keyring.get(self.key_name.as_str())
+        self.keyring.get_private_key(self.key_name.as_str())
     }
 }
 

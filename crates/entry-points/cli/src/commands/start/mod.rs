@@ -123,7 +123,8 @@ pub struct StartArgs {
 
     /// Hex formatted private key used to authenticate with ACP.
     ///
-    /// The key type is auto-detected from the key length:
+    /// With the YubiKey backend, specify a PIV slot for the node ACP owner.
+    /// Otherwise, the key type is auto-detected from the key length:
     /// - 64 bytes (128 hex chars) -> Ed25519
     /// - 32 bytes (64 hex chars) -> secp256k1
     #[arg(short = 'i', long)]
@@ -327,8 +328,20 @@ impl StartArgs {
             eprintln!("{}", DEV_MODE_BANNER);
         }
 
-        // Parse user identity from --identity flag if provided
-        let user_identity = self.parse_user_identity()?;
+        let (user_identity, hardware_owner) =
+            if config.keyring.backend == crate::config::KeyringBackend::YubiKey {
+                let slot = self.identity.as_deref().ok_or_else(|| {
+                    Error::InvalidIdentity(
+                        "YubiKey startup requires --identity 9a or --identity 9c".into(),
+                    )
+                })?;
+                let did = super::yubikey::owner_did(&config, slot)?;
+                tracing::info!("YubiKey node ACP owner DID: {did}");
+                config.keyring.backend = crate::config::KeyringBackend::File;
+                (None, Some(did))
+            } else {
+                (self.parse_user_identity()?, None)
+            };
 
         // Set up Orbis remote signer if configured
         #[cfg(feature = "orbis")]
@@ -341,7 +354,7 @@ impl StartArgs {
         fd_limit::raise_nofile_limit();
 
         // Start the node
-        let node = Node::new(config, user_identity, edge).await?;
+        let node = Node::new_with_owner(config, user_identity, hardware_owner, edge).await?;
         node.run().await
     }
 
