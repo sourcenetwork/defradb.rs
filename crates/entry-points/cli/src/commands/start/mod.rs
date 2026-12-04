@@ -130,6 +130,13 @@ pub struct StartArgs {
     #[arg(short = 'i', long)]
     pub identity: Option<String>,
 
+    /// Enable node access control owned by this DID, with no private key on
+    /// the node. The owner is set only the first time node access control is
+    /// set up on the store: a later start naming another keeps the first
+    /// and logs a warning. Takes precedence over `--identity` as the owner.
+    #[arg(long)]
+    pub node_acp_owner: Option<String>,
+
     /// Retry intervals for the replicator (comma-separated seconds)
     #[arg(long, value_delimiter = ',')]
     pub replicator_retry_intervals: Option<Vec<u32>>,
@@ -515,6 +522,9 @@ impl StartArgs {
     pub fn apply_to_config(&self, config: &mut Config) -> Result<()> {
         if let Some(ref peers) = self.peers {
             config.net.peers = peers.clone();
+        }
+        if let Some(owner) = &self.node_acp_owner {
+            config.acp.node_owner = Some(owner.clone());
         }
         if let Some(addr) = self.pinc_bind_addr {
             config.net.pinc_bind_addr = Some(addr);
