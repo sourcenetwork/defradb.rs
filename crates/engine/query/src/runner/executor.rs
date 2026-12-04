@@ -127,7 +127,7 @@ where
         None => Did::wildcard(),
     };
     let permission = permission_for_operation(parsed);
-    if !runner.nac.check_permission(&did, permission).await {
+    if !runner.nac.decide(&did, &[permission]).await.is_granted() {
         return Some(QueryResponse::success(serde_json::json!({})));
     }
     None

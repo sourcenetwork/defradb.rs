@@ -1,6 +1,6 @@
 use crate::database::DB;
 use crate::error::{Error, Result};
-use acp::nac::NodePermission;
+use acp::nac::{NodeDecision, NodePermission};
 use defra_core::RequestContext;
 use identity::Did;
 use storage::corekv::Store;
@@ -26,12 +26,24 @@ where
     S: Store,
 {
     /// [`Self::check_node_access_as`] read in the transaction `view` belongs
-    /// to, each of [`NodePermission::go_order`] in turn.
+    /// to: [`NodePermission::go_order`] decided in one evaluation.
     pub(crate) async fn check_node_access_in_txn(
         &self,
         context: &RequestContext,
         view: datastore::NamespaceView,
         permission: NodePermission,
+    ) -> Result<()> {
+        self.check_node_permissions_in_txn(context, view, &permission.go_order())
+            .await
+    }
+
+    /// `permissions` read in the transaction `view` belongs to, decided in
+    /// order in one evaluation: refused names the first one missing.
+    pub(crate) async fn check_node_permissions_in_txn(
+        &self,
+        context: &RequestContext,
+        view: datastore::NamespaceView,
+        permissions: &[NodePermission],
     ) -> Result<()> {
         let Some(nac) = self.nac_manager() else {
             return Ok(());
@@ -44,18 +56,7 @@ where
             return Ok(());
         }
         let identity = identity.unwrap_or_else(Did::wildcard);
-        for permission in permission.go_order() {
-            if !nac
-                .check_permission_in_txn(view.clone(), &identity, permission)
-                .await
-                .map_err(|error| Error::Acp(error.to_string()))?
-            {
-                return Err(Error::NotAuthorized {
-                    permission: permission.as_str().to_string(),
-                });
-            }
-        }
-        Ok(())
+        authorized(nac.decide_in_txn(view, &identity, permissions).await)
     }
 
     /// [`Self::check_node_access_as`] for `identity`, or for the identity
@@ -97,17 +98,20 @@ where
             }
         }
         let did = resolved.unwrap_or_else(Did::wildcard);
-        for permission in permission.go_order() {
-            if !nac
-                .check_permission(&did, permission)
-                .await
-                .map_err(|e| Error::Acp(e.to_string()))?
-            {
-                return Err(Error::NotAuthorized {
-                    permission: permission.as_str().to_string(),
-                });
-            }
-        }
-        Ok(())
+        let order = permission.go_order();
+        authorized(NodeDecision::from_outcomes(
+            &order,
+            nac.check_permissions(&did, &order).await,
+        ))
+    }
+}
+
+/// `decided` as the access it allows: refused names the permission missing.
+fn authorized(decided: Result<NodeDecision>) -> Result<()> {
+    match decided.map_err(|error| Error::Acp(error.to_string()))? {
+        NodeDecision::Granted => Ok(()),
+        NodeDecision::Refused(permission) => Err(Error::NotAuthorized {
+            permission: permission.as_str().to_string(),
+        }),
     }
 }

@@ -17,7 +17,7 @@ pub use write::{NacChange, NacRelation, NacRelationshipRequest, NacTarget};
 
 use std::sync::Arc;
 
-use acp::nac::{NacStatus, NodeACP, NodePermission};
+use acp::nac::{NacStatus, NodeACP, NodeDecision, NodePermission};
 use acp::ZanzibarStore;
 use async_trait::async_trait;
 use identity::Did;
@@ -137,24 +137,30 @@ pub trait NacManagerApi: defra_core::thread_bounds::MaybeSendSync {
     fn edge_refresh_owed(&self) -> storage::corekv::OnCommit {
         storage::corekv::OnCommit::Async(storage::corekv::make_async_callback(|| async {}))
     }
-    async fn check_permission_in_txn(
+    /// [`Self::check_permissions`] decided through the given transaction, in
+    /// one evaluation.
+    async fn decide_in_txn(
         &self,
         _view: datastore::NamespaceView,
         identity: &Did,
-        permission: NodePermission,
-    ) -> crate::Result<bool> {
-        Ok(self.check_permission(identity, permission).await?)
+        permissions: &[NodePermission],
+    ) -> crate::Result<NodeDecision> {
+        NodeDecision::from_outcomes(
+            permissions,
+            self.check_permissions(identity, permissions).await,
+        )
     }
-    /// Evaluate NAC through the given transaction. None means the provider
-    /// cannot bind, or NAC is inactive when active NAC is required. The view
-    /// must share this manager's store; this method does not verify identity.
-    async fn check_bound_permission_in_txn(
+    /// Decide `permissions` in order through the given transaction, in one
+    /// evaluation. None means the provider cannot bind, or NAC is inactive
+    /// when active NAC is required. The view must share this manager's store;
+    /// this method does not verify identity.
+    async fn decide_bound_in_txn(
         &self,
         _view: datastore::NamespaceView,
         _identity: &Did,
-        _permission: NodePermission,
+        _permissions: &[NodePermission],
         _require_active: bool,
-    ) -> crate::Result<Option<bool>> {
+    ) -> crate::Result<Option<NodeDecision>> {
         Ok(None)
     }
     /// Change a source relationship only through the caller's bound store.
@@ -220,23 +226,16 @@ pub trait NacManagerApi: defra_core::thread_bounds::MaybeSendSync {
     }
 }
 
-/// `nac`'s check of each of `permissions` in order, up to and including the
-/// first that is not granted.
-async fn first_refusal(
-    nac: &dyn NacManagerApi,
-    identity: &Did,
-    permissions: &[NodePermission],
-) -> Vec<Result<bool>> {
-    let mut outcomes = Vec::with_capacity(permissions.len());
-    for &permission in permissions {
-        let outcome = nac.check_permission(identity, permission).await;
-        let granted = matches!(outcome, Ok(true));
-        outcomes.push(outcome);
-        if !granted {
-            break;
-        }
-    }
+/// The engine's outcomes for permissions checked in order, as a failed
+/// permission check reports them.
+fn checked(outcomes: Vec<acp::Result<bool>>) -> Vec<Result<bool>> {
     outcomes
+        .into_iter()
+        .map(|outcome| {
+            outcome
+                .map_err(|error| Error::Acp(format!("permission check failed: {}", error)).into())
+        })
+        .collect()
 }
 
 /// NAC manager that provides config-aware NAC operations.
@@ -460,14 +459,13 @@ where
             Err(error) => return vec![Err(Error::Acp(error.to_string()).into())],
         };
         let Some(scope) = scope else {
-            return first_refusal(self, identity, permissions).await;
+            return checked(self.nac.check_in_order(identity, permissions).await);
         };
         let scoped = self.scoped(scope.store());
         if let Err(error) = scoped.nac.load().await {
             return vec![Err(Error::Acp(error.to_string()).into())];
         }
-        let scoped: Box<dyn NacManagerApi> = Box::new(scoped);
-        let outcomes = first_refusal(scoped.as_ref(), identity, permissions).await;
+        let outcomes = checked(scoped.nac.check_in_order(identity, permissions).await);
         drop(scoped);
         // A scope that fails to commit fails the first check, as it does
         // when each permission is read in a scope of its own.

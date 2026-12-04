@@ -248,6 +248,43 @@ where
         results
     }
 
+    /// Evaluate `relations` on one object in order, with one cache and work
+    /// budget, up to and including the first `subject` does not hold or
+    /// that fails: one outcome per relation checked. Relations that share
+    /// sub-expressions (an `owner` or `admin` arm) evaluate them once.
+    pub async fn check_in_order<'relation, Relations>(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        object_id: &str,
+        relations: Relations,
+        subject: &Did,
+    ) -> Vec<Result<bool>>
+    where
+        Relations: IntoIterator<Item = &'relation str>,
+    {
+        let cache = Arc::new(CheckCache::new());
+        let mut outcomes = Vec::new();
+        for relation in relations {
+            let outcome = self
+                .check_with_cache(
+                    policy_id,
+                    resource,
+                    object_id,
+                    relation,
+                    subject,
+                    cache.clone(),
+                )
+                .await;
+            let granted = matches!(outcome, Ok(true));
+            outcomes.push(outcome);
+            if !granted {
+                break;
+            }
+        }
+        outcomes
+    }
+
     async fn check_with_cache(
         &self,
         policy_id: &str,

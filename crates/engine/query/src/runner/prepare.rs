@@ -156,14 +156,17 @@ where
                     }
                 }
             }
-            for permission in permissions
-                .into_iter()
-                .flat_map(acp::nac::NodePermission::go_order)
-            {
-                let allowed = self
+            // One request per operation: its Go order decided in one call,
+            // answered with the permission refused, if any.
+            for permission in permissions {
+                let refused = match self
                     .nac
-                    .check_permission(&effective_identity, permission)
-                    .await;
+                    .decide(&effective_identity, &permission.go_order())
+                    .await
+                {
+                    acp::nac::NodeDecision::Granted => None,
+                    acp::nac::NodeDecision::Refused(refused) => Some(refused.as_str()),
+                };
                 let exact_request =
                     serde_json::to_vec(&(effective_identity.to_string(), permission.as_str()))
                         .map_err(|error| QueryError::execution(error.to_string()))?;
@@ -171,7 +174,7 @@ where
                     crate::prepared::PreparedInputKind::NodePermission,
                     exact_request,
                 );
-                let response = serde_json::to_vec(&allowed)
+                let response = serde_json::to_vec(&refused)
                     .map_err(|error| QueryError::execution(error.to_string()))?;
                 prepared.inputs.insert(request, Arc::<[u8]>::from(response));
             }

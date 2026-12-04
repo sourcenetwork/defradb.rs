@@ -6,8 +6,8 @@ the node to add, update or delete a document, or to truncate a collection.
 Go first reads the collection, a read that is checked as `get-collection`,
 and only then checks the write's own permission. So the node keeps, for each
 permission, the list of permissions checking it takes, in Go's order, and
-checks them one by one: the first one the caller lacks is the one the
-refusal names.
+decides the whole list in one evaluation, in order: the first one the caller
+lacks is the one the refusal names.
 
 What this file proves: a collection write's list is `get-collection` and then
 the write's own permission; every other permission's list is itself alone;
@@ -16,8 +16,11 @@ the list; and a caller holding neither is refused `get-collection`, as Go
 refuses it.
 
 Rust owner: crates/engine/acp/src/nac/permission.rs `NodePermission::go_order`
-(the list) and crates/database/db/src/access/nac.rs `DB::check_node_access_as`,
-`DB::check_node_access_in_txn` (the check, first missing first), and, for a
+(the list); crates/engine/acp/src/nac/node_acp/operations.rs `NodeACP::check_in_order`
+over crates/building-blocks/zanzibar/src/engine/mod.rs
+`PermissionEngine::check_in_order` (`firstMissing`: the list in order, one
+evaluation, first missing first); crates/database/db/src/access/nac.rs
+`DB::check_node_access_as`, `DB::check_node_access_in_txn` (the check), and, for a
 write in an explicit transaction, crates/engine/query/src/runner/turn.rs
 `QueryRunner::lent` with `lent_node_permission`. A permission checked alone
 includes the P2P adapter's gate, crates/surfaces/p2p-adapter/src/pinc.rs

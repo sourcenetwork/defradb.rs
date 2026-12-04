@@ -69,7 +69,7 @@ mod version;
 pub use executor::within_deadline;
 pub use se_transport::SeQueryTransport;
 
-use acp::nac::NodePermission;
+use acp::nac::{NodeDecision, NodePermission};
 use acp::{DocumentACP, Identity as AcpIdentity};
 use async_trait::async_trait;
 use defra_core::RequestContext;
@@ -95,7 +95,9 @@ pub use crate::fetcher::{DocFetcher, FetchByIdsResult, IndexScanResult};
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait NacChecker: Send + Sync {
-    async fn check_permission(&self, identity: &Did, permission: NodePermission) -> bool;
+    /// Decide `permissions` in order, in one call; a check that fails
+    /// refuses the permission it failed on.
+    async fn decide(&self, identity: &Did, permissions: &[NodePermission]) -> NodeDecision;
 }
 
 struct NoOpNacChecker;
@@ -103,8 +105,8 @@ struct NoOpNacChecker;
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl NacChecker for NoOpNacChecker {
-    async fn check_permission(&self, _identity: &Did, _permission: NodePermission) -> bool {
-        true
+    async fn decide(&self, _identity: &Did, _permissions: &[NodePermission]) -> NodeDecision {
+        NodeDecision::Granted
     }
 }
 

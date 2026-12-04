@@ -36,9 +36,10 @@
 \* against the new grants too.
 \*
 \* While a request runs, the node owner may revoke a permission. defradb.rs
-\* reads both permissions inside the write's transaction, and regolith
-\* validates those reads at commit, so a revoke that lands first sends the
-\* attempt round again, where it is decided anew.
+\* decides both permissions together, in one evaluation, inside the write's
+\* transaction (one step here, as in the code), and regolith validates those
+\* reads at commit, so a revoke that lands first sends the attempt round
+\* again, where it is decided anew.
 \*
 \* What must never happen:
 \*   1. A write commits for a caller that lacks either permission at commit.
@@ -51,8 +52,12 @@
 \*
 \* The Rust code this models:
 \*   - the order                         crates/engine/acp/src/nac/permission.rs NodePermission::go_order
+\*   - the order decided in one          crates/engine/acp/src/nac/node_acp/operations.rs NodeACP::check_in_order;
+\*     evaluation, first missing first     crates/building-blocks/zanzibar/src/engine/mod.rs
+\*                                       PermissionEngine::check_in_order
 \*   - the checks, before and inside     crates/database/db/src/access/nac.rs DB::check_node_access_as,
-\*     the transaction                     DB::check_node_access_in_txn
+\*     the transaction                     DB::check_node_access_in_txn, DB::check_node_permissions_in_txn;
+\*                                       crates/database/db/src/nac/trait_impl.rs NacManager::decide_in_txn
 \*   - the write paths that call them    crates/database/db/src/write/doc.rs create_as, update_as, delete_as;
 \*                                       crates/database/db/src/write/autocommit/batch.rs check_attempt_node_access;
 \*                                       crates/database/db/src/collection/ops/truncate/mod.rs DB::truncate_target;
@@ -65,8 +70,8 @@
 \*                                       (an encrypted index changed or listed outside one,
 \*                                       checked in that operation's transaction)
 \*   - a write in an explicit            crates/engine/query/src/runner/turn.rs QueryRunner::lent,
-\*     transaction, whose refusal          lent_node_permission: walks go_order once, stops at
-\*     names the first missing one         the first missing permission and names it, never
+\*     transaction, whose refusal          lent_node_permission: decides go_order in one call,
+\*     names the first missing one         names the first missing permission, never
 \*                                         answers empty
 \*   - the caller with no identity       crates/entry-points/defra-node/src/ops/request.rs Node::admitted_caller
 \*   - the HTTP edge's checks            crates/surfaces/http/src/auth_middleware.rs auth_middleware;
