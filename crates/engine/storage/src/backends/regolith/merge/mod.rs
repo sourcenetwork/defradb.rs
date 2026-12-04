@@ -12,7 +12,9 @@
 //! are never exposed as materialized values. The store installs it when it
 //! opens, and its contract is checked beside it with regolith's
 //! `check_merge_operator` and `check_touches`.
-use crdt::stored::{Part, StoredDocument, StoredField, ValueKind};
+use std::collections::BTreeMap;
+
+use crdt::stored::{Part, StoredDocument, StoredField, StoredParts, ValueKind};
 use crdt::Crdts;
 use regolith::MergeOperator;
 
@@ -186,10 +188,35 @@ impl MergeOperator for DefraMergeOperator {
             // it hold, under the same ID, name and kind, so a clash between
             // operands is a clash with that document too. That argument leans
             // on a base, so with none the operands apply one at a time.
-            let mut document = match base {
-                Some(bytes) => StoredDocument::decode(bytes)?,
-                None => StoredDocument::default(),
+            //
+            // The base is read in place, and only the parts an operand touches
+            // are copied out of it; the rest are encoded from the base as they
+            // are. A native type's merge puts a new buffer in place of its
+            // state, so a native part is copied as it is. A custom type may
+            // grow its state in place, so its copy has room for every operand
+            // byte aimed at it. An operand part that takes the name of an
+            // untouched part under another ID is refused where the value
+            // encodes, as applying it to the whole base refuses it.
+            let base = match base {
+                Some(bytes) => Some(StoredParts::decode(bytes)?),
+                None => None,
             };
+            let mut touched: BTreeMap<u32, usize> = BTreeMap::new();
+            for operand in operands {
+                let (DOCUMENT, bytes) = decode(operand)? else {
+                    return None;
+                };
+                for (id, part) in StoredParts::decode(bytes)?.fields {
+                    *touched.entry(id).or_default() += part.value.len();
+                }
+            }
+            let mut document = StoredDocument::default();
+            for (id, part) in base.iter().flat_map(|base| &base.fields) {
+                let Some(incoming) = touched.get(id) else {
+                    continue;
+                };
+                document.fields.insert(*id, part.to_merge_state(*incoming));
+            }
             let mut pending: Vec<(u32, StoredDocument)> = Vec::new();
             for operand in operands {
                 let (DOCUMENT, bytes) = decode(operand)? else {
@@ -210,7 +237,19 @@ impl MergeOperator for DefraMergeOperator {
                 pending.push((level, operand));
             }
             self.land(&mut document, &mut pending)?;
-            return document.encode();
+            let untouched = base
+                .iter()
+                .flat_map(|base| &base.fields)
+                .filter(|(id, _)| !document.fields.contains_key(id))
+                .map(|(id, part)| (*id, *part));
+            let mut parts: Vec<(u32, Part<'_>)> = document
+                .fields
+                .iter()
+                .map(|(id, field)| (*id, field.part()))
+                .chain(untouched)
+                .collect();
+            parts.sort_unstable_by_key(|(id, _)| *id);
+            return crdt::stored::encode_parts(&[], parts.into_iter());
         }
 
         let mut value = base.map(<[u8]>::to_vec).unwrap_or_else(|| {
@@ -260,7 +299,7 @@ impl MergeOperator for DefraMergeOperator {
         let Some((DOCUMENT, bytes)) = decode(operand) else {
             return true;
         };
-        let Some(document) = StoredDocument::decode(bytes) else {
+        let Some(document) = StoredParts::decode(bytes) else {
             return true;
         };
         document.fields.keys().any(|id| parts.contains(id))
