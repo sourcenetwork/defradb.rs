@@ -229,4 +229,40 @@ mod tests {
         envelope[0] = 0;
         assert!(open(&requester, &envelope, b"context").is_err());
     }
+
+    #[test]
+    #[ignore = "measurement; run with --release --ignored --nocapture"]
+    fn hybrid_envelope_size_and_time() {
+        let requester = RequestKey::generate(crate::generate_x25519().unwrap());
+        let responder = crate::generate_x25519().unwrap();
+        let recipient = Recipient::parse(&requester.public_key()).unwrap();
+        let body = [0x5a; 99];
+        let iterations = 1_000;
+
+        let seal_started = std::time::Instant::now();
+        let envelopes = (0..iterations)
+            .map(|_| recipient.seal(&body, &responder, b"context").unwrap())
+            .collect::<Vec<_>>();
+        let seal_elapsed = seal_started.elapsed();
+
+        let responder_public = PublicKey::from(&responder);
+        let open_started = std::time::Instant::now();
+        for envelope in &envelopes {
+            assert_eq!(
+                requester
+                    .open(envelope, responder_public.as_bytes(), b"context")
+                    .unwrap(),
+                body
+            );
+        }
+        let open_elapsed = open_started.elapsed();
+
+        eprintln!(
+            "hybrid envelope: {} bytes, seal {:?}/key, open {:?}/key",
+            envelopes[0].len(),
+            seal_elapsed / iterations,
+            open_elapsed / iterations,
+        );
+        assert!(seal_elapsed.as_secs() < 10 && open_elapsed.as_secs() < 10);
+    }
 }
