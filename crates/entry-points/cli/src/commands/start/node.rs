@@ -22,7 +22,7 @@ pub(super) struct ServerSetup {
     pub vector_rebuild_task: Option<db::Background>,
     pub deferred_index_task: Option<db::Background>,
     #[cfg(feature = "vera")]
-    pub refused_create_cleanup: Option<workers::Background>,
+    pub refused_create_cleanup: Option<db::Background>,
     pub txn_cleanup_task: Option<db::Background>,
     /// Redrives registrations and submits relationship changes owed to remote ACP.
     pub owed_drainer: Option<workers::Background>,
@@ -49,7 +49,7 @@ pub struct Node {
     pub(super) vector_rebuild_task: Option<db::Background>,
     pub(super) deferred_index_task: Option<db::Background>,
     #[cfg(feature = "vera")]
-    pub(super) refused_create_cleanup: Option<workers::Background>,
+    pub(super) refused_create_cleanup: Option<db::Background>,
     pub(super) txn_cleanup_task: Option<db::Background>,
     /// Redrives registrations and submits relationship changes owed to remote ACP.
     pub(super) owed_drainer: Option<workers::Background>,
