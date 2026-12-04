@@ -16,6 +16,9 @@ pub struct PincPeerShutdown {
     /// One slot: popping hands back an owned `Parts`, so every handle is
     /// stopped here instead of at a deferred drop.
     parts: Arc<SegQueue<Parts>>,
+    /// The sweeps over the peer's database, each stopped and awaited at
+    /// shutdown: one still in a transaction would hold the store's close.
+    sweeps: Arc<SegQueue<workers::Background>>,
 }
 
 struct Parts {
@@ -64,10 +67,17 @@ impl PincPeerShutdown {
         });
         Self {
             parts: Arc::new(parts),
+            sweeps: Arc::new(SegQueue::new()),
         }
     }
 
-    /// No new retries and no more merges on the pool, then the coordinator's
+    /// Holds a sweep started beside the peer, so [`shutdown`](Self::shutdown)
+    /// stops it with the peer's own.
+    pub fn hold_sweep(&self, sweep: workers::Background) {
+        self.sweeps.push(sweep);
+    }
+
+    /// No new retries, sweeps or merges on the pool, then the coordinator's
     /// own work, then the endpoint, then the tasks that only consumed what
     /// those produced, then the wait for the stopped merges to end, so none
     /// runs on into the database's close.
@@ -87,6 +97,9 @@ impl PincPeerShutdown {
         };
 
         stop_task(&edge, retry_loop_task, edge::Task::abort).await;
+        while let Some(sweep) = self.sweeps.pop() {
+            stop_task(&edge, sweep, workers::Background::abort).await;
+        }
         merges.stop();
         coordinator.shutdown().await;
         if let Err(error) = transport.shutdown().await {
