@@ -72,8 +72,8 @@ pub(crate) async fn start_owed_work_on_stopped_clock(
     let db = Arc::clone(db);
     // start_owed_work stays on its caller's worker. Submit explicitly so the
     // drain uses the stopped clock while the test can still wait on real timers.
-    pool.submit(workers::Target::Worker(0), move || async move {
-        db.start_owed_work()
+    pool.submit(workers::Target::Worker(0), move || {
+        std::future::ready(db.start_owed_work())
     })
     .await
     .unwrap()
