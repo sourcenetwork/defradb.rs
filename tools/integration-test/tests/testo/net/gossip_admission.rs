@@ -31,7 +31,7 @@ fn burst(admission: AdmissionSpec, logs: i64) -> Vec<Actions> {
     let mut actions: Vec<Actions> = vec![
         NewNode {
             network: true,
-            admission: Some(admission),
+            admission: Some(Box::new(admission)),
             common: on(RECEIVER),
             ..Default::default()
         }

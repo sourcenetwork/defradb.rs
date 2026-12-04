@@ -142,6 +142,8 @@ address>`), and `identity_ptr` (an identity handle the node signs as). Leave
 `disable_p2p` at `0` to run P2P; the node binds `listening_addresses`, one
 `ip:port`, or loopback (`127.0.0.1`) on a port the OS picks when it is empty,
 so only this host can connect; `0.0.0.0:<port>` listens on every interface.
+A node behind a NAT or a forwarded port lists the addresses peers reach it at
+in `pinc_public_addrs`, comma-separated `ip:port`, ahead of the ones it binds.
 
 For device-bound or delegated identities:
 

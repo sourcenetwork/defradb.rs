@@ -113,16 +113,27 @@ impl Config {
 
         config.load_secret_file()?;
 
-        // Validate the final configuration
-        config.validate()?;
+        // `defradb start` applies its own network flags next and checks the
+        // whole config they leave (`StartArgs::apply_to_config`), so the
+        // file's network settings are checked there: a flag that replaces
+        // one, or `--no-p2p`, starts the node.
+        match cli.command {
+            crate::cli::Command::Start(_) => config.validate_all_but_net()?,
+            _ => config.validate()?,
+        }
 
         Ok(config)
     }
 
     /// Validate the complete configuration
     pub fn validate(&self) -> Result<()> {
+        self.validate_all_but_net()?;
+        self.net.validate()
+    }
+
+    /// Validate every section but `net`.
+    fn validate_all_but_net(&self) -> Result<()> {
         self.api.validate()?;
-        self.net.validate()?;
         self.acp.validate()?;
         self.retry_schedule()?;
         self.workers.validate()?;

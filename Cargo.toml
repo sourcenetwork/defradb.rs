@@ -119,6 +119,8 @@ n0-future = "0.3"
 
 # The P2P transport.
 pinc = "0.1.0"
+# pinc's core, already under pinc: it names the paths that run through a relay.
+pinc-core = "0.1.0"
 postcard = { version = "1.0", features = ["alloc"] }
 
 # Storage
