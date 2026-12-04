@@ -65,7 +65,7 @@ fn index_write_query_error_preserves_unique_constraint_message() {
 #[test]
 fn index_write_query_error_keeps_the_writer_of_a_unique_violation() {
     let message = format!(
-        "{}. DocID: bae-1, name: alice",
+        "{} DocID: bae-1, name: alice",
         storage::corekv::UNIQUE_CONSTRAINT_VIOLATION_MESSAGE
     );
     let error = Error::UniqueViolation {

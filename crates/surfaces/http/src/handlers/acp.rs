@@ -12,7 +12,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::error::{http_error_from_backend_error, HttpError};
+use crate::error::HttpError;
 use crate::identity_extractor::ExtractIdentity;
 use crate::nac_guard::require_permission;
 use crate::router::{AppState, NodePermission};
@@ -183,7 +183,7 @@ fn staged(change: db::RelationshipChange) -> Option<StagedRelationship> {
 fn relationship_operations<'a>(
     state: &'a AppState,
     context: &defra_core::RequestContext,
-) -> Result<&'a dyn db::Client, HttpError> {
+) -> crate::Result<&'a dyn db::Client> {
     let client = state.require_doc_acp()?;
     if context.txn().is_some() && !client.relationships_in_transactions() {
         return Err(HttpError::NotImplemented(
@@ -305,11 +305,10 @@ async fn apply_add_doc_relationship(
     client: &dyn db::Client,
     context: &defra_core::RequestContext,
     body: &DocRelationshipRequest,
-) -> Result<DocRelationshipResponse, HttpError> {
+) -> crate::Result<DocRelationshipResponse> {
     let change = client
         .change_doc_relationship(context, relationship(body), false)
-        .await
-        .map_err(http_error_from_backend_error)?;
+        .await?;
 
     Ok(DocRelationshipResponse {
         existed_already: change.existed_already(),
@@ -387,8 +386,7 @@ pub async fn decide_doc_access(
             &body.resource_name,
             &body.doc_id,
         )
-        .await
-        .map_err(http_error_from_backend_error)?;
+        .await?;
 
     Ok(Json(DocDecisionResponse { allowed }))
 }
@@ -403,7 +401,7 @@ pub async fn add_doc_relationship(
     identity: ExtractIdentity,
     headers: HeaderMap,
     Json(body): Json<DocRelationshipRequest>,
-) -> Result<Json<DocRelationshipResponse>, HttpError> {
+) -> crate::Result<Json<DocRelationshipResponse>> {
     let context = super::txn_header::call_context(&identity, &headers)?;
     let client = relationship_operations(&state, &context)?;
     Ok(Json(
@@ -462,7 +460,7 @@ pub async fn observe_doc_actor_relationship(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     axum::extract::Query(query): axum::extract::Query<DocActorRelationshipQuery>,
-) -> Result<Json<bool>, HttpError> {
+) -> crate::Result<Json<bool>> {
     if identity.did().is_none() {
         return Err(HttpError::Unauthorized(
             "identity required for document ACP".into(),
@@ -494,7 +492,7 @@ pub async fn observe_doc_actor_relationship(
         )
         .await
         .map(Json)
-        .map_err(http_error_from_backend_error)
+        .map_err(HttpError::from)
 }
 
 /// List a document's ACP relationships.
@@ -508,7 +506,7 @@ pub async fn list_doc_relationships(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     axum::extract::Query(query): axum::extract::Query<DocRelationshipsQuery>,
-) -> Result<Json<Vec<acp::DocumentRelationship>>, HttpError> {
+) -> crate::Result<Json<Vec<acp::DocumentRelationship>>> {
     if identity.did().is_none() {
         return Err(HttpError::Unauthorized(
             "identity required for document ACP".into(),
@@ -524,7 +522,7 @@ pub async fn list_doc_relationships(
         .list_doc_relationships(&identity.context(), &query.collection, &query.doc_id)
         .await
         .map(Json)
-        .map_err(http_error_from_backend_error)
+        .map_err(HttpError::from)
 }
 
 /// Remove a document ACP relationship.
@@ -537,14 +535,13 @@ pub async fn remove_doc_relationship(
     identity: ExtractIdentity,
     headers: HeaderMap,
     Json(body): Json<DocRelationshipRequest>,
-) -> Result<Json<DocRelationshipDeleteResponse>, HttpError> {
+) -> crate::Result<Json<DocRelationshipDeleteResponse>> {
     let context = super::txn_header::call_context(&identity, &headers)?;
     let client = relationship_operations(&state, &context)?;
 
     let change = client
         .change_doc_relationship(&context, relationship(&body), true)
-        .await
-        .map_err(http_error_from_backend_error)?;
+        .await?;
 
     Ok(Json(DocRelationshipDeleteResponse {
         record_found: change.record_found(),

@@ -193,7 +193,7 @@ where
             .count_documents_with_datastore(&datastore, show_deleted, cap)
             .await
             .map(Some)
-            .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)));
+            .map_err(|e| crate::error::storage_query_error(e, "storage error"));
         if let Err(e) = txn.discard() {
             warn!(
                 collection = %collection_name,

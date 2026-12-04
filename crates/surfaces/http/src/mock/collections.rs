@@ -57,40 +57,37 @@ impl CollectionLookup for MockCollectionManagementOperations {
 #[async_trait]
 impl CollectionManagementOperations for MockCollectionManagementOperations {
     async fn list_actions(&self) -> crate::Result<Vec<defra_core::ActionExecution>> {
-        self.list_actions_message()
-            .await
-            .map_err(crate::HttpError::Operation)
+        Ok(Vec::new())
     }
 
     async fn purge(&self) -> crate::Result<()> {
-        self.purge_message()
-            .await
-            .map_err(crate::HttpError::Operation)
-    }
-
-    async fn has_collection(&self, _name: &str) -> Result<bool, String> {
-        Ok(true)
-    }
-
-    async fn delete_collection_versions_message(
-        &self,
-        _version_ids: Vec<String>,
-    ) -> Result<(), String> {
         Ok(())
     }
 
-    async fn delete_collection_message(&self, name: &str) -> Result<(), String> {
+    async fn has_collection(&self, _name: &str) -> crate::Result<bool> {
+        Ok(true)
+    }
+
+    async fn delete_collection_versions(&self, _version_ids: Vec<String>) -> crate::Result<()> {
+        Ok(())
+    }
+
+    async fn delete_collection(&self, name: &str) -> crate::Result<()> {
         update_vec(&self.dropped_collections, |dropped| {
             dropped.push(name.to_string())
         });
         Ok(())
     }
 
-    async fn delete_collections_message(
+    async fn delete_collections(
         &self,
         _names: Vec<String>,
         _active_only: bool,
-    ) -> Result<(), String> {
+    ) -> crate::Result<()> {
         Ok(())
+    }
+
+    async fn prune_history(&self, _name: &str) -> crate::Result<usize> {
+        Ok(0)
     }
 }

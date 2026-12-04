@@ -2,7 +2,7 @@
 
 use axum::{body::Bytes, extract::State, http::HeaderMap, Json};
 
-use crate::error::{http_error_from_backend_error, HttpError};
+use crate::error::HttpError;
 use crate::handlers::collection_selector::CollectionSelectorQuery;
 use crate::handlers::txn_header::call_context;
 use crate::identity_extractor::ExtractIdentity;
@@ -51,8 +51,7 @@ pub async fn add_view(
 
     let result = client
         .add_view(&context, &body.query, &body.sdl, body.transform.as_deref())
-        .await
-        .map_err(http_error_from_backend_error)?;
+        .await?;
 
     Ok(Json(result))
 }
@@ -105,8 +104,7 @@ pub async fn refresh_views(
             &context,
             query.into_selector_with(view_names_from_body(&body)?),
         )
-        .await
-        .map_err(http_error_from_backend_error)?;
+        .await?;
 
     Ok(Json(serde_json::json!({})))
 }
@@ -128,8 +126,7 @@ pub async fn gc_downsample_histories(
     state
         .require_view()?
         .gc_downsample_histories(&identity.context(), names)
-        .await
-        .map_err(http_error_from_backend_error)?;
+        .await?;
 
     Ok(Json(serde_json::json!({})))
 }

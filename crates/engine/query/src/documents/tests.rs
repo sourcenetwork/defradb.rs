@@ -26,7 +26,7 @@ fn public_document_writes_preserve_the_refusal() {
     assert_eq!(error.to_string(), "write refused");
     assert!(matches!(
         error,
-        crate::QueryError::Documents(super::Error::Request(message)) if message == "write refused"
+        crate::QueryError::Documents(super::Error::Backend(message)) if message == "write refused"
     ));
 }
 

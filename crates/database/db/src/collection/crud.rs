@@ -405,7 +405,7 @@ impl Collection {
         let prefix = self.collection_key_prefix();
         let prefix_len = prefix.len();
         let opts = IterOptions::new().with_prefix(prefix).with_keys_only(true);
-        let mut iter = datastore.iterator(opts).await.map_err(Error::Storage)?;
+        let mut iter = datastore.iterator(opts).await?;
         let mut count = 0;
         // Deleted documents the probe passes count against a budget of their
         // own, so a collection of mostly deleted documents cannot make it read

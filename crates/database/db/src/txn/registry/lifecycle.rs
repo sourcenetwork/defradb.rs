@@ -487,7 +487,7 @@ where
         context: &RequestContext,
         patch: &str,
         migration: Option<lens::LensConfig>,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> query::Result<()> {
         let patched = match context.txn() {
             Some(id) => {
                 self.patch_collection_in_txn_as(context, &id.to_string(), patch, migration)

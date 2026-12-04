@@ -51,8 +51,7 @@ pub async fn add_collection(
     let collections = state
         .require_schema()?
         .add_collection(&identity.context(), &body, if_exists)
-        .await
-        .map_err(|error| collection_refused(error.into()))?;
+        .await?;
 
     Ok(Json(collections))
 }

@@ -4,7 +4,7 @@ use axum::Json;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
-use crate::error::{http_error_from_backend_error, http_error_from_backend_message, HttpError};
+use crate::error::http_error_from_backend_message;
 use crate::identity_extractor::ExtractIdentity;
 use crate::nac_guard::require_permission;
 use crate::router::{AppState, NodePermission};
@@ -42,8 +42,7 @@ pub async fn signed_block(
     let (block_bytes, signature_bytes) = state
         .require_block()?
         .signed_block_bytes(&identity.context(), &params.cid)
-        .await
-        .map_err(http_error_from_backend_error)?;
+        .await?;
     let encoder = base64::engine::general_purpose::STANDARD;
     Ok(Json(SignedBlockResponse {
         cid: params.cid,
@@ -73,13 +72,12 @@ pub async fn verify_signature(
             &params.public_key,
             key_type,
         )
-        .await
-        .map_err(http_error_from_backend_error)?;
+        .await?;
     Ok(StatusCode::OK)
 }
 
 /// The key type `name` names; secp256k1 when it names none.
-fn key_type(name: Option<&str>) -> Result<crypto::KeyType, HttpError> {
+fn key_type(name: Option<&str>) -> crate::Result<crypto::KeyType> {
     match name.unwrap_or("secp256k1") {
         "ed25519" => Ok(crypto::KeyType::Ed25519),
         "secp256k1" => Ok(crypto::KeyType::Secp256k1),

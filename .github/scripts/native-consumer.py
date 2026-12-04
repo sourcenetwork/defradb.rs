@@ -121,7 +121,7 @@ UNIT_NAMES = (
     "provider::recovery_tests::an_uncovered_journal_recovers_through_the_outbox_under_the_same_worker",
     "provider::registration_list::tests::a_list_beyond_what_vera_rs_applies_at_once_is_not_built",
     "provider::registration_list::tests::a_list_carries_each_registration_in_order_under_one_token",
-    "provider::registration_list::tests::a_policy_identifier_that_names_no_policy_is_a_query_error_as_alone",
+    "provider::registration_list::tests::a_malformed_policy_identifier_reports_the_typed_policy_id_error",
     "provider::term_read::tests::a_failed_read_and_a_refused_admission_are_returned_as_they_are",
     "provider::term_read::tests::a_read_a_term_overtook_is_asked_again_at_the_checked_term",
     "provider::term_read::tests::a_read_no_term_overtook_is_answered_once",

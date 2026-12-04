@@ -301,7 +301,7 @@ where
     /// enabled and an owner identity is provided, NAC will be activated. The
     /// owner is set only the first time: a store whose NAC was set up before
     /// keeps its owner, and a start naming another one logs a warning.
-    pub async fn initialize(&self, owner_identity: Option<&Did>) -> Result<()> {
+    pub async fn initialize(&self, owner_identity: Option<&Did>) -> crate::Result<()> {
         if let Some(scope) = self
             .nac
             .begin_scope(false)

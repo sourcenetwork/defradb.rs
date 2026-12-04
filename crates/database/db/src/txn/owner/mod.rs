@@ -559,7 +559,7 @@ where
     pub(crate) async fn finish<R, L>(&self, id: TxnId, key: &K, last: L) -> Result<R, Unavailable>
     where
         R: MaybeSend + 'static,
-        L: FnOnce(T, CommitToken) -> LocalBoxFuture<'static, R> + MaybeSend + 'static,
+        L: FinishCallback<T, R> + MaybeSend + 'static,
     {
         let table = self.table(id);
         if !table.admits(id, key) {
@@ -603,7 +603,7 @@ where
     ) -> Result<R, Unavailable>
     where
         R: MaybeSend + 'static,
-        L: FnOnce(T, CommitToken) -> LocalBoxFuture<'static, R> + MaybeSend + 'static,
+        L: FinishCallback<T, R> + MaybeSend + 'static,
     {
         let table = self.table(id);
         if !table.admits(id, key) {
@@ -645,7 +645,7 @@ where
     ) -> Result<R, Unavailable>
     where
         R: MaybeSend + 'static,
-        L: FnOnce(T, CommitToken) -> LocalBoxFuture<'static, Ending<T, R>> + MaybeSend + 'static,
+        L: FinishCallback<T, Ending<T, R>> + MaybeSend + 'static,
     {
         let shared = Arc::downgrade(&self.shared);
         let keeper = key.clone();
@@ -935,7 +935,8 @@ where
 {
 }
 
-pub(crate) trait FinishCallback<T, R>: FnOnce(T) -> LocalBoxFuture<'static, R>
+pub(crate) trait FinishCallback<T, R>:
+    FnOnce(T, CommitToken) -> LocalBoxFuture<'static, R>
 where
     T: MaybeSend + 'static,
     R: MaybeSend + 'static,
@@ -946,7 +947,7 @@ impl<CallbackImplementation, T, R> FinishCallback<T, R> for CallbackImplementati
 where
     T: MaybeSend + 'static,
     R: MaybeSend + 'static,
-    CallbackImplementation: FnOnce(T) -> LocalBoxFuture<'static, R> + ?Sized,
+    CallbackImplementation: FnOnce(T, CommitToken) -> LocalBoxFuture<'static, R> + ?Sized,
 {
 }
 

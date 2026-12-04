@@ -118,13 +118,13 @@ mod tests {
     }
 
     #[test]
-    fn a_policy_identifier_that_names_no_policy_is_a_query_error_as_alone() {
+    fn a_malformed_policy_identifier_reports_the_typed_policy_id_error() {
         let ids = vec!["a".to_owned(), "b".to_owned()];
         let mut listed = objects(&ids);
         listed[1].policy_id = "not-a-policy";
         assert!(matches!(
             calldata("t", &listed),
-            Err(ProviderError::Query(_))
+            Err(ProviderError::PolicyId(_))
         ));
     }
 }

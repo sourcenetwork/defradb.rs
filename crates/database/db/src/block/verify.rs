@@ -112,14 +112,17 @@ where
 
 /// [`authorized_signed_block_bytes_as`] at `txn`'s view: a block the
 /// transaction wrote and has not committed is found, with the same checks.
-pub async fn authorized_signed_block_bytes_in_txn_as<S: Store>(
+pub async fn authorized_signed_block_bytes_in_txn_as<S>(
     context: &RequestContext,
     database: &Arc<DB<S>>,
     document_acp: &dyn acp::DocumentACP,
     txn: &DbTxn<S>,
     cid_str: &str,
     caller_identity: &acp::Identity,
-) -> Result<(Vec<u8>, Vec<u8>), String> {
+) -> crate::Result<(Vec<u8>, Vec<u8>)>
+where
+    S: Store,
+{
     let (_, _, block_bytes, signature_bytes) = load_authorized_block_signature(
         database,
         document_acp,

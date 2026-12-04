@@ -22,7 +22,7 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::error::{http_error_from_backend_error, HttpError};
+use crate::error::HttpError;
 use crate::identity_extractor::ExtractIdentity;
 use crate::nac_guard::require_permission;
 use crate::request_path::Server;
@@ -127,8 +127,7 @@ pub async fn export(
 
     let data = client
         .export_backup(&identity.context(), &request.collections, request.pretty)
-        .await
-        .map_err(http_error_from_backend_error)?;
+        .await?;
 
     // Return as JSON with appropriate content type
     // Go returns empty body (writes to file), but we return data in response
@@ -228,10 +227,7 @@ pub async fn import(
 
     // Each write goes through this server's request path, as the caller.
     let host = Server::autocommit(state.clone(), identity);
-    client
-        .import_backup(&context, &host, &body_str)
-        .await
-        .map_err(http_error_from_backend_error)?;
+    client.import_backup(&context, &host, &body_str).await?;
 
     // Return empty body to match Go DefraDB behavior
     Ok(StatusCode::OK)

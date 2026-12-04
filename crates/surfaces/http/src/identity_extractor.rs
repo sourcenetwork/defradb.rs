@@ -159,7 +159,7 @@ pub(crate) fn caller_from_headers(
     });
     match delegated {
         Some(Ok(caller)) => Ok(Some(caller)),
-        Some(Err(error)) => Err(IdentityExtractionError::Delegation(error)),
+        Some(Err(error)) => Err(IdentityExtractionError::Delegation(error.into())),
         None => parse_identity_from_headers(headers),
     }
 }

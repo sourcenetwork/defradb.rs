@@ -15,12 +15,8 @@ use defra_core::RequestContext;
 use identity::Did;
 use schema::{CollectionSelector, CollectionVersion};
 
-use crate::backup::{BackupError, ImportHost, ImportStats};
-use crate::block::BlockError;
-use crate::{
-    AddCollectionError, DocAcpError, DocRelationship, EncryptedIndexError, RelationshipChange,
-    ViewError,
-};
+use crate::backup::{ImportHost, ImportStats};
+use crate::{DocAcpError, DocRelationship, RelationshipChange};
 
 pub use db_client::DbClient;
 
@@ -35,7 +31,7 @@ pub trait Client: MaybeSendSync {
         context: &RequestContext,
         sdl: &str,
         if_exists: schema::IfExists,
-    ) -> Result<Vec<CollectionVersion>, AddCollectionError>;
+    ) -> crate::Result<Vec<CollectionVersion>>;
 
     /// Go's `AddView`: a view over `query` with the shape `sdl` defines,
     /// through the lens `transform` names when it names one.
@@ -45,14 +41,14 @@ pub trait Client: MaybeSendSync {
         query: &str,
         sdl: &str,
         transform: Option<&str>,
-    ) -> Result<Vec<CollectionVersion>, ViewError>;
+    ) -> crate::Result<Vec<CollectionVersion>>;
 
     /// Go's `RefreshViews`: the materialized views `selector` picks.
     async fn refresh_views(
         &self,
         context: &RequestContext,
         selector: CollectionSelector,
-    ) -> Result<(), ViewError>;
+    ) -> crate::Result<()>;
 
     /// The retention clean-up of the downsample views `names` lists, or of
     /// every one.
@@ -60,7 +56,7 @@ pub trait Client: MaybeSendSync {
         &self,
         context: &RequestContext,
         names: Option<Vec<String>>,
-    ) -> Result<(), ViewError>;
+    ) -> crate::Result<()>;
 
     /// Go's `BasicExport`: the documents of `collections`, or of every
     /// collection when it is empty, as JSON.
@@ -69,7 +65,7 @@ pub trait Client: MaybeSendSync {
         context: &RequestContext,
         collections: &[String],
         pretty: bool,
-    ) -> Result<String, BackupError>;
+    ) -> crate::Result<String>;
 
     /// Go's `BasicImport` of `data`: every create and relation patch is a
     /// request sent through `host`, the request path of the edge the import
@@ -79,10 +75,10 @@ pub trait Client: MaybeSendSync {
         context: &RequestContext,
         host: &dyn ImportHost,
         data: &str,
-    ) -> Result<ImportStats, BackupError>;
+    ) -> crate::Result<ImportStats>;
 
     /// Go's `PrintDump`: every key and value of the store, one line each.
-    async fn print_dump(&self, context: &RequestContext) -> Result<Vec<String>, BackupError>;
+    async fn print_dump(&self, context: &RequestContext) -> crate::Result<Vec<String>>;
 
     /// Go's `AddEncryptedIndex`: an equality index on `field` of `collection`.
     async fn add_encrypted_index(
@@ -90,21 +86,21 @@ pub trait Client: MaybeSendSync {
         context: &RequestContext,
         collection: &str,
         field: &str,
-    ) -> Result<(), EncryptedIndexError>;
+    ) -> crate::Result<()>;
 
     /// Go's `ListEncryptedIndexes`: the encrypted fields of `collection`.
     async fn encrypted_indexes(
         &self,
         context: &RequestContext,
         collection: &str,
-    ) -> Result<Vec<String>, EncryptedIndexError>;
+    ) -> crate::Result<Vec<String>>;
 
     /// Go's `ListAllEncryptedIndexes`: every collection's encrypted fields, by
     /// collection name; a collection without one is left out.
     async fn all_encrypted_indexes(
         &self,
         context: &RequestContext,
-    ) -> Result<Vec<(String, Vec<String>)>, EncryptedIndexError>;
+    ) -> crate::Result<Vec<(String, Vec<String>)>>;
 
     /// Go's `DeleteEncryptedIndex`.
     async fn delete_encrypted_index(
@@ -112,7 +108,7 @@ pub trait Client: MaybeSendSync {
         context: &RequestContext,
         collection: &str,
         field: &str,
-    ) -> Result<(), EncryptedIndexError>;
+    ) -> crate::Result<()>;
 
     /// The canonical bytes of the signed block `cid` and its detached
     /// signature, once the caller may read its document, so the caller can
@@ -122,7 +118,7 @@ pub trait Client: MaybeSendSync {
         &self,
         context: &RequestContext,
         cid: &str,
-    ) -> Result<(Vec<u8>, Vec<u8>), BlockError>;
+    ) -> crate::Result<(Vec<u8>, Vec<u8>)>;
 
     /// Go's `VerifySignature`: the block `cid` was signed by `public_key`.
     async fn verify_block_signature(
@@ -131,7 +127,7 @@ pub trait Client: MaybeSendSync {
         cid: &str,
         public_key: &str,
         key_type: crypto::KeyType,
-    ) -> Result<(), BlockError>;
+    ) -> crate::Result<()>;
 
     /// Whether the node runs document ACP: without it the relationship
     /// operations below are refused with [`DocAcpError::NotEnabled`].
@@ -140,8 +136,7 @@ pub trait Client: MaybeSendSync {
     /// The DID that signed `token`, when `token` is a delegation the node's
     /// document ACP may act under now for that DID. `None` when it is not a
     /// delegation, or the node runs no document ACP.
-    fn caller_of_delegation(&self, token: &str)
-        -> Option<Result<acp::AuthenticatedCaller, String>>;
+    fn caller_of_delegation(&self, token: &str) -> Option<crate::Result<acp::AuthenticatedCaller>>;
 
     /// Whether a relationship change in a named transaction is made in it:
     /// applied there by a document ACP that joins transactions, or staged
@@ -156,14 +151,14 @@ pub trait Client: MaybeSendSync {
         context: &RequestContext,
         relationship: DocRelationship<'_>,
         delete: bool,
-    ) -> Result<RelationshipChange, DocAcpError>;
+    ) -> crate::Result<RelationshipChange>;
 
     /// Whether `relationship` holds exactly, as the caller sees it.
     async fn observe_doc_relationship(
         &self,
         context: &RequestContext,
         relationship: DocRelationship<'_>,
-    ) -> Result<bool, DocAcpError>;
+    ) -> crate::Result<bool>;
 
     /// Every relationship on a document, for its owner or a caller holding a
     /// relation that manages one on that resource.
@@ -172,7 +167,7 @@ pub trait Client: MaybeSendSync {
         context: &RequestContext,
         collection: &str,
         doc_id: &str,
-    ) -> Result<Vec<acp::DocumentRelationship>, DocAcpError>;
+    ) -> crate::Result<Vec<acp::DocumentRelationship>>;
 
     /// Whether `actor` holds `permission` on a document: a read-only preview
     /// of the document ACP decision.
@@ -184,5 +179,5 @@ pub trait Client: MaybeSendSync {
         policy_id: &str,
         resource_name: &str,
         doc_id: &str,
-    ) -> Result<bool, DocAcpError>;
+    ) -> crate::Result<bool>;
 }

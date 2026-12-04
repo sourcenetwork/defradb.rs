@@ -260,7 +260,11 @@ where
             .owners()
             .map_err(|error| Error::Other(error.to_string()))?
             .run(id, &self.caller(owner), move |owned| {
-                Box::pin(async move { scope.mirror(work(owned)).await })
+                Box::pin(async move {
+                    let result = scope.mirror(work(owned)).await;
+                    owned.after_request();
+                    result
+                })
             })
             .await;
         match ran {

@@ -13,7 +13,7 @@ use tracing::warn;
 use crate::collection::loader::{
     get_collection_with_index_manager_query, get_collection_with_lazy_load_query,
 };
-use crate::error::storage_query_error;
+use crate::error::{index_read_query_error, storage_query_error};
 use crate::read::commits::{CommitsFetcher, CommitsQueryOptions as DbCommitsOptions};
 use crate::read::seek::apply_cursor_seek_to_iterator;
 use crate::read::versioned::VersionedFetcher;
@@ -122,12 +122,12 @@ where
         cap: u64,
     ) -> query::error::Result<Option<u64>> {
         let (collection, datastore, _) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
         collection
             .count_documents_with_datastore(&datastore, show_deleted, cap)
             .await
             .map(Some)
-            .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)))
+            .map_err(|e| storage_query_error(e, "storage error"))
     }
 
     async fn is_collection_cid(&self, cid: &str) -> query::error::Result<Option<bool>> {
@@ -374,7 +374,7 @@ where
                 &params.index_name,
             )
             .await
-            .map_err(|e| storage_query_error(e, "index error"))?
+            .map_err(|e| index_read_query_error(e, None))?
             .ok_or_else(|| {
                 query::error::QueryError::execution(format!(
                     "index '{}' not found on collection '{}'",
@@ -405,7 +405,7 @@ where
             while let Some(entry) = iter
                 .next()
                 .await
-                .map_err(|e| storage_query_error(e.into(), "index iteration error"))?
+                .map_err(|e| index_read_query_error(e.into(), Some("index iteration error")))?
             {
                 total_iterated += 1;
 
@@ -449,7 +449,7 @@ where
                 let mut iter = index
                     .get(&datastore, values)
                     .await
-                    .map_err(|e| storage_query_error(e, "index error"))?;
+                    .map_err(|e| index_read_query_error(e, Some("index error")))?;
                 // The full equal-key set, so indexFetches counts every entry; its page is cut below.
                 let (ids, n) = collect_with_limit(&mut iter, None, 0, vf).await?;
                 (ids, n)
@@ -477,26 +477,26 @@ where
                         let mut iter = index
                             .get(&datastore, &key_values)
                             .await
-                            .map_err(|e| storage_query_error(e, "index error"))?;
-                        iter.collect_all()
-                            .await
-                            .map_err(|e| storage_query_error(e.into(), "index iteration error"))?
+                            .map_err(|e| index_read_query_error(e, Some("index error")))?;
+                        iter.collect_all().await.map_err(|e| {
+                            index_read_query_error(e.into(), Some("index iteration error"))
+                        })?
                     } else if is_composite {
                         let mut iter = index
                             .scan_prefix(&datastore, std::slice::from_ref(value), false)
                             .await
-                            .map_err(|e| storage_query_error(e, "index error"))?;
-                        iter.collect_all()
-                            .await
-                            .map_err(|e| storage_query_error(e.into(), "index iteration error"))?
+                            .map_err(|e| index_read_query_error(e, Some("index error")))?;
+                        iter.collect_all().await.map_err(|e| {
+                            index_read_query_error(e.into(), Some("index iteration error"))
+                        })?
                     } else {
                         let mut iter = index
                             .get(&datastore, std::slice::from_ref(value))
                             .await
-                            .map_err(|e| storage_query_error(e, "index error"))?;
-                        iter.collect_all()
-                            .await
-                            .map_err(|e| storage_query_error(e.into(), "index iteration error"))?
+                            .map_err(|e| index_read_query_error(e, Some("index error")))?;
+                        iter.collect_all().await.map_err(|e| {
+                            index_read_query_error(e.into(), Some("index iteration error"))
+                        })?
                     };
                     raw_count += entries.len() as u64;
                     crate::read::index_order::extend_unique(
@@ -514,7 +514,7 @@ where
                 let mut iter = index
                     .scan_prefix(&datastore, prefix_values, *reverse)
                     .await
-                    .map_err(|e| storage_query_error(e, "index error"))?;
+                    .map_err(|e| index_read_query_error(e, Some("index error")))?;
                 apply_cursor_seek_to_iterator(
                     &mut iter,
                     &params.cursor_seek,
@@ -540,7 +540,7 @@ where
                         *reverse,
                     )
                     .await
-                    .map_err(|e| storage_query_error(e, "index error"))?;
+                    .map_err(|e| index_read_query_error(e, Some("index error")))?;
                 apply_cursor_seek_to_iterator(
                     &mut iter,
                     &params.cursor_seek,

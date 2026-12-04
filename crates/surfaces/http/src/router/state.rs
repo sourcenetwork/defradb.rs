@@ -118,34 +118,31 @@ impl AppState {
 
     /// The client API, or ServiceUnavailable with `missing` when the server
     /// runs without one.
-    fn require_client(
-        &self,
-        missing: &'static str,
-    ) -> Result<&Arc<dyn db::Client>, crate::error::HttpError> {
+    fn require_client(&self, missing: &'static str) -> crate::Result<&Arc<dyn db::Client>> {
         self.client
             .as_ref()
             .ok_or_else(|| crate::error::HttpError::ServiceUnavailable(missing.into()))
     }
 
     /// The client API for encrypted index operations.
-    pub fn require_encrypted_index(&self) -> Result<&Arc<dyn db::Client>, crate::error::HttpError> {
+    pub fn require_encrypted_index(&self) -> crate::Result<&Arc<dyn db::Client>> {
         self.require_client("Encrypted index operations are not enabled.")
     }
 
     /// The client API for block operations.
-    pub fn require_block(&self) -> Result<&Arc<dyn db::Client>, crate::error::HttpError> {
+    pub fn require_block(&self) -> crate::Result<&Arc<dyn db::Client>> {
         self.require_client("Block operations are not enabled.")
     }
 
     /// The client API for backup operations.
-    pub fn require_backup(&self) -> Result<&Arc<dyn db::Client>, crate::error::HttpError> {
+    pub fn require_backup(&self) -> crate::Result<&Arc<dyn db::Client>> {
         self.require_client(
             "Backup operations are not enabled. Start the server with backup enabled to use this feature.",
         )
     }
 
     /// The client API for schema operations.
-    pub fn require_schema(&self) -> Result<&Arc<dyn db::Client>, crate::error::HttpError> {
+    pub fn require_schema(&self) -> crate::Result<&Arc<dyn db::Client>> {
         self.require_client(
             "Schema operations are not enabled. Start the server with schema enabled to use this feature.",
         )
@@ -164,7 +161,7 @@ impl AppState {
 
     /// The client API for document ACP operations, on a node that runs
     /// document ACP.
-    pub fn require_doc_acp(&self) -> Result<&Arc<dyn db::Client>, crate::error::HttpError> {
+    pub fn require_doc_acp(&self) -> crate::Result<&Arc<dyn db::Client>> {
         const MISSING: &str = "Document ACP operations are not enabled. Start the server with ACP enabled to use this feature.";
         match self.require_client(MISSING)? {
             client if client.serves_document_acp() => Ok(client),
@@ -180,12 +177,12 @@ impl AppState {
     }
 
     /// The client API for dump operations.
-    pub fn require_dump(&self) -> Result<&Arc<dyn db::Client>, crate::error::HttpError> {
+    pub fn require_dump(&self) -> crate::Result<&Arc<dyn db::Client>> {
         self.require_client("Dump operations are not enabled.")
     }
 
     /// The client API for view operations.
-    pub fn require_view(&self) -> Result<&Arc<dyn db::Client>, crate::error::HttpError> {
+    pub fn require_view(&self) -> crate::Result<&Arc<dyn db::Client>> {
         self.require_client("View operations are not enabled.")
     }
 

@@ -280,11 +280,11 @@ where
         )))
     }
 
-    fn begin_statement(&mut self) -> std::result::Result<(), TransactionError> {
+    fn begin_statement(&mut self) -> query::Result<()> {
         self.begin_operation_statement().map_err(Self::turn_error)
     }
 
-    fn end_statement(&mut self, keep: bool) -> std::result::Result<(), TransactionError> {
+    fn end_statement(&mut self, keep: bool) -> query::Result<()> {
         self.end_operation_statement(keep).map_err(Self::turn_error)
     }
 
