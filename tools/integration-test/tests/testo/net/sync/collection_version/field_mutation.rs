@@ -128,7 +128,9 @@ fn a_synced_renamed_field_replaces_the_old_field_definition() {
             }
             .into(),
             // The synced version replaced `name` with `fullName` by its
-            // FieldID: two fields, not `name` with `fullName` appended.
+            // FieldID: two fields, not `name` with `fullName` appended. The
+            // index a multiplier put on `name` follows the field to its new
+            // name.
             GetCollections {
                 expected_data: json!({
                     "collections": [m::object(json!({
@@ -142,6 +144,15 @@ fn a_synced_renamed_field_replaces_the_old_field_definition() {
                                 "DefaultValue": "Bob",
                             })),
                         ],
+                        // The multiplier's index over `name` follows the
+                        // field to `fullName`, under the name it was made
+                        // with; without the multiplier the list is absent.
+                        "Indexes": m::optional(json!([
+                            m::object(json!({
+                                "Name": "Users_name_ASC",
+                                "Fields": [m::object(json!({ "Name": "fullName" }))],
+                            })),
+                        ])),
                     }))],
                 }),
                 common: on("db1"),

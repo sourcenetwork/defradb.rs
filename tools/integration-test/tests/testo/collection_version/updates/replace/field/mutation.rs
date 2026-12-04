@@ -5,6 +5,7 @@ use integration_test::actions::{
     AddCollection, AddDoc, ConfigureMigration, GetCollections, NewNode, PatchCollection, Request,
     TxnBegin, UpdateDoc,
 };
+use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
@@ -216,16 +217,31 @@ fn collection_version_update_making_a_field_non_nillable_is_refused() {
     .execute();
 }
 
-/// An index names its fields by name, so renaming an indexed field is refused
-/// by the index check; carrying the index along is not part of this change.
+/// A rename moves every index over the field to its new name, and the index
+/// answers queries under that name.
 #[test]
 #[mantra_macros::req_test("defra.collection_version.patch.field_migration")]
-fn collection_version_update_renaming_an_indexed_field_is_refused() {
+fn collection_version_update_renaming_an_indexed_field_carries_the_index() {
     TestCase {
         id: integration_test::scenario_id!(),
         client_types: Some(RUST_CLIENTS),
+        // The test asserts the index reaches a plan, which the multiplier's
+        // extra indexes change; the plain run has the one under test.
+        multiplier_excludes: &["secondary-index"],
         actions: vec![
             users_with("name: String @index").into(),
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({ "name": "John" })),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({ "name": "Jane" })),
+                ..Default::default()
+            }
+            .into(),
             PatchCollection {
                 patch: r#"
                     [
@@ -239,10 +255,54 @@ fn collection_version_update_renaming_an_indexed_field_is_refused() {
                         path: "bin/lenses/copy.wasm".into(),
                     }]),
                 }),
-                expected_error: Some(
-                    "index 'Users_name_ASC' references field 'name' which does not exist in schema"
-                        .into(),
-                ),
+                ..Default::default()
+            }
+            .into(),
+            // The index moved to the new name.
+            GetCollections {
+                filtered: true,
+                expected_data: json!({
+                    "collections": [m::object(json!({
+                        "Name": "Users",
+                        "Indexes": [m::object(json!({
+                            "Name": "Users_name_ASC",
+                            "Fields": [m::object(json!({
+                                "Name": "fullName",
+                                "Descending": false,
+                            }))],
+                        }))],
+                    }))],
+                }),
+                ..Default::default()
+            }
+            .into(),
+            // A filter on the new name reads the index, and finds the same
+            // documents it did before the rename.
+            Request {
+                request: r#"
+                    query @explain(type: execute) {
+                        Users(filter: { fullName: { _eq: "John" } }) {
+                            fullName
+                        }
+                    }
+                "#
+                .into(),
+                expected_data: json!(m::explain_scan(json!({
+                    "indexFetches": m::at_least(1),
+                }))),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: r#"
+                    query {
+                        Users(filter: { fullName: { _eq: "John" } }) {
+                            fullName
+                        }
+                    }
+                "#
+                .into(),
+                expected_data: json!({ "Users": [{ "fullName": "John" }] }),
                 ..Default::default()
             }
             .into(),
