@@ -49,6 +49,7 @@ UNIT_NAMES = (
     "bearer::request::tests::a_request_delegation_lasts_no_longer_than_vera_rs_keeps_a_request_open",
     "bearer::request::tests::a_request_delegation_outside_its_window_names_the_window_and_the_provider_time",
     "bearer::request::tests::vera_rs_takes_the_token_as_its_own_builder_makes_it",
+    "client::tests::http_status_retains_its_typed_cause_and_is_retryable",
     "client::tests::injected_transport_keeps_the_submission_and_receipt_checks",
     "client::tests::rpc_binds_response_and_requires_a_result",
     "client::tests::rpc_enforces_declared_and_streamed_byte_limits",
