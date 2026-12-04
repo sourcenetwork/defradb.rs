@@ -35,6 +35,11 @@ pub struct Route {
     /// accepts an anonymous call, so the security block is mandatory here even
     /// where the derived one is optional.
     pub caller_required: bool,
+    /// Whether, in the transaction a request names, the operation decides the
+    /// route's permission itself, read in that transaction. The edge then
+    /// leaves it: a check of its own would read committed NAC state, outside
+    /// the transaction it authorizes, and refuse what the transaction grants.
+    pub decided_in_txn: bool,
 }
 
 impl Route {
@@ -72,6 +77,7 @@ const fn row(
         permission,
         collection_first,
         caller_required: false,
+        decided_in_txn: false,
     }
 }
 
@@ -88,6 +94,19 @@ const fn row_caller(
         permission,
         collection_first,
         caller_required: true,
+        decided_in_txn: false,
+    }
+}
+
+/// A row whose operation, in a transaction, decides `permission` in it.
+const fn row_txn(path: &'static str, method: Option<Method>, permission: NodePermission) -> Route {
+    Route {
+        path,
+        method,
+        permission: RoutePermission::Required(permission),
+        collection_first: false,
+        caller_required: false,
+        decided_in_txn: true,
     }
 }
 
@@ -124,15 +143,15 @@ pub const ROUTES: &[Route] = &[
     row("/api/v0/tx/{id}", DELETE, IdentityOnly, false),
     // Collections
     row("/api/v0/collections", GET, required(NodePermission::CollectionGet), false),
-    row("/api/v0/collections", POST, required(NodePermission::CollectionPatch), false),
-    row("/api/v0/collections", PATCH, required(NodePermission::CollectionPatch), false),
+    row_txn("/api/v0/collections", POST, NodePermission::CollectionPatch),
+    row_txn("/api/v0/collections", PATCH, NodePermission::CollectionPatch),
     // Dropping collections by name. This fell to the read default while
     // `delete_collections_by_names` enforced `CollectionPatch` itself, so the
     // outer gate was weaker than the handler.
     row("/api/v0/collections", DELETE, required(NodePermission::CollectionPatch), false),
-    row("/api/v0/collections/default", POST, required(NodePermission::CollectionPatch), false),
+    row_txn("/api/v0/collections/default", POST, NodePermission::CollectionPatch),
     row("/api/v0/collections/versions", DELETE, required(NodePermission::CollectionPatch), false),
-    row("/api/v0/collections/migrations", POST, required(NodePermission::MigrationSet), false),
+    row_txn("/api/v0/collections/migrations", POST, NodePermission::MigrationSet),
     row("/api/v0/collections/indexes", GET, required(NodePermission::IndexList), false),
     row("/api/v0/collections/{name}", GET, required(NodePermission::CollectionGet), false),
     // POST and PATCH here are Go's filtered document operations, not
