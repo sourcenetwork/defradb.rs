@@ -11,6 +11,7 @@ use crate::document::{documents_to_plan_docs, DocumentMapping};
 use crate::error::{QueryError, Result};
 use crate::executor::GqlWarning;
 use crate::mapper::{Requestable, Select};
+use crate::plan::aggregate::{Extreme, Extremum};
 use crate::planner::index_selection::estimate_select;
 use crate::planner::{Doc, Planner};
 use crate::txn::TransactionRegistry;
@@ -198,40 +199,22 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                     }
                     crate::mapper::AggregateType::Min => {
                         if let Some(idx) = field_index {
-                            let min: Option<f64> = filtered_docs
-                                .iter()
-                                .filter_map(|doc| doc.get(idx))
-                                .filter_map(|v| v.as_f64().or_else(|| v.as_i64().map(|i| i as f64)))
-                                .min_by(|a, b| {
-                                    a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
-                                });
-                            match min {
-                                Some(v) if v == v.floor() => JsonValue::Number((v as i64).into()),
-                                Some(v) => JsonValue::Number(
-                                    serde_json::Number::from_f64(v).unwrap_or_else(|| 0.into()),
-                                ),
-                                None => JsonValue::Null,
+                            let mut min = Extremum::new(Extreme::Min);
+                            for value in filtered_docs.iter().filter_map(|doc| doc.get(idx)) {
+                                min.offer(value);
                             }
+                            min.to_integral_json()
                         } else {
                             JsonValue::Null
                         }
                     }
                     crate::mapper::AggregateType::Max => {
                         if let Some(idx) = field_index {
-                            let max: Option<f64> = filtered_docs
-                                .iter()
-                                .filter_map(|doc| doc.get(idx))
-                                .filter_map(|v| v.as_f64().or_else(|| v.as_i64().map(|i| i as f64)))
-                                .max_by(|a, b| {
-                                    a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
-                                });
-                            match max {
-                                Some(v) if v == v.floor() => JsonValue::Number((v as i64).into()),
-                                Some(v) => JsonValue::Number(
-                                    serde_json::Number::from_f64(v).unwrap_or_else(|| 0.into()),
-                                ),
-                                None => JsonValue::Null,
+                            let mut max = Extremum::new(Extreme::Max);
+                            for value in filtered_docs.iter().filter_map(|doc| doc.get(idx)) {
+                                max.offer(value);
                             }
+                            max.to_integral_json()
                         } else {
                             JsonValue::Null
                         }
@@ -449,18 +432,11 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             AggregateType::Min => {
                 if let Some(fname) = field_name {
                     if let Some(field_idx) = mapping.first_index_of_name(fname) {
-                        let min: Option<f64> = docs
-                            .iter()
-                            .filter_map(|doc| doc.get(field_idx))
-                            .filter_map(|v| v.as_f64().or_else(|| v.as_i64().map(|i| i as f64)))
-                            .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-                        match min {
-                            Some(v) if v == v.floor() => JsonValue::Number((v as i64).into()),
-                            Some(v) => JsonValue::Number(
-                                serde_json::Number::from_f64(v).unwrap_or_else(|| 0.into()),
-                            ),
-                            None => JsonValue::Null,
+                        let mut min = Extremum::new(Extreme::Min);
+                        for value in docs.iter().filter_map(|doc| doc.get(field_idx)) {
+                            min.offer(value);
                         }
+                        min.to_integral_json()
                     } else {
                         JsonValue::Null
                     }
@@ -471,18 +447,11 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             AggregateType::Max => {
                 if let Some(fname) = field_name {
                     if let Some(field_idx) = mapping.first_index_of_name(fname) {
-                        let max: Option<f64> = docs
-                            .iter()
-                            .filter_map(|doc| doc.get(field_idx))
-                            .filter_map(|v| v.as_f64().or_else(|| v.as_i64().map(|i| i as f64)))
-                            .max_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-                        match max {
-                            Some(v) if v == v.floor() => JsonValue::Number((v as i64).into()),
-                            Some(v) => JsonValue::Number(
-                                serde_json::Number::from_f64(v).unwrap_or_else(|| 0.into()),
-                            ),
-                            None => JsonValue::Null,
+                        let mut max = Extremum::new(Extreme::Max);
+                        for value in docs.iter().filter_map(|doc| doc.get(field_idx)) {
+                            max.offer(value);
                         }
+                        max.to_integral_json()
                     } else {
                         JsonValue::Null
                     }

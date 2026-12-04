@@ -299,6 +299,7 @@ mod simple {
     mod with_max_order;
     mod with_min;
     mod with_min_filter;
+    mod with_min_max_large_int;
     mod with_min_order;
     mod with_multiple_types;
     mod with_null_input;
