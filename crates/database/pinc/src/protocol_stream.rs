@@ -438,15 +438,18 @@ where
 {
     while chunk.len() < RECV_GATHER {
         let read = recv
-            .read_with(|bytes| {
-                chunk.extend_from_slice(bytes);
-                bytes.len()
-            })
+            .read_with(|bytes| append_gathered(chunk, bytes))
             .now_or_never();
         if !matches!(read, Some(Ok(Some(n))) if n > 0) {
             break;
         }
     }
+}
+
+fn append_gathered(chunk: &mut Vec<u8>, bytes: &[u8]) -> usize {
+    let take = bytes.len().min(RECV_GATHER - chunk.len());
+    chunk.extend_from_slice(&bytes[..take]);
+    take
 }
 
 fn stream_error(error: pinc::Error) -> Error {
@@ -463,6 +466,24 @@ mod tests {
 
     fn stopped(code: u64) -> pinc::Result<()> {
         Err(pinc::Error::new(pinc::ErrorKind::Stopped(code), "stopped"))
+    }
+
+    #[test]
+    fn a_gather_never_exceeds_its_cap_and_keeps_the_bytes_in_order() {
+        let bytes: Vec<u8> = (0..RECV_GATHER + 16 * 1024)
+            .map(|index| (index % 251) as u8)
+            .collect();
+        let mut offset = 0;
+        let mut gathered = Vec::new();
+        while offset < bytes.len() {
+            let mut chunk = Vec::new();
+            while chunk.len() < RECV_GATHER && offset < bytes.len() {
+                offset += append_gathered(&mut chunk, &bytes[offset..]);
+            }
+            assert!(chunk.len() <= RECV_GATHER);
+            gathered.extend_from_slice(&chunk);
+        }
+        assert_eq!(gathered, bytes);
     }
 
     #[test]
