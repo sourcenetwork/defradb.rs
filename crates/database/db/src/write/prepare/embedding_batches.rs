@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use query::error::{QueryError, Result};
-use query::prepared::PreparedInputRequest;
+use query::prepared::{PreparedInputMemo, PreparedInputRequest};
 use storage::corekv::Store;
 
 use crate::database::DB;
@@ -21,7 +21,18 @@ pub(super) async fn resolve_embeddings<S>(
 where
     S: Store + 'static,
 {
-    resolve_in_windows(db.remote_inputs().embeddings(), requests).await
+    resolve_in_windows(db.remote_inputs().embeddings(), None, requests).await
+}
+
+pub(super) async fn resolve_embeddings_with_memo<S>(
+    db: &DB<S>,
+    memo: &PreparedInputMemo,
+    requests: &[&PreparedInputRequest],
+) -> Result<Vec<Arc<[u8]>>>
+where
+    S: Store + 'static,
+{
+    resolve_in_windows(db.remote_inputs().embeddings(), Some(memo), requests).await
 }
 
 /// One service call per window, each with its own deadline counted from
@@ -30,25 +41,51 @@ where
 /// wave: no later window starts.
 async fn resolve_in_windows(
     service: &inputs::Service<Embeddings>,
+    memo: Option<&PreparedInputMemo>,
     requests: &[&PreparedInputRequest],
 ) -> Result<Vec<Arc<[u8]>>> {
     let mut answers = Vec::with_capacity(requests.len());
     for window in requests.chunks(WINDOW) {
-        let keys = window
-            .iter()
-            .map(|request| {
-                EmbeddingInput::decode(request.exact_request())
-                    .map(Embedding::new)
-                    .map_err(|error| QueryError::execution(format!("embedding error: {error}")))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        for vector in service.get_many(keys).await {
-            let vector = vector
+        let mut window_answers = vec![None; window.len()];
+        let mut keys = Vec::new();
+        let mut missing = Vec::new();
+        for (index, request) in window.iter().enumerate() {
+            if let Some(answer) = memo.and_then(|memo| memo.get(request)) {
+                window_answers[index] = Some(answer);
+                continue;
+            }
+            let input = EmbeddingInput::decode(request.exact_request())
                 .map_err(|error| QueryError::execution(format!("embedding error: {error}")))?;
-            let answer = serde_json::to_vec(&*vector)
-                .map_err(|error| QueryError::execution(error.to_string()))?;
-            answers.push(Arc::from(answer));
+            keys.push(Embedding::new(input));
+            missing.push((index, *request));
         }
+
+        let mut first_error = None;
+        for ((index, request), vector) in missing.into_iter().zip(service.get_many(keys).await) {
+            match vector {
+                Ok(vector) => {
+                    let answer = serde_json::to_vec(&*vector)
+                        .map(Arc::<[u8]>::from)
+                        .map_err(|error| QueryError::execution(error.to_string()))?;
+                    let answer = match memo {
+                        Some(memo) => memo.insert(request.clone(), answer),
+                        None => answer,
+                    };
+                    window_answers[index] = Some(answer);
+                }
+                Err(error) => {
+                    first_error.get_or_insert_with(|| {
+                        QueryError::execution(format!("embedding error: {error}"))
+                    });
+                }
+            }
+        }
+        if let Some(error) = first_error {
+            return Err(error);
+        }
+        answers.extend(window_answers.into_iter().map(|answer| {
+            answer.expect("every non-failed embedding window has one answer per request")
+        }));
     }
     Ok(answers)
 }

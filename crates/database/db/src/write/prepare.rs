@@ -9,7 +9,7 @@ use defra_core::encryption::EncryptionConfig;
 
 mod embedding_batches;
 
-use embedding_batches::resolve_embeddings;
+use embedding_batches::{resolve_embeddings, resolve_embeddings_with_memo};
 
 #[derive(serde::Deserialize)]
 struct PreparedProjectionStage(
@@ -543,7 +543,7 @@ where
         memo.insert_projection_authority(request, Arc::new(authority));
         answers[index] = Some(Arc::from(b"true".as_slice()));
     }
-    let ordinary_answers = resolve_inputs(db, context, ordinary).await?;
+    let ordinary_answers = resolve_inputs_with_memo(db, context, Some(memo), ordinary).await?;
     for (index, answer) in ordinary_indices.into_iter().zip(ordinary_answers) {
         answers[index] = Some(answer);
     }
@@ -563,6 +563,18 @@ where
 pub(crate) async fn resolve_inputs<S>(
     db: &DB<S>,
     context: &defra_core::RequestContext,
+    requests: Vec<query::prepared::PreparedInputRequest>,
+) -> query::error::Result<Vec<Arc<[u8]>>>
+where
+    S: Store + 'static,
+{
+    resolve_inputs_with_memo(db, context, None, requests).await
+}
+
+async fn resolve_inputs_with_memo<S>(
+    db: &DB<S>,
+    context: &defra_core::RequestContext,
+    memo: Option<&query::prepared::PreparedInputMemo>,
     requests: Vec<query::prepared::PreparedInputRequest>,
 ) -> query::error::Result<Vec<Arc<[u8]>>>
 where
@@ -592,9 +604,15 @@ where
         indices.iter().map(|index| &requests[*index]).collect()
     };
     let (signature_requests, embedding_requests) = (picked(&signatures), picked(&embeddings));
+    let embedded = async {
+        match memo {
+            Some(memo) => resolve_embeddings_with_memo(db, memo, &embedding_requests).await,
+            None => resolve_embeddings(db, &embedding_requests).await,
+        }
+    };
     let (signed, embedded, fetched) = futures::future::try_join3(
         resolve_signatures(db, context, &signature_requests),
-        resolve_embeddings(db, &embedding_requests),
+        embedded,
         futures::future::try_join_all(
             others
                 .iter()
