@@ -74,8 +74,39 @@ pub fn document() -> Value {
     }
     doc["paths"] = paths;
     doc["openapi"] = json!(OPENAPI_VERSION);
+    describe_bearer_scheme(&mut doc);
     add_missing_tags(&mut doc);
     doc
+}
+
+/// Go's bearer scheme says authentication is optional unless DAC or NAC is
+/// on, which reads as "never needed" beside operations that always reject a
+/// caller: the client-sign, ACP and anonymous-rejecting handlers. The
+/// per-operation `security` carries that distinction; the scheme's own words
+/// say where to look for it, since an operation's declaration overrides the
+/// document's.
+fn describe_bearer_scheme(doc: &mut Value) {
+    let Some(scheme) = doc
+        .get_mut("components")
+        .and_then(|components| components.get_mut("securitySchemes"))
+        .and_then(|schemes| schemes.get_mut("bearerToken"))
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    let Some(description) = scheme
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    else {
+        return;
+    };
+    scheme["description"] = json!(format!(
+        "{description}\n\nAn operation that always rejects an unidentified caller \
+         declares `security: [{{bearerToken: []}}]` and needs a token even with both off; \
+         one that answers without a caller declares `security: [{{}}, {{bearerToken: []}}]`, \
+         leaving the token optional. An operation's `security` overrides this scheme's default."
+    ));
 }
 
 /// Render the document exactly as the checked-in artifact stores it.
@@ -507,7 +538,10 @@ mod tests {
     }
 
     /// The envelope and the mounts are Go's, so a client's error handling and
-    /// base URL are unchanged.
+    /// base URL are unchanged. The one exception is the bearer scheme's
+    /// description: Go's says authentication is optional, and this document
+    /// carries operations that always need a caller, so the scheme says where
+    /// that distinction lives.
     #[test]
     fn the_envelope_and_the_mounts_are_gos() {
         let pinned: Value = serde_json::from_str(OPENAPI_GO).expect("pinned");
@@ -515,11 +549,40 @@ mod tests {
         assert_eq!(document["openapi"], OPENAPI_VERSION);
         assert_eq!(document["info"], pinned["info"]);
         assert_eq!(document["servers"], pinned["servers"]);
-        assert_eq!(
-            document["components"]["securitySchemes"],
-            pinned["components"]["securitySchemes"]
-        );
+        let mut pinned_schemes = pinned["components"]["securitySchemes"].clone();
+        pinned_schemes["bearerToken"]["description"] =
+            document["components"]["securitySchemes"]["bearerToken"]["description"].clone();
+        assert_eq!(document["components"]["securitySchemes"], pinned_schemes);
         assert!(document["components"]["responses"]["error"].is_object());
+    }
+
+    /// The bearer scheme tells a reader that an operation's `security`
+    /// declares more than the scheme's default: the operations that always
+    /// reject an unidentified caller are named as such, and the ones that
+    /// answer without a token keep the optional shape.
+    #[test]
+    #[mantra_macros::req_test("defra.http.openapi")]
+    fn the_bearer_scheme_points_at_the_operations_that_need_a_caller() {
+        let document = document();
+        let description = document["components"]["securitySchemes"]["bearerToken"]["description"]
+            .as_str()
+            .expect("the bearer scheme describes itself");
+        assert!(
+            description.contains("always rejects an unidentified caller"),
+            "the scheme says which operations need a caller: {description}"
+        );
+        assert!(
+            description.contains("overrides this scheme's default"),
+            "the scheme says its default yields to an operation: {description}"
+        );
+        assert_eq!(
+            document["paths"]["/acp/document/is-owner"]["post"]["security"],
+            json!([{ "bearerToken": [] }])
+        );
+        assert_eq!(
+            document["paths"]["/events"]["get"]["security"],
+            json!([{}, { "bearerToken": [] }])
+        );
     }
 
     /// The edge's permission travels with a generated operation, which is what a

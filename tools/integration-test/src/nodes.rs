@@ -78,6 +78,9 @@ pub struct NodeSpec {
     /// The pinc addresses the node dials at start, its `bootstrap_peers`
     /// (`net.peers`): a Rust node under every client.
     pub bootstrap_peers: Vec<String>,
+    /// The most target documents one general join may index, in place of the
+    /// default.
+    pub max_join_rows: Option<usize>,
     /// The node's own identity, Go's `NodeIdentity(seed)`; the node signs as it.
     pub node_identity: Option<u64>,
     /// The node takes `node_identity` from the process's signing registry,
@@ -144,6 +147,7 @@ impl NodeSpec {
         self.admission.is_some()
             || self.replay_pacing.is_some()
             || self.go_config
+            || self.max_join_rows.is_some()
             || self.go_datastore
             || self.refused_reads.is_some()
             || self.accept_truncate.is_some()
@@ -506,6 +510,12 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
     }
     if let Some(timeout) = spec.query_timeout {
         builder = builder.with_query_timeout(timeout);
+    }
+    if let Some(rows) = spec.max_join_rows {
+        builder = builder.with_query_limits(query::QueryLimits {
+            max_join_rows: rows,
+            ..query::QueryLimits::default()
+        });
     }
     if let Some(gate) = &spec.action_gate {
         builder = builder.with_action_start_gate(gate.clone());

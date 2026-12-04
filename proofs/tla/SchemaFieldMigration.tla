@@ -9,11 +9,17 @@
 \* The model checks that a field change never lands in place, never becomes
 \* visible to documents without the lens gate, and never changes a kind or a
 \* name through an empty lens.
+\* The same gate guards the lens a later migration registration would store
+\* over such an edge: a registration that replaces a rename's or kind change's
+\* converting lens with an empty one is refused, so the stored value keeps
+\* moving. That rule is the same `RequireConvertingLens` and
+\* `RequireMovingLens`, applied to the replacing lens.
 \* Rust: crates/foundation/schema/src/definition_validation/field_mutation.rs
 \* (ExistingFieldMutation::requires_lens, changes_kind, renames, unsupported),
 \* crates/foundation/schema/src/definition_validation/update_validators.rs
-\* (validate_field_not_mutated) and crates/database/db/src/definition/patch/store.rs
-\* (DB::store_new_version).
+\* (validate_field_not_mutated), crates/database/db/src/definition/patch/store.rs
+\* (DB::store_new_version) and crates/database/db/src/definition/migration/set.rs
+\* (DB::stage_migration).
 EXTENDS Naturals
 
 \* `RequireLens` is the lens gate; `CreateVersion` is the new-version gate;

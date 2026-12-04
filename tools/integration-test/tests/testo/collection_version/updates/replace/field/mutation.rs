@@ -632,3 +632,84 @@ fn collection_version_update_making_list_elements_non_nillable_is_refused() {
     }
     .execute();
 }
+
+/// A rename's edge lens is what moves the stored value. Registering an empty
+/// lens over that edge afterwards would replace it, so that registration is
+/// refused as the rename itself would be.
+#[test]
+#[mantra_macros::req_test("defra.collection_version.patch.field_migration")]
+fn collection_version_update_rename_with_an_empty_lens_registered_later_is_refused() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        actions: vec![
+            AddCollection {
+                sdl: r#"type Users { name: String }"#.into(),
+                ..Default::default()
+            }
+            .into(),
+            GetCollections {
+                filtered: true,
+                common: Common {
+                    capture: captures([("version1", "/collections/0/VersionID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({ "name": "John" })),
+                ..Default::default()
+            }
+            .into(),
+            PatchCollection {
+                patch: r#"
+                    [
+                        { "op": "replace", "path": "/Users/Fields/name/Name", "value": "fullName" }
+                    ]
+                "#
+                .into(),
+                lens: Some(Lens {
+                    lenses: Some(vec![LensModule {
+                        arguments: json!({ "src": "name", "dst": "fullName" }),
+                        path: "bin/lenses/copy.wasm".into(),
+                    }]),
+                }),
+                ..Default::default()
+            }
+            .into(),
+            GetCollections {
+                filtered: true,
+                common: Common {
+                    capture: captures([("version2", "/collections/0/VersionID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            ConfigureMigration {
+                source_version_id: Text::reference("version1"),
+                destination_version_id: Text::reference("version2"),
+                lens: Lens {
+                    lenses: Some(vec![]),
+                },
+                expected_error: Some(
+                    "renaming an existing field requires a lens that moves its values to the new \
+                     name; this lens is empty. Field: fullName"
+                        .into(),
+                ),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "query { Users { fullName } }".into(),
+                expected_data: json!({ "Users": [{ "fullName": "John" }] }),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}

@@ -11,10 +11,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Schema-evolution operations in the core",
         name: "INV_NoInPlace / INV_NoUnmigratedChange / INV_KindConverted / INV_RenameMoved / INV_RefusalStable",
         axis: Tla,
-        anchor: "crates/foundation/schema/src/definition_validation/field_mutation.rs existing_field_mutations, ExistingFieldMutation::changes_kind, ExistingFieldMutation::renames; crates/foundation/schema/src/definition_validation/update_validators.rs validate_field_not_mutated; crates/database/db/src/definition/patch/store.rs DB::store_new_version",
+        anchor: "crates/foundation/schema/src/definition_validation/field_mutation.rs existing_field_mutations, ExistingFieldMutation::changes_kind, ExistingFieldMutation::renames; crates/foundation/schema/src/definition_validation/update_validators.rs validate_field_not_mutated; crates/database/db/src/definition/patch/store.rs DB::store_new_version; crates/database/db/src/definition/migration/set.rs DB::stage_migration",
         model_ref: "MC_SchemaFieldMigration_{Green,Red_NoLens,Red_NoVersion,Red_EmptyLensKind,Red_EmptyLensRename,Red_AddedRoute}.cfg",
         tiers: &[Contract],
-        bound_by: "tools/integration-test/tests/testo/collection_version/updates/replace/field/mutation.rs collection_version_update_rename_field_with_lens, collection_version_update_crdt_with_an_empty_lens, collection_version_update_kind_with_an_empty_lens_is_refused, collection_version_update_kind_with_a_preregistered_empty_lens_is_refused, collection_version_update_rename_with_an_empty_lens_is_refused, collection_version_update_making_a_field_non_nillable_is_refused, collection_version_update_existing_field_change_requires_lens; tools/integration-test/tests/testo/net/sync/collection_version/field_mutation.rs a_synced_renamed_field_replaces_the_old_field_definition",
+        bound_by: "tools/integration-test/tests/testo/collection_version/updates/replace/field/mutation.rs collection_version_update_rename_field_with_lens, collection_version_update_crdt_with_an_empty_lens, collection_version_update_kind_with_an_empty_lens_is_refused, collection_version_update_kind_with_a_preregistered_empty_lens_is_refused, collection_version_update_rename_with_an_empty_lens_is_refused, collection_version_update_rename_with_an_empty_lens_registered_later_is_refused, collection_version_update_making_a_field_non_nillable_is_refused, collection_version_update_existing_field_change_requires_lens; tools/integration-test/tests/testo/net/sync/collection_version/field_mutation.rs a_synced_renamed_field_replaces_the_old_field_definition",
     },
     Property {
         // The functional classifier keeps the supported set to name, kind and
@@ -314,5 +314,17 @@ pub(super) const PROPERTIES: &[Property] = &[
         model_ref: "ReindexFailureListing (lake build)",
         tiers: &[Boundary],
         bound_by: "tools/integration-test/tests/testo/collection_version/migrations/query/with_unique_index.rs migration_giving_two_documents_one_unique_value_fails_the_index",
+    },
+    Property {
+        // A changed field's block may omit its name, kind or CRDT type; an
+        // omitted member keeps what the field it replaces holds, so a partial
+        // block from a peer never renames a field or resets its CRDT type.
+        family: "Schema-evolution operations in the core",
+        name: "FieldDefinitionOverlay.overlay_keeps_absent / overlay_states_present / initial_default / oldOverlay_renames",
+        axis: Lean,
+        anchor: "crates/database/db/src/merge/merge_handler/definition.rs DbMergeHandler::field_definition_to_description, DbMergeHandler::process_collection_definition_delta; crates/foundation/defra-core/src/block_delta.rs FieldDefinitionDeltaPayload",
+        model_ref: "FieldDefinitionOverlay (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/merge/field_definition_overlay.rs a_partial_field_block_keeps_the_name_and_crdt_the_field_holds",
     },
 ];
