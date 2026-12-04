@@ -477,12 +477,13 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
         DbError::CollectionNotFound(_)
         | DbError::CollectionVersionNotFound(_)
         | DbError::DocumentNotFound(_)
+        | DbError::EncryptedIndexMissing(_)
         | DbError::TransactionNotFound(_) => HttpError::NotFound(message),
         DbError::Storage(source) if source.is_not_found() => HttpError::NotFound(message),
         error if error.is_storage_full() => HttpError::StorageFull(message),
-        DbError::CollectionAlreadyExists(_) | DbError::IndexDefinitionExists(_) => {
-            HttpError::Conflict(message)
-        }
+        DbError::CollectionAlreadyExists(_)
+        | DbError::IndexDefinitionExists(_)
+        | DbError::EncryptedIndexExists(_) => HttpError::Conflict(message),
         DbError::Storage(source) if source.is_txn_conflict() => HttpError::TransactionConflict,
         error if error.is_unique_constraint_violation() => HttpError::UniqueViolation(message),
         DbError::InvalidPatch(_)
@@ -600,7 +601,9 @@ impl From<DbError> for HttpError {
             | DbError::Block(_)
             | DbError::DocAcp(_)
             | DbError::DocumentAcp(_)
-            | DbError::EncryptedIndex(_)) => Self::Database(std::sync::Arc::new(source)),
+            | DbError::EncryptedIndex(_)
+            | DbError::EncryptedIndexExists(_)
+            | DbError::EncryptedIndexMissing(_)) => Self::Database(std::sync::Arc::new(source)),
             source => http_status_from_db_error(&source),
         }
     }
@@ -1116,6 +1119,16 @@ mod storage_failure_tests {
                 ))),
                 StatusCode::NOT_FOUND,
                 "collection not found. Name: User",
+            ),
+            (
+                DbError::EncryptedIndexExists("age".into()),
+                StatusCode::CONFLICT,
+                "encrypted index already exists on this field. Field: age",
+            ),
+            (
+                DbError::EncryptedIndexMissing("age".into()),
+                StatusCode::NOT_FOUND,
+                "encrypted index does not exist on this field. Field: age",
             ),
         ];
         for (source, expected_status, expected_message) in cases {
