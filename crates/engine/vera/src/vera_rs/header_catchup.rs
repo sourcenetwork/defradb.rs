@@ -40,17 +40,28 @@ impl AcpTransport for NetworkHeaders {
     fn subscribe_headers(&self) -> BoxFuture<'_, Result<HeaderStream, TransportError>> {
         async move {
             let queued = self.inner.subscribe_headers().await?;
-            let head = self
+            let head = match self
                 .edge
                 .timeout(self.timeout, finalized(self.inner.as_ref()))
                 .await
-                .unwrap_or_else(|_| {
+            {
+                Ok(head) => head,
+                Err(edge::EdgeError::Deadline(_)) => {
                     debug!(
                         timeout = ?self.timeout,
                         "Vera finalized-head catch-up timed out; keeping the queued stream"
                     );
                     None
-                });
+                }
+                Err(edge::EdgeError::Closed) => {
+                    debug!("Vera finalized-head catch-up stopped with the runtime");
+                    None
+                }
+                Err(error) => {
+                    debug!(%error, "Vera finalized-head catch-up failed");
+                    None
+                }
+            };
             Ok(prepend_head(head, queued))
         }
         .boxed()
