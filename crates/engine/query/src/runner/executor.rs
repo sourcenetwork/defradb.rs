@@ -79,6 +79,9 @@ pub(super) fn permission_for_operation(parsed: &ParsedOperation) -> NodePermissi
         ParsedOperation::Query { .. } => NodePermission::DocumentRead,
         ParsedOperation::Subscription { .. } => NodePermission::DocumentRead,
         ParsedOperation::Introspection { .. } => NodePermission::DocumentRead,
+        ParsedOperation::Export(plan) if plan.deletes_documents() => NodePermission::DocumentDelete,
+        ParsedOperation::Export(plan) if plan.is_mutation() => NodePermission::DocumentUpdate,
+        ParsedOperation::Export(_) => NodePermission::DocumentRead,
         ParsedOperation::Mutation { mutations, .. } => {
             if mutations
                 .iter()
@@ -628,7 +631,9 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             Err(error) => return QueryResponse::error(QueryResponseError::from_query_error(error)),
         };
 
-        if matches!(&parsed, ParsedOperation::Query { .. }) {
+        let read = matches!(&parsed, ParsedOperation::Query { .. })
+            || matches!(&parsed, ParsedOperation::Export(plan) if !plan.is_mutation());
+        if read {
             // A standalone query reads a snapshot of its own on a worker,
             // which nothing registers. Its first run takes a copy of this
             // parse; a registry that runs none leaves the query to the path
@@ -676,7 +681,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         }
 
         // Resolve effective identity: request identity takes precedence over default
-        let identity = self.resolve_identity(request.identity);
+        let identity = self.resolve_identity(request.identity.clone());
         // What this request writes is created by its caller.
         let runner = self.for_caller(identity.as_ref());
 
@@ -686,6 +691,27 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         // Pass identity and variables through for ACP permission checks and variable substitution
         let execution = Box::pin(async {
             match parsed {
+                ParsedOperation::Export(plan) if plan.is_mutation() => {
+                    let prepared = prepared.as_deref().ok_or_else(|| {
+                        crate::error::QueryError::execution(
+                            "@export mutation has no request preparation capsule",
+                        )
+                    })?;
+                    runner
+                        .execute_export_batch(plan, request.clone(), identity, prepared)
+                        .await
+                }
+                ParsedOperation::Export(plan) => {
+                    runner
+                        .execute_export_query(
+                            plan,
+                            &request,
+                            runner.fetcher.as_ref(),
+                            identity,
+                            &mut warnings,
+                        )
+                        .await
+                }
                 ParsedOperation::Query {
                     mut selects,
                     explain,

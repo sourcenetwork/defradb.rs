@@ -101,7 +101,14 @@ fn a_provider_failure_in_a_transaction_is_not_an_invalid_request() {
         let runner = QueryRunner::new(MockFetcher::new(), Vec::new());
         let mut turn = SharedTurn(Arc::new(FailingTxn));
         match runner
-            .run_turn(&mut turn, request(), PreparedInputMemo::default(), None)
+            .run_turn_with_delegation(
+                &mut turn,
+                request(),
+                PreparedInputMemo::default(),
+                None,
+                None,
+                None,
+            )
             .await
         {
             Turned::Done(response) => backend_error(&response),

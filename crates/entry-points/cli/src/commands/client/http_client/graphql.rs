@@ -83,7 +83,24 @@ impl HttpClient {
 fn is_write(query: &str) -> bool {
     match parse_request(query) {
         Ok(ParsedOperation::Mutation { .. }) => true,
+        Ok(ParsedOperation::Export(plan)) => plan.is_mutation(),
         Ok(_) => false,
         Err(_) => query.trim_start().starts_with("mutation"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn an_export_mutation_is_a_write() {
+        assert!(super::is_write(
+            r#"mutation { add_Book(input: {title: "A"}) { _docID } }"#
+        ));
+        assert!(super::is_write(
+            r#"mutation { add_Book(input: {title: "A"}) { _docID @export(as: "id") } }"#
+        ));
+        assert!(!super::is_write(
+            r#"query { Book { title @export(as: "t") } }"#
+        ));
     }
 }

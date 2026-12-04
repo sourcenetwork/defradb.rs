@@ -67,21 +67,20 @@ pub(crate) fn check_encrypted_fields(state: &AppState, query: &str) -> Result<()
         Ok(p) => p,
         Err(_) => return Ok(()),
     };
-    let encrypted_select = match &parsed {
-        ParsedOperation::Query { selects, .. } => selects.iter().find(|s| s.is_encrypted),
-        ParsedOperation::Subscription { select, .. } => {
-            if select.is_encrypted {
-                Some(select.as_ref())
-            } else {
-                None
-            }
-        }
+    let encrypted_collection = match &parsed {
+        ParsedOperation::Query { selects, .. } => selects
+            .iter()
+            .find(|s| s.is_encrypted)
+            .map(|select| select.collection_name.as_str()),
+        ParsedOperation::Subscription { select, .. } => select
+            .is_encrypted
+            .then_some(select.collection_name.as_str()),
+        ParsedOperation::Export(plan) => plan.encrypted_collection(),
         _ => None,
     };
-    if let Some(select) = encrypted_select {
+    if let Some(collection) = encrypted_collection {
         return Err(HttpError::BadRequest(format!(
-            "Cannot query field \"encrypted_{}\" on type \"Query\".",
-            select.collection_name
+            "Cannot query field \"encrypted_{collection}\" on type \"Query\"."
         )));
     }
     Ok(())
@@ -140,6 +139,12 @@ fn graphql_operation(
     limits: QueryLimits,
 ) -> (NodePermission, bool) {
     match parse_request_with_limits(query, None, operation_name, limits) {
+        Ok(ParsedOperation::Export(plan)) if plan.deletes_documents() => {
+            (NodePermission::DocumentDelete, true)
+        }
+        Ok(ParsedOperation::Export(plan)) if plan.is_mutation() => {
+            (NodePermission::DocumentUpdate, true)
+        }
         Ok(ParsedOperation::Mutation { mutations, .. }) => {
             if mutations
                 .iter()
@@ -684,6 +689,27 @@ mod tests {
                 assert!(message.contains("Cannot query field \"encrypted_User\""));
             }
             other => panic!("expected encrypted field validation error, got {other:?}"),
+        }
+    }
+
+    /// A node without P2P refuses an `@export` block that reads an
+    /// `encrypted_` root here, with a bad request, also when a fragment
+    /// reaches the root.
+    #[test]
+    fn an_export_block_reading_an_encrypted_root_is_a_bad_request() {
+        let state = state_with_limits(QueryLimits::default());
+        for query in [
+            r#"query { encrypted_Book { docIDs @export(as: "ids") } }"#,
+            r#"query { ... on Query { encrypted_Book { docIDs @export(as: "ids") } } }"#,
+            r#"query { ...Read } fragment Read on Query { encrypted_Book { docIDs @export(as: "ids") } }"#,
+        ] {
+            match check_encrypted_fields(&state, query) {
+                Err(HttpError::BadRequest(message)) => assert_eq!(
+                    message, "Cannot query field \"encrypted_Book\" on type \"Query\".",
+                    "{query}"
+                ),
+                other => panic!("expected a bad request for {query}, got {other:?}"),
+            }
         }
     }
 

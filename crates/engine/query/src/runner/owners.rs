@@ -372,7 +372,7 @@ where
                 _ => None,
             };
             let response = match runner
-                .run_turn_with_delegation(turn, request, inputs.clone(), None, delegation)
+                .run_turn_with_delegation(turn, request, inputs.clone(), None, delegation, None)
                 .await
             {
                 Turned::Done(response) => response,

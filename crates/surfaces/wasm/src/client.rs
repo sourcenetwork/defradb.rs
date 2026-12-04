@@ -498,33 +498,32 @@ impl DefraClient {
             .ok_or_else(|| QueryError::execution("client is not initialized"))?;
         let operation =
             parse_request_with_limits(request, variables, None, QueryLimits::default())?;
-        match operation {
-            ParsedOperation::Mutation { .. } => {
-                // Local writes are signed with the client's key; blocks
-                // arriving from peers never are.
-                let context = defra_core::RequestContext::default()
-                    .with_signing(self.identity.as_ref().map(ClientIdentity::signing_config));
-                runner
-                    .for_request(context)
-                    .execute_mutation_with_identity_and_vars(request, self.caller(), variables)
-                    .await
+        let write = matches!(&operation, ParsedOperation::Mutation { .. })
+            || matches!(&operation, ParsedOperation::Export(plan) if plan.is_mutation());
+        if write {
+            // Local writes are signed with the client's key; blocks
+            // arriving from peers never are.
+            let context = defra_core::RequestContext::default()
+                .with_signing(self.identity.as_ref().map(ClientIdentity::signing_config));
+            runner
+                .for_request(context)
+                .execute_mutation_with_identity_and_vars(request, self.caller(), variables)
+                .await
+        } else {
+            let mut request = QueryRequest::new(request).with_identity(self.caller());
+            request.variables = variables.map(|variables| {
+                serde_json::Value::Object(
+                    variables
+                        .iter()
+                        .map(|(name, value)| (name.clone(), value.clone()))
+                        .collect(),
+                )
+            });
+            let response = runner.execute(request).await;
+            if let Some(error) = response.errors.into_iter().next() {
+                return Err(QueryError::execution(error.message));
             }
-            _ => {
-                let mut request = QueryRequest::new(request).with_identity(self.caller());
-                request.variables = variables.map(|variables| {
-                    serde_json::Value::Object(
-                        variables
-                            .iter()
-                            .map(|(name, value)| (name.clone(), value.clone()))
-                            .collect(),
-                    )
-                });
-                let response = runner.execute(request).await;
-                if let Some(error) = response.errors.into_iter().next() {
-                    return Err(QueryError::execution(error.message));
-                }
-                Ok(response.data.unwrap_or(serde_json::Value::Null))
-            }
+            Ok(response.data.unwrap_or(serde_json::Value::Null))
         }
     }
 
