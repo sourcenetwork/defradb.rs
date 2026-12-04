@@ -680,6 +680,23 @@ impl<S: Store> DB<S> {
         self.document_acp.get()
     }
 
+    /// Whether a document `context` creates in a collection of `schema`
+    /// states in its first block that it has no owner: the collection is
+    /// under a policy, the node is in Vera mode, the request names nobody
+    /// who would own the document, and the block is signed. The node's peers
+    /// then take the document as public instead of waiting for a
+    /// registration that never comes (`acp::unowned`).
+    pub(crate) fn states_no_owner(
+        &self,
+        schema: &schema::CollectionVersion,
+        context: &defra_core::RequestContext,
+    ) -> bool {
+        schema.policy.is_some()
+            && context.creator().is_none()
+            && context.signing().is_some()
+            && self.document_acp().is_some_and(|acp| acp.vera_mode())
+    }
+
     /// Install the KMS service. First call wins (OnceCell); subsequent calls
     /// are silently discarded. Called once at node startup.
     /// True when no process-local action claim is held.

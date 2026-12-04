@@ -272,6 +272,24 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                 ));
             }
 
+            if self.composite_merge_hook().is_some_and(|hook| {
+                crate::merge::unsigned::refuses_unsigned(
+                    hook.refuses_unsigned(collection.schema()),
+                    collection.schema(),
+                    block,
+                )
+            }) {
+                tracing::warn!(
+                    %cid,
+                    %doc_id,
+                    collection = %collection.name(),
+                    "Refusing an unsigned document of a collection under a policy"
+                );
+                return Ok(CompositeMergePreparation::Complete(MergeOutcome::rejected(
+                    MergeOutcome::UNSIGNED_UNDER_POLICY,
+                )));
+            }
+
             if let Some(reason) = self
                 .db
                 .replicated_downsample_source_skip_reason(collection.schema())?
@@ -298,14 +316,20 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                 .await?
             {
                 Judgement::Ungoverned => {
+                    // The genesis that states its document has no owner.
+                    // Its signature, which covers the statement, is verified
+                    // before the statement is recorded
+                    // (`persist_merged_document`): a block it was added to
+                    // or removed from is admitted here and fails there.
+                    let no_owner = collection.schema().policy.is_some() && block.states_no_owner();
                     replica_step = self
-                        .plan_replica_frame(cid, block, doc_id, collection.schema())
+                        .plan_replica_frame(cid, block, doc_id, collection.schema(), no_owner)
                         .await?;
                     let gated =
                         matches!(replica_step, ReplicaStep::Gate | ReplicaStep::Adopt { .. });
                     if let Some(hook) = self.composite_merge_hook().filter(|_| gated) {
                         if let Some(outcome) = hook
-                            .on_protected_composite(doc_id, collection.schema(), metadata)
+                            .on_protected_composite(doc_id, collection.schema(), metadata, no_owner)
                             .await?
                         {
                             return Ok(CompositeMergePreparation::Complete(outcome));

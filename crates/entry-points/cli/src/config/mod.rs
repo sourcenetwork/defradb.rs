@@ -10,6 +10,7 @@ mod go_layout;
 mod removed_keys;
 mod secret_file;
 mod sections;
+mod signing;
 mod types;
 mod workers;
 

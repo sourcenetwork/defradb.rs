@@ -30,7 +30,7 @@ use defra_node::{
 use vera_client::term::approve_term;
 
 use super::{
-    chain_reads, create_user, created, now, reads_doc, users, ACCOUNT_KEY, POLICY, STRANGER,
+    ACCOUNT_KEY, POLICY, STRANGER, chain_reads, create_user, created, now, reads_doc, users,
 };
 
 /// How long a switch, a catch-up or a settlement may take before the test fails.
@@ -227,6 +227,84 @@ async fn owed(node: &Node, actor: &identity::Did) -> Vec<acp::OwedEntry> {
         .owed_acp(actor.as_str())
         .await
         .expect("what is owed")
+}
+
+struct ActiveTermRelay(Arc<Node>);
+
+impl defra_node::vera_embedded::SubmissionForwarder for ActiveTermRelay {
+    fn forward(&self, wire: String) -> defra_node::vera_embedded::SubmissionForwardFuture<'_> {
+        Box::pin(async move {
+            vera(&self.0)
+                .submit_forwarded(0, wire, Duration::from_secs(5))
+                .await
+        })
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.vera_embedded_backup_forwarding")]
+fn a_backup_settles_a_forwarded_registration_without_taking_over() {
+    workers::block_on(async {
+        let active_dir = tempfile::tempdir().unwrap();
+        let backup_dir = tempfile::tempdir().unwrap();
+        let [active, backup] = pair();
+        let deployment = listing(&[&active.key, &backup.key])
+            .deal(active.listen)
+            .unwrap();
+        let active_node = Arc::new(
+            device(
+                active_dir.path(),
+                42,
+                active.listen,
+                EmbeddedVeraDevice::Active {
+                    deployment: Box::new(deployment.clone()),
+                    switching: active.switching(),
+                },
+            )
+            .await,
+        );
+        let backup_node = device(
+            backup_dir.path(),
+            43,
+            backup.listen,
+            EmbeddedVeraDevice::Backup {
+                record: deployment.record().to_vec(),
+                active: active.listen,
+                switching: backup.switching(),
+            },
+        )
+        .await;
+        assert!(
+            vera(&backup_node)
+                .set_submission_forwarder(Arc::new(ActiveTermRelay(active_node.clone())))
+        );
+        let author = owner(&backup_node);
+        let policy = active_node
+            .vera_acp()
+            .unwrap()
+            .add_policy(owner(&active_node).as_str(), POLICY, None)
+            .await
+            .unwrap();
+        eventually("the backup verifies the policy", || async {
+            backup_node.add_collection(&users(&policy)).await.is_ok()
+        })
+        .await;
+        let doc = created(
+            backup_node
+                .execute_request(create_user("forwarded", &author))
+                .await,
+        );
+        eventually(
+            "the backup observes the forwarded registration receipt",
+            || async { owed(&backup_node, &author).await.is_empty() },
+        )
+        .await;
+        assert!(reads_doc(&active_node, &author, &policy, &doc).await);
+        assert!(!vera(&backup_node).is_active().await);
+        backup_node.shutdown().await.unwrap();
+        active_node.shutdown().await.unwrap();
+    })
+    .expect("run embedded forwarding test");
 }
 
 #[test]

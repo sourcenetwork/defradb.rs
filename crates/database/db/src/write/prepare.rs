@@ -805,6 +805,7 @@ impl<S: Store + 'static> crate::AutoCommitMutator<S> {
         };
         if modified_fields.is_none() {
             if let Some(signing_config) = signing_config {
+                let no_owner = self.db.states_no_owner(collection.schema(), context);
                 let blocks = if signing_config.remote_signer.is_some() {
                     let inputs = query::prepared::PreparedInputMemo::default();
                     loop {
@@ -816,6 +817,7 @@ impl<S: Store + 'static> crate::AutoCommitMutator<S> {
                             context.encryption(),
                             Some(signing_config),
                             Some(&inputs),
+                            no_owner,
                         ) {
                             Ok(blocks) => break blocks,
                             Err(crate::block::builder::BuildError::NeedsInput(request)) => {
@@ -832,13 +834,15 @@ impl<S: Store + 'static> crate::AutoCommitMutator<S> {
                         }
                     }
                 } else {
-                    crate::block::builder::compute_document_blocks(
+                    crate::block::builder::compute_document_blocks_with_inputs(
                         collection.crdts(),
                         &doc,
                         collection.schema(),
                         identity,
                         context.encryption(),
                         Some(signing_config),
+                        None,
+                        no_owner,
                     )
                     .map_err(|error| {
                         query::error::QueryError::execution(format!(

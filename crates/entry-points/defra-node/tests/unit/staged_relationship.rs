@@ -94,6 +94,10 @@ pub(super) struct Remote {
     pub(super) lose_transfer_answer: AtomicBool,
     /// Transfers that took effect.
     pub(super) transfers: std::sync::atomic::AtomicU32,
+    /// The provider tells an object it never registered from a closed one,
+    /// as vera.rs does, so a document whose signed first block states it
+    /// has no owner is public.
+    pub(super) tells_absence: AtomicBool,
 }
 
 /// The words a delegation bound to one request names `command` by.
@@ -160,6 +164,7 @@ impl Remote {
             refuse_transfers: AtomicBool::new(false),
             lose_transfer_answer: AtomicBool::new(false),
             transfers: std::sync::atomic::AtomicU32::new(0),
+            tells_absence: AtomicBool::new(false),
         })
     }
 
@@ -280,6 +285,10 @@ impl Remote {
 impl VeraProvider for Remote {
     fn authorized_account(&self) -> String {
         "stub".into()
+    }
+
+    fn unregistered_documents_are_public(&self) -> bool {
+        self.tells_absence.load(Ordering::SeqCst)
     }
 
     async fn create_bearer_token(&self, did: &str) -> Result<String, ProviderError> {

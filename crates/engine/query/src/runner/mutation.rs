@@ -198,6 +198,11 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R
         fetcher_override: Option<Arc<dyn crate::fetcher::DocFetcher>>,
         prepared: Option<&crate::prepared::PreparedMutations>,
     ) -> Result<JsonValue> {
+        // A node in Vera mode signs every block it writes, so a write that
+        // asks for none is refused before it changes anything.
+        if self.context().signing_override() == Some(false) && self.acp.vera_mode() {
+            return Err(defra_core::signing_mode::UnsignedWriteInVeraMode.into());
+        }
         if mutations
             .iter()
             .any(|mutation| mutation.mutation_type == MutationType::Truncate)

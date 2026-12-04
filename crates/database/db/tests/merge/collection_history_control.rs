@@ -35,6 +35,7 @@ impl CompositeMergeHook for DriverFailure {
         _: &str,
         _: &CollectionVersion,
         _: &BlockMetadata<'_>,
+        _: bool,
     ) -> Result<Option<MergeOutcome>, MergeError> {
         Err(match self.kind {
             0 => MergeError::HistoryRequired,

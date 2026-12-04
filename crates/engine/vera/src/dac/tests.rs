@@ -18,6 +18,7 @@ struct MockProvider {
     archive_on_document_delete: bool,
     archive_error: bool,
     registered: bool,
+    registration: Option<ObjectRegistration>,
     owner_error: bool,
     decisions: SegQueue<bool>,
     created_decision: AtomOption<String>,
@@ -44,6 +45,7 @@ impl MockProvider {
             archive_on_document_delete: true,
             archive_error: false,
             registered: true,
+            registration: None,
             owner_error: false,
             decisions: queue,
             created_decision: AtomOption::none(),
@@ -222,6 +224,26 @@ impl VeraProvider for MockProvider {
             self.registered,
             "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK".to_string(),
         ))
+    }
+
+    async fn query_object_registration(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        object_id: &str,
+    ) -> std::result::Result<ObjectRegistration, ProviderError> {
+        if let Some(registration) = &self.registration {
+            self.owner_queries.fetch_add(1, Ordering::Relaxed);
+            return Ok(registration.clone());
+        }
+        let (registered, owner) = self
+            .query_object_owner(policy_id, resource, object_id)
+            .await?;
+        Ok(if registered {
+            ObjectRegistration::Live(owner)
+        } else {
+            ObjectRegistration::Absent
+        })
     }
 
     async fn verify_access(
@@ -611,13 +633,15 @@ async fn unregistered_read_rules_follow_provider_and_preserve_proof_errors() {
             .object_access("policy", "users", "doc")
             .await
             .unwrap();
-        assert_eq!(access.has_access, public);
-        assert!(!access.explicit);
-        assert_eq!(
-            check_doc_read_access(&checker, "policy", "users", "collection", false, "doc")
+        // Vera alone never opens an absent object. Where it tells absence
+        // from a closed object the registration is awaited, and no
+        // collection opens it; elsewhere the collection still may.
+        assert!(!access.has_access);
+        assert_eq!(access.explicit, public);
+        assert!(
+            !check_doc_read_access(&checker, "policy", "users", "collection", false, "doc")
                 .await
-                .unwrap(),
-            public
+                .unwrap()
         );
     }
     let mut provider = MockProvider::new(vec![]);
@@ -632,4 +656,185 @@ async fn unregistered_read_rules_follow_provider_and_preserve_proof_errors() {
             .await
             .is_err()
     );
+}
+
+/// Vera alone never says an absent object is public: a creator's
+/// registration may be on its way. Only a live object is decided by its
+/// grants, and an archived object or a retired policy is closed.
+#[nuclei::test]
+async fn vera_alone_reads_an_absent_object_as_awaited() {
+    use acp::read_access::{check_doc_read_access, DirectChecker, ObjectAccessChecker};
+
+    for (registration, expected) in [
+        (
+            ObjectRegistration::Live("did:key:owner".into()),
+            acp::DocumentRegistration::Live,
+        ),
+        (
+            ObjectRegistration::Archived,
+            acp::DocumentRegistration::Closed,
+        ),
+        (
+            ObjectRegistration::Absent,
+            acp::DocumentRegistration::Awaited,
+        ),
+        (
+            ObjectRegistration::RetiredPolicy,
+            acp::DocumentRegistration::Closed,
+        ),
+    ] {
+        let mut provider = MockProvider::new(vec![false; 3]);
+        provider.public_unregistered = true;
+        provider.registered = matches!(registration, ObjectRegistration::Live(_));
+        provider.registration = Some(registration.clone());
+        let acp = VeraDocumentACP::new(Arc::new(provider));
+        assert!(acp.vera_mode());
+        let checker = DirectChecker {
+            acp: &acp,
+            identity: &Identity::Anonymous,
+        };
+
+        assert!(
+            !checker
+                .object_access("policy", "users", "doc")
+                .await
+                .unwrap()
+                .has_access,
+            "{registration:?}"
+        );
+        assert!(
+            !check_doc_read_access(&checker, "policy", "users", "collection", true, "doc")
+                .await
+                .unwrap()
+                || expected == acp::DocumentRegistration::Live,
+            "{registration:?}: no collection opens an object that is not live"
+        );
+        assert!(
+            !acp.check_doc_access(
+                &Identity::Anonymous,
+                acp::DocumentPermission::Read,
+                "policy",
+                "users",
+                "doc",
+            )
+            .await
+            .unwrap(),
+            "{registration:?}: absence grants nothing"
+        );
+        assert_eq!(
+            acp.is_doc_registered_or_public("policy", "users", "doc")
+                .await
+                .unwrap(),
+            expected == acp::DocumentRegistration::Live,
+            "{registration:?}"
+        );
+        assert_eq!(
+            acp.document_registration("policy", "users", "doc")
+                .await
+                .unwrap(),
+            expected,
+            "{registration:?}"
+        );
+    }
+}
+
+/// The node puts `ExternalDocumentAcp` in front of Vera, so the registration
+/// state has to reach every caller through it: an archive of a registration
+/// this node ignores does not close a recorded public document, a retired
+/// policy still does, and an absent object is public only once the node
+/// recorded that the document's signed first block states it has no owner.
+#[nuclei::test]
+async fn the_owed_gate_opens_only_an_absent_object_that_states_no_owner() {
+    use acp::read_access::{check_doc_read_access, DirectChecker, ObjectAccessChecker};
+
+    for (registration, stated, expected) in [
+        (
+            ObjectRegistration::Live("did:key:owner".into()),
+            false,
+            acp::DocumentRegistration::Live,
+        ),
+        (
+            ObjectRegistration::Live("did:key:claimant".into()),
+            true,
+            acp::DocumentRegistration::Public,
+        ),
+        (
+            ObjectRegistration::Archived,
+            true,
+            acp::DocumentRegistration::Public,
+        ),
+        (
+            ObjectRegistration::Absent,
+            false,
+            acp::DocumentRegistration::Awaited,
+        ),
+        (
+            ObjectRegistration::Absent,
+            true,
+            acp::DocumentRegistration::Public,
+        ),
+        (
+            ObjectRegistration::RetiredPolicy,
+            true,
+            acp::DocumentRegistration::Closed,
+        ),
+    ] {
+        let readable = expected == acp::DocumentRegistration::Public;
+        let mut provider = MockProvider::new(vec![false; 3]);
+        provider.public_unregistered = true;
+        provider.registered = matches!(registration, ObjectRegistration::Live(_));
+        provider.registration = Some(registration.clone());
+        let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+        let gate = acp::ExternalDocumentAcp::new(
+            Arc::new(VeraDocumentACP::new(Arc::new(provider))),
+            store.clone(),
+        );
+        if stated {
+            let txn = datastore::BasicTxn::new(&*store, 0, false).await.unwrap();
+            let view = txn.acpstore();
+            gate.record_unowned(&view, "policy", "users", "doc")
+                .await
+                .unwrap();
+            drop(view);
+            txn.commit().await.unwrap();
+        }
+        let checker = DirectChecker {
+            acp: &gate,
+            identity: &Identity::Anonymous,
+        };
+
+        assert_eq!(
+            gate.document_registration("policy", "users", "doc")
+                .await
+                .unwrap(),
+            expected,
+            "{registration:?} stated {stated}"
+        );
+        assert_eq!(
+            gate.is_doc_registered_or_public("policy", "users", "doc")
+                .await
+                .unwrap(),
+            matches!(
+                expected,
+                acp::DocumentRegistration::Live | acp::DocumentRegistration::Public
+            ),
+            "{registration:?} stated {stated}"
+        );
+        assert_eq!(
+            checker
+                .object_access("policy", "users", "doc")
+                .await
+                .unwrap()
+                .has_access,
+            readable,
+            "{registration:?} stated {stated}"
+        );
+        assert_eq!(
+            check_doc_read_access(&checker, "policy", "users", "collection", false, "doc")
+                .await
+                .unwrap(),
+            readable,
+            "{registration:?} stated {stated}"
+        );
+    }
 }
