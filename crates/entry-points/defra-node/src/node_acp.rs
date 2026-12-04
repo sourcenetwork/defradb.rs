@@ -41,6 +41,7 @@ where
             vera::AcpTuning::validate_trust_period(config.tuning.trust_period)
                 .map_err(Error::VeraProvider)?;
         }
+        #[cfg(feature = "embedded-vera")]
         crate::DocumentAcpConfig::EmbeddedVera(config) => {
             vera::AcpTuning::validate_trust_period(config.tuning.trust_period)
                 .map_err(Error::VeraProvider)?;
@@ -320,6 +321,51 @@ mod tests {
                         if message.contains("invalid trusted consensus key")
                 ));
                 assert!(worker_dir.exists(), "the worker journal is opened first");
+            })
+            .unwrap()
+    }
+
+    #[cfg(feature = "vera")]
+    #[test]
+    fn vera_document_acp_rejects_a_short_trust_period_before_opening() {
+        edge::testing::edge()
+            .block_on(async {
+                let directory = tempfile::tempdir().unwrap();
+                let keyring: Arc<dyn keyring::Keyring> = Arc::new(
+                    keyring::FileKeyring::open(directory.path().join("keys"), b"test-password")
+                        .unwrap(),
+                );
+                let worker_dir = directory.path().join("worker");
+                let mut tuning = vera::AcpTuning::default();
+                tuning.trust_period = std::time::Duration::from_secs(1);
+                let config = DocumentAcpConfig::Vera(crate::VeraConfig {
+                    rpc_address: "http://127.0.0.1:1".into(),
+                    consensus_key: "not-a-key".into(),
+                    genesis_id: None,
+                    deployment_id: 9001,
+                    actor: crate::VeraActor::Secp256k1Key(vec![7; 32]),
+                    worker_dir: worker_dir.clone(),
+                    keyring,
+                    tuning,
+                });
+                let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+                let result = create_document_acp(
+                    store,
+                    Persistence::Memory,
+                    &config,
+                    Some(&edge::testing::edge()),
+                    None,
+                )
+                .await;
+                assert!(matches!(
+                    result.err(),
+                    Some(crate::Error::VeraProvider(vera::ProviderError::Config(message)))
+                        if message.contains("Vera trust period must be at least 15 seconds")
+                ));
+                assert!(
+                    !worker_dir.exists(),
+                    "the trust period is checked before the worker opens"
+                );
             })
             .unwrap()
     }

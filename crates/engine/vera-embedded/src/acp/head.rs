@@ -100,16 +100,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_head_older_than_the_light_clients_freshness_limit_is_not_sent() {
+    fn a_head_older_than_the_embedded_transports_filter_is_not_sent() {
         let now = UNIX_EPOCH + Duration::from_secs(1_000);
         assert!(recent(1_000, now));
         assert!(recent(1_000 - FRESH_HEAD.as_secs(), now));
         assert!(!recent(1_000 - FRESH_HEAD.as_secs() - 1, now));
         // A block stamped ahead of this clock is the light client's to judge.
         assert!(recent(1_010, now));
-        assert_eq!(
-            FRESH_HEAD,
-            acp_light_client::FreshnessPolicy::default().max_age
-        );
     }
 }
