@@ -20,10 +20,10 @@ pub(super) struct ServerSetup {
     pub p2p_tasks: Option<P2PTasks>,
     pub downsample_task: Option<db::Background>,
     pub vector_rebuild_task: Option<db::Background>,
-    pub deferred_index_task: Option<workers::Background>,
+    pub deferred_index_task: Option<db::Background>,
     #[cfg(feature = "vera")]
     pub refused_create_cleanup: Option<workers::Background>,
-    pub txn_cleanup_task: Option<workers::Background>,
+    pub txn_cleanup_task: Option<db::Background>,
     /// Redrives registrations and submits relationship changes owed to remote ACP.
     pub owed_drainer: Option<workers::Background>,
     pub http_server: defra_http::Server,
@@ -47,10 +47,10 @@ pub struct Node {
     pub(super) p2p_tasks: Option<P2PTasks>,
     pub(super) downsample_task: Option<db::Background>,
     pub(super) vector_rebuild_task: Option<db::Background>,
-    pub(super) deferred_index_task: Option<workers::Background>,
+    pub(super) deferred_index_task: Option<db::Background>,
     #[cfg(feature = "vera")]
     pub(super) refused_create_cleanup: Option<workers::Background>,
-    pub(super) txn_cleanup_task: Option<workers::Background>,
+    pub(super) txn_cleanup_task: Option<db::Background>,
     /// Redrives registrations and submits relationship changes owed to remote ACP.
     pub(super) owed_drainer: Option<workers::Background>,
     pub(super) http_server: Option<defra_http::Server>,

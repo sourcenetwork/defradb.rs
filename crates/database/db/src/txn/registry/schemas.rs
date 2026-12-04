@@ -3,7 +3,10 @@
 use super::*;
 use storage::corekv::OnCommit;
 
-impl<S: Store + 'static> DbTransactionRegistry<S> {
+impl<S> DbTransactionRegistry<S>
+where
+    S: Store + 'static,
+{
     /// [`Self::set_migration_in_txn_as`] for `identity`, or for the identity
     /// acting in [`RequestContext::ambient`] when there is none.
     pub async fn set_migration_in_txn(

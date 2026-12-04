@@ -495,16 +495,17 @@ where
         show_deleted: bool,
         cap: u64,
     ) -> query::error::Result<Option<u64>> {
-        let (collection, datastore, _) = crate::collection::loader::get_collection_with_lazy_load(
-            &*self.shared_txn()?,
-            collection_name,
-        )
-        .await?;
+        let (collection, datastore, _) =
+            crate::collection::loader::get_collection_with_lazy_load_query(
+                &*self.shared_txn()?,
+                collection_name,
+            )
+            .await?;
         collection
             .count_documents_with_datastore(&datastore, show_deleted, cap)
             .await
             .map(Some)
-            .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)))
+            .map_err(|e| crate::error::storage_query_error(e, "storage error"))
     }
 
     async fn is_collection_cid(&self, cid: &str) -> query::error::Result<Option<bool>> {

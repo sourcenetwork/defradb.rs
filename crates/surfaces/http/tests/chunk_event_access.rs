@@ -53,7 +53,7 @@ impl CollectionManagementOperations for Collections {
         Ok(())
     }
 
-    async fn has_collection(&self, name: &str) -> Result<bool, String> {
+    async fn has_collection(&self, name: &str) -> defra_http::Result<bool> {
         Ok(self.0.iter().any(|c| c.name == name))
     }
 

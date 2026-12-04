@@ -30,6 +30,8 @@ pub enum Error {
     #[error(transparent)]
     Backup(#[from] crate::backup::BackupError),
     #[error(transparent)]
+    Block(#[from] crate::block::BlockError),
+    #[error(transparent)]
     View(Box<crate::ViewError>),
     #[error(transparent)]
     Truncate(Box<crate::TruncateError>),
@@ -581,6 +583,32 @@ fn query_storage_context(error: Error) -> Error {
 }
 
 pub(crate) fn storage_query_error(error: Error, context: &str) -> query::error::QueryError {
+    map_storage_query_error(error, Some(context), |error| format!("{context}: {error}"))
+}
+
+/// An index read reports the engine's text, with the scan's context if any.
+pub(crate) fn index_read_query_error(error: Error, context: Option<&str>) -> query::QueryError {
+    map_storage_query_error(error, context, |error| {
+        let detail = storage_detail(&error);
+        match context {
+            Some(context) => format!("{context}: {detail}"),
+            None => detail.to_string(),
+        }
+    })
+}
+
+trait StorageErrorMessage: FnOnce(Error) -> String {}
+
+impl<Message> StorageErrorMessage for Message where Message: FnOnce(Error) -> String {}
+
+fn map_storage_query_error<Message>(
+    error: Error,
+    context: Option<&str>,
+    message: Message,
+) -> query::QueryError
+where
+    Message: StorageErrorMessage,
+{
     match error {
         Error::QueryBoundary(source) => source,
         Error::Storage(storage::Error::ProjectionAcpInput(request))
@@ -601,14 +629,18 @@ pub(crate) fn storage_query_error(error: Error, context: &str) -> query::error::
         Error::Storage(storage::Error::Io(cause))
         | Error::SeArtifactStorage(storage::Error::Io(cause))
         | Error::Datastore(datastore::Error::Storage(storage::Error::Io(cause))) => {
-            query::error::QueryError::Storage(storage::Error::Io(cause.with_context(context)))
+            let cause = match context {
+                Some(context) => cause.with_context(context),
+                None => cause,
+            };
+            query::error::QueryError::Storage(storage::Error::Io(cause))
         }
         Error::Storage(cause @ storage::Error::CommitIndeterminate(_))
         | Error::SeArtifactStorage(cause @ storage::Error::CommitIndeterminate(_))
         | Error::Datastore(datastore::Error::Storage(
             cause @ storage::Error::CommitIndeterminate(_),
         )) => query::error::QueryError::Storage(cause),
-        other => query::error::QueryError::execution(format!("{context}: {other}")),
+        other => query::error::QueryError::execution(message(other)),
     }
 }
 

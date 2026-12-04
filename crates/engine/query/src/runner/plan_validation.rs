@@ -314,6 +314,13 @@ fn validate_filter_fields(
     Ok(())
 }
 
+trait ValidateFilterFieldsCallback: Fn(&str) -> bool {}
+
+impl<CallbackImplementation> ValidateFilterFieldsCallback for CallbackImplementation where
+    CallbackImplementation: Fn(&str) -> bool + ?Sized
+{
+}
+
 /// Whether a `_join` sits anywhere below this relation selection.
 fn has_nested_general_join(select: &Select) -> bool {
     select.fields.iter().any(|field| match field {

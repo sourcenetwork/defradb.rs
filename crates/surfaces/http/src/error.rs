@@ -28,12 +28,6 @@ pub enum HttpError {
     #[error("{0}")]
     Identity(#[source] std::sync::Arc<crate::identity_extractor::IdentityExtractionError>),
     #[error("{0}")]
-    Collection(#[from] crate::router::CollectionRefusal),
-    #[error("{0}")]
-    DocumentAcp(#[source] std::sync::Arc<db::DocAcpError>),
-    #[error("{0}")]
-    EncryptedIndex(#[source] std::sync::Arc<DbError>),
-    #[error("{0}")]
     InternalOperation(#[source] Box<HttpError>),
     #[cfg(feature = "server")]
     #[error("{}", .0.caller_message())]
@@ -186,15 +180,6 @@ impl HttpError {
             }
             HttpError::Identity(source) => (StatusCode::FORBIDDEN, source.to_string()),
             HttpError::Acp(source) => (StatusCode::INTERNAL_SERVER_ERROR, source.to_string()),
-            HttpError::Collection(source) => {
-                return collection_refused(source).wire_parts();
-            }
-            HttpError::DocumentAcp(source) => {
-                return http_error_from_backend_message(source.to_string()).wire_parts();
-            }
-            HttpError::EncryptedIndex(source) => {
-                return http_error_from_backend_message(source.to_string()).wire_parts();
-            }
             HttpError::InternalOperation(source) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, source.to_string())
             }
@@ -480,10 +465,15 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
         }
         DbError::AddCollection(source) => collection_status(source.code(), message),
         DbError::NotAuthorized { .. } => HttpError::Unauthorized(message),
-        DbError::View(_) | DbError::Backup(_) => http_error_from_backend_message(message),
-        DbError::DocumentAcp(_) | DbError::DacPolicy(_) | DbError::NodeAcp(_) | DbError::Nac(_) => {
-            http_error_from_backend_message(message)
-        }
+        DbError::View(_)
+        | DbError::Backup(_)
+        | DbError::Block(_)
+        | DbError::DocAcp(_)
+        | DbError::DocumentAcp(_)
+        | DbError::EncryptedIndex(_)
+        | DbError::DacPolicy(_)
+        | DbError::NodeAcp(_)
+        | DbError::Nac(_) => http_error_from_backend_message(message),
         DbError::CollectionNotFound(_)
         | DbError::CollectionVersionNotFound(_)
         | DbError::DocumentNotFound(_)
@@ -534,13 +524,6 @@ impl From<net::Error> for HttpError {
     }
 }
 
-#[cfg(feature = "server")]
-/// A refused add-collection request: its code when it has one, otherwise the
-/// status its message names.
-fn collection_refused(refusal: &crate::router::CollectionRefusal) -> HttpError {
-    collection_status(refusal.code, refusal.message.clone())
-}
-
 fn collection_status(code: Option<&'static str>, message: String) -> HttpError {
     match code {
         Some(code) => HttpError::Refused { message, code },
@@ -586,14 +569,7 @@ pub(crate) fn http_error_from_backend_message(message: String) -> HttpError {
     }
 }
 
-/// A core error, answered with the status its message names.
-pub(crate) fn http_error_from_backend_error<E>(error: E) -> HttpError
-where
-    E: std::fmt::Display,
-{
-    http_error_from_backend_message(error.to_string())
-}
-
+#[cfg(feature = "server")]
 /// The answer to a request whose work on the worker pool did not finish: a
 /// retry while the pool shuts down, an internal error otherwise (a panic).
 pub(crate) fn pool_failure(route: &str, error: workers::Error) -> HttpError {
@@ -618,9 +594,13 @@ impl From<DbError> for HttpError {
             DbError::QueryBoundary(source) | DbError::Transaction(source) => {
                 Self::Query(std::sync::Arc::new(source))
             }
-            source @ (DbError::AddCollection(_) | DbError::View(_) | DbError::Backup(_)) => {
-                Self::Database(std::sync::Arc::new(source))
-            }
+            source @ (DbError::AddCollection(_)
+            | DbError::View(_)
+            | DbError::Backup(_)
+            | DbError::Block(_)
+            | DbError::DocAcp(_)
+            | DbError::DocumentAcp(_)
+            | DbError::EncryptedIndex(_)) => Self::Database(std::sync::Arc::new(source)),
             source => http_status_from_db_error(&source),
         }
     }
@@ -697,7 +677,7 @@ impl From<RestError> for HttpError {
 }
 
 /// The result type shared by HTTP operations and the server.
-pub type Result<T> = std::result::Result<T, HttpError>;
+pub type Result<T, E = HttpError> = std::result::Result<T, E>;
 
 #[cfg(all(test, feature = "server"))]
 mod tests {
@@ -1051,10 +1031,9 @@ mod storage_failure_tests {
     #[test]
     fn a_coded_collection_refusal_is_a_bad_request_with_its_code() {
         workers::block_on(async {
-            let refusal = crate::router::CollectionRefusal {
-                message: "NonNull fields are not currently supported".into(),
-                code: Some(query::sdl_parse::UNSUPPORTED_FIELD_TYPE_ERROR_CODE),
-            };
+            let refusal = DbError::AddCollection(db::AddCollectionError::UnsupportedFieldType(
+                query::sdl_parse::FieldTypeRefusal::NonNull.into(),
+            ));
             let response = HttpError::from(refusal).into_response();
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
             let bytes = axum::body::to_bytes(response.into_body(), 4096)
@@ -1102,6 +1081,50 @@ mod storage_failure_tests {
             (status, serde_json::from_slice(&bytes).unwrap())
         })
         .unwrap()
+    }
+
+    #[test]
+    fn client_refusals_retain_the_database_cause_and_wire_status() {
+        let cases = [
+            (
+                DbError::View(Box::new(db::ViewError::TransformMissing("lens-id".into()))),
+                StatusCode::NOT_FOUND,
+                "lens CID not found: lens-id",
+            ),
+            (
+                DbError::Backup(db::backup::BackupError::Import(
+                    "invalid backup JSON".into(),
+                )),
+                StatusCode::BAD_REQUEST,
+                "invalid backup JSON",
+            ),
+            (
+                DbError::from(db::block::BlockError::InvalidCaller(
+                    identity::Error::InvalidDid("fixture".into()),
+                )),
+                StatusCode::BAD_REQUEST,
+                "invalid caller DID: invalid DID: fixture",
+            ),
+            (
+                DbError::DocAcp(Box::new(db::DocAcpError::CollectionMissing("User".into()))),
+                StatusCode::NOT_FOUND,
+                "collection 'User' does not exist",
+            ),
+            (
+                DbError::EncryptedIndex(Box::new(db::EncryptedIndexError::CollectionMissing(
+                    "User".into(),
+                ))),
+                StatusCode::NOT_FOUND,
+                "collection not found. Name: User",
+            ),
+        ];
+        for (source, expected_status, expected_message) in cases {
+            let error = HttpError::from(source);
+            assert!(matches!(&error, HttpError::Database(_)));
+            let (status, body) = wire(error);
+            assert_eq!(status, expected_status);
+            assert_eq!(body, serde_json::json!({"error": expected_message}));
+        }
     }
 
     const VIOLATION: &str = "can not index a doc's field(s) that violates unique index";
@@ -1303,10 +1326,9 @@ mod document_collision_tests {
 pub(crate) fn internal_operation(source: HttpError) -> HttpError {
     match source {
         HttpError::Operation(message) => HttpError::Internal(message),
-        source @ (HttpError::Database(_)
-        | HttpError::DocumentAcp(_)
-        | HttpError::EncryptedIndex(_)
-        | HttpError::Worker(_)) => HttpError::InternalOperation(Box::new(source)),
+        source @ (HttpError::Database(_) | HttpError::Worker(_)) => {
+            HttpError::InternalOperation(Box::new(source))
+        }
         source => source,
     }
 }

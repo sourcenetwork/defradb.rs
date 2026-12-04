@@ -144,13 +144,16 @@ where
         })?;
         let result = async {
             let (collection, datastore, _) =
-                crate::collection::loader::get_collection_with_lazy_load(&txn, collection_name)
-                    .await?;
+                crate::collection::loader::get_collection_with_lazy_load_query(
+                    &txn,
+                    collection_name,
+                )
+                .await?;
             collection
                 .count_documents_with_datastore(&datastore, show_deleted, cap)
                 .await
                 .map(Some)
-                .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)))
+                .map_err(|e| crate::error::storage_query_error(e, "storage error"))
         }
         .await;
         let _ = txn.discard();

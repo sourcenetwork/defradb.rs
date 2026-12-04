@@ -66,7 +66,11 @@ impl Prediction {
     }
 }
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     pub(crate) async fn predict_query_with_vars(
         &self,
         query: &str,

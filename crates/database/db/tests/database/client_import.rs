@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use db::backup::{DbJob, ImportHost, RunnerHost};
+use db::backup::{BackupError, DbJob, ImportHost, RunnerHost};
 use db::{Client, DbClient, DbTransactionRegistry, DB};
 use defra_core::thread_bounds::MaybeBoxFuture;
 use defra_core::RequestContext;
@@ -45,7 +45,7 @@ impl ImportHost for Counting {
         self.inner.run(request)
     }
 
-    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, Result<(), String>> {
+    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, db::Result<()>> {
         self.jobs.fetch_add(1, Ordering::SeqCst);
         self.inner.on_db(job)
     }
@@ -139,7 +139,7 @@ impl ImportHost for ClaimingAfterSave {
         })
     }
 
-    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, Result<(), String>> {
+    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, db::Result<()>> {
         self.inner.on_db(job)
     }
 }
@@ -160,12 +160,11 @@ fn an_id_taken_after_its_check_leaves_every_other_saved_document_its_id() {
         let raced =
             db::backup::import_database_as(&RequestContext::ambient(), &database, &host, &file)
                 .await;
-        assert_eq!(
-            raced
-                .map(|stats| stats.documents_imported)
-                .map_err(|error| error.to_string()),
-            Err("a document with the given ID already exists".to_string())
-        );
+        assert!(matches!(
+            raced,
+            Err(db::Error::Backup(BackupError::Import(message)))
+                if message == "a document with the given ID already exists"
+        ));
 
         let again = format!(r#"{{"User": [{{"_docID": "{FIRST}", "name": "Again"}}]}}"#);
         let refused = db::backup::import_database_as(
@@ -175,11 +174,12 @@ fn an_id_taken_after_its_check_leaves_every_other_saved_document_its_id() {
             &again,
         )
         .await;
-        assert_eq!(
-            refused
-                .map(|stats| stats.documents_imported)
-                .map_err(|error| error.to_string()),
-            Err("a document with the given ID already exists".to_string()),
+        assert!(
+            matches!(
+                refused,
+                Err(db::Error::Backup(BackupError::Import(message)))
+                    if message == "a document with the given ID already exists"
+            ),
             "John, saved in the batch whose registration lost SECOND, still answers to FIRST"
         );
     })

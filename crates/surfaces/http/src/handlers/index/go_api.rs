@@ -338,7 +338,7 @@ pub async fn go_delete_index(
 
 /// Public index names are identifiers; a full-text index's canonical internal
 /// name is accepted so the same listed name can remove it.
-fn validate_index_name(name: &str) -> Result<(), HttpError> {
+fn validate_index_name(name: &str) -> crate::Result<()> {
     if validate_identifier(name).is_ok() {
         return Ok(());
     }

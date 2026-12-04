@@ -123,12 +123,15 @@ impl Node {
     /// enabled NAC on stays enforced when restarted without
     /// `--node-acp-enable`. The flags only enable a store not yet configured,
     /// owned by `--node-acp-owner` or else the `--identity` starting the node.
-    pub(super) async fn setup_nac_manager<S: storage::corekv::Store + 'static>(
+    pub(super) async fn setup_nac_manager<S>(
         config: &Config,
         user_did: Option<&Did>,
         store: Arc<S>,
         pool: Option<&workers::Pool>,
-    ) -> Result<NacSetup> {
+    ) -> Result<NacSetup>
+    where
+        S: storage::corekv::Store + 'static,
+    {
         let enable = config.acp.node_enabled_at_start();
         let mut nac_config = db::NacConfig::new();
         if enable {

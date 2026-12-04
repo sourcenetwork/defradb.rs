@@ -61,7 +61,6 @@ where
                     &caller_identity,
                 )
                 .await
-                .map_err(|error| Error::Other(error.to_string()))
             })
         })
         .await
@@ -92,7 +91,6 @@ where
                     &caller_identity,
                 )
                 .await
-                .map_err(Error::Other)
             })
         })
         .await

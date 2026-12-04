@@ -65,7 +65,10 @@ fn owning_query_boundary_preserves_input_requests_and_wire_classifications() {
 fn existing_query_context_keeps_its_prefix() {
     let error = Error::from(QueryError::permission_denied("fixture refusal"));
     assert!(matches!(error, Error::Query(_)));
-    assert_eq!(error.to_string(), "query error: fixture refusal");
+    assert_eq!(
+        error.to_string(),
+        "query error: permission denied: fixture refusal"
+    );
 }
 
 #[test]
