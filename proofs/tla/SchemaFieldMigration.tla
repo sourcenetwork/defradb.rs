@@ -14,7 +14,14 @@
 \* converting lens with an empty one is refused, so the stored value keeps
 \* moving. That rule is the same `RequireConvertingLens` and
 \* `RequireMovingLens`, applied to the replacing lens.
-\* Rust: crates/foundation/schema/src/definition_validation/field_mutation.rs
+\* A rename keeps the field's identity, and every index names its fields by
+\* name. So the new version must carry each index that named the old name to
+\* the new one, or the index points at a field the version no longer has and
+\* the patch is refused. An index over a field the patch drops is not carried:
+\* the version has no field for it either way.
+\* Rust: crates/foundation/schema/src/field_rename.rs (field_renames,
+\* carry_field_renames), crates/foundation/schema/src/collection.rs
+\* (missing_index_fields), crates/foundation/schema/src/definition_validation/field_mutation.rs
 \* (ExistingFieldMutation::requires_lens, changes_kind, renames, unsupported),
 \* crates/foundation/schema/src/definition_validation/update_validators.rs
 \* (validate_field_not_mutated), crates/database/db/src/definition/patch/store.rs
@@ -25,12 +32,15 @@ EXTENDS Naturals
 \* `RequireLens` is the lens gate; `CreateVersion` is the new-version gate;
 \* `RequireConvertingLens` refuses a kind change through an empty lens;
 \* `RequireMovingLens` refuses a rename through an empty lens;
-\* `RefuseAddedChange` refuses a field change on the added-version route.
+\* `RefuseAddedChange` refuses a field change on the added-version route;
+\* `CarryIndexes` carries every index over a renamed field to its new name.
 \* Each is TRUE in the code; a RED configuration sets one FALSE.
 CONSTANTS RequireLens, CreateVersion, RequireConvertingLens, RequireMovingLens,
-          RefuseAddedChange
+          RefuseAddedChange, CarryIndexes
 
 \* `oldVersion` is the source version; `activeVersion` is the visible version.
+\* `indexNames` is whether an index names the old field name in the new
+\* version after a rename.
 \* `fieldChanged` says this patch changes the field, `kindChanged` that the
 \* change includes its kind, `renamed` that it includes its name. `added` says the patch adds the version under a
 \* new version ID. `hasLens` says the patch edge carries a migration and
@@ -38,11 +48,11 @@ CONSTANTS RequireLens, CreateVersion, RequireConvertingLens, RequireMovingLens,
 \* documents are projected through that edge. `done` marks the one patch
 \* step finished.
 VARIABLES oldVersion, activeVersion, fieldChanged, kindChanged, renamed, added,
-          hasLens, lensEmpty, docProjected, done
+          hasLens, lensEmpty, docProjected, indexNames, done
 
 \* Every variable, for stuttering.
 vars == <<oldVersion, activeVersion, fieldChanged, kindChanged, renamed, added,
-          hasLens, lensEmpty, docProjected, done>>
+          hasLens, lensEmpty, docProjected, indexNames, done>>
 
 \* Start with one source version and any patch request.
 Init ==
@@ -64,6 +74,9 @@ Init ==
     /\ lensEmpty => hasLens
     \* Nothing projected, nothing done.
     /\ docProjected = FALSE
+    \* Whether an index of the new version still names the old field name.
+    /\ indexNames \in BOOLEAN
+    /\ indexNames => renamed
     /\ done = FALSE
 
 \* Whether the code lets the field change through.
@@ -92,6 +105,13 @@ Patch ==
         ELSE activeVersion
     \* Old documents are read through the change once it is accepted.
     /\ docProjected' = IF Accepted THEN TRUE ELSE docProjected
+    \* An accepted rename is carried by every index that names the field, when
+    \* the guard holds; a refused change leaves the version as it was, so its
+    \* indexes still name the surviving field.
+    /\ indexNames' =
+        IF ~(Accepted /\ renamed) \/ CarryIndexes
+        THEN FALSE
+        ELSE indexNames
     \* The request does not change.
     /\ UNCHANGED <<oldVersion, fieldChanged, kindChanged, renamed, added, hasLens, lensEmpty>>
 
@@ -122,6 +142,10 @@ INV_RenameMoved ==
     done /\ renamed /\ docProjected => ~lensEmpty
 
 \* A refused change leaves the version and its documents untouched.
+\* An index of the new version never names the field a rename moved away.
+INV_IndexFollowsRename ==
+    ~(done /\ renamed /\ docProjected /\ indexNames)
+
 INV_RefusalStable ==
     \* No lens, nothing changed.
     done /\ fieldChanged /\ ~hasLens =>

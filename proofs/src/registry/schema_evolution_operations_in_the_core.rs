@@ -9,20 +9,20 @@ pub(super) const PROPERTIES: &[Property] = &[
         // unsupported field properties stay refused, and no changed field is
         // visible in place or without the migration edge.
         family: "Schema-evolution operations in the core",
-        name: "INV_NoInPlace / INV_NoUnmigratedChange / INV_KindConverted / INV_RenameMoved / INV_RefusalStable",
+        name: "INV_NoInPlace / INV_NoUnmigratedChange / INV_KindConverted / INV_RenameMoved / INV_IndexFollowsRename / INV_RefusalStable",
         axis: Tla,
-        anchor: "crates/foundation/schema/src/definition_validation/field_mutation.rs existing_field_mutations, ExistingFieldMutation::changes_kind, ExistingFieldMutation::renames; crates/foundation/schema/src/definition_validation/update_validators.rs validate_field_not_mutated; crates/database/db/src/definition/patch/store.rs DB::store_new_version; crates/database/db/src/definition/migration/set.rs DB::stage_migration",
-        model_ref: "MC_SchemaFieldMigration_{Green,Red_NoLens,Red_NoVersion,Red_EmptyLensKind,Red_EmptyLensRename,Red_AddedRoute}.cfg",
+        anchor: "crates/foundation/schema/src/definition_validation/field_mutation.rs existing_field_mutations, ExistingFieldMutation::changes_kind, ExistingFieldMutation::renames; crates/foundation/schema/src/definition_validation/update_validators.rs validate_field_not_mutated, validate_indexes_not_modified; crates/foundation/schema/src/field_rename.rs field_renames, carry_field_renames; crates/database/db/src/definition/patch/store.rs DB::store_new_version; crates/database/db/src/definition/migration/set.rs DB::stage_migration",
+        model_ref: "MC_SchemaFieldMigration_{Green,Red_NoLens,Red_NoVersion,Red_EmptyLensKind,Red_EmptyLensRename,Red_AddedRoute,Red_NoIndexCarry}.cfg",
         tiers: &[Contract],
-        bound_by: "tools/integration-test/tests/testo/collection_version/updates/replace/field/mutation.rs collection_version_update_rename_field_with_lens, collection_version_update_crdt_with_an_empty_lens, collection_version_update_kind_with_an_empty_lens_is_refused, collection_version_update_kind_with_a_preregistered_empty_lens_is_refused, collection_version_update_rename_with_an_empty_lens_is_refused, collection_version_update_rename_with_an_empty_lens_registered_later_is_refused, collection_version_update_making_a_field_non_nillable_is_refused, collection_version_update_existing_field_change_requires_lens; tools/integration-test/tests/testo/net/sync/collection_version/field_mutation.rs a_synced_renamed_field_replaces_the_old_field_definition",
+        bound_by: "tools/integration-test/tests/testo/collection_version/updates/replace/field/mutation.rs collection_version_update_rename_field_with_lens, collection_version_update_crdt_with_an_empty_lens, collection_version_update_kind_with_an_empty_lens_is_refused, collection_version_update_kind_with_a_preregistered_empty_lens_is_refused, collection_version_update_rename_with_an_empty_lens_is_refused, collection_version_update_rename_with_an_empty_lens_registered_later_is_refused, collection_version_update_making_a_field_non_nillable_is_refused, collection_version_update_renaming_an_indexed_field_carries_the_index, collection_version_update_existing_field_change_requires_lens; tools/integration-test/tests/testo/net/sync/collection_version/field_mutation.rs a_synced_renamed_field_replaces_the_old_field_definition; crates/foundation/schema/src/field_rename.rs field_renames, carry_field_renames; crates/foundation/schema/src/collection.rs missing_index_fields",
     },
     Property {
         // The functional classifier keeps the supported set to name, kind and
         // CRDT changes, and refuses the other existing-field properties.
         family: "Schema-evolution operations in the core",
-        name: "SchemaFieldMutation.requires_lens_is_narrow / classified / other_property_refused / docid_refused / drops_nillability_refused / unchanged_not_required_or_refused",
+        name: "SchemaFieldMutation.requires_lens_is_narrow / classified / other_property_refused / docid_refused / drops_nillability_refused / unchanged_not_required_or_refused / unchanged_name_kept / shadowed_name_kept / renamed_carried",
         axis: Lean,
-        anchor: "crates/foundation/schema/src/definition_validation/field_mutation.rs ExistingFieldMutation::requires_lens, ExistingFieldMutation::refusal",
+        anchor: "crates/foundation/schema/src/definition_validation/field_mutation.rs ExistingFieldMutation::requires_lens, ExistingFieldMutation::refusal; crates/foundation/schema/src/field_rename.rs field_renames",
         model_ref: "SchemaFieldMutation (lake build)",
         tiers: &[Contract],
         bound_by: "tools/integration-test/tests/testo/collection_version/updates/replace/field/mutation.rs collection_version_update_rename_field_with_lens, collection_version_update_crdt_with_an_empty_lens, collection_version_update_kind_with_an_empty_lens_is_refused, collection_version_update_making_a_field_non_nillable_is_refused, collection_version_update_existing_field_change_requires_lens; tools/integration-test/tests/testo/net/sync/collection_version/field_mutation.rs a_synced_renamed_field_replaces_the_old_field_definition",

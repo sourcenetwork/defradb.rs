@@ -2,7 +2,10 @@
 
 use rapidhash::{HashMapExt, RapidHashMap};
 
-use crate::{definition_validation::existing_field_mutations, CollectionVersion};
+use crate::{
+    carried_index, definition_validation::existing_field_mutations, field_renames,
+    CollectionVersion,
+};
 
 use super::DefinitionState;
 
@@ -306,7 +309,16 @@ pub(super) fn validate_indexes_not_modified(
             continue;
         }
 
-        if new_col.indexes != old_col.indexes {
+        // An index over a renamed field follows the field to its new name, so
+        // the old version's indexes compare once they are carried over the
+        // same renames.
+        let renames = field_renames(old_col, new_col);
+        let carried: Vec<_> = old_col
+            .indexes
+            .iter()
+            .map(|index| carried_index(index, &renames))
+            .collect();
+        if new_col.indexes != carried {
             errs.push(format!(
                 "collection indexes cannot be mutated. CollectionID: {}",
                 new_col.version_id

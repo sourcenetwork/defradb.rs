@@ -122,3 +122,39 @@ fn a_patch_whose_registered_lens_is_gone_is_refused() {
     })
     .unwrap();
 }
+
+/// A rename carries the indexes over the field to its new name, so the patch
+/// makes a new version instead of refusing an index over a field it dropped.
+#[test]
+fn a_rename_carries_an_index_to_the_new_name() {
+    workers::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("copy.wasm");
+        std::fs::write(&path, b"module").unwrap();
+        let mut db = crate::DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap();
+        db.set_lens_store(std::sync::Arc::new(lens::MemoryTransformStore::new()));
+        let context = defra_core::RequestContext::ambient();
+        db.add_collection(&context, "type Users { name: String @index }")
+            .await
+            .unwrap();
+        let config =
+            lens::LensConfig::new("", "", lens::LensModule::from_path(path.to_str().unwrap()));
+        db.patch_collection(
+            &context,
+            r#"[ { "op": "replace", "path": "/Users/Fields/name/Name", "value": "fullName" } ]"#,
+            Some(config),
+        )
+        .await
+        .unwrap();
+
+        let schema = db.get_collection("Users").unwrap().unwrap();
+        let schema = schema.schema();
+        assert!(schema.fields.iter().any(|field| field.name == "fullName"));
+        assert!(schema.fields.iter().all(|field| field.name != "name"));
+        let [index] = schema.indexes.as_slice() else {
+            panic!("one index stays");
+        };
+        assert_eq!(index.fields[0].name, "fullName");
+    })
+    .unwrap()
+}
