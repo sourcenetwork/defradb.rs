@@ -11,8 +11,8 @@ mod server_dump;
 pub mod start;
 mod storage;
 mod version;
-mod yubikey;
 pub(crate) mod wizard;
+mod yubikey;
 
 pub use client::ClientArgs;
 pub use hub::HubArgs;

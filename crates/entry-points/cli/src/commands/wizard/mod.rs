@@ -77,7 +77,7 @@ fn backend_override() -> Option<BackendOverride> {
         Ok(KeyringBackend::SystemdCreds) if systemd_creds_supported() => {
             Some(Storage::SystemdCreds)
         }
-        Ok(KeyringBackend::SystemdCreds) | Err(_) => None,
+        Ok(KeyringBackend::YubiKey) | Ok(KeyringBackend::SystemdCreds) | Err(_) => None,
     };
     Some(BackendOverride { value, storage })
 }
