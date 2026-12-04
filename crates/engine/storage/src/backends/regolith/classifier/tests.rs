@@ -8,6 +8,7 @@ use regolith::{KeyClass, KeyClassifier};
 
 use super::DefraKeyClassifier;
 use crate::corekv::{Error, Key, Store};
+use crate::keys::DocIDBitmapKey;
 use crate::keys::{HeadstoreColPublishedKey, HeadstoreColSetKey, HeadstoreDocSetKey};
 use crate::{RegolithStore, RegolithStoreOptions};
 
@@ -40,6 +41,17 @@ fn head_set_keys_are_ordinary() {
         );
         assert_eq!(
             class(&headstore(&HeadstoreColPublishedKey::new(id, cid).bytes())),
+            KeyClass::Ordinary
+        );
+    }
+}
+
+/// A collection's DocID bitmap is one ordinary key, read without parts.
+#[test]
+fn docid_bitmap_keys_are_ordinary() {
+    for id in [0u32, 1, 239, 240, 2288, u32::MAX] {
+        assert_eq!(
+            class(&[b"d".as_slice(), &DocIDBitmapKey::new(id).bytes()].concat()),
             KeyClass::Ordinary
         );
     }

@@ -77,7 +77,8 @@ impl<S: Store> crate::database::DB<S> {
 
     /// Set the deletion marker of a chunk of documents in one engine-retried
     /// transaction. It reads nothing and puts only markers, which no update
-    /// writes, so an update never makes it run again.
+    /// writes, and blind bitmap merges, which conflict with nothing, so an
+    /// update never makes it run again.
     async fn mark_chunk_deleted(
         self: &Arc<Self>,
         collection: &Collection,
@@ -93,10 +94,18 @@ impl<S: Store> crate::database::DB<S> {
             let doc_short_ids = doc_short_ids.clone();
             Box::pin(async move {
                 let datastore = txn.datastore()?;
+                // The bitmap mark commits with the deletion marker, so a stop
+                // before the purge cannot leave a count above what reads see.
                 for &doc_short_id in &doc_short_ids {
                     collection
                         .set_deletion_marker(&datastore, doc_short_id)
                         .await?;
+                    crate::docid::bitmap::remove(
+                        &datastore,
+                        collection.resolved_root_id(),
+                        doc_short_id,
+                    )
+                    .await?;
                 }
                 Ok(())
             })
@@ -136,6 +145,8 @@ impl<S: Store> crate::database::DB<S> {
         let blockstore = txn.blockstore()?;
         let systemstore = txn.systemstore()?;
         for &doc_short_id in doc_short_ids {
+            crate::docid::bitmap::remove(&datastore, collection.resolved_root_id(), doc_short_id)
+                .await?;
             for key in [
                 collection.doc_key(doc_short_id),
                 collection.deleted_key(doc_short_id),

@@ -375,6 +375,13 @@ pub trait DocFetcher: MaybeSendSync {
         show_deleted: bool,
     ) -> Result<Box<dyn DocStream>>;
 
+    /// Count the live documents in a collection without materializing them,
+    /// when the fetcher keeps a collection bitmap. `None` makes the caller
+    /// use its ordinary document scan.
+    async fn count_all_live(&self, _collection_name: &str) -> Result<Option<u64>> {
+        Ok(None)
+    }
+
     /// Validate every scan this fetcher's transaction opens from now on,
     /// until turned off: for the reads a write decides on, such as the
     /// documents a relation filter picks for an update or delete. A fetcher

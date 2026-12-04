@@ -547,6 +547,13 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             .set(&deleted_key, &[DELETED_MARKER])
             .await
             .map_err(|e| MergeError::Database(crate::error::Error::Storage(e)))?;
+        crate::docid::bitmap::remove(
+            datastore,
+            collection.resolved_root_id(),
+            context.doc_short_id,
+        )
+        .await
+        .map_err(MergeError::Database)?;
 
         datastore
             .project_document(collection.name(), context.doc_id_str)

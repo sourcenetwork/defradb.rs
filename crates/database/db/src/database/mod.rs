@@ -577,11 +577,84 @@ impl<S: Store> DB<S> {
         // keeping its index is rebuilt whole (`proofs/tla/DeferredIndexMode.tla`).
         self.migrate_index_format().await?;
         self.resume_index_drops().await?;
+        self.backfill_docid_bitmaps().await?;
         // Interrupted backfills resume once the database is up
         // (DB::start_resumed_index_backfills): an open that waited for them
         // would wait on a build held at a gate only its caller can open.
         // Reindexes owed by schema changes a crash or a failure left unsettled.
         self.settle_owed_reindexes_after_commit().await;
+        Ok(())
+    }
+
+    async fn backfill_docid_bitmaps(&self) -> Result<()>
+    where
+        S: 'static,
+    {
+        let collections = self
+            .collections
+            .peek(|cache| cache.values().cloned().collect::<Vec<_>>());
+        if collections.is_empty() {
+            return Ok(());
+        }
+        for collection in collections {
+            let txn = self.new_txn(false).await?;
+            let seeded = {
+                let datastore = txn.datastore()?;
+                let bitmap_key =
+                    storage::keys::DocIDBitmapKey::new(collection.resolved_root_id()).bytes();
+                if datastore
+                    .get(&bitmap_key)
+                    .await
+                    .map_err(Error::Storage)?
+                    .is_some()
+                {
+                    false
+                } else {
+                    let doc_prefix = collection.collection_key_prefix();
+                    let doc_prefix_len = doc_prefix.len();
+                    let mut present = Vec::new();
+                    let mut iter = datastore
+                        .iterator(storage::corekv::IterOptions::new().with_prefix(doc_prefix))
+                        .await
+                        .map_err(Error::Storage)?;
+                    while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
+                        present.push(bitmap_seed_short_id(
+                            &collection,
+                            &pair.key[doc_prefix_len..],
+                        )?);
+                    }
+                    iter.close().await.map_err(Error::Storage)?;
+
+                    let mut deleted = Vec::new();
+                    let mut deleted_prefix = storage::keys::DELETED_KEY_PREFIX.to_vec();
+                    deleted_prefix.extend_from_slice(collection.collection_id().as_bytes());
+                    deleted_prefix.push(storage::keys::SEPARATOR);
+                    let prefix_len = deleted_prefix.len();
+                    let mut iter = datastore
+                        .iterator(storage::corekv::IterOptions::new().with_prefix(deleted_prefix))
+                        .await
+                        .map_err(Error::Storage)?;
+                    while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
+                        deleted.push(bitmap_seed_short_id(&collection, &pair.key[prefix_len..])?);
+                    }
+                    iter.close().await.map_err(Error::Storage)?;
+
+                    crate::docid::bitmap::backfill(
+                        &datastore,
+                        collection.resolved_root_id(),
+                        present,
+                        deleted,
+                    )
+                    .await?;
+                    true
+                }
+            };
+            if seeded {
+                txn.commit().await?;
+            } else {
+                txn.discard()?;
+            }
+        }
         Ok(())
     }
 
@@ -1225,6 +1298,18 @@ mod close_tests;
 pub(crate) struct ProjectionBinding {
     pub(crate) node_did: identity::Did,
     pub(crate) document_acp: Arc<dyn acp::DocumentACP>,
+}
+
+/// The short ID a document or deletion-marker key under `collection` ends
+/// with. A key that does not decode would seed a bitmap missing that
+/// document, and the seed is never redone, so it fails the open instead.
+fn bitmap_seed_short_id(collection: &crate::collection::Collection, suffix: &[u8]) -> Result<u64> {
+    storage::keys::decode_doc_short_id(suffix).map_err(|error| {
+        Error::Other(format!(
+            "cannot seed the DocID bitmap of collection '{}': a key under it holds no document short ID: {error}",
+            collection.name()
+        ))
+    })
 }
 
 #[cfg(test)]

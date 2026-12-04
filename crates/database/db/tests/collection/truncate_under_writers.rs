@@ -273,6 +273,14 @@ fn a_failed_purge_leaves_marked_documents_and_a_rerun_finishes() {
             docs.len(),
             "the marks remain after the failure"
         );
+        assert_eq!(
+            AutoCommitFetcher::new(Arc::clone(&db))
+                .count_all_live("U")
+                .await
+                .unwrap(),
+            Some(0),
+            "the bitmap count drops with the marks"
+        );
         for doc_id in &docs {
             let mut doc = Document::new(parsed(SDL));
             doc.set_id(doc_id.clone());
