@@ -362,8 +362,9 @@ where
     ) -> Result<ReindexReport> {
         let mut report = ReindexReport::default();
         for collection_id in self.owed_reindexes_after_commit(commit).await? {
-            // Post-commit work never waits for another settlement: its
-            // owner may be waiting for this commit to land, and re-reads the
+            // Post-commit work never waits for another settlement: its owner
+            // may be waiting in a begin for this commit to land, which it
+            // cannot while its post-commit work waits. The owner re-reads the
             // debt when it releases.
             match self
                 .settle_owed_reindex(&collection_id, commit.is_none(), commit)
@@ -391,7 +392,7 @@ where
     }
 
     /// Settles owed reindexes from a commit's post-commit work. Transactions
-    /// this opens wait for every landing commit except `token`'s own.
+    /// this opens wait only for landing commits that are not durable yet.
     pub(crate) async fn settle_owed_reindexes_with_commit(
         &self,
         token: Option<&crate::txn::fence::CommitToken>,

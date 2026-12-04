@@ -98,14 +98,19 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                     });
                 })))?;
                 let transform_id_for_commit = transform_id.clone();
+                let commit_token = txn.commit_token();
                 txn.on_commit(OnCommit::Async(Box::new(move || {
                     let db = db.clone();
                     let config = config.clone();
                     let transform_id = transform_id_for_commit.clone();
+                    let commit = commit_token.load_clone();
                     Box::pin(async move {
+                        if let Some(commit) = &commit {
+                            commit.landed();
+                        }
                         db.bump_migration_generation();
                         db.register_committed_lens(transform_id, config).await;
-                        db.settle_owed_reindexes_after_commit().await;
+                        db.settle_owed_reindexes_with_commit(commit.as_ref()).await;
                     })
                 })))?;
 

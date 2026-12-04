@@ -48,6 +48,9 @@ where
                     txn.on_commit(OnCommit::Async(Box::new(move || {
                         Box::pin(async move {
                             let commit = commit_token.load_clone();
+                            if let Some(commit) = &commit {
+                                commit.landed();
+                            }
                             db.after_patch(patched, commit).await;
                         })
                     })))?;

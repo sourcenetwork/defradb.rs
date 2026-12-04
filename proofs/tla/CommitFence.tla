@@ -33,9 +33,10 @@
 \* or a new transaction) looks at the count first: zero means go at once;
 \* otherwise it waits for a wake and looks again. A commit whose caller never
 \* stops waiting never touches the count: the fast path costs one load.
-\* Post-commit work may exclude its own commit's fence, but still waits for
-\* every other fence; PostCommitFence.tla models that narrower reader. The
-\* implementation wakes on every lowering so the reduced threshold is seen.
+\* Post-commit work marks its own commit durable and waits only until every
+\* owed fence is durable, so it never waits on another commit's post-commit
+\* work; PostCommitFence.tla models that narrower reader. The
+\* implementation wakes on every lowering and every durable entry.
 \*
 \* What must never happen:
 \*   1. a reader that began after a caller stopped waiting takes a snapshot
@@ -73,8 +74,8 @@
 \*   |                   | idle.is_empty(), Fence::new, mailbox.try_send(Finish)       |
 \*   | DropEarly         | the finish future dropped before it ran: nothing handed over|
 \*   | Drop, CallerSwap, | owner/mod.rs FenceOnDrop::drop -> fence.rs Fence::abandon:  |
-\*   | Undo, UndoWake    | CommitFences::raise, compare_exchange(PENDING, ABANDONED),  |
-\*   |                   | on failure CommitFences::lower                              |
+\*   | Undo, UndoWake    | CommitFences::raise, Fence::leave (CAS sets ABANDONED   |
+\*   |                   | unless DONE), on DONE CommitFences::lower                   |
 \*   | Receive           | Owners::finish: answer.recv_async() returns, then disarm    |
 \*   | OwnerStart        | owner/actor.rs own, the Message::Finish arm:                |
 \*   |                   | !begun && fence.abandoned()                                 |
@@ -87,8 +88,8 @@
 \*   |                   | (owner/actor.rs Drain), its wait for the taker's end when   |
 \*   |                   | it did not take its own entry, or the commit future dropped |
 \*   | OwnerSwap, OwnerDec, | fence.rs Landing::drop -> Fence::finish:                 |
-\*   | OwnerWake         | compare_exchange(PENDING, DONE), on failure                 |
-\*   |                   | CommitFences::lower (fetch_sub; notify_waiters at zero)     |
+\*   | OwnerWake         | CAS sets DONE unless ABANDONED; otherwise                   |
+\*   |                   | CommitFences::lower (fetch_sub; notify_waiters)             |
 \*   | ReaderFast        | database/mod.rs DB::new_txn: CommitFences::any, one load    |
 \*   | ReaderArm, Check, | fence.rs CommitFences::cleared_except(None): Notify::notified (reads the |
 \*   | Wait, Wake        | generation), the load, notified.await                       |
