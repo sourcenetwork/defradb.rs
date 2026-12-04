@@ -46,6 +46,7 @@ pub mod test_utils;
 
 pub mod doc_stream;
 pub mod fetcher;
+pub mod function_fields;
 pub mod mutator;
 pub mod plan;
 pub mod planner;

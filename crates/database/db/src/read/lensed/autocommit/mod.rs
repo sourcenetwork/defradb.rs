@@ -17,6 +17,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use document::Document;
 use query::fetcher::CommitsQueryOptions;
+use query::function_fields::FunctionFields;
 use query::planner::index_selection::IndexScanParams;
 use query::runner::{DocFetcher, FetchByIdsResult};
 use rapidhash::RapidHashSet;
@@ -34,7 +35,10 @@ pub struct LensedAutoCommitFetcher<S: Store> {
     db: Arc<DB<S>>,
     /// Migration contexts keyed by `"{collection_id}:{version_id}"`, as one
     /// snapshot per committed migration-graph generation.
-    migration_cache: MigrationCache,
+    migration_cache: Arc<MigrationCache>,
+    /// The function fields the documents it returns carry: those of the
+    /// request it reads for, none for a fetcher no request scoped.
+    function_fields: FunctionFields,
 }
 
 impl<S: Store> LensedAutoCommitFetcher<S> {
@@ -42,7 +46,8 @@ impl<S: Store> LensedAutoCommitFetcher<S> {
     pub fn new(db: Arc<DB<S>>) -> Self {
         Self {
             db,
-            migration_cache: MigrationCache::default(),
+            migration_cache: Arc::default(),
+            function_fields: FunctionFields::None,
         }
     }
 
@@ -53,7 +58,8 @@ impl<S: Store> LensedAutoCommitFetcher<S> {
     pub(super) fn clone_for_stream(&self) -> Self {
         Self {
             db: self.db.clone(),
-            migration_cache: MigrationCache::default(),
+            migration_cache: Arc::default(),
+            function_fields: self.function_fields.clone(),
         }
     }
 }
@@ -61,6 +67,14 @@ impl<S: Store> LensedAutoCommitFetcher<S> {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl<S: Store + 'static> DocFetcher for LensedAutoCommitFetcher<S> {
+    fn computing<'a>(&'a self, fields: &FunctionFields) -> Option<Box<dyn DocFetcher + 'a>> {
+        Some(Box::new(Self {
+            db: self.db.clone(),
+            migration_cache: self.migration_cache.clone(),
+            function_fields: fields.clone(),
+        }))
+    }
+
     async fn get_document_updates(
         &self,
         options: &query::fetcher::DocumentUpdateOptions,

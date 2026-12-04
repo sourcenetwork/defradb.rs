@@ -303,7 +303,8 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
         caller_identity: Option<&identity::Did>,
     ) -> query::error::Result<Document> {
         let kms = self.db.kms();
-        self.db
+        let read = self
+            .db
             .read_lent(|txn| async move {
                 VersionedFetcher::with_kms(Some(txn), kms, caller_identity.cloned())
                     .get_document_at_cid(cid, expected_doc_id, collection.clone())
@@ -318,7 +319,14 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
                     query::error::QueryError::HistoryPruned { doc_id, cid }
                 }
                 other => query::error::QueryError::execution(other.to_string()),
-            })
+            })?;
+        crate::read::lensed::functions::apply_function_fields(
+            read,
+            collection,
+            self.db.lens_store(),
+            &self.function_fields,
+        )
+        .await
     }
 
     pub(super) async fn get_documents_at_cid_impl(
@@ -329,7 +337,8 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
         caller_identity: Option<&identity::Did>,
     ) -> query::error::Result<Vec<Document>> {
         let kms = self.db.kms();
-        self.db
+        let read = self
+            .db
             .read_lent(|txn| async move {
                 VersionedFetcher::with_kms(Some(txn), kms, caller_identity.cloned())
                     .get_documents_at_cid(
@@ -349,7 +358,20 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
                     query::error::QueryError::HistoryPruned { doc_id, cid }
                 }
                 other => query::error::QueryError::execution(other.to_string()),
-            })
+            })?;
+        let mut documents = Vec::with_capacity(read.len());
+        for document in read {
+            documents.push(
+                crate::read::lensed::functions::apply_function_fields(
+                    document,
+                    collection,
+                    self.db.lens_store(),
+                    &self.function_fields,
+                )
+                .await?,
+            );
+        }
+        Ok(documents)
     }
 
     pub(super) async fn get_view_cache_items_impl(

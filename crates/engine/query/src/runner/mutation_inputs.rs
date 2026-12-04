@@ -154,6 +154,11 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         } else {
             None
         };
+        // The documents carry the function fields the filter names.
+        let scoped = fetcher.computing(&crate::function_fields::FunctionFields::of_filter(Some(
+            filter,
+        )));
+        let fetcher = scoped.as_deref().unwrap_or(fetcher);
         let all_docs = match &decided_on {
             Some(fields) => {
                 fetcher

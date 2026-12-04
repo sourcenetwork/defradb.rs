@@ -130,6 +130,11 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
         let storage_error = |error: crate::error::Error| {
             query::error::QueryError::execution(format!("storage error: {error}"))
         };
+        // A function field is computed from the whole stored document, so a
+        // read that needs one takes the full path.
+        if names_function_field(&collection, fields) {
+            return Ok(None);
+        }
 
         // Field projections are exact only for documents written with the
         // current schema, which no lens migration touches. Historical or
@@ -182,6 +187,7 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
             doc_ids.len(),
             docs,
             missing_ids,
+            false,
         )
         .await
         .map(Some)
@@ -196,6 +202,11 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
         let (collection, datastore, systemstore) =
             get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
 
+        // A function field is computed from the whole stored document, so a
+        // projection that names one reads the whole document.
+        let projection = projection
+            .or(self.projection.as_ref())
+            .filter(|fields| !names_function_field(&collection, fields));
         let mut docs = Vec::new();
         let mut missing_ids = Vec::new();
 
@@ -211,7 +222,7 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
                 }
             };
 
-            let fetched = if let Some(fields) = projection.or(self.projection.as_ref()) {
+            let fetched = if let Some(fields) = projection {
                 match collection.resolve_doc_identity(&systemstore, &doc_id).await {
                     Ok(Some((short_id, canonical))) => {
                         collection
@@ -236,6 +247,7 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
             }
         }
 
+        let complete = projection.is_none();
         self.finish_by_ids(
             collection_name,
             &collection,
@@ -243,11 +255,15 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
             doc_ids.len(),
             docs,
             missing_ids,
+            complete,
         )
         .await
     }
 
     /// Migrate the documents a by-ID read found, and report the IDs it did not.
+    /// Function fields are computed only for `complete` documents, not for
+    /// those a projected read returns.
+    #[allow(clippy::too_many_arguments)]
     async fn finish_by_ids(
         &self,
         collection_name: &str,
@@ -256,6 +272,7 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
         requested: usize,
         docs: Vec<Document>,
         missing_ids: Vec<String>,
+        complete: bool,
     ) -> query::error::Result<FetchByIdsResult> {
         // Check if collection has migrations by loading full version history (matching Go)
         let (_, has_migrations) = self.load_versions_and_check_migrations(collection).await?;
@@ -281,7 +298,7 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
         let mut processed_docs = Vec::with_capacity(docs.len());
         for doc in docs {
             let processed = self
-                .process_document(doc, collection, datastore, has_migrations)
+                .process_document_with(doc, collection, datastore, has_migrations, complete)
                 .await?;
             processed_docs.push(processed);
         }
@@ -395,4 +412,16 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
 
         Ok(items)
     }
+}
+
+/// Whether `fields` names a function field of `collection`.
+fn names_function_field(
+    collection: &crate::collection::Collection,
+    fields: &rapidhash::RapidHashSet<String>,
+) -> bool {
+    collection
+        .schema()
+        .fields
+        .iter()
+        .any(|field| field.function.is_some() && fields.contains(&field.name))
 }

@@ -216,8 +216,17 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             ) {
                 continue;
             }
+            // The documents a mutation decides on carry the function fields
+            // its filter names.
+            let scoped =
+                self.fetcher
+                    .computing(&crate::function_fields::FunctionFields::of_filter(
+                        mutation.filter.as_ref(),
+                    ));
             let fetcher = super::prepare_fetcher::PreparationFetcher {
-                base: self.fetcher.as_ref(),
+                base: scoped
+                    .as_deref()
+                    .unwrap_or(self.fetcher.as_ref() as &dyn DocFetcher),
                 documents: &documents,
             };
             let authorized = this

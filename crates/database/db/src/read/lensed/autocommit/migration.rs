@@ -243,8 +243,15 @@ impl<S: Store> LensedAutoCommitFetcher<S> {
                 target_version = %target_version_id,
                 "Document does not need migration, returning as-is"
             );
+            let document = crate::read::lensed::functions::apply_function_fields(
+                doc,
+                collection.schema(),
+                self.db.lens_store(),
+                &self.function_fields,
+            )
+            .await?;
             return Ok(MigrationOutcome {
-                document: doc,
+                document,
                 source_document: None,
             });
         }
@@ -270,8 +277,15 @@ impl<S: Store> LensedAutoCommitFetcher<S> {
                 target_version = %target_version_id,
                 "Document version is unknown locally; returning it unchanged"
             );
+            let document = crate::read::lensed::functions::apply_function_fields(
+                doc,
+                collection.schema(),
+                self.db.lens_store(),
+                &self.function_fields,
+            )
+            .await?;
             return Ok(MigrationOutcome {
-                document: doc,
+                document,
                 source_document: None,
             });
         }
@@ -319,8 +333,15 @@ impl<S: Store> LensedAutoCommitFetcher<S> {
         );
 
         let migrated_doc = lens_doc_to_document(migrated_lens_doc, &doc, collection);
+        let document = crate::read::lensed::functions::apply_function_fields(
+            migrated_doc,
+            collection.schema(),
+            self.db.lens_store(),
+            &self.function_fields,
+        )
+        .await?;
         Ok(MigrationOutcome {
-            document: migrated_doc,
+            document,
             source_document: Some(doc),
         })
     }

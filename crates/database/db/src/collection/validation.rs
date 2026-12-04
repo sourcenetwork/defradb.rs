@@ -4,6 +4,9 @@ impl Collection {
     /// Matches Go's validateCollectionFieldDefaultValue.
     pub(crate) fn validate_default_values(schema: &CollectionVersion) -> Result<()> {
         for field in &schema.fields {
+            if field.function.is_some() {
+                continue;
+            }
             let Some(default) = &field.default_value else {
                 continue;
             };
@@ -32,6 +35,9 @@ impl Collection {
     /// Unknown fields (not in schema) are allowed for flexibility.
     pub fn validate_document(&self, doc: &Document) -> Result<()> {
         for field_def in &self.def.fields {
+            if field_def.function.is_some() {
+                continue;
+            }
             // Skip _docID field - it's handled separately
             if field_def.name == "_docID" {
                 continue;

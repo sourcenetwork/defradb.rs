@@ -36,6 +36,9 @@ pub struct LwwDeltaPayload {
 /// validation rejects a field with this name.
 pub const IMMUTABLE_LINK_NAME: &str = "_immutable";
 
+/// Link name a field definition uses for its registered Lens transform.
+pub const FUNCTION_LINK_NAME: &str = "function";
+
 /// Immutable delta payload: every `@immutable` field of a document, written
 /// once at create in a single block.
 ///

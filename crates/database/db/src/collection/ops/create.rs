@@ -301,22 +301,27 @@ impl<S: Store> crate::database::DB<S> {
             .await
     }
 
-    /// Every view transform in `schemas` names a lens whose config `txn`
+    /// Every view or function transform in `schemas` names a lens whose config `txn`
     /// reads (Go: `lensCIDExists` on the transaction's lens store). The read
     /// is validated at commit, and the config commits before the in-memory
     /// lens store registers it, so a committed lens is never reported missing.
     /// Every lens the node holds has a config: added here (`add_lens`), in a
     /// transaction, as a migration, or fetched by P2P sync
     /// (`commit_synced_lens`).
-    async fn require_view_transforms(
+    pub(crate) async fn require_lens_transforms(
         &self,
         txn: &crate::txn::DbTxn<S>,
         schemas: &[CollectionVersion],
     ) -> Result<()> {
-        let transforms = schemas
-            .iter()
-            .flat_map(|schema| [&schema.query, &schema.downsample_source])
-            .filter_map(|source| source.as_ref()?.transform.as_ref());
+        self.require_transforms(txn, lens_transforms(schemas)).await
+    }
+
+    /// [`Self::require_lens_transforms`] for the listed transforms.
+    pub(crate) async fn require_transforms(
+        &self,
+        txn: &crate::txn::DbTxn<S>,
+        transforms: Vec<&String>,
+    ) -> Result<()> {
         for transform in transforms {
             let key = storage::keys::systemstore::LensConfigKey::new(transform.as_str());
             if txn
@@ -381,7 +386,7 @@ impl<S: Store> crate::database::DB<S> {
     ) -> Result<Vec<CollectionVersion>> {
         schema::definition_validation::validate_new_collections_with_existing(&schemas, existing)
             .map_err(Error::Other)?;
-        self.require_view_transforms(txn, &schemas).await?;
+        self.require_lens_transforms(txn, &schemas).await?;
 
         // Track old collection_id -> new collection_id mappings.
         // When views are created, create_collection_with_txn regenerates CIDs to include
@@ -483,6 +488,28 @@ impl<S: Store> crate::database::DB<S> {
         })))?;
         Ok(finalized_schemas)
     }
+}
+
+/// The lens transforms `schemas` name: view and downsample sources and
+/// function fields.
+pub(crate) fn lens_transforms(schemas: &[CollectionVersion]) -> Vec<&String> {
+    let mut transforms = Vec::new();
+    for schema in schemas {
+        for source in [&schema.query, &schema.downsample_source]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(transform) = &source.transform {
+                transforms.push(transform);
+            }
+        }
+        for field in &schema.fields {
+            if let Some(function) = &field.function {
+                transforms.push(&function.transform);
+            }
+        }
+    }
+    transforms
 }
 
 #[cfg(test)]

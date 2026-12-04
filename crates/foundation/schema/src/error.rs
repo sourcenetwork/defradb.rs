@@ -18,6 +18,9 @@ pub enum SchemaError {
         field_kind: String,
     },
 
+    #[error("invalid function field {field_name}: {reason}")]
+    InvalidFunctionField { field_name: String, reason: String },
+
     #[error("invalid CRDT name {name:?}: {reason}")]
     InvalidCrdtName { name: String, reason: &'static str },
 

@@ -296,6 +296,28 @@ impl<S: Store> DB<S> {
         creation: IndexCreation<'_>,
     ) -> Result<IndexDescription> {
         crate::chunk::ensure_admin_changeable(collection.schema())?;
+        // A function field stores nothing, so an index on it would answer
+        // every filter from an empty value.
+        let indexed = creation
+            .fields
+            .iter()
+            .map(|field| field.name.as_str())
+            .chain(match &creation.kind {
+                IndexKind::FullText(fulltext) => Some(fulltext.field_name.as_str()),
+                _ => None,
+            });
+        for name in indexed {
+            if collection
+                .schema()
+                .fields
+                .iter()
+                .any(|field| field.name == name && field.function.is_some())
+            {
+                return Err(Error::Other(format!(
+                    "cannot index function field. Name: {name}"
+                )));
+            }
+        }
         if let IndexKind::FullText(fulltext) = &creation.kind {
             let field = collection
                 .schema()
