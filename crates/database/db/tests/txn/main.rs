@@ -7,6 +7,7 @@ mod index_statement;
 mod lifecycle;
 mod registry_suite;
 mod requests;
+mod schema_view;
 mod statement_savepoint;
 
 mod context_ownership;

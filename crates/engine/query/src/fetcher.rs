@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use document::{CommitRow, Document, NormalValue};
 use identity::Did;
-use rapidhash::{HashMapExt, RapidHashMap};
+use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 use storage::corekv::MaybeSendSync;
 
 use crate::doc_stream::DocStream;
@@ -546,6 +546,19 @@ pub trait DocFetcher: MaybeSendSync {
         Ok(None)
     }
 
+    /// The entries of `index_name` for documents outside `known`, stopping
+    /// after `limit` of them; `None` when this fetcher can't read entries.
+    async fn index_entries_outside(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        known: &RapidHashSet<u64>,
+        limit: usize,
+    ) -> Result<Option<Vec<IndexEntryValues>>> {
+        let _ = (collection_name, index_name, known, limit);
+        Ok(None)
+    }
+
     /// Read the documents under an index prefix together with their indexed
     /// values. Callers that need one field from many entries can then avoid a
     /// separate index seek for every document. String keys can be returned
@@ -730,7 +743,7 @@ pub struct CommitsQueryOptions {
 /// Provides collection schemas on-demand.
 ///
 /// This trait abstracts collection resolution, allowing the QueryRunner to
-pub use crate::collection_provider::{CollectionProvider, StaticCollectionProvider};
+pub use crate::collection_provider::{CollectionProvider, StaticCollectionProvider, ViewStamp};
 
 #[cfg(test)]
 mod tests {

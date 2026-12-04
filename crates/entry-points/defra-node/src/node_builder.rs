@@ -325,9 +325,11 @@ impl NodeBuilder {
         self
     }
 
-    /// Set the query execution timeout.
+    /// Set the bound on each step of a GraphQL request, mutations included:
+    /// preparing it, and each attempt at running it. A commit already handed
+    /// over when an attempt is stopped still lands.
     ///
-    /// `Duration::ZERO` disables query execution timeouts.
+    /// `Duration::ZERO` disables it. The default is 30 seconds.
     pub fn with_query_timeout(mut self, timeout: Duration) -> Self {
         self.config.query_timeout = Some(timeout);
         self

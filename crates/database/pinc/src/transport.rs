@@ -274,6 +274,8 @@ impl PincTransport {
         }
         let token_identity = identity::from_token(&response.identity_token)
             .map_err(|error| Error::Transport(format!("invalid peer identity token: {error}")))?;
+        identity::refuse_verify_only_key(&token_identity)
+            .map_err(|error| Error::Transport(format!("invalid peer identity token: {error}")))?;
         identity::verify_auth_token(&token_identity, self.local_peer_id.as_str()).map_err(
             |error| Error::Transport(format!("peer identity token verification failed: {error}")),
         )?;

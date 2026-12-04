@@ -298,8 +298,8 @@ impl<S: Store> crate::database::DB<S> {
     /// This scans `/collection/id/` prefix to load ALL versions, matching
     /// Go's behavior of loading all versions for cross-collection validation.
     pub async fn get_all_collection_versions(&self) -> Result<Vec<CollectionVersion>> {
-        let mut txn = self.new_txn(true).await?;
-        let versions = self.get_all_collection_versions_with_txn(&mut txn).await?;
+        let txn = self.new_txn(true).await?;
+        let versions = self.get_all_collection_versions_with_txn(&txn).await?;
         let _ = txn.discard();
         Ok(versions)
     }
@@ -307,7 +307,7 @@ impl<S: Store> crate::database::DB<S> {
     /// Get all collection versions visible in a transaction snapshot.
     pub(crate) async fn get_all_collection_versions_with_txn(
         &self,
-        txn: &mut DbTxn<S>,
+        txn: &DbTxn<S>,
     ) -> Result<Vec<CollectionVersion>> {
         let mut versions = Vec::new();
         let prefix = CollectionKey::collection_prefix();
@@ -377,7 +377,7 @@ impl<S: Store> crate::database::DB<S> {
         self.check_node_access_as(context, acp::nac::NodePermission::CollectionPatch)
             .await?;
         let mut txn = self.new_txn(false).await?;
-        let all_versions = self.get_all_collection_versions_with_txn(&mut txn).await?;
+        let all_versions = self.get_all_collection_versions_with_txn(&txn).await?;
         let mut requested: Vec<String> = also_deleting.to_vec();
         requested.push(version_id.to_string());
         let deleted =

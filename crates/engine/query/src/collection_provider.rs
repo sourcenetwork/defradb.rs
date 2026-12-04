@@ -8,6 +8,21 @@ use storage::corekv::MaybeSendSync;
 
 use crate::error::Result;
 
+/// What a provider's view of the collections depends on, for a provider
+/// with no committed epoch, such as a transaction's: equal stamps read from
+/// one provider mean the collections it lists and returns are unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ViewStamp([u64; 4]);
+
+impl ViewStamp {
+    /// A transaction's own stamp (`DbTxn::view_stamp`) beside the epoch of
+    /// the committed collections it can also read.
+    pub fn new(transaction: [u64; 3], epoch: u64) -> Self {
+        let [serial, generation, writes] = transaction;
+        Self([serial, generation, writes, epoch])
+    }
+}
+
 /// Trait for resolving collection schemas by name.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
@@ -25,6 +40,13 @@ pub trait CollectionProvider: MaybeSendSync {
     /// transaction-scoped providers return `None` because uncommitted schema
     /// changes have no committed epoch.
     fn schema_epoch(&self) -> Option<u64> {
+        None
+    }
+
+    /// For a provider with no epoch, a stamp that changes whenever the
+    /// collections it lists or returns can, read before them. `None` (the
+    /// default) means it cannot tell, and its view is materialized again.
+    fn view_stamp(&self) -> Option<ViewStamp> {
         None
     }
 

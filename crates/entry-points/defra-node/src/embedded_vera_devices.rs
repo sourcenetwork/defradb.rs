@@ -7,10 +7,12 @@ use crate::{Node, Result};
 
 impl Node {
     /// Replace the account's other devices on the running Vera node
-    /// ([`vera_embedded::HostedNode::set_devices`]). On the active device a
-    /// newly listed device is admitted at once, so a backup started against
-    /// [`Node::embedded_vera_consensus_addr`] catches up without a restart,
-    /// and one no longer listed is disconnected and refused. The list holds
+    /// ([`vera_embedded::HostedNode::set_devices`]): the keys the host admits
+    /// before the deployment's device list holds them, and their addresses.
+    /// On the active device a newly named device is admitted at once, so a
+    /// backup started against [`Node::embedded_vera_consensus_addr`] catches
+    /// up without a restart, and one neither named nor in the deployment's
+    /// device list is disconnected and refused. The list holds
     /// across the device's switches until the node stops; the next build
     /// takes the devices its configuration names.
     ///

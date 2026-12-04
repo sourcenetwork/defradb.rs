@@ -59,6 +59,8 @@ mod similarity_validation_tests;
 mod strict_access;
 mod turn;
 #[cfg(test)]
+mod txn_schema_reuse_tests;
+#[cfg(test)]
 mod variable_check_provider_tests;
 mod version;
 
@@ -460,9 +462,6 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
     pub(crate) fn scoped_runner(&self, acp: Arc<dyn DocumentACP>) -> Self {
         Self {
             acp: acp::bound_to_request(&acp, &self.context()),
-            introspection_cache: Arc::new(introspection::cache::IntrospectionSchemaCache::new(
-                false,
-            )),
             ..self.clone()
         }
     }
@@ -668,7 +667,8 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         self
     }
 
-    /// Set query execution timeout in seconds (0 = no timeout).
+    /// Set the limit on preparing a request, and on each attempt at running
+    /// it, in seconds (0 = no limit).
     pub fn with_query_timeout(mut self, timeout_secs: u64) -> Self {
         self.query_timeout = timeout_secs;
         self
@@ -813,11 +813,29 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             return Ok(schema);
         }
 
-        let names = provider.list_collections().await?;
+        // Without an epoch, a stamp the provider reads before listing serves
+        // the view's build with nothing materialized; failing that, the
+        // collections this view materializes are the key: sorted, so one view
+        // listed in another order is still one key.
+        let by_view = cache.enabled() && epoch.is_none();
+        let stamp = by_view.then(|| provider.view_stamp()).flatten();
+        if let Some(schema) = stamp.and_then(|stamp| cache.view_stamped(stamp)) {
+            return Ok(schema);
+        }
+        let mut names = provider.list_collections().await?;
+        if by_view {
+            names.sort_unstable();
+        }
         let mut collections = Vec::with_capacity(names.len());
         for name in names {
             if let Some(coll) = provider.get_collection(&name).await? {
                 collections.push(coll);
+            }
+        }
+        if by_view {
+            if let Some(schema) = cache.view_get(&collections) {
+                self.keep_view(&provider, stamp, collections, &schema);
+                return Ok(schema);
             }
         }
 
@@ -831,7 +849,11 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             "built introspection schema"
         );
 
-        self.promote_head(&provider, epoch, &schema);
+        if by_view {
+            self.keep_view(&provider, stamp, collections, &schema);
+        } else {
+            self.promote_head(&provider, epoch, &schema);
+        }
         Ok(schema)
     }
 
@@ -871,6 +893,23 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             request.operation_name.as_deref(),
             self.query_limits,
         )
+    }
+
+    /// Keeps `schema`, built from `collections`, under `stamp`, the stamp read
+    /// before they were listed, iff the provider's stamp still equals it: no
+    /// change landed while they were materialized, so they are that view's.
+    /// Otherwise it is kept under no stamp, and the next statement lists
+    /// again.
+    fn keep_view(
+        &self,
+        provider: &Arc<dyn CollectionProvider>,
+        stamp: Option<crate::collection_provider::ViewStamp>,
+        collections: Vec<Arc<CollectionVersion>>,
+        schema: &async_graphql::dynamic::Schema,
+    ) {
+        let current = stamp.filter(|stamp| provider.view_stamp() == Some(*stamp));
+        self.introspection_cache
+            .view_put(current, collections, schema.clone());
     }
 
     /// Install `schema` in the head slot iff the provider's epoch still equals

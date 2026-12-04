@@ -273,7 +273,7 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
             })?;
             let index_manager = index_manager
                 .with_vector_caches(self.db.vector_codes())
-                .with_drains(Some(&self.db.deferred_drains));
+                .with_drains(Some(&self.db.owed.requests));
             let existed = collection
                 .delete_with_indexes(&datastore, &canonical_doc_id, doc_short_id, &index_manager)
                 .await
@@ -509,7 +509,7 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
             })?;
             let index_manager = index_manager
                 .with_vector_caches(self.db.vector_codes())
-                .with_drains(Some(&self.db.deferred_drains));
+                .with_drains(Some(&self.db.owed.requests));
             let mut results = Vec::with_capacity(attempt.doc_ids.len());
             for requested_id in &attempt.doc_ids {
                 let Some((doc_short_id, canonical_id)) = collection

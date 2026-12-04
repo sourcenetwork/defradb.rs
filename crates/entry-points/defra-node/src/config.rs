@@ -390,7 +390,7 @@ pub struct NodeConfig {
     /// The DID that owns node access control when it is enabled at startup:
     /// the identity starting the node, as Go's `start` takes it.
     pub node_acp_owner: Option<String>,
-    /// Per-query deadline; `None` keeps the engine default.
+    /// Deadline of each step of a request; `None` keeps the engine default.
     pub query_timeout: Option<Duration>,
     /// The introspection cache; `None` keeps it on.
     pub introspection_cache: Option<bool>,

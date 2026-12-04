@@ -106,6 +106,8 @@ pub struct NodeSpec {
     pub commit_gate: Option<Arc<crate::commit_gate::TestCommitGate>>,
     /// The HTTP server's bound on answering a commit; `None` leaves it off.
     pub commit_timeout: Option<Duration>,
+    /// The node's bound on each step of a request; `None` keeps the default.
+    pub query_timeout: Option<Duration>,
     /// An in-process node serving these stream protocols, in place of the
     /// one `network` starts.
     pub stream: Option<crate::actions::stream::StreamNodeSpec>,
@@ -121,13 +123,17 @@ pub struct NodeSpec {
     /// The embedder's write validator the node asks before each local
     /// mutation; access hooks need a transport, so the node runs pinc.
     pub write_validator: Option<Arc<dyn query::access_hooks::WriteValidator>>,
+    /// The embedder's replication filter the node asks about each
+    /// replicated document, on arrival and at the merge.
+    pub replication_filter: Option<Arc<dyn db::replication_filter::ReplicationFilter>>,
 }
 
 impl NodeSpec {
-    /// Admission limits, replay pacing, a loaded Go config, a refused-reads hook, a write
-    /// validator, a Badger datastore, a relaying hub, a pinc bind and
-    /// bootstrap peers are a Rust node's options: under go-http such a node
-    /// is a Rust node reached over HTTP, as rust-http does.
+    /// Admission limits, replay pacing, a loaded Go config, a refused-reads
+    /// hook, a write validator, a replication filter, a Badger datastore, a
+    /// relaying hub, a pinc bind and bootstrap peers are a Rust node's
+    /// options: under go-http such a node is a Rust node reached over HTTP,
+    /// as rust-http does.
     pub fn needs_rust_node(&self) -> bool {
         self.admission.is_some()
             || self.replay_pacing.is_some()
@@ -136,6 +142,7 @@ impl NodeSpec {
             || self.refused_reads.is_some()
             || self.accept_truncate.is_some()
             || self.write_validator.is_some()
+            || self.replication_filter.is_some()
             || self.relay_hub
             || self.pinc_bind.is_some()
             || !self.bootstrap_peers.is_empty()
@@ -492,8 +499,14 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> Result<Node
     if let Some(bytes) = spec.vector_memory_budget {
         builder = builder.with_vector_memory_budget(bytes);
     }
+    if let Some(timeout) = spec.query_timeout {
+        builder = builder.with_query_timeout(timeout);
+    }
     if let Some(gate) = &spec.action_gate {
         builder = builder.with_action_start_gate(gate.clone());
+    }
+    if let Some(filter) = &spec.replication_filter {
+        builder = builder.with_replication_filter(filter.clone());
     }
     if let Some(gate) = &spec.index_gate {
         builder = builder.with_index_build_gate(gate.clone());

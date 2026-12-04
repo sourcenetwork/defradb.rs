@@ -191,3 +191,5 @@ testo txn::definition_nac_scope::txn_set_migration_after_permission_revocation_c
 # A collection patch in a transaction is validated against every definition, so Rust fails its commit when another
 # definition change committed first; Go commits both.
 testo txn::patch_collection_scope::txn_patch_collection_conflicts_with_another_definition_committed_first
+# Go's acp/identity only signs and verifies EdDSA and ES256K, so a BLS_AUG_V1 bearer is refused.
+testo acp::dac::bls_identity::a_bls_identity_token_reads_its_own_document

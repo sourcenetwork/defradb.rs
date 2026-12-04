@@ -36,6 +36,13 @@ For a field whose CRDT merges by value (text, JSON), the index holds only the cu
 
 A counter field can be indexed. After local increments, or after two nodes increment concurrently and replicate to each other, an equality or range filter on the total fetches one index entry and one document, and a filter on any earlier total fetches none. An index on a counter can be created through the index API or `@index`, alone, in a composite, unique or collection-level index. Go rejects an index on a counter field.
 
+# `defra.index.counter.restart`: Increments a counter index still owes survive a restart
+
+- **Parents:** ["defra.index.counter"]
+- **Scenarios:** ["index::merged_field::counter::a_counter_index_follows_increments_made_before_a_restart"]
+
+An increment whose commit has returned is never lost by its counter index, even when the node stops before the index catches up. With `Note { count: Int @crdt(type: pcounter) @index }` on a node that keeps its data, a note created at 1 and incremented by 2 and then by 3, and the node restarted, `Note(filter: {count: {_eq: 6}})` returns the note, the same filter explained fetches one index entry and one document, and `Note(filter: {count: {_in: [1, 3]}})` fetches none. The index catches up by itself after the node starts, with no further write.
+
 # `defra.index.offset_limit`: Ordered index paging reserves offset in its scan budget
 
 - **Parents:** ["defra.index"]
@@ -547,9 +554,9 @@ Adding `type Foo { name: String } type FooBar { name: String }` to a fresh node 
 # `defra.replication_filter.receive_gate`: A refused push is not fetched or stored
 
 - **Parents:** ["defra.replication_filter"]
-- **Scenarios:** ["db::merge::receive_gate::the_filter_sees_the_values_at_hand_and_keeps_a_head_alone", "db::merge::receive_gate::a_node_without_a_filter_has_no_gate", "p2p::sync::coordinator::access_tests::a_push_the_gate_refuses_on_arrival_stores_nothing", "p2p::sync::coordinator::access_tests::a_fetched_car_the_gate_refuses_is_not_imported", "p2p::sync::coordinator::access_tests::a_two_stream_push_the_gate_refuses_stores_nothing"]
+- **Scenarios:** ["db::merge::receive_gate::the_filter_sees_the_values_at_hand_and_keeps_a_head_alone", "db::merge::receive_gate::a_node_without_a_filter_has_no_gate", "p2p::sync::coordinator::access_tests::a_push_the_gate_refuses_on_arrival_stores_nothing", "p2p::sync::coordinator::access_tests::a_fetched_car_the_gate_refuses_is_not_imported", "p2p::sync::coordinator::access_tests::a_two_stream_push_the_gate_refuses_stores_nothing", "net::receive_gate::a_replicator_push_the_receive_gate_refuses_is_not_stored", "net::receive_gate::a_topic_push_the_receive_gate_refuses_is_not_stored"]
 
-A node with a replication filter also asks it in the P2P receive path. On arrival (gossip, pushlog and a replicator's direct push), before the head is stored or a fetch registered, the filter sees the values of the blocks the head links that the node already stores; a composite head alone gives `{}`, so the filter keeps it. A refusal stores nothing and registers no pending DAG. On a fetched CAR, after CID verification and before import, the filter sees the CAR's values; a refusal imports nothing and discharges the root, so it is not fetched again. The merge asks again as the backstop. A node without a filter installs no gate, and its receive path is unchanged.
+A node with a replication filter also asks it in the P2P receive path. On arrival (gossip, pushlog and a replicator's direct push), before the head is stored or a fetch registered, the filter sees the values of the blocks the head links that the node already stores; a composite head alone gives `{}`, so the filter keeps it. A refusal stores nothing and registers no pending DAG. On a fetched CAR, after CID verification and before import, the filter sees the CAR's values; a refusal imports nothing and discharges the root, so it is not fetched again. Each refusal adds one to the sync status's `receive_gate_refusals` once it is settled: an arrival refusal once it has stored no block; a fetched-CAR refusal once it has imported none of the CAR's blocks (the head kept on arrival stays stored) and its root is discharged. A fetched-CAR refusal whose root could not be discharged is not counted, and a document the gate keeps is not counted. The merge asks again as the backstop. A node without a filter installs no gate, and its receive path is unchanged.
 
 # `defra.p2p.gossip_admission`: A gossip head refused at admission is kept or reported
 

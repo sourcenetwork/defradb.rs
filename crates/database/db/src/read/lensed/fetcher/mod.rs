@@ -23,7 +23,7 @@ mod scan;
 pub mod stream;
 
 use bytes::Bytes;
-use rapidhash::RapidHashMap;
+use rapidhash::{RapidHashMap, RapidHashSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -676,6 +676,17 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
         prefixes: &[Vec<document::NormalValue>],
     ) -> query::error::Result<Option<Vec<Vec<query::fetcher::IndexEntryValues>>>> {
         self.index_prefix_entries_impl(collection_name, index_name, prefixes)
+            .await
+    }
+
+    async fn index_entries_outside(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        known: &RapidHashSet<u64>,
+        limit: usize,
+    ) -> query::error::Result<Option<Vec<query::fetcher::IndexEntryValues>>> {
+        self.index_entries_outside_impl(collection_name, index_name, known, limit)
             .await
     }
 

@@ -13,6 +13,7 @@ mod exchange;
 mod identity;
 mod inbound_admission;
 mod mux;
+mod peer_identity;
 mod protocol_streams;
 mod redial;
 mod relay;

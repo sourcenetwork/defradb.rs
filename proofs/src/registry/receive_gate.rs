@@ -17,6 +17,17 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "",
     },
     Property {
+        // The sync status's `receive_gate_refusals` counts a refusal only once
+        // it is settled, so a client waiting on the count checks a done refusal.
+        family: "Receive gate",
+        name: "INV_CountedIsSettled",
+        axis: Tla,
+        anchor: "crates/database/p2p/src/sync/coordinator/receive_gate.rs SyncCoordinator::gate_arrival, SyncCoordinator::gate_fetched; crates/database/p2p/src/sync/manager/diagnostics.rs SyncDiagnostics::record_receive_gate_refusal",
+        model_ref: "MC_ReceiveGate_{Green,Red_CountChecks,Red_CountUndischarged}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
         // gate_fetched judges only roots with a resident pending record. Pulls
         // and expired unacknowledged entries take the Walk path: their CAR is
         // imported unchecked and refused at merge.
