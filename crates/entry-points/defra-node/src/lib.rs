@@ -231,11 +231,13 @@ pub struct Node {
     remote_acp: bool,
     #[cfg(not(target_arch = "wasm32"))]
     transaction_stats: Option<storage::TransactionStatsHandle>,
-    /// Vector index rebuild, downsample view refresh, parked-block replay,
-    /// the Vera redrive and the HTTP transaction sweep. Each holds the
-    /// database open until aborted; dropping the set aborts them.
+    /// Vector index rebuild, downsample view refresh, Prolly node reclaim,
+    /// parked-block replay, the Vera redrive and the HTTP transaction sweep.
+    /// Dropping the set aborts the tasks and releases their storage handles.
     #[cfg(not(target_arch = "wasm32"))]
     background_tasks: Arc<BackgroundTasks>,
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    prolly_reclaim: Arc<background_tasks::ReclaimLifecycle>,
     #[cfg(feature = "managed-p2p")]
     p2p: Option<Arc<ManagedP2PSystem>>,
     /// Idempotency guard for [`Node::shutdown`]: set by its first caller.
