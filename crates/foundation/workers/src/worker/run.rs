@@ -8,12 +8,13 @@ use std::sync::Arc;
 use std::task::Waker;
 use std::time::Duration;
 
-use super::local::Local;
+use super::local::{Local, Polled};
 use super::shared::{self, WorkerShared};
 use super::{drop_quietly, micros, on_worker, Tuning, CURRENT};
 use crate::clock::Clock;
 use crate::completion::Completion;
 use crate::hook::Hook;
+use crate::poll_watch::Polling;
 use crate::Error;
 
 /// A worker's hook and when it must next be polled.
@@ -21,15 +22,29 @@ struct HookState {
     hook: Option<Box<dyn Hook>>,
     due: Option<u64>,
     budget: usize,
+    /// The hook's last poll left work owed. The next poll runs it and can
+    /// block like a task, so the stuck-poll monitor must be watching; a poll
+    /// with nothing owed only takes completions in, and marking it would
+    /// wake a resting monitor after every turn the pool's own bookkeeping
+    /// takes.
+    owes: bool,
 }
 
 impl HookState {
+    /// Marks the worker as polling while the hook owes work, for a hook poll
+    /// no watched task poll already covers.
+    fn watch(&self, local: &Local) -> Option<Polling> {
+        (self.owes && self.hook.is_some())
+            .then(|| local.shared.polling.begin(local.shared.id.index))
+    }
+
     /// Polls the hook on its own, under its own heartbeat, and leaves the
     /// worker between polls; the completions it delivered.
     fn poll(&mut self, local: &Local) -> usize {
         if self.hook.is_none() {
             return 0;
         }
+        let _owed = self.watch(local);
         local.begin_hook(local.own_now());
         let completed = self.poll_begun(local);
         local.end_beat();
@@ -46,6 +61,7 @@ impl HookState {
         self.due = progress
             .wake_in
             .map(|wait| local.now().saturating_add(micros(wait)));
+        self.owes = progress.more;
         progress.completed
     }
 }
@@ -58,6 +74,10 @@ pub(crate) struct Worker {
     hook: HookState,
     unpark: Waker,
     woken: Vec<Waker>,
+    /// A task was polled since the worker last tried to rest. The idle spin
+    /// buys latency for work that follows work; a wake that brought none (a
+    /// timer, a peer's completion) parks at once instead.
+    polled_since_rest: bool,
 }
 
 impl Worker {
@@ -83,9 +103,11 @@ impl Worker {
                 hook,
                 due: None,
                 budget,
+                owes: false,
             },
             unpark,
             woken: Vec::new(),
+            polled_since_rest: false,
         })
     }
 
@@ -93,12 +115,13 @@ impl Worker {
         &self.local.shared
     }
 
-    /// Spawns a daemon from outside any task (the pool's own periodic jobs).
+    /// Spawns a daemon from outside any task: the pool's own periodic jobs
+    /// (the monitor, the recheck), whose polls are not work to time.
     pub(crate) fn spawn_daemon<F>(&self, name: &'static str, future: F)
     where
         F: Future<Output = ()> + 'static,
     {
-        let _ = self.local.spawn(name, future, true);
+        let _ = self.local.spawn(name, future, true, false);
     }
 
     /// Spawns a task from outside any task (the driving thread in driven
@@ -108,7 +131,8 @@ impl Worker {
         F: Future + 'static,
         F::Output: 'static,
     {
-        self.local.spawn(std::any::type_name::<F>(), future, false)
+        self.local
+            .spawn(std::any::type_name::<F>(), future, false, true)
     }
 
     /// One round: a batch from the inboxes, a batch of ready tasks with the
@@ -130,15 +154,23 @@ impl Worker {
             let Some(key) = local.shared.signal.pop() else {
                 break;
             };
-            if local.poll(key, self.hook.hook.is_some()) {
-                polled += 1;
-                done += self.hook.poll_begun(local);
-            }
+            // The hook poll that follows is timed like the task: under the
+            // task's mark, or, after a poll of the pool's own bookkeeping,
+            // under its own while the hook owes work.
+            let held = match local.poll(key, self.hook.hook.is_some()) {
+                Polled::Stale => continue,
+                Polled::Watched(polling) => Some(polling),
+                Polled::Unwatched => self.hook.watch(local),
+            };
+            polled += 1;
+            done += self.hook.poll_begun(local);
+            drop(held);
         }
         if polled == 0 {
             done += self.hook.poll(local);
         }
         local.end_beat();
+        self.polled_since_rest |= polled > 0;
         done += polled;
         if !local.timers.borrow().is_empty() {
             let now = local.now();
@@ -195,8 +227,10 @@ impl Worker {
 
     /// The worker is about to rest: marks it parked, so the next push, wake
     /// or hook completion wakes it, and hands the hook its waker. Returns
-    /// `false`, leaving it running, when work arrived meanwhile.
+    /// `false`, leaving it running, when work arrived meanwhile. Either way
+    /// the work before it no longer earns a spin.
     pub(crate) fn rest(&mut self) -> bool {
+        self.polled_since_rest = false;
         let signal = &self.local.shared.signal;
         signal.parking();
         if self.has_work() || self.finished() {
@@ -209,11 +243,21 @@ impl Worker {
         true
     }
 
+    /// How long to spin before parking: the configured spin when a task was
+    /// polled since the worker last tried to rest, nothing otherwise.
+    pub(super) fn spin_before_rest(&self) -> Duration {
+        if self.polled_since_rest {
+            self.local.tuning.idle_spin
+        } else {
+            Duration::ZERO
+        }
+    }
+
     /// Nothing to do: spin briefly, then park until a push, a wake, a timer
     /// or the hook needs the worker.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn idle(&mut self) {
-        let spin = micros(self.local.tuning.idle_spin);
+        let spin = micros(self.spin_before_rest());
         if spin > 0 {
             let until = self.local.now().saturating_add(spin);
             let mut round = 0u32;

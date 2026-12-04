@@ -22,6 +22,7 @@ use super::hook_beat::NO_HOOK;
 use super::signal::Signal;
 use crate::completion::{self, Completion, Fail};
 use crate::os::ContextSwitches;
+use crate::poll_watch::PollWatch;
 use crate::WorkerId;
 
 /// A task's future, built on the worker that runs it.
@@ -213,6 +214,8 @@ pub(crate) struct WorkerShared {
     pub counters: Counters,
     /// The OS id of the thread running the worker, 0 until it starts.
     thread: AtomicU64,
+    /// Whether this worker is polling, shared with the stuck-poll monitor.
+    pub polling: Arc<PollWatch>,
 }
 
 impl WorkerShared {
@@ -221,6 +224,7 @@ impl WorkerShared {
         signal: Arc<Signal>,
         items: usize,
         bytes: usize,
+        polling: Arc<PollWatch>,
     ) -> WorkerShared {
         // A semaphore holds at most `MAX_PERMITS`, which is far smaller on a
         // 32-bit target (wasm32): a budget past it is the same as no budget.
@@ -245,6 +249,7 @@ impl WorkerShared {
             exited: AtomicBool::new(false),
             counters: Counters::default(),
             thread: AtomicU64::new(0),
+            polling,
         }
     }
 

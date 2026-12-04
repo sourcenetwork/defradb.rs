@@ -89,7 +89,7 @@ where
     F::Output: 'static,
 {
     let local = current().ok_or(Error::NotOnWorker)?;
-    local.spawn(std::any::type_name::<F>(), future, false)
+    local.spawn(std::any::type_name::<F>(), future, false, true)
 }
 
 /// [`spawn_local`] under `name`, the task's name in stuck and panic reports.
@@ -99,11 +99,12 @@ where
     F::Output: 'static,
 {
     let local = current().ok_or(Error::NotOnWorker)?;
-    local.spawn(name, future, false)
+    local.spawn(name, future, false, true)
 }
 
 /// [`spawn_named`] for a daemon: shutdown does not wait for it, and it is
-/// dropped (its completion failing) when the worker stops.
+/// dropped (its completion failing) when the worker stops. Its polls are
+/// timed by the stuck-poll monitor like any task's.
 pub(crate) fn spawn_daemon_named<F>(
     name: &'static str,
     future: F,
@@ -113,18 +114,19 @@ where
     F::Output: 'static,
 {
     let local = current().ok_or(Error::NotOnWorker)?;
-    local.spawn(name, future, true)
+    local.spawn(name, future, true, true)
 }
 
 /// [`spawn_local`] for background work (a periodic job, a sweep) that
-/// shutdown does not wait for: it is dropped when the worker stops.
+/// shutdown does not wait for: it is dropped when the worker stops. Its
+/// polls are timed by the stuck-poll monitor like any task's.
 pub fn spawn_daemon<F>(future: F) -> Result<(), Error>
 where
     F: Future<Output = ()> + 'static,
 {
     let local = current().ok_or(Error::NotOnWorker)?;
     local
-        .spawn(std::any::type_name::<F>(), future, true)
+        .spawn(std::any::type_name::<F>(), future, true, true)
         .map(drop)
 }
 

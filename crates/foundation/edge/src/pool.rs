@@ -3,12 +3,15 @@
 
 use std::sync::Arc;
 
+use futures_lite::FutureExt;
+
 use crate::handle::Edge;
 
 impl Edge {
     /// A driver for [`workers::Config::monitor`]: runs the pool's stuck-poll
-    /// scan every period on this runtime's timer, until the pool is gone or
-    /// this runtime stops accepting work.
+    /// scan every period on this runtime's timer while a worker polls, and
+    /// rests until one starts otherwise; it ends once the pool is gone or
+    /// this handle stops accepting work.
     ///
     /// ```no_run
     /// # fn demo(edge: &edge::Edge) -> Result<(), workers::Error> {
@@ -24,11 +27,41 @@ impl Edge {
         let edge = self.clone();
         Arc::new(move |monitor: workers::Monitor| {
             let timer = edge.clone();
-            // Detached: it ends with the pool or with the runtime.
+            // Detached: it ends with the pool or once this handle closes.
             drop(edge.spawn(async move {
                 loop {
-                    timer.sleep(monitor.period()).await;
-                    if timer.is_closed() || monitor.scan().is_none() {
+                    // Rest until a worker polls: a pool at rest has nothing
+                    // to time, and this timer would be its only wake.
+                    match monitor.started() {
+                        Some(started) => {
+                            let woken = started.notified();
+                            if !monitor.has_work() {
+                                if monitor.closed() || timer.is_closed() {
+                                    return;
+                                }
+                                // The rest ends when the handle closes too:
+                                // this task holds its admission until it
+                                // returns, and a drain waits for it.
+                                woken.or(timer.closing()).await;
+                                if monitor.closed() || timer.is_closed() {
+                                    return;
+                                }
+                            } else {
+                                drop(woken);
+                            }
+                        }
+                        None => return,
+                    }
+                    loop {
+                        timer.sleep(monitor.period()).await;
+                        if timer.is_closed() || monitor.scan().is_none() {
+                            return;
+                        }
+                        if !monitor.has_work() {
+                            break;
+                        }
+                    }
+                    if monitor.closed() {
                         return;
                     }
                 }
