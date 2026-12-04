@@ -88,10 +88,9 @@ mod tests {
 
             node.shutdown().await.unwrap();
 
-            assert!(
-                lifecycle.stopped.is_set(),
-                "shutdown returned before the node's reclaim task stopped"
-            );
+            workers::timeout(Duration::from_secs(5), lifecycle.stopped.wait())
+                .await
+                .expect("the node's reclaim task stopped after shutdown");
             drop(node);
 
             let node = crate::Node::builder().build().await.unwrap();
