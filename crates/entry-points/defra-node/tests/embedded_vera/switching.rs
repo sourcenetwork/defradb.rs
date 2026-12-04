@@ -424,7 +424,7 @@ fn two_devices_switch_the_active_role_and_settle_what_the_backup_owed() {
             .take_over_embedded_vera(deployment.keys().clone(), alone)
             .await
         {
-            Err(defra_node::Error::EmbeddedVera(error)) => {
+            Err(defra_node::Error::EmbeddedVera(Error::Host(error))) => {
                 assert!(
                     matches!(
                         error.term_refusal(),
