@@ -1,6 +1,9 @@
 use std::{sync::Arc, time::Duration};
 
-use crypto::keys::{secp256r1::Secp256r1PrivateKey, PrivateKey};
+use crypto::keys::{
+    secp256r1::{Secp256r1PrivateKey, Secp256r1PublicKey},
+    PrivateKey,
+};
 use identity::{Identity, KeyringIdentity};
 use keyring::{KeyHandle, KeyType, Keyring};
 use serde::{Deserialize, Serialize};
@@ -95,13 +98,19 @@ impl Op for PivBearer {
         };
         let signer = fixture_key();
         let public_key = signer.public_key();
+        let uncompressed = Secp256r1PublicKey::from_bytes(public_key.raw())
+            .expect("P-256 public key")
+            .underlying()
+            .to_sec1_point(false)
+            .as_bytes()
+            .to_vec();
         let expected_did = public_key.did().expect("test DID");
         let switched = PivSlot {
-            public_key: public_key.raw_owned(),
+            public_key: uncompressed.clone(),
             signer: Secp256r1PrivateKey::from_bytes(&[7; 32]).expect("replacement P-256 key"),
         };
         let slot = PivSlot {
-            public_key: public_key.raw_owned(),
+            public_key: uncompressed,
             signer,
         };
         let load = |slot| {

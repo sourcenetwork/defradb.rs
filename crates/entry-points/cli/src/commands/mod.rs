@@ -26,6 +26,15 @@ pub use version::VersionArgs;
 use crate::config::Config;
 use crate::error::{Error, Result};
 
+/// Node-owned keys stay in the file keyring when a YubiKey owns NAC.
+pub(crate) fn node_keyring_config(config: &Config) -> Config {
+    let mut config = config.clone();
+    if config.keyring.backend == crate::config::KeyringBackend::YubiKey {
+        config.keyring.backend = crate::config::KeyringBackend::File;
+    }
+    config
+}
+
 /// Open the appropriate keyring based on config.
 ///
 /// On Linux, the System backend falls back to systemd-creds
