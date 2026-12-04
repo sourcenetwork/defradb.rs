@@ -49,7 +49,10 @@ fn queued_requests_let_other_work_run_on_the_transaction_worker() {
                 assert_eq!(index, previous);
             }
             let when_peer_ran = observation.recv_async().await.unwrap();
-            assert!((1..REQUESTS).contains(&when_peer_ran), "{when_peer_ran}");
+            assert!(
+                (1..=16).contains(&when_peer_ran),
+                "the peer did not run within the first budget turn: {when_peer_ran}"
+            );
             registry.discard(&handle).await.unwrap();
         })
         .await

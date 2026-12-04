@@ -2,7 +2,9 @@
 -- A pause lets another task run and leaves the current line untouched.
 -- Rust: crates/engine/query/src/plan/scan.rs ScanNode::next,
 -- IndexScanNode::next in crates/engine/query/src/plan/index_scan.rs, and
--- crates/database/db/src/txn/owner/actor.rs own.
+-- crates/database/db/src/txn/owner/actor.rs own; the shared budget crosses
+-- crates/engine/query/src/doc_stream.rs DocStream::next_with_budget through
+-- LensedAutoCommitDocStream, LensedDocStream and AutoCommitDocStream.
 namespace CooperativeQueryTurns
 
 -- The work already processed and the work still waiting form one line.
