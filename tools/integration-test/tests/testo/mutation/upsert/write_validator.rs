@@ -14,11 +14,11 @@ const REFUSED: &str = "a note's body may not be forbidden";
 fn validated_notes() -> Vec<Actions> {
     vec![
         NewNode {
-            write_validator: Some(RefuseWrites {
+            write_validator: Some(Box::new(RefuseWrites {
                 field: "body".into(),
                 value: json!("forbidden"),
                 message: REFUSED.into(),
-            }),
+            })),
             ..Default::default()
         }
         .into(),
@@ -136,11 +136,11 @@ fn a_write_validator_keeps_the_nodes_read_validator() {
     let actions: Vec<Actions> = vec![
         NewNode {
             refuse_reads: Some("Secret".into()),
-            write_validator: Some(RefuseWrites {
+            write_validator: Some(Box::new(RefuseWrites {
                 field: "body".into(),
                 value: json!("forbidden"),
                 message: REFUSED.into(),
-            }),
+            })),
             ..Default::default()
         }
         .into(),

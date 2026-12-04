@@ -316,6 +316,12 @@ impl State {
         Ok(())
     }
 
+    /// The merge hold node `name` was started with, running or stopped.
+    pub fn merge_hold(&self, name: &str) -> Option<Arc<crate::merge_hold::MergeHold>> {
+        self.slot(name)
+            .and_then(|slot| slot.spec.merge_hold.clone())
+    }
+
     /// Restart node `name`: start it again when it is stopped; stop and start
     /// it when it keeps its data; leave an in-memory node as it is, as Go's
     /// harness does.

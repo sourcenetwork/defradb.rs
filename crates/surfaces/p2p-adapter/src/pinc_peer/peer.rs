@@ -9,7 +9,7 @@ use storage::corekv::Store;
 
 use super::config::PincPeerConfig;
 use super::events::spawn_event_handler;
-use super::shutdown::PincPeerShutdown;
+use super::shutdown::{Consumers, PincPeerShutdown};
 use crate::manage::hooks::ManageHooksCell;
 use crate::{
     DbBlockClassifier, DbBlockReadGate, DbTransportDocPusher, DbTransportVersionSyncer,
@@ -227,6 +227,7 @@ impl<S: Store + 'static> PincPeer<S> {
         // Each merge runs on the database's worker pool, on its document's
         // worker.
         let merge_handler = replication.merge_handler_on_pool();
+        let merges = merge_handler.stop_group();
         let replication_bus = Arc::clone(&event_bus);
         let replication_peer = local_peer_id.clone();
         tracing::info!("Starting replication loop for P2P sync (pinc)");
@@ -361,7 +362,10 @@ impl<S: Store + 'static> PincPeer<S> {
                 coordinator.shutdown_handle(),
                 endpoint_task,
                 retry_loop_task,
-                vec![event_handler_task, replication_task],
+                Consumers {
+                    services: vec![event_handler_task, replication_task],
+                    merges,
+                },
                 failure_recorder_task,
                 edge.clone(),
             ),
