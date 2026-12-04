@@ -17,6 +17,7 @@ mod hook;
 mod ledger;
 mod os;
 mod placement;
+mod poll_watch;
 mod pool;
 pub mod topology;
 mod worker;

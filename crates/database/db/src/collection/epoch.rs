@@ -9,6 +9,7 @@
 use crate::collection::Collection;
 use crate::collection::CollectionMap;
 use kovan::Atom;
+use regolith::sync::Notify;
 
 #[derive(Clone)]
 struct VersionedMap {
@@ -19,12 +20,14 @@ struct VersionedMap {
 /// The process-wide [`CollectionMap`] with an epoch that advances on every swap.
 pub(crate) struct EpochedCollections {
     map: Atom<VersionedMap>,
+    changed: Notify,
 }
 
 impl EpochedCollections {
     pub(crate) fn new(map: CollectionMap) -> Self {
         Self {
             map: Atom::new(VersionedMap { map, epoch: 0 }),
+            changed: Notify::new(),
         }
     }
 
@@ -47,6 +50,7 @@ impl EpochedCollections {
             map: f(&old.map),
             epoch: old.epoch.wrapping_add(1),
         });
+        self.changed.notify_waiters();
     }
 
     /// Publish `collection`, carrying every unchanged index status from the
@@ -126,7 +130,17 @@ impl EpochedCollections {
                 }
             }
         });
+        if applied {
+            self.changed.notify_waiters();
+        }
         applied
+    }
+
+    /// Completed by the next publication of the collection map: a reader
+    /// that only cares whether the set of collections changed waits here
+    /// instead of scanning it on a timer.
+    pub(crate) fn changed(&self) -> regolith::sync::Notified<'_> {
+        self.changed.notified()
     }
 
     /// The current schema epoch.
@@ -148,6 +162,61 @@ mod tests {
 
         assert!(!collections.rcu_if_epoch(snapshot_epoch, |map| map.clone()));
         assert_eq!(collections.epoch(), snapshot_epoch + 1);
+    }
+
+    struct Count(std::sync::atomic::AtomicUsize);
+
+    impl std::task::Wake for Count {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn a_publication_wakes_a_reader_waiting_on_the_collection_set() {
+        use std::future::Future;
+        use std::task::{Context, Waker};
+
+        let collections = EpochedCollections::new(CollectionMap::default());
+        let count = std::sync::Arc::new(Count(std::sync::atomic::AtomicUsize::new(0)));
+        let waker = Waker::from(count.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut waiting = std::pin::pin!(collections.changed());
+        assert!(
+            waiting.as_mut().poll(&mut cx).is_pending(),
+            "nothing published yet"
+        );
+
+        collections.rcu(|map| map.clone());
+        assert_eq!(
+            count.0.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the publication woke the reader"
+        );
+        assert!(waiting.as_mut().poll(&mut cx).is_ready());
+    }
+
+    #[test]
+    fn a_reload_refused_by_its_epoch_does_not_wake_readers() {
+        use std::future::Future;
+        use std::task::{Context, Waker};
+
+        let collections = EpochedCollections::new(CollectionMap::default());
+        collections.rcu(|map| map.clone());
+        let stale = collections.epoch();
+        collections.rcu(|map| map.clone());
+
+        let mut waiting = std::pin::pin!(collections.changed());
+        let count = std::sync::Arc::new(Count(std::sync::atomic::AtomicUsize::new(0)));
+        let waker = Waker::from(count.clone());
+        let mut cx = Context::from_waker(&waker);
+        assert!(waiting.as_mut().poll(&mut cx).is_pending());
+        assert!(!collections.rcu_if_epoch(stale, |map| map.clone()));
+        assert_eq!(
+            count.0.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "an unchanged map is not a change"
+        );
     }
 
     #[test]
