@@ -28,6 +28,7 @@ use crate::search::embedding::EmbeddingInput;
 #[derive(Clone)]
 pub(crate) struct Embedding {
     endpoint: Endpoint,
+    generation: Option<Arc<str>>,
     digest: [u8; 32],
     /// A query's embedding: never cached, so every query asks its provider.
     fresh: bool,
@@ -53,6 +54,7 @@ impl Embedding {
                 model: Arc::from(input.model.as_str()),
                 api_key: Arc::from(input.api_key.as_str()),
             },
+            generation: input.generation.as_deref().map(Arc::from),
             digest: Sha256::digest(input.text.as_bytes()).into(),
             fresh,
             input: Arc::new(input),
@@ -61,13 +63,14 @@ impl Embedding {
 }
 
 /// Equal when one vector answers both: the same provider, normalized URL,
-/// model and text, both cached or both fresh. The API key opens the request
-/// but does not change the vector.
+/// model, generation, and text, both cached or both fresh. The API key opens
+/// the request but does not change the vector.
 impl PartialEq for Embedding {
     fn eq(&self, other: &Self) -> bool {
         self.endpoint.provider == other.endpoint.provider
             && self.endpoint.url == other.endpoint.url
             && self.endpoint.model == other.endpoint.model
+            && self.generation == other.generation
             && self.digest == other.digest
             && self.fresh == other.fresh
     }
@@ -83,6 +86,7 @@ impl Hash for Embedding {
         self.endpoint.provider.hash(state);
         self.endpoint.url.hash(state);
         self.endpoint.model.hash(state);
+        self.generation.hash(state);
         self.digest.hash(state);
         self.fresh.hash(state);
     }

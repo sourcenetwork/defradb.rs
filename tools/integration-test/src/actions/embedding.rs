@@ -17,7 +17,12 @@ use crate::test_case::State;
 pub const EMBEDDING_CAPTURE: &str = "embedding";
 /// The words the model's vectors count, one dimension each.
 pub const EMBEDDING_WORDS: [&str; 3] = ["rivers", "engines", "music"];
-const MODEL_CAPTURE: &str = "embeddingModel";
+/// The capture holding the test model's name, for an `@embedding` that names
+/// its model or replaces it in a switch.
+pub const MODEL_CAPTURE: &str = "embeddingModel";
+/// The path under which the model answers every vector moved by the number
+/// after it in each dimension, as another model would answer the same text.
+const SHIFT_PATH: &str = "/shift/";
 const SEEN_CAPTURE: &str = "embeddingSeen";
 
 /// What the model answers for `text`: how often each of [`EMBEDDING_WORDS`]
@@ -27,6 +32,22 @@ pub fn embedding_of(text: &str) -> Vec<f64> {
         .iter()
         .map(|word| text.matches(word).count() as f64)
         .collect()
+}
+
+/// What the Ollama `prompt` endpoint answers for `text`: 2-dimensional vector
+/// counting `rivers` and `music`, so switches from OpenAI (3d) to Ollama (2d)
+/// exercise both provider and dimension changes.
+pub fn prompt_embedding_of(text: &str) -> Vec<f64> {
+    ["rivers", "music"]
+        .iter()
+        .map(|word| text.matches(word).count() as f64)
+        .collect()
+}
+
+/// The URL of the test model that answers each vector moved by `shift`, for
+/// a node whose `@embedding` gives no URL of its own.
+pub fn shifted_model_url(shift: u32) -> String {
+    format!("{}{SHIFT_PATH}{shift}", model().url)
 }
 
 /// An OpenAI-compatible model on a local port that records every text it
@@ -68,6 +89,17 @@ fn answer(mut stream: TcpStream) {
     let mut reader = BufReader::new(stream.try_clone().expect("clone the stream"));
     let mut length = 0;
     let mut line = String::new();
+    if reader.read_line(&mut line).is_err() {
+        return;
+    }
+    let shift = line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|path| path.strip_prefix(SHIFT_PATH))
+        .and_then(|rest| rest.split('/').next())
+        .and_then(|shift| shift.parse::<f64>().ok())
+        .unwrap_or(0.0);
+    line.clear();
     while reader.read_line(&mut line).is_ok_and(|read| read > 0) {
         let header = line.trim().to_ascii_lowercase();
         if header.is_empty() {
@@ -84,9 +116,14 @@ fn answer(mut stream: TcpStream) {
     }
     let request: Value = serde_json::from_slice(&body).unwrap_or_default();
     let name = request["model"].as_str().unwrap_or_default().to_owned();
-    let texts: Vec<String> = match &request["input"] {
-        Value::String(text) => vec![text.clone()],
-        other => serde_json::from_value(other.clone()).unwrap_or_default(),
+    let is_ollama_prompt = request.get("prompt").is_some();
+    let texts: Vec<String> = if let Some(prompt) = request["prompt"].as_str() {
+        vec![prompt.to_owned()]
+    } else {
+        match &request["input"] {
+            Value::String(text) => vec![text.clone()],
+            other => serde_json::from_value(other.clone()).unwrap_or_default(),
+        }
     };
     if model().failing.load_clone().contains(&name)
         || model()
@@ -108,11 +145,6 @@ fn answer(mut stream: TcpStream) {
         embedded.push((name.clone(), texts.clone()));
         embedded
     });
-    let data: Vec<Value> = texts
-        .iter()
-        .enumerate()
-        .map(|(index, text)| json!({ "index": index, "embedding": embedding_of(text) }))
-        .collect();
     if let Some((_, ms)) = model()
         .delays
         .load_clone()
@@ -121,7 +153,23 @@ fn answer(mut stream: TcpStream) {
     {
         std::thread::sleep(std::time::Duration::from_millis(*ms));
     }
-    let body = json!({ "data": data }).to_string();
+    let body = if is_ollama_prompt {
+        let embedding: Vec<f64> = prompt_embedding_of(texts.first().map_or("", String::as_str))
+            .iter()
+            .map(|v| v + shift)
+            .collect();
+        json!({ "embedding": embedding }).to_string()
+    } else {
+        let data: Vec<Value> = texts
+            .iter()
+            .enumerate()
+            .map(|(index, text)| {
+                let embedding: Vec<f64> = embedding_of(text).iter().map(|v| v + shift).collect();
+                json!({ "index": index, "embedding": embedding })
+            })
+            .collect();
+        json!({ "data": data }).to_string()
+    };
     let _ = write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

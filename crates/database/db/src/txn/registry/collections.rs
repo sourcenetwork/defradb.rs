@@ -97,7 +97,9 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                     owned.open_statement()?;
                     let result = async {
                         let txn = owned.alone()?;
-                        let target = db.stage_active_collection_version(txn, &request, version_id).await?;
+                        let target = db
+                            .stage_active_collection_version(txn, &request, version_id, None)
+                            .await?;
                         txn.on_commit(OnCommit::Async(Box::new(move || {
                             Box::pin(async move { db.settle_owed_reindexes_after_commit().await })
                         })))?;

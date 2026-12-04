@@ -111,18 +111,89 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             metadata,
             doc_id,
         } = frame;
-        let genesis = block.heads.as_deref().is_none_or(<[Cid]>::is_empty);
-        if chunks.chunk_of.is_none() || !genesis || payload.status == 2 {
+        if chunks.chunk_of.is_none() {
             return Ok(None);
+        }
+        let mut is_late_old_gen = false;
+        if payload.collection_version_id != chunks.version_id {
+            let relation = self
+                .classify_chunk_version_snapshot(chunks, &payload.collection_version_id)
+                .await?;
+            match relation {
+                crate::chunk::replace_late::ChunkVersionRelation::Active => {}
+                crate::chunk::replace_late::ChunkVersionRelation::FutureOrUnrelated => {
+                    let awaited = WaitKey::CollectionVersion(payload.collection_version_id.clone());
+                    self.index_deferred(
+                        cid,
+                        doc_id,
+                        metadata,
+                        Deferral::Awaiting(vec![awaited.clone()]),
+                    );
+                    // Re-check in case the exact version OR a newer generation
+                    // (e.g. V2 over V1) activated concurrently before indexing.
+                    if let Some(active) = self.db.find_collection_by_id(&chunks.collection_id)? {
+                        if self
+                            .classify_chunk_version_snapshot(
+                                active.schema(),
+                                &payload.collection_version_id,
+                            )
+                            .await?
+                            != crate::chunk::replace_late::ChunkVersionRelation::FutureOrUnrelated
+                        {
+                            self.deferred.release([awaited]);
+                        }
+                    }
+                    return Ok(Some(CompositeMergePreparation::Complete(
+                        MergeOutcome::retryable_skip(
+                            "chunk belongs to an unactivated embedding generation",
+                        ),
+                    )));
+                }
+                crate::chunk::replace_late::ChunkVersionRelation::OlderGeneration => {
+                    is_late_old_gen = payload.status != 2;
+                }
+            }
+        }
+        let genesis = block.heads.as_deref().is_none_or(<[Cid]>::is_empty);
+        if (!genesis && !is_late_old_gen) || payload.status == 2 {
+            return Ok(None);
+        }
+        let Some(parent) = crate::chunk::access::parent_collection(&self.db, chunks)
+            .map_err(MergeError::Database)?
+        else {
+            return Ok(None);
+        };
+        if is_late_old_gen {
+            // Encrypted late old-generation chunks cannot be re-embedded by a
+            // peer and are dropped cleanly inside `replace_late_old_gen_chunk`.
+            // Skip `linked_parent` before attempting decryption so a node
+            // without the DEK does not return `NeedsDecryptionKey` and retry.
+            if self.is_encrypted_chunk_source(block).await? {
+                return Ok(None);
+            }
+            if let Some(parent_id) = self.linked_parent(block, metadata).await? {
+                if !self.parent_held(&parent, &parent_id).await? {
+                    let awaited = WaitKey::Document(parent_id.clone());
+                    self.index_deferred(
+                        cid,
+                        doc_id,
+                        metadata,
+                        Deferral::Awaiting(vec![awaited.clone()]),
+                    );
+                    if self.parent_held(&parent, &parent_id).await? {
+                        self.deferred.release([awaited]);
+                    }
+                    return Ok(Some(CompositeMergePreparation::Complete(
+                        MergeOutcome::retryable_skip(
+                            "late old-generation chunk waits for its parent",
+                        ),
+                    )));
+                }
+            }
         }
         let Some(hook) = self
             .composite_merge_hook()
             .filter(|hook| hook.guards_protected_updates())
-        else {
-            return Ok(None);
-        };
-        let Some(parent) = crate::chunk::access::parent_collection(&self.db, chunks)
-            .map_err(MergeError::Database)?
         else {
             return Ok(None);
         };
@@ -167,6 +238,29 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         }))
     }
 
+    /// Snapshot classification of a chunk block's version against the active
+    /// chunk collection version before opening a write transaction.
+    async fn classify_chunk_version_snapshot(
+        &self,
+        active_schema: &CollectionVersion,
+        block_version_id: &str,
+    ) -> std::result::Result<crate::chunk::replace_late::ChunkVersionRelation, MergeError> {
+        if block_version_id == active_schema.version_id {
+            return Ok(crate::chunk::replace_late::ChunkVersionRelation::Active);
+        }
+        let txn = self.db.new_txn(true).await.map_err(MergeError::Database)?;
+        let systemstore = txn.systemstore().map_err(MergeError::Database)?;
+        let relation = crate::chunk::replace_late::classify_chunk_version(
+            &systemstore,
+            active_schema,
+            block_version_id,
+        )
+        .await;
+        drop(systemstore);
+        txn.force_discard().map_err(MergeError::Database)?;
+        relation.map_err(MergeError::Database)
+    }
+
     /// Whether this node holds the parent, live or deleted, in a snapshot read
     /// that only decides whether the chunk waits: the merge's transaction
     /// checks again.
@@ -185,6 +279,35 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         .await;
         txn.force_discard().map_err(MergeError::Database)?;
         Ok(!matches!(state?, ParentState::Missing))
+    }
+
+    /// Whether `block` itself or its `_sourceID` field block is encrypted.
+    async fn is_encrypted_chunk_source(
+        &self,
+        block: &Block,
+    ) -> std::result::Result<bool, MergeError> {
+        if block.encryption.is_some() {
+            return Ok(true);
+        }
+        for link in block.links.iter().flatten() {
+            if link.name != CHUNK_SOURCE_ID_FIELD {
+                continue;
+            }
+            let Some(data) = self
+                .blockstore
+                .get(&link.link)
+                .await
+                .map_err(|error| MergeError::Storage(error.to_string()))?
+            else {
+                return Ok(false);
+            };
+            let linked = Block::from_dag_cbor(&data)
+                .map_err(|error| MergeError::BlockDecode(error.to_string()))?;
+            if linked.encryption.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The parent a chunk's first block names in its parent field, decrypting

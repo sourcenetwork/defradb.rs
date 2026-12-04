@@ -13,6 +13,7 @@ mod chunk_cleanup;
 mod chunk_definition;
 mod chunk_definition_guard;
 mod chunk_delete;
+mod chunk_embedding_switch;
 mod chunk_filter_support;
 mod chunk_forged;
 mod chunk_late_peer;

@@ -40,8 +40,9 @@ pub use chunk_rules::{
     ensure_chunk_settings_kept, ChunkSettingsChange, ChunkSettingsError, MIN_CHUNK_MAX_CHARS,
 };
 pub use cid::{
-    generate_collection_block_full, generate_collection_block_full_with_query,
-    generate_collection_cid, generate_collection_cid_full, generate_collection_cid_full_with_query,
+    embedding_generation_id, generate_collection_block_full,
+    generate_collection_block_full_with_query, generate_collection_cid,
+    generate_collection_cid_full, generate_collection_cid_full_with_query,
     generate_collection_cid_governed, generate_collection_cid_with_priority,
     generate_collection_cid_with_priority_and_heads, generate_collection_set_cid,
     generate_field_block_with_priority_and_heads, generate_field_cid,

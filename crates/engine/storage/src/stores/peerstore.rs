@@ -1062,11 +1062,75 @@ impl<S: Store> Peerstore<S> {
         if doc_id.is_empty() && collection_id.is_empty() {
             return Ok(0);
         }
+        self.allocate_retry_marker_generation().await
+    }
+
+    /// Allocates a monotonically increasing retry marker generation from the
+    /// peerstore sequence so callers recording markers inside an existing
+    /// transaction share the same generation space as `Peerstore` retries.
+    pub async fn allocate_retry_marker_generation(&self) -> Result<u64> {
         Ok(self
             .store
             .allocate(b"/rep/retry/marker-generation", 1)
             .await?
             .end)
+    }
+
+    /// Returns this peerstore's configured retry schedule.
+    pub fn retry_schedule(&self) -> &super::RetrySchedule {
+        &self.retry_schedule
+    }
+
+    /// Records a durable document push-retry obligation for `peer_id` inside an
+    /// existing peerstore transaction (`NamespaceView` or `RetryTxn`).
+    ///
+    /// Returns `Ok(true)` if the marker was written, or `Ok(false)` if the
+    /// replicator is absent or already holds a strictly newer generation.
+    pub async fn record_doc_retry_in<W>(
+        store: &mut W,
+        peer_id: &str,
+        doc_id: &str,
+        generation: u64,
+        schedule: &super::RetrySchedule,
+    ) -> Result<bool>
+    where
+        W: Reader + Writer,
+    {
+        if doc_id.is_empty() {
+            return Ok(false);
+        }
+        if store
+            .get(&ReplicatorKey::new(peer_id).bytes())
+            .await?
+            .is_none()
+        {
+            return Ok(false);
+        }
+        let marker = ReplicatorRetryDocIDKey::new(peer_id, doc_id).bytes();
+        if store
+            .get(&marker)
+            .await?
+            .as_deref()
+            .and_then(decode_retry_marker_generation)
+            .is_some_and(|current| current > generation)
+        {
+            return Ok(false);
+        }
+        let id_key = ReplicatorRetryIDKey::new(peer_id).bytes();
+        if store.get(&id_key).await?.is_none() {
+            let mut info = super::RetryInfo::new_initial();
+            info.bump_with_schedule(peer_id, schedule);
+            store
+                .set(
+                    &id_key,
+                    &info.to_bytes().map_err(crate::corekv::Error::Other)?,
+                )
+                .await?;
+        }
+        store
+            .set(&marker, &encode_retry_marker_generation(generation))
+            .await?;
+        Ok(true)
     }
 
     async fn register_scope_marker_once(

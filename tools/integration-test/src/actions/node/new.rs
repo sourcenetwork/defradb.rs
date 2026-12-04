@@ -119,6 +119,10 @@ pub struct NewNode {
     /// collection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refuse_reads: Option<String>,
+    /// A Rust node that embeds with the test's model when an `@embedding`
+    /// gives no URL, every vector moved by this much in each dimension.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_shift: Option<u32>,
     /// Install an in-process validator that accepts (`true`) or refuses (`false`)
     /// truncate requests. `None` leaves truncate without a validator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -210,6 +214,7 @@ impl Op for NewNode {
         probe.admission = None;
         probe.replay_pacing = None;
         probe.refuse_reads = None;
+        probe.embedding_shift = None;
         probe.accept_truncate = None;
         probe.expected_truncate_filters.clear();
         probe.registered_identity = false;
@@ -284,6 +289,7 @@ impl Op for NewNode {
                 Self::name()
             )));
         }
+        let embedding_url = self.embedding_url(client)?;
         let max_txn_retries = self.max_txn_retries(state.client_type())?;
         if self.deferred_index_sweep_ms.is_some()
             && (self.own_process || state.client_type() == ClientType::GoHttp)
@@ -349,6 +355,7 @@ impl Op for NewNode {
             admission: self.admission.clone(),
             replay_pacing: self.replay_pacing.clone(),
             refused_reads: self.refuse_reads.clone(),
+            embedding_url,
             accept_truncate: self.accept_truncate,
             expected_truncate_filters: self.expected_truncate_filters.clone(),
             node_identity,
@@ -670,6 +677,19 @@ impl NewNode {
             )));
         }
         Ok(self.vector_memory_budget)
+    }
+
+    fn embedding_url(&self, client: ClientType) -> Result<Option<String>, Failure> {
+        let Some(shift) = self.embedding_shift else {
+            return Ok(None);
+        };
+        if client == ClientType::GoHttp {
+            return Err(Failure::unsupported(format!(
+                "{} argument embeddingShift under {client:?}",
+                Self::name()
+            )));
+        }
+        Ok(Some(crate::actions::shifted_model_url(shift)))
     }
 
     /// How long an idle explicit transaction lives and how often the node

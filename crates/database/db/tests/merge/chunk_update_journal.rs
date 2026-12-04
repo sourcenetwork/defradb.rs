@@ -282,7 +282,7 @@ async fn create_chunk_named(
     let txn = author.db.new_txn(false).await.unwrap();
     let systemstore = txn.systemstore().unwrap();
     let short_id = author.db.next_doc_short_id().await.unwrap();
-    let created = db::block::builder::write_document_blocks(
+    let mut created = db::block::builder::write_document_blocks(
         &txn.blockstore().unwrap(),
         &txn.headstore().unwrap(),
         &chunk,
@@ -295,6 +295,24 @@ async fn create_chunk_named(
     )
     .await
     .unwrap();
+    if signing.is_none() {
+        if let Some(source) = chunk.get("sourceCID").and_then(NormalValue::as_str) {
+            let hash = chunk.get("hash").and_then(NormalValue::as_str).unwrap();
+            created.doc_id = db::chunk::id::chunk_doc_id(
+                chunks.collection_id(),
+                chunks
+                    .schema()
+                    .embedding_generation
+                    .as_deref()
+                    .unwrap_or(""),
+                parent,
+                source,
+                hash,
+            )
+            .unwrap()
+            .to_string();
+        }
+    }
     db::docid::map::set_doc_id_mapping(
         &systemstore,
         chunks.resolved_root_id(),

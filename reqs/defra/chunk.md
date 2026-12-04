@@ -127,7 +127,7 @@ For a chunk document of an existing article, updating it or deleting it fails wi
 
 Every write to an `Article` writes, replaces or removes its chunks in the same transaction, and `Article__body_chunk` shows exactly the chunks of the current text: a chunk the new text no longer uses is deleted, so storage follows the size of the text, not the number of edits.
 
-A chunk's `sourceCID` is the CID of the `body` commit that set the text it was first cut from, and it is part of the chunk's `_docID`. A chunk the next text still uses keeps its document, so it keeps that `sourceCID`. While the `body` history has one head, a new chunk names that head. When edits made apart leave several heads, every chunk moves to the winning one: the head with the highest priority, then the winning text, then the largest CID. So every node that holds the same `body` history holds the same chunk documents, and a text written again is a new commit, so its chunks never take the `_docID` of a deleted one. Chunks with vectors and chunks of an encrypted text don't move, since a merge can't make them.
+A chunk's `sourceCID` is the CID of the `body` commit that set the text it was first cut from, and it is part of the chunk's `_docID`. A plain chunk's `_docID` is derived from its collection, embedding generation, parent `_sourceID`, `sourceCID`, and content `hash` — without its embedding vector — so any two nodes building the same chunk under the same generation derive the exact same `_docID`. (Because earlier releases derived chunk `_docID`s from the genesis composite block CID including the vector, existing chunk blocks from prior releases are incompatible and releases start from fresh state.) A chunk the next text still uses keeps its document, so it keeps that `sourceCID`. While the `body` history has one head, a new chunk names that head. When edits made apart leave several heads, every chunk moves to the winning one: the head with the highest priority, then the winning text, then the largest CID. So every node that holds the same `body` history holds the same chunk documents, and a text written again is a new commit, so its chunks never take the `_docID` of a deleted one. Chunks with vectors and chunks of an encrypted text don't move, since a merge can't make them.
 
 # `defra.chunk.write.graphql`: GraphQL create, update and delete keep the chunks exact
 
@@ -504,19 +504,47 @@ With `body: String @chunk` and `body_v: [Float32!] @embedding(fields: ["body"], 
 
 Adding `Article` with `body_v: [Float32!] @embedding(fields: ["title", "body"], ...)` over the chunked `body` fails with `@embedding over a @chunk field must embed only that field. Field: Article.body_v`. An embedding whose `template` reads the chunked field, like `{{ .body }}`, fails the same way.
 
-# `defra.chunk.embed.patch`: A patch cannot move or change a chunk embedding
+# `defra.chunk.embed.patch`: A patch cannot move or drop a chunk embedding
 
 - **Parents:** ["defra.chunk.embed"]
 - **Scenarios:** ["chunk::embed_patch::a_patch_cannot_move_or_change_a_chunk_embedding"]
 
-Replacing the model of `/Article__body_chunk/VectorEmbeddings/0`, or removing it, fails with `a generated chunk collection's embeddings cannot be mutated. Collection: Article__body_chunk`. Adding to `/Article/VectorEmbeddings` an embedding whose `Fields` name `body` fails with `an embedding over a chunked field belongs to its chunk collection. Field: Article.title`.
+Retargeting the `FieldName` of `/Article__body_chunk/VectorEmbeddings/0`, or removing it, fails with `a generated chunk collection's embeddings cannot be mutated. Collection: Article__body_chunk`. Adding to `/Article/VectorEmbeddings` an embedding whose `Fields` name `body` fails with `an embedding over a chunked field belongs to its chunk collection. Field: Article.title`. Replacing a chunk embedding's provider, model, URL, or vector index dimensions is allowed only through a chunk embedding switch (`defra.chunk.embed.switch`).
 
 # `defra.chunk.embed.chunks`: Each chunk is embedded on its own text
 
 - **Parents:** ["defra.chunk.embed"]
 - **Scenarios:** ["chunk::embed_chunks::each_chunk_is_embedded_on_its_own_text"]
 
-Creating an article with four paragraphs asks the model to embed each chunk's text, followed by a newline, once. Every chunk of `Article__body_chunk` then holds the vector the model gave for its text. A chunk's `_docID` is derived from its content, its vector included, so the same text embedded by another model gets another `_docID`.
+Creating an article with four paragraphs asks the model to embed each chunk's text, followed by a newline, once. Every chunk of `Article__body_chunk` then holds the vector the model gave for its text. A plain chunk's `_docID` is derived from its collection, embedding generation, parent, `sourceCID`, and content hash without its vector, so the same text embedded under the same generation gets one `_docID` even if two nodes produce different vectors, while switching to a new embedding generation mints new `_docID`s for the replacement chunks.
+
+# `defra.chunk.embed.same_id`: Two nodes with different vectors share one chunk ID
+
+- **Parents:** ["defra.chunk.embed"]
+- **Scenarios:** ["chunk::embed_same_id::two_nodes_with_different_vectors_share_one_chunk_id"]
+
+Two nodes whose local embedding endpoints return shifted vectors for the same text each add the same `Article` with `body: String @chunk` and an `@embedding` whose URL comes from the node. Both nodes derive the exact same chunk `_docID` despite holding different vectors (`[1, 0, 0]` vs `[2, 1, 1]`). After connecting and syncing `Article__body_chunk`, the receiving node merges the second genesis block via LWW without creating a duplicate chunk document.
+
+# `defra.chunk.embed.switch`: Switching a chunk collection's embedding replaces its chunks atomically
+
+- **Parents:** ["defra.chunk.embed"]
+- **Scenarios:** ["chunk::embed_switch::switch_replaces_searchable_chunks", "chunk::embed_switch::wrong_dimensions_keep_the_old_generation", "chunk::embed_switch::model_failure_keeps_the_old_generation", "chunk::embed_switch::a_protected_source_requires_bulk_read_authority"]
+
+Patching a generated chunk collection's `VectorEmbeddings` (provider, model, or URL) and, when dimensions change, its existing vector indexes' `Dimensions` switches the collection to a new embedding generation atomically. Replacement vectors are prepared outside the transaction, validated against the new vector index dimensions, and committed together with deleting old-generation chunks, retiring old vector indexes, storing the new version with its deterministic `EmbeddingGeneration`, and writing replacement chunks that preserve `_sourceID`, `sourceCID`, `text`, and `hash`. A dimension mismatch or model failure aborts the switch without changing the active version or old chunks. For a chunk collection whose parent is under a policy, an actor without node or `bypass-dac` authority is refused before any embedding request is sent.
+
+# `defra.chunk.embed.switch.refused`: Invalid chunk embedding switch patches are refused
+
+- **Parents:** ["defra.chunk.embed.switch"]
+- **Scenarios:** ["chunk::embed_switch_refused::a_lens_is_refused_with_a_switch", "chunk::embed_switch_refused::a_patch_cannot_set_the_embedding_generation", "chunk::embed_switch_refused::a_switched_generation_cannot_be_deactivated_by_hand", "chunk::embed_switch_refused::a_switch_is_refused_in_an_explicit_transaction"]
+
+Supplying a lens with a chunk embedding switch, setting `EmbeddingGeneration` directly in a patch, toggling `IsActive` on a switched chunk collection by hand, or running a chunk embedding switch inside an explicit transaction are all refused and leave the active generation and chunks unchanged.
+
+# `defra.chunk.embed.switch.replicate`: Embedding switches converge across peers including late switchers
+
+- **Parents:** ["defra.chunk.embed.switch"]
+- **Scenarios:** ["chunk::embed_switch_replicate::concurrent_switches_on_two_nodes_converge_to_one_chunk", "chunk::embed_switch_replicate::a_peer_activates_a_synced_embedding_switch_and_converges", "chunk::embed_switch_replicate::a_late_switching_peer_writes_an_old_chunk_that_is_replaced_on_arrival"]
+
+When two nodes independently run the same embedding switch (even with local models returning shifted vectors), both derive the same `VersionID`, `EmbeddingGeneration`, and generation-scoped chunk `_docID`s, so replication converges to one chunk document per chunk with no duplicates. A switched collection definition block carries `embeddingGeneration`, `vectorEmbeddings`, and `vectorIndexDimensions`; a peer that syncs it via `SyncCollectionVersions` and activates it via `SetActiveCollectionVersion` replaces its local old-generation chunks atomically, releases deferred new-generation peer chunks, accepts superseded-generation deletes, and converges to the same single chunk per text. When a peer that has not yet switched writes a new plain article under the old generation, an already-switched node prepares the new embedding on the merge path outside its transaction and replaces the late old-generation chunk on arrival under the active generation; once the late peer switches, both nodes converge to the same chunk `_docID`s without duplicates. Late old-generation chunks for protected (signed) or encrypted parents are dropped on arrival rather than forged unsigned or re-encrypted without the writer's authority, and are replaced once the writer switches to the active generation.
 
 # `defra.chunk.embed.edit`: An edit embeds only the chunks it changes
 

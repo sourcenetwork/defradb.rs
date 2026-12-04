@@ -72,7 +72,7 @@ async fn author_block(author: &Node, version_id: &str) -> Block {
 /// A patch of `previous` that adds no field and states `payload`'s chunk settings.
 fn patch(previous: &str, payload: CollectionDefinitionDeltaPayload) -> Block {
     Block::new(
-        CrdtDelta::CollectionDefinition(payload),
+        CrdtDelta::CollectionDefinition(Box::new(payload)),
         vec![Cid::try_from(previous).unwrap()],
         Vec::new(),
     )
@@ -103,7 +103,7 @@ fn chunked_on(max_chars: u32, splitter_version: u32) -> Vec<ChunkedFieldDelta> {
 
 fn payload(block: &Block) -> CollectionDefinitionDeltaPayload {
     match &block.delta {
-        CrdtDelta::CollectionDefinition(payload) => payload.clone(),
+        CrdtDelta::CollectionDefinition(payload) => payload.as_ref().clone(),
         _ => panic!("not a definition block"),
     }
 }
@@ -181,7 +181,7 @@ fn a_first_version_on_a_splitter_version_this_node_lacks_is_kept_but_not_cut() {
             peer.blockstore.put(&link.link, &field).await.unwrap();
         }
         let delta = payload(&block).with_chunked_fields(chunked_on(64, unknown_splitter()));
-        block.delta = CrdtDelta::CollectionDefinition(delta);
+        block.delta = CrdtDelta::CollectionDefinition(Box::new(delta));
         let (cid, outcome) = merge(&peer, &block).await;
         assert!(
             !matches!(outcome, MergeOutcome::Rejected { .. }),
@@ -283,7 +283,7 @@ fn a_first_version_with_max_chars_below_the_minimum_is_rejected() {
             peer.blockstore.put(&link.link, &field).await.unwrap();
         }
         let delta = payload(&block).with_chunked_fields(chunked(1));
-        block.delta = CrdtDelta::CollectionDefinition(delta);
+        block.delta = CrdtDelta::CollectionDefinition(Box::new(delta));
         let merged = merge(&peer, &block).await;
         assert_rejected(&peer, &[], merged, "maxChars must be at least 64, got 1").await;
     })
@@ -309,7 +309,7 @@ fn a_first_version_with_chunk_of_on_the_parent_is_rejected() {
             collection: "Article".to_string(),
             field: "body".to_string(),
         });
-        block.delta = CrdtDelta::CollectionDefinition(delta);
+        block.delta = CrdtDelta::CollectionDefinition(Box::new(delta));
         let merged = merge(&peer, &block).await;
         assert_rejected(
             &peer,
@@ -332,7 +332,7 @@ fn a_chunk_collection_naming_a_parent_field_without_chunk_is_rejected() {
             field: "title".to_string(),
         });
         delta.name = Some("Article__title_chunk".to_string());
-        block.delta = CrdtDelta::CollectionDefinition(delta);
+        block.delta = CrdtDelta::CollectionDefinition(Box::new(delta));
         let merged = merge(&peer, &block).await;
         assert_rejected(
             &peer,

@@ -440,6 +440,24 @@ where
                 .map_err(|error| query::error::QueryError::permission_denied(error.to_string()))?;
             Ok(std::sync::Arc::from(b"true".as_slice()))
         }
+        query::prepared::PreparedInputKind::Allocation => {
+            let exact = request.exact_request();
+            let allocated = if exact.starts_with(b"chunk-late-short-id-v1") {
+                db.next_doc_short_id()
+                    .await
+                    .map_err(|error| query::error::QueryError::execution(error.to_string()))?
+            } else if exact.starts_with(b"chunk-late-retry-gen-v1") {
+                db.peerstore()
+                    .allocate_retry_marker_generation()
+                    .await
+                    .map_err(|error| query::error::QueryError::execution(error.to_string()))?
+            } else {
+                return Err(query::error::QueryError::execution(
+                    "unsupported prepared allocation input",
+                ));
+            };
+            Ok(std::sync::Arc::from(allocated.to_be_bytes().as_slice()))
+        }
         kind => Err(query::error::QueryError::execution(format!(
             "prepared {kind:?} input resolution is not available"
         ))),

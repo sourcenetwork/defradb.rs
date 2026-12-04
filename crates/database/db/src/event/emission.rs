@@ -57,6 +57,14 @@ pub trait TxnBroadcaster: defra_core::thread_bounds::MaybeSendSync {
 /// Tells a committing transaction that its broadcast was handled; set on drop.
 pub struct BroadcastDone(Arc<regolith::sync::Event>);
 
+impl BroadcastDone {
+    /// Wraps an already-allocated completion event so ordered commit hooks can
+    /// await durable marker handoff in a matching `OnCommit::Async` step.
+    pub(crate) fn from_event(done: Arc<regolith::sync::Event>) -> Self {
+        Self(done)
+    }
+}
+
 impl Drop for BroadcastDone {
     fn drop(&mut self) {
         self.0.set();
