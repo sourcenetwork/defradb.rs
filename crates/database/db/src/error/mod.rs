@@ -133,6 +133,9 @@ pub enum Error {
     #[error("an open reader, writer or iterator still holds the transaction")]
     TxnInUse,
 
+    #[error("a failed statement could not be undone: the transaction can only be discarded")]
+    TxnStatementNotUndone,
+
     #[error("explicit transaction must use force_commit/force_discard")]
     ExplicitTxnMustUseForce,
 

@@ -78,6 +78,61 @@ fn schema_change_waits_for_a_busy_collection_then_settles_its_debt() {
     .unwrap();
 }
 
+/// An abandoned commit's post-commit settlement never waits for a collection
+/// another task is settling: that task may be waiting, outside post-commit
+/// work, for the abandoned commit to land, so waiting would deadlock both.
+/// The settlement leaves the debt owed for the owner's re-read.
+#[test]
+fn an_abandoned_commits_settlement_skips_a_collection_another_task_settles() {
+    use crate::txn::fence::{Fence, Landing};
+
+    workers::block_on(async {
+        let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let context = RequestContext::ambient();
+        db.add_collection(&context, "type Users { age: Int @index }")
+            .await
+            .unwrap();
+        let collection = db.get_collection("Users").unwrap().unwrap();
+        let ownership = db
+            .reindex_settlements
+            .for_collection(collection.collection_id());
+        let owner = ownership.try_acquire(1).unwrap();
+        let mut patch = std::pin::pin!(db.patch_collection(
+            &context,
+            r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"rank","Kind":"Int"}}]"#,
+            None,
+        ));
+        assert!(futures::poll!(patch.as_mut()).is_pending());
+        assert_eq!(
+            db.owed_reindexes().await.unwrap(),
+            [collection.collection_id()]
+        );
+
+        let fence = Fence::new(db.commit_fences());
+        let landing = Landing::new(std::sync::Arc::clone(&fence));
+        assert!(fence.abandon());
+        let token = landing.token();
+        token.landed();
+        workers::timeout(
+            std::time::Duration::from_secs(10),
+            db.settle_owed_reindexes_with_commit(Some(&token)),
+        )
+        .await
+        .expect("post-commit settlement waited for the collection's owner");
+        drop(landing);
+        assert_eq!(
+            db.owed_reindexes().await.unwrap(),
+            [collection.collection_id()],
+            "the skipped debt stays owed"
+        );
+
+        drop(owner);
+        patch.await.unwrap();
+        assert!(db.owed_reindexes().await.unwrap().is_empty());
+    })
+    .unwrap();
+}
+
 #[test]
 fn stale_completion_and_failure_keep_the_current_token() {
     use super::super::owed::{clear_owed_reindex, owe_full_reindex, owed_failure, record_failure};
