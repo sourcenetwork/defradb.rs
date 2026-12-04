@@ -13,10 +13,13 @@ pub const NAME: &str = "maxreg";
 
 /// `Tag` makes another Rust type of the same register, and `ctype` lets one
 /// claim another type's name, for the registry's refusals. `rejects` is a
-/// value this build's `decode` refuses, for a block that cannot merge.
+/// value this build's `decode` refuses, for a block that cannot merge, and
+/// `refuses_merge` a value whose state, as `state` writes it, `merge`
+/// refuses.
 pub struct MaxRegister<Tag = ()> {
     ctype: CType,
     rejects: Option<i64>,
+    refuses_merge: Option<i64>,
     tag: PhantomData<fn() -> Tag>,
 }
 
@@ -32,6 +35,13 @@ impl MaxRegister {
             ..Self::new()
         }
     }
+
+    pub fn refusing_merge(value: i64) -> Self {
+        Self {
+            refuses_merge: Some(value),
+            ..Self::new()
+        }
+    }
 }
 
 impl<Tag> MaxRegister<Tag> {
@@ -39,6 +49,7 @@ impl<Tag> MaxRegister<Tag> {
         Self {
             ctype,
             rejects: None,
+            refuses_merge: None,
             tag: PhantomData,
         }
     }
@@ -176,6 +187,12 @@ where
     /// The greater value wins, then the higher priority: a join on a total
     /// order, so merges commute, associate and repeat harmlessly.
     fn merge(&self, state: &mut StoredField, incoming: StoredField) -> Option<MergeResult> {
+        if self
+            .refuses_merge
+            .is_some_and(|refused| incoming.value == refused.to_be_bytes())
+        {
+            return None;
+        }
         let current = (rank(&state.value)?, state.priority);
         let offered = (rank(&incoming.value)?, incoming.priority);
         if offered <= current {
