@@ -69,8 +69,39 @@ pub fn document() -> Value {
     }
     doc["paths"] = paths;
     doc["openapi"] = json!(OPENAPI_VERSION);
+    add_rust_error_response(&mut doc);
     add_missing_tags(&mut doc);
     doc
+}
+
+/// The error envelope every Rust handler returns: `error` is always present,
+/// `code` and `outcome` only when the refusal carries one. Go's `error`
+/// response stays untouched for Go's operations.
+fn add_rust_error_response(doc: &mut Value) {
+    doc["components"]["schemas"]["rust_error"] = json!({
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+            "error": { "type": "string" },
+            "code": {
+                "type": "string",
+                "description": "A stable refusal code, when the handler classifies the error."
+            },
+            "outcome": {
+                "type": "string",
+                "enum": ["aborted", "indeterminate"],
+                "description": "Whether a failed write is known not to have committed, or its commit state is unknown."
+            }
+        }
+    });
+    doc["components"]["responses"]["rust_error"] = json!({
+        "description": "The Rust API error envelope.",
+        "content": {
+            "application/json": {
+                "schema": { "$ref": "#/components/schemas/rust_error" }
+            }
+        }
+    });
 }
 
 /// The path as the document spells it: Go's document writes paths relative to
@@ -102,7 +133,7 @@ fn operation(row: &Route, path: &str, method: &str) -> Value {
             "200": {
                 "description": "The operation's result. No response schema is derived yet (#3263)."
             },
-            "default": { "$ref": "#/components/responses/error" }
+            "default": { "$ref": "#/components/responses/rust_error" }
         },
         "x-defra-permission": permission_name(&row.permission),
     });
@@ -354,6 +385,35 @@ mod tests {
                 row.path
             );
         }
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.http.openapi")]
+    fn generated_operations_use_the_rust_error_envelope() {
+        let document = document();
+        assert_eq!(
+            document["components"]["responses"]["rust_error"]["content"]["application/json"]
+                ["schema"]["$ref"],
+            "#/components/schemas/rust_error"
+        );
+        let schema = &document["components"]["schemas"]["rust_error"];
+        assert_eq!(schema["required"], json!(["error"]));
+        assert_eq!(schema["properties"]["error"]["type"], "string");
+        assert_eq!(schema["properties"]["code"]["type"], "string");
+        assert_eq!(
+            schema["properties"]["outcome"]["enum"],
+            json!(["aborted", "indeterminate"])
+        );
+
+        let row = ROUTES
+            .iter()
+            .find(|row| row.path == "/api/v0/p2p/manage")
+            .expect("a route Go does not document");
+        let generated = &document["paths"][documented_path(row)][documented_method(row)];
+        assert_eq!(
+            generated["responses"]["default"]["$ref"],
+            "#/components/responses/rust_error"
+        );
     }
 
     /// And the other way: the document lists nothing this server does not
