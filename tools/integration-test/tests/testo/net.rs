@@ -94,6 +94,7 @@ mod simple {
     }
 }
 mod sync {
+    mod branchable_answered;
     mod documents_complete;
     mod exact_fetch;
     mod fetch_slots;
