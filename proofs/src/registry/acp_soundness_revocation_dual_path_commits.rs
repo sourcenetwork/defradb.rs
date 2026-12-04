@@ -158,12 +158,12 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "ACP soundness + revocation + dual-path commits",
-        name: "INV_Minimum / INV_Fresh / INV_Root: a Vera provider admits a trust period at the floor or above, and a remembered decision requires an unexpired revision of the current root",
+        name: "INV_Minimum / INV_Fresh / INV_Root: the trust-period guard shape admits a period at the floor or above, and reuse requires an unexpired revision of the current root",
         axis: Tla,
         anchor: "crates/engine/vera/src/tuning.rs AcpTuning::validate_trust_period; crates/engine/vera/src/vera_rs/provider.rs connect, decision_state; crates/engine/vera/src/dac.rs check_doc_access",
         model_ref: "MC_VeraTrustPeriod_{Green_Floor,Green_Long,Green_Invalid,Red_NoFloor,Red_NoAge,Red_NoRoot}.cfg",
         tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/acp/dac/vera_trust_period.rs cached_permissions_expire_when_vera_stops; crates/entry-points/cli/tests/vera_names.rs cli_rejects_a_trust_period_below_the_floor",
+        bound_by: "crates/engine/vera-embedded/tests/stopped_node_decisions.rs a_remembered_decision_is_not_given_past_the_configured_freshness_limit; crates/entry-points/cli/tests/vera_names.rs cli_rejects_a_trust_period_below_the_floor; crates/entry-points/cli/src/commands/start/server_acp.rs the_configured_trust_period_reaches_the_provider_tuning",
     },
     Property {
         family: "ACP soundness + revocation + dual-path commits",
@@ -172,7 +172,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/engine/vera/src/vera_rs/provider.rs decision_state; crates/engine/vera/src/dac.rs check_doc_access",
         model_ref: "VerifiedRemoteAuthority (lake build)",
         tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/acp/dac/vera_trust_period.rs cached_permissions_expire_when_vera_stops",
+        bound_by: "crates/engine/vera-embedded/tests/stopped_node_decisions.rs a_remembered_decision_is_not_given_past_the_configured_freshness_limit",
     },
     Property {
         // When a direct proof RPC returns a root that disagrees with an

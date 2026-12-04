@@ -268,6 +268,16 @@ pub(super) fn vera_setup(
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_configured_trust_period_reaches_the_provider_tuning() {
+        let mut config = Config::default();
+        config.acp.vera_trust_period = 45;
+        assert_eq!(
+            vera_tuning(&config).trust_period,
+            std::time::Duration::from_secs(45)
+        );
+    }
+
     fn genesis(configured: &str) -> Result<vera::vera_rs::GenesisSource> {
         let mut config = Config::default();
         config.acp.vera_genesis_id = configured.into();

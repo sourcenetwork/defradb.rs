@@ -35,6 +35,19 @@ pub(crate) async fn create_document_acp<S>(
 where
     S: storage::corekv::Store + 'static,
 {
+    #[cfg(feature = "vera")]
+    match config {
+        crate::DocumentAcpConfig::Vera(config) => {
+            vera::AcpTuning::validate_trust_period(config.tuning.trust_period)
+                .map_err(Error::VeraProvider)?;
+        }
+        crate::DocumentAcpConfig::EmbeddedVera(config) => {
+            vera::AcpTuning::validate_trust_period(config.tuning.trust_period)
+                .map_err(Error::VeraProvider)?;
+        }
+        _ => {}
+    }
+
     match config {
         #[cfg(feature = "vera")]
         crate::DocumentAcpConfig::Vera(config) => {

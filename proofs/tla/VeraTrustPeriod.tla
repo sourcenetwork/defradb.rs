@@ -42,7 +42,8 @@ Header ==
     /\ used' = FALSE  \* This step is a clock or header event, not a lookup.
     /\ UNCHANGED started  \* A header does not change the startup decision.
 
-\* A lookup tests age and the current root before using the old decision.
+\* A lookup models the guard shape that the provider's decision cache applies:
+\* it tests age and the current root before using the old decision.
 Lookup ==
     /\ started  \* Only a running provider handles this event.
     /\ used' = ((~CheckAge \/ age < Period) /\ (~CheckRoot \/ ~changed))  \* Reuse requires both the age and current root checks to pass.

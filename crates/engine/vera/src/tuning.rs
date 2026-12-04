@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-// Vera's idle heartbeat is ten seconds. Budget five more for header delivery
-// and proof verification.
+// The embedded Vera node's default idle heartbeat is ten seconds. Budget five
+// more for header delivery and proof verification.
 const MIN_TRUST_PERIOD: Duration = Duration::from_secs(10 + 5);
 
 /// Tuning parameters for ACP network calls and verified revisions.
@@ -14,7 +14,8 @@ pub struct AcpTuning {
     /// below 5 ms are taken as 5 ms.
     pub receipt_fallback: Duration,
     /// Exclusive age limit of the authenticated revision backing a decision.
-    /// Defaults to five minutes. The minimum is fifteen seconds.
+    /// Defaults to five minutes, raised from the light client's prior 30-second
+    /// default. The minimum is fifteen seconds.
     pub trust_period: Duration,
 }
 
