@@ -1,0 +1,282 @@
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use acp_light_client::{HeaderStream, TransportError};
+use futures::future::BoxFuture;
+use futures::FutureExt as _;
+use regolith::sync::SegQueue;
+use serde_json::Value;
+use vera_domain::testing::TestDeployment;
+use vera_domain::Block;
+
+use super::*;
+
+/// A home serving one of its histories by height, with the ancestry proofs
+/// that history gives, and nothing below its pruned floor.
+struct Home {
+    deployment: TestDeployment,
+    histories: Vec<Vec<Block>>,
+    serving: AtomicUsize,
+    floor: AtomicU64,
+    max_span: u64,
+    asked: SegQueue<(u64, u64)>,
+}
+
+impl Home {
+    fn new(deployment: TestDeployment, histories: Vec<Vec<Block>>) -> Arc<Self> {
+        Arc::new(Self {
+            deployment,
+            histories,
+            serving: AtomicUsize::new(0),
+            floor: AtomicU64::new(0),
+            max_span: u64::MAX,
+            asked: SegQueue::new(),
+        })
+    }
+
+    fn with_span(
+        deployment: TestDeployment,
+        histories: Vec<Vec<Block>>,
+        max_span: u64,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            deployment,
+            histories,
+            serving: AtomicUsize::new(0),
+            floor: AtomicU64::new(0),
+            max_span,
+            asked: SegQueue::new(),
+        })
+    }
+
+    fn history(&self) -> &[Block] {
+        &self.histories[self.serving.load(Ordering::SeqCst)]
+    }
+
+    fn proof(&self, from: u64, to: u64) -> Result<Value, TransportError> {
+        self.asked.push((from, to));
+        if from < self.floor.load(Ordering::SeqCst) {
+            return Err(TransportError::Rpc {
+                method: "vera_getAncestryProof",
+                code: -32000,
+                message: "history pruned".into(),
+            });
+        }
+        if to.saturating_sub(from) > self.max_span {
+            return Err(TransportError::Rpc {
+                method: "vera_getAncestryProof",
+                code: -32000,
+                message: "ancestry span too large".into(),
+            });
+        }
+        let history = self.history();
+        let ids: Vec<_> = history[from as usize..to as usize]
+            .iter()
+            .map(Block::id)
+            .collect();
+        let proof = history[from as usize]
+            .ancestry
+            .prove(from, &ids, from)
+            .map_err(TransportError::other)?;
+        serde_json::to_value(proof).map_err(TransportError::other)
+    }
+
+    fn asked(&self) -> Vec<(u64, u64)> {
+        iter::from_fn(|| self.asked.pop()).collect()
+    }
+
+    fn revision(&self, height: u64) -> Revision {
+        Revision {
+            height,
+            root: self.history()[height as usize].module_state_root,
+        }
+    }
+}
+
+impl AcpTransport for Home {
+    fn call(
+        &self,
+        method: &'static str,
+        params: Value,
+        _max_bytes: usize,
+    ) -> BoxFuture<'_, Result<Value, TransportError>> {
+        let height = |index: usize| params[index].as_u64().expect("a height");
+        let answer = match method {
+            "vera_getAncestryProof" => self.proof(height(0), height(1)),
+            "vera_getLightBlock" => serde_json::to_value(
+                self.deployment
+                    .light_block(&self.history()[height(0) as usize]),
+            )
+            .map_err(TransportError::other),
+            _ => Err(TransportError::other(method)),
+        };
+        async move { answer }.boxed()
+    }
+
+    fn subscribe_headers(&self) -> BoxFuture<'_, Result<HeaderStream, TransportError>> {
+        async { Err(TransportError::other("headers are not used by this test")) }.boxed()
+    }
+}
+
+fn lineage(home: &Arc<Home>, genesis: &Block) -> (Lineage, ProofClient) {
+    let key = home.deployment.key();
+    let transport: Arc<dyn AcpTransport> = home.clone();
+    let encoded = hex::encode(commonware_codec::Encode::encode(&key));
+    let proofs = ProofClient::with_transport(Arc::clone(&transport), &encoded).expect("proofs");
+    (Lineage::new(transport, key, genesis.id().0 .0), proofs)
+}
+
+/// The first revision is proven from the genesis, a later one from the
+/// newest revision proven below it, and one already proven asks nothing.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.foreign_policy")]
+async fn a_revision_is_proven_from_the_newest_anchor_below_it() {
+    let deployment = TestDeployment::new(7);
+    let history = deployment.chain(5, 0x11);
+    let genesis = history[0].clone();
+    let home = Home::new(deployment, vec![history]);
+    let (lineage, proofs) = lineage(&home, &genesis);
+
+    assert!(lineage
+        .proves(&proofs, home.revision(2))
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(home.asked(), vec![(0, 2)]);
+    assert!(lineage
+        .proves(&proofs, home.revision(5))
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(home.asked(), vec![(2, 5)]);
+    assert!(lineage
+        .proves(&proofs, home.revision(5))
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(home.asked(), vec![]);
+    assert_eq!(lineage.newest().await, 5);
+}
+
+/// Once the home has pruned its first blocks, a revision is still proven
+/// from an anchor it retains; one that only the genesis could prove is not
+/// yet proven, which is no refusal.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.foreign_policy")]
+async fn a_pruned_home_proves_from_an_anchor_it_retains() {
+    let deployment = TestDeployment::new(7);
+    let history = deployment.chain(6, 0x11);
+    let genesis = history[0].clone();
+    let home = Home::new(deployment, vec![history]);
+    let (fresh, _) = lineage(&home, &genesis);
+    let (anchored, proofs) = lineage(&home, &genesis);
+
+    assert!(anchored
+        .proves(&proofs, home.revision(3))
+        .await
+        .unwrap()
+        .is_some());
+    home.floor.store(2, Ordering::SeqCst);
+    assert!(anchored
+        .proves(&proofs, home.revision(6))
+        .await
+        .unwrap()
+        .is_some());
+    assert!(matches!(
+        fresh.proves(&proofs, home.revision(6)).await,
+        Err(ProviderError::Query(message)) if message.contains("pruned")
+    ));
+}
+
+/// A revision farther from the genesis than one ancestry proof spans is
+/// proven from the newest retained anchor, so the first proof from 0 is no
+/// permanent limit.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.foreign_policy")]
+async fn a_revision_beyond_the_genesis_span_is_proven_from_an_anchor() {
+    let deployment = TestDeployment::new(7);
+    let history = deployment.chain(7, 0x11);
+    let genesis = history[0].clone();
+    let home = Home::with_span(deployment, vec![history], 4);
+    let (anchored, proofs) = lineage(&home, &genesis);
+
+    assert!(anchored
+        .proves(&proofs, home.revision(3))
+        .await
+        .unwrap()
+        .is_some());
+    assert!(anchored
+        .proves(&proofs, home.revision(6))
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(home.asked(), vec![(0, 3), (3, 6)]);
+
+    let (fresh, proofs) = lineage(&home, &genesis);
+    assert!(matches!(
+        fresh.proves(&proofs, home.revision(6)).await,
+        Err(ProviderError::Query(message)) if message.contains("span too large")
+    ));
+}
+
+/// A validly finalized history under the same consensus key that does not
+/// hold the configured genesis is refused, whatever it served before.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.foreign_policy")]
+async fn another_history_under_the_same_key_is_refused() {
+    let deployment = TestDeployment::new(7);
+    let configured = deployment.chain(3, 0x11);
+    let mut other = vec![deployment.block(0, B256::ZERO, 0, B256::repeat_byte(0x22))];
+    for _ in 0..4 {
+        let next = deployment.child(&other[other.len() - 1], 0, B256::repeat_byte(0x22));
+        other.push(next);
+    }
+    let genesis = configured[0].clone();
+    let home = Home::new(deployment, vec![configured, other]);
+    let (lineage, proofs) = lineage(&home, &genesis);
+
+    assert!(lineage
+        .proves(&proofs, home.revision(2))
+        .await
+        .unwrap()
+        .is_some());
+    home.serving.store(1, Ordering::SeqCst);
+    assert_eq!(
+        lineage.proves(&proofs, home.revision(4)).await.unwrap(),
+        None
+    );
+    assert_eq!(home.asked(), vec![(0, 2), (2, 4), (0, 4)]);
+}
+
+/// A later term whose cut lies below an anchor voids that anchor's block:
+/// it is tried, it is not an ancestor, and an older proof decides.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.foreign_policy")]
+async fn an_anchor_a_later_term_voided_refuses_nothing() {
+    let deployment = TestDeployment::new(7);
+    let before = deployment.chain(3, 0x11);
+    let mut after = before[..=2].to_vec();
+    for _ in 0..2 {
+        let next = deployment.child(&after[after.len() - 1], 1, B256::repeat_byte(0x33));
+        after.push(next);
+    }
+    let genesis = before[0].clone();
+    let home = Home::new(deployment, vec![before, after]);
+    let (lineage, proofs) = lineage(&home, &genesis);
+
+    assert!(lineage
+        .proves(&proofs, home.revision(3))
+        .await
+        .unwrap()
+        .is_some());
+    home.serving.store(1, Ordering::SeqCst);
+    assert_eq!(
+        lineage
+            .proves(&proofs, home.revision(4))
+            .await
+            .unwrap()
+            .map(|proven| proven.term),
+        Some(1)
+    );
+    assert_eq!(home.asked(), vec![(0, 3), (3, 4), (0, 4)]);
+}

@@ -7,8 +7,11 @@
 //! ([`WaitKey::AcpObject`]), as governance defers a composite, and so is a
 //! later change whose history holds it. It is tried again, through the normal
 //! merge path and a fresh decision, when this node changes that document's
-//! relationships, and on the bounded sweep, which covers a grant made
-//! elsewhere. The index holds at most `MAX_WAITERS_PER_DEPENDENCY` changes
+//! relationships, when the home of a policy another deployment owns reaches
+//! a new verified state (every parked object of that policy, one re-drive of
+//! it at a time), and on the bounded sweep, which covers a grant made
+//! elsewhere. When such a policy's route is removed, its parked changes leave
+//! the index. The index holds at most `MAX_WAITERS_PER_DEPENDENCY` changes
 //! per document and `MAX_DEFERRED_COMPOSITES` per node; a change past either
 //! bound, or parked before a restart, is not indexed, not even under the
 //! refused composite, and is tried again on the replication layer's own
@@ -21,20 +24,27 @@ use defra_core::thread_bounds::MaybeSendSync;
 use storage::corekv::Store;
 
 use crate::database::spawn::spawn_task;
-#[cfg(doc)]
-use crate::merge::governance::DeferredMerges;
-use crate::merge::governance::{WaitKey, SWEEP_BUDGET};
+use crate::merge::governance::{WaitKey, MAX_DEFERRED_COMPOSITES, REDRIVE_BUDGET, SWEEP_BUDGET};
+use crate::merge::merge_handler::policy_redrives::PolicyRedrives;
 use crate::merge::merge_handler::DbMergeHandler;
 
+/// How many budgets of re-drive one policy notice runs while released
+/// changes wait: enough to drain every change the index can hold, so a grant
+/// that releases more than one budget does not leave the rest to unrelated
+/// merge traffic.
+const REDRIVE_PASSES: usize = MAX_DEFERRED_COMPOSITES.div_ceil(REDRIVE_BUDGET);
+
 /// Releases what is parked under an object when this node changes the
-/// object's relationships. Held weakly: the handler holds the provider that
-/// holds this.
+/// object's relationships, or when the home of a policy another deployment
+/// owns reaches a new state. Held weakly: the handler holds the provider
+/// that holds this.
 struct ParkedRelease<S, B>
 where
     S: Store,
     B: blockstore::Blockstore,
 {
     handler: Weak<DbMergeHandler<S, B>>,
+    redrives: PolicyRedrives,
 }
 
 impl<S, B> acp::ObjectChangeListener for ParkedRelease<S, B>
@@ -43,18 +53,90 @@ where
     B: blockstore::Blockstore + MaybeSendSync + 'static,
 {
     fn changed(&self, policy_id: &str, resource_name: &str, object_id: &str) {
-        let Some(handler) = self.handler.upgrade() else {
+        let Some(handler) = self.waiting() else {
             return;
         };
-        if !handler.deferred.has_waiters() {
-            return;
-        }
         handler
             .deferred
             .release([WaitKey::acp_object(policy_id, resource_name, object_id)]);
-        if !handler.deferred.has_ready() {
-            return;
+        if handler.deferred.has_ready() {
+            Self::redrive(handler);
         }
+    }
+
+    /// The home of a policy another deployment owns has a new verified
+    /// state: every change parked under one of its objects is asked again,
+    /// by one re-drive of the policy at a time ([`PolicyRedrives`]).
+    fn policy_changed(&self, policy_id: &str) {
+        let Some(handler) = self.waiting() else {
+            return;
+        };
+        let Some(mut turn) = self.redrives.begin(policy_id) else {
+            return;
+        };
+        let policy = policy_id.to_owned();
+        let pool = handler.db.pool().cloned();
+        spawn_task(pool.as_ref(), "db::parked_acp_policy_redrive", async move {
+            loop {
+                turn.released(handler.deferred.release_policy(&policy));
+                for _ in 0..REDRIVE_PASSES {
+                    if !handler.deferred.has_ready() {
+                        break;
+                    }
+                    handler.redrive_deferred().await;
+                }
+                if !turn.again() {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// The policy has no home whose state could let its parked changes in
+    /// any more: they leave the index, unmerged, for the replication
+    /// layer's retry clock, as a change past the index's bound does, and
+    /// are not asked again of the node's own deployment now.
+    fn policy_removed(&self, policy_id: &str) {
+        let Some(handler) = self.handler.upgrade() else {
+            return;
+        };
+        self.redrives.forget(policy_id);
+        let forgotten = handler.deferred.forget_policy(policy_id);
+        if forgotten > 0 {
+            tracing::warn!(
+                policy = %policy_id,
+                forgotten,
+                "the policy is no longer decided by another deployment's home: \
+                 its parked changes are left to the replication layer's retry clock"
+            );
+        }
+    }
+
+    fn released_under(&self, policy_id: &str) -> usize {
+        self.redrives.released(policy_id)
+    }
+
+    fn waiting_under(&self, policy_id: &str) -> usize {
+        self.handler.upgrade().map_or(0, |handler| {
+            handler.deferred.objects_parked_under(policy_id)
+        })
+    }
+}
+
+impl<S, B> ParkedRelease<S, B>
+where
+    S: Store + 'static,
+    B: blockstore::Blockstore + MaybeSendSync + 'static,
+{
+    /// The handler, when anything waits in its index.
+    fn waiting(&self) -> Option<Arc<DbMergeHandler<S, B>>> {
+        self.handler
+            .upgrade()
+            .filter(|handler| handler.deferred.has_waiters())
+    }
+
+    /// Re-drive what was released.
+    fn redrive(handler: Arc<DbMergeHandler<S, B>>) {
         let pool = handler.db.pool().cloned();
         spawn_task(pool.as_ref(), "db::parked_acp_redrive", async move {
             handler.redrive_deferred().await;
@@ -73,6 +155,7 @@ where
         if let Some(acp) = self.db.document_acp() {
             acp.watch_object_changes(Arc::new(ParkedRelease {
                 handler: Arc::downgrade(self),
+                redrives: PolicyRedrives::default(),
             }));
         }
     }
