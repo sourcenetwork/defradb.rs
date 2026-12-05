@@ -323,6 +323,44 @@ async fn an_answer_at_a_stale_revision_is_unavailable() {
     );
 }
 
+/// A cached policy record at the current state root counts at the fresh
+/// height, even when the block it was verified at is older than the bound.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.foreign_policy")]
+async fn a_cached_record_at_an_unchanged_root_is_read_at_the_fresh_height() {
+    let deployment = TestDeployment::new(7);
+    let stale = now() - 3_600;
+    let mut configured = vec![deployment.block(0, B256::ZERO, 0, B256::repeat_byte(0x0a))];
+    for timestamp in [stale, stale, now(), now()] {
+        let mut next = deployment.child(
+            configured.last().expect("genesis"),
+            0,
+            B256::repeat_byte(0x11),
+        );
+        next.timestamp = timestamp;
+        configured.push(next);
+    }
+    let genesis = configured[0].clone();
+    let fixture = Fixture::new(configured, None, &genesis).await;
+    fixture.reach(4).await;
+
+    let policy_id = "ab".repeat(32);
+    let key = acp_light_client::cache::keys::policy_key(&policy_id);
+    let key = acp_light_client::cache::keys::hex_encode_key(&key);
+    fixture
+        .provider
+        .light_client
+        .cache()
+        .insert(&key, None, 2, B256::repeat_byte(0x11));
+
+    let outcome = fixture.provider.query_policy(&policy_id).await;
+    match outcome {
+        Ok(None) => {}
+        Ok(Some(_)) => panic!("the absent policy was reported as present"),
+        Err(error) => panic!("the cached record at the current root was not read: {error:?}"),
+    }
+}
+
 /// The observer proves a head once it is `ANCHOR_STRIDE` above the newest
 /// proven revision, with no read asking for it, so a route nobody reads
 /// from stays within the home's retained history.

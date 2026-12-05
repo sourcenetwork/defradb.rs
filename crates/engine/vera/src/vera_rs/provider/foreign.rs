@@ -411,8 +411,14 @@ impl VeraProvider for ForeignProvider {
         let proof = self
             .read("foreign policy proof", || async {
                 let record = self.light_client.read_policy(&id).await?;
+                let fresh = self.light_client.header_chain().fresh_state()?;
+                let height = if record.module_state_root == fresh.module_state_root {
+                    record.verified_at_height.max(fresh.height)
+                } else {
+                    record.verified_at_height
+                };
                 let revision = Revision {
-                    height: record.verified_at_height,
+                    height,
                     root: record.module_state_root,
                 };
                 Ok((record, revision))
