@@ -38,7 +38,7 @@ pub enum Version {
 pub struct Certificate(CertificateDer<'static>);
 
 impl Certificate {
-    pub fn from_der(der: &[u8]) -> Result<Self, TlsError> {
+    pub fn from_der(der: &[u8]) -> crate::Result<Self> {
         Ok(Self(CertificateDer::from(der.to_vec())))
     }
 }

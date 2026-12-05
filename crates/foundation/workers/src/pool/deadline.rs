@@ -22,14 +22,14 @@ use crate::{Completion, Error};
 
 /// Completes once `duration` has passed on the default pool's clock. The
 /// [`Delay`] is `Send`, so a future that must be `Send` can await it.
-pub fn delay(duration: Duration) -> Result<Delay, Error> {
+pub fn delay(duration: Duration) -> crate::Result<Delay> {
     delay_on(None, duration)
 }
 
 /// A delay whose off-worker timer runs on `pool`; without one it uses the
 /// process default. On a worker, the timer always stays on that worker.
 #[must_use = "a delay does nothing unless awaited"]
-pub fn delay_on(pool: Option<&Pool>, duration: Duration) -> Result<Delay, Error> {
+pub fn delay_on(pool: Option<&Pool>, duration: Duration) -> crate::Result<Delay> {
     let dropped = Arc::new(Event::new());
     let waiter_gone = Arc::clone(&dropped);
     let tick = move || async move {
@@ -71,7 +71,7 @@ pub struct Delay {
 }
 
 impl Future for Delay {
-    type Output = Result<(), Error>;
+    type Output = crate::Result<()>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         Pin::new(&mut self.get_mut().fired).poll(cx)
@@ -94,7 +94,7 @@ impl Drop for Delay {
 /// # Ok(())
 /// # }
 /// ```
-pub async fn timeout<F>(limit: Duration, future: F) -> Result<F::Output, Error>
+pub async fn timeout<F>(limit: Duration, future: F) -> crate::Result<F::Output>
 where
     F: Future,
 {
@@ -107,7 +107,7 @@ pub async fn timeout_on<F>(
     pool: Option<&Pool>,
     limit: Duration,
     future: F,
-) -> Result<F::Output, Error>
+) -> crate::Result<F::Output>
 where
     F: Future,
 {

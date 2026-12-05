@@ -20,7 +20,7 @@ impl CollectionDescribeArgs {
         let display = versions
             .iter()
             .map(CollectionVersion::display)
-            .collect::<serde_json::Result<Vec<_>>>()?;
+            .collect::<schema::Result<Vec<_>>>()?;
         println!("{}", serde_json::to_string_pretty(&display)?);
         Ok(())
     }

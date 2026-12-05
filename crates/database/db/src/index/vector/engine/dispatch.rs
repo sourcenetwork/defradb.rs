@@ -40,12 +40,18 @@ macro_rules! dispatch {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-impl<S: VectorNodeStore> VectorIndexEngine for Engine<S> {
+impl<S> VectorIndexEngine for Engine<S>
+where
+    S: VectorNodeStore,
+{
     fn kind(&self) -> EngineKind {
         dispatch!(self, e => e.kind())
     }
 
-    async fn insert<E: Element>(&mut self, id: NodeId, vector: &[E]) -> Result<()> {
+    async fn insert<E>(&mut self, id: NodeId, vector: &[E]) -> Result<()>
+    where
+        E: Element,
+    {
         dispatch!(self, e => e.insert(id, vector).await)
     }
 
@@ -69,13 +75,17 @@ impl<S: VectorNodeStore> VectorIndexEngine for Engine<S> {
         dispatch!(self, e => e.build().await.map(|_| ()))
     }
 
-    async fn search_where<E: Element, A: Admit>(
+    async fn search_where<E, A>(
         &self,
         query: &[E],
         k: usize,
         effort: Option<usize>,
         admit: &A,
-    ) -> Result<Vec<Neighbor>> {
+    ) -> Result<Vec<Neighbor>>
+    where
+        E: Element,
+        A: Admit,
+    {
         dispatch!(self, e => e.search_where(query, k, effort, admit).await)
     }
 

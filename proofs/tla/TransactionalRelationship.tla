@@ -5,6 +5,10 @@
 \* marker read and must never restore the revoked grant. The model abstracts
 \* both the marker write and all relationship writes as one transaction.
 \* It models query's transaction turn and ACP binding, and the HTTP edge.
+\* HTTP operation traits return HttpError and delegate to private _message
+\* helpers containing their original bodies. Routes unwrap only that legacy
+\* relay before the existing status mapping. No transaction, authority, index
+\* work, permission order or publication step moves.
 EXTENDS Naturals
 
 CONSTANT Bug                        \* Each RED config removes one guard.

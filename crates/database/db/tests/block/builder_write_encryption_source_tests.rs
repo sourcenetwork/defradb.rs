@@ -95,6 +95,29 @@ async fn encryption_link(created: &Created, cid: &cid::Cid) -> Option<cid::Cid> 
     Block::from_dag_cbor(&bytes).unwrap().encryption
 }
 
+#[test]
+fn unavailable_or_invalid_heads_do_not_fall_back_to_plaintext() {
+    workers::block_on(async {
+        let created = create(&["name"], None).await;
+        let head = created.field_cids[0];
+        let key = head.to_bytes();
+        let mut scope = DocScope::new(Some(&created.snapshot), None);
+
+        created.blockstore.delete(&key).await.unwrap();
+        assert!(matches!(
+            field_encryption_source(&created.blockstore, &[head], "name", None, &mut scope).await,
+            Err(db::Error::PreviousBlockNotFound(cid)) if cid == head
+        ));
+
+        created.blockstore.set(&key, &[0xff]).await.unwrap();
+        assert!(matches!(
+            field_encryption_source(&created.blockstore, &[head], "name", None, &mut scope).await,
+            Err(db::Error::DecodePreviousBlock { head: cid, .. }) if *cid == head
+        ));
+    })
+    .unwrap()
+}
+
 /// (a) An explicit config wins over plaintext heads, scoped to the field when
 /// it lists the field and to the document when it encrypts the whole.
 #[test]

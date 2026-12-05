@@ -19,7 +19,7 @@ use kms::{
 async fn on_pool<S, T, F, Fut>(db: Arc<crate::DB<S>>, read: F) -> kms::Result<T>
 where
     S: storage::corekv::Store + Send + Sync + 'static,
-    F: FnOnce(Arc<crate::DB<S>>) -> Fut + MaybeSend + 'static,
+    F: OnPoolCallback<S, T, Fut> + MaybeSend + 'static,
     Fut: Future<Output = kms::Result<T>> + 'static,
     T: MaybeSend + 'static,
 {
@@ -46,11 +46,17 @@ where
 /// that keeps the DB — and its storage lock — alive forever (#976). Each call
 /// upgrades the weak handle; if the DB is gone the node is shutting down, so we
 /// report no collection.
-pub struct DbDocCollectionLookup<S: storage::corekv::Store + Send + Sync + 'static> {
+pub struct DbDocCollectionLookup<S>
+where
+    S: storage::corekv::Store + Send + Sync + 'static,
+{
     db: Weak<crate::DB<S>>,
 }
 
-impl<S: storage::corekv::Store + Send + Sync + 'static> DbDocCollectionLookup<S> {
+impl<S> DbDocCollectionLookup<S>
+where
+    S: storage::corekv::Store + Send + Sync + 'static,
+{
     pub fn new(db: Arc<crate::DB<S>>) -> Self {
         Self {
             db: Arc::downgrade(&db),
@@ -60,8 +66,9 @@ impl<S: storage::corekv::Store + Send + Sync + 'static> DbDocCollectionLookup<S>
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: storage::corekv::Store + Send + Sync + 'static> DocCollectionLookup
-    for DbDocCollectionLookup<S>
+impl<S> DocCollectionLookup for DbDocCollectionLookup<S>
+where
+    S: storage::corekv::Store + Send + Sync + 'static,
 {
     async fn collection_for_doc(&self, doc_id: &str) -> kms::Result<Option<DocCollectionInfo>> {
         let Some(db) = self.db.upgrade() else {
@@ -89,11 +96,17 @@ impl<S: storage::corekv::Store + Send + Sync + 'static> DocCollectionLookup
 /// Resolves which documents own a block via the systemstore ownership
 /// index (Go's `ResolveBlockDocIDs` port). Weak back-reference for the
 /// same cycle reason as [`DbDocCollectionLookup`].
-pub struct DbBlockDocIDResolver<S: storage::corekv::Store + Send + Sync + 'static> {
+pub struct DbBlockDocIDResolver<S>
+where
+    S: storage::corekv::Store + Send + Sync + 'static,
+{
     db: Weak<crate::DB<S>>,
 }
 
-impl<S: storage::corekv::Store + Send + Sync + 'static> DbBlockDocIDResolver<S> {
+impl<S> DbBlockDocIDResolver<S>
+where
+    S: storage::corekv::Store + Send + Sync + 'static,
+{
     pub fn new(db: Arc<crate::DB<S>>) -> Self {
         Self {
             db: Arc::downgrade(&db),
@@ -103,8 +116,9 @@ impl<S: storage::corekv::Store + Send + Sync + 'static> DbBlockDocIDResolver<S> 
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: storage::corekv::Store + Send + Sync + 'static> BlockDocIDResolver
-    for DbBlockDocIDResolver<S>
+impl<S> BlockDocIDResolver for DbBlockDocIDResolver<S>
+where
+    S: storage::corekv::Store + Send + Sync + 'static,
 {
     async fn owners_of_block(&self, cid: &EncryptionCid) -> kms::Result<Vec<BlockOwner>> {
         let Some(db) = self.db.upgrade() else {
@@ -253,18 +267,36 @@ impl NodeAcpRead for DbNodeAcpRead {
         &self,
         identity: &identity::Did,
         permission: &str,
-    ) -> acp::Result<bool> {
+    ) -> kms::Result<bool> {
         let perm = match permission {
             "read-document" => acp::nac::NodePermission::DocumentRead,
             other => {
                 return Err(acp::Error::PermissionDenied(format!(
                     "unknown node permission {other}"
-                )))
+                ))
+                .into())
             }
         };
         self.nac
             .check_permission(identity, perm)
             .await
-            .map_err(|e| acp::Error::Storage(e.to_string()))
+            .map_err(|e| kms::Error::from(acp::Error::Storage(e.to_string())))
     }
+}
+
+trait OnPoolCallback<S, T, Fut>: FnOnce(Arc<crate::DB<S>>) -> Fut
+where
+    S: storage::corekv::Store + Send + Sync + 'static,
+    Fut: Future<Output = kms::Result<T>> + 'static,
+    T: MaybeSend + 'static,
+{
+}
+
+impl<CallbackImplementation, S, T, Fut> OnPoolCallback<S, T, Fut> for CallbackImplementation
+where
+    S: storage::corekv::Store + Send + Sync + 'static,
+    Fut: Future<Output = kms::Result<T>> + 'static,
+    T: MaybeSend + 'static,
+    CallbackImplementation: FnOnce(Arc<crate::DB<S>>) -> Fut + ?Sized,
+{
 }

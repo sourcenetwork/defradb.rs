@@ -19,7 +19,10 @@ pub struct MigrationOutcome {
     pub source_document: Option<Document>,
 }
 
-impl<S: Store> LensedAutoCommitFetcher<S> {
+impl<S> LensedAutoCommitFetcher<S>
+where
+    S: Store,
+{
     /// Load migration context for a collection, using cache when available.
     ///
     /// Results are cached per collection, target version, and committed
@@ -228,6 +231,18 @@ impl<S: Store> LensedAutoCommitFetcher<S> {
 
     /// Process a document, applying migration if needed.
     pub async fn process_document(
+        &self,
+        doc: Document,
+        collection: &Collection,
+        has_migrations: bool,
+        preloaded_history: &Option<RapidHashMap<String, TargetedHistoryLink>>,
+    ) -> crate::Result<MigrationOutcome> {
+        self.process_document_query(doc, collection, has_migrations, preloaded_history)
+            .await
+            .map_err(crate::Error::QueryBoundary)
+    }
+
+    pub(crate) async fn process_document_query(
         &self,
         doc: Document,
         collection: &Collection,

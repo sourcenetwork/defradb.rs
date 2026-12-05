@@ -15,7 +15,7 @@ use blockstore::Blockstore;
 use cid::Cid;
 
 use crate::error::{Error, Result};
-use crate::sync::queue::ProcessGuard;
+use crate::sync::queue::{ProcessClaim, ProcessGuard};
 
 use super::SyncManager;
 
@@ -51,8 +51,8 @@ where
                     return Ok(None);
                 }
                 match self.process_queue.try_acquire(cid) {
-                    Ok(guard) => return Ok(Some(guard)),
-                    Err(owner) => owner.released().await,
+                    ProcessClaim::Owned(guard) => return Ok(Some(guard)),
+                    ProcessClaim::Busy(owner) => owner.released().await,
                 }
             }
         };

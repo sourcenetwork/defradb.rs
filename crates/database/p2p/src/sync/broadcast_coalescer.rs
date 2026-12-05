@@ -175,7 +175,7 @@ impl BroadcastCoalescer {
     /// dead window and wakes followers to re-admit the latest buffered update.
     pub(crate) async fn run<F, Fut>(&self, broadcast: PushLogBroadcast, send: F) -> SharedResult
     where
-        F: FnOnce(PushLogBroadcast) -> Fut,
+        F: RunCallback<Fut>,
         Fut: Future<Output = SharedResult>,
     {
         let mut candidate = broadcast;
@@ -284,6 +284,19 @@ fn version(broadcast: &PushLogBroadcast) -> Option<(u64, Cid)> {
         }
     };
     Some((priority, cid))
+}
+
+pub(crate) trait RunCallback<Fut>: FnOnce(PushLogBroadcast) -> Fut
+where
+    Fut: Future<Output = SharedResult>,
+{
+}
+
+impl<CallbackImplementation, Fut> RunCallback<Fut> for CallbackImplementation
+where
+    Fut: Future<Output = SharedResult>,
+    CallbackImplementation: FnOnce(PushLogBroadcast) -> Fut + ?Sized,
+{
 }
 
 #[cfg(test)]

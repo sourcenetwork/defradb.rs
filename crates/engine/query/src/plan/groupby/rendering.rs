@@ -4,6 +4,7 @@ use std::fmt::Write;
 
 use crate::document::{DocumentMapping, RenderKey};
 use crate::mapper::{AggregateType, Filter, Limit, OrderBy, OrderDirection};
+use crate::plan::aggregate::{Extreme, Extremum};
 use crate::planner::Doc;
 
 use super::node::GroupByNode;
@@ -529,48 +530,22 @@ impl GroupByNode {
                     .unwrap_or_else(|| JsonValue::Number(serde_json::Number::from(0)))
             }
             AggregateType::Min => {
-                let mut min: Option<f64> = None;
-                let mut has_float = false;
+                let mut min = Extremum::new(Extreme::Min);
                 for doc in &visible_docs {
-                    if let Some(JsonValue::Number(n)) = doc.get(agg_def.field_index) {
-                        if let Some(i) = n.as_i64() {
-                            let v = i as f64;
-                            min = Some(min.map_or(v, |m: f64| m.min(v)));
-                        } else if let Some(f) = n.as_f64() {
-                            min = Some(min.map_or(f, |m: f64| m.min(f)));
-                            has_float = true;
-                        }
+                    if let Some(value) = doc.get(agg_def.field_index) {
+                        min.offer(value);
                     }
                 }
-                match min {
-                    None => JsonValue::Null,
-                    Some(val) if has_float => serde_json::Number::from_f64(val)
-                        .map(JsonValue::Number)
-                        .unwrap_or(JsonValue::Null),
-                    Some(val) => JsonValue::Number((val as i64).into()),
-                }
+                min.to_json()
             }
             AggregateType::Max => {
-                let mut max: Option<f64> = None;
-                let mut has_float = false;
+                let mut max = Extremum::new(Extreme::Max);
                 for doc in &visible_docs {
-                    if let Some(JsonValue::Number(n)) = doc.get(agg_def.field_index) {
-                        if let Some(i) = n.as_i64() {
-                            let v = i as f64;
-                            max = Some(max.map_or(v, |m: f64| m.max(v)));
-                        } else if let Some(f) = n.as_f64() {
-                            max = Some(max.map_or(f, |m: f64| m.max(f)));
-                            has_float = true;
-                        }
+                    if let Some(value) = doc.get(agg_def.field_index) {
+                        max.offer(value);
                     }
                 }
-                match max {
-                    None => JsonValue::Null,
-                    Some(val) if has_float => serde_json::Number::from_f64(val)
-                        .map(JsonValue::Number)
-                        .unwrap_or(JsonValue::Null),
-                    Some(val) => JsonValue::Number((val as i64).into()),
-                }
+                max.to_json()
             }
         }
     }

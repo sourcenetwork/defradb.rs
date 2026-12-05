@@ -152,7 +152,7 @@ pub(super) fn translate_insert(
                 col_names.len()
             )));
         }
-        let fields: Result<Vec<String>, _> = col_names
+        let fields: Result<Vec<String>, PgCompatError> = col_names
             .iter()
             .zip(row.iter())
             .map(|(col, val)| {
@@ -202,7 +202,7 @@ fn translate_upsert(
     }
 
     let row = &rows[0];
-    let fields: Result<Vec<String>, _> = col_names
+    let fields: Result<Vec<String>, PgCompatError> = col_names
         .iter()
         .zip(row.iter())
         .map(|(col, val)| {

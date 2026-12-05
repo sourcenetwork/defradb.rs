@@ -106,6 +106,21 @@ fn test_systemd_creds_overwrite() {
 
 #[test]
 #[ignore]
+fn test_systemd_creds_create_never_replaces() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let kr = SystemdCredsKeyring::open(temp_dir.path()).unwrap();
+
+    kr.create("key", b"original").unwrap();
+    assert!(matches!(
+        kr.create("key", b"replacement"),
+        Err(Error::AlreadyExists(_))
+    ));
+    assert_eq!(&kr.get("key").unwrap()[..], b"original");
+    assert_eq!(kr.list().unwrap(), vec!["key"]);
+}
+
+#[test]
+#[ignore]
 fn test_systemd_creds_binary_data() {
     let temp_dir = tempfile::tempdir().unwrap();
     let kr = SystemdCredsKeyring::open(temp_dir.path()).unwrap();

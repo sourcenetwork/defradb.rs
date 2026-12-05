@@ -9,7 +9,7 @@ const USER_SCHEMA: &str = "type User { name: String tag: String seq: Int }";
 fn seed_users(
     client: &DefraClient,
     count: usize,
-    mut field_json: impl FnMut(usize) -> String,
+    mut field_json: impl SeedUsersCallback,
 ) -> Vec<String> {
     const CHUNK: usize = 200;
     let mut doc_ids = Vec::with_capacity(count);
@@ -161,4 +161,11 @@ async fn deleted_documents_do_not_shorten_a_limited_page() {
         }
     })
     .await;
+}
+
+trait SeedUsersCallback: FnMut(usize) -> String {}
+
+impl<CallbackImplementation> SeedUsersCallback for CallbackImplementation where
+    CallbackImplementation: FnMut(usize) -> String + ?Sized
+{
 }

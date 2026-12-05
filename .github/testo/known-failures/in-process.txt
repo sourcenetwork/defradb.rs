@@ -8,7 +8,6 @@ testo issues::t_2569::p2_p_update_with_pn_counter_float_overflow_prevents_collec
 testo collection_version::introspection_golden::introspection_matches_golden_simple #2649
 testo collection_version::introspection_golden::introspection_matches_golden_related_one #2649
 testo collection_version::introspection_golden::introspection_matches_golden_related_many #2649
-testo acp::dac::delete_with_index::acp_dac_delete_doc_by_id_with_reader_only_access_does_not_orphan_index #2704
 testo acp::dac::p2p::replicator::acp_p2_p_one_to_one_replicator_with_permissioned_collection_remote_dac #3553
 testo acp::dac::p2p::replicator_with_doc_actor_relationship::acp_p2_p_replicator_with_permissioned_collection_add_doc_actor_relationship_remote_dac #3553
 testo acp::dac::p2p::update::acp_p2_p_update_private_documents_on_different_nodes_remote_dac #3553

@@ -6,11 +6,10 @@ use std::sync::Arc;
 use datastore::NamespaceView;
 use document::NormalValue;
 use schema::{CollectionVersion, IndexDescription};
-use storage::corekv::OnCommit;
 use storage::keys::{index_pending_log, index_position_key};
 
 use super::{IndexManager, IndexType};
-use crate::index::deferred::{decode_record, encode_record, Frame};
+use crate::index::deferred::{decode_record, encode_record, target, Frame};
 use crate::index::error::{Error, Result};
 
 impl IndexManager {
@@ -18,31 +17,22 @@ impl IndexManager {
         crdt::deferred_index(index, schema, &self.crdts)
     }
 
-    /// Owes `index` an update of the document: a blind append, never a
-    /// conflict. The drain is asked for once the write commits, by one
-    /// callback however many documents the write owes.
+    /// Owes `index` an update of the document (`crate::owed::owe`).
     pub(crate) async fn owe(
         &self,
         datastore: &NamespaceView,
         index: &IndexDescription,
         doc_short_id: u64,
     ) -> Result<()> {
-        datastore
-            .append(
-                &index_pending_log(self.collection_short_id, index.id),
-                &doc_short_id.to_be_bytes(),
-                None,
-            )
-            .await
-            .map_err(Error::Storage)?;
-        if let Some(drains) = self.drains.as_ref().filter(|_| self.first_owe(index.id)) {
-            let (drains, target) = (drains.clone(), (self.collection_short_id, index.id));
-            datastore
-                .on_commit(OnCommit::Sync(Box::new(move || drains.request(target))))
-                .await
-                .map_err(Error::Storage)?;
-        }
-        Ok(())
+        crate::owed::owe(
+            datastore,
+            &index_pending_log(self.collection_short_id, index.id),
+            target(self.collection_short_id, index.id),
+            doc_short_id,
+            self.asks.as_ref(),
+        )
+        .await
+        .map_err(Error::from)
     }
 
     /// Asks, once the write commits, for a drain of each deferred vector
@@ -50,7 +40,7 @@ impl IndexManager {
     /// One callback per index however many documents the write touches; it
     /// reads the attempt's final count when it runs.
     pub(crate) async fn ask_vector_drains(&self, datastore: &NamespaceView) -> Result<()> {
-        let Some(drains) = self.drains.as_ref() else {
+        let Some(asks) = self.asks.as_ref() else {
             return Ok(());
         };
         for index in self.indexes.values() {
@@ -60,30 +50,20 @@ impl IndexManager {
             let Some(backlog) = vector.backlog() else {
                 continue;
             };
-            let id = index.description().id;
-            if vector.owed().load(Ordering::Relaxed) == 0 || !self.first_owe(id) {
+            if vector.owed().load(Ordering::Relaxed) == 0 {
                 continue;
             }
-            let (drains, target) = (drains.clone(), (self.collection_short_id, id));
+            let target = crate::index::vector::pending::target(
+                self.collection_short_id,
+                index.description().id,
+            );
             let (backlog, owed) = (Arc::clone(backlog), Arc::clone(vector.owed()));
-            datastore
-                .on_commit(OnCommit::Sync(Box::new(move || {
-                    backlog.add(owed.load(Ordering::Relaxed));
-                    drains.request(target);
-                })))
-                .await
-                .map_err(Error::Storage)?;
+            crate::owed::ask(datastore, target, asks, move || {
+                backlog.add(owed.load(Ordering::Relaxed));
+            })
+            .await?;
         }
         Ok(())
-    }
-
-    /// Whether this is the manager's first owe of `index`. An index it was
-    /// not built with always counts as first.
-    fn first_owe(&self, index: u32) -> bool {
-        self.asked
-            .iter()
-            .find(|(id, _)| *id == index)
-            .is_none_or(|(_, asked)| !asked.swap(true, Ordering::Relaxed))
     }
 
     /// The keys of the entries `index` holds for a document with these values.
@@ -133,7 +113,7 @@ impl IndexManager {
     ) -> Result<()> {
         let keys = Self::entry_keys(index, doc_short_id, value_sets)?;
         for key in &keys {
-            datastore.set(key, &[]).await.map_err(Error::Storage)?;
+            datastore.set(key, &[]).await?;
         }
         let id = index.description().id;
         datastore
@@ -142,7 +122,7 @@ impl IndexManager {
                 &encode_record(&Frame::new(prefix, doc_short_id), &keys)?,
             )
             .await
-            .map_err(Error::Storage)
+            .map_err(Error::from)
     }
 
     /// A rebuild's write of one document after the clear. A drain may have
@@ -167,18 +147,14 @@ impl IndexManager {
         );
         let old = Self::recorded(
             &Frame::new(&prefix, doc_short_id),
-            datastore
-                .get_parts(&record, &[])
-                .await
-                .map_err(Error::Storage)?
-                .as_deref(),
+            datastore.get_parts(&record, &[]).await?.as_deref(),
         )?;
         let new = Self::entry_keys(index, doc_short_id, value_sets)?;
         for key in old
             .iter()
             .filter(|key| key.starts_with(&prefix) && !new.contains(key))
         {
-            datastore.delete(key).await.map_err(Error::Storage)?;
+            datastore.delete(key).await?;
         }
         self.place_with_prefix(datastore, index, doc_short_id, value_sets, &prefix)
             .await
@@ -199,12 +175,7 @@ impl IndexManager {
             index.description().id,
             doc_short_id,
         );
-        if datastore
-            .get(&record)
-            .await
-            .map_err(Error::Storage)?
-            .is_some()
-        {
+        if datastore.get(&record).await?.is_some() {
             return Ok(());
         }
         self.place(datastore, index, doc_short_id, value_sets).await

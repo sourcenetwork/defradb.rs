@@ -16,7 +16,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Node shutdown order",
         name: "INV_NoStorageAfterClose / INV_NothingDetached / INV_CallerNeverJoinsExporter / INV_AdmittedWritesMarked / INV_CloseWaitsForNoTransaction / LIVE_ShutdownTerminates: no task reaches storage after regolith closes, none outlives shutdown, every admitted write is marked, the close waits for no transaction left open, shutdown returns",
         axis: Tla,
-        anchor: "crates/entry-points/defra-node/src/lib.rs Node::shutdown, Node::as_request; crates/entry-points/defra-node/src/node_core/transaction.rs NodeCore::begin, NodeCore::commit, NodeCore::commit_begun; crates/entry-points/defra-node/src/network.rs NodeEdge::drain_requests; crates/surfaces/http/src/server.rs Server::router; crates/entry-points/defra-node/src/node_acp.rs gate_external_acp; crates/entry-points/defra-node/src/managed_p2p.rs ShutdownHandle::stop; crates/foundation/edge/src/task.rs Service::stopped; crates/foundation/edge/src/handle.rs Scope::drain; crates/building-blocks/net/src/server.rs serve, until_closing",
+        anchor: "crates/entry-points/defra-node/src/lib.rs Node::shutdown, Node::as_request; crates/entry-points/defra-node/src/node_core/transaction.rs NodeCore::begin, NodeCore::commit, NodeCore::commit_begun; crates/entry-points/defra-node/src/network.rs NodeEdge::drain_requests; crates/surfaces/http/src/server.rs Server::router; crates/entry-points/defra-node/src/owed_drainer.rs redrive; crates/entry-points/defra-node/src/managed_p2p.rs ShutdownHandle::stop; crates/surfaces/p2p-adapter/src/retry_tasks.rs RetryTask, FailureRecorder; crates/foundation/edge/src/task.rs Service::stopped; crates/foundation/edge/src/handle.rs Scope::drain; crates/building-blocks/net/src/server.rs serve, until_closing",
         model_ref: "MC_NodeShutdown_{Green,Red_RedriveDetached,Red_ServicesNotAwaited,Red_NoDrainDeadline,Red_FlushOnCaller,Red_RequestsDuringP2P,Red_CommitNotAdmitted,Red_OpenTransaction}.cfg",
         tiers: &[Boundary],
         bound_by: "",
@@ -81,6 +81,32 @@ pub(super) const PROPERTIES: &[Property] = &[
         model_ref: "MC_EmbeddedVeraDevices_{Green,Red_RecordsEarly,Red_HeadsFromConfig,Red_Unbounded,Red_PicksAgain}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/entry-points/defra-node/tests/embedded_vera/devices.rs a_device_list_set_at_runtime_outlives_a_handover_and_its_return; crates/entry-points/defra-node/tests/embedded_vera/device_rebind.rs a_restart_after_a_failed_switch_binds_the_port_the_first_node_bound; crates/engine/vera-embedded/src/host/tests.rs a_stop_begun_under_a_device_change_drops_the_change",
+    },
+    Property {
+        // A backup's host records the address its active device moved to
+        // before it reports it, a start dials the recorded address in place
+        // of the configured one, and the record replaces only the
+        // configured address it was recorded for, so a backup that follows
+        // another device after a switch ignores it.
+        family: "Node shutdown order",
+        name: "INV_DialsActive / LIVE_WatchEnds: a backup that starts again dials the active device whenever its host's configuration names that device's address or its host was told where the device moved, and a watch that saw a new address records it",
+        axis: Tla,
+        anchor: "crates/engine/vera-embedded/src/host/active.rs HostedNode::active_moved, applied, dialed, recorded, load, store; crates/engine/vera-embedded/src/host/device.rs settings",
+        model_ref: "MC_EmbeddedVeraActiveAddress_{Green,Red_NotFromRecord,Red_ReportsFirst,Red_Unkeyed}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/entry-points/defra-node/tests/embedded_vera/device_terms.rs a_backup_dials_the_address_its_active_device_moved_to_after_its_own_restart; crates/engine/vera-embedded/src/host/active.rs a_backup_starts_against_the_recorded_address, a_record_replaces_only_the_address_it_was_recorded_for",
+    },
+    Property {
+        // Each write of a backup's record of where its active device moved
+        // stages it in a file of its own, so two `active_moved` calls that
+        // overlap each publish a whole record, and a crash leaves one.
+        family: "Node shutdown order",
+        name: "INV_RecordWhole / INV_WritesSucceed: the record of the active device's address holds one whole record at every moment, a crash included, and overlapping writes both publish theirs",
+        axis: Tla,
+        anchor: "crates/engine/vera-embedded/src/host/active.rs store, Staged::open, Staged::publish, HostedNode::active_moved",
+        model_ref: "MC_EmbeddedVeraActiveRecord_{Green,Red_SharedStaging}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/engine/vera-embedded/src/host/active.rs overlapping_writes_each_publish_a_whole_record, a_stored_record_is_read_back_and_an_unfinished_write_leaves_the_old_one",
     },
     Property {
         // A signed query or transformed route keeps a request-scope permit

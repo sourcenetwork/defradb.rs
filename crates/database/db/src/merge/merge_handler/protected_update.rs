@@ -20,7 +20,11 @@ impl Refusal {
     }
 }
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     /// Judge one composite by its own signature. Ancestors loaded from the
     /// blockstore and composites linked from a collection block arrive with
     /// the carrier's metadata, whose signer says nothing about this block.
@@ -65,7 +69,10 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             return Ok(None);
         }
 
-        let signer = frame_signer(cid, self.verify_block_signature(cid, block, &[]).await);
+        let signer = frame_signer(
+            cid,
+            self.verify_block_signature_merge(cid, block, &[]).await,
+        );
         let outcome = hook
             .on_protected_update(
                 doc_id,

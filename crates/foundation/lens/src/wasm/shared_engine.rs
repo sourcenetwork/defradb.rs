@@ -21,7 +21,7 @@ pub(super) struct SharedEngine(Arc<Cell>);
 
 struct Cell {
     engine: OnceCell<LensEngine>,
-    build: Box<dyn Fn() -> Result<LensEngine> + Send + Sync>,
+    build: Box<dyn BuildCallback + Send + Sync>,
 }
 
 impl SharedEngine {
@@ -89,4 +89,11 @@ impl SharedEngine {
             .expect("the test engine builds")
             .call(pipeline, input, inverse, permit)
     }
+}
+
+trait BuildCallback: Fn() -> Result<LensEngine> {}
+
+impl<CallbackImplementation> BuildCallback for CallbackImplementation where
+    CallbackImplementation: Fn() -> Result<LensEngine> + ?Sized
+{
 }

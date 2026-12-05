@@ -60,5 +60,10 @@ pub(crate) async fn search_vector_index(
                 left_out_pending,
             },
         )
-        .map_err(|e| execution(format!("vector search: {e}")))
+        .map_err(|e| {
+            execution(format!(
+                "vector search: {}",
+                crate::index::error::detail(&e)
+            ))
+        })
 }

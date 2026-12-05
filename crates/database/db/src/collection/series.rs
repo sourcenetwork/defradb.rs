@@ -25,7 +25,7 @@ impl Collection {
             .ok_or_else(|| Error::InvalidDocument("Document must have an ID".into()))?
             .to_string();
         let key = self.series_key(series);
-        match datastore.get(&key).await.map_err(Error::Storage)? {
+        match datastore.get(&key).await.map_err(Error::from)? {
             Some(existing) if existing.as_ref() != doc_id.as_bytes() => {
                 Err(Error::Storage(storage::Error::UniqueConstraintViolation))
             }
@@ -33,7 +33,7 @@ impl Collection {
             None => datastore
                 .set(&key, doc_id.as_bytes())
                 .await
-                .map_err(Error::Storage),
+                .map_err(Error::from),
         }
     }
 
@@ -51,14 +51,10 @@ impl Collection {
             doc.id(),
         ) {
             let key = self.series_key(series);
-            if datastore
-                .get(&key)
-                .await
-                .map_err(Error::Storage)?
-                .as_deref()
+            if datastore.get(&key).await.map_err(Error::from)?.as_deref()
                 == Some(doc_id.to_string().as_bytes())
             {
-                datastore.delete(&key).await.map_err(Error::Storage)?;
+                datastore.delete(&key).await.map_err(Error::from)?;
             }
         }
         Ok(())

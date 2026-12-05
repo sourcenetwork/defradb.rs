@@ -48,7 +48,7 @@ pub fn split_update_input<IsField>(
     RapidHashMap<String, InputOp>,
 )>
 where
-    IsField: Fn(&str) -> bool,
+    IsField: SplitUpdateInputCallback,
 {
     let mut fields = RapidHashMap::with_capacity(input.len());
     let mut ops = RapidHashMap::new();
@@ -140,6 +140,13 @@ fn text_ops(op: &str, field: &str, arg: &JsonValue) -> Result<Vec<TextOp>> {
             TextOp::Insert { pos, text: text()? },
         ],
     })
+}
+
+pub trait SplitUpdateInputCallback: Fn(&str) -> bool {}
+
+impl<CallbackImplementation> SplitUpdateInputCallback for CallbackImplementation where
+    CallbackImplementation: Fn(&str) -> bool + ?Sized
+{
 }
 
 #[cfg(test)]

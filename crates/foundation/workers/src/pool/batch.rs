@@ -8,7 +8,6 @@ use std::sync::Arc;
 use super::{Pool, Submit, Target};
 use crate::completion::Completion;
 use crate::worker::Job;
-use crate::Error;
 
 impl Pool {
     /// Runs the future each `make` of `jobs` builds on the worker its target
@@ -20,9 +19,9 @@ impl Pool {
     pub async fn submit_batch<F, Fut>(
         &self,
         jobs: impl IntoIterator<Item = (Target, F)>,
-    ) -> Vec<Result<Completion<Fut::Output>, Error>>
+    ) -> Vec<crate::Result<Completion<Fut::Output>>>
     where
-        F: FnOnce() -> Fut + Send + 'static,
+        F: crate::TaskFactory<Future = Fut> + Send + 'static,
         Fut: Future + 'static,
         Fut::Output: Send + 'static,
     {

@@ -1,7 +1,10 @@
 use crate::corekv::{Error, IterOptions, Store};
 
 /// Test basic iteration
-pub async fn test_iterator_basic<S: Store>(store: &S) {
+pub async fn test_iterator_basic<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"a", b"1").await.unwrap();
     txn.set(b"b", b"2").await.unwrap();
@@ -20,7 +23,10 @@ pub async fn test_iterator_basic<S: Store>(store: &S) {
 }
 
 /// Test prefix filtering
-pub async fn test_iterator_prefix<S: Store>(store: &S) {
+pub async fn test_iterator_prefix<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"user/1", b"alice").await.unwrap();
     txn.set(b"user/2", b"bob").await.unwrap();
@@ -40,7 +46,10 @@ pub async fn test_iterator_prefix<S: Store>(store: &S) {
 }
 
 /// Test reverse iteration
-pub async fn test_iterator_reverse<S: Store>(store: &S) {
+pub async fn test_iterator_reverse<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"a", b"1").await.unwrap();
     txn.set(b"b", b"2").await.unwrap();
@@ -60,7 +69,10 @@ pub async fn test_iterator_reverse<S: Store>(store: &S) {
 }
 
 /// Test start/end range
-pub async fn test_iterator_range<S: Store>(store: &S) {
+pub async fn test_iterator_range<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     for key in [b"a", b"b", b"c", b"d", b"e"] {
         txn.set(key, b"value").await.unwrap();
@@ -82,7 +94,10 @@ pub async fn test_iterator_range<S: Store>(store: &S) {
 }
 
 /// Test keys-only mode returns empty values
-pub async fn test_iterator_keys_only<S: Store>(store: &S) {
+pub async fn test_iterator_keys_only<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"key1", b"this_is_a_long_value").await.unwrap();
     txn.set(b"key2", b"another_long_value").await.unwrap();
@@ -101,7 +116,10 @@ pub async fn test_iterator_keys_only<S: Store>(store: &S) {
 }
 
 /// Test closed iterator returns error
-pub async fn test_iterator_closed<S: Store>(store: &S) {
+pub async fn test_iterator_closed<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"key", b"value").await.unwrap();
     txn.commit().await.unwrap();
@@ -115,7 +133,10 @@ pub async fn test_iterator_closed<S: Store>(store: &S) {
 }
 
 /// Test empty iterator (no data)
-pub async fn test_iterator_empty_store<S: Store>(store: &S) {
+pub async fn test_iterator_empty_store<S>(store: &S)
+where
+    S: Store,
+{
     let txn = store.new_txn(true).await.unwrap();
     let mut iter = txn.iterator(IterOptions::new()).await.unwrap();
 
@@ -123,7 +144,10 @@ pub async fn test_iterator_empty_store<S: Store>(store: &S) {
 }
 
 /// Test start == end yields empty iterator
-pub async fn test_iterator_start_equals_end<S: Store>(store: &S) {
+pub async fn test_iterator_start_equals_end<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"a", b"1").await.unwrap();
     txn.set(b"b", b"2").await.unwrap();
@@ -143,7 +167,10 @@ pub async fn test_iterator_start_equals_end<S: Store>(store: &S) {
 }
 
 /// Test prefix with no matches
-pub async fn test_iterator_prefix_no_match<S: Store>(store: &S) {
+pub async fn test_iterator_prefix_no_match<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"users/1", b"alice").await.unwrap();
     txn.commit().await.unwrap();
@@ -156,7 +183,10 @@ pub async fn test_iterator_prefix_no_match<S: Store>(store: &S) {
 }
 
 /// Test iterator with empty prefix (should return all keys)
-pub async fn test_iterator_empty_prefix<S: Store>(store: &S) {
+pub async fn test_iterator_empty_prefix<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"a", b"1").await.unwrap();
     txn.set(b"b", b"2").await.unwrap();

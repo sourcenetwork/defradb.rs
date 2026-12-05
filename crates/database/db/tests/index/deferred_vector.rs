@@ -262,7 +262,7 @@ fn a_write_past_the_pending_limit_updates_the_graph_itself() {
         let node = Node::deferred().await;
         let early = node.create("early", [0.0, 1.0, 0.0]).await;
         let (short_id, index_id) = node.index();
-        let backlog = node.db.deferred_drains().backlogs().get(short_id, index_id);
+        let backlog = node.db.vector_backlogs().get(short_id, index_id);
         assert_eq!(backlog.pending(), 1, "the commit counted its write");
         backlog.add(PENDING_LIMIT);
 
@@ -347,7 +347,7 @@ fn a_restart_counts_the_stored_backlog_before_the_next_write() {
             node.db.close().await.unwrap();
         }
         let node = Node::on(RegolithStore::open(dir.path()).unwrap(), None).await;
-        let backlog = node.db.deferred_drains().backlogs().get(short_id, index_id);
+        let backlog = node.db.vector_backlogs().get(short_id, index_id);
         assert_eq!(node.stored().await, (PENDING_LIMIT + 1, 0));
         assert!(
             node.db.drain_deferred_indexes().await.is_err(),
@@ -390,7 +390,7 @@ fn pending_writes_survive_a_restart_and_drain_after_it() {
         let node = Node::with(RegolithStore::open(dir.path()).unwrap(), None, options).await;
         assert_eq!(node.stored().await, (3, 0), "the pending writes survived");
 
-        let task = Arc::clone(&node.db).start_deferred_index_task();
+        let task = Arc::clone(&node.db).start_owed_work();
         let start = Instant::now();
         while node.stored().await != (0, 3) {
             assert!(
@@ -410,7 +410,7 @@ fn a_rebuild_applies_the_pending_writes_rather_than_clearing_them() {
     workers::block_on(async {
         let node = Node::deferred().await;
         let (short_id, index_id) = node.index();
-        let backlog = node.db.deferred_drains().backlogs().get(short_id, index_id);
+        let backlog = node.db.vector_backlogs().get(short_id, index_id);
         // Inline writes until enough tombstones make a rebuild due.
         backlog.add(PENDING_LIMIT);
         let mut ids = Vec::new();
@@ -452,7 +452,7 @@ fn an_update_counts_one_pending_write() {
         let node = Node::deferred().await;
         let id = node.create("x", [1.0, 0.0, 0.0]).await;
         let (short_id, index_id) = node.index();
-        let backlog = node.db.deferred_drains().backlogs().get(short_id, index_id);
+        let backlog = node.db.vector_backlogs().get(short_id, index_id);
         assert_eq!(backlog.pending(), 1, "the create counted one write");
 
         node.update(&id, [0.0, 1.0, 0.0]).await;

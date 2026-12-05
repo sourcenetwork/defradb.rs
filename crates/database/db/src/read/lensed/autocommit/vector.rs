@@ -4,7 +4,10 @@ use storage::corekv::Store;
 
 use super::LensedAutoCommitFetcher;
 
-impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
+impl<S> LensedAutoCommitFetcher<S>
+where
+    S: Store + 'static,
+{
     pub(super) async fn vector_search_impl(
         &self,
         collection_name: &str,

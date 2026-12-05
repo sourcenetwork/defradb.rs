@@ -45,6 +45,7 @@ mod bm25 {
     mod simple;
 }
 mod cyclic_fragments;
+mod general_join;
 mod mutation_introspection;
 mod optional_variables;
 mod relation_field_args;
@@ -125,6 +126,7 @@ mod one_to_many {
     mod with_doc_id;
     mod with_doc_ids;
     mod with_filter;
+    mod with_filter_nested_secondary_relation_id;
     mod with_filter_related_id;
     mod with_group;
     mod with_group_filter;
@@ -297,6 +299,7 @@ mod simple {
     mod with_max_order;
     mod with_min;
     mod with_min_filter;
+    mod with_min_max_large_int;
     mod with_min_order;
     mod with_multiple_types;
     mod with_null_input;

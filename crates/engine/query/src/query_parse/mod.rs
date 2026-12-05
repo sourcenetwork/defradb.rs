@@ -35,6 +35,7 @@ pub(crate) use parser::{parse_document, parse_request_document};
 pub use parser::{
     parse_mutations, parse_mutations_with_limits, parse_mutations_with_variables, parse_query,
     parse_query_with_limits, parse_query_with_variables, parse_request, parse_request_with_limits,
-    parse_request_with_variables, ExcludedMutation, ExplainType, ParsedOperation,
+    parse_request_with_variables, selected_operation_is_mutation, ExcludedMutation, ExplainType,
+    ParsedOperation,
 };
 pub use validation::{validate_operation, validate_parsed_operation};

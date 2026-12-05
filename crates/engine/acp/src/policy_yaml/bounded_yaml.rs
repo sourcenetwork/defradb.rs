@@ -14,7 +14,10 @@ struct Budget {
 }
 
 impl Budget {
-    fn bytes<E: de::Error>(&mut self, amount: usize) -> Result<(), E> {
+    fn bytes<E>(&mut self, amount: usize) -> Result<(), E>
+    where
+        E: de::Error,
+    {
         self.bytes = self
             .bytes
             .checked_sub(amount)
@@ -28,7 +31,10 @@ struct BoundedValue<'a>(&'a mut Budget);
 impl<'de> DeserializeSeed<'de> for BoundedValue<'_> {
     type Value = Value;
 
-    fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+    fn deserialize<D>(self, deserializer: D) -> Result<Value, D::Error>
+    where
+        D: de::Deserializer<'de>,
+    {
         self.0.nodes = self
             .0
             .nodes
@@ -45,45 +51,75 @@ impl<'de> Visitor<'de> for BoundedValue<'_> {
         formatter.write_str("a bounded YAML value")
     }
 
-    fn visit_bool<E: de::Error>(self, value: bool) -> Result<Value, E> {
+    fn visit_bool<E>(self, value: bool) -> Result<Value, E>
+    where
+        E: de::Error,
+    {
         Ok(Value::Bool(value))
     }
 
-    fn visit_i64<E: de::Error>(self, value: i64) -> Result<Value, E> {
+    fn visit_i64<E>(self, value: i64) -> Result<Value, E>
+    where
+        E: de::Error,
+    {
         Ok(Value::Number(value.into()))
     }
 
-    fn visit_u64<E: de::Error>(self, value: u64) -> Result<Value, E> {
+    fn visit_u64<E>(self, value: u64) -> Result<Value, E>
+    where
+        E: de::Error,
+    {
         Ok(Value::Number(value.into()))
     }
 
-    fn visit_f64<E: de::Error>(self, value: f64) -> Result<Value, E> {
+    fn visit_f64<E>(self, value: f64) -> Result<Value, E>
+    where
+        E: de::Error,
+    {
         Ok(Value::Number(value.into()))
     }
 
-    fn visit_str<E: de::Error>(self, value: &str) -> Result<Value, E> {
+    fn visit_str<E>(self, value: &str) -> Result<Value, E>
+    where
+        E: de::Error,
+    {
         self.0.bytes(value.len())?;
         Ok(Value::String(value.to_owned()))
     }
 
-    fn visit_string<E: de::Error>(self, value: String) -> Result<Value, E> {
+    fn visit_string<E>(self, value: String) -> Result<Value, E>
+    where
+        E: de::Error,
+    {
         self.0.bytes(value.len())?;
         Ok(Value::String(value))
     }
 
-    fn visit_unit<E: de::Error>(self) -> Result<Value, E> {
+    fn visit_unit<E>(self) -> Result<Value, E>
+    where
+        E: de::Error,
+    {
         Ok(Value::Null)
     }
 
-    fn visit_none<E: de::Error>(self) -> Result<Value, E> {
+    fn visit_none<E>(self) -> Result<Value, E>
+    where
+        E: de::Error,
+    {
         Ok(Value::Null)
     }
 
-    fn visit_some<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+    fn visit_some<D>(self, deserializer: D) -> Result<Value, D::Error>
+    where
+        D: de::Deserializer<'de>,
+    {
         self.deserialize(deserializer)
     }
 
-    fn visit_seq<A: SeqAccess<'de>>(self, mut access: A) -> Result<Value, A::Error> {
+    fn visit_seq<A>(self, mut access: A) -> Result<Value, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
         let mut values = Vec::new();
         while let Some(value) = access.next_element_seed(BoundedValue(&mut *self.0))? {
             values.push(value);
@@ -91,7 +127,10 @@ impl<'de> Visitor<'de> for BoundedValue<'_> {
         Ok(Value::Sequence(values))
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Value, A::Error> {
+    fn visit_map<A>(self, mut access: A) -> Result<Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
         let mut values = Mapping::new();
         while let Some(key) = access.next_key_seed(BoundedValue(&mut *self.0))? {
             if values.contains_key(&key) {
@@ -106,7 +145,10 @@ impl<'de> Visitor<'de> for BoundedValue<'_> {
         Ok(Value::Mapping(values))
     }
 
-    fn visit_enum<A: EnumAccess<'de>>(self, access: A) -> Result<Value, A::Error> {
+    fn visit_enum<A>(self, access: A) -> Result<Value, A::Error>
+    where
+        A: EnumAccess<'de>,
+    {
         let (tag, value) = access.variant::<String>()?;
         if tag.is_empty() {
             return Err(de::Error::custom("empty YAML tag is not allowed"));

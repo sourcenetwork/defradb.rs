@@ -129,12 +129,15 @@ impl UniqueIndex {
     /// Used to reclaim a stale entry or to install the deterministic winner of
     /// a merge conflict (#1111/#700): the caller has already decided this doc
     /// short ID owns the value, so uniqueness is enforced above rather than here.
-    pub async fn save_blind<T: Reader + Writer + MaybeSend>(
+    pub async fn save_blind<T>(
         &self,
         txn: &mut T,
         doc_short_id: u64,
         values: &[NormalValue],
-    ) -> Result<()> {
+    ) -> Result<()>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
         validate_doc_short_id(doc_short_id, &self.desc.name)?;
         self.validate_field_count(values, doc_short_id)?;
 
@@ -158,11 +161,14 @@ impl UniqueIndex {
     ///
     /// Nil-bearing values embed the short ID in the key and are never unique, so
     /// they report no holder.
-    pub async fn conflicting_doc_id<R: Reader + MaybeSend>(
+    pub async fn conflicting_doc_id<R>(
         &self,
         txn: &R,
         values: &[NormalValue],
-    ) -> Result<Option<u64>> {
+    ) -> Result<Option<u64>>
+    where
+        R: Reader + MaybeSend,
+    {
         if Self::has_never_unique_field(values) {
             return Ok(None);
         }
@@ -179,11 +185,14 @@ impl UniqueIndex {
     /// the exact key range aborts it at commit, even when this read finds the
     /// range empty. Unlike [`Self::conflicting_doc_id`], this opens an index
     /// iterator rather than a point read.
-    pub async fn conflicting_entry_validated<R: Reader + MaybeSend>(
+    pub async fn conflicting_entry_validated<R>(
         &self,
         txn: &R,
         values: &[NormalValue],
-    ) -> Result<Option<u64>> {
+    ) -> Result<Option<u64>>
+    where
+        R: Reader + MaybeSend,
+    {
         if Self::has_never_unique_field(values) {
             return Ok(None);
         }
@@ -204,22 +213,20 @@ impl UniqueIndex {
     ///
     /// Returns an iterator that yields at most one document (uniqueness constraint).
     /// For NULL values, multiple documents may be returned (NULL is not unique).
-    pub async fn get<R: Reader + MaybeSend>(
-        &self,
-        txn: &R,
-        values: &[NormalValue],
-    ) -> Result<ExactMatchIterator> {
+    pub async fn get<R>(&self, txn: &R, values: &[NormalValue]) -> Result<ExactMatchIterator>
+    where
+        R: Reader + MaybeSend,
+    {
         ExactMatchIterator::new_unique(txn, self.collection_short_id, &self.desc, values).await
     }
 
     /// Scan all entries in the index.
     ///
     /// Returns an iterator over all index entries in order (or reverse order).
-    pub async fn scan<R: Reader + MaybeSend>(
-        &self,
-        txn: &R,
-        reverse: bool,
-    ) -> Result<RangeIterator> {
+    pub async fn scan<R>(&self, txn: &R, reverse: bool) -> Result<RangeIterator>
+    where
+        R: Reader + MaybeSend,
+    {
         RangeIterator::new_scan(txn, self.collection_short_id, &self.desc, true, reverse).await
     }
 
@@ -227,12 +234,15 @@ impl UniqueIndex {
     ///
     /// Returns entries where the first `prefix_values.len()` fields match exactly.
     /// Useful for composite indexes.
-    pub async fn scan_prefix<R: Reader + MaybeSend>(
+    pub async fn scan_prefix<R>(
         &self,
         txn: &R,
         prefix_values: &[NormalValue],
         reverse: bool,
-    ) -> Result<RangeIterator> {
+    ) -> Result<RangeIterator>
+    where
+        R: Reader + MaybeSend,
+    {
         RangeIterator::new_prefix(
             txn,
             self.collection_short_id,
@@ -248,14 +258,17 @@ impl UniqueIndex {
     ///
     /// Optionally match first `prefix_values.len()` fields exactly,
     /// then apply bounds on the next field.
-    pub async fn scan_range<R: Reader + MaybeSend>(
+    pub async fn scan_range<R>(
         &self,
         txn: &R,
         prefix_values: &[NormalValue],
         lower: Bound,
         upper: Bound,
         reverse: bool,
-    ) -> Result<RangeIterator> {
+    ) -> Result<RangeIterator>
+    where
+        R: Reader + MaybeSend,
+    {
         RangeIterator::new_range(
             txn,
             self.collection_short_id,
@@ -281,12 +294,10 @@ impl CollectionIndex for UniqueIndex {
         IndexDataStoreKey::index_prefix(self.collection_short_id, self.desc.id)
     }
 
-    async fn save<T: Reader + Writer + MaybeSend>(
-        &self,
-        txn: &mut T,
-        doc_short_id: u64,
-        values: &[NormalValue],
-    ) -> Result<()> {
+    async fn save<T>(&self, txn: &mut T, doc_short_id: u64, values: &[NormalValue]) -> Result<()>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
         validate_doc_short_id(doc_short_id, &self.desc.name)?;
         self.validate_field_count(values, doc_short_id)?;
 
@@ -312,13 +323,16 @@ impl CollectionIndex for UniqueIndex {
         txn.set(&key, &encode_doc_short_id(doc_short_id)).await
     }
 
-    async fn update<T: Reader + Writer + MaybeSend>(
+    async fn update<T>(
         &self,
         txn: &mut T,
         doc_short_id: u64,
         old_values: &[NormalValue],
         new_values: &[NormalValue],
-    ) -> Result<()> {
+    ) -> Result<()>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
         validate_doc_short_id(doc_short_id, &self.desc.name)?;
         self.validate_field_count(old_values, doc_short_id)?;
         self.validate_field_count(new_values, doc_short_id)?;
@@ -354,12 +368,10 @@ impl CollectionIndex for UniqueIndex {
         }
     }
 
-    async fn delete<T: Reader + Writer + MaybeSend>(
-        &self,
-        txn: &mut T,
-        doc_short_id: u64,
-        values: &[NormalValue],
-    ) -> Result<()> {
+    async fn delete<T>(&self, txn: &mut T, doc_short_id: u64, values: &[NormalValue]) -> Result<()>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
         validate_doc_short_id(doc_short_id, &self.desc.name)?;
         self.validate_field_count(values, doc_short_id)?;
 
@@ -381,7 +393,10 @@ impl CollectionIndex for UniqueIndex {
         }
     }
 
-    async fn remove_all<T: Reader + Writer + MaybeSend>(&self, txn: &mut T) -> Result<()> {
+    async fn remove_all<T>(&self, txn: &mut T) -> Result<()>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
         let prefix = IndexDataStoreKey::index_prefix(self.collection_short_id, self.desc.id);
         // Iterate over all keys with this prefix and delete them
         let opts = IterOptions::default().with_prefix(prefix.clone());

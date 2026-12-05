@@ -33,7 +33,7 @@ impl Op for ListEncryptedIndexes {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         state
             .block_on(
@@ -84,7 +84,7 @@ impl CliRun for ListEncryptedIndexes {
                 action.collection.as_str(),
             ];
             state
-                .defra_client_as(action.common.node(), action.txn, identity, &args)
+                .defra_client_as_harness(action.common.node(), action.txn, identity, &args)
                 .map(|indexes| json!({ "indexes": indexes }))
                 .map_err(Failure::operation)
         });

@@ -31,7 +31,10 @@ impl Admit for AdmitAll {
     }
 }
 
-impl<F: Fn(NodeId) -> bool + MaybeSendSync> Admit for F {
+impl<F> Admit for F
+where
+    F: NodeFilter + MaybeSendSync,
+{
     fn admits(&self, id: NodeId) -> bool {
         self(id)
     }
@@ -55,7 +58,9 @@ pub trait VectorIndexEngine: MaybeSendSync {
     /// `f64` at least as often as `f32`: JSON and GraphQL have no other number
     /// type. Narrowing at the call site would make every caller decide how to
     /// do it; here it happens once, where the stored width is known.
-    async fn insert<E: Element>(&mut self, id: NodeId, vector: &[E]) -> Result<()>;
+    async fn insert<E>(&mut self, id: NodeId, vector: &[E]) -> Result<()>
+    where
+        E: Element;
 
     /// Removes `id`, returning whether this call was the one that did it.
     async fn delete(&mut self, id: NodeId) -> Result<bool>;
@@ -97,12 +102,10 @@ pub trait VectorIndexEngine: MaybeSendSync {
     /// HNSW, probes for an IVF kind, ignored by an exact one. `None` takes the
     /// kind's default. One knob rather than a per-kind options type, because a
     /// planner has to turn it without knowing which kind it holds.
-    async fn search<E: Element>(
-        &self,
-        query: &[E],
-        k: usize,
-        effort: Option<usize>,
-    ) -> Result<Vec<Neighbor>> {
+    async fn search<E>(&self, query: &[E], k: usize, effort: Option<usize>) -> Result<Vec<Neighbor>>
+    where
+        E: Element,
+    {
         self.search_where(query, k, effort, &AdmitAll).await
     }
 
@@ -113,25 +116,32 @@ pub trait VectorIndexEngine: MaybeSendSync {
     /// A selective filter never fills the `ef` result slots, so the walk keeps
     /// expanding and degrades toward a full traversal. That is bounded by the
     /// corpus, which is what the unrouted query would have read anyway.
-    async fn search_where<E: Element, A: Admit>(
+    async fn search_where<E, A>(
         &self,
         query: &[E],
         k: usize,
         effort: Option<usize>,
         admit: &A,
-    ) -> Result<Vec<Neighbor>>;
+    ) -> Result<Vec<Neighbor>>
+    where
+        E: Element,
+        A: Admit;
 
     /// [`search_where`](Self::search_where), optionally leaving out the kind's
-    /// deferred pending candidates. Kinds without a separate pending set ignore
-    /// the choice.
-    async fn search_where_with_pending<E: Element, A: Admit>(
+    /// deferred pending candidates, and whether it left any out. Kinds without a
+    /// separate pending set ignore the choice.
+    async fn search_where_with_pending<E, A>(
         &self,
         query: &[E],
         k: usize,
         effort: Option<usize>,
         admit: &A,
         _include_pending: bool,
-    ) -> Result<(Vec<Neighbor>, bool)> {
+    ) -> Result<(Vec<Neighbor>, bool)>
+    where
+        E: Element,
+        A: Admit,
+    {
         Ok((self.search_where(query, k, effort, admit).await?, false))
     }
 }
@@ -217,4 +227,11 @@ impl PartialOrd for Candidate {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
+}
+
+trait NodeFilter: Fn(NodeId) -> bool {}
+
+impl<CallbackImplementation> NodeFilter for CallbackImplementation where
+    CallbackImplementation: Fn(NodeId) -> bool + ?Sized
+{
 }

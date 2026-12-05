@@ -56,10 +56,10 @@ pub fn create_gate(
     version: &CollectionVersion,
     doc: &Document,
     policy: Option<&acp::Policy>,
-) -> Result<CreateGate, CreateGateError> {
+) -> crate::Result<CreateGate> {
     create_gate_of(
         version,
-        |field| match doc.get(field) {
+        |field: &str| match doc.get(field) {
             Some(NormalValue::String(value)) => Some(value.clone()),
             _ => None,
         },
@@ -67,15 +67,20 @@ pub fn create_gate(
     )
 }
 
+/// Reads a document field as the string ID used by a create gate.
+pub trait CreateGateField: Fn(&str) -> Option<String> {}
+
+impl<F> CreateGateField for F where F: Fn(&str) -> Option<String> {}
+
 /// [`create_gate`] of a document whose field values `field` reads: the
 /// value of a bound `_xID` field as a string, `None` when it is null or
 /// absent, and an empty ID is none. A replicated document's values are read
 /// from what was merged.
 pub fn create_gate_of(
     version: &CollectionVersion,
-    field: impl Fn(&str) -> Option<String>,
+    field: impl CreateGateField,
     policy: Option<&acp::Policy>,
-) -> Result<CreateGate, CreateGateError> {
+) -> crate::Result<CreateGate> {
     let (Some(described), Some(policy)) = (version.policy.as_ref(), policy) else {
         return Ok(CreateGate::default());
     };
@@ -84,7 +89,8 @@ pub fn create_gate_of(
             collection: version.name.clone(),
             expected: described.id.clone(),
             given: policy.id.clone(),
-        });
+        }
+        .into());
     }
     let resource = policy
         .get_resource(&described.resource_name)
@@ -94,8 +100,8 @@ pub fn create_gate_of(
         })?;
     let derived = query::derived_relationships::derived_relationships(
         version,
-        |binding| field(&binding.id_field.name),
-        |binding| {
+        |binding: &schema::PolicyBinding<'_>| field(&binding.id_field.name),
+        |binding: &schema::PolicyBinding<'_>| {
             resource
                 .get_relation(binding.policy_relation)
                 .and_then(|relation| match &relation.subject_restriction {

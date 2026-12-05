@@ -13,6 +13,8 @@ use db::block::builder::{
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientSignedCreateError {
+    #[error(transparent)]
+    Database(Box<db::Error>),
     #[error(
         "the GraphQL mutation differs from the approved document or omits the unaliased _docID"
     )]
@@ -145,6 +147,17 @@ pub async fn execute(
     request: QueryRequest,
     txn_id: Option<&str>,
     graph: &mut ClientCreateSignatures,
+) -> crate::Result<QueryResponse> {
+    execute_signing(url, authorization, request, txn_id, graph)
+        .await
+        .map_err(crate::HttpError::from)
+}
+pub(crate) async fn execute_signing(
+    url: &str,
+    authorization: &str,
+    request: QueryRequest,
+    txn_id: Option<&str>,
+    graph: &mut ClientCreateSignatures,
 ) -> Result<QueryResponse, ClientSignedCreateError> {
     let response_key =
         response_key(&request, graph).ok_or(ClientSignedCreateError::InputMismatch)?;
@@ -171,7 +184,10 @@ where
 }
 
 /// Build the authenticated WebSocket handshake for a caller-owned transport.
-pub fn websocket_request(
+pub fn websocket_request(url: &str, authorization: &str) -> crate::Result<axum::http::Request<()>> {
+    websocket_request_signing(url, authorization).map_err(crate::HttpError::from)
+}
+pub(crate) fn websocket_request_signing(
     url: &str,
     authorization: &str,
 ) -> Result<axum::http::Request<()>, ClientSignedCreateError> {
@@ -200,6 +216,20 @@ pub fn websocket_config() -> async_tungstenite::tungstenite::protocol::WebSocket
 /// and an overall deadline using its own runtime. A lost response after
 /// dispatch leaves the commit outcome unknown.
 pub async fn execute_with_socket<S, E>(
+    socket: S,
+    request: QueryRequest,
+    txn_id: Option<&str>,
+    graph: &mut ClientCreateSignatures,
+) -> crate::Result<QueryResponse>
+where
+    S: Sink<Message, Error = E> + Stream<Item = Result<Message, E>> + Unpin,
+    E: std::fmt::Display,
+{
+    execute_with_socket_signing(socket, request, txn_id, graph)
+        .await
+        .map_err(crate::HttpError::from)
+}
+pub(crate) async fn execute_with_socket_signing<S, E>(
     mut socket: S,
     request: QueryRequest,
     txn_id: Option<&str>,
@@ -225,7 +255,7 @@ async fn conversation<G>(
 where
     G: ClientSigningGraph,
 {
-    let handshake = websocket_request(url, authorization)?;
+    let handshake = websocket_request_signing(url, authorization)?;
     let stream = net::connect(handshake.uri())
         .await
         .map_err(|error| ClientSignedCreateError::Connection(error.to_string()))?;
@@ -323,6 +353,17 @@ where
             return Err(ClientSignedCreateError::Protocol(
                 "unexpected message".into(),
             ));
+        }
+    }
+}
+
+impl From<db::Error> for ClientSignedCreateError {
+    fn from(source: db::Error) -> Self {
+        match source {
+            db::Error::ClientCreate(source) => Self::Challenge(source),
+            db::Error::ClientUpdate(source) => Self::UpdateChallenge(source),
+            db::Error::ClientDelete(source) => Self::DeleteChallenge(source),
+            source => Self::Database(Box::new(source)),
         }
     }
 }

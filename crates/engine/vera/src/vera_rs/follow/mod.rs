@@ -188,6 +188,10 @@ pub(crate) fn first_check(journal: &Journal, certified: u64) -> bool {
     journal.closed().is_none() && certified > journal.handled_term()
 }
 
+pub(crate) trait ReviseSubmission: FnMut(B256, bool) -> Result<(), ProviderError> {}
+
+impl<F> ReviseSubmission for F where F: FnMut(B256, bool) -> Result<(), ProviderError> {}
+
 /// Checks term `certified` against `journal` through `chain`: sends again
 /// what the term voided and records what is to be owed again. `revise` is
 /// told what each request sent again came to, before it is recorded. An error
@@ -201,7 +205,7 @@ pub(crate) async fn reconcile<C, R>(
 ) -> Result<Reconciled, ProviderError>
 where
     C: Chain,
-    R: FnMut(B256, bool) -> Result<(), ProviderError>,
+    R: ReviseSubmission,
 {
     if let Some(reason) = journal.closed() {
         return Ok(Reconciled::Closed {

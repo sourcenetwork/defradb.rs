@@ -20,8 +20,9 @@
 use futures::FutureExt;
 use pinc::{Hosted, RecvStream, SendStream};
 
-use p2p::error::{Error, Result};
 use p2p::rt::{mpsc, oneshot};
+
+use super::{Error, Result};
 
 /// Code a protocol stream is reset or stopped with when its half is dropped
 /// before it was finished: the handler or the opener gave up, or the node
@@ -141,11 +142,14 @@ impl ProtocolSendStream {
         while self.unanswered.len() >= SEND_QUEUE {
             self.answer().await?;
         }
-        let ops = self.ops.as_ref().ok_or(Error::ConnectionClosed)?;
+        let ops = self
+            .ops
+            .as_ref()
+            .ok_or(Error::ConnectionClosed { source: None })?;
         if ops.send(op).await.is_err() {
             // The pump ended: a write queued before says why.
             self.flush().await?;
-            return Err(Error::ConnectionClosed);
+            return Err(Error::ConnectionClosed { source: None });
         }
         self.unanswered.push_back(bytes);
         self.ahead += bytes;
@@ -165,7 +169,11 @@ impl ProtocolSendStream {
 
     /// Reads the oldest unread answer.
     async fn answer(&mut self) -> Result<()> {
-        let answer = self.done.recv().await.ok_or(Error::ConnectionClosed)?;
+        let answer = self
+            .done
+            .recv()
+            .await
+            .ok_or(Error::ConnectionClosed { source: None })?;
         if let Some(bytes) = self.unanswered.pop_front() {
             self.ahead -= bytes;
         }
@@ -231,7 +239,9 @@ impl ProtocolRecvStream {
                 out.extend_from_slice(&chunk);
             }
             if out.len() > limit {
-                return Err(Error::Codec(format!("stream is longer than {limit} bytes")));
+                return Err(
+                    p2p::Error::Codec(format!("stream is longer than {limit} bytes")).into(),
+                );
             }
         }
         Ok(out)
@@ -449,11 +459,15 @@ where
     }
 }
 
-fn stream_error(error: pinc::Error) -> Error {
-    match error.kind() {
-        pinc::ErrorKind::Stopped(code) | pinc::ErrorKind::Reset(code) => Error::StreamReset(code),
-        pinc::ErrorKind::Closed { .. } | pinc::ErrorKind::Shutdown => Error::ConnectionClosed,
-        _ => Error::Transport(error.to_string()),
+fn stream_error(source: pinc::Error) -> Error {
+    match source.kind() {
+        pinc::ErrorKind::Stopped(code) | pinc::ErrorKind::Reset(code) => {
+            Error::StreamReset { code, source }
+        }
+        pinc::ErrorKind::Closed { .. } | pinc::ErrorKind::Shutdown => Error::ConnectionClosed {
+            source: Some(source),
+        },
+        _ => Error::Stream(source),
     }
 }
 
@@ -471,7 +485,10 @@ mod tests {
         assert!(finish_outcome(stopped(STOP_HANDLED)).is_ok());
         assert!(matches!(
             finish_outcome(stopped(RESET_CANCELLED)),
-            Err(Error::StreamReset(RESET_CANCELLED))
+            Err(Error::StreamReset {
+                code: RESET_CANCELLED,
+                ..
+            })
         ));
     }
 }
