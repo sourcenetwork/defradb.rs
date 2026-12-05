@@ -185,7 +185,10 @@ async fn native_permissions_honor_policy_exclusions_and_cross_object_rules() {
                 vera::vera_rs::GenesisSource::Unnamed,
                 &hex::decode(&owner.private_key_hex).unwrap(),
                 worker,
-                &AcpTuning::default(),
+                &AcpTuning {
+                    trust_period: std::time::Duration::from_secs(15),
+                    ..AcpTuning::default()
+                },
                 None,
                 &edge::testing::edge(),
             )
@@ -202,7 +205,7 @@ async fn native_permissions_honor_policy_exclusions_and_cross_object_rules() {
             owner_did,
         } = permissions(provider.clone()).await;
         hub.kill_node(0);
-        // Outlive the native client's default maximum revision age.
+        // Outlive the shortened trust period configured above.
         nuclei::time::sleep(std::time::Duration::from_secs(31)).await;
         let error = document_acp
             .check_doc_access(

@@ -92,7 +92,7 @@ async fn once_the_node_stops_the_provider_verifies_no_new_decision() {
 
     // The owner was admitted a moment ago. With the node gone the provider
     // has nothing to verify a decision against and reads none. What document
-    // ACP may still repeat from memory is `stopped_node_decisions.rs`'s.
+    // ACP may still repeat from memory is covered by the Vera trust period scenario.
     assert!(provider
         .verify_access(&policy, "document", "first", "read", &owner)
         .await

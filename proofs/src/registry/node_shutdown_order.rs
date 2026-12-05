@@ -46,7 +46,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/entry-points/defra-node/src/lib.rs Node::shutdown; crates/entry-points/defra-node/src/embedded_vera.rs start; crates/entry-points/cli/src/commands/start/run.rs Node::run; crates/entry-points/cli/src/commands/start/server_acp_embedded.rs setup; crates/engine/vera/src/vera_rs/provider.rs decision_state; crates/engine/vera-embedded/src/host.rs HostedNode::start, HostedNode::stop; crates/engine/vera-embedded/src/link.rs Link; crates/engine/vera-embedded/src/call.rs call",
         model_ref: "MC_EmbeddedVeraStop_{Green,Red_StaleDecision,Red_StopBeforeRequests,Red_NoStopDeadline,Red_LinkStaysOpen,Red_NoStartDeadline}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/engine/vera-embedded/tests/hosted_node.rs once_the_node_stops_the_provider_verifies_no_new_decision; crates/engine/vera-embedded/tests/stopped_node_decisions.rs a_remembered_decision_is_not_given_past_the_freshness_limit",
+        bound_by: "crates/engine/vera-embedded/tests/hosted_node.rs once_the_node_stops_the_provider_verifies_no_new_decision; crates/engine/vera-embedded/tests/stopped_node_decisions.rs a_remembered_decision_is_not_given_past_the_configured_freshness_limit",
     },
     Property {
         // A device's Vera node is replaced by a switch while the host

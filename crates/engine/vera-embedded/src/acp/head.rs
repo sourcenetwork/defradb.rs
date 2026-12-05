@@ -31,9 +31,11 @@ const STATUS_BYTES: usize = 64 << 10;
 /// reads one with (`LIGHT_BLOCK_RESPONSE_BYTES`).
 const LIGHT_BLOCK_BYTES: usize = 4 << 20;
 
-/// How old a head may be and still be sent: the light client's default
-/// freshness limit (`FreshnessPolicy::default().max_age`). An older one would
-/// only be refused, and the node's next block is on its way after a restart.
+/// How old a head may be and still be sent by the embedded transport. This is
+/// the upstream light client's former default of 30 seconds, kept as a
+/// conservative transport filter. A provider may configure a longer trust
+/// period; in that case an older head waits for the next heartbeat, and the
+/// light client remains the authority on freshness.
 const FRESH_HEAD: Duration = Duration::from_secs(30);
 
 /// The header of the node's newest finalized block, when it has one recent
@@ -98,16 +100,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_head_older_than_the_light_clients_freshness_limit_is_not_sent() {
+    fn a_head_older_than_the_embedded_transports_filter_is_not_sent() {
         let now = UNIX_EPOCH + Duration::from_secs(1_000);
         assert!(recent(1_000, now));
         assert!(recent(1_000 - FRESH_HEAD.as_secs(), now));
         assert!(!recent(1_000 - FRESH_HEAD.as_secs() - 1, now));
         // A block stamped ahead of this clock is the light client's to judge.
         assert!(recent(1_010, now));
-        assert_eq!(
-            FRESH_HEAD,
-            acp_light_client::FreshnessPolicy::default().max_age
-        );
     }
 }
