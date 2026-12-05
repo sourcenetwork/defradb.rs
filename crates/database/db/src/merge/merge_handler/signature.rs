@@ -7,7 +7,11 @@ use storage::corekv::Store;
 use super::error::MergeError;
 use super::DbMergeHandler;
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     /// Verify block signature and return the verified creator identity.
     ///
     /// Returns:
@@ -15,6 +19,17 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
     /// - `Ok(None)` -- unsigned block
     /// - `Err(SignatureVerificationFailed)` -- invalid signature, block MUST be rejected
     pub async fn verify_block_signature(
+        &self,
+        cid: &Cid,
+        block: &Block,
+        _block_data: &[u8],
+    ) -> crate::Result<Option<String>> {
+        self.verify_block_signature_merge(cid, block, _block_data)
+            .await
+            .map_err(crate::Error::from)
+    }
+
+    pub(crate) async fn verify_block_signature_merge(
         &self,
         cid: &Cid,
         block: &Block,
@@ -75,6 +90,10 @@ pub(crate) fn verify_signature_data(
         }
     };
 
-    crate::block::verify::verified_signature_signer_did(block, &signature)
-        .map_err(|reason| MergeError::SignatureVerificationFailed { cid: *cid, reason })
+    crate::block::verify::verified_signature_signer_did(block, &signature).map_err(|reason| {
+        MergeError::SignatureVerificationFailed {
+            cid: *cid,
+            reason: reason.to_string(),
+        }
+    })
 }

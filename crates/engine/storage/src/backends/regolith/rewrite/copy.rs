@@ -11,7 +11,7 @@ use regolith::{Db, DurabilityMode, Options, StreamOptions, WriteOptions};
 use sha2::{Digest, Sha256};
 
 use super::wrapped::WrapperKey;
-use super::Step;
+use super::{RewriteStep, Step};
 use crate::corekv::{Error, Result};
 
 /// Bytes the copy buffers before writing them as one synced batch.
@@ -68,7 +68,7 @@ pub(super) fn copy(
     key: &WrapperKey<'_>,
     target: &Path,
     options: &Options,
-    step: &mut dyn FnMut(Step),
+    step: &mut RewriteStep<'_>,
 ) -> Result<Tally> {
     let db = open(target, options)?;
     let tally = {

@@ -157,11 +157,11 @@ fn crashed() -> RequestOutcome {
 
 #[async_trait::async_trait]
 impl OwedJournal for Journal {
-    async fn prepare(&self, changes: &[OwedChange]) -> Result<PreparedRequest, Submission> {
+    async fn prepare(&self, changes: &[OwedChange]) -> acp::Result<PreparedRequest> {
         if self.unsupported.load(Ordering::SeqCst) {
-            return Err(Submission::Unsupported {
+            return Err(acp::Error::OwedSubmission(Submission::Unsupported {
                 reason: "the provider cannot take this change".into(),
-            });
+            }));
         }
         let seqs: Vec<String> = changes
             .iter()
@@ -177,11 +177,11 @@ impl OwedJournal for Journal {
         })
     }
 
-    async fn journal(&self, request: &PreparedRequest) -> Result<String, Submission> {
+    async fn journal(&self, request: &PreparedRequest) -> acp::Result<String> {
         if self.down() {
-            return Err(Submission::Unavailable {
+            return Err(acp::Error::OwedSubmission(Submission::Unavailable {
                 reason: "provider unreachable".into(),
-            });
+            }));
         }
         if let Some(pending) = self.pending.get(&()) {
             if pending.digest == request.digest {
@@ -205,9 +205,9 @@ impl OwedJournal for Journal {
             },
         );
         if self.crash_after_journal.swap(false, Ordering::SeqCst) {
-            return Err(Submission::Unavailable {
+            return Err(acp::Error::OwedSubmission(Submission::Unavailable {
                 reason: "the node crashed".into(),
-            });
+            }));
         }
         Ok(tx)
     }

@@ -22,7 +22,7 @@ use async_trait::async_trait;
 use blockstore::{Blockstore, DefraBlockstore};
 use cid::Cid;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use storage::RegolithStore;
@@ -104,16 +104,9 @@ impl SlowMergeHandler {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("TestError: {0}")]
 struct TestError(String);
-
-impl std::fmt::Display for TestError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "TestError: {}", self.0)
-    }
-}
-
-impl std::error::Error for TestError {}
 
 #[derive(Clone)]
 struct NoopTransport {
@@ -178,7 +171,6 @@ struct PollFetchTransport {
     sync_served_blocks: Arc<AtomicUsize>,
     sync_served_bytes: Arc<AtomicUsize>,
     sync_completion: Arc<kovan::AtomOption<crate::sync::manager::BlockSyncCompletionTracker>>,
-    bitswap_dead: Arc<AtomicBool>,
     disconnected_peers: Arc<kovan::Atom<Vec<String>>>,
 }
 
@@ -207,7 +199,6 @@ impl PollFetchTransport {
             sync_served_blocks: Arc::new(AtomicUsize::new(0)),
             sync_served_bytes: Arc::new(AtomicUsize::new(0)),
             sync_completion: Arc::new(kovan::AtomOption::none()),
-            bitswap_dead: Arc::new(AtomicBool::new(false)),
             disconnected_peers: Arc::new(kovan::Atom::new(Vec::new())),
         }
     }
@@ -235,7 +226,6 @@ impl PollFetchTransport {
             sync_served_blocks: Arc::new(AtomicUsize::new(0)),
             sync_served_bytes: Arc::new(AtomicUsize::new(0)),
             sync_completion: Arc::new(kovan::AtomOption::none()),
-            bitswap_dead: Arc::new(AtomicBool::new(false)),
             disconnected_peers: Arc::new(kovan::Atom::new(Vec::new())),
         }
     }
@@ -331,9 +321,6 @@ impl P2PTransport for PollFetchTransport {
             next.push(peer_id.to_string());
             next
         });
-        // The redial that follows builds a fresh connection, and a fresh
-        // connection builds a fresh Bitswap message queue.
-        self.bitswap_dead.store(false, Ordering::SeqCst);
         Ok(())
     }
 
@@ -444,13 +431,8 @@ impl P2PTransport for PollFetchTransport {
         self.sync_blocks_calls.fetch_add(1, Ordering::SeqCst);
         self.sync_requested_cids
             .fetch_add(missing.len(), Ordering::SeqCst);
-        if self.bitswap_dead.load(Ordering::SeqCst) {
-            // A stopped message queue drops the want before it is
-            // transmitted, so nothing is served and nothing completes.
-            return Ok(QueryId(1));
-        }
         // A rooted transport answers a request naming the root with the
-        // root's closure, as pinc and iroh do.
+        // root's closure, as pinc does.
         if missing.is_empty() || missing == [root] {
             if let Some(source) = &self.source_blockstore {
                 let collected =

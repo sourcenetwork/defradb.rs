@@ -133,21 +133,34 @@ impl RetryAttemptError {
 }
 
 /// One run of an attempt.
-pub type RetryAttemptFuture<'a> =
-    MaybeBoxFuture<'a, std::result::Result<RetryAttemptValue, RetryAttemptError>>;
+pub type RetryAttemptFuture<'attempt> =
+    MaybeBoxFuture<'attempt, std::result::Result<RetryAttemptValue, RetryAttemptError>>;
 
 /// An attempt, run once per try against that try's view.
 pub trait RetryAttemptFn: MaybeSend {
-    fn run<'a>(&'a mut self, txn: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a>;
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(
+            crate_result,
+            reason = "dyn-compatible extension forwards the caller's typed abort unchanged; storage failures stay typed"
+        )
+    )]
+    fn run<'attempt>(
+        &'attempt mut self,
+        txn: &'attempt mut dyn RetryTxn,
+    ) -> RetryAttemptFuture<'attempt>;
 }
 
 pub type RetryAttempt = Box<dyn RetryAttemptFn>;
 
 impl<F> RetryAttemptFn for F
 where
-    F: MaybeSend + for<'a> FnMut(&'a mut dyn RetryTxn) -> RetryAttemptFuture<'a>,
+    F: MaybeSend + RunRetryAttempt,
 {
-    fn run<'a>(&'a mut self, txn: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
+    fn run<'attempt>(
+        &'attempt mut self,
+        txn: &'attempt mut dyn RetryTxn,
+    ) -> RetryAttemptFuture<'attempt> {
         self(txn)
     }
 }
@@ -164,4 +177,15 @@ impl RetryOptions {
             max_attempts: max_attempts.max(1),
         }
     }
+}
+
+trait RunRetryAttempt:
+    for<'attempt> FnMut(&'attempt mut dyn RetryTxn) -> RetryAttemptFuture<'attempt>
+{
+}
+
+impl<CallbackImplementation> RunRetryAttempt for CallbackImplementation where
+    CallbackImplementation:
+        for<'attempt> FnMut(&'attempt mut dyn RetryTxn) -> RetryAttemptFuture<'attempt> + ?Sized
+{
 }

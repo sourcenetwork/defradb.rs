@@ -14,6 +14,12 @@
             // Node tests of requirements testo cannot reach: testo cannot
             // install `AccessHooks` such as a write validator.
             { path: "crates/entry-points/defra-node/tests/", source: "content", pattern: "*.rs" },
+            // BLS is refused by three verifiers no integration client speaks:
+            // a Postgres cleartext password, a pinc peer-identity challenge,
+            // and a P2P management actor token.
+            { path: "crates/database/pg-compat/", source: "content", pattern: "*.rs" },
+            { path: "crates/database/pinc/", source: "content", pattern: "*.rs" },
+            { path: "crates/surfaces/p2p-adapter/", source: "content", pattern: "*.rs" },
         ],
     }],
 }

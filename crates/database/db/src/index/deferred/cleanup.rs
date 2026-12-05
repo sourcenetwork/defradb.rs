@@ -4,8 +4,8 @@ use datastore::NamespaceView;
 use storage::corekv::IterOptions;
 use storage::keys::{index_pending_log, index_position_prefix};
 
-use super::drain::position;
-use crate::index::error::{Error, Result};
+use crate::index::error::Result;
+use crate::owed::position;
 
 /// Whether `key` is past the entries of the index: one of its records or
 /// log entries, where a drop's cleanup carries on from.
@@ -37,7 +37,7 @@ pub(crate) async fn remove_page(
         )
         .await?;
         for key in &records {
-            datastore.delete(key).await.map_err(Error::Storage)?;
+            datastore.delete(key).await?;
         }
         if records.len() == limit {
             return Ok((records.len(), records.last().cloned()));
@@ -61,10 +61,7 @@ pub(crate) async fn remove_page(
         }
     }
     for (first, through) in runs {
-        datastore
-            .truncate_log(&log, first..=through)
-            .await
-            .map_err(Error::Storage)?;
+        datastore.truncate_log(&log, first..=through).await?;
     }
     Ok((entries.len(), entries.last().cloned().or(last)))
 }
@@ -85,13 +82,13 @@ async fn page(
         options = options.with_start(start);
     }
     let mut keys = Vec::new();
-    let mut iter = datastore.iterator(options).await.map_err(Error::Storage)?;
+    let mut iter = datastore.iterator(options).await?;
     while keys.len() < limit {
-        let Some(pair) = iter.next().await.map_err(Error::Storage)? else {
+        let Some(pair) = iter.next().await? else {
             break;
         };
         keys.push(pair.key);
     }
-    iter.close().await.map_err(Error::Storage)?;
+    iter.close().await?;
     Ok(keys)
 }

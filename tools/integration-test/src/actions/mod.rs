@@ -43,7 +43,10 @@ pub use peer::*;
 pub use query::*;
 pub use replicator::*;
 pub use storage_stats::StorageStats;
-pub use stream::{AllowStreamPeer, DenyStreamPeer, NewStreamNode, OpenStream, ReadKeptStream};
+pub use stream::{
+    AllowStreamPeer, DenyStreamPeer, NewStreamNode, OpenStream, ReadKeptStream,
+    UnblockStreamHandlers,
+};
 pub use txn::*;
 pub use view::*;
 pub use wait::Wait;
@@ -193,8 +196,10 @@ client_actions! {
         NewStreamNode,
         OpenStream,
         ReadKeptStream,
+        UnblockStreamHandlers,
         Await,
         Benchmark,
+        BlsBearer,
         ClientSigningSession,
         Close,
         CrashCommit,

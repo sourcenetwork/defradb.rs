@@ -12,7 +12,7 @@ use events::{
 };
 
 use super::super::follow::effect::Lost;
-use super::super::follow::owed::{subject_string, token_actor};
+use super::super::follow::owed::{subject_string, token_actor, HoldsActorKey};
 use super::super::follow::report::{Applied, Unrestorable};
 use super::super::follow::{self, owed_again, Follow, ProviderChain, Reconciled, TakeoverReport};
 use super::super::worker::NativeWorker;
@@ -33,7 +33,7 @@ pub(super) struct Follower {
     pub shared: std::sync::atomic::AtomicBool,
     /// Whether the node holds an actor's key, so a change owed again as that
     /// actor is signed afresh at submission.
-    pub holds_key: Box<dyn Fn(&str) -> bool + Send + Sync>,
+    pub holds_key: Box<dyn HoldsActorKey + Send + Sync>,
 }
 
 impl Follower {
@@ -277,7 +277,7 @@ impl Follower {
         }
         owed.iter()
             .map(|lost| {
-                owed_again(lost, |did| (self.holds_key)(did)).ok_or_else(|| {
+                owed_again(lost, self.holds_key.as_ref()).ok_or_else(|| {
                     let (policy, resource, object) = lost.object();
                     format!(
                         "the Vera deployment switched its active device and voided a change on \

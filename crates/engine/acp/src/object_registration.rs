@@ -37,14 +37,22 @@ impl<'a> AcpObject<'a> {
 /// Where a list of registrations stopped: the objects before `index` are
 /// registered, the one at `index` failed with `error`, and the ones after it
 /// were not tried.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("registration failed at index {index}: {error}")]
 pub struct RegistrationFailure {
     pub index: usize,
+    #[source]
     pub error: Error,
 }
 
 impl RegistrationFailure {
     pub fn new(index: usize, error: Error) -> Self {
         Self { index, error }
+    }
+}
+
+impl From<RegistrationFailure> for Error {
+    fn from(failure: RegistrationFailure) -> Self {
+        Self::Registration(Box::new(failure))
     }
 }

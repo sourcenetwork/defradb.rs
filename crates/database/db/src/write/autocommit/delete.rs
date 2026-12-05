@@ -5,7 +5,10 @@ use storage::corekv::OnCommit;
 
 type DeleteAttemptResult = (DocID, bool, Option<CommitArtifacts>);
 
-struct DeleteRetryAttempt<S: Store> {
+struct DeleteRetryAttempt<S>
+where
+    S: Store,
+{
     db: Arc<DB<S>>,
     collection_name: String,
     collection: Collection,
@@ -15,7 +18,10 @@ struct DeleteRetryAttempt<S: Store> {
     heads: super::base_heads::BaseHeads,
 }
 
-struct DeleteManyRetryAttempt<S: Store> {
+struct DeleteManyRetryAttempt<S>
+where
+    S: Store,
+{
     db: Arc<DB<S>>,
     collection_name: String,
     collection: Collection,
@@ -25,7 +31,10 @@ struct DeleteManyRetryAttempt<S: Store> {
     heads: super::base_heads::BaseHeads,
 }
 
-impl<S: Store + 'static> storage::corekv::RetryAttemptFn for DeleteManyRetryAttempt<S> {
+impl<S> storage::corekv::RetryAttemptFn for DeleteManyRetryAttempt<S>
+where
+    S: Store + 'static,
+{
     fn run<'a>(
         &'a mut self,
         retry: &'a mut dyn storage::corekv::RetryTxn,
@@ -44,7 +53,10 @@ impl<S: Store + 'static> storage::corekv::RetryAttemptFn for DeleteManyRetryAtte
     }
 }
 
-impl<S: Store + 'static> storage::corekv::RetryAttemptFn for DeleteRetryAttempt<S> {
+impl<S> storage::corekv::RetryAttemptFn for DeleteRetryAttempt<S>
+where
+    S: Store + 'static,
+{
     fn run<'a>(
         &'a mut self,
         retry: &'a mut dyn storage::corekv::RetryTxn,
@@ -63,7 +75,10 @@ impl<S: Store + 'static> storage::corekv::RetryAttemptFn for DeleteRetryAttempt<
     }
 }
 
-impl<S: Store + 'static> AutoCommitMutator<S> {
+impl<S> AutoCommitMutator<S>
+where
+    S: Store + 'static,
+{
     pub(super) async fn delete_with_resolved_inputs(
         &self,
         context: &RequestContext,
@@ -100,12 +115,33 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
         &self,
         collection_name: &str,
         doc_ids: &[DocID],
+    ) -> crate::Result<Vec<DeleteResult>> {
+        self.delete_many_impl_query(collection_name, doc_ids)
+            .await
+            .map_err(crate::Error::QueryBoundary)
+    }
+
+    pub(crate) async fn delete_many_impl_query(
+        &self,
+        collection_name: &str,
+        doc_ids: &[DocID],
     ) -> query::error::Result<Vec<DeleteResult>> {
-        self.delete_many_impl_as(&RequestContext::ambient(), collection_name, doc_ids)
+        self.delete_many_impl_as_query(&RequestContext::ambient(), collection_name, doc_ids)
             .await
     }
 
     pub async fn delete_many_impl_as(
+        &self,
+        context: &RequestContext,
+        collection_name: &str,
+        doc_ids: &[DocID],
+    ) -> crate::Result<Vec<DeleteResult>> {
+        self.delete_many_impl_as_query(context, collection_name, doc_ids)
+            .await
+            .map_err(crate::Error::QueryBoundary)
+    }
+
+    pub(crate) async fn delete_many_impl_as_query(
         &self,
         context: &RequestContext,
         collection_name: &str,
@@ -273,7 +309,7 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
             })?;
             let index_manager = index_manager
                 .with_vector_caches(self.db.vector_codes())
-                .with_drains(Some(&self.db.deferred_drains));
+                .with_drains(Some(&self.db.owed.requests));
             let existed = collection
                 .delete_with_indexes(&datastore, &canonical_doc_id, doc_short_id, &index_manager)
                 .await
@@ -356,25 +392,32 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
                 let cid = *cid;
                 let block = block.clone();
                 let col_data = col_data.clone();
+                let origin = attempt.context.origin().map(str::to_owned);
                 txn.on_commit(OnCommit::Ordered(Box::new(move || {
-                    bus.publish(Message::update(Update::new(
-                        doc_id.clone(),
-                        cid,
-                        collection.collection_id().to_string(),
-                        block,
-                        false,
-                        false,
-                    )));
-                    if let Some((col_cid, col_block)) = col_data {
-                        bus.publish(Message::update(Update::new_with_subject_doc_id(
-                            String::new(),
-                            doc_id,
-                            col_cid,
+                    bus.publish(Message::update(
+                        Update::new(
+                            doc_id.clone(),
+                            cid,
                             collection.collection_id().to_string(),
-                            col_block,
+                            block,
                             false,
                             false,
-                        )));
+                        )
+                        .with_origin(origin.clone()),
+                    ));
+                    if let Some((col_cid, col_block)) = col_data {
+                        bus.publish(Message::update(
+                            Update::new_with_subject_doc_id(
+                                String::new(),
+                                doc_id,
+                                col_cid,
+                                collection.collection_id().to_string(),
+                                col_block,
+                                false,
+                                false,
+                            )
+                            .with_origin(origin),
+                        ));
                     }
                 })))
                 .map_err(crate::error::commit_query_error)?;
@@ -382,7 +425,7 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
         }
         let (io, callbacks) = txn
             .into_retry_attempt()
-            .map_err(|error| crate::error::commit_query_error(error.into()))?;
+            .map_err(crate::error::commit_query_error)?;
         retry
             .finish_attempt_io(io, callbacks)
             .map_err(|error| crate::error::commit_query_error(error.into()))?;
@@ -502,7 +545,7 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
             })?;
             let index_manager = index_manager
                 .with_vector_caches(self.db.vector_codes())
-                .with_drains(Some(&self.db.deferred_drains));
+                .with_drains(Some(&self.db.owed.requests));
             let mut results = Vec::with_capacity(attempt.doc_ids.len());
             for requested_id in &attempt.doc_ids {
                 let Some((doc_short_id, canonical_id)) = collection
@@ -608,25 +651,32 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
                 let cid = *cid;
                 let block = block.clone();
                 let col_data = col_data.clone();
+                let origin = attempt.context.origin().map(str::to_owned);
                 txn.on_commit(OnCommit::Ordered(Box::new(move || {
-                    bus.publish(Message::update(Update::new(
-                        doc_id.clone(),
-                        cid,
-                        collection.collection_id().to_string(),
-                        block,
-                        false,
-                        false,
-                    )));
-                    if let Some((col_cid, col_block)) = col_data {
-                        bus.publish(Message::update(Update::new_with_subject_doc_id(
-                            String::new(),
-                            doc_id,
-                            col_cid,
+                    bus.publish(Message::update(
+                        Update::new(
+                            doc_id.clone(),
+                            cid,
                             collection.collection_id().to_string(),
-                            col_block,
+                            block,
                             false,
                             false,
-                        )));
+                        )
+                        .with_origin(origin.clone()),
+                    ));
+                    if let Some((col_cid, col_block)) = col_data {
+                        bus.publish(Message::update(
+                            Update::new_with_subject_doc_id(
+                                String::new(),
+                                doc_id,
+                                col_cid,
+                                collection.collection_id().to_string(),
+                                col_block,
+                                false,
+                                false,
+                            )
+                            .with_origin(origin),
+                        ));
                     }
                 })))
                 .map_err(crate::error::commit_query_error)?;
@@ -634,7 +684,7 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
         }
         let (io, callbacks) = txn
             .into_retry_attempt()
-            .map_err(|e| crate::error::commit_query_error(e.into()))?;
+            .map_err(crate::error::commit_query_error)?;
         retry
             .finish_attempt_io(io, callbacks)
             .map_err(|e| crate::error::commit_query_error(e.into()))?;

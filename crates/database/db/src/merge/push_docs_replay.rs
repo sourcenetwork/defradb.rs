@@ -1,7 +1,6 @@
 use kovan::Atom;
 use kovan_map::HopscotchMap;
 use rapidhash::fast::RandomState;
-use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -55,33 +54,42 @@ pub struct ReplayPushConfig {
     pub send_timeout: Duration,
 }
 
+/// A replay failure that still owns the marker generation it registered.
+/// A live write that supersedes or clears that marker owns the document now.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReplayDocumentFailure {
+pub struct OwnedReplayDocumentFailure {
     pub doc_id: String,
     pub collection_id: String,
+    pub marker_generation: u64,
 }
 
 /// Persist the receiver hint before crossing the legacy string error boundary.
-pub async fn persist_retry_after<S: storage::corekv::Store + 'static>(
+pub async fn persist_retry_after<S>(
     peerstore: &storage::stores::Peerstore<S>,
     peer_id: &PeerId,
     reply: &PushLogReply,
-) -> Result<(), String> {
+) -> crate::Result<()>
+where
+    S: storage::corekv::Store + 'static,
+{
     let Some(delay) = reply.retry_after() else {
         return Ok(());
     };
     let peer = peer_id.as_str().to_owned();
-    peerstore
+    Ok(peerstore
         .run(move |peerstore| async move { peerstore.record_retry_after(&peer, delay).await })
         .await
         .map(|_| ())
-        .map_err(|error| format!("failed to persist receiver retry-after: {error}"))
+        .map_err(|error| format!("failed to persist receiver retry-after: {error}"))?)
 }
 
-pub async fn remaining_retry_after<S: storage::corekv::Store + 'static>(
+pub async fn remaining_retry_after<S>(
     peerstore: &storage::stores::Peerstore<S>,
     peer_id: &PeerId,
-) -> Result<Option<Duration>, String> {
+) -> crate::Result<Option<Duration>>
+where
+    S: storage::corekv::Store + 'static,
+{
     let peer = peer_id.as_str().to_owned();
     let Some(bytes) = peerstore
         .run(move |peerstore| async move { peerstore.get_retry_info(&peer).await })
@@ -99,47 +107,65 @@ pub async fn remaining_retry_after<S: storage::corekv::Store + 'static>(
         .filter(|delay| !delay.is_zero()))
 }
 
-pub async fn check_retry_admission<S: storage::corekv::Store + 'static>(
+pub async fn check_retry_admission<S>(
     peerstore: &storage::stores::Peerstore<S>,
     peer_id: &PeerId,
-) -> Result<(), ReplayPushSendError> {
+) -> crate::Result<()>
+where
+    S: storage::corekv::Store + 'static,
+{
+    check_retry_admission_merge(peerstore, peer_id)
+        .await
+        .map_err(crate::Error::from)
+}
+pub(crate) async fn check_retry_admission_merge<S>(
+    peerstore: &storage::stores::Peerstore<S>,
+    peer_id: &PeerId,
+) -> Result<(), ReplayPushSendError>
+where
+    S: storage::corekv::Store + 'static,
+{
     match remaining_retry_after(peerstore, peer_id)
         .await
-        .map_err(ReplayPushSendError::Persistence)?
+        .map_err(|error| ReplayPushSendError::Persistence(error.to_string()))?
     {
         Some(retry_after) => Err(ReplayPushSendError::Backpressure { retry_after }),
         None => Ok(()),
     }
 }
 
-/// Persist documents that did not finish their initial replay so the normal
-/// retry sweep owns them after the bounded attempt. Peer existence, the
-/// install's incarnation and each marker write are validated together by
-/// Peerstore transactions: a replay outlived by its install (the peer was
-/// removed or rewritten) leaves its documents to the new install.
-pub async fn persist_replay_failures<S: storage::corekv::Store>(
+/// Persist failures only while each replay still owns its marker generation.
+///
+/// A live write can supersede a replay marker and acknowledge the newer head
+/// before the replay notices that its attempted heads are stale. Refreshing
+/// the replay generation then finds no marker to own and leaves the document
+/// to the live push instead of recreating a delayed retry.
+pub async fn persist_owned_replay_failures<S>(
     peerstore: &storage::stores::Peerstore<S>,
     peer_id: &PeerId,
     install_incarnation: u64,
-    failures: &[ReplayDocumentFailure],
-) -> Result<(), String> {
+    failures: &[OwnedReplayDocumentFailure],
+) -> crate::Result<()>
+where
+    S: storage::corekv::Store,
+{
     if failures.is_empty() {
         return Ok(());
     }
 
+    let mut persisted = 0usize;
     for failure in failures {
         let retry_info = storage::stores::RetryInfo::new_initial()
             .to_bytes()
             .map_err(|error| format!("failed to serialize replay retry state: {error}"))?;
-        // Initial replay resolves the current document heads again on retry,
-        // so this is deliberately a scope marker without a payload CID.
-        let recorded = peerstore
-            .record_push_failure_for_incarnation(
+        let refreshed = peerstore
+            .refresh_replay_failure_with_generation(
                 peer_id.as_str(),
+                install_incarnation,
                 &failure.doc_id,
                 &failure.collection_id,
+                failure.marker_generation,
                 &retry_info,
-                install_incarnation,
             )
             .await
             .map_err(|error| {
@@ -148,25 +174,22 @@ pub async fn persist_replay_failures<S: storage::corekv::Store>(
                     failure.doc_id
                 )
             })?;
-        // A newer marker already holding this document leaves the install
-        // current: the next failure is still recorded. Only a replaced install
-        // stops the replay's writes.
-        if recorded == storage::stores::peerstore::ReplayMarkerWrite::InstallReplaced {
+        if refreshed.is_some() {
+            persisted += 1;
+        } else {
             tracing::debug!(
                 peer_id = %peer_id,
-                install_incarnation,
-                "Replay outlived its install; leaving its unfinished documents to the current one"
+                doc_id = %failure.doc_id,
+                marker_generation = failure.marker_generation,
+                "Replay marker was superseded or cleared; a live push owns the document"
             );
-            return Ok(());
         }
     }
 
-    // Match the live-push failure recorder's observable state. Retry records
-    // remain authoritative even if legacy/invalid replicator bytes prevent the
-    // status update. The row is read, flipped and written in one peerstore
-    // transaction fenced by the install's incarnation (`ReplicatorIncarnation.tla`
-    // ReplayFlip), so a same-incarnation rewrite that commits first is flipped
-    // on top of rather than skipped.
+    if persisted == 0 {
+        return Ok(());
+    }
+
     let flip = peerstore
         .update_replicator_for_incarnation(
             peer_id.as_str(),
@@ -199,7 +222,7 @@ pub async fn persist_replay_failures<S: storage::corekv::Store>(
 
     tracing::warn!(
         peer_id = %peer_id,
-        failure_count = failures.len(),
+        failure_count = persisted,
         "Initial replay left unfinished documents; deferred them to persisted retry"
     );
     Ok(())
@@ -219,53 +242,30 @@ impl Default for ReplayPushConfig {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum ReplayPushSendError {
-    Backpressure {
-        retry_after: Duration,
-    },
+    #[error("receiver backpressure; retry after {} ms", .retry_after.as_millis())]
+    Backpressure { retry_after: Duration },
+    #[error("replay admission state: {0}")]
     Persistence(String),
+    #[error("replay send semaphore closed")]
     SemaphoreClosed,
     /// The call's [`SelectedPushStop`](super::push_docs::SelectedPushStop) was raised before this send.
+    #[error("not sent: the selected push stopped")]
     Stopped,
-    Timeout {
-        timeout: Duration,
-    },
-    /// The receiver kept pausing a selected head past its fixed deadline; the
-    /// head fails alone and the rest of the selection is still sent.
-    HeadDeferred {
-        timeout: Duration,
-    },
-    Transport(p2p::Error),
+    #[error("replay PushLog timed out after {}s", .timeout.as_secs())]
+    Timeout { timeout: Duration },
+    /// Only this selected head outlasted its delivery deadline; the rest of
+    /// the selection is still sent.
+    #[error("deferred: receiver pauses outlasted the head's fixed {}ms delivery deadline", .timeout.as_millis())]
+    HeadDeferred { timeout: Duration },
+    #[error("{0}")]
+    Transport(#[source] p2p::Error),
 }
 
 impl ReplayPushSendError {
     pub(crate) fn is_connection_like(&self) -> bool {
         matches!(self, Self::Transport(error) if error.is_connection_like())
-    }
-}
-
-impl fmt::Display for ReplayPushSendError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Persistence(error) => write!(f, "replay admission state: {error}"),
-            Self::Backpressure { retry_after } => write!(
-                f,
-                "receiver backpressure; retry after {} ms",
-                retry_after.as_millis()
-            ),
-            Self::SemaphoreClosed => f.write_str("replay send semaphore closed"),
-            Self::Stopped => f.write_str("not sent: the selected push stopped"),
-            Self::Timeout { timeout } => {
-                write!(f, "replay PushLog timed out after {}s", timeout.as_secs())
-            }
-            Self::HeadDeferred { timeout } => write!(
-                f,
-                "deferred: receiver pauses outlasted the head's fixed {}ms delivery deadline",
-                timeout.as_millis()
-            ),
-            Self::Transport(error) => write!(f, "{error}"),
-        }
     }
 }
 
@@ -307,7 +307,16 @@ impl ReplayPushGate {
         Ok(self.document_task_semaphore.acquire_owned(1).await)
     }
 
-    pub async fn send_pushlog<F>(
+    pub async fn send_pushlog<F>(&self, peer_id: &PeerId, send: F) -> crate::Result<PushLogReply>
+    where
+        F: Future<Output = p2p::Result<PushLogReply>>,
+    {
+        self.send_pushlog_merge(peer_id, send)
+            .await
+            .map_err(crate::Error::from)
+    }
+
+    pub(crate) async fn send_pushlog_merge<F>(
         &self,
         peer_id: &PeerId,
         send: F,
@@ -315,7 +324,7 @@ impl ReplayPushGate {
     where
         F: Future<Output = p2p::Result<PushLogReply>>,
     {
-        self.send_pushlog_with_admission(peer_id, async { Ok(()) }, send)
+        self.send_pushlog_with_admission_merge(peer_id, async { Ok(()) }, send)
             .await
     }
 
@@ -326,14 +335,29 @@ impl ReplayPushGate {
         peer_id: &PeerId,
         admission: A,
         send: F,
-    ) -> Result<PushLogReply, ReplayPushSendError>
+    ) -> crate::Result<PushLogReply>
     where
         F: Future<Output = p2p::Result<PushLogReply>>,
-        A: Future<Output = Result<(), ReplayPushSendError>>,
+        A: Future<Output = crate::Result<()>>,
+    {
+        self.send_pushlog_with_admission_merge(peer_id, admission, send)
+            .await
+    }
+
+    pub(crate) async fn send_pushlog_with_admission_merge<F, A, Refusal>(
+        &self,
+        peer_id: &PeerId,
+        admission: A,
+        send: F,
+    ) -> Result<PushLogReply, Refusal>
+    where
+        F: Future<Output = p2p::Result<PushLogReply>>,
+        A: Future<Output = Result<(), Refusal>>,
+        Refusal: From<ReplayPushSendError>,
     {
         while let Some(delay) = self.peer_pacer.consume_or_delay(peer_id.as_str()) {
             if let Some(retry_after) = self.peer_pacer.retry_after(peer_id.as_str()) {
-                return Err(ReplayPushSendError::Backpressure { retry_after });
+                return Err(ReplayPushSendError::Backpressure { retry_after }.into());
             }
             self.network.sleep(delay).await;
         }
@@ -341,7 +365,7 @@ impl ReplayPushGate {
         let _permit = self.outbound_push_semaphore.acquire_owned(1).await;
 
         if let Some(retry_after) = self.peer_pacer.retry_after(peer_id.as_str()) {
-            return Err(ReplayPushSendError::Backpressure { retry_after });
+            return Err(ReplayPushSendError::Backpressure { retry_after }.into());
         }
         admission.await?;
         let reply = self

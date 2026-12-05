@@ -13,7 +13,11 @@ use crate::txn::TransactionRegistry;
 
 use super::{DocFetcher, QueryRunner};
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     pub(super) async fn prepare_mutations(
         &self,
         request: &QueryRequest,
@@ -269,12 +273,15 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                     .collect::<Result<Vec<_>>>()?;
                 // Every chunk of a new document is new, so ask for their
                 // vectors now instead of in a wave after a wasted attempt.
+                let mut seen = rapidhash::RapidHashSet::default();
                 let chunk_requests: Vec<_> = mutator
                     .chunk_embedding_requests(&mutation.collection_name, &docs)
                     .await?
                     .into_iter()
                     // A restore brings its vectors along, so the provider is not asked.
-                    .filter(|request| prepared.inputs.get(request).is_none())
+                    .filter(|request| {
+                        prepared.inputs.get(request).is_none() && seen.insert(request.clone())
+                    })
                     .collect();
                 if !chunk_requests.is_empty() {
                     let answers = mutator

@@ -28,7 +28,7 @@ pub fn check_chunk_merge(
     merged: &Document,
     encrypted: bool,
     first_block: bool,
-) -> Result<(), ChunkMergeError> {
+) -> crate::Result<()> {
     let vectors = merged
         .collection()
         .vector_embeddings
@@ -51,13 +51,13 @@ pub fn check_chunk_merge(
             .filter(|field| !(first_block && is_vector(field)))
             .find(|field| old.get(field) != merged.get(field))
         {
-            return Err(ChunkMergeError::Changed(field.to_string()));
+            return Err(ChunkMergeError::Changed(field.to_string()).into());
         }
     }
     match (merged.get(CHUNK_TEXT_FIELD), merged.get(CHUNK_HASH_FIELD)) {
         (Some(NormalValue::String(text)), Some(NormalValue::String(hash))) => {
             if text_hash(text) != *hash {
-                return Err(ChunkMergeError::HashMismatch);
+                return Err(ChunkMergeError::HashMismatch.into());
             }
             // A later write of the same text reuses this chunk, so its text would have no vector.
             let mut missing = vectors.filter(|field| {
@@ -66,12 +66,14 @@ pub fn check_chunk_merge(
                     .is_none_or(|value| matches!(value, NormalValue::Null))
             });
             match missing.next() {
-                Some(field) if !encrypted => Err(ChunkMergeError::NoVector(field.to_string())),
+                Some(field) if !encrypted => {
+                    Err(ChunkMergeError::NoVector(field.to_string()).into())
+                }
                 _ => Ok(()),
             }
         }
         // The read path checks the hash once this node can read the text.
         (None, None) if encrypted => Ok(()),
-        _ => Err(ChunkMergeError::NotText),
+        _ => Err(ChunkMergeError::NotText.into()),
     }
 }

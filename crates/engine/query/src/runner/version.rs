@@ -20,7 +20,11 @@ use super::chunk_access::ChunkReads;
 use super::plan;
 use super::{DocFetcher, QueryRunner};
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     ///
     /// Reconstructs the document as it existed at the specified commit CID
     /// by walking the merkle DAG backwards and replaying CRDT deltas.

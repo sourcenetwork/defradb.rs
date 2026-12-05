@@ -6,7 +6,7 @@
 use defra_core::RequestContext;
 use serde::Serialize;
 
-use super::handle::NodeOps;
+use super::handle::{NodeOps, OnPoolCallback};
 use crate::Result;
 
 /// An encrypted index as Go lists it.
@@ -33,21 +33,21 @@ impl NodeOps {
         let (registry, owner, caller) = (self.txn_registry.clone(), owner.clone(), caller.clone());
         let (collection, field) = (collection.to_owned(), field_name.to_owned());
         self.encrypted(owner.txn().is_some(), move || async move {
-            match owner.txn() {
+            let result = match owner.txn() {
                 Some(txn) => {
                     let txn = txn.to_string();
                     registry
                         .add_encrypted_index_in_txn_for(&owner, &caller, &txn, &collection, &field)
                         .await
-                        .map_err(db::EncryptedIndexError::from)?;
+                        .map_err(encrypted_txn_error)
                 }
                 None => {
                     registry
                         .add_encrypted_index_as(&caller, &collection, &field)
-                        .await?;
+                        .await
                 }
-            }
-            Ok(())
+            };
+            result.map_err(crate::Error::EncryptedIndex)
         })
         .await?;
         Ok(listing(field_name))
@@ -64,16 +64,17 @@ impl NodeOps {
         let collection = collection.to_owned();
         let fields = self
             .encrypted(owner.txn().is_some(), move || async move {
-                Ok(match owner.txn() {
+                let result = match owner.txn() {
                     Some(txn) => {
                         let txn = txn.to_string();
                         registry
                             .encrypted_indexes_in_txn_for(&owner, &caller, &txn, &collection)
                             .await
-                            .map_err(db::EncryptedIndexError::from)?
+                            .map_err(encrypted_txn_error)
                     }
-                    None => registry.encrypted_indexes_as(&caller, &collection).await?,
-                })
+                    None => registry.encrypted_indexes_as(&caller, &collection).await,
+                };
+                result.map_err(crate::Error::EncryptedIndex)
             })
             .await?;
         Ok(fields.iter().map(|field| listing(field)).collect())
@@ -89,16 +90,17 @@ impl NodeOps {
         let (registry, owner, caller) = (self.txn_registry.clone(), owner.clone(), caller.clone());
         let all = self
             .encrypted(owner.txn().is_some(), move || async move {
-                Ok(match owner.txn() {
+                let result = match owner.txn() {
                     Some(txn) => {
                         let txn = txn.to_string();
                         registry
                             .all_encrypted_indexes_in_txn_for(&owner, &caller, &txn)
                             .await
-                            .map_err(db::EncryptedIndexError::from)?
+                            .map_err(encrypted_txn_error)
                     }
-                    None => registry.all_encrypted_indexes_as(&caller).await?,
-                })
+                    None => registry.all_encrypted_indexes_as(&caller).await,
+                };
+                result.map_err(crate::Error::EncryptedIndex)
             })
             .await?;
         Ok(all
@@ -118,7 +120,7 @@ impl NodeOps {
         let (registry, owner, caller) = (self.txn_registry.clone(), owner.clone(), caller.clone());
         let (collection, field) = (collection.to_owned(), field_name.to_owned());
         self.encrypted(owner.txn().is_some(), move || async move {
-            match owner.txn() {
+            let result = match owner.txn() {
                 Some(txn) => {
                     let txn = txn.to_string();
                     registry
@@ -130,15 +132,15 @@ impl NodeOps {
                             &field,
                         )
                         .await
-                        .map_err(db::EncryptedIndexError::from)?;
+                        .map_err(encrypted_txn_error)
                 }
                 None => {
                     registry
                         .delete_encrypted_index_as(&caller, &collection, &field)
-                        .await?;
+                        .await
                 }
-            }
-            Ok(())
+            };
+            result.map_err(crate::Error::EncryptedIndex)
         })
         .await
     }
@@ -148,7 +150,7 @@ impl NodeOps {
     /// worker pool otherwise.
     async fn encrypted<F, Fut, T>(&self, in_txn: bool, make: F) -> Result<T>
     where
-        F: FnOnce() -> Fut + Send + 'static,
+        F: OnPoolCallback<Fut, T> + Send + 'static,
         Fut: std::future::Future<Output = Result<T>> + 'static,
         T: Send + 'static,
     {
@@ -158,6 +160,10 @@ impl NodeOps {
             self.on_pool(make).await
         }
     }
+}
+
+fn encrypted_txn_error(error: db::Error) -> db::Error {
+    db::EncryptedIndexError::from(error).into()
 }
 
 fn listing(field: &str) -> EncryptedIndexListing {

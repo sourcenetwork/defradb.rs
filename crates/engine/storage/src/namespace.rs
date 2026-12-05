@@ -102,12 +102,18 @@ impl Namespace {
 
 /// A namespaced store that wraps a Store implementation and automatically
 /// prefixes all keys with a namespace byte
-pub struct NamespacedStore<S: Store> {
+pub struct NamespacedStore<S>
+where
+    S: Store,
+{
     store: Arc<S>,
     namespace: Namespace,
 }
 
-impl<S: Store> NamespacedStore<S> {
+impl<S> NamespacedStore<S>
+where
+    S: Store,
+{
     /// Create a new namespaced store
     pub fn new(store: Arc<S>, namespace: Namespace) -> Self {
         Self { store, namespace }
@@ -124,17 +130,23 @@ impl<S: Store> NamespacedStore<S> {
     }
 }
 
-impl<S: Store> Clone for NamespacedStore<S> {
+impl<S> Clone for NamespacedStore<S>
+where
+    S: Store,
+{
     fn clone(&self) -> Self {
         Self::new(Arc::clone(&self.store), self.namespace)
     }
 }
 
-impl<S: Store> crate::corekv::private::Sealed for NamespacedStore<S> {}
+impl<S> crate::corekv::private::Sealed for NamespacedStore<S> where S: Store {}
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store> Store for NamespacedStore<S> {
+impl<S> Store for NamespacedStore<S>
+where
+    S: Store,
+{
     fn crdts(&self) -> &crdt::Crdts {
         self.store.crdts()
     }

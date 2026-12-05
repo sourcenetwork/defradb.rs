@@ -9,7 +9,7 @@ fn sort_by_text(items: &mut [Value]) {
 }
 
 /// A copy with the arrays at `paths` sorted by canonical JSON.
-pub fn normalized_result(value: &Value, paths: &[String]) -> Result<Value, ScenarioError> {
+pub fn normalized_result(value: &Value, paths: &[String]) -> crate::Result<Value> {
     let mut copy = value.clone();
     for path in paths {
         let selected = pointer_mut(&mut copy, path)
@@ -36,7 +36,7 @@ fn walk(value: &mut Value) {
 }
 
 /// A copy with every array of objects under each root sorted.
-pub fn normalized_documents(value: &Value, paths: &[String]) -> Result<Value, ScenarioError> {
+pub fn normalized_documents(value: &Value, paths: &[String]) -> crate::Result<Value> {
     let mut copy = value.clone();
     for path in paths {
         let selected = pointer_mut(&mut copy, path)?;
@@ -64,7 +64,7 @@ pub fn equal_step_results(
     b: &Value,
     unordered: &[String],
     unordered_documents: &[String],
-) -> Result<bool, ScenarioError> {
+) -> crate::Result<bool> {
     let a = normalized_result(&normalized_documents(a, unordered_documents)?, unordered)?;
     let b = normalized_result(&normalized_documents(b, unordered_documents)?, unordered)?;
     Ok(json_eq(&a, &b))

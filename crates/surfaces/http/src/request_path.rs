@@ -28,7 +28,7 @@ impl Server {
         state: AppState,
         identity: ExtractIdentity,
         headers: &HeaderMap,
-    ) -> Result<Self, HttpError> {
+    ) -> crate::Result<Self> {
         let txn = txn_id_from_headers(headers)?
             .map(|id| {
                 id.parse()
@@ -76,11 +76,11 @@ impl ImportHost for Server {
         Box::pin(self.run_request(request))
     }
 
-    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, Result<(), String>> {
+    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, db::Result<()>> {
         Box::pin(async move {
             workers::run_on(self.state.pool.as_ref(), Target::LeastLoaded, job)
                 .await
-                .unwrap_or_else(|error| Err(pool_failure("backup", error).to_string()))
+                .map_err(|error| db::Error::Other(pool_failure("backup", error).to_string()))?
         })
     }
 }

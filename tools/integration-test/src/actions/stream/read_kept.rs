@@ -46,7 +46,7 @@ impl Op for ReadKeptStream {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         self.common.plain(Self::name())?;
         in_process(state, self.common.node(), Self::name())?;
         let mut kept = state.streams.take(&self.stream)?;

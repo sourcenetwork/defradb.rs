@@ -10,3 +10,7 @@ crate-type = ["cdylib"]
 serde.workspace = true
 serde_json.workspace = true
 lens_sdk.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -114,7 +114,7 @@ impl Timers {
 
 /// Completes once `duration` has passed on the pool's clock. Only on a worker
 /// thread: the timer lives in that worker's deadline queue.
-pub fn sleep(duration: Duration) -> Result<Sleep, Error> {
+pub fn sleep(duration: Duration) -> crate::Result<Sleep> {
     let local = super::current().ok_or(Error::NotOnWorker)?;
     let due = local.now().saturating_add(micros(duration));
     Ok(Sleep {
@@ -175,15 +175,28 @@ impl Drop for Sleep {
 /// # Ok(())
 /// # }
 /// ```
-pub async fn every<F, Fut>(period: Duration, mut job: F) -> Result<std::convert::Infallible, Error>
+pub async fn every<F, Fut>(period: Duration, mut job: F) -> crate::Result<std::convert::Infallible>
 where
-    F: FnMut() -> Fut,
+    F: EveryCallback<Fut>,
     Fut: Future<Output = ()>,
 {
     loop {
         sleep(period)?.await;
         job().await;
     }
+}
+
+pub trait EveryCallback<Fut>: FnMut() -> Fut
+where
+    Fut: Future<Output = ()>,
+{
+}
+
+impl<CallbackImplementation, Fut> EveryCallback<Fut> for CallbackImplementation
+where
+    Fut: Future<Output = ()>,
+    CallbackImplementation: FnMut() -> Fut + ?Sized,
+{
 }
 
 #[cfg(test)]

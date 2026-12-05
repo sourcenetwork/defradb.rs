@@ -16,9 +16,13 @@ pub const DEFAULT_MAX_FILTER_DEPTH: usize = 50;
 /// chain is refused before it can exhaust a thread's stack (#2465).
 pub const DEFAULT_MAX_FRAGMENT_NESTING: usize = 32;
 
+/// Default maximum number of target documents one general join (`_join`)
+/// indexes before its query is refused.
+pub const DEFAULT_MAX_JOIN_ROWS: usize = 1_000_000;
+
 /// Configurable limits applied while parsing and executing queries.
 ///
-/// A value of `0` disables the depth, width and filter limits; the fragment
+/// A value of `0` disables the depth, width, filter and join-row limits; the fragment
 /// nesting limit is always on (see [`QueryLimits::check_fragment_nesting`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QueryLimits {
@@ -26,6 +30,9 @@ pub struct QueryLimits {
     pub max_query_width: usize,
     pub max_filter_depth: usize,
     pub max_fragment_nesting: usize,
+    /// The most target documents one general join (`_join`) indexes before
+    /// its query is refused.
+    pub max_join_rows: usize,
 }
 
 impl Default for QueryLimits {
@@ -35,6 +42,7 @@ impl Default for QueryLimits {
             max_query_width: DEFAULT_MAX_QUERY_WIDTH,
             max_filter_depth: DEFAULT_MAX_FILTER_DEPTH,
             max_fragment_nesting: DEFAULT_MAX_FRAGMENT_NESTING,
+            max_join_rows: DEFAULT_MAX_JOIN_ROWS,
         }
     }
 }
@@ -76,7 +84,7 @@ pub fn max_fragment_nesting_for_stack(stack_bytes: usize) -> usize {
 impl QueryLimits {
     /// Refuse a fragment nesting limit a query thread's stack cannot hold,
     /// or one of zero, which would refuse every fragment.
-    pub fn check_fragment_nesting(&self) -> Result<(), FragmentNestingError> {
+    pub fn check_fragment_nesting(&self) -> crate::Result<()> {
         let stack_bytes = query_thread_stack_bytes();
         let safe_max = max_fragment_nesting_for_stack(stack_bytes);
         match self.max_fragment_nesting {
@@ -85,7 +93,8 @@ impl QueryLimits {
                 configured,
                 stack_kib: stack_bytes / 1024,
                 safe_max,
-            }),
+            }
+            .into()),
         }
     }
 }

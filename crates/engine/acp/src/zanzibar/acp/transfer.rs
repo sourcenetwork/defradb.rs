@@ -7,7 +7,10 @@ use zanzibar::types::Relationship;
 use super::{ZanzibarDocumentACP, OWNER_RELATION};
 use crate::error::{Error, Result};
 
-impl<S: ZanzibarStore + ?Sized + 'static> ZanzibarDocumentACP<S> {
+impl<S> ZanzibarDocumentACP<S>
+where
+    S: ZanzibarStore + ?Sized + 'static,
+{
     /// Replace the owner tuple of one object, held by `actor` alone, with
     /// one naming `new_owner`, in the store this ACP writes through (the
     /// caller's transaction when it joins one). Every other relationship on

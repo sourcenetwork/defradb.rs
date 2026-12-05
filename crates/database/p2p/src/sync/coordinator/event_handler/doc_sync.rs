@@ -9,12 +9,19 @@ use super::super::authorizer::AccessAuthorizer;
 use super::super::dag_context::{block_context_from_data, DagFetchContext};
 use super::super::SyncCoordinator;
 use crate::error::{Error, Result};
-use crate::message::{DocSyncItem, DocSyncReply};
+use crate::message::{DocSyncItem, DocSyncReply, DocSyncRequest, MAX_DOC_IDS};
 use crate::signing::sign_with_transport;
-use crate::sync::doc_sync_ids::with_followers;
+use crate::sync::doc_sync_continuation::DocSyncExpectation;
+use crate::sync::doc_sync_ids::{
+    check_doc_id_limit, page_with_followers, snapshot, with_followers, DocIdPage,
+};
 use crate::transport::{P2PTransport, PeerId};
 
-impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
+impl<B, T> SyncCoordinator<B, T>
+where
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     async fn send_doc_sync_reply(
         &self,
         peer_id: &PeerId,
@@ -136,28 +143,63 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         );
 
         let max_doc_ids = self.runtime.max_doc_sync_request_doc_ids;
-        let doc_ids = match with_followers(
-            self.subscriptions.head_provider.as_ref(),
-            &request.doc_ids,
-            max_doc_ids,
-        )
-        .await
-        {
-            Ok(doc_ids) => doc_ids,
-            Err(refusal) => {
-                tracing::warn!(
-                    peer_id = %peer_id,
-                    doc_ids_count = refusal.count(),
-                    max = max_doc_ids,
-                    error = %refusal,
-                    "DocSyncRequest exceeds configured doc ID limit, rejecting"
+        let page_size = max_doc_ids.min(MAX_DOC_IDS);
+        let requested_snapshot = if request.paging {
+            check_doc_id_limit(request.doc_ids.len(), page_size)?;
+            let current = snapshot(self.subscriptions.head_provider.as_ref(), &request.doc_ids)
+                .await
+                .map_err(|error| {
+                    Error::Transport(format!("failed to snapshot DocSync documents: {error}"))
+                })?;
+            if request.page > 0 && request.snapshot.as_deref() != Some(current.as_str()) {
+                let reply = DocSyncReply::error(
+                    &request.message_id,
+                    "DocSync source changed before all follower pages were read",
                 );
-                return Err(refusal.into());
+                return self.send_doc_sync_reply(&peer_id, token, reply).await;
             }
+            Some(current)
+        } else {
+            None
         };
 
+        let page = if request.paging {
+            page_with_followers(
+                self.subscriptions.head_provider.as_ref(),
+                &request.doc_ids,
+                request.followers_only,
+                request.start_after.as_deref(),
+                page_size,
+            )
+            .await
+        } else {
+            let doc_ids = match with_followers(
+                self.subscriptions.head_provider.as_ref(),
+                &request.doc_ids,
+                max_doc_ids,
+            )
+            .await
+            {
+                Ok(doc_ids) => doc_ids,
+                Err(refusal) => {
+                    tracing::warn!(
+                        peer_id = %peer_id,
+                        doc_ids_count = refusal.count(),
+                        max = max_doc_ids,
+                        error = %refusal,
+                        "DocSyncRequest exceeds configured doc ID limit, rejecting"
+                    );
+                    return Err(refusal.into());
+                }
+            };
+            DocIdPage {
+                doc_ids,
+                next_after: None,
+                next_followers_only: false,
+            }
+        };
         let mut results: Vec<DocSyncItem> = Vec::new();
-        for doc_id in doc_ids {
+        for doc_id in page.doc_ids {
             let doc_id = &doc_id;
             tracing::trace!(doc_id = %doc_id, "Looking up heads for document");
             match self
@@ -198,14 +240,16 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             "Sending DocSync response"
         );
 
-        if let Err(e) = self
-            .send_doc_sync_reply(
-                &peer_id,
-                token,
-                DocSyncReply::success(&request.message_id, results),
-            )
-            .await
-        {
+        let mut reply = DocSyncReply::success(&request.message_id, results);
+        if page.next_after.is_some() || page.next_followers_only {
+            reply.next_doc_ids = request.doc_ids.clone();
+        }
+        reply.next_after = page.next_after;
+        reply.next_followers_only = page.next_followers_only;
+        reply.current_after = request.start_after;
+        reply.page = request.page;
+        reply.snapshot = requested_snapshot;
+        if let Err(e) = self.send_doc_sync_reply(&peer_id, token, reply).await {
             tracing::debug!(
                 peer_id = %peer_id,
                 error = %e,
@@ -217,10 +261,57 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         Ok(())
     }
 
+    /// Record a signed DocSync request before it is sent, so its reply is
+    /// checked against the IDs, cursor, page and snapshot this node chose.
+    pub fn track_doc_sync_request(&self, peer_id: &PeerId, request: &DocSyncRequest) {
+        if self.doc_sync_requests.insert(
+            peer_id.clone(),
+            request.message_id.clone(),
+            DocSyncExpectation::from_request(request),
+        ) {
+            self.manager.diagnostics().record_doc_sync_request_evicted();
+        }
+    }
+
     pub(in crate::sync::coordinator) async fn handle_doc_sync_reply(
         &self,
         peer_id: PeerId,
         reply: DocSyncReply,
+    ) -> Result<()> {
+        let expected = self.doc_sync_requests.take(&peer_id, &reply.message_id);
+        let expected = if reply.err_message.is_some() {
+            expected.unwrap_or_else(|| DocSyncExpectation::initial(Vec::new(), false))
+        } else if let Some(expected) = expected {
+            expected
+        } else if reply.next_after.is_none() && !reply.next_followers_only {
+            DocSyncExpectation::initial(
+                reply
+                    .results
+                    .iter()
+                    .map(|item| item.doc_id.clone())
+                    .collect(),
+                false,
+            )
+        } else {
+            self.manager
+                .diagnostics()
+                .record_doc_sync_continuation_dropped();
+            tracing::warn!(
+                peer_id = %peer_id,
+                message_id = %reply.message_id,
+                "Dropping DocSync reply with no tracked request"
+            );
+            return Ok(());
+        };
+        self.handle_doc_sync_reply_with_expectation(peer_id, reply, expected)
+            .await
+    }
+
+    pub(in crate::sync::coordinator) async fn handle_doc_sync_reply_with_expectation(
+        &self,
+        peer_id: PeerId,
+        reply: DocSyncReply,
+        expected: DocSyncExpectation,
     ) -> Result<()> {
         // Error replies (backpressure nacks, access denials) carry no results;
         // without this branch they would read as an empty successful sync.
@@ -254,6 +345,21 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             results_count = reply.results.len(),
             "Processing DocSync reply"
         );
+        let next = match expected.validate(&reply) {
+            Ok(next) => next,
+            Err(error) => {
+                self.manager
+                    .diagnostics()
+                    .record_doc_sync_continuation_dropped();
+                tracing::warn!(
+                    peer_id = %peer_id,
+                    message_id = %reply.message_id,
+                    %error,
+                    "Dropping invalid DocSync reply"
+                );
+                return Ok(());
+            }
+        };
         let mut cids_to_fetch: Vec<(Cid, String)> = Vec::new();
         let mut cids_to_remerge: Vec<(Cid, String)> = Vec::new();
         let mut docs_already_merged: Vec<(Cid, String)> = Vec::new();
@@ -516,6 +622,35 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             });
         } else {
             tracing::debug!("No blocks to fetch from DocSync reply (all local)");
+        }
+        if let Some(next) = next {
+            let mut request = DocSyncRequest::new(next.doc_ids);
+            request.paging = true;
+            request.followers_only = next.followers_only;
+            request.start_after = next.start_after;
+            request.page = next.page;
+            request.snapshot = Some(next.snapshot);
+            if let Err(error) = sign_with_transport(&self.runtime.transport, &mut request) {
+                tracing::warn!(
+                    peer_id = %peer_id,
+                    %error,
+                    "Failed to sign a DocSync continuation request"
+                );
+            } else {
+                self.track_doc_sync_request(&peer_id, &request);
+                if let Err(error) = self
+                    .runtime
+                    .transport
+                    .send_doc_sync_request(&peer_id, request)
+                    .await
+                {
+                    tracing::warn!(
+                        peer_id = %peer_id,
+                        %error,
+                        "Failed to send a DocSync continuation request"
+                    );
+                }
+            }
         }
         Ok(())
     }

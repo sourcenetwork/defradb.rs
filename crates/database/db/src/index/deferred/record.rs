@@ -115,12 +115,13 @@ fn read_be32(bytes: &[u8]) -> Option<(usize, &[u8])> {
     Some((u32::from_be_bytes(*len) as usize, rest))
 }
 
+trait ReadLength: Fn(&[u8]) -> Option<(usize, &[u8])> {}
+
+impl<Callback> ReadLength for Callback where Callback: Fn(&[u8]) -> Option<(usize, &[u8])> + ?Sized {}
+
 /// A length `read` from the front of `bytes`, then that many bytes, and what
 /// follows them.
-fn take<'b, F>(bytes: &'b [u8], read: F) -> Result<(&'b [u8], &'b [u8])>
-where
-    F: Fn(&'b [u8]) -> Option<(usize, &'b [u8])>,
-{
+fn take(bytes: &[u8], read: impl ReadLength) -> Result<(&[u8], &[u8])> {
     read(bytes)
         .filter(|(len, rest)| *len <= rest.len())
         .map(|(len, rest)| rest.split_at(len))

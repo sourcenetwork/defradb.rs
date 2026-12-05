@@ -11,7 +11,7 @@ use tracing::{info, warn};
 use super::super::node::{Node, P2PTasks};
 use super::P2PSetup;
 use crate::config::Config;
-use crate::error::{Error, Result};
+use crate::error::Result;
 
 impl Node {
     #[allow(clippy::too_many_arguments)]
@@ -33,7 +33,7 @@ impl Node {
         }
         let seed = match peer_seed {
             Some(seed) => seed,
-            None => defra_pinc::generate_seed().map_err(Error::P2P)?,
+            None => defra_pinc::generate_seed()?,
         };
         let mut endpoint = defra_pinc::PincEndpointConfig::new(seed, bind);
         endpoint.public_addrs = config.net.pinc_public_addrs.clone();
@@ -60,9 +60,8 @@ impl Node {
         peer_config.max_merge_depth = config.datastore.max_merge_depth;
         peer_config.retry_schedule = config.retry_schedule()?;
         peer_config.rebroadcast_on_merge = config.net.p2p_rebroadcast_on_merge;
-        let peer = defra_p2p_adapter::PincPeer::start(store, database, event_bus, peer_config)
-            .await
-            .map_err(Error::P2P)?;
+        let peer =
+            defra_p2p_adapter::PincPeer::start(store, database, event_bus, peer_config).await?;
         info!(
             "pinc transport initialized, peer ID: {}",
             peer.local_peer_id
@@ -98,8 +97,6 @@ impl Node {
             mutator: peer.replication.broadcast_mutator.clone(),
             http_adapter: Some(Arc::clone(&peer.ops)),
             txn_broadcaster: Some(Arc::clone(&peer.replication.txn_broadcaster)),
-            wire_merge_acp: None,
-            wire_doc_pusher_acp: None,
             kms_transport: Some(peer.kms_transport.clone() as Arc<dyn kms::KeyTransport>),
             wire_kms: Some(Box::new(peer.kms_binder())),
             local_peer_id: peer.local_peer_id.clone(),

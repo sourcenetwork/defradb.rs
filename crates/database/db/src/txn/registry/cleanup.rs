@@ -5,7 +5,10 @@
 
 use super::*;
 
-impl<S: Store + 'static> DbTransactionRegistry<S> {
+impl<S> DbTransactionRegistry<S>
+where
+    S: Store + 'static,
+{
     /// Ends every transaction no request has used for longer than
     /// `max_idle_age`, each after the requests queued for it before this, and
     /// says how many ended.
@@ -40,7 +43,7 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
         self: &Arc<Self>,
         max_idle_age: Duration,
         sweep_interval: Duration,
-    ) -> workers::Background {
+    ) -> crate::Background {
         assert!(
             !sweep_interval.is_zero(),
             "transaction cleanup sweep interval must be non-zero"
@@ -79,5 +82,6 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
             .await;
             tracing::error!(%error, "the transaction sweep stopped: it runs only on a worker");
         })
+        .into()
     }
 }

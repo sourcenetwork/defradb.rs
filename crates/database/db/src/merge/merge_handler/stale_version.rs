@@ -6,8 +6,7 @@
 //! read, so the merge owes the collection a reindex in its own transaction:
 //! until the rebuild settles, no index answers queries and they scan; the
 //! rebuild migrates the document to the active version and indexes it again.
-//! The merge does not run the rebuild: like any owed reindex it settles after
-//! the next schema change and at open.
+//! The post-commit callback requests settlement; maintenance and open retry debt.
 
 use std::borrow::Cow;
 
@@ -50,7 +49,11 @@ where
     })
 }
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     /// Owes `collection`'s collection a reindex, in the merge's transaction,
     /// when the active version `active_version` has indexes and reads the
     /// document, stored at another version of it, through a lens. The active
@@ -75,7 +78,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             match systemstore
                 .get(&CollectionKey::new(active_version).bytes())
                 .await
-                .map_err(|e| MergeError::Database(crate::error::Error::Storage(e)))?
+                .map_err(|e| MergeError::Database(crate::error::Error::from(e)))?
             {
                 Some(json) => Cow::Owned(json.to_vec()),
                 None => return Ok(false),
@@ -130,6 +133,10 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         owe_reindex(systemstore, &self.db.collections, collection_id, None)
             .await
             .map_err(MergeError::Database)?;
+        self.db
+            .queue_reindex_after_commit(systemstore, collection_id)
+            .await
+            .map_err(MergeError::Database)?;
         Ok(true)
     }
 
@@ -157,7 +164,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                     .with_validation(true),
             )
             .await
-            .map_err(storage_error)?;
+            .map_err(|error| MergeError::Database(crate::error::Error::from(error)))?;
         loop {
             match iter.next().await {
                 Ok(Some(kv)) => {
@@ -198,7 +205,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                 read = systemstore
                     .get(&CollectionKey::new(version_id).bytes())
                     .await
-                    .map_err(storage_error)?;
+                    .map_err(|error| MergeError::Database(crate::error::Error::from(error)))?;
                 match read.as_deref() {
                     Some(json) => json,
                     None => continue,

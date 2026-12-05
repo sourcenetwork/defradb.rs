@@ -43,7 +43,7 @@ pub async fn get(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Path((_sender, data)): Path<(String, String)>,
-) -> Result<Json<CcipResponse>, HttpError> {
+) -> crate::Result<Json<CcipResponse>> {
     execute(state, identity, &data).await
 }
 
@@ -51,7 +51,7 @@ pub async fn post(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     body: Bytes,
-) -> Result<Json<CcipResponse>, HttpError> {
+) -> crate::Result<Json<CcipResponse>> {
     let request: CcipRequest =
         serde_json::from_slice(&body).map_err(|error| HttpError::BadRequest(error.to_string()))?;
     execute(state, identity, &request.data).await
@@ -61,7 +61,7 @@ async fn execute(
     state: AppState,
     identity: ExtractIdentity,
     data: &str,
-) -> Result<Json<CcipResponse>, HttpError> {
+) -> crate::Result<Json<CcipResponse>> {
     let bytes = hex::decode(data.strip_prefix("0x").unwrap_or(data))
         .map_err(|error| HttpError::BadRequest(error.to_string()))?;
     let request: GraphqlRequest =
@@ -109,7 +109,7 @@ async fn execute(
     encode_response(response)
 }
 
-fn encode_response(response: QueryResponse) -> Result<Json<CcipResponse>, HttpError> {
+fn encode_response(response: QueryResponse) -> crate::Result<Json<CcipResponse>> {
     let bytes =
         serde_json::to_vec(&response).map_err(|error| HttpError::Internal(error.to_string()))?;
     Ok(Json(CcipResponse {

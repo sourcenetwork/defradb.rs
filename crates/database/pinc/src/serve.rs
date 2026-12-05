@@ -1,9 +1,10 @@
 //! The streams a peer opens: read under admission, then answered here or
 //! handed to the engine with a token for the reply.
 
+use std::future::Future;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use futures::FutureExt;
 use pinc::{Connection, Hosted, NodeId, RecvStream, SendStream};
@@ -17,7 +18,7 @@ use super::addr::node_to_peer_id;
 use super::command::ReplyBody;
 use super::endpoint::{Node, REPLY_DEADLINE};
 use super::inbound_budget::{InboundLease, PeerShare};
-use super::protocol_stream::bridge;
+use super::protocol_stream::{bridge, HANDLER_SEND_AHEAD};
 use super::services::{self, Service};
 use super::stream_protocols::{InboundStream, ProtocolRequest, Registered};
 use super::token::PincResponseToken;
@@ -34,7 +35,10 @@ pub const RESET_DROPPED: u64 = 7;
 /// How long a reply may take to write before its stream is reset.
 const REPLY_WRITE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
-impl<H: Hosted + 'static> Node<H> {
+impl<H> Node<H>
+where
+    H: Hosted + 'static,
+{
     /// Serve every stream `peer` opens on `connection` until it ends, then
     /// forget the connection.
     pub(super) async fn serve_connection(self: Rc<Self>, connection: Connection<H>, serial: u64) {
@@ -120,7 +124,17 @@ impl<H: Hosted + 'static> Node<H> {
                 }
             }
             (None, Some(registered)) => {
-                serve_protocol(registered, &connection, peer_id, send, recv, payload, lease).await;
+                serve_protocol(
+                    registered,
+                    &self.edge,
+                    &connection,
+                    peer_id,
+                    send,
+                    recv,
+                    payload,
+                    lease,
+                )
+                .await;
             }
             (None, None) => {}
         }
@@ -439,13 +453,17 @@ const RECORD_SETTLE_DEADLINE: std::time::Duration = std::time::Duration::from_se
 /// The longest pause between two record calls pinc refused as busy.
 const RECORD_RETRY_MAX: std::time::Duration = std::time::Duration::from_millis(100);
 
+pub(super) trait RecordAttempt<Fut>: FnMut() -> Fut {}
+
+impl<F, Fut> RecordAttempt<Fut> for F where F: FnMut() -> Fut {}
+
 /// Run `call` until pinc stops refusing it as busy, or until
 /// `RECORD_SETTLE_DEADLINE`. A node with hubs cannot sign or publish its
 /// record until its relay client has classified its reach and settled on a
 /// home relay; pinc asks the caller to try again shortly.
 pub(super) async fn once_settled<T, F, Fut>(mut call: F) -> pinc::Result<T>
 where
-    F: FnMut() -> Fut,
+    F: RecordAttempt<Fut>,
     Fut: std::future::Future<Output = pinc::Result<T>>,
 {
     let end = Instant::now() + RECORD_SETTLE_DEADLINE;
@@ -461,14 +479,18 @@ where
     }
 }
 
-/// Serve one embedder protocol stream: its handler runs until it returns, the
-/// protocol's deadline passes, or the connection closes, whichever comes
-/// first. A handler dropped at its deadline drops the stream's halves, and
-/// their pumps reset the stream, so the opener never mistakes a cut short
-/// reply for a whole one. A handler that returns stops the receive half with
-/// `STOP_HANDLED`, the one stop an opener's finish reads as a success.
+/// Serve one embedder protocol stream: its handler runs on a separate edge task
+/// until it returns, the protocol's deadline passes, or the connection closes,
+/// whichever comes first. The pumps stay here. At the deadline or on a closed
+/// connection the pumps reset the stream at once, even under a handler stuck
+/// in synchronous code, so the opener never mistakes a cut-short reply for a
+/// whole one; the handler task is stopped at its next `.await`. A handler that
+/// returns stops the receive half with `STOP_HANDLED`, the one stop an opener's
+/// finish reads as a success.
+#[allow(clippy::too_many_arguments)]
 async fn serve_protocol<H>(
     registered: &Registered,
+    edge: &edge::Edge,
     connection: &Connection<H>,
     peer: PeerId,
     send: SendStream<H>,
@@ -479,27 +501,138 @@ async fn serve_protocol<H>(
     H: Hosted,
 {
     let deadline = registered.protocol.deadline;
-    let (send, recv, pump_send, pump_recv) = bridge(send, recv);
+    let (send, recv, pump_send, pump_recv, cancel) = bridge(send, recv, HANDLER_SEND_AHEAD);
     let mut stream = InboundStream {
-        peer,
+        peer: peer.clone(),
         request: ProtocolRequest::new(request, lease),
         deadline: Instant::now() + deadline,
         send,
         recv,
     };
     let handler = Arc::clone(&registered.handler);
-    let handled = async move {
-        handler.handle(&mut stream).await;
+    let tag = registered.protocol.tag;
+    let label = std::str::from_utf8(tag).unwrap_or("<non-utf8 tag>");
+    // The protocol's deadline, raced below, bounds the handler; the edge's own
+    // completion deadline would cut it sooner.
+    let task = edge.spawn(async move {
+        HandlerHold::new(label, handler.handle(&mut stream)).await;
         let InboundStream { send, recv, .. } = stream;
         recv.handled();
         drop(send);
+    });
+    let mut handler_task = HandlerTask(Box::pin(task.within(Duration::MAX)));
+    let pumps = Box::pin(async move {
+        futures::future::join(pump_send, pump_recv).await;
+    });
+    let handling = async {
+        let cancelled = futures::select_biased! {
+            _ = connection.closed().fuse() => true,
+            _ = edge.sleep(deadline).fuse() => true,
+            result = (&mut handler_task).fuse() => {
+                log_handler_result(&peer, label, result);
+                false
+            }
+        };
+        if cancelled {
+            cancel.fire();
+            handler_task.abort();
+            if let Err(error) = (&mut handler_task).await {
+                debug!(%peer, tag = label, %error, "embedder stream handler stopped");
+            }
+        }
     };
-    let served = async {
-        let _ = p2p::rt::time::timeout(deadline, handled).await;
-    };
-    futures::select_biased! {
-        _ = connection.closed().fuse() => {}
-        _ = futures::future::join3(served, pump_send, pump_recv).fuse() => {}
+    futures::join!(handling, pumps);
+}
+
+/// A handler's edge task, stopped when it is dropped. Shutdown drops the
+/// serve future that owns it, and a dropped edge task would otherwise run on
+/// detached, holding its stream's room.
+struct HandlerTask(std::pin::Pin<Box<edge::Task<()>>>);
+
+impl HandlerTask {
+    fn abort(&self) {
+        self.0.as_ref().get_ref().abort();
+    }
+}
+
+impl Future for HandlerTask {
+    type Output = std::result::Result<(), edge::EdgeError>;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        self.0.as_mut().poll(cx)
+    }
+}
+
+impl Drop for HandlerTask {
+    fn drop(&mut self) {
+        self.abort();
+    }
+}
+
+/// Warn when one handler poll runs longer than this without yielding.
+const HANDLER_HOLD_WARN: Duration = Duration::from_millis(10);
+
+/// A handler future whose synchronous work in each poll is measured. One poll
+/// ends whenever the handler reaches an `.await` that is still pending, so the
+/// recorded duration is the time that handler held a runtime thread. The
+/// first long poll of a stream is logged; the histogram records them all.
+struct HandlerHold<F> {
+    future: std::pin::Pin<Box<F>>,
+    protocol: &'static str,
+    warned: bool,
+}
+
+impl<F> HandlerHold<F> {
+    fn new(protocol: &'static str, future: F) -> Self {
+        Self {
+            future: Box::pin(future),
+            protocol,
+            warned: false,
+        }
+    }
+}
+
+impl<F> Future for HandlerHold<F>
+where
+    F: Future,
+{
+    type Output = F::Output;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let this = self.get_mut();
+        let started = Instant::now();
+        let polled = this.future.as_mut().poll(cx);
+        let held = started.elapsed();
+        telemetry::record_embedder_handler_hold(this.protocol, held);
+        if held >= HANDLER_HOLD_WARN && !this.warned {
+            this.warned = true;
+            warn!(
+                protocol = this.protocol,
+                held_micros = held.as_micros(),
+                "embedder stream handler held its thread without yielding"
+            );
+        }
+        polled
+    }
+}
+
+/// A handler that ended on its own logs only a failure. One stopped or never
+/// started because the node is shutting down is ordinary, so it logs at debug.
+fn log_handler_result(peer: &PeerId, tag: &str, result: std::result::Result<(), edge::EdgeError>) {
+    match result {
+        Ok(()) => {}
+        Err(error @ (edge::EdgeError::Closed | edge::EdgeError::Cancelled)) => {
+            debug!(%peer, tag, %error, "embedder stream handler did not run to its end");
+        }
+        Err(error) => {
+            warn!(%peer, tag, %error, "embedder stream handler ended with an error");
+        }
     }
 }
 

@@ -4,6 +4,22 @@ use std::time::Duration;
 
 use vera_jsonrpc::LocalRpcError;
 
+/// A failure at the embedded Vera crate's public boundary.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    #[error(transparent)]
+    Transport(#[from] EmbeddedError),
+    #[cfg(feature = "node")]
+    #[error(transparent)]
+    Host(#[from] crate::HostError),
+    #[cfg(feature = "node")]
+    #[error(transparent)]
+    PolicyId(#[from] vera::ProviderError),
+}
+
+pub type Result<Value> = std::result::Result<Value, Error>;
+
 /// A failure of the in-process channel, as distinct from an answer the node
 /// gave.
 #[derive(Debug, thiserror::Error)]
@@ -13,6 +29,12 @@ pub enum EmbeddedError {
     /// succeed: a restarted node has a method table of its own.
     #[error("{method}: the embedded Vera node has stopped")]
     Stopped { method: String },
+
+    /// The node is a backup of the deployment's active device and takes no
+    /// submission. Asking it again cannot succeed until a switch makes it
+    /// the active device: the request stays owed for that node.
+    #[error("{method}: the embedded Vera node is a backup and takes no submission")]
+    Backup { method: String },
 
     /// The node gave no answer within the deadline. It may still finish the
     /// method: only the wait ended, so asking again is safe and may succeed.
@@ -58,6 +80,9 @@ pub(crate) enum Failure {
 impl Failure {
     pub(crate) fn from_node(method: &str, error: LocalRpcError) -> Self {
         let method = method.to_owned();
+        if error.is_backup_refusal() {
+            return Self::Channel(EmbeddedError::Backup { method });
+        }
         match error {
             LocalRpcError::Call { code, message, .. } => Self::Node { code, message },
             LocalRpcError::Payload(reason) => {

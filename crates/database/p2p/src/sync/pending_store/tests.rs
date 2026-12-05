@@ -177,7 +177,7 @@ async fn register_over(
 
 /// Registers `root`, which links `parents`, under a share of `peer_capacity`
 /// records for its peer.
-async fn register_within<S: Store + 'static>(
+async fn register_within<S>(
     store: &PendingDagStore<S>,
     view: &Arc<PersistedView>,
     root: Cid,
@@ -185,7 +185,10 @@ async fn register_within<S: Store + 'static>(
     record: &PersistedPendingDag,
     capacity: usize,
     peer_capacity: usize,
-) -> Admission {
+) -> Admission
+where
+    S: Store + 'static,
+{
     store
         .register(
             Registration {

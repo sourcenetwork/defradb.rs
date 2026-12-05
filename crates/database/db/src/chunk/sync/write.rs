@@ -149,7 +149,7 @@ where
         // again, so one stored without its vector would stay without one.
         for embedding in embeddings {
             if let Err(missing) =
-                crate::search::embedding::resolve_embedding_config(embedding, &config)
+                crate::search::embedding::resolve_embedding_config_checked(embedding, &config)
             {
                 let missing = match missing {
                     crate::search::embedding::MissingEmbeddingConfig::Url => "URL",
@@ -183,6 +183,7 @@ where
         mut doc: Document,
         hash: String,
         encrypt: bool,
+        sign: bool,
     ) -> Result<DerivedWrite> {
         let collection = &target.collection;
         let encryption = encrypt.then(|| EncryptionConfig {
@@ -232,8 +233,9 @@ where
             identity,
             None,
             encryption.as_ref(),
-            // Unsigned, so every node that builds a chunk builds the same blocks.
-            None,
+            // An unprotected parent's chunks are unsigned, so every node builds
+            // the same blocks and DocID for a chunk.
+            sign.then(|| self.context.signing()).flatten(),
             self.db.kms().as_ref(),
             self.prepared_inputs,
             None,
@@ -242,10 +244,19 @@ where
         .map_err(failed)?;
         insert_computed_blocks(&blockstore, &headstore, &built, None)
             .await
-            .map_err(|error| failed(BuildError::Message(error)))?;
+            .map_err(|error| {
+                crate::error::storage_query_error(
+                    error,
+                    &format!(
+                        "failed to write chunk blocks on collection {}",
+                        collection.name()
+                    ),
+                )
+            })?;
         let mut block = built.block_result;
-        // A peer can't read an encrypted chunk's fields, so its ID stays its first block's.
-        if !encrypt {
+        // A peer can't read an encrypted chunk's fields and a protected parent's
+        // chunk is signed by its writer, so their IDs stay their first block's.
+        if !encrypt && !sign {
             block.doc_id = crate::chunk::id::of_document(collection.collection_id(), &doc)
                 .map_err(|e| QueryError::execution(e.to_string()))?
                 .to_string();
@@ -343,6 +354,7 @@ where
             None,
             None,
             self.follows.clone(),
+            self.context.origin().map(str::to_owned),
         )
         .map_err(|e| {
             QueryError::execution(format!("failed to register chunk update callback: {e}"))

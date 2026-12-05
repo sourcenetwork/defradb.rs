@@ -27,6 +27,7 @@ mod collection_block_links;
 mod collection_guard_race;
 mod collection_heads;
 mod collection_predecessor;
+mod field_definition_overlay;
 mod genesis_access;
 mod governance;
 mod head_failures;

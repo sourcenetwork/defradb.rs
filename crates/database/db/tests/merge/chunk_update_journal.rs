@@ -282,11 +282,15 @@ async fn create_chunk_named(
         .set("hash", NormalValue::String(piece.hash.clone()))
         .unwrap();
     // Named as the node's own writes name it, so the peer's copy is the same document.
-    let named = source.as_deref().map(|source| {
-        db::chunk::id::chunk_doc_id(chunks.collection_id(), parent, source, &piece.hash)
-            .unwrap()
-            .to_string()
-    });
+    // A signed chunk keeps the ID of its first block, as a protected parent's does.
+    let named = match (source.as_deref(), signing.is_some()) {
+        (Some(source), false) => Some(
+            db::chunk::id::chunk_doc_id(chunks.collection_id(), parent, source, &piece.hash)
+                .unwrap()
+                .to_string(),
+        ),
+        _ => None,
+    };
     if let Some(source) = source {
         chunk.set("sourceCID", NormalValue::String(source)).unwrap();
     }

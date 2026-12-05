@@ -15,7 +15,7 @@ pub async fn create_bearer_token(
     subject: &str,
     deployment_id: u64,
     expiry_secs: u64,
-) -> Result<String, BearerError> {
+) -> crate::Result<String> {
     create_scoped_bearer_token(
         signer,
         issuer,
@@ -36,7 +36,7 @@ pub async fn caller_delegation(
     signer: &dyn DelegationSigner,
     audience: &acp::DelegationAudience,
     lifetime: std::time::Duration,
-) -> Result<String, BearerError> {
+) -> crate::Result<String> {
     create_bearer_token(
         signer,
         &crate::did_spelling::wire(signer.did()),
@@ -59,7 +59,7 @@ pub async fn create_scoped_bearer_token(
     deployment_id: u64,
     expiry_secs: u64,
     scope: DelegationScope,
-) -> Result<String, BearerError> {
+) -> crate::Result<String> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|e| BearerError::Time(e.to_string()))?
@@ -86,10 +86,10 @@ pub async fn create_scoped_bearer_token_at(
     expiry_secs: u64,
     scope: DelegationScope,
     now: u64,
-) -> Result<String, BearerError> {
-    let key = admission::actor_key(signer)?;
+) -> crate::Result<String> {
+    let key = admission::parse_actor_key(signer).map_err(BearerError::from)?;
     if !key.names(issuer) {
-        return Err(BearerError::Issuer);
+        return Err(BearerError::Issuer.into());
     }
 
     let expiry = now
@@ -112,11 +112,18 @@ pub async fn create_scoped_bearer_token_at(
 
     let message = format!("{}.{}", header, payload);
     readable(subject, &message)?;
-    let signature = signer.sign(message.as_bytes()).await?;
-    admission::admit(signer, &key, message.as_bytes(), &signature)?;
+    let signature = sign(signer, message.as_bytes()).await?;
+    admission::admit(signer, &key, message.as_bytes(), &signature).map_err(BearerError::from)?;
     let sig_b64 = base64url_encode(&signature);
 
     Ok(format!("{}.{}", message, sig_b64))
+}
+
+async fn sign(signer: &dyn DelegationSigner, message: &[u8]) -> crate::Result<Vec<u8>> {
+    signer.sign(message).await.map_err(|error| match error {
+        crate::Error::Signer(source) => BearerError::Signer(source).into(),
+        other => other,
+    })
 }
 
 /// The first second a delegation issued at `now` holds: set back by the
@@ -215,7 +222,7 @@ pub enum BearerError {
     NoGenesisIdentity,
 
     #[error("the command has no digest: {0}")]
-    Command(String),
+    Command(#[from] crate::CommandError),
 
     #[error("a delegation names the actor it is given to")]
     Subject,
@@ -348,7 +355,7 @@ mod tests {
         let other_issuer = did_from_signing_key(&other, false);
         assert!(matches!(
             create_bearer_token(&signer, &other_issuer, "did:key:zSubject", 9001, 300).await,
-            Err(BearerError::Issuer)
+            Err(crate::Error::Bearer(BearerError::Issuer))
         ));
     }
 }

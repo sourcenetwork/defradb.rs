@@ -6,7 +6,7 @@ use std::sync::Arc;
 use defra_p2p_adapter::{ReplicatorPushOptions, ReplicatorPushOptionsState};
 
 type ReplicatorPushOptionsCallback =
-    Arc<dyn Fn(ReplicatorPushOptions) -> Result<(), String> + Send + Sync>;
+    Arc<dyn Fn(ReplicatorPushOptions) -> db::Result<()> + Send + Sync>;
 
 /// On-demand replicator retry trigger. Runs a single retry pass that re-pushes
 /// failed doc blocks AND regenerates/re-pushes their SE artifacts. Backs the
@@ -14,17 +14,8 @@ type ReplicatorPushOptionsCallback =
 type RetryReplicatorsCallback =
     Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
 
-/// Runtime P2P transport kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum TransportKind {
-    #[cfg(feature = "p2p")]
-    Pinc,
-}
-
 /// P2P runtime managed by a node.
 pub struct ManagedP2PSystem {
-    kind: TransportKind,
     ops: Arc<dyn defra_p2p_adapter::P2POperations>,
     replicator_push_options: ReplicatorPushOptionsState,
     on_replicator_push_options: Option<ReplicatorPushOptionsCallback>,
@@ -41,43 +32,25 @@ pub struct ManagedP2PSystem {
 }
 
 impl ManagedP2PSystem {
-    pub fn new(
-        kind: TransportKind,
-        ops: Arc<dyn defra_p2p_adapter::P2POperations>,
-        shutdown: ShutdownHandle,
-    ) -> Self {
-        Self::with_replicator_push_options(
-            kind,
-            ops,
-            shutdown,
-            ReplicatorPushOptionsState::default(),
-        )
+    pub fn new(ops: Arc<dyn defra_p2p_adapter::P2POperations>, shutdown: ShutdownHandle) -> Self {
+        Self::with_replicator_push_options(ops, shutdown, ReplicatorPushOptionsState::default())
     }
 
     pub fn with_replicator_push_options(
-        kind: TransportKind,
         ops: Arc<dyn defra_p2p_adapter::P2POperations>,
         shutdown: ShutdownHandle,
         replicator_push_options: ReplicatorPushOptionsState,
     ) -> Self {
-        Self::with_replicator_push_options_callback(
-            kind,
-            ops,
-            shutdown,
-            replicator_push_options,
-            None,
-        )
+        Self::with_replicator_push_options_callback(ops, shutdown, replicator_push_options, None)
     }
 
     pub fn with_replicator_push_options_callback(
-        kind: TransportKind,
         ops: Arc<dyn defra_p2p_adapter::P2POperations>,
         shutdown: ShutdownHandle,
         replicator_push_options: ReplicatorPushOptionsState,
         on_replicator_push_options: Option<ReplicatorPushOptionsCallback>,
     ) -> Self {
         Self {
-            kind,
             ops,
             replicator_push_options,
             on_replicator_push_options,
@@ -117,18 +90,14 @@ impl ManagedP2PSystem {
     /// Run a single on-demand replicator retry pass (re-push failed doc blocks
     /// and regenerate/re-push their SE artifacts). Backs
     /// `defra_p2p_replicator_retry`.
-    pub async fn retry_replicators(&self) -> Result<(), String> {
+    pub async fn retry_replicators(&self) -> crate::Result<()> {
         match self.retry_replicators.get() {
             Some(callback) => {
                 callback().await;
                 Ok(())
             }
-            None => Err("retry_replicators trigger not installed".to_string()),
+            None => Err(crate::Error::RetryTriggerMissing),
         }
-    }
-
-    pub fn kind(&self) -> TransportKind {
-        self.kind
     }
 
     pub fn ops(&self) -> &Arc<dyn defra_p2p_adapter::P2POperations> {
@@ -146,13 +115,10 @@ impl ManagedP2PSystem {
             .unwrap_or_else(|| Arc::clone(&self.ops))
     }
 
-    pub fn set_replicator_push_options(
-        &self,
-        options: ReplicatorPushOptions,
-    ) -> Result<(), String> {
-        self.replicator_push_options.store(options.clone())?;
+    pub fn set_replicator_push_options(&self, options: ReplicatorPushOptions) -> crate::Result<()> {
+        self.replicator_push_options.store(options.clone());
         if let Some(callback) = &self.on_replicator_push_options {
-            callback(options)?;
+            callback(options).map_err(crate::Error::ReplicatorPushOptions)?;
         }
         Ok(())
     }

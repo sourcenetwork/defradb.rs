@@ -231,6 +231,19 @@ impl NodeBuilder {
         self
     }
 
+    /// Set the maintenance sweep interval independently of commit-triggered work.
+    pub fn with_deferred_index_sweep(mut self, every: Duration) -> Self {
+        self.config.deferred_index_sweep = Some(every);
+        self
+    }
+
+    /// Set the bytes vector indexes may keep in memory between searches,
+    /// across every index on the node.
+    pub fn with_vector_memory_budget(mut self, bytes: u64) -> Self {
+        self.config.vector_memory_budget = Some(bytes);
+        self
+    }
+
     /// Set the fallback OpenAI-compatible embedding base URL.
     pub fn with_embedding_url(mut self, url: impl Into<String>) -> Self {
         self.embedding_url = Some(url.into());
@@ -277,7 +290,7 @@ impl NodeBuilder {
     /// Requires the `embedded-vera` feature.
     #[cfg(feature = "embedded-vera")]
     pub fn with_embedded_vera(mut self, config: crate::EmbeddedVeraConfig) -> Self {
-        self.config.document_acp = DocumentAcpConfig::EmbeddedVera(config);
+        self.config.document_acp = DocumentAcpConfig::EmbeddedVera(Box::new(config));
         self
     }
 
@@ -304,17 +317,30 @@ impl NodeBuilder {
     }
 
     /// Enable Node Access Control (NAC) owned by `owner`, the identity
-    /// starting the node, as Go's `start` with NAC enabled does. A node whose
-    /// NAC was set up before keeps its owner.
+    /// starting the node, as Go's `start` with NAC enabled does. The owner
+    /// needs no key on the node: only its DID is stored. The owner is set
+    /// only the first time NAC is set up on the store; a later start that
+    /// names another owner keeps the first one and logs a warning.
     pub fn with_node_acp_owner(mut self, owner: impl Into<String>) -> Self {
         self.config.node_acp_enabled = true;
         self.config.node_acp_owner = Some(owner.into());
         self
     }
 
-    /// Set the query execution timeout.
+    /// Run the node in development mode, as `defradb start --development`
+    /// does: it serves what only a development node may (purge, dump, backup
+    /// import and export, lens modules named by a path on the node's disk).
+    /// Off by default.
+    pub fn with_development(mut self, development: bool) -> Self {
+        self.config.development = development;
+        self
+    }
+
+    /// Set the bound on each step of a GraphQL request, mutations included:
+    /// preparing it, and each attempt at running it. A commit already handed
+    /// over when an attempt is stopped still lands.
     ///
-    /// `Duration::ZERO` disables query execution timeouts.
+    /// `Duration::ZERO` disables it. The default is 30 seconds.
     pub fn with_query_timeout(mut self, timeout: Duration) -> Self {
         self.config.query_timeout = Some(timeout);
         self
@@ -339,6 +365,12 @@ impl NodeBuilder {
         filter: Arc<dyn db::replication_filter::ReplicationFilter>,
     ) -> Self {
         self.config.replication_filter = Some(crate::ReplicationFilterHandle(filter));
+        self
+    }
+
+    /// Pause a collection action once its in-progress record is visible.
+    pub fn with_action_start_gate(mut self, gate: Arc<dyn crate::ActionStartGate>) -> Self {
+        self.config.action_start_gate = Some(crate::ActionStartGateHandle(gate));
         self
     }
 
@@ -420,9 +452,16 @@ impl NodeBuilder {
     /// The type belongs to this node alone: another node in the process has
     /// only the types its own builder registers. A node without the type
     /// keeps and replicates definitions naming it, leaves the field out of
-    /// its queries, and parks the field's replicated blocks; a later build
-    /// with the type merges them. Registering two types under one name fails
-    /// [`build`](Self::build).
+    /// its queries, and parks the field's blocks it receives; a later build
+    /// with the type merges them. Parking covers received blocks only: once
+    /// a write on this store has stored a value of the type, the store
+    /// records it, and [`build`](Self::build) without the type fails with
+    /// [`Error::DatabaseOpen`](crate::Error::DatabaseOpen) holding
+    /// [`db::Error::UnregisteredStoredCrdt`] (checked by
+    /// `DB::check_stored_crdts`), because the node could neither merge two
+    /// such values nor rewrite the document without dropping the field's
+    /// part. Building again with the type opens the store unchanged.
+    /// Registering two types under one name fails [`build`](Self::build).
     pub fn with_crdt<T>(mut self, crdt: T) -> Self
     where
         T: crdt::FieldCrdt + 'static,
@@ -521,9 +560,10 @@ impl NodeBuilder {
     }
 
     /// Serve `protocol` on the node's pinc connections: a stream a peer opens
-    /// with its tag is admitted as Defra's own are, then handed to `handler`
-    /// on the endpoint's thread at the network edge. The handler reaches the
-    /// database through the node's request path ([`Node::execute_request`]);
+    /// with its tag is admitted as Defra's own are, then handed to `handler`,
+    /// which runs on the edge runtime's pool, off the endpoint's thread. The
+    /// handler reaches the database through the node's request path
+    /// ([`Node::execute_request`]);
     /// see [`defra_pinc::StreamHandler`]. A handler made before the node holds
     /// a `Weak<Node>` set once `build` returns, and resets streams that arrive
     /// before then by dropping them. `build` fails without a P2P transport,
@@ -631,7 +671,7 @@ impl NodeBuilder {
         let config = self.config.clone();
         let query_limits = config.query_limits;
         #[cfg(feature = "http")]
-        let identity_only = config.identity_only;
+        let (identity_only, development) = (config.identity_only, config.development);
         #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
         let node_acp_enabled = config.node_acp_enabled;
         query_limits.check_fragment_nesting()?;
@@ -659,19 +699,13 @@ impl NodeBuilder {
             .with_rest_arc(node.rest.clone())
             .with_storage_stats(Arc::clone(node.database()))
             .with_pool(node.pool.clone())
-            .with_dev_mode(http_cfg.dev_mode)
-            .with_schema_arc(Arc::new(crate::HttpSchemaOps {
-                schema_ops: node.schema_ops.clone(),
-                context: None,
-            }));
-            let ops = crate::ops::HttpNodeOps::new(node.ops());
-            let server = server
-                .with_view_arc(ops.clone())
-                .with_backup_arc(ops.clone())
-                .with_dump_arc(ops.clone())
-                .with_doc_acp_arc(ops.clone())
-                .with_encrypted_index_arc(ops.clone())
-                .with_block_arc(ops);
+            .with_dev_mode(development)
+            .with_client_arc(Arc::new(db::DbClient::new(
+                Arc::clone(&node.txn_registry),
+                node.runner.clone(),
+                Arc::clone(&node.document_acp),
+                query_limits,
+            )));
 
             #[cfg(not(target_arch = "wasm32"))]
             let server = server.with_index_arc(defra_http::index_adapter::IndexAdapter::new_arc(

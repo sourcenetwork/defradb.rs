@@ -1,5 +1,7 @@
 ---- MODULE EmbeddedVeraStop ----
 \* The story, in plain words.
+\* HostedNode's public Result retains HostError in the embedded crate's
+\* Error::Host variant. The start, stop and deadline steps stay the same.
 \*
 \* A node can run a Vera node in its own process and ask it for every
 \* document access decision. Requests arrive while the node admits them, and
@@ -15,7 +17,10 @@
 \*      (NodeEdge::drain_requests). A request still waiting at the deadline
 \*      is given up on, and shutdown goes on without it;
 \*   2. tell the Vera node to stop, close its transports, and wait for its
-\*      thread up to a deadline (vera-embedded HostedNode::stop);
+\*      thread up to a deadline (vera-embedded HostedNode::stop). The wait
+\*      includes a switch of the active device in progress; how the stop
+\*      shares the Vera node with switches is modeled in
+\*      EmbeddedVeraSwitch.tla;
 \*   3. drain the rest of the node's network work and go on to close the
 \*      store.
 \* A Vera node told to stop may never finish: its runtime can hang while it

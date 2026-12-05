@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use super::convert::{all_safe, from_wire, to_wire, v, Variant};
+use super::convert::{all_safe, from_wire_harness, to_wire, v, Variant};
 use super::wire::WireStep;
 use crate::actions::*;
 
@@ -71,11 +71,15 @@ macro_rules! registry {
 
         /// Reads a scenario step as the op's action and writes it back; the
         /// step must survive.
-        pub fn check_typed(step: &WireStep) -> Result<(), String> {
+        pub fn check_typed(step: &WireStep) -> crate::Result<()> {
+            check_typed_harness(step).map_err(crate::Error::operation)
+        }
+
+        pub(crate) fn check_typed_harness(step: &WireStep) -> Result<(), String> {
             $({
                 let variants: Vec<Variant> = vec![$($variant),+];
                 if variants.iter().any(|v| v.op == step.op) {
-                    return from_wire::<$op>(step, &variants).map(drop);
+                    return from_wire_harness::<$op>(step, &variants).map(drop);
                 }
             })*
             Err(format!("no action for op {}", step.op))
@@ -90,6 +94,7 @@ registry! {
     NewStreamNode => [v("stream.openNode")],
     OpenStream => [v("stream.open")],
     ReadKeptStream => [v("stream.readKept")],
+    UnblockStreamHandlers => [v("stream.unblockHandlers")],
     StartCliHub => [v("hub.startCli")],
     StopCliHub => [v("hub.stopCli")],
     AddCollection => [v("schema.addWithMetadata").all(&["expectedResults"]).renames(&[("expectedResults", "expectedData")]), v("schema.add")],
@@ -166,7 +171,7 @@ registry! {
     VerifyBlockSignature => [v("signature.verifySeed").all(&["signerSeed"]), v("signature.verify")],
     Wait => [v("action.wait").all(&["expectedAction"]), v("node.wait")],
     WaitForIndexReady => [v("index.waitBuildCollections").all(&["expectedCount"]), v("index.waitBuilt").all(&["collection"]), v("index.waitBuildBlocked").all(&["blocked"]).implied(&[("blocked", "true")]), v("index.releaseBuildGate").all(&["releaseGate"]).implied(&[("releaseGate", "true")])],
-    WaitForPeersEvents => [v("peer.events.start").all(&["start"]).implied(&[("start", "true")]), v("peer.awaitDisconnected").all(&["disconnected"]), v("peer.awaitTopics")],
+    WaitForPeersEvents => [v("peer.events.start").all(&["start"]).implied(&[("start", "true")]), v("peer.awaitDisconnected").all(&["disconnected"]), v("peer.awaitReplicatorCompleted").all(&["replicatorCompleted"]), v("peer.awaitTopics")],
     WaitForSESync => [v("peer.awaitSESync")],
     WaitForSync => [v("peer.awaitMerge").all(&["docID", "blockCID"]), v("peer.awaitUpdateFields").all(&["updatedFields"]).implied(&[("updatedFields", "true")]), v("peer.awaitUpdates").all(&["docIDs"]), v("peer.awaitUpdate")],
 }

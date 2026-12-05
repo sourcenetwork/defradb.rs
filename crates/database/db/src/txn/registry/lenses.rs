@@ -5,7 +5,10 @@ use crate::definition::migration::committed_lenses::PreparedLens;
 use lens::{LensConfig, LensModule, TransformId};
 use storage::corekv::OnCommit;
 
-impl<S: Store + 'static> DbTransactionRegistry<S> {
+impl<S> DbTransactionRegistry<S>
+where
+    S: Store + 'static,
+{
     /// [`Self::add_lens_in_txn_as`] in [`RequestContext::ambient`].
     pub async fn add_lens_in_txn(&self, txn_id: &str, config: LensConfig) -> Result<TransformId> {
         self.add_lens_in_txn_as(&RequestContext::ambient(), txn_id, config)

@@ -1,6 +1,6 @@
 //! Broadcasting functionality for P2P sync.
 //!
-//! This module handles broadcasting block updates to the network via GossipSub.
+//! This module handles broadcasting block updates to the network over topics.
 //! Updates are published to both document-specific and collection-specific topics.
 //!
 //! # Go Compatibility
@@ -47,11 +47,17 @@ pub enum BroadcastResult {
 
 /// Broadcaster for sending block updates to the P2P network.
 #[derive(Clone)]
-pub struct Broadcaster<T: P2PTransport> {
+pub struct Broadcaster<T>
+where
+    T: P2PTransport,
+{
     transport: T,
 }
 
-impl<T: P2PTransport> Broadcaster<T> {
+impl<T> Broadcaster<T>
+where
+    T: P2PTransport,
+{
     /// Create a new broadcaster.
     pub fn new(transport: T) -> Self {
         Self { transport }
@@ -214,7 +220,7 @@ fn classify_publishes(
                     "Failed to broadcast to both topics"
                 );
             }
-            Err(Error::GossipSubPublish(format!(
+            Err(Error::TopicPublish(format!(
                 "failed to publish to both topics: doc={}, collection={}",
                 doc_err, col_err
             )))
@@ -238,7 +244,7 @@ mod tests {
     }
 
     fn no_topic_peer() -> Result<MessageId> {
-        Err(Error::GossipSubPublish("InsufficientPeers".to_string()))
+        Err(Error::TopicPublish("InsufficientPeers".to_string()))
     }
 
     fn published() -> Result<MessageId> {
@@ -271,7 +277,7 @@ mod tests {
         let result = classify_publishes(
             &broadcast(),
             &published(),
-            &Err(Error::GossipSubPublish("MessageTooLarge".to_string())),
+            &Err(Error::TopicPublish("MessageTooLarge".to_string())),
         )
         .unwrap();
 

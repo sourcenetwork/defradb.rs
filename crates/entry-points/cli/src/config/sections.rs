@@ -6,8 +6,8 @@ use db::{DEFAULT_TRANSACTION_CLEANUP_INTERVAL, DEFAULT_TRANSACTION_IDLE_TIMEOUT}
 use serde::{Deserialize, Serialize};
 
 use query::{
-    DEFAULT_MAX_FILTER_DEPTH, DEFAULT_MAX_FRAGMENT_NESTING, DEFAULT_MAX_QUERY_DEPTH,
-    DEFAULT_MAX_QUERY_WIDTH,
+    DEFAULT_MAX_FILTER_DEPTH, DEFAULT_MAX_FRAGMENT_NESTING, DEFAULT_MAX_JOIN_ROWS,
+    DEFAULT_MAX_QUERY_DEPTH, DEFAULT_MAX_QUERY_WIDTH,
 };
 use storage::backends::DurabilityMode;
 
@@ -74,7 +74,9 @@ pub struct ApiConfig {
     /// Max concurrent requests (0 = unlimited). Default: 1000.
     #[serde(default = "default_max_concurrent")]
     pub max_concurrent_requests: usize,
-    /// Query execution timeout in seconds (0 = no timeout). Default: 30.
+    /// Bound on each step of a GraphQL request, mutations included: preparing
+    /// it, and each attempt at running it. In seconds (0 = no timeout).
+    /// Default: 30.
     #[serde(default = "default_query_timeout")]
     pub query_timeout: u64,
     /// Max idle age for explicit HTTP transactions in seconds (0 = disabled). Default: 600.
@@ -96,6 +98,10 @@ pub struct ApiConfig {
     /// stack holds (checked at startup). Default: 32.
     #[serde(default = "default_query_max_fragment_nesting")]
     pub query_max_fragment_nesting: usize,
+    /// Max target documents one general join (`_join`) indexes before its
+    /// query is refused (0 = unlimited). Default: 1000000.
+    #[serde(default = "default_query_max_join_rows")]
+    pub query_max_join_rows: usize,
     /// Cache the built introspection schema for the committed collection
     /// set, instead of rebuilding it per query. Default: true.
     #[serde(default = "default_introspection_cache")]
@@ -146,6 +152,10 @@ fn default_query_max_fragment_nesting() -> usize {
     DEFAULT_MAX_FRAGMENT_NESTING
 }
 
+fn default_query_max_join_rows() -> usize {
+    DEFAULT_MAX_JOIN_ROWS
+}
+
 fn default_introspection_cache() -> bool {
     true
 }
@@ -170,6 +180,7 @@ impl Default for ApiConfig {
             query_max_width: default_query_max_width(),
             query_max_filter_depth: default_query_max_filter_depth(),
             query_max_fragment_nesting: default_query_max_fragment_nesting(),
+            query_max_join_rows: default_query_max_join_rows(),
             introspection_cache: default_introspection_cache(),
             #[cfg(feature = "postgres")]
             pg_address: String::new(),
@@ -283,6 +294,18 @@ pub struct DatastoreConfig {
     /// matching key fails loudly rather than returning garbage.
     #[serde(default)]
     pub at_rest_encryption: bool,
+    /// Bytes vector indexes may keep in memory between searches, across every
+    /// index on the node: DiskANN's resident codes and pending copies. This is
+    /// a steady-state bound; a reload can briefly overlap generations while
+    /// in-flight searches finish. What does not fit is read from storage, so
+    /// searches slow down, mostly at the tail, but return the same results.
+    /// Room is first-come. Default: 256 MiB.
+    #[serde(default = "default_vector_memory_budget")]
+    pub vector_memory_budget: u64,
+}
+
+fn default_vector_memory_budget() -> u64 {
+    db::index::vector::budget::DEFAULT_VECTOR_MEMORY_BUDGET
 }
 
 fn default_max_merge_depth() -> usize {
@@ -303,6 +326,7 @@ impl Default for DatastoreConfig {
             durability: DurabilityMode::default(),
             max_merge_depth: default_max_merge_depth(),
             at_rest_encryption: false,
+            vector_memory_budget: default_vector_memory_budget(),
         }
     }
 }
@@ -356,7 +380,7 @@ pub struct NetConfig {
     /// Max document IDs accepted in one DocSync request. Default: 1000.
     #[serde(default = "default_max_doc_sync_request_doc_ids")]
     pub p2p_max_doc_sync_request_doc_ids: usize,
-    /// Max pending-DAG registrations held while Bitswap completes missing
+    /// Max pending-DAG registrations held while block sync fetches missing
     /// links; overflow is nacked back to the pusher. Each source peer may use
     /// at most one quarter of this capacity. Default: 1000.
     #[serde(default = "default_max_pending_dags")]
@@ -497,6 +521,13 @@ pub struct AcpConfig {
     /// Default: false (all operations allowed without authentication)
     pub node_enable: bool,
 
+    /// The DID that owns node access control when it is first set up on the
+    /// store (`defradb start --node-acp-owner`). Naming one enables NAC at
+    /// startup without a private key on the node; a store whose NAC was set
+    /// up before keeps its first owner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_owner: Option<String>,
+
     /// Document ACP type.
     ///
     /// - `none`: No document-level access control (default)
@@ -576,6 +607,7 @@ impl Default for AcpConfig {
     fn default() -> Self {
         Self {
             node_enable: false,
+            node_owner: None,
             document_type: AcpDocumentType::None,
             #[cfg(feature = "vera")]
             vera_address: String::new(),
@@ -615,6 +647,25 @@ impl AcpConfig {
                     .into(),
             ));
         }
+        self.node_owner_did()?;
         Ok(())
+    }
+
+    /// Whether node access control is enabled at startup: by
+    /// `--node-acp-enable`, or by naming its owner.
+    pub fn node_enabled_at_start(&self) -> bool {
+        self.node_enable || self.node_owner.is_some()
+    }
+
+    /// The DID `node_owner` names, if any.
+    pub fn node_owner_did(&self) -> Result<Option<identity::Did>> {
+        self.node_owner
+            .as_deref()
+            .map(|owner| {
+                identity::Did::new(owner).map_err(|error| {
+                    Error::InvalidConfig(format!("node ACP owner {owner:?} is not a DID: {error}"))
+                })
+            })
+            .transpose()
     }
 }

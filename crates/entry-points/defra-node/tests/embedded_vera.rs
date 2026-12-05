@@ -47,6 +47,24 @@ mod rpc_port;
 #[path = "embedded_vera/strict_reads.rs"]
 mod strict_reads;
 
+#[path = "embedded_vera/switching.rs"]
+mod switching;
+
+#[path = "embedded_vera/switch_recovery.rs"]
+mod switch_recovery;
+
+#[path = "embedded_vera/switch_gated.rs"]
+mod switch_gated;
+
+#[path = "embedded_vera/devices.rs"]
+mod devices;
+
+#[path = "embedded_vera/device_rebind.rs"]
+mod device_rebind;
+
+#[path = "embedded_vera/device_terms.rs"]
+mod device_terms;
+
 #[cfg(feature = "http")]
 #[path = "embedded_vera/verified_edit.rs"]
 mod verified_edit;
@@ -119,13 +137,20 @@ async fn starting(
     starting_with(directory, actor, policies, rpc_listen, |builder| builder).await
 }
 
+trait CustomizeNodeBuilder: FnOnce(defra_node::NodeBuilder) -> defra_node::NodeBuilder {}
+
+impl<F> CustomizeNodeBuilder for F where
+    F: FnOnce(defra_node::NodeBuilder) -> defra_node::NodeBuilder
+{
+}
+
 /// [`starting`], with the builder changed by `customize` before it builds.
 async fn starting_with(
     directory: &Path,
     actor: EmbeddedVeraActor,
     policies: Vec<EmbeddedVeraPolicy>,
     rpc_listen: Option<std::net::SocketAddr>,
-    customize: impl FnOnce(defra_node::NodeBuilder) -> defra_node::NodeBuilder,
+    customize: impl CustomizeNodeBuilder,
 ) -> defra_node::Result<Node> {
     let keyring: Arc<dyn keyring::Keyring> = Arc::new(
         keyring::FileKeyring::open(directory.join("keys"), b"test-password").expect("keyring"),
@@ -139,8 +164,11 @@ async fn starting_with(
                 operator_keys: vec![ACCOUNT_KEY.to_string()],
                 created: now(),
                 policies,
+                devices: Vec::new(),
             },
+            device: defra_node::EmbeddedVeraDevice::Alone,
             listen: "127.0.0.1:0".parse().expect("address"),
+            dialable: None,
             start_deadline: Duration::from_secs(60),
             stop_deadline: Duration::from_secs(30),
             actor,
@@ -512,8 +540,11 @@ fn a_caller_that_keeps_its_key_writes_through_its_own_delegation() {
                     operator_keys: vec![ACCOUNT_KEY.to_string()],
                     created: now(),
                     policies: Vec::new(),
+                    devices: Vec::new(),
                 },
+                device: defra_node::EmbeddedVeraDevice::Alone,
                 listen: "127.0.0.1:0".parse().expect("address"),
+                dialable: None,
                 start_deadline: Duration::from_secs(60),
                 stop_deadline: Duration::from_secs(30),
                 actor: EmbeddedVeraActor::Secp256k1Key(vec![42; 32]),

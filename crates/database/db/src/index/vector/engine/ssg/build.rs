@@ -21,7 +21,10 @@ pub struct SsgBuildReport {
     pub state: BuiltState,
 }
 
-impl<S: VectorNodeStore> Ssg<S> {
+impl<S> Ssg<S>
+where
+    S: VectorNodeStore,
+{
     /// Vectors held, tombstones excluded.
     pub async fn live_count(&self) -> Result<u64> {
         let mut count = 0u64;

@@ -17,6 +17,12 @@ const PROVIDERS: [(&str, &str); 2] = [
     ("https://api.openai.com/v1", "/v1"),
 ];
 
+/// A model the stub answers only after [`SLOW_ANSWER`], for a write that
+/// must outlast a node's query timeout.
+const SLOW_MODEL: &str = "slow-embed";
+
+const SLOW_ANSWER: std::time::Duration = std::time::Duration::from_secs(3);
+
 static BASE: Lazy<String> = Lazy::new(start);
 
 /// `sdl` with every provider URL pointed at the stub.
@@ -48,7 +54,12 @@ fn serve(stream: TcpStream) {
     let mut reader = BufReader::new(stream);
     while let Some((path, body)) = read_request(&mut reader) {
         let (status, body) = match (path.ends_with("/embeddings"), body) {
-            (true, Some(body)) => ("200 OK", answer(&body).to_string()),
+            (true, Some(body)) => {
+                if body["model"] == SLOW_MODEL {
+                    std::thread::sleep(SLOW_ANSWER);
+                }
+                ("200 OK", answer(&body).to_string())
+            }
             (false, _) => ("404 Not Found", String::new()),
             (true, None) => ("400 Bad Request", String::new()),
         };

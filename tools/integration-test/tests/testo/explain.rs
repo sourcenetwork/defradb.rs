@@ -128,6 +128,7 @@ mod execute {
     mod with_similarity;
     mod with_sum;
 }
+mod predict;
 mod simple {
     mod basic;
     mod with_index;

@@ -25,8 +25,8 @@ where
 }
 use query::subscription::{
     is_subscription_operation_with_limits, response_has_data, subscription_accepts_doc_id,
-    subscription_doc_ids_with_limits, subscription_to_scoped_query_with_limits,
-    validate_subscription_with_limits,
+    subscription_accepts_origin, subscription_doc_ids_with_limits,
+    subscription_to_scoped_query_with_limits, validate_subscription_with_limits,
 };
 use query::{parse_request_with_limits, ParsedOperation, QueryLimits};
 
@@ -59,7 +59,7 @@ fn escaped_conflict_surface(response: &QueryResponse) -> Option<&'static str> {
 ///
 /// Parses the query into an AST to avoid false positives from `encrypted_`
 /// appearing inside string literals (e.g. filter values).
-pub(crate) fn check_encrypted_fields(state: &AppState, query: &str) -> Result<(), HttpError> {
+pub(crate) fn check_encrypted_fields(state: &AppState, query: &str) -> crate::Result<()> {
     if state.p2p.is_some() {
         return Ok(());
     }
@@ -211,7 +211,7 @@ pub async fn graphql(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Json(mut request): Json<QueryRequest>,
-) -> Result<Json<QueryResponse>, HttpError> {
+) -> crate::Result<Json<QueryResponse>> {
     // Validate encrypted field queries require P2P
     check_encrypted_fields(&state, &request.query)?;
 
@@ -258,7 +258,7 @@ pub async fn graphql_get(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Query(params): Query<GraphqlQueryParams>,
-) -> Result<Json<QueryResponse>, HttpError> {
+) -> crate::Result<Json<QueryResponse>> {
     // Validate encrypted field queries require P2P
     check_encrypted_fields(&state, &params.query)?;
 
@@ -342,7 +342,7 @@ pub async fn graphql_transactional(
     identity: ExtractIdentity,
     headers: HeaderMap,
     Json(request): Json<TransactionalQueryRequest>,
-) -> Result<axum::response::Response, HttpError> {
+) -> crate::Result<axum::response::Response> {
     // Validate encrypted field queries require P2P
     check_encrypted_fields(&state, &request.query)?;
 
@@ -461,7 +461,9 @@ pub async fn graphql_transactional(
 ///
 /// Streams subscription results as Server-Sent Events, matching Go DefraDB's
 /// `/graphql` SSE behavior. Each update event triggers the subscription query
-/// to be re-executed against the current database state.
+/// to be re-executed against the current database state. A subscription sent
+/// with the `x-defradb-origin` header skips, before any query, the updates
+/// made by requests sent with the same tag (Go has no such header).
 ///
 /// SSE event format:
 /// - `event: next` + `data: {json}` for each result
@@ -471,7 +473,7 @@ async fn graphql_sse(
     state: AppState,
     identity: ExtractIdentity,
     request: TransactionalQueryRequest,
-) -> Result<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>, HttpError> {
+) -> crate::Result<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>> {
     let event_bus = state.event_bus.as_ref().ok_or_else(|| {
         HttpError::ServiceUnavailable("event bus is not available for subscriptions".to_string())
     })?;
@@ -481,6 +483,8 @@ async fn graphql_sse(
     let operation_name = request.operation_name;
     let variables = request.variables;
     let did = identity.did().cloned();
+    // Updates the subscriber's own tagged requests made are skipped.
+    let origin = identity.context().origin().map(str::to_owned);
     let acting_did = did.as_ref().map(|d| d.as_str().to_string());
     // Every per-event query presents the subscriber's bearer.
     let bearer = defra_core::RequestContext::default().with_bearer(
@@ -553,6 +557,9 @@ async fn graphql_sse(
                 break;
             }
             if let Some(update) = message.as_update() {
+                if !subscription_accepts_origin(origin.as_deref(), update.origin.as_deref()) {
+                    continue;
+                }
                 let event_doc_id = update.doc_id.clone();
 
                 if !subscription_accepts_doc_id(

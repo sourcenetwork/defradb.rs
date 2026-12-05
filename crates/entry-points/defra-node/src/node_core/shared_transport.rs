@@ -31,6 +31,7 @@ impl NodeCore<'_> {
                     .clone()
                     .with_shared_transport_sentinel(selection.clone()),
                 sdl,
+                schema::IfExists::Refuse,
             )
             .await?;
         if created.len() != 1 || created[0].collection_id != selection.child {

@@ -45,6 +45,28 @@ pub const TRANSPORT_UNAVAILABLE_PREFIX: &str = "transport became unavailable";
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Error {
+    #[error(transparent)]
+    Edge(#[from] edge::EdgeError),
+    #[error(transparent)]
+    Elapsed(#[from] crate::network::Elapsed),
+    #[error(transparent)]
+    EventReceive(#[from] crate::rt::mpsc::error::TryRecvError),
+    #[error(transparent)]
+    Oneshot(#[from] crate::rt::oneshot::error::RecvError),
+    #[cfg(feature = "kms")]
+    #[error("{0}")]
+    Kms(#[source] kms::Error),
+    #[error("{0}")]
+    GossipPayload(#[source] postcard::Error),
+    #[cfg(feature = "kms")]
+    #[error(transparent)]
+    Envelope(#[from] crate::pubsub_rpc::envelope::EnvelopeError),
+    #[error(transparent)]
+    Replicator(#[from] crate::replicator::ReplicatorError),
+    #[error("{0}")]
+    Json(#[source] serde_json::Error),
+    #[error(transparent)]
+    Core(defra_core::Error),
     /// Transport error during network communication.
     #[error("transport error: {0}")]
     Transport(String),
@@ -139,9 +161,9 @@ pub enum Error {
         limit: usize,
     },
 
-    /// GossipSub publish error.
-    #[error("gossipsub publish error: {0}")]
-    GossipSubPublish(String),
+    /// A topic publish failed.
+    #[error("topic publish error: {0}")]
+    TopicPublish(String),
 
     /// Invalid CID.
     #[error("invalid CID: {0}")]
@@ -355,10 +377,10 @@ impl Error {
     }
 
     /// Returns true if a publish found no peer subscribed to its topic, which
-    /// gossipsub refuses as `InsufficientPeers`. Go publishes such a message to
+    /// the transport refuses as `InsufficientPeers`. Go publishes such a message to
     /// no one, without an error.
     pub fn is_no_topic_peer(&self) -> bool {
-        matches!(self, Error::GossipSubPublish(message) if message == "InsufficientPeers")
+        matches!(self, Error::TopicPublish(message) if message == "InsufficientPeers")
     }
 
     /// Best-effort classifier for common disconnect / teardown reasons surfaced
@@ -450,6 +472,15 @@ pub fn blockstore_verify_to_p2p(e: blockstore::Error, cid: &cid::Cid) -> Error {
             }
         }
         other => Error::BlockstoreError(other.to_string()),
+    }
+}
+
+impl From<defra_core::Error> for Error {
+    fn from(error: defra_core::Error) -> Self {
+        match error {
+            defra_core::Error::Cbor(error) => error.into(),
+            error => Self::Core(error),
+        }
     }
 }
 
@@ -588,8 +619,8 @@ mod tests {
 
     #[test]
     fn no_topic_peer_is_only_gossipsubs_insufficient_peers() {
-        assert!(Error::GossipSubPublish("InsufficientPeers".into()).is_no_topic_peer());
-        assert!(!Error::GossipSubPublish("MessageTooLarge".into()).is_no_topic_peer());
+        assert!(Error::TopicPublish("InsufficientPeers".into()).is_no_topic_peer());
+        assert!(!Error::TopicPublish("MessageTooLarge".into()).is_no_topic_peer());
         assert!(!Error::Transport("InsufficientPeers".into()).is_no_topic_peer());
         assert!(!Error::ChannelSend.is_no_topic_peer());
     }

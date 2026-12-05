@@ -26,6 +26,10 @@ pub struct Request {
     /// The transaction to run it in, by the order it began.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub txn: Option<usize>,
+    /// The client origin tag the request carries (the `x-defradb-origin`
+    /// header over HTTP). Go has no such tag and ignores the header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -81,7 +85,7 @@ impl Op for Request {
         &self.expected_extensions
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.check_arguments(state)?;
         let node = state.node_on(self.common.node())?;
         let response = state.block_on(
@@ -115,7 +119,7 @@ impl Request {
     /// value or as its shortest decimal (Go's and defradb.rs's Float32
     /// rendering). That is the most a JSON answer can show of Go's
     /// `[]float32` assignability check.
-    fn typed(&self, envelope: Value) -> Result<Value, Failure> {
+    fn typed(&self, envelope: Value) -> crate::Result<Value> {
         let Some(types) = self.result_types.as_ref().and_then(Value::as_object) else {
             return Ok(envelope);
         };
@@ -143,22 +147,34 @@ impl Request {
     /// The scope the request runs in: a mutation signs with the acting
     /// identity's key where Go would sign with it ([`State::scope_on`]).
     fn scope(&self, state: &State, identity: Option<u64>) -> crate::node_scope::NodeScope {
-        match self.request.as_str().trim_start().starts_with("mutation") {
-            true => state.scope_on(self.common.node(), self.txn, identity, None),
-            false => state.scope_as(self.txn, identity),
-        }
+        let query = self.request.as_str();
+        let mutation = self
+            .operation_name
+            .as_deref()
+            .and_then(|name| query::selected_operation_is_mutation(query, Some(name)))
+            .unwrap_or_else(|| query.trim_start().starts_with("mutation"));
+        let scope = if mutation {
+            state.scope_on(self.common.node(), self.txn, identity, None)
+        } else {
+            state.scope_as(self.txn, identity)
+        };
+        scope.with_origin(self.origin.clone())
     }
 
     fn query_request(&self) -> QueryRequest {
         let request = QueryRequest::new(self.request.as_str());
-        match &self.variables {
+        let request = match &self.variables {
             Some(variables) => request.with_variables(variables.clone()),
+            None => request,
+        };
+        match &self.operation_name {
+            Some(operation_name) => request.with_operation_name(operation_name),
             None => request,
         }
     }
 
     /// Fails on the arguments no client supports yet.
-    fn check_arguments(&self, state: &State) -> Result<Option<u64>, Failure> {
+    fn check_arguments(&self, state: &State) -> crate::Result<Option<u64>> {
         let identity = self.common.acting_identity(Self::name(), state)?;
         if self.expected_error_code.is_some() && state.node(self.common.node())?.is_go() {
             return Err(Failure::unsupported(format!(
@@ -172,10 +188,7 @@ impl Request {
                 Self::name()
             )));
         }
-        let unsupported = [
-            ("nonFiniteFloats", self.non_finite_floats.is_some()),
-            ("operationName", self.operation_name.is_some()),
-        ];
+        let unsupported = [("nonFiniteFloats", self.non_finite_floats.is_some())];
         match unsupported.iter().find(|(_, set)| *set) {
             Some((name, _)) => Err(Failure::unsupported(format!(
                 "{} argument {name}",
@@ -276,10 +289,15 @@ impl HttpRun for Request {
             let identity = action.check_arguments(state)?;
             let request = action.request.as_str().to_owned();
             let variables = action.variables.clone();
+            let operation_name = action.operation_name.clone();
             let txn = state.txn_id(action.txn);
+            let origin = action.origin.clone();
             state
                 .http_as(action.common.node(), identity, |client| async move {
-                    client.graphql(&request, variables, txn).await
+                    client
+                        .with_origin(origin)
+                        .graphql(&request, variables, operation_name, txn)
+                        .await
                 })?
                 .map(|response| {
                     envelope(
@@ -308,8 +326,17 @@ impl CliRun for Request {
     fn execute_cli(&self, state: &mut State) {
         crate::scenario::execute_with(self, state, |action, state| {
             let identity = action.check_arguments(state)?;
+            if action.origin.is_some() {
+                return Err(Failure::unsupported(format!(
+                    "{} argument origin over the CLI",
+                    Self::name()
+                )));
+            }
             let variables = action.variables.as_ref().map(Value::to_string);
             let mut args = vec!["query", action.request.as_str()];
+            if let Some(operation_name) = &action.operation_name {
+                args.extend(["--operation", operation_name.as_str()]);
+            }
             if let Some(variables) = &variables {
                 args.extend(["--variables", variables.as_str()]);
             }
@@ -318,13 +345,11 @@ impl CliRun for Request {
             if action.expected_exit_code.is_some() {
                 return state
                     .defra_client_status_as(action.common.node(), action.txn, identity, &args)
-                    .map_err(Failure::cli)
                     .and_then(|response| action.typed(action.printed(response)));
             }
             state
                 .defra_query_as(action.common.node(), action.txn, identity, &args)
                 .map(|response| action.printed(response))
-                .map_err(Failure::operation)
                 .and_then(|envelope| action.typed(envelope))
         });
     }

@@ -195,6 +195,7 @@ impl DefraKms {
             LocalRelease::Allow => Some(Ok(stored.key)),
             LocalRelease::Deny => Some(Err(Error::AccessDenied {
                 reason: "policy denied".into(),
+                source: None,
             })),
             // We hold the block but not its ownership yet (e.g. a
             // replication fetch before merge). Defer to the owner.

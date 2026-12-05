@@ -49,6 +49,7 @@ UNIT_NAMES = (
     "bearer::request::tests::a_request_delegation_lasts_no_longer_than_vera_rs_keeps_a_request_open",
     "bearer::request::tests::a_request_delegation_outside_its_window_names_the_window_and_the_provider_time",
     "bearer::request::tests::vera_rs_takes_the_token_as_its_own_builder_makes_it",
+    "client::tests::http_status_retains_its_typed_cause_and_is_retryable",
     "client::tests::injected_transport_keeps_the_submission_and_receipt_checks",
     "client::tests::rpc_binds_response_and_requires_a_result",
     "client::tests::rpc_enforces_declared_and_streamed_byte_limits",
@@ -104,7 +105,14 @@ UNIT_NAMES = (
     "provider::exact_relationship::tests::an_absent_owner_refuses_as_a_registered_document_does",
     "provider::exact_relationship::tests::an_observation_overtaken_at_every_ask_ends_in_the_refusal",
     "provider::exact_relationship::tests::an_overtaken_observation_is_asked_again_at_one_root",
+    "provider::exact_relationship::tests::busy_rpc_error_inside_exact_relationship_retries_and_maps_to_unavailable",
+    "provider::exact_relationship::tests::lagging_proof_retries_immediately_without_evicting_fresher_cache",
+    "provider::exact_relationship::tests::light_block_term_decodes_term_and_guards_term_switch_cache_invalidation",
     "provider::exact_relationship::tests::only_a_verified_record_of_the_grant_answers",
+    "provider::exact_relationship::tests::parse_policy_clamps_height_only_when_roots_match",
+    "provider::exact_relationship::tests::real_light_client_reconciles_synchronously_and_maps_overtaken_errors",
+    "provider::exact_relationship::tests::stale_cached_policy_root_evicts_and_succeeds_on_next_attempt",
+    "provider::exact_relationship::tests::unauthorized_target_returns_denied_despite_concurrent_object_error",
     "provider::genesis::tests::a_genesis_identity_is_taken_only_from_a_proven_first_block",
     "provider::owed_request::tests::a_recorded_hash_names_the_request_and_bytes_alone_do_not",
     "provider::owed_request::tests::without_a_hash_the_bytes_name_the_request",
@@ -114,7 +122,11 @@ UNIT_NAMES = (
     "provider::recovery_tests::an_uncovered_journal_recovers_through_the_outbox_under_the_same_worker",
     "provider::registration_list::tests::a_list_beyond_what_vera_rs_applies_at_once_is_not_built",
     "provider::registration_list::tests::a_list_carries_each_registration_in_order_under_one_token",
-    "provider::registration_list::tests::a_policy_identifier_that_names_no_policy_is_a_query_error_as_alone",
+    "provider::registration_list::tests::a_malformed_policy_identifier_reports_the_typed_policy_id_error",
+    "provider::term_read::tests::a_failed_read_and_a_refused_admission_are_returned_as_they_are",
+    "provider::term_read::tests::a_read_a_term_overtook_is_asked_again_at_the_checked_term",
+    "provider::term_read::tests::a_read_no_term_overtook_is_answered_once",
+    "provider::term_read::tests::a_read_overtaken_at_every_ask_ends_in_the_refusal",
     "provider::terms::tests::a_check_that_failed_closed_says_why_even_with_nothing_replayed",
     "provider::terms::tests::a_lost_policy_creation_is_named_with_its_creator",
     "provider::terms::tests::the_event_keeps_what_is_owed_again_and_the_cut_of_its_term",
@@ -124,6 +136,7 @@ UNIT_NAMES = (
     "provider::tests::a_request_token_under_either_issuer_spelling_is_passed_through",
     "provider::tests::resolve_registered_or_passthrough_bearer_token_builds_local_secp256k1_token",
     "provider::tests::resolve_registered_or_passthrough_bearer_token_uses_request_token_for_remote_identity",
+    "provider::tests::root_bound_cache_survives_empty_blocks_and_invalidates_on_root_or_height_regression",
     "provider::tests::trusted_consensus_key_is_required_before_connecting",
     "provider::transport_tests::a_node_that_serves_no_header_fails_as_an_unreachable_url_does",
     "provider::transport_tests::an_invalid_trusted_key_is_refused_before_a_transport_is_used",
@@ -141,6 +154,7 @@ UNIT_NAMES = (
     "provider::verified::tests::busy_retries_of_two_readers_are_spread",
     "provider::verified::tests::busy_retries_stay_within_patience",
     "provider::verified::tests::late_and_overtaken_answers_are_counted_apart",
+    "provider::verified::tests::reconcile_overtaken_root_uses_head_when_already_caught_up_and_handles_terms",
     "provider_commands::request_bearer_tests::a_remote_identity_acts_with_the_token_its_request_carries",
     "provider_commands::request_bearer_tests::the_node_holds_a_registered_local_key_and_not_a_request_token",
     "receipt_wait::tests::a_header_verified_while_the_request_is_sent_still_ends_the_wait",
@@ -257,19 +271,20 @@ def sdk_versions(text):
 
 def revision(root):
     """Return the pinned Vera harness revision after checking the SDK and node crate declarations."""
-    pins, versions = [], []
+    pins, versions = set(), []
     for name in SDK_MANIFESTS:
         text = (root / name).read_text()
-        pins += git_pins(text)
+        pins.update(git_pins(text))
         versions += sdk_versions(text)
     if len(versions) != 6 or len(set(versions)) != 1:
         raise Guard("published native SDK declarations disagree or are missing")
     if len(pins) != 1:
         raise Guard("native harness revision is missing or ambiguous")
+    pin = next(iter(pins))
     for name in NODE_MANIFESTS:
-        if set(git_pins((root / name).read_text())) != {pins[0]}:
+        if set(git_pins((root / name).read_text())) != {pin}:
             raise Guard("node crates and the native harness pin different Vera revisions")
-    return pins[0]
+    return pin
 
 
 def runtime_revision(value):

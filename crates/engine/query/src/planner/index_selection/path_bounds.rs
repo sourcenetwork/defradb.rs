@@ -30,10 +30,12 @@ pub(super) fn path_high_end(path: &JsonPath, descending: bool, markers: bool) ->
     }
 }
 
+type PathMaxBound = fn(NormalValue) -> Bound;
+
 /// The top end of `path`. Without `markers` it stops before the empty-array
 /// markers, which only element paths hold, so a scan that cannot match them
 /// never reads them.
-fn path_top(path: &JsonPath, markers: bool, past_max: fn(NormalValue) -> Bound) -> Bound {
+fn path_top(path: &JsonPath, markers: bool, past_max: PathMaxBound) -> Bound {
     if markers || path.0.last() != Some(&JsonPathPart::Index) {
         past_max(at_path(path, JsonScalarValue::PathMax))
     } else {

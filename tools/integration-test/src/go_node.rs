@@ -42,6 +42,8 @@ pub struct GoOptions {
     pub node_key: Option<NodeKey>,
     pub signing: bool,
     pub se_key: Option<[u8; 32]>,
+    /// The private directory used by the action-listing fixture.
+    pub action_gate_dir: Option<PathBuf>,
 }
 
 /// A node identity's private key as Go's keyring stores it under
@@ -75,10 +77,10 @@ impl Drop for Process {
 
 impl GoNode {
     /// Start `binary` as `options` say and wait for its HTTP API.
-    pub fn start(binary: &Path, options: &GoOptions) -> Result<Self, GoNodeError> {
-        let root = tempfile::tempdir()?;
+    pub fn start(binary: &Path, options: &GoOptions) -> crate::Result<Self> {
+        let root = tempfile::tempdir().map_err(GoNodeError::Setup)?;
         let log_path = root.path().join("node.log");
-        let log = File::create(&log_path)?;
+        let log = File::create(&log_path).map_err(GoNodeError::Setup)?;
         let data = match &options.dir {
             Some(dir) => dir.clone(),
             None => root.path().join("data"),
@@ -92,6 +94,9 @@ impl GoNode {
             None => vec!["--no-p2p".to_owned()],
         };
         let mut command = Command::new(binary);
+        if let Some(dir) = &options.action_gate_dir {
+            command.env("DEFRA_TEST_ACTION_GATE", dir);
+        }
         command.arg("--rootdir").arg(&data).args([
             "--no-log-color",
             "start",
@@ -140,14 +145,16 @@ impl GoNode {
         let mut process = Process(
             command
                 .stdin(Stdio::null())
-                .stdout(log.try_clone()?)
+                .stdout(log.try_clone().map_err(GoNodeError::Setup)?)
                 .stderr(log)
-                .spawn()?,
+                .spawn()
+                .map_err(GoNodeError::Setup)?,
         );
 
         let deadline = Instant::now() + READY_TIMEOUT;
         loop {
-            let text = String::from_utf8_lossy(&std::fs::read(&log_path)?).into_owned();
+            let log = std::fs::read(&log_path).map_err(GoNodeError::Setup)?;
+            let text = String::from_utf8_lossy(&log).into_owned();
             if let Some(api_url) = ready_url(&text) {
                 return Ok(Self {
                     _process: process,
@@ -155,11 +162,11 @@ impl GoNode {
                     _root: root,
                 });
             }
-            if let Some(status) = process.0.try_wait()? {
-                return Err(GoNodeError::Exited { status, log: text });
+            if let Some(status) = process.0.try_wait().map_err(GoNodeError::Setup)? {
+                return Err(GoNodeError::Exited { status, log: text }.into());
             }
             if Instant::now() >= deadline {
-                return Err(GoNodeError::NotReady { log: text });
+                return Err(GoNodeError::NotReady { log: text }.into());
             }
             std::thread::sleep(Duration::from_millis(20));
         }

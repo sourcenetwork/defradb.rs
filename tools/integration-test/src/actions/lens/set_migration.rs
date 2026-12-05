@@ -38,7 +38,7 @@ impl Op for ConfigureMigration {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         let (node, scope) = (
             state.node_on(self.common.node())?,
@@ -102,7 +102,7 @@ impl CliRun for ConfigureMigration {
                 &lens,
             ];
             let printed = state
-                .defra_client_as(action.common.node(), action.txn, identity, &args)
+                .defra_client_as_harness(action.common.node(), action.txn, identity, &args)
                 .map_err(Failure::operation)?;
             Ok(json!({ "lensID": printed["lensId"] }))
         });

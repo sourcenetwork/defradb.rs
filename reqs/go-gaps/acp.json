@@ -238,12 +238,14 @@
   },
   {
     "id": "go.acp.dac.commits.version-and-grants",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/vera/p2p_acp.rs::rust_vera_p2p_acp"
+      "tools/integration-test/tests/testo/acp/dac/commits/version_subselect.rs::acp_query_version_sub_select_on_private_doc_with_owner_identity_can_see_commits",
+      "tools/integration-test/tests/testo/acp/dac/commits/version_subselect.rs::acp_query_version_sub_select_on_private_doc_with_wrong_identity_can_not_see_commits",
+      "tools/integration-test/tests/testo/acp/dac/commits/with_relationship.rs::acp_query_commits_on_private_doc_with_reader_relationship_can_see_commits"
     ],
-    "evidence": "vera/p2p_acp.rs:105 _commits(docID:) empty for an ungranted identity; :120 after a reader grant the identity's _commits equal the owner's",
-    "note": "The _version sub-select is not tested under ACP (no test pairs _version with an identity). Grant coverage runs on vera.rs, not Local DAC."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.acp.dac.branchable.commits",
@@ -265,12 +267,14 @@
   },
   {
     "id": "go.acp.dac.branchable.p2p",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/encryption/acp.rs::rust_encrypted_branchable_collection_grant_merges_on_peer"
+      "tools/integration-test/tests/testo/acp/dac/branchable/peer.rs::acp_p2_p_branchable_collection_not_synced_without_node_collection_access_local_acp",
+      "tools/integration-test/tests/testo/acp/dac/branchable/peer.rs::acp_p2_p_branchable_collection_shared_reader_can_read_on_peer_local_acp",
+      "tools/integration-test/tests/testo/acp/dac/branchable/peer.rs::acp_p2_p_branchable_collection_synced_with_node_collection_access_local_acp"
     ],
-    "evidence": "encryption/acp.rs:262-273 once node1's identity holds `reader` on the collection object, the encrypted branchable doc merges on node1",
-    "note": "Not asserted: no sync before the grant, the owner reading every commit on the peer, strangers seeing nothing, and a stranger granted collection read on all nodes reading the DAG."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.acp.dac.relationship.missing-args",
@@ -380,33 +384,36 @@
     "id": "go.acp.dac.p2p.remote-dac",
     "verdict": "partial",
     "rust_tests": [
-      "tools/integration-test/tests/vera/iroh_dac.rs::create_private_docs_different_nodes",
-      "tools/integration-test/tests/vera/iroh_dac.rs::update_private_docs_different_nodes",
-      "tools/integration-test/tests/vera/iroh_dac.rs::delete_private_docs_different_nodes",
-      "tools/integration-test/tests/vera/p2p_acp.rs::rust_vera_p2p_acp"
+      "tools/integration-test/tests/testo/acp/dac/p2p/add.rs::acp_p2_p_add_private_document_and_sync_after_adding_relationship_remote_dac",
+      "tools/integration-test/tests/testo/acp/dac/p2p/add.rs::acp_p2_p_add_private_documents_on_different_nodes_remote_dac",
+      "tools/integration-test/tests/testo/acp/dac/p2p/delete.rs::acp_p2_p_delete_private_documents_on_different_nodes_remote_dac",
+      "tools/integration-test/tests/testo/acp/dac/p2p/update.rs::acp_p2_p_update_private_documents_on_different_nodes_remote_dac",
+      "tools/integration-test/tests/testo/acp/dac/p2p/replicator.rs::acp_p2_p_one_to_one_replicator_with_permissioned_collection_remote_dac",
+      "tools/integration-test/tests/testo/acp/dac/p2p/subscribe.rs::acp_p2_p_subscribe_add_get_single_with_permissioned_collection_remote_dac"
     ],
-    "evidence": "vera/p2p_acp.rs:99-105 the replicated doc is readable by the owner on both nodes and hidden from anonymous and an ungranted identity; vera/iroh_dac.rs update_private_docs_different_nodes: anonymous cannot see the replicated update; deletion replication is polled in delete_private_docs_different_nodes",
-    "note": "Not asserted: a subscribing node whose identity lacks access receiving nothing, then syncing after its node identity gets `reader`."
+    "evidence": "The six testo ports of the leaf's Go tests run on pinc nodes against a shared Vera. The two add ports and the subscribe port pass in-process (#3755); the replicator, update and delete ports fail on every Rust client (#3553).",
+    "note": "Pending #3553: replicated updates and deletes and replicator delivery under remote DAC are unverified until those ports pass."
   },
   {
     "id": "go.acp.dac.p2p.relationship-sync",
-    "verdict": "partial",
+    "verdict": "missing",
     "rust_tests": [
-      "tools/integration-test/tests/vera/p2p_acp.rs::rust_vera_p2p_acp",
-      "tools/integration-test/tests/vera/iroh_dac.rs::replicator_with_doc_actor_relationship"
+      "tools/integration-test/tests/testo/acp/dac/p2p/replicator_with_doc_actor_relationship.rs::acp_p2_p_replicator_with_permissioned_collection_add_doc_actor_relationship_remote_dac",
+      "tools/integration-test/tests/testo/acp/dac/p2p/subscribe_with_doc_actor_relationship.rs::acp_p2_p_subscribe_add_get_single_with_permissioned_collection_add_doc_actor_relationship_remote_dac",
+      "tools/integration-test/tests/testo/acp/dac/p2p/subscribe_grant_race.rs::acp_p2_p_subscribe_multi_block_doc_non_creator_reads_after_grants_land_remote_dac"
     ],
-    "evidence": "vera/p2p_acp.rs:120 after a grant on node0 the grantee reads the doc and its commits on both nodes; vera/iroh_dac.rs replicator_with_doc_actor_relationship: the grantee sees the doc on both nodes",
-    "note": "Not asserted: re-adding on the other node reporting existence (iroh_dac.rs replicator_with_doc_actor_relationship discards the result), deleting again reporting not found, and the multi-block non-creator case."
+    "evidence": "The three testo ports of the leaf's Go tests run on pinc nodes against a shared Vera and fail on every Rust client (#3553).",
+    "note": "Pending #3553. The Vera tests that covered this before (vera/p2p_acp.rs, vera/iroh_dac.rs) were deleted with libp2p and iroh in #3415 (#3411 tracks the harness ports)."
   },
   {
     "id": "go.acp.dac.p2p.local-dac",
     "verdict": "partial",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/acp/p2p_lifecycle.rs::acp_p2p_subscribe_add_get_single_with_permissioned_collection_test",
-      "tools/integration-test/tests/legacy/acp/p2p_lifecycle.rs::acp_p2p_one_to_one_replicator_with_permissioned_collection_test"
+      "tools/integration-test/tests/testo/acp/dac/p2p/replicator.rs::acp_p2_p_one_to_one_replicator_with_permissioned_collection_local_acp",
+      "tools/integration-test/tests/testo/acp/dac/p2p/subscribe.rs::acp_p2_p_subscribe_add_get_single_with_permissioned_collection_local_acp"
     ],
-    "evidence": "p2p_lifecycle.rs:180 ListP2PCollections shows the subscribed policy-linked collection; :227 the replicator delivers the protected doc to node1",
-    "note": "Not asserted: an update authored against a collection version that is no longer root or active syncing to a peer granted `reader`."
+    "evidence": "The replicator and subscribe testo ports run on pinc nodes and pass in-process (#3755).",
+    "note": "No testo port: acp/dac/p2p/subscribe_with_patched_collection_test.go::TestACP_P2PSubscribeUpdateAuthoredOnInactiveCollectionVersion_SyncsUpdate (an update authored against an inactive collection version syncing to a peer granted `reader`)."
   },
   {
     "id": "go.acp.dac.p2p.shared-block",
@@ -417,10 +424,13 @@
   },
   {
     "id": "go.acp.dac.p2p.non-creator-update",
-    "verdict": "missing",
-    "rust_tests": [],
-    "evidence": "",
-    "note": "Searched for a non-creator updater editing a replicated doc on the receiving node, and for 'corrupted index'. vera/iroh_dac/strict_updates.rs covers the owner editing through a relay, not a non-creator grantee, and has no indexed field."
+    "verdict": "covered",
+    "rust_tests": [
+      "tools/integration-test/tests/testo/acp/dac/p2p/update_by_non_creator_on_peer.rs::acp_p2_p_non_creator_updates_indexed_field_on_peer_node_succeeds",
+      "tools/integration-test/tests/testo/acp/dac/p2p/update_by_non_creator_on_peer.rs::acp_p2_p_non_creator_updates_non_indexed_field_on_peer_node_succeeds"
+    ],
+    "evidence": "Both testo ports of the leaf's Go tests (indexed and non-indexed field) run on pinc nodes and pass in-process (#3755); no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.acp.nac.lifecycle.start",
@@ -583,71 +593,91 @@
   },
   {
     "id": "go.acp.nac.gates.p2p-peers",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_peer_info_authorized",
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_peer_info_no_identity",
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_peer_info_wrong_identity",
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_peer_connect_authorized",
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_peer_connect_no_identity",
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_peer_connect_wrong_identity",
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_active_peers_authorized",
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_active_peers_no_identity",
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_active_peers_wrong_identity"
+      "tools/integration-test/tests/testo/acp/nac/disconnect_p2p_peer.rs::nac_gates_disconnect_p2_p_peer_authorized_identity_allow_access",
+      "tools/integration-test/tests/testo/acp/nac/disconnect_p2p_peer.rs::nac_gates_disconnect_p2_p_peer_no_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/disconnect_p2p_peer.rs::nac_gates_disconnect_p2_p_peer_wrong_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/get_p2p_active_peers.rs::nac_gates_get_active_peers_authorized_identity_allow_access",
+      "tools/integration-test/tests/testo/acp/nac/get_p2p_active_peers.rs::nac_gates_get_active_peers_no_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/get_p2p_active_peers.rs::nac_gates_get_active_peers_wrong_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/get_p2p_peer_info.rs::nac_gates_get_p2_p_peer_info_authorized_identity_allow_access",
+      "tools/integration-test/tests/testo/acp/nac/get_p2p_peer_info.rs::nac_gates_get_p2_p_peer_info_no_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/get_p2p_peer_info.rs::nac_gates_get_p2_p_peer_info_wrong_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/connect_p2p_peer.rs::nac_gates_connect_p2_p_peer_authorized_identity_allow_access",
+      "tools/integration-test/tests/testo/acp/nac/connect_p2p_peer.rs::nac_gates_connect_p2_p_peer_no_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/connect_p2p_peer.rs::nac_gates_connect_p2_p_peer_wrong_identity_not_authorized_error"
     ],
-    "evidence": "p2p_iroh/acp/nac.rs:152,161-164,174-177 peer info allowed for the owner, denied without identity and with a wrong identity; the same three cases for connect and active peers",
-    "note": "Peer disconnect is untested. Rust tests assert only is_err for anonymous/outsider; the 'not authorized to perform operation. Permission: <perm>' text is never asserted. The HTTP NAC guard (crates/surfaces/http/src/nac_guard.rs:61,74) returns 'not authorized to perform operation' with no permission suffix."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.acp.nac.gates.p2p-replicators",
     "verdict": "partial",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_replicator_add_authorized",
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_replicator_add_no_identity",
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_replicator_add_wrong_identity",
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_replicator_delete_authorized",
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_replicator_delete_no_identity",
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_replicator_delete_wrong_identity",
-      "tools/integration-test/tests/legacy/nac/p2p_management.rs::nac_p2p_management_gate_test"
+      "tools/integration-test/tests/testo/acp/nac/list_p2p_replicator.rs::nac_gates_list_p2_p_replicator_authorized_identity_allow_access",
+      "tools/integration-test/tests/testo/acp/nac/list_p2p_replicator.rs::nac_gates_list_p2_p_replicator_no_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/list_p2p_replicator.rs::nac_gates_list_p2_p_replicator_wrong_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/delete_p2p_replicator.rs::nac_gates_delete_p2_p_replicator_authorized_identity_allow_access",
+      "tools/integration-test/tests/testo/acp/nac/delete_p2p_replicator.rs::nac_gates_delete_p2_p_replicator_no_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/delete_p2p_replicator.rs::nac_gates_delete_p2_p_replicator_wrong_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/add_p2p_replicator.rs::nac_gates_add_p2_p_replicator_authorized_identity_allow_access",
+      "tools/integration-test/tests/testo/acp/nac/add_p2p_replicator.rs::nac_gates_add_p2_p_replicator_no_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/add_p2p_replicator.rs::nac_gates_add_p2_p_replicator_wrong_identity_not_authorized_error"
     ],
-    "evidence": "p2p_iroh/acp/nac.rs replicator add/delete: is_ok for the owner, is_err without identity and with a wrong identity; p2p_management.rs:151-158 replicator list denied for anonymous/outsider",
-    "note": "The owner's replicator list only eprintlns on failure (p2p_management.rs:160-162), so the allow case is unasserted. Rust tests assert only is_err for anonymous/outsider; the 'not authorized to perform operation. Permission: <perm>' text is never asserted. The HTTP NAC guard (crates/surfaces/http/src/nac_guard.rs:61,74) returns 'not authorized to perform operation' with no permission suffix."
+    "evidence": "Every testo port of the leaf's Go tests runs on pinc nodes and passes in-process (#3755).",
+    "note": "The add-replicator wrong-identity port fails under the CLI client, whose HTTP server serves the route differently from Go (#2708)."
   },
   {
     "id": "go.acp.nac.gates.p2p-collections",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/nac/p2p_management.rs::nac_p2p_management_gate_test",
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_collection_add_authorized",
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_collection_add_no_identity",
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_collection_add_wrong_identity"
+      "tools/integration-test/tests/testo/acp/nac/list_p2p_collection.rs::nac_gates_list_p2_p_collection_authorized_identity_allow_access",
+      "tools/integration-test/tests/testo/acp/nac/list_p2p_collection.rs::nac_gates_list_p2_p_collection_no_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/list_p2p_collection.rs::nac_gates_list_p2_p_collection_wrong_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/add_p2p_collection.rs::nac_gates_add_p2_p_collection_authorized_identity_allow_access",
+      "tools/integration-test/tests/testo/acp/nac/add_p2p_collection.rs::nac_gates_add_p2_p_collection_no_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/add_p2p_collection.rs::nac_gates_add_p2_p_collection_wrong_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/delete_p2p_collection.rs::nac_gates_delete_p2_p_collection_authorized_identity_allow_access",
+      "tools/integration-test/tests/testo/acp/nac/delete_p2p_collection.rs::nac_gates_delete_p2_p_collection_no_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/delete_p2p_collection.rs::nac_gates_delete_p2_p_collection_wrong_identity_not_authorized_error"
     ],
-    "evidence": "p2p_management.rs:40-79 P2P collection add/list/delete denied for anonymous and outsider, allowed for the owner",
-    "note": "Rust tests assert only is_err for anonymous/outsider; the 'not authorized to perform operation. Permission: <perm>' text is never asserted. The HTTP NAC guard (crates/surfaces/http/src/nac_guard.rs:61,74) returns 'not authorized to perform operation' with no permission suffix."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.acp.nac.gates.p2p-documents",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/nac/p2p_management.rs::nac_p2p_management_gate_test",
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_document_add_authorized",
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_document_add_no_identity",
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_document_add_wrong_identity"
+      "tools/integration-test/tests/testo/acp/nac/add_p2p_document.rs::nac_gates_add_p2_p_document_authorized_identity_allow_access",
+      "tools/integration-test/tests/testo/acp/nac/add_p2p_document.rs::nac_gates_add_p2_p_document_no_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/add_p2p_document.rs::nac_gates_add_p2_p_document_wrong_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/list_p2p_document.rs::nac_gates_list_p2_p_document_authorized_identity_allow_access",
+      "tools/integration-test/tests/testo/acp/nac/list_p2p_document.rs::nac_gates_list_p2_p_document_no_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/list_p2p_document.rs::nac_gates_list_p2_p_document_wrong_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/delete_p2p_document.rs::nac_gates_delete_p2_p_document_authorized_identity_allow_access",
+      "tools/integration-test/tests/testo/acp/nac/delete_p2p_document.rs::nac_gates_delete_p2_p_document_no_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/delete_p2p_document.rs::nac_gates_delete_p2_p_document_wrong_identity_not_authorized_error"
     ],
-    "evidence": "p2p_management.rs:84-123 P2P document add/list/delete denied for anonymous and outsider, allowed for the owner",
-    "note": "Rust tests assert only is_err for anonymous/outsider; the 'not authorized to perform operation. Permission: <perm>' text is never asserted. The HTTP NAC guard (crates/surfaces/http/src/nac_guard.rs:61,74) returns 'not authorized to perform operation' with no permission suffix."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.acp.nac.gates.p2p-sync",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/nac/p2p_management.rs::nac_p2p_management_gate_test",
-      "tools/integration-test/tests/legacy/nac/operations.rs::nac_p2p_operations_gate_test",
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_sync_versions_no_identity",
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_sync_branchable_no_identity"
+      "tools/integration-test/tests/testo/acp/nac/sync_p2p_branchable_collection.rs::nac_gates_sync_p2_p_branchable_collection_authorized_identity_allow_access",
+      "tools/integration-test/tests/testo/acp/nac/sync_p2p_branchable_collection.rs::nac_gates_sync_p2_p_branchable_collection_no_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/sync_p2p_branchable_collection.rs::nac_gates_sync_p2_p_branchable_collection_wrong_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/sync_p2p_collection_versions.rs::nac_gates_sync_p2_p_collection_versions_authorized_identity_allow_access",
+      "tools/integration-test/tests/testo/acp/nac/sync_p2p_collection_versions.rs::nac_gates_sync_p2_p_collection_versions_no_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/sync_p2p_collection_versions.rs::nac_gates_sync_p2_p_collection_versions_wrong_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/sync_p2p_documents.rs::nac_gates_sync_p2_p_documents_authorized_identity_allow_access",
+      "tools/integration-test/tests/testo/acp/nac/sync_p2p_documents.rs::nac_gates_sync_p2_p_documents_no_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/sync_p2p_documents.rs::nac_gates_sync_p2_p_documents_wrong_identity_not_authorized_error"
     ],
-    "evidence": "p2p_management.rs:129-136 document sync denied for anonymous/outsider; operations.rs:269-300 sync collection versions and sync branchable denied for anonymous/outsider",
-    "note": "The owner's sync calls only have to avoid errors containing unauthorized/forbidden/nac (p2p_management.rs:138-145, operations.rs:279-308), so success is not asserted. Rust tests assert only is_err for anonymous/outsider; the 'not authorized to perform operation. Permission: <perm>' text is never asserted. The HTTP NAC guard (crates/surfaces/http/src/nac_guard.rs:61,74) returns 'not authorized to perform operation' with no permission suffix."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.acp.nac.dac.nac-on",
@@ -736,11 +766,23 @@
     "id": "go.acp.nac.admin.p2p",
     "verdict": "partial",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_admin_peer_info",
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_admin_replicator_add",
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_peer_info_wrong_identity"
+      "tools/integration-test/tests/testo/acp/nac/relation_admin/add_p2p_document.rs::nac_admin_relation_can_add_p2_p_document",
+      "tools/integration-test/tests/testo/acp/nac/relation_admin/list_p2p_replicator.rs::nac_admin_relation_can_list_p2_p_replicator",
+      "tools/integration-test/tests/testo/acp/nac/relation_admin/sync_p2p_branchable_collection.rs::nac_admin_relation_can_sync_p2_p_branchable_collection",
+      "tools/integration-test/tests/testo/acp/nac/relation_admin/delete_p2p_replicator.rs::nac_admin_relation_can_delete_p2_p_replicator",
+      "tools/integration-test/tests/testo/acp/nac/relation_admin/add_p2p_replicator.rs::nac_admin_relation_can_add_p2_p_replicator",
+      "tools/integration-test/tests/testo/acp/nac/relation_admin/sync_p2p_collection_versions.rs::nac_admin_relation_can_sync_p2_p_collection_versions",
+      "tools/integration-test/tests/testo/acp/nac/relation_admin/list_p2p_document.rs::nac_admin_relation_can_list_p2_p_document",
+      "tools/integration-test/tests/testo/acp/nac/relation_admin/get_p2p_active_peers.rs::nac_admin_relation_can_get_active_peers",
+      "tools/integration-test/tests/testo/acp/nac/relation_admin/list_p2p_collection.rs::nac_admin_relation_can_list_p2_p_collection",
+      "tools/integration-test/tests/testo/acp/nac/relation_admin/add_p2p_collection.rs::nac_admin_relation_can_add_p2_p_collection",
+      "tools/integration-test/tests/testo/acp/nac/relation_admin/get_p2p_peer_info.rs::nac_admin_relation_can_get_p2_p_peer_info",
+      "tools/integration-test/tests/testo/acp/nac/relation_admin/sync_p2p_documents.rs::nac_admin_relation_can_sync_p2_p_documents",
+      "tools/integration-test/tests/testo/acp/nac/relation_admin/connect_p2p_peer.rs::nac_admin_relation_can_connect_p2_p_peer",
+      "tools/integration-test/tests/testo/acp/nac/relation_admin/delete_p2p_collection.rs::nac_admin_relation_can_delete_p2_p_collection",
+      "tools/integration-test/tests/testo/acp/nac/relation_admin/delete_p2p_document.rs::nac_admin_relation_can_delete_p2_p_document"
     ],
-    "evidence": "p2p_iroh/acp/nac.rs nac_admin_* tests: each P2P operation succeeds for the startup identity; nac_peer_info_wrong_identity: an ungranted identity is denied",
-    "note": "The 'AdminRelation' ports run as the startup owner (setup_nac_node, p2p_iroh/acp/nac.rs:37-40); no test grants `admin` to another identity and checks P2P access before and after."
+    "evidence": "Every testo port of the leaf's Go tests runs on pinc nodes and passes in-process (#3755).",
+    "note": "The add-replicator port fails under the CLI client: NAC on the HTTP routes checks a different permission first than Go (#2709)."
   }
 ]

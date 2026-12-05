@@ -23,7 +23,10 @@ use crate::txn::{DbTxn, LentTxn};
 use crate::write::doc::DbDocMutator;
 
 /// One request's view of an explicit transaction.
-pub struct DbTransactionContext<S: Store + 'static> {
+pub struct DbTransactionContext<S>
+where
+    S: Store + 'static,
+{
     db: Arc<DB<S>>,
     id: String,
     readonly: bool,
@@ -32,7 +35,10 @@ pub struct DbTransactionContext<S: Store + 'static> {
     broadcaster: Option<Arc<dyn TxnBroadcaster>>,
 }
 
-impl<S: Store + 'static> DbTransactionContext<S> {
+impl<S> DbTransactionContext<S>
+where
+    S: Store + 'static,
+{
     pub(crate) fn new(
         db: Arc<DB<S>>,
         id: String,
@@ -54,7 +60,10 @@ impl<S: Store + 'static> DbTransactionContext<S> {
     }
 }
 
-impl<S: Store + 'static> TransactionContext for DbTransactionContext<S> {
+impl<S> TransactionContext for DbTransactionContext<S>
+where
+    S: Store + 'static,
+{
     fn id(&self) -> &str {
         &self.id
     }
