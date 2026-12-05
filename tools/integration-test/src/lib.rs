@@ -98,7 +98,6 @@ pub use defra_harness::NodeKind;
 pub use defra_harness::TestCluster;
 pub use defra_harness::TestClusterBuilder;
 
-// Re-export modules moved to backbone
 pub use defra_harness::sse;
 
 pub use defra_harness::p2p_helpers::extract_doc_id;

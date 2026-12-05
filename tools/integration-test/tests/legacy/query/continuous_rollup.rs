@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use integration_test::{open_events_sse, poll_until, TestCluster};
+use integration_test::{open_events_sse, TestCluster};
 use serde_json::Value;
 
 const SCHEMA: &str = r#"
@@ -34,7 +34,6 @@ type Cpu3Rollup {
 "#;
 
 const EVENT_TIMEOUT: Duration = Duration::from_secs(10);
-const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, Copy)]
 struct RollupSpec {
@@ -296,7 +295,9 @@ async fn continuous_rollup_test(cluster: TestCluster) {
         .expect("create raw metric");
     let source_doc_id = extract_doc_id(&create, "add_CpuRaw");
 
-    let (handle, events) = open_events_sse(api_url, "update").await;
+    let (handle, events) = open_events_sse(api_url, "update")
+        .await
+        .expect("open SSE subscription");
 
     let updates = [(20, 20), (70, 30), (80, 40)];
     for (event_count, (ts, value)) in updates.into_iter().enumerate() {
@@ -313,16 +314,12 @@ async fn continuous_rollup_test(cluster: TestCluster) {
         .expect("update raw metric");
 
         let expected_events = event_count + 1;
-        poll_until(
-            || {
-                count_update_events_for_doc(&events.lock().expect("events lock"), &source_doc_id)
-                    >= expected_events
-            },
-            EVENT_TIMEOUT,
-            POLL_INTERVAL,
-            "raw metric update event should arrive",
-        )
-        .await;
+        events
+            .wait_until(EVENT_TIMEOUT, |events| {
+                count_update_events_for_doc(events, &source_doc_id) >= expected_events
+            })
+            .await
+            .expect("raw metric update event should arrive");
 
         recompute_rollups(&node, &source_doc_id, &specs);
     }
