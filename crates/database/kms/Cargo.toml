@@ -55,7 +55,6 @@ thiserror.workspace = true
 tracing.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_bytes = "0.11"
-base64 = "0.23"
 zeroize = "1.8"
 hex.workspace = true
 uuid = { workspace = true }

@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+use crypto::encryption::hybrid_ecies::RequestKey;
 use defra_core::thread_bounds::MaybeBoxFuture;
 use futures::stream::{FuturesUnordered, StreamExt};
 use identity::Did;
@@ -40,7 +41,7 @@ pub(crate) struct RemoteKeys {
     /// Node identity sent on cross-peer requests and authenticated by peers.
     pub(crate) node_identity: Did,
     /// Test-only deterministic ephemeral. `None` in prod: fresh per request.
-    pub(crate) test_ephemeral: Arc<AtomOption<x25519_dalek::StaticSecret>>,
+    pub(crate) test_ephemeral: Arc<AtomOption<Arc<RequestKey>>>,
     /// Edge listener for keys this request made usable.
     pub(crate) arrivals: Arc<AtomOption<Arc<dyn crate::service::KeyArrivalListener>>>,
 }
@@ -116,11 +117,13 @@ async fn next_reply(
 }
 
 impl RemoteKeys {
-    fn ephemeral(&self) -> Result<x25519_dalek::StaticSecret> {
-        match self.test_ephemeral.load() {
-            Some(secret) => Ok((*secret).clone()),
-            None => crypto::generate_x25519().map_err(|error| Error::Crypto(error.to_string())),
+    fn ephemeral(&self) -> Result<Arc<RequestKey>> {
+        if let Some(secret) = self.test_ephemeral.load() {
+            return Ok(Arc::clone(&secret));
         }
+        let classical =
+            crypto::generate_x25519().map_err(|error| Error::Crypto(error.to_string()))?;
+        Ok(Arc::new(RequestKey::generate(classical)))
     }
 
     /// One wire request for every key of the batch; answers in their order.
@@ -134,11 +137,10 @@ impl RemoteKeys {
         // responders still consume this legacy wire field, while Rust
         // responders bind it to the authenticated transport peer.
         let eph = self.ephemeral()?;
-        let our_eph_pub = x25519_dalek::PublicKey::from(&eph).as_bytes().to_vec();
         let req = FetchEncryptionKeyRequest {
             identity: self.node_identity.to_string().into_bytes(),
             links: keys.iter().map(|key| key.cid.to_bytes()).collect(),
-            ephemeral_public_key: our_eph_pub.clone(),
+            ephemeral_public_key: eph.public_key(),
             explicit_replay_capability: capability.map(str::to_owned),
         };
         let payload =
@@ -168,6 +170,7 @@ impl RemoteKeys {
         let mut answers: Vec<Option<Result<RemoteDek>>> = vec![None; keys.len()];
         let mut remaining = keys.len();
         let mut denied = None;
+        let mut hybrid_required = None;
         let mut unavailable = None;
         while remaining > 0 {
             let Some((item, stream)) = replies.next().await else {
@@ -180,6 +183,10 @@ impl RemoteKeys {
             replies.push(next_reply(stream));
             let (reply, responder_peer_id) = match transport_result {
                 Ok(reply) => reply,
+                Err(error @ Error::HybridKeyRequired) => {
+                    hybrid_required = Some(error);
+                    continue;
+                }
                 Err(error @ Error::AccessDenied { .. }) => {
                     denied = Some(error);
                     continue;
@@ -205,9 +212,6 @@ impl RemoteKeys {
                 unavailable = Some(error);
                 continue;
             }
-            // AAD binds OUR (requester) ephemeral pubkey and the RESPONDER's
-            // peer id, matching the serve side.
-            let aad = crate::ecies_envelope::make_associated_data(&our_eph_pub, &responder_peer_id);
             let mut arrived = ArrivedKeys {
                 listener: &self.arrivals,
                 cids: Vec::new(),
@@ -226,7 +230,13 @@ impl RemoteKeys {
                     continue;
                 }
                 match self
-                    .accept(cid, &eph, block_env, &reply.ephemeral_public_key, &aad)
+                    .accept(
+                        cid,
+                        &eph,
+                        block_env,
+                        &reply.ephemeral_public_key,
+                        &responder_peer_id,
+                    )
                     .await
                 {
                     Ok(key) => {
@@ -238,7 +248,10 @@ impl RemoteKeys {
                 }
             }
         }
-        let missing = unavailable.or(denied).unwrap_or(Error::KeyUnavailable);
+        let missing = hybrid_required
+            .or(unavailable)
+            .or(denied)
+            .unwrap_or(Error::KeyUnavailable);
         Ok(answers
             .into_iter()
             .map(|answer| answer.unwrap_or_else(|| Err(missing.clone())))
@@ -249,17 +262,18 @@ impl RemoteKeys {
     async fn accept(
         &self,
         cid: EncryptionCid,
-        eph: &x25519_dalek::StaticSecret,
+        eph: &RequestKey,
         block_env: &[u8],
         responder_eph: &[u8],
-        aad: &[u8],
+        responder_peer_id: &str,
     ) -> Result<[u8; 32]> {
-        let block_bytes =
-            crate::ecies_envelope::unwrap_with_private(block_env, eph, responder_eph, aad)
-                .map_err(|error| {
-                    tracing::warn!(error = %error, cid = %cid, "ECIES unwrap failed on KMS reply");
-                    Error::Crypto(format!("unwrap encryption block {cid}: {error}"))
-                })?;
+        let context = crate::ecies_envelope::hybrid_context(&cid, responder_peer_id);
+        let block_bytes = eph
+            .open(block_env, responder_eph, &context)
+            .map_err(|error| {
+                tracing::warn!(error = %error, cid = %cid, "ECIES unwrap failed on KMS reply");
+                Error::Crypto(format!("unwrap encryption block {cid}: {error}"))
+            })?;
         let key = verified_key(&cid, &block_bytes).inspect_err(|error| {
             tracing::warn!(
                 error = %error,
