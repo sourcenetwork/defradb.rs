@@ -51,6 +51,12 @@ ignore = [
     # releases; the remaining timing side-channel exposure is tracked in #2261.
     { id = "RUSTSEC-2026-0387", reason = "Unpatched crypto-bigint 0.5 dependency through elliptic-curve 0.13; upstream migration tracked in #2261" },
 
+    # rsa 0.10.0-rc.19 is pulled only by yubikey 0.9.0-rc.0. The backend
+    # uses PIV P-256 generation and signing; it exposes no RSA private-key
+    # operation, so the Marvin timing channel is unreachable. Remove when the
+    # YubiKey SDK moves to a patched RSA release.
+    { id = "RUSTSEC-2023-0071", reason = "yubikey 0.9.0-rc.0 pulls rsa 0.10.0-rc.19; only P-256 PIV operations are used" },
+
     # h2 0.3 and rustls-webpki 0.101 — pulled by reqwest 0.11 inside
     # tendermint-rpc 0.40.4 (vera's Cosmos client), already the latest
     # release. Reached only over TLS to the configured Cosmos RPC endpoint.

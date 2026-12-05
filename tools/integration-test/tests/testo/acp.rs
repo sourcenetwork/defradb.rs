@@ -21,6 +21,7 @@ mod dac {
     mod bind_existing;
     mod bind_existing_deactivate;
     mod bls_identity;
+    mod yubikey_identity;
     mod branchable {
         mod collection_commits;
         mod collection_mutation;

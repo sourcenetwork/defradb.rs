@@ -10,6 +10,7 @@ sudo apt-get install -y --no-install-recommends \
   jq \
   libclang-dev \
   libdbus-1-dev \
+  libpcsclite-dev \
   libssl-dev \
   pkg-config \
   protobuf-compiler

@@ -3,6 +3,8 @@ mod add_policy;
 mod bls_bearer;
 mod delete_actor_relationship;
 mod observe_access;
+mod piv_bearer;
+pub use piv_bearer::PivBearer;
 mod relationship;
 
 pub use add_actor_relationship::AddDACActorRelationship;

@@ -12,6 +12,7 @@ pub mod start;
 mod storage;
 mod version;
 pub(crate) mod wizard;
+mod yubikey;
 
 pub use client::ClientArgs;
 pub use hub::HubArgs;
@@ -27,6 +28,15 @@ pub use wizard::WizardArgs;
 use crate::config::Config;
 use crate::error::{Error, Result};
 
+/// Node-owned keys stay in the file keyring when a YubiKey owns NAC.
+pub(crate) fn node_keyring_config(config: &Config) -> Config {
+    let mut config = config.clone();
+    if config.keyring.backend == crate::config::KeyringBackend::YubiKey {
+        config.keyring.backend = crate::config::KeyringBackend::File;
+    }
+    config
+}
+
 /// Open the appropriate keyring based on config.
 ///
 /// On Linux, the System backend falls back to systemd-creds
@@ -39,6 +49,7 @@ pub(crate) fn open_keyring(config: &Config) -> Result<Box<dyn keyring::Keyring>>
     }
 
     match config.keyring.backend {
+        KeyringBackend::YubiKey => yubikey::open(),
         KeyringBackend::File => {
             let path = resolve_keyring_path(config)?;
             let secret =
