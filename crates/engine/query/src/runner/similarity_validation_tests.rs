@@ -119,5 +119,10 @@ fn similarity_on_unknown_field_keeps_unknown_argument_error() {
 
 #[test]
 fn similarity_on_vector_field_passes_validation() {
-    assert!(errors("query { User { SIMILARITY(points: {vector: [1.1]}) } }").is_empty());
+    for selector in [
+        "SIMILARITY(points: {vector: [1.1]})",
+        "SIMILARITY(points: {vector: [1.1], includePending: false})",
+    ] {
+        assert!(errors(&format!("query {{ User {{ {selector} }} }}")).is_empty());
+    }
 }

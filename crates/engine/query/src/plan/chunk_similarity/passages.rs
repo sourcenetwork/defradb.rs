@@ -225,6 +225,7 @@ impl PlanNode for ChunkPassageScanNode {
             index_id: self.route.index_id,
             vector: &self.route.query_vector,
             k: self.route.k,
+            include_pending: self.route.include_pending,
         }
         .run(&mut passages)
         .await?;
