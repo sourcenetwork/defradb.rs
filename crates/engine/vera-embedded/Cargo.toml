@@ -76,8 +76,6 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-# The light client's freshness limit, at the revision `crates/engine/vera` builds on.
-acp-light-client = { package = "vera-light-client", git = "https://github.com/sourcenetwork/vera.rs", rev = "e94201f6319db350605deb2edcf0fa31ebee5914" }
 # The document ACP layer the stopped-node test asks through.
 acp = { path = "../../engine/acp" }
 identity = { path = "../../building-blocks/identity" }

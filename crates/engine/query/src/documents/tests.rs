@@ -16,6 +16,20 @@ fn a_write_a_unique_index_refused_comes_back_as_a_unique_violation() {
         Err(Error::UniqueViolation(message.into()))
     );
 }
+
+#[test]
+fn public_document_writes_preserve_the_refusal() {
+    let run = |_: String| async { crate::executor::QueryResponse::error("write refused") };
+    let error = workers::block_on(super::delete(run, "User", "doc"))
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.to_string(), "write refused");
+    assert!(matches!(
+        error,
+        crate::QueryError::Documents(super::Error::Backend(message)) if message == "write refused"
+    ));
+}
+
 #[test]
 fn test_json_to_graphql_null() {
     assert_eq!(input(&json!(null)).unwrap(), "null");

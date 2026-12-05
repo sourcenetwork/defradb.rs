@@ -78,7 +78,7 @@ where
             match systemstore
                 .get(&CollectionKey::new(active_version).bytes())
                 .await
-                .map_err(|e| MergeError::Database(crate::error::Error::Storage(e)))?
+                .map_err(|e| MergeError::Database(crate::error::Error::from(e)))?
             {
                 Some(json) => Cow::Owned(json.to_vec()),
                 None => return Ok(false),
@@ -164,7 +164,7 @@ where
                     .with_validation(true),
             )
             .await
-            .map_err(storage_error)?;
+            .map_err(|error| MergeError::Database(crate::error::Error::from(error)))?;
         loop {
             match iter.next().await {
                 Ok(Some(kv)) => {
@@ -205,7 +205,7 @@ where
                 read = systemstore
                     .get(&CollectionKey::new(version_id).bytes())
                     .await
-                    .map_err(storage_error)?;
+                    .map_err(|error| MergeError::Database(crate::error::Error::from(error)))?;
                 match read.as_deref() {
                     Some(json) => json,
                     None => continue,

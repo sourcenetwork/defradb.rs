@@ -383,7 +383,7 @@ fn composite_head_write_failure_aborts_batch_merge() {
     .unwrap()
 }
 
-async fn assert_update_rolls_back(point: impl FnOnce(&Update) -> FailPoint) {
+async fn assert_update_rolls_back(point: impl AssertUpdateRollsBackCallback) {
     let fixture = fixture().await;
     let genesis = super::merge_handler_tests::build_merge_block(&fixture.blocks, "Alice", 30).await;
     fixture.merge(&genesis).await.unwrap();
@@ -453,4 +453,11 @@ fn field_priority_write_failure_aborts_update_merge() {
         assert_update_rolls_back(|update| FailPoint::SetPriority(update.name)).await;
     })
     .unwrap()
+}
+
+trait AssertUpdateRollsBackCallback: FnOnce(&Update) -> FailPoint {}
+
+impl<CallbackImplementation> AssertUpdateRollsBackCallback for CallbackImplementation where
+    CallbackImplementation: FnOnce(&Update) -> FailPoint + ?Sized
+{
 }

@@ -149,7 +149,7 @@ impl Staged {
 impl HostedNode {
     /// The address the active device last announced to this backup, or
     /// `None` before an announcement and on the active device.
-    pub async fn active_address(&self) -> Result<Option<SocketAddr>, HostError> {
+    pub async fn active_address(&self) -> crate::Result<Option<SocketAddr>> {
         let slot = self.held.read().await;
         Ok(slot
             .node
@@ -166,7 +166,7 @@ impl HostedNode {
     /// device, and resolves to `None` once the node is stopped. A record
     /// that cannot be written fails with [`HostError::ActiveRecord`], and
     /// the next start dials the address it dialed before.
-    pub async fn active_moved(&self) -> Option<Result<SocketAddr, HostError>> {
+    pub async fn active_moved(&self) -> Option<crate::Result<SocketAddr>> {
         let (configured, announced) = self
             .held
             .watch(|node, device| -> Watch<'_, (SocketAddr, SocketAddr)> {
@@ -193,8 +193,8 @@ impl HostedNode {
                 self.moved.store(Some(moved));
                 Ok(announced)
             }
-            Ok(Err(error)) => Err(HostError::ActiveRecord(error)),
-            Err(error) => Err(HostError::Runtime(error)),
+            Ok(Err(error)) => Err(HostError::ActiveRecord(error).into()),
+            Err(error) => Err(HostError::Runtime(error).into()),
         })
     }
 }

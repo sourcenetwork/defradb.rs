@@ -92,14 +92,19 @@ where
                 .await
                 .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
             let collection_id = collection.collection_id().to_string();
-            let (io, callbacks) = txn.into_retry_attempt()?;
+            let (io, callbacks) = txn
+                .into_retry_attempt()
+                .map_err(crate::error::retry_io_error)?;
             retry.finish_attempt_io(io, callbacks)?;
             Ok(Box::new((index, collection_id)) as RetryAttemptValue)
         })
     }
 }
 
-impl<S: Store> DB<S> {
+impl<S> DB<S>
+where
+    S: Store,
+{
     /// Create an index of `kind` over `fields` on `collection_name`, then
     /// index every document the collection already holds. A missing or empty
     /// `name` is generated.
@@ -514,7 +519,9 @@ where
                 )
                 .await
                 .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
-            let (io, callbacks) = txn.into_retry_attempt()?;
+            let (io, callbacks) = txn
+                .into_retry_attempt()
+                .map_err(crate::error::retry_io_error)?;
             retry.finish_attempt_io(io, callbacks)?;
             Ok(Box::new(definition) as RetryAttemptValue)
         })

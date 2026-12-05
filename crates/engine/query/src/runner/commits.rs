@@ -39,7 +39,11 @@ use aggregate::is_commit_aggregate_only_selection;
 // preserves its original effective visibility to the `commits` module and all
 // descendants without exposing it outside that module tree.
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     /// Execute a _commits system collection query.
     ///
     /// This handles queries to the special _commits collection which fetches

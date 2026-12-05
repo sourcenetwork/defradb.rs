@@ -16,11 +16,6 @@ mod native {
     pub use nuclei::{select, spawn};
     pub use regolith::sync::Notify;
 
-    /// The next finished task of `set`, `None` once it is empty.
-    pub async fn join_next<T>(set: &mut JoinSet<T>) -> Option<Result<T, JoinError>> {
-        set.join_next().await
-    }
-
     /// Clocks, sleeps and deadlines.
     pub mod time {
         pub use nuclei::time::{
@@ -73,19 +68,16 @@ mod wasm {
         }
 
         /// The task's output, or why there is none.
+        #[cfg_attr(
+            all(dylint_lib = "defra_code_shape", not(test)),
+            expect(
+                crate_result,
+                reason = "mirrors nuclei Task::join and its typed completion status"
+            )
+        )]
         pub fn join(self) -> impl Future<Output = Result<T, JoinError>> {
             self.0
         }
-    }
-
-    /// The next finished task of `set`, `None` once it is empty.
-    pub async fn join_next<T>(set: &mut JoinSet<T>) -> Option<Result<T, JoinError>> {
-        std::future::poll_fn(|cx| set.poll_join_next(cx)).await
-    }
-
-    /// The browser needs no runtime context: `future` as it is.
-    pub fn compat<F>(future: F) -> F {
-        future
     }
 
     /// Gives the other tasks a turn: pending once, waking itself.

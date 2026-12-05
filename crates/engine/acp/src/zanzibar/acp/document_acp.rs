@@ -22,7 +22,10 @@ fn actor_subject(actor: &Did) -> Subject {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: ZanzibarStore + ?Sized + 'static> DocumentACP for ZanzibarDocumentACP<S> {
+impl<S> DocumentACP for ZanzibarDocumentACP<S>
+where
+    S: ZanzibarStore + ?Sized + 'static,
+{
     #[allow(clippy::too_many_arguments)]
     async fn change_node_admin_relationship(
         &self,

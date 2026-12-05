@@ -8,12 +8,10 @@ use std::sync::Arc;
 
 use acp::nac::{NacStatus, NodePermission};
 use acp::ZanzibarStore;
-#[cfg(not(target_arch = "wasm32"))]
-use acp::{ScopeAttempt, ScopeValue};
 use defra_core::thread_bounds::{MaybeSend, MaybeSendSync};
 use identity::Did;
 
-use super::{Error, NacCaller, NacManager, Result};
+use super::{Error, NacCaller, NacManager};
 
 /// What a NAC relationship grants: admin, or one node permission.
 #[derive(Debug, Clone, Copy)]
@@ -83,17 +81,17 @@ where
     /// `None` when the store has no scopes of its own and the caller writes
     /// through it directly.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) async fn in_write<T, F, Fut>(&self, op: F) -> Result<Option<T>>
+    pub(super) async fn in_write<T, F, Fut>(&self, op: F) -> crate::Result<Option<T>>
     where
         T: MaybeSend + 'static,
-        F: Fn(Arc<NacManager<dyn ZanzibarStore>>) -> Fut + MaybeSendSync + 'static,
-        Fut: Future<Output = Result<T>> + MaybeSend + 'static,
+        F: NacWrite<Fut> + MaybeSendSync + 'static,
+        Fut: Future<Output = crate::Result<T>> + MaybeSend + 'static,
     {
         let nac = Arc::clone(&self.nac);
         let config = self.config.clone();
         let transaction_store_bound = self.transaction_store_bound;
         let op = Arc::new(op);
-        let attempt: ScopeAttempt = Box::new(move |store| {
+        let attempt = move |store: Arc<dyn ZanzibarStore>| {
             let manager = Arc::new(NacManager {
                 nac: Arc::new(nac.scoped(store)),
                 config: config.clone(),
@@ -101,36 +99,40 @@ where
                 edge: Arc::new(super::edge::EdgeGrants::new()),
             });
             let op = Arc::clone(&op);
-            Box::pin(async move {
-                let tried = async {
-                    manager.nac.load().await.map_err(acp_error)?;
-                    let value = op(Arc::clone(&manager)).await?;
-                    Ok::<_, Error>((value, manager.nac.status().await, manager.nac.owner().await))
-                };
-                match tried.await {
-                    Ok(committed) => Ok(Box::new(committed) as ScopeValue),
-                    Err(refusal) => Err(Box::new(refusal) as ScopeValue),
-                }
-            })
-        });
+            async move {
+                manager.nac.load().await.map_err(acp_error)?;
+                let value = op(Arc::clone(&manager)).await?;
+                Ok::<_, crate::Error>((
+                    value,
+                    manager.nac.status().await,
+                    manager.nac.owner().await,
+                ))
+            }
+        };
         let guard = self.refresh_guard();
-        let outcome = match self.nac.transact(self.config.attempts(), attempt).await {
+        let outcome = match self
+            .nac
+            .transact::<Committed<T>, crate::Error, _, _>(self.config.attempts(), attempt)
+            .await
+        {
             Ok(outcome) => outcome,
             Err(error) if error.is_conflict() => {
                 guard.refreshed();
-                return Err(Error::Conflict(error.to_string()));
+                return Err(Error::Conflict(error.to_string()).into());
             }
-            Err(error) => return Err(acp_error(error)),
+            Err(error) => {
+                if matches!(error, acp::Error::ScopeRefusalType) {
+                    guard.refreshed();
+                }
+                return Err(acp_error(error).into());
+            }
         };
         match outcome {
             None => {
                 guard.refreshed();
                 Ok(None)
             }
-            Some(Ok(value)) => {
-                let (value, status, owner) = *value
-                    .downcast::<Committed<T>>()
-                    .map_err(|_| Error::Acp("a NAC write returned an unknown value".into()))?;
+            Some(Ok((value, status, owner))) => {
                 // A reload reads the newest committed state, so a later write
                 // that published first is never overwritten; only when it
                 // fails does the state this try committed stand in.
@@ -144,9 +146,7 @@ where
             }
             Some(Err(refusal)) => {
                 guard.refreshed();
-                Err(*refusal
-                    .downcast::<Error>()
-                    .map_err(|_| Error::Acp("a NAC write refused with an unknown error".into()))?)
+                Err(refusal)
             }
         }
     }
@@ -154,11 +154,11 @@ where
     /// No wasm store runs NAC's tries (`ZanzibarStore::transact` keeps its
     /// default there), so the caller always writes through its own scope.
     #[cfg(target_arch = "wasm32")]
-    pub(super) async fn in_write<T, F, Fut>(&self, _op: F) -> Result<Option<T>>
+    pub(super) async fn in_write<T, F, Fut>(&self, _op: F) -> crate::Result<Option<T>>
     where
         T: MaybeSend + 'static,
-        F: Fn(Arc<NacManager<dyn ZanzibarStore>>) -> Fut + MaybeSendSync + 'static,
-        Fut: Future<Output = Result<T>> + MaybeSend + 'static,
+        F: NacWrite<Fut> + MaybeSendSync + 'static,
+        Fut: Future<Output = crate::Result<T>> + MaybeSend + 'static,
     {
         Ok(None)
     }
@@ -169,7 +169,7 @@ where
         &self,
         caller: &NacCaller,
         request: &NacRelationshipRequest,
-    ) -> Result<bool> {
+    ) -> crate::Result<bool> {
         let asked = (caller.clone(), request.clone());
         let decided = self
             .in_write(move |manager| {
@@ -179,7 +179,7 @@ where
             .await?;
         match decided {
             Some(existed) => Ok(existed),
-            None => self.decide_relationship(caller, request).await,
+            None => Ok(self.decide_relationship(caller, request).await?),
         }
     }
 
@@ -194,41 +194,40 @@ where
         &self,
         caller: &NacCaller,
         request: &NacRelationshipRequest,
-    ) -> Result<bool> {
+    ) -> crate::Result<bool> {
         if self.nac.status().await == NacStatus::NotConfigured {
-            return Err(Error::NotConfigured);
+            return Err(Error::NotConfigured.into());
         }
         let change = request.change;
         self.require(caller, change.permission()).await?;
         if self.nac.status().await != NacStatus::Enabled {
-            return Err(Error::NotEnabled);
+            return Err(Error::NotEnabled.into());
         }
         let requestor = caller.identity.as_ref().ok_or(Error::RequiresIdentity)?;
         if matches!(request.target, NacTarget::Empty) {
-            return Err(Error::TargetActorEmpty);
+            return Err(Error::TargetActorEmpty.into());
         }
         let relation = request.relation.ok_or(Error::RelationNotInResource)?;
         let target = match (&request.target, change) {
             (NacTarget::Actor(target), _) => target,
-            (_, NacChange::Add) => return Err(Error::InvalidActor),
+            (_, NacChange::Add) => return Err(Error::InvalidActor.into()),
             (_, NacChange::Remove) => return Ok(false),
         };
         match (change, relation) {
-            (NacChange::Add, NacRelation::Admin) => self
+            (NacChange::Add, NacRelation::Admin) => Ok(self
                 .add_admin_direct(requestor, target)
                 .await
-                .map(|added| !added),
-            (NacChange::Add, NacRelation::Permission(permission)) => self
+                .map(|added| !added)?),
+            (NacChange::Add, NacRelation::Permission(permission)) => Ok(self
                 .add_permission_grant_direct(requestor, target, permission)
                 .await
-                .map(|added| !added),
+                .map(|added| !added)?),
             (NacChange::Remove, NacRelation::Admin) => {
-                self.remove_admin_direct(requestor, target).await
+                Ok(self.remove_admin_direct(requestor, target).await?)
             }
-            (NacChange::Remove, NacRelation::Permission(permission)) => {
-                self.remove_permission_grant_direct(requestor, target, permission)
-                    .await
-            }
+            (NacChange::Remove, NacRelation::Permission(permission)) => Ok(self
+                .remove_permission_grant_direct(requestor, target, permission)
+                .await?),
         }
     }
 }
@@ -236,4 +235,11 @@ where
 #[cfg(not(target_arch = "wasm32"))]
 fn acp_error(error: impl std::fmt::Display) -> Error {
     Error::Acp(error.to_string())
+}
+
+pub(super) trait NacWrite<Output>: Fn(Arc<NacManager<dyn ZanzibarStore>>) -> Output {}
+
+impl<Write, Output> NacWrite<Output> for Write where
+    Write: Fn(Arc<NacManager<dyn ZanzibarStore>>) -> Output + ?Sized
+{
 }

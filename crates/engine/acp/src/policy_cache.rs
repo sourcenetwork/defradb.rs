@@ -16,7 +16,9 @@ trait CommittedPolicies: MaybeSendSync {
     async fn get_policy(&self, policy_id: &str) -> zanzibar::error::Result<Option<Policy>>;
 }
 
-struct Committed<S: ?Sized>(Arc<S>);
+struct Committed<S>(Arc<S>)
+where
+    S: ?Sized;
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
@@ -34,7 +36,10 @@ struct SharedPolicies {
     committed: Arc<dyn CommittedPolicies>,
 }
 
-pub(crate) struct PolicyCache<S: ZanzibarStore + ?Sized> {
+pub(crate) struct PolicyCache<S>
+where
+    S: ZanzibarStore + ?Sized,
+{
     store: Arc<S>,
     shared: Arc<SharedPolicies>,
 }
@@ -70,7 +75,7 @@ where
         PermissionEngine::with_lookup(self.store.clone(), self.shared.current.load_clone())
     }
 
-    pub(crate) fn edit(&self, edit: impl Fn(&mut PermissionEngine<S>)) {
+    pub(crate) fn edit(&self, edit: impl EditCallback<S>) {
         self.shared.current.rcu(|old| {
             let mut next = PermissionEngine::with_lookup(self.store.clone(), old.clone());
             edit(&mut next);
@@ -101,6 +106,19 @@ where
     ) -> zanzibar::error::Result<Option<Policy>> {
         self.shared.committed.get_policy(policy_id).await
     }
+}
+
+pub(crate) trait EditCallback<S>: Fn(&mut PermissionEngine<S>)
+where
+    S: ZanzibarStore + ?Sized + 'static,
+{
+}
+
+impl<CallbackImplementation, S> EditCallback<S> for CallbackImplementation
+where
+    S: ZanzibarStore + ?Sized + 'static,
+    CallbackImplementation: Fn(&mut PermissionEngine<S>) + ?Sized,
+{
 }
 
 #[cfg(test)]

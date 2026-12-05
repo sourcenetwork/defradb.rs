@@ -121,6 +121,7 @@ fn the_removed_aliases_are_not_served() {
                 Call::post("/api/v0/collections/by-id/x").method(Method::GET),
                 Call::post("/api/v0/collections/by-version/x").method(Method::GET),
                 Call::post("/api/v0/collections/versions").method(Method::GET),
+                Call::post("/api/v0/collections/x/describe").method(Method::GET),
             ];
             for call in calls {
                 let (status, body) = call.send().await;

@@ -259,11 +259,12 @@ impl<'n> TxnNode<'n> {
         doc_ids: &[String],
         actor: Did,
         mode: query::owners::DocumentAccessMode,
-    ) -> query::error::Result<Vec<query::owners::DocumentAccessDecision>> {
+    ) -> Result<Vec<query::owners::DocumentAccessDecision>> {
         self.node
             .core()
             .observe_document_access(self.id, collection, doc_ids, actor, mode)
             .await
+            .map_err(crate::Error::from)
     }
 
     /// Read authenticated owners in this transaction, with its rows. The
@@ -275,11 +276,12 @@ impl<'n> TxnNode<'n> {
         collection: &str,
         doc_ids: &[String],
         identity: Option<Did>,
-    ) -> query::error::Result<Vec<query::owners::DocumentOwnerObservation>> {
+    ) -> Result<Vec<query::owners::DocumentOwnerObservation>> {
         self.node
             .core()
             .observe_document_owners(self.id, collection, doc_ids, identity)
             .await
+            .map_err(crate::Error::from)
     }
 
     transactional_ops!(forward);

@@ -1,5 +1,9 @@
 //! IPLD block reading, signature verification and lifecycle.
 
+mod error;
+
+pub use error::BlockError;
+
 pub mod builder;
 pub mod cleanup;
 pub mod heads;

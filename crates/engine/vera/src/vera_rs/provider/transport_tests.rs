@@ -72,7 +72,7 @@ impl Workers {
     }
 }
 
-fn config_error(outcome: Result<VeraRsProvider, ProviderError>) -> String {
+fn config_error(outcome: crate::Result<VeraRsProvider>) -> String {
     match outcome {
         Err(ProviderError::Config(message)) => message,
         Err(other) => panic!("expected a configuration error, got {other}"),

@@ -44,7 +44,7 @@ impl Op for WaitForIndexReady {
     /// Opens the node's build gate, waits for a build to block at it or for
     /// builds of `expected_count` collections to reach it, or waits until no
     /// index of `collection` is building, as Go's harness does.
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         self.common.plain(Self::name())?;
         let node = state.node(self.common.node())?;
         if self.release_gate || self.blocked || self.expected_count.is_some() {
@@ -52,13 +52,13 @@ impl Op for WaitForIndexReady {
                 Failure::operation("no index build gate: NewNode { indexGate } did not run".into())
             })?;
             if self.release_gate {
-                gate.release().map_err(Failure::operation)?;
+                gate.release_harness().map_err(Failure::operation)?;
             }
             if self.blocked {
-                gate.wait_blocked().map_err(Failure::operation)?;
+                gate.wait_blocked_harness().map_err(Failure::operation)?;
             }
             if let Some(count) = self.expected_count {
-                gate.wait_collections(count.max(0) as usize)
+                gate.wait_collections_harness(count.max(0) as usize)
                     .map_err(Failure::operation)?;
             }
         }

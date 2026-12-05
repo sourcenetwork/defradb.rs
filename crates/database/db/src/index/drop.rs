@@ -21,7 +21,7 @@ use storage::corekv::{
 };
 use storage::keys::systemstore::{ActionProgressKey, CollectionKey, CollectionNameKey};
 
-use crate::collection::loader::load_collection_from_systemstore;
+use crate::collection::loader::load_collection_from_systemstore_query;
 use crate::collection::Collection;
 use crate::database::action::{
     action_executions, delete_action_record, stage_action_failure, ActionExecutionLease,
@@ -133,7 +133,7 @@ where
         index_name: &str,
     ) -> Result<DroppedIndex> {
         let systemstore = txn.systemstore()?;
-        let collection = load_collection_from_systemstore(&systemstore, collection_name)
+        let collection = load_collection_from_systemstore_query(&systemstore, collection_name)
             .await
             .map_err(|error| Error::Other(error.to_string()))?
             .ok_or_else(|| Error::CollectionNotFound(collection_name.to_string()))?;
@@ -287,7 +287,7 @@ where
                         .bytes(),
                     )
                     .await
-                    .map_err(Error::Storage)?
+                    .map_err(Error::from)?
                     .and_then(|value| DropProgress::decode(&value));
                 pending.push((execution, progress));
             }
@@ -358,7 +358,9 @@ where
                 .stage_index_drop(&txn, &self.collection_name, &self.index_name)
                 .await
                 .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
-            let (io, callbacks) = txn.into_retry_attempt()?;
+            let (io, callbacks) = txn
+                .into_retry_attempt()
+                .map_err(crate::error::retry_io_error)?;
             retry.finish_attempt_io(io, callbacks)?;
             Ok(Box::new(dropped) as RetryAttemptValue)
         })
@@ -392,10 +394,7 @@ impl Page for DropPage {
             .is_some_and(|after| crate::index::deferred::past_entries(short_id, index_id, after));
         let (mut removed, mut last) = (0, None);
         if !past {
-            (removed, last) = index
-                .remove_page(&mut txn.datastore(), after, size)
-                .await
-                .map_err(Error::Storage)?;
+            (removed, last) = index.remove_page(&mut txn.datastore(), after, size).await?;
         }
         // A deferred index's position records and log go once its entries are gone.
         if removed < size {
@@ -424,7 +423,7 @@ impl Page for DropPage {
                     &progress.encode()?,
                 )
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
         }
         Ok(DropPageOutput {
             after: last,

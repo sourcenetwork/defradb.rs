@@ -15,7 +15,7 @@ pub(crate) struct OtlpHttp {
 }
 
 impl OtlpHttp {
-    pub(crate) fn new(edge: Edge, timeout: Duration) -> Result<Self, net::http::Error> {
+    pub(crate) fn new(edge: Edge, timeout: Duration) -> Result<Self, net::Error> {
         Ok(Self {
             client: net::http::Client::builder(edge.clone())
                 .timeout(timeout)
@@ -47,7 +47,7 @@ impl HttpClient for OtlpHttp {
             *answer.status_mut() = response.status();
             *answer.headers_mut() = response.headers().clone();
             *answer.body_mut() = response.bytes().await?;
-            Ok::<_, net::http::Error>(answer)
+            Ok::<_, net::Error>(answer)
         });
         Ok(sent.await??)
     }

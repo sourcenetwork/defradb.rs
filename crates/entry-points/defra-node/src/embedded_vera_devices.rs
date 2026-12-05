@@ -16,10 +16,11 @@ impl Node {
     /// across the device's switches until the node stops; the next build
     /// takes the devices its configuration names.
     ///
-    /// A refused list changes nothing and fails with
-    /// [`vera_embedded::HostError::Devices`], whose
+    /// A refused list changes nothing. [`crate::Error::EmbeddedVera`]
+    /// wraps [`vera_embedded::HostError::Devices`], whose
     /// [`vera_embedded::DeviceRefusal`] says why.
     pub async fn set_embedded_vera_devices(&self, devices: Vec<Device>) -> Result<()> {
-        Ok(self.hosted_vera()?.set_devices(devices).await?)
+        self.hosted_vera()?.set_devices(devices).await?;
+        Ok(())
     }
 }

@@ -260,7 +260,7 @@ fn sent(policy_id: &str, command: &PolicyCmd) -> Vec<u8> {
     let calldata = calldata("token", policy_id, command).expect("a call");
     let call = IAcp::bearerPolicyCmdCall::abi_decode(&calldata).expect("a policy command call");
     assert_eq!(call.bearerToken, "token");
-    assert_eq!(call.policyId, parse_policy_id(policy_id).unwrap());
+    assert_eq!(call.policyId, crate::parse_policy_id(policy_id).unwrap());
     call.cmd.to_vec()
 }
 
@@ -359,7 +359,10 @@ fn a_subject_vera_rs_has_no_command_for_is_refused() {
                 subject,
             },
         };
-        assert!(matches!(typed(&command), Err(CommandError::Subject(_))));
+        assert!(matches!(
+            typed(&command),
+            Err(crate::Error::Command(CommandError::Subject(_)))
+        ));
         assert!(request_digest(&command).is_err());
     }
 }
@@ -405,6 +408,6 @@ fn a_transfer_names_its_new_owner_as_vera_rs_takes_it_and_its_digest_follows() {
     );
     assert!(matches!(
         typed(&transfer("not a DID")),
-        Err(CommandError::Subject(_))
+        Err(crate::Error::Command(CommandError::Subject(_)))
     ));
 }

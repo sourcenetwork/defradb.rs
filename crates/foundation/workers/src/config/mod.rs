@@ -241,7 +241,7 @@ impl Config {
     }
 
     /// Rejects values no pool can run with.
-    pub(crate) fn validate(&self) -> Result<(), crate::Error> {
+    pub(crate) fn validate(&self) -> crate::Result<()> {
         let positive = [
             ("inbox_items", self.inbox_items),
             ("inbox_bytes", self.inbox_bytes),

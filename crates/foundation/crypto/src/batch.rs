@@ -44,7 +44,7 @@ pub struct BatchSignature {
 }
 
 /// Sign a batch of CIDs using the provided signing config.
-pub fn sign_batch(cids: &[Cid], config: &SigningConfig) -> Result<BatchSignature, BatchSignError> {
+pub fn sign_batch(cids: &[Cid], config: &SigningConfig) -> crate::Result<BatchSignature> {
     let root = compute_merkle_root(cids).ok_or(BatchSignError::MissingKey)?;
 
     let (sig_type, sig_bytes) = match config.key_type {
@@ -68,11 +68,9 @@ pub fn sign_batch(cids: &[Cid], config: &SigningConfig) -> Result<BatchSignature
         }
         defra_core::signing::SigningKeyType::Secp256r1
         | defra_core::signing::SigningKeyType::BlsAugV1 => {
-            return Err(BatchSignError::UnsupportedKeyType(
-                config.key_type.to_string(),
-            ))
+            return Err(BatchSignError::UnsupportedKeyType(config.key_type.to_string()).into())
         }
-        other => return Err(BatchSignError::UnsupportedKeyType(other.to_string())),
+        other => return Err(BatchSignError::UnsupportedKeyType(other.to_string()).into()),
     };
 
     Ok(BatchSignature {
@@ -85,32 +83,45 @@ pub fn sign_batch(cids: &[Cid], config: &SigningConfig) -> Result<BatchSignature
 }
 
 /// Verify a batch signature against a set of CIDs.
-pub fn verify_batch_signature(sig: &BatchSignature, cids: &[Cid]) -> Result<bool, String> {
-    let root = compute_merkle_root(cids).ok_or_else(|| "cannot verify empty batch".to_string())?;
+pub fn verify_batch_signature(sig: &BatchSignature, cids: &[Cid]) -> crate::Result<bool> {
+    let root = compute_merkle_root(cids).ok_or(crate::Error::EmptyVerificationBatch)?;
 
     if root.as_slice() != sig.merkle_root.as_slice() {
         return Ok(false);
     }
 
-    let pub_bytes =
-        hex::decode(&sig.identity).map_err(|e| format!("invalid identity hex: {}", e))?;
+    let pub_bytes = hex::decode(&sig.identity).map_err(crate::Error::BatchIdentity)?;
 
     match sig.sig_type.as_str() {
         "EdDSA" => {
-            let pubkey = Ed25519PublicKey::from_bytes(&pub_bytes)
-                .map_err(|e| format!("invalid ed25519 public key: {}", e))?;
+            let pubkey = Ed25519PublicKey::from_bytes(&pub_bytes).map_err(|source| {
+                crate::Error::BatchVerification {
+                    operation: "invalid ed25519 public key",
+                    source: Box::new(source),
+                }
+            })?;
             pubkey
                 .verify(&root, &sig.value)
-                .map_err(|e| format!("ed25519 verify failed: {}", e))
+                .map_err(|source| crate::Error::BatchVerification {
+                    operation: "ed25519 verify failed",
+                    source: Box::new(source),
+                })
         }
         "ES256K" => {
-            let pubkey = Secp256k1PublicKey::from_bytes(&pub_bytes)
-                .map_err(|e| format!("invalid secp256k1 public key: {}", e))?;
+            let pubkey = Secp256k1PublicKey::from_bytes(&pub_bytes).map_err(|source| {
+                crate::Error::BatchVerification {
+                    operation: "invalid secp256k1 public key",
+                    source: Box::new(source),
+                }
+            })?;
             pubkey
                 .verify(&root, &sig.value)
-                .map_err(|e| format!("secp256k1 verify failed: {}", e))
+                .map_err(|source| crate::Error::BatchVerification {
+                    operation: "secp256k1 verify failed",
+                    source: Box::new(source),
+                })
         }
-        other => Err(format!("unsupported sig type: {}", other)),
+        other => Err(crate::Error::UnsupportedSignatureType(other.to_string())),
     }
 }
 

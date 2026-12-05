@@ -65,7 +65,7 @@ fn stuck(worker: &WorkerShared) -> bool {
 
 impl PoolShared {
     /// The worker `target` names now.
-    pub(crate) fn route(&self, target: Target) -> Result<&Arc<WorkerShared>, Error> {
+    pub(crate) fn route(&self, target: Target) -> crate::Result<&Arc<WorkerShared>> {
         match target {
             Target::Worker(index) => self.workers.get(index).ok_or(Error::NoSuchWorker {
                 index,

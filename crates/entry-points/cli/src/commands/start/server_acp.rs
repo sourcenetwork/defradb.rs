@@ -121,27 +121,32 @@ impl Node {
     /// The node's NAC manager, always built and loaded from the store, as Go
     /// loads it whatever the flags (`db_nac.go`): a node a previous run
     /// enabled NAC on stays enforced when restarted without
-    /// `--node-acp-enable`. The flag only enables a store not yet configured.
-    pub(super) async fn setup_nac_manager<S: storage::corekv::Store + 'static>(
+    /// `--node-acp-enable`. The flags only enable a store not yet configured,
+    /// owned by `--node-acp-owner` or else the `--identity` starting the node.
+    pub(super) async fn setup_nac_manager<S>(
         config: &Config,
         user_did: Option<&Did>,
         store: Arc<S>,
         pool: Option<&workers::Pool>,
-    ) -> Result<NacSetup> {
+    ) -> Result<NacSetup>
+    where
+        S: storage::corekv::Store + 'static,
+    {
+        let enable = config.acp.node_enabled_at_start();
         let mut nac_config = db::NacConfig::new();
-        if config.acp.node_enable {
+        if enable {
             nac_config = nac_config.with_enabled();
         }
+        let owner = config.acp.node_owner_did()?.or_else(|| user_did.cloned());
         let manager: Arc<dyn db::NacManagerApi> = Arc::new(db::NacManager::new(
             Arc::new(acp::PersistentZanzibarStore::from_store(store)),
             nac_config,
         ));
         // NAC's state is read and written on the database's worker pool.
         let on_pool = Arc::clone(&manager);
-        let owner = user_did.cloned();
         let status = workers::run_on(pool, workers::Target::LeastLoaded, move || async move {
             on_pool.initialize(owner.as_ref()).await?;
-            Ok::<_, db::nac::Error>(on_pool.status().await)
+            Ok::<_, db::Error>(on_pool.status().await)
         })
         .await
         .map_err(|e| Error::InvalidConfig(format!("failed to initialize NAC: {}", e)))?
@@ -149,7 +154,7 @@ impl Node {
         // The defra-node predicate: a store never configured gets no NAC
         // routes, so `/acp/node/enable` cannot hand an open node to its first
         // caller.
-        let configured = config.acp.node_enable || status != acp::nac::NacStatus::NotConfigured;
+        let configured = enable || status != acp::nac::NacStatus::NotConfigured;
 
         Ok(NacSetup {
             adapter: Arc::new(
@@ -336,6 +341,16 @@ mod nac_tests {
                 .await
                 .unwrap()
         }
+
+        /// One `defradb start --node-acp-owner <owner_flag>` on this store,
+        /// started with `--identity` `user` when given.
+        async fn start_owned(&self, owner_flag: &Did, user: Option<&Did>) -> NacSetup {
+            let mut config = Config::default();
+            config.acp.node_owner = Some(owner_flag.to_string());
+            Node::setup_nac_manager(&config, user, Arc::clone(&self.store), Some(&self.pool))
+                .await
+                .unwrap()
+        }
     }
 
     fn stranger() -> Did {
@@ -369,6 +384,35 @@ mod nac_tests {
                     .unwrap(),
                 "a stranger passed the stored NAC"
             );
+        })
+        .unwrap();
+        fixture.pool.shutdown_blocking().unwrap();
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.node_options.nac_owner.first_setup")]
+    fn the_owner_flag_owns_nac_from_its_first_setup_on() {
+        let fixture = Fixture::new();
+        let owner = Did::new(OWNER).unwrap();
+        let (user, later) = (stranger(), stranger());
+        workers::block_on(async {
+            let first = fixture.start_owned(&owner, Some(&user)).await;
+            assert_eq!(first.manager.status().await, NacStatus::Enabled);
+            assert!(first.configured, "the owner flag left NAC off");
+            assert_eq!(
+                first.manager.owner().await,
+                Some(owner.clone()),
+                "the owner flag gave way to --identity"
+            );
+            drop(first);
+
+            let restarted = fixture.start_owned(&later, None).await;
+            assert_eq!(
+                restarted.manager.owner().await,
+                Some(owner),
+                "a restart naming another owner replaced the first"
+            );
+            assert!(!restarted.manager.is_owner(&later).await);
         })
         .unwrap();
         fixture.pool.shutdown_blocking().unwrap();

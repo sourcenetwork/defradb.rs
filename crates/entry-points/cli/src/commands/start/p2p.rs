@@ -21,7 +21,7 @@ impl Node {
         match kr.get(PEER_KEY) {
             Ok(key_bytes) => {
                 info!("Loaded existing peer key from keyring");
-                Self::seed_from_ed25519_bytes(&key_bytes)
+                peer_seed(&key_bytes)
             }
             Err(keyring::Error::NotFound(_)) => {
                 info!("Generating new peer key");
@@ -30,26 +30,34 @@ impl Node {
                     .map_err(|e| Error::Keyring(format!("failed to generate peer key: {}", e)))?;
                 let key_bytes = private_key.raw();
 
-                kr.set(PEER_KEY, key_bytes)
-                    .map_err(|e| Error::Keyring(e.to_string()))?;
-
-                Self::seed_from_ed25519_bytes(key_bytes)
+                match kr.create(PEER_KEY, key_bytes) {
+                    Ok(()) => peer_seed(key_bytes),
+                    // Another process (the wizard, another start) stored one
+                    // first: that one is the node's peer key.
+                    Err(keyring::Error::AlreadyExists(_)) => {
+                        let stored = kr
+                            .get(PEER_KEY)
+                            .map_err(|e| Error::Keyring(e.to_string()))?;
+                        peer_seed(&stored)
+                    }
+                    Err(e) => Err(Error::Keyring(e.to_string())),
+                }
             }
             Err(e) => Err(Error::Keyring(e.to_string())),
         }
     }
+}
 
-    /// The 32-byte seed at the start of a 64-byte Ed25519 key.
-    fn seed_from_ed25519_bytes(key_bytes: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
-        if key_bytes.len() != 64 {
-            return Err(Error::Keyring(format!(
-                "invalid peer key length: expected 64 bytes, got {}",
-                key_bytes.len()
-            )));
-        }
-        let seed: [u8; 32] = key_bytes[..32]
-            .try_into()
-            .map_err(|_| Error::Keyring("invalid key format".to_string()))?;
-        Ok(Zeroizing::new(seed))
+/// The Ed25519 seed of a peer key as the keyring holds it: 64 bytes, the
+/// 32-byte seed then the public key derived from it. A public half that does
+/// not match the seed is refused, so a corrupt or mispasted key never names a
+/// peer id other than the one its seed gives. The one parser for a peer key,
+/// for keys loaded and keys a user adds.
+pub(crate) fn peer_seed(key_bytes: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
+    if key_bytes.len() != 64 {
+        return Err(Error::InvalidEd25519KeyLength(key_bytes.len()));
     }
+    let key = crypto::Ed25519PrivateKey::from_bytes(key_bytes)
+        .map_err(|error| Error::InvalidPeerKey(error.to_string()))?;
+    Ok(Zeroizing::new(key.underlying().to_bytes()))
 }

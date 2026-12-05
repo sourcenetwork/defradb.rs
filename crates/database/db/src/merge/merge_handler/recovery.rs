@@ -6,7 +6,11 @@ use storage::keys::systemstore::CollectionKey;
 
 use super::{DbMergeHandler, MergeError};
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     pub(super) async fn recover_metadata_from_block(
         &self,
         cid: &Cid,
@@ -18,13 +22,15 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         // Deltas carry no document identity: recover it from the ownership
         // index (composites can also derive it from their DAG).
         let doc_id = match &block.delta {
-            CrdtDelta::Composite(_) => match self.resolve_composite_doc_id(cid, &block, 0).await {
-                Ok(doc_id) => doc_id,
-                // No recoverable identity → treat as unrecoverable metadata;
-                // real infrastructure errors propagate.
-                Err(MergeError::MergeFailed(_)) => return Ok(None),
-                Err(e) => return Err(e),
-            },
+            CrdtDelta::Composite(_) => {
+                match self.resolve_composite_doc_id_merge(cid, &block, 0).await {
+                    Ok(doc_id) => doc_id,
+                    // No recoverable identity → treat as unrecoverable metadata;
+                    // real infrastructure errors propagate.
+                    Err(MergeError::MergeFailed(_)) => return Ok(None),
+                    Err(e) => return Err(e),
+                }
+            }
             delta if delta.field().is_some() || matches!(delta, CrdtDelta::Immutable(_)) => {
                 match self.resolve_field_block_doc_id(cid).await? {
                     Some(doc_id) => doc_id,
@@ -38,7 +44,10 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             return Ok(None);
         };
 
-        let Some(creator) = self.verify_block_signature(cid, &block, block_data).await? else {
+        let Some(creator) = self
+            .verify_block_signature_merge(cid, &block, block_data)
+            .await?
+        else {
             return Ok(None);
         };
 

@@ -8,6 +8,7 @@ use crate::managed_p2p::ManagedP2PSystem;
 use defra_p2p_adapter::ReplicatorPushOptions;
 
 pub(crate) type WireKmsCallback = Box<dyn FnOnce(Arc<dyn kms::KmsService>) + Send>;
+type ConnectBootstrapCallback = Box<dyn FnOnce() + Send>;
 
 pub(crate) struct P2PSetup {
     pub system: Arc<ManagedP2PSystem>,
@@ -46,7 +47,7 @@ pub(crate) struct P2PSetup {
     pub manage_query_correlator: p2p::ManageQueryCorrelator,
     /// Dials the configured bootstrap peers in the background. Called once
     /// node access control is wired, so no peer connects before it.
-    pub connect_bootstrap: Option<Box<dyn FnOnce() + Send>>,
+    pub connect_bootstrap: Option<ConnectBootstrapCallback>,
 }
 
 /// Tee the SE key material from runtime `set_se_options` into the lazy handle

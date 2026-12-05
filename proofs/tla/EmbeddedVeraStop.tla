@@ -1,5 +1,7 @@
 ---- MODULE EmbeddedVeraStop ----
 \* The story, in plain words.
+\* HostedNode's public Result retains HostError in the embedded crate's
+\* Error::Host variant. The start, stop and deadline steps stay the same.
 \*
 \* A node can run a Vera node in its own process and ask it for every
 \* document access decision. Requests arrive while the node admits them, and

@@ -229,7 +229,7 @@ const CONFIG_BACKED_GLOBAL_FLAGS: &[&str] = &[
 
 // `rootdir` selects the config file before Config exists, so it cannot be
 // covered by the apply-to-config assertion above.
-const DIRECT_GLOBAL_FLAGS: &[(&str, fn())] = &[("rootdir", rootdir_selects_config_file)];
+const DIRECT_GLOBAL_FLAGS: &[(&str, LocalCallback)] = &[("rootdir", rootdir_selects_config_file)];
 
 fn rootdir_selects_config_file() {
     let rootdir = tempfile::tempdir().unwrap();
@@ -475,3 +475,5 @@ fn vera_genesis_id_survives_config_and_cli_override() {
     config.apply_cli_flags(&cli).expect("apply config override");
     assert_eq!(config.acp.vera_genesis_id, "0xbb");
 }
+
+type LocalCallback = fn();

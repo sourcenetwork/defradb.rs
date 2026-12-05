@@ -71,7 +71,7 @@ impl ImportHost for Watching {
         self.inner.run(request)
     }
 
-    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, Result<(), String>> {
+    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, db::Result<()>> {
         self.seen
             .on_worker
             .fetch_or(workers::current_worker().is_some(), Ordering::SeqCst);
@@ -160,7 +160,7 @@ impl ImportHost for PausedUntilClose {
         })
     }
 
-    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, Result<(), String>> {
+    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, db::Result<()>> {
         Box::pin(async move {
             let outcome = self.inner.on_db(job).await;
             if !self.after.checked.is_set() {
@@ -268,7 +268,7 @@ impl ImportHost for Abandoned {
         self.inner.run(request)
     }
 
-    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, Result<(), String>> {
+    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, db::Result<()>> {
         Box::pin(async move {
             let outcome = self.inner.on_db(job).await;
             if self.signals.creating.is_set() {

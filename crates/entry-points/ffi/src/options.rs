@@ -58,12 +58,11 @@ const FIELD_BOUNDARY: usize = 8;
 /// The caller's options, as this library's struct: the caller's first
 /// `size` bytes, then zero. Null `opts` is every option at its default. A
 /// `size` that is not a multiple of 8 ends inside a field and is refused.
-/// The error is the message to answer the call with.
 ///
 /// # Safety
 ///
 /// `opts` must be null, or point to at least `size` readable bytes.
-pub unsafe fn read<T>(opts: *const T, size: u32) -> Result<T, String>
+pub unsafe fn read<T>(opts: *const T, size: u32) -> crate::Result<T>
 where
     T: ZeroDefault,
 {
@@ -76,10 +75,10 @@ where
     // Every struct is a whole number of 8-byte words and no field crosses a
     // word, so any other size ends inside a field: half a pointer, read.
     if !given.is_multiple_of(FIELD_BOUNDARY) {
-        return Err(format!(
-            "opts_size {given} ends inside a field (the options are a multiple of \
-             {FIELD_BOUNDARY} bytes); pass sizeof the options struct"
-        ));
+        return Err(crate::Error::PartialOptionsField {
+            given,
+            boundary: FIELD_BOUNDARY,
+        });
     }
     let known = size_of::<T>();
     let source = opts.cast::<u8>();
@@ -87,11 +86,7 @@ where
         // SAFETY: the caller promises `size` readable bytes at `opts`.
         let extra = unsafe { std::slice::from_raw_parts(source.add(known), given - known) };
         if extra.iter().any(|byte| *byte != 0) {
-            return Err(format!(
-                "the options set fields this library does not know (it reads {known} of \
-                 {given} bytes); use a newer library or leave \
-                 those fields unset"
-            ));
+            return Err(crate::Error::UnknownOptionsFields { known, given });
         }
     }
     // SAFETY: at most `size` bytes are read from `opts`, which the caller

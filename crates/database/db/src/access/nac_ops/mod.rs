@@ -26,7 +26,7 @@ where
 {
     /// The node's NAC status, for a caller with `NacStatus`. Go's
     /// `GetNACStatus`, which answers when NAC was never set up too.
-    pub async fn nac_status_as(&self, context: &RequestContext) -> Result<NacStatus, NodeAcpError> {
+    pub async fn nac_status_as(&self, context: &RequestContext) -> crate::Result<NacStatus> {
         self.check_node_access_as(context, NodePermission::NacStatus)
             .await?;
         Ok(match self.nac_manager() {
@@ -38,18 +38,24 @@ where
     /// Turn NAC off, keeping its relationships for a re-enable. Go's
     /// `DisableNAC`: refused when NAC is not set up or already off, then
     /// checked against `NacDisable`, all in the write that turns it off.
-    pub async fn disable_nac_as(&self, context: &RequestContext) -> Result<(), NodeAcpError> {
+    pub async fn disable_nac_as(&self, context: &RequestContext) -> crate::Result<()> {
         let nac = self.nac_manager().ok_or(NodeAcpError::NotConfigured)?;
-        Ok(nac.disable_as(&self.nac_caller(context)).await?)
+        Ok(nac
+            .disable_as(&self.nac_caller(context))
+            .await
+            .map_err(NodeAcpError::from)?)
     }
 
     /// Turn a disabled NAC back on with its relationships. Go's
     /// `ReEnableNAC`: refused when NAC is not set up; checked against
     /// `NacReEnable` in the stored relationships even while NAC is off; then
     /// refused when NAC is already on, all in the write that turns it on.
-    pub async fn re_enable_nac_as(&self, context: &RequestContext) -> Result<(), NodeAcpError> {
+    pub async fn re_enable_nac_as(&self, context: &RequestContext) -> crate::Result<()> {
         let nac = self.nac_manager().ok_or(NodeAcpError::NotConfigured)?;
-        Ok(nac.re_enable_as(&self.nac_caller(context)).await?)
+        Ok(nac
+            .re_enable_as(&self.nac_caller(context))
+            .await
+            .map_err(NodeAcpError::from)?)
     }
 
     /// Give `target_actor` (a DID, or `*` for everyone) `relation` on the
@@ -60,9 +66,10 @@ where
         context: &RequestContext,
         relation: &str,
         target_actor: &str,
-    ) -> Result<bool, NodeAcpError> {
-        self.change_nac_relationship(context, NacChange::Add, relation, target_actor)
-            .await
+    ) -> crate::Result<bool> {
+        Ok(self
+            .change_nac_relationship(context, NacChange::Add, relation, target_actor)
+            .await?)
     }
 
     /// Take `relation` on the node from `target_actor`, the caller asking.
@@ -75,9 +82,10 @@ where
         context: &RequestContext,
         relation: &str,
         target_actor: &str,
-    ) -> Result<bool, NodeAcpError> {
-        self.change_nac_relationship(context, NacChange::Remove, relation, target_actor)
-            .await
+    ) -> crate::Result<bool> {
+        Ok(self
+            .change_nac_relationship(context, NacChange::Remove, relation, target_actor)
+            .await?)
     }
 
     /// Every way `subject` (a DID) holds each node permission, for a caller
@@ -87,24 +95,23 @@ where
         &self,
         context: &RequestContext,
         subject: &str,
-    ) -> Result<Vec<acp::nac::PermissionProvenance>, NodeAcpError> {
+    ) -> crate::Result<Vec<acp::nac::PermissionProvenance>> {
         let nac = self.nac_manager().ok_or(NodeAcpError::NotConfigured)?;
         if nac.status().await == NacStatus::NotConfigured {
-            return Err(NodeAcpError::NotConfigured);
+            return Err(NodeAcpError::NotConfigured.into());
         }
         let requestor = acting_did(context).ok_or(NodeAcpError::RequiresIdentity)?;
         let subject = Did::new(subject).map_err(|_| NodeAcpError::InvalidActor)?;
         if subject.is_wildcard() {
-            return Err(NodeAcpError::InvalidActor);
+            return Err(NodeAcpError::InvalidActor.into());
         }
         nac.explain_subject(&requestor, &subject)
             .await
             .map_err(|error| match error {
-                crate::nac::Error::PermissionDenied => Error::NotAuthorized {
+                crate::Error::Nac(crate::nac::Error::PermissionDenied) => Error::NotAuthorized {
                     permission: NodePermission::NacStatus.as_str().to_owned(),
-                }
-                .into(),
-                other => other.into(),
+                },
+                other => NodeAcpError::from(other).into(),
             })
     }
 
@@ -147,9 +154,9 @@ where
 
 /// A NAC manager failure, as Go's `not authorized to perform operation`
 /// when the manager refused the caller (it manages no such relation).
-fn refused(error: crate::nac::Error, permission: NodePermission) -> NodeAcpError {
+fn refused(error: crate::Error, permission: NodePermission) -> NodeAcpError {
     match error {
-        crate::nac::Error::NotOwner { .. } => Error::NotAuthorized {
+        crate::Error::Nac(crate::nac::Error::NotOwner { .. }) => Error::NotAuthorized {
             permission: permission.as_str().to_owned(),
         }
         .into(),
