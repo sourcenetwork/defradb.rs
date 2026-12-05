@@ -8,8 +8,10 @@ use acp_light_client::AcpLightClient;
 use alloy_primitives::B256;
 use defra_core::thread_bounds::MaybeBoxFuture;
 use vera_domain::{
-    ConsensusPublicKey, NativeRequest, ReceiptResponse, RefusalKind, RefusingModule,
+    ConsensusPublicKey, ModuleId, NativeRequest, ReceiptResponse, RefusalKind, RefusingModule,
 };
+
+use vera_modules::vera::command_keys::{command_key_record_key, CommandKeyRecord};
 
 use super::{Chain, Replayed};
 use crate::provider::ProviderError;
@@ -51,15 +53,52 @@ impl ProviderChain {
             .map_err(unavailable)
     }
 
+    async fn require_replay_signing_key(&self, request: &NativeRequest) -> crate::Result<()> {
+        let NativeRequest::Hybrid(request) = request else {
+            return Ok(());
+        };
+        let headers = self.light_client.header_chain();
+        let term = headers
+            .term_certificate()
+            .ok_or_else(|| unavailable("hybrid replay requires a certified term"))?;
+        let key = command_key_record_key(&request.native().bls_pubkey.0);
+        let response = edge::compat(self.light_client.read_current_record(ModuleId::Vera, &key))
+            .await
+            .map_err(unavailable)?;
+        if headers
+            .term_certificate()
+            .is_none_or(|current| current.change != term.change)
+        {
+            return Err(unavailable(
+                "the certified term changed while checking the hybrid replay key",
+            ));
+        }
+        let record = response.record.value.ok_or_else(|| {
+            unavailable("the active term has no binding for the hybrid replay signer")
+        })?;
+        let binding = CommandKeyRecord::decode(&record).map_err(unavailable)?;
+        if request.generation() != binding.generation {
+            return Err(unavailable(format!(
+                "hybrid replay requires key generation {}, but the active term certifies generation {}",
+                request.generation(), binding.generation,
+            )));
+        }
+        request
+            .verify(&term.change.genesis_id.0, &binding.public_key)
+            .map_err(|_| {
+                unavailable(
+                    "the active term certifies a different key for the hybrid replay signer",
+                )
+            })?;
+        Ok(())
+    }
+
     /// Sends `wire` until it is confirmed at a revision the newest certified
     /// term admits, asking at each newly verified height
     /// (`receipt_wait.rs`).
     async fn send_and_confirm(&self, wire: &[u8]) -> crate::Result<Replayed> {
-        let submission = NativeRequest::decode_wire(wire)
-            .map(NativeRequest::into_native)
-            .map_err(unavailable)?
-            .tx_id()
-            .0;
+        let request = NativeRequest::decode_wire(wire).map_err(unavailable)?;
+        let submission = request.native().tx_id().0;
         let response = until_receipt(
             self.light_client.as_ref(),
             &self.fallback,
@@ -70,7 +109,8 @@ impl ProviderChain {
                     _ => Ok(None),
                 }
             },
-            || async move {
+            || async {
+                self.require_replay_signing_key(&request).await?;
                 match self.client.send(wire).await {
                     Ok(_) => Ok(true),
                     Err(error) if error.client_error().is_some_and(ClientError::retryable) => {

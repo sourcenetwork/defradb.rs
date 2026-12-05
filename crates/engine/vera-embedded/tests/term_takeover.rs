@@ -16,7 +16,7 @@ use std::net::SocketAddr;
 use std::num::NonZeroU64;
 use std::path::Path;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc, Mutex,
 };
 use std::time::{Duration, Instant};
@@ -68,6 +68,8 @@ struct Following {
     proof_gate: ArrayQueue<ProofGate>,
     drop_submission_reply: AtomicBool,
     accepted_submission: Mutex<Option<B256>>,
+    native_submissions: AtomicUsize,
+    record_proofs: AtomicUsize,
 }
 
 struct ProofGate {
@@ -76,6 +78,17 @@ struct ProofGate {
 }
 
 impl Following {
+    fn new(node: &EmbeddedNode, edge: &edge::Edge) -> Self {
+        Self {
+            current: Atom::new(EmbeddedTransport::new(node.rpc().clone(), timeout(), edge)),
+            proof_gate: ArrayQueue::new(1),
+            drop_submission_reply: AtomicBool::new(false),
+            accepted_submission: Mutex::new(None),
+            native_submissions: AtomicUsize::new(0),
+            record_proofs: AtomicUsize::new(0),
+        }
+    }
+
     fn to(&self, node: &EmbeddedNode, edge: &edge::Edge) {
         self.current
             .store(EmbeddedTransport::new(node.rpc().clone(), timeout(), edge));
@@ -91,6 +104,9 @@ impl RpcTransport for Following {
     ) -> MaybeBoxFuture<'request, vera::Result<Value>> {
         let current = self.current.load_clone();
         Box::pin(async move {
+            if method == "vera_sendNativeTx" {
+                self.native_submissions.fetch_add(1, Ordering::Relaxed);
+            }
             let answer = RpcTransport::call(&current, method, params, max_bytes).await?;
             if method == "vera_sendNativeTx"
                 && self.drop_submission_reply.swap(false, Ordering::Relaxed)
@@ -114,6 +130,9 @@ impl AcpTransport for Following {
         max_bytes: usize,
     ) -> BoxFuture<'_, Result<Value, TransportError>> {
         let current = self.current.load_clone();
+        if method == "vera_getCurrentRecordProof" {
+            self.record_proofs.fetch_add(1, Ordering::Relaxed);
+        }
         let gate = if method == "vera_getCurrentPolicyPrefixProof" {
             self.proof_gate.pop()
         } else {
@@ -339,9 +358,40 @@ async fn provider(
     .expect("provider")
 }
 
+// Duplicate the fixture's staging state before either branch chooses a replacement.
+fn copy_worker_for_competing_rotation(source: &Path, target: &Path) {
+    std::fs::create_dir_all(target.join("worker")).unwrap();
+    std::fs::copy(
+        source.join("worker/state.json"),
+        target.join("worker/state.json"),
+    )
+    .unwrap();
+    let confirmed = target.join("worker/confirmed");
+    std::fs::create_dir(&confirmed).unwrap();
+    for entry in std::fs::read_dir(source.join("worker/confirmed")).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), confirmed.join(entry.file_name())).unwrap();
+    }
+    let original = keyring::FileKeyring::open(source.join("keys"), b"test-password").unwrap();
+    let copy = keyring::FileKeyring::open(target.join("keys"), b"test-password").unwrap();
+    use keyring::Keyring as _;
+    for name in original.list().unwrap() {
+        copy.create(&name, &original.get(&name).unwrap()).unwrap();
+    }
+}
+
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.vera_takeover_report")]
 async fn a_provider_follows_a_confirmed_takeover_and_sends_again_what_it_voided() {
+    rotated_takeover(false).await;
+}
+
+#[nuclei::test]
+async fn a_competing_hybrid_rotation_blocks_replay_before_submission() {
+    rotated_takeover(true).await;
+}
+
+async fn rotated_takeover(competing_rotation: bool) {
     let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
     let root = tempfile::tempdir().unwrap();
     let edge = edge::testing::edge();
@@ -375,16 +425,7 @@ async fn a_provider_follows_a_confirmed_takeover_and_sends_again_what_it_voided(
         .unwrap();
     let consensus_key = hex::encode(commonware_codec::Encode::encode(laptop.consensus_key()));
 
-    let transport = Arc::new(Following {
-        current: Atom::new(EmbeddedTransport::new(
-            laptop.rpc().clone(),
-            timeout(),
-            &edge,
-        )),
-        proof_gate: ArrayQueue::new(1),
-        drop_submission_reply: AtomicBool::new(false),
-        accepted_submission: Mutex::new(None),
-    });
+    let transport = Arc::new(Following::new(&laptop, &edge));
     let bus = Arc::new(events::ChannelBus::default());
     let mut takeover_reports = bus.subscribe(&[events::EventName::AcpTakeoverReconciled]);
     let named_root = root.path().join("named");
@@ -417,6 +458,10 @@ async fn a_provider_follows_a_confirmed_takeover_and_sends_again_what_it_voided(
     let initial_key = named.stage_hybrid_worker().await.unwrap();
     enroll_worker(&laptop, transport.clone(), initial_key).await;
     drop(named);
+    let rival_root = root.path().join("competing");
+    if competing_rotation {
+        copy_worker_for_competing_rotation(&named_root, &rival_root);
+    }
     let named = provider(
         transport.clone(),
         &consensus_key,
@@ -553,6 +598,50 @@ async fn a_provider_follows_a_confirmed_takeover_and_sends_again_what_it_voided(
     assert!(holds(&phone, &kept).await);
     assert!(!holds(&phone, &rotated).await);
     assert!(!holds(&phone, &granted).await && !holds(&phone, &lost).await);
+    if competing_rotation {
+        let rival_transport = Arc::new(Following::new(&phone, &edge));
+        let rival = provider(
+            rival_transport,
+            &consensus_key,
+            genesis,
+            &rival_root,
+            &edge,
+            None,
+        )
+        .await;
+        let competing = rival
+            .stage_hybrid_worker_rotation(NonZeroU64::MIN)
+            .await
+            .unwrap();
+        assert_eq!(competing.signer, rotation.signer);
+        assert_ne!(competing.public_key, rotation.public_key);
+        rival.rotate_hybrid_worker(&competing).await.unwrap();
+        let submissions = transport.native_submissions.load(Ordering::Relaxed);
+        let proofs = transport.record_proofs.load(Ordering::Relaxed);
+        transport.to(&phone, &edge);
+        eventually(Duration::from_secs(120), || async {
+            match named
+                .verify_access(&policy, "document", "kept", "read", READER)
+                .await
+            {
+                Err(vera::ProviderError::Unavailable(reason)) if reason.contains("term 1") => {
+                    Ok(())
+                }
+                result => Err(result),
+            }
+        })
+        .await;
+        assert_eq!(
+            transport.native_submissions.load(Ordering::Relaxed),
+            submissions
+        );
+        assert!(transport.record_proofs.load(Ordering::Relaxed) > proofs);
+        assert!(!holds(&phone, &rotated).await);
+        assert!(!holds(&phone, &granted).await);
+        assert!(!holds(&phone, &lost).await);
+        phone.stop().await.unwrap();
+        return;
+    }
     transport.to(&phone, &edge);
 
     // The provider takes the new term under its certificate and sends the
