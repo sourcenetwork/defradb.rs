@@ -17,7 +17,7 @@ pub struct Relationship {
 /// path separators in storage keys.
 const FORBIDDEN_CHARS: &[char] = &['/', '\\'];
 
-fn validate_field(field_name: &str, value: &str) -> Result<(), Error> {
+fn validate_field(field_name: &str, value: &str) -> crate::Result<()> {
     if value.is_empty() {
         return Err(Error::InvalidRelationshipField {
             field: field_name.to_string(),
@@ -58,7 +58,7 @@ impl Relationship {
         object_id: impl Into<String>,
         relation: impl Into<String>,
         subject: Subject,
-    ) -> Result<Self, Error> {
+    ) -> crate::Result<Self> {
         let resource = resource.into();
         let object_id = object_id.into();
         let relation = relation.into();

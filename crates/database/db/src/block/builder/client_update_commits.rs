@@ -13,7 +13,15 @@ use super::{ClientUpdateError, ClientUpdateSnapshot};
 /// Reconstruct and check the canonical blocks returned by an authenticated
 /// `_commits` query. The caller must request the complete unfiltered history.
 impl ClientUpdateSnapshot {
-    pub fn from_commits(doc_id: &str, rows: &[Value]) -> Result<Self, ClientUpdateError> {
+    pub fn from_commits(doc_id: &str, rows: &[Value]) -> crate::Result<Self> {
+        Self::from_commits_checked(doc_id, rows).map_err(crate::Error::from)
+    }
+}
+impl ClientUpdateSnapshot {
+    pub(crate) fn from_commits_checked(
+        doc_id: &str,
+        rows: &[Value],
+    ) -> Result<Self, ClientUpdateError> {
         let mut groups: RapidHashMap<Cid, Vec<&Value>> = RapidHashMap::new();
         for row in rows {
             let doc = row
@@ -167,7 +175,7 @@ impl ClientUpdateSnapshot {
             .difference(&composite_parents)
             .copied()
             .collect::<Vec<_>>();
-        Self::from_blocks(doc_id, &blocks, &heads)
+        Self::from_blocks_checked(doc_id, &blocks, &heads)
     }
 }
 

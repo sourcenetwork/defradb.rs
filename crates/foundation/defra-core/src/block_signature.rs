@@ -132,18 +132,19 @@ impl DocumentStatus {
 }
 
 impl Serialize for DocumentStatus {
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
         serializer.serialize_u8(*self as u8)
     }
 }
 
 impl<'de> Deserialize<'de> for DocumentStatus {
-    fn deserialize<D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> std::result::Result<Self, D::Error> {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
         let v = u8::deserialize(deserializer)?;
         DocumentStatus::from_u8(v)
             .ok_or_else(|| serde::de::Error::custom(format!("invalid document status: {v}")))

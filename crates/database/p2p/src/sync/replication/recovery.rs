@@ -38,7 +38,7 @@ use crate::transport::P2PTransport;
 pub async fn recover_unmerged<B, T, H>(
     coordinator: Arc<SyncCoordinator<B, T>>,
     handler: Arc<H>,
-) -> Result<Vec<ReplicationResult>, crate::error::Error>
+) -> crate::Result<Vec<ReplicationResult>>
 where
     B: Blockstore + 'static,
     T: P2PTransport,

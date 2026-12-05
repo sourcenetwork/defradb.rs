@@ -51,9 +51,7 @@ where
     async fn lookup<T, L>(&self, lookup: L) -> Result<T>
     where
         T: MaybeSend + 'static,
-        L: FnOnce(Arc<dyn CollectionProvider>) -> MaybeBoxFuture<'static, Result<T>>
-            + Send
-            + 'static,
+        L: LookupCallback<T> + Send + 'static,
     {
         let fallback = Arc::clone(&self.fallback);
         let job = txn_job(move |turn| {
@@ -111,4 +109,19 @@ where
         })
         .await
     }
+}
+
+trait LookupCallback<T>:
+    FnOnce(Arc<dyn CollectionProvider>) -> MaybeBoxFuture<'static, Result<T>>
+where
+    T: MaybeSend + 'static,
+{
+}
+
+impl<CallbackImplementation, T> LookupCallback<T> for CallbackImplementation
+where
+    T: MaybeSend + 'static,
+    CallbackImplementation:
+        FnOnce(Arc<dyn CollectionProvider>) -> MaybeBoxFuture<'static, Result<T>> + ?Sized,
+{
 }

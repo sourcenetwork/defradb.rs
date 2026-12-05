@@ -34,6 +34,10 @@ pub enum Clients {
     Unresolved(String),
 }
 
+trait PackageValueParser<T>: Fn(&str) -> Option<T> {}
+
+impl<T, F> PackageValueParser<T> for F where F: Fn(&str) -> Option<T> {}
+
 impl GoSource {
     pub fn new(repo: PathBuf, pin: String) -> Self {
         Self {
@@ -178,7 +182,7 @@ impl GoSource {
     /// `name = ...` in `path`'s package that it accepts.
     fn package_assignment<T, F>(&mut self, path: &str, name: &str, parse: F) -> Option<T>
     where
-        F: Fn(&str) -> Option<T>,
+        F: PackageValueParser<T>,
     {
         if name.is_empty() {
             return None;
@@ -200,7 +204,7 @@ impl GoSource {
 fn package_assignment_in<T>(
     text: &str,
     name: &str,
-    parse: impl Fn(&str) -> Option<T>,
+    parse: impl PackageValueParser<T>,
 ) -> Option<T> {
     let first = *name.as_bytes().first()?;
     let mut depth = 0usize;

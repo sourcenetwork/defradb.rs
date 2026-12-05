@@ -56,11 +56,12 @@ impl workers::Hook for WorkerIo {
 /// every pool that runs the data path is started with.
 ///
 /// ```no_run
-/// let pool = workers::Pool::start(storage::with_worker_io(workers::Config::default()))?;
+/// let pool = workers::Pool::start(storage::with_worker_io(workers::Config::default()))
+///     .expect("start storage workers");
 /// let options = storage::RegolithStoreOptions::default().placed_on(&pool);
 /// let store = storage::RegolithStore::open_with_options("data", options)?;
 /// # let _ = store;
-/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// # Ok::<(), storage::Error>(())
 /// ```
 pub fn with_worker_io(config: workers::Config) -> workers::Config {
     let hook: workers::HookFactory = Arc::new(|_worker| {
@@ -84,7 +85,7 @@ pub fn with_worker_io(config: workers::Config) -> workers::Config {
 pub fn start_pool(
     config: workers::Config,
     monitor: Option<workers::MonitorDriver>,
-) -> Result<workers::Pool, workers::Error> {
+) -> crate::Result<workers::Pool> {
     let config = workers::Config {
         monitor: monitor.or(config.monitor.clone()),
         ..config

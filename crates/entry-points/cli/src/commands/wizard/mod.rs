@@ -71,6 +71,10 @@ fn labels(config: &Config) -> Result<Labels> {
 /// What `DEFRA_KEYRING_BACKEND` chooses for operational keys, if it is set.
 fn backend_override() -> Option<BackendOverride> {
     let value = std::env::var(BACKEND_ENV).ok()?;
+    Some(backend_for(&value))
+}
+
+pub(crate) fn backend_for(value: &str) -> BackendOverride {
     let storage = match value.parse::<KeyringBackend>() {
         Ok(KeyringBackend::File) => Some(Storage::File),
         Ok(KeyringBackend::System) => Some(Storage::System),
@@ -81,7 +85,10 @@ fn backend_override() -> Option<BackendOverride> {
         Ok(KeyringBackend::YubiKey) => Some(Storage::File),
         Ok(KeyringBackend::SystemdCreds) | Err(_) => None,
     };
-    Some(BackendOverride { value, storage })
+    BackendOverride {
+        value: value.to_owned(),
+        storage,
+    }
 }
 
 /// Whether `start` can open a systemd-creds keyring here: on Linux only.
@@ -89,7 +96,7 @@ fn systemd_creds_supported() -> bool {
     cfg!(target_os = "linux")
 }
 
-const BACKEND_ENV: &str = "DEFRA_KEYRING_BACKEND";
+pub(super) const BACKEND_ENV: &str = "DEFRA_KEYRING_BACKEND";
 
 /// Why setup stopped short, from the last screen the user answered.
 fn incomplete(last: Option<StepId>, labels: &Labels) -> Error {

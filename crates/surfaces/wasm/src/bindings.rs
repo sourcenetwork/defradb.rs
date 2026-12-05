@@ -8,12 +8,18 @@ use wasm_bindgen::prelude::*;
 use crate::error::{Result, WasmError};
 
 /// Convert a Rust value to a JavaScript value.
-pub fn to_js<T: Serialize>(value: &T) -> Result<JsValue> {
+pub fn to_js<T>(value: &T) -> Result<JsValue>
+where
+    T: Serialize,
+{
     serde_wasm_bindgen::to_value(value).map_err(WasmError::from)
 }
 
 /// Convert a JavaScript value to a Rust type.
-pub fn from_js<T: DeserializeOwned>(value: JsValue) -> Result<T> {
+pub fn from_js<T>(value: JsValue) -> Result<T>
+where
+    T: DeserializeOwned,
+{
     serde_wasm_bindgen::from_value(value).map_err(WasmError::from)
 }
 

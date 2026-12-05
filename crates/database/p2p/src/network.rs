@@ -75,11 +75,14 @@ impl Network {
     }
 
     /// `future`'s output, or [`Elapsed`] once `limit` passes first.
-    pub async fn timeout<F>(&self, limit: Duration, future: F) -> Result<F::Output, Elapsed>
+    pub async fn timeout<F>(&self, limit: Duration, future: F) -> crate::Result<F::Output>
     where
         F: Future,
     {
-        self.edge.timeout(limit, future).await.map_err(|_| Elapsed)
+        self.edge
+            .timeout(limit, future)
+            .await
+            .map_err(|_| crate::Error::from(Elapsed))
     }
 
     /// Runs the network work `make` builds where network work runs, and
@@ -88,7 +91,7 @@ impl Network {
     /// `None` when the edge refused it (it is shutting down) or it panicked.
     pub async fn hand_off<F, Fut>(&self, make: F) -> Option<Fut::Output>
     where
-        F: FnOnce() -> Fut + MaybeSend + 'static,
+        F: workers::TaskFactory<Future = Fut> + MaybeSend + 'static,
         Fut: Future + MaybeSend + 'static,
         Fut::Output: MaybeSend + 'static,
     {
@@ -170,7 +173,7 @@ mod tests {
         let late = edge
             .block_on(network.timeout(Duration::from_millis(5), std::future::pending::<()>()))
             .unwrap();
-        assert_eq!(late, Err(Elapsed));
+        assert!(matches!(late, Err(crate::Error::Elapsed(Elapsed))));
         edge.block_on(network.sleep(Duration::from_millis(1)))
             .unwrap();
     }

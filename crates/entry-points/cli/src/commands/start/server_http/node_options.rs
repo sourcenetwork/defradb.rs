@@ -44,8 +44,8 @@ pub(super) fn sanitized_node_options(
             "Signer": redacted(document_signer_present),
         },
         "NodeACP": {
-            "IsEnabled": config.acp.node_enable,
-            "Path": redacted_text(config.acp.node_enable && persistent),
+            "IsEnabled": config.acp.node_enabled_at_start(),
+            "Path": redacted_text(config.acp.node_enabled_at_start() && persistent),
         },
         "DB": {
             "MaxTxnRetries": config.datastore.max_txn_retries,

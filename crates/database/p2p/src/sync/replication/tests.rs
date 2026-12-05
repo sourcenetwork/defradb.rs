@@ -104,16 +104,9 @@ impl SlowMergeHandler {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("TestError: {0}")]
 struct TestError(String);
-
-impl std::fmt::Display for TestError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "TestError: {}", self.0)
-    }
-}
-
-impl std::error::Error for TestError {}
 
 #[derive(Clone)]
 struct NoopTransport {

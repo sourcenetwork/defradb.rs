@@ -78,21 +78,21 @@ pub trait FullIdentity: Identity {
     /// - secp256r1: DER-encoded ECDSA signature
     ///
     /// The default implementation delegates to `self.priv_key().sign(data)`.
-    fn sign(&self, data: &[u8]) -> defra_core::Result<Vec<u8>> {
-        self.priv_key().sign(data)
+    fn sign(&self, data: &[u8]) -> Result<Vec<u8>> {
+        Ok(self.priv_key().sign(data)?)
     }
 }
 
 /// An identity that can sign without exposing a private key.
 pub trait SigningIdentity: Identity {
-    fn sign_message(&self, data: &[u8]) -> defra_core::Result<Vec<u8>>;
+    fn sign_message(&self, data: &[u8]) -> Result<Vec<u8>>;
 }
 
 impl<I> SigningIdentity for I
 where
     I: FullIdentity + ?Sized,
 {
-    fn sign_message(&self, data: &[u8]) -> defra_core::Result<Vec<u8>> {
+    fn sign_message(&self, data: &[u8]) -> Result<Vec<u8>> {
         self.sign(data)
     }
 }

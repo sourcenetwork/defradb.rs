@@ -21,7 +21,7 @@ pub(crate) struct SessionSigner {
 }
 
 impl SessionSigner {
-    pub(crate) fn new(public_key_hex: &str) -> defra_core::Result<(Self, mpsc::Receiver<Wave>)> {
+    pub(crate) fn new(public_key_hex: &str) -> crypto::Result<(Self, mpsc::Receiver<Wave>)> {
         let public = crypto::public_key_from_string(crypto::KeyType::Ed25519, public_key_hex)?;
         let (requests, receiver) = mpsc::channel(1);
         Ok((
@@ -39,29 +39,37 @@ impl RemoteSigner for SessionSigner {
         self.public.did().is_ok_and(|did| did == caller)
     }
 
-    fn sign_sync(&self, _: &[u8], _: Option<&SigningAuthorization>) -> Result<Vec<u8>, String> {
-        Err("connection signing requires asynchronous preparation".to_owned())
+    fn sign_sync(&self, _: &[u8], _: Option<&SigningAuthorization>) -> defra_core::Result<Vec<u8>> {
+        Err(defra_core::Error::RemoteSigning(
+            "connection signing requires asynchronous preparation".to_owned(),
+        ))
     }
 
     fn sign_batch(
         &self,
         payloads: Vec<Arc<[u8]>>,
         _: Option<SigningAuthorization>,
-    ) -> MaybeBoxFuture<'static, Vec<Result<Vec<u8>, SignFailure>>> {
+    ) -> MaybeBoxFuture<'static, Vec<defra_core::Result<Vec<u8>>>> {
         let requests = self.requests.clone();
         Box::pin(async move {
             let count = payloads.len();
             let (answer, received) = oneshot::channel();
             if requests.send(Wave { payloads, answer }).await.is_err() {
-                return vec![Err(SignFailure::refused("signing connection closed")); count];
+                return failed_wave(SignFailure::refused("signing connection closed"), count);
             }
             match received.await {
                 Ok(Ok(signatures)) if signatures.len() == count => {
                     signatures.into_iter().map(Ok).collect()
                 }
-                Ok(Err(refused)) => vec![Err(SignFailure::refused(refused.to_string())); count],
-                _ => vec![Err(SignFailure::refused("invalid signing response")); count],
+                Ok(Err(refused)) => failed_wave(SignFailure::refused(refused.to_string()), count),
+                _ => failed_wave(SignFailure::refused("invalid signing response"), count),
             }
         })
     }
+}
+
+fn failed_wave(failure: SignFailure, count: usize) -> Vec<defra_core::Result<Vec<u8>>> {
+    std::iter::repeat_n(Err(failure), count)
+        .map(|result| result.map_err(defra_core::Error::from))
+        .collect()
 }

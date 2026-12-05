@@ -13,10 +13,7 @@ struct Projector;
 
 #[async_trait::async_trait]
 impl db::DocumentMutationProjector for Projector {
-    async fn reconcile(
-        &self,
-        _context: &db::DocumentMutationContext<'_>,
-    ) -> storage::corekv::Result<()> {
+    async fn reconcile(&self, _context: &db::DocumentMutationContext<'_>) -> db::Result<()> {
         Ok(())
     }
 
@@ -25,7 +22,7 @@ impl db::DocumentMutationProjector for Projector {
         context: &db::DocumentMutationContext<'_>,
         collection: &str,
         doc_id: &str,
-    ) -> storage::corekv::Result<()> {
+    ) -> db::Result<()> {
         let view = context.view;
         if collection != "ProjectedTool" || doc_id.is_empty() {
             return Ok(());
@@ -138,10 +135,7 @@ struct RefusingProjector;
 
 #[async_trait::async_trait]
 impl db::DocumentMutationProjector for RefusingProjector {
-    async fn reconcile(
-        &self,
-        _context: &db::DocumentMutationContext<'_>,
-    ) -> storage::corekv::Result<()> {
+    async fn reconcile(&self, _context: &db::DocumentMutationContext<'_>) -> db::Result<()> {
         Ok(())
     }
 
@@ -150,13 +144,13 @@ impl db::DocumentMutationProjector for RefusingProjector {
         context: &db::DocumentMutationContext<'_>,
         collection: &str,
         doc_id: &str,
-    ) -> storage::corekv::Result<()> {
+    ) -> db::Result<()> {
         let view = context.view;
         if collection == "ProjectedTool" && !doc_id.is_empty() {
             view.sibling(Namespace::Acpstore)
                 .set(b"test-projection", b"staged")
                 .await?;
-            return Err(storage::corekv::Error::Other("projection rejected".into()));
+            return Err(storage::corekv::Error::Other("projection rejected".into()).into());
         }
         Ok(())
     }
@@ -210,10 +204,7 @@ impl db::DocumentMutationProjector for ScopedOwnerProjector {
     fn projection_rules(&self) -> &[acp::projection::Rule] {
         &self.rules
     }
-    async fn reconcile(
-        &self,
-        context: &db::DocumentMutationContext<'_>,
-    ) -> storage::corekv::Result<()> {
+    async fn reconcile(&self, context: &db::DocumentMutationContext<'_>) -> db::Result<()> {
         let docs = Vec::clone(&self.reconcile_docs.load());
         for doc in docs {
             context
@@ -236,7 +227,9 @@ impl db::DocumentMutationProjector for ScopedOwnerProjector {
                 .await;
             assert!(matches!(
                 outside_scope,
-                Err(storage::corekv::Error::ProjectionPermissionDenied)
+                Err(db::Error::Storage(
+                    storage::corekv::Error::ProjectionPermissionDenied
+                ))
             ));
         }
         Ok(())
@@ -247,7 +240,7 @@ impl db::DocumentMutationProjector for ScopedOwnerProjector {
         context: &db::DocumentMutationContext<'_>,
         collection: &str,
         doc_id: &str,
-    ) -> storage::corekv::Result<()> {
+    ) -> db::Result<()> {
         if collection == "ScopedProjected" && !doc_id.is_empty() {
             context
                 .change_projected_relationship(
@@ -339,10 +332,7 @@ fn scoped_projection_uses_owner_authority_without_read_bypass() {
 
 #[async_trait::async_trait]
 impl db::DocumentMutationProjector for ForeignOwnerProjector {
-    async fn reconcile(
-        &self,
-        _context: &db::DocumentMutationContext<'_>,
-    ) -> storage::corekv::Result<()> {
+    async fn reconcile(&self, _context: &db::DocumentMutationContext<'_>) -> db::Result<()> {
         Ok(())
     }
 
@@ -351,7 +341,7 @@ impl db::DocumentMutationProjector for ForeignOwnerProjector {
         context: &db::DocumentMutationContext<'_>,
         collection: &str,
         doc_id: &str,
-    ) -> storage::corekv::Result<()> {
+    ) -> db::Result<()> {
         if collection != "ForeignProjected" || doc_id.is_empty() {
             return Ok(());
         }
@@ -377,9 +367,9 @@ impl db::DocumentMutationProjector for ForeignOwnerProjector {
             .map_err(|e| storage::corekv::Error::Other(e.to_string()))?
             .ok_or_else(|| storage::corekv::Error::Other("creator not registered".into()))?;
         if &owner == context.node_did {
-            return Err(storage::corekv::Error::Other(
-                "expected foreign document owner".into(),
-            ));
+            return Err(
+                storage::corekv::Error::Other("expected foreign document owner".into()).into(),
+            );
         }
         context
             .document_acp
@@ -476,7 +466,7 @@ struct ActorAuthorizedProjector;
 
 #[async_trait::async_trait]
 impl db::DocumentMutationProjector for ActorAuthorizedProjector {
-    async fn reconcile(&self, _: &db::DocumentMutationContext<'_>) -> storage::corekv::Result<()> {
+    async fn reconcile(&self, _: &db::DocumentMutationContext<'_>) -> db::Result<()> {
         Ok(())
     }
 
@@ -485,7 +475,7 @@ impl db::DocumentMutationProjector for ActorAuthorizedProjector {
         context: &db::DocumentMutationContext<'_>,
         name: &str,
         doc_id: &str,
-    ) -> storage::corekv::Result<()> {
+    ) -> db::Result<()> {
         use acp::{Subject, ZanzibarStore};
         use storage::corekv::Error;
         if name != "ActorProjectedTool" || doc_id.is_empty() {

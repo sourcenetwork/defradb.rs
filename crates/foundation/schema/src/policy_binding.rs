@@ -6,7 +6,7 @@
 //! binding lives on the relation's `_xID` field, which holds that document ID,
 //! as `@immutable` does.
 
-use crate::{CollectionVersion, FieldDescription, FieldKind, SchemaError};
+use crate::{CollectionVersion, FieldDescription, FieldKind, Result, SchemaError};
 
 /// One field bound to a policy relation.
 #[derive(Debug, Clone, Copy)]
@@ -88,7 +88,7 @@ pub fn related_collection<'a>(
 /// from a peer is checked with this before it is kept; what needs the
 /// related collection and the policy, which may arrive later, is checked
 /// when a create derives its relationships.
-pub fn check_synced_policy_bindings(collection: &CollectionVersion) -> Result<(), SchemaError> {
+pub fn check_synced_policy_bindings(collection: &CollectionVersion) -> Result<()> {
     for binding in collection.policy_bindings() {
         let refuse = |reason: &str| SchemaError::InvalidPolicyRelation {
             field_name: format!("{}.{}", collection.name, binding.declared_name()),
@@ -117,7 +117,7 @@ pub fn check_synced_policy_bindings(collection: &CollectionVersion) -> Result<()
 pub fn check_policy_bindings<'a>(
     collection: &'a CollectionVersion,
     collections: &'a [CollectionVersion],
-) -> Result<Vec<BoundRelation<'a>>, SchemaError> {
+) -> Result<Vec<BoundRelation<'a>>> {
     let mut bound = Vec::new();
     for binding in collection.policy_bindings() {
         let refuse = |reason: String| SchemaError::InvalidPolicyRelation {

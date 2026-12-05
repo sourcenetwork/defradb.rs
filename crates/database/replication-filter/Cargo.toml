@@ -19,6 +19,7 @@ schema = { path = "../../foundation/schema" }
 kovan-map.workspace = true
 rapidhash.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true

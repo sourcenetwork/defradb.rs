@@ -13,11 +13,17 @@ use std::sync::Arc;
 pub const CHUNK_SIZE: usize = 1_048_576;
 
 /// Datastore provides storage for documents and collection data
-pub struct Datastore<S: Store> {
+pub struct Datastore<S>
+where
+    S: Store,
+{
     store: NamespacedStore<S>,
 }
 
-impl<S: Store> Datastore<S> {
+impl<S> Datastore<S>
+where
+    S: Store,
+{
     /// Create a new Datastore
     pub fn new(store: Arc<S>) -> Self {
         Self {
@@ -26,11 +32,14 @@ impl<S: Store> Datastore<S> {
     }
 }
 
-impl<S: Store> crate::corekv::private::Sealed for Datastore<S> {}
+impl<S> crate::corekv::private::Sealed for Datastore<S> where S: Store {}
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store> Store for Datastore<S> {
+impl<S> Store for Datastore<S>
+where
+    S: Store,
+{
     fn crdts(&self) -> &crdt::Crdts {
         self.store.crdts()
     }
@@ -91,7 +100,10 @@ impl DatastoreTxn {
     ///
     /// Values larger than CHUNK_SIZE (1MB) are automatically split into chunks.
     /// The maximum supported value size is 256MB (256 chunks).
-    pub async fn put<K: Key>(&mut self, key: &K, value: &[u8]) -> Result<()> {
+    pub async fn put<K>(&mut self, key: &K, value: &[u8]) -> Result<()>
+    where
+        K: Key,
+    {
         let key_bytes = key.bytes();
 
         if Self::needs_chunking(value) {
@@ -108,7 +120,10 @@ impl DatastoreTxn {
     /// This method automatically handles both chunked and non-chunked values:
     /// - Chunked values are stored at chunk_key(base, 0), chunk_key(base, 1), etc.
     /// - Non-chunked values are stored directly at the base key
-    pub async fn get_value<K: Key>(&self, key: &K) -> Result<Option<Bytes>> {
+    pub async fn get_value<K>(&self, key: &K) -> Result<Option<Bytes>>
+    where
+        K: Key,
+    {
         let key_bytes = key.bytes();
 
         // Check if this is a chunked value by looking for chunk 0
@@ -127,7 +142,10 @@ impl DatastoreTxn {
     /// This method handles both chunked and non-chunked values:
     /// - Deletes the base key (for non-chunked values)
     /// - Deletes all chunk keys (for chunked values)
-    pub async fn delete_value<K: Key>(&mut self, key: &K) -> Result<()> {
+    pub async fn delete_value<K>(&mut self, key: &K) -> Result<()>
+    where
+        K: Key,
+    {
         let key_bytes = key.bytes();
 
         // Delete base key (for non-chunked values)

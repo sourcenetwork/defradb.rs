@@ -19,7 +19,10 @@ use crate::stores::{
 use std::sync::Arc;
 
 /// Multistore coordinates access to all specialized stores
-pub struct Multistore<S: Store> {
+pub struct Multistore<S>
+where
+    S: Store,
+{
     /// Root store (no namespace)
     pub root: RootStore<S>,
     /// Datastore (namespace 'd')
@@ -39,7 +42,10 @@ pub struct Multistore<S: Store> {
     store: Arc<S>,
 }
 
-impl<S: Store> Multistore<S> {
+impl<S> Multistore<S>
+where
+    S: Store,
+{
     /// Create a new Multistore
     pub fn new(store: Arc<S>) -> Self {
         Self {

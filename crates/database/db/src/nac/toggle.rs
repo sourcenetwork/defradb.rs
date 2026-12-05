@@ -8,7 +8,7 @@ use acp::nac::{NacStatus, NodePermission};
 use acp::ZanzibarStore;
 use identity::Did;
 
-use super::{Error, NacManager, Result};
+use super::{Error, NacManager};
 
 /// Who asks for a NAC operation: the identity acting, if any, and the node's
 /// own identity, which Go's `checkNodeAccess` always lets through.
@@ -34,20 +34,20 @@ where
     /// Turn NAC off for `caller`, keeping its relationships for a re-enable.
     /// Go's order: refused when NAC is not set up or already off, then
     /// checked against `NacDisable`.
-    pub async fn disable_as(&self, caller: &NacCaller) -> Result<()> {
+    pub async fn disable_as(&self, caller: &NacCaller) -> crate::Result<()> {
         self.toggle_as(caller, Toggle::Disable).await
     }
 
     /// Turn a disabled NAC back on for `caller`. Go's order: refused when
     /// NAC is not set up, checked against `NacReEnable` in the stored
     /// relationships even while NAC is off, then refused when NAC is on.
-    pub async fn re_enable_as(&self, caller: &NacCaller) -> Result<()> {
+    pub async fn re_enable_as(&self, caller: &NacCaller) -> crate::Result<()> {
         self.toggle_as(caller, Toggle::ReEnable).await
     }
 
     /// Decides on the state each write's own scope reads, through
     /// [`in_write`](NacManager::in_write).
-    async fn toggle_as(&self, caller: &NacCaller, toggle: Toggle) -> Result<()> {
+    async fn toggle_as(&self, caller: &NacCaller, toggle: Toggle) -> crate::Result<()> {
         let asked = caller.clone();
         let written = self
             .in_write(move |manager| {
@@ -57,21 +57,21 @@ where
             .await?;
         match written {
             Some(()) => Ok(()),
-            None => self.decide_toggle(caller, toggle).await,
+            None => Ok(self.decide_toggle(caller, toggle).await?),
         }
     }
 
     /// The checks in Go's order, then the write, all on this manager's
     /// store.
-    async fn decide_toggle(&self, caller: &NacCaller, toggle: Toggle) -> Result<()> {
+    async fn decide_toggle(&self, caller: &NacCaller, toggle: Toggle) -> crate::Result<()> {
         let status = self.nac.status().await;
         if status == NacStatus::NotConfigured {
-            return Err(Error::NotConfigured);
+            return Err(Error::NotConfigured.into());
         }
         let written = match toggle {
             Toggle::Disable => {
                 if status == NacStatus::DisabledTemporarily {
-                    return Err(Error::AlreadyDisabled);
+                    return Err(Error::AlreadyDisabled.into());
                 }
                 self.require(caller, NodePermission::NacDisable).await?;
                 self.nac.disable().await
@@ -79,12 +79,12 @@ where
             Toggle::ReEnable => {
                 self.require(caller, NodePermission::NacReEnable).await?;
                 if status == NacStatus::Enabled {
-                    return Err(Error::AlreadyEnabled);
+                    return Err(Error::AlreadyEnabled.into());
                 }
                 self.nac.re_enable().await
             }
         };
-        written.map_err(|error| Error::Acp(error.to_string()))
+        Ok(written.map_err(|error| Error::Acp(error.to_string()))?)
     }
 
     /// Go's `checkNodeAccess` for `permission`: the node's own identity
@@ -95,7 +95,7 @@ where
         &self,
         caller: &NacCaller,
         permission: NodePermission,
-    ) -> Result<()> {
+    ) -> crate::Result<()> {
         if caller.identity.is_some() && caller.identity == caller.node {
             return Ok(());
         }
@@ -111,7 +111,7 @@ where
         .map_err(|error| Error::Acp(error.to_string()))?;
         match allowed {
             true => Ok(()),
-            false => Err(Error::NotAuthorized(permission)),
+            false => Err(Error::NotAuthorized(permission).into()),
         }
     }
 }

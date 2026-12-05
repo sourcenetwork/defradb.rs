@@ -3405,6 +3405,7 @@ dependencies = [
  "serde",
  "sha2 0.10.9",
  "telemetry",
+ "thiserror 2.0.21",
  "tracing",
  "uuid",
  "workers",
@@ -5240,6 +5241,7 @@ dependencies = [
  "tracing-subscriber",
  "vera",
  "vera-client 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=e94201f6319db350605deb2edcf0fa31ebee5914)",
+ "vera-delegation",
  "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=e94201f6319db350605deb2edcf0fa31ebee5914)",
  "vera-embedded",
  "vera-harness 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=e94201f6319db350605deb2edcf0fa31ebee5914)",
@@ -5872,6 +5874,7 @@ dependencies = [
  "lens",
  "nuclei",
  "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -8337,6 +8340,7 @@ dependencies = [
  "rapidhash",
  "schema",
  "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -10684,7 +10688,6 @@ dependencies = [
  "nuclei",
  "rapidhash",
  "regolith",
- "reqwest 0.13.5",
  "serde",
  "serde_json",
  "storage",
@@ -10993,6 +10996,7 @@ dependencies = [
  "crypto",
  "defra-core",
  "ed25519-dalek",
+ "getrandom 0.2.17",
  "hex",
  "identity",
  "k256 0.14.0",
@@ -12535,6 +12539,7 @@ dependencies = [
  "libc",
  "rapidhash",
  "regolith",
+ "thiserror 2.0.21",
  "tracing",
 ]
 

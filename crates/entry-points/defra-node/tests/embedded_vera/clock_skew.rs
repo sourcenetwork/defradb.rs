@@ -61,7 +61,7 @@ async fn create_at(
     issued_at: u64,
     lifetime: Duration,
 ) -> Attempt {
-    on.create(user, name, |doc| async move {
+    on.create(user, name, |doc: String| async move {
         SignerCredential::RequestBound(
             bound_at(
                 on,
@@ -178,7 +178,7 @@ fn a_clock_far_off_is_refused_with_the_providers_time_and_taken_at_it() {
         // A right clock, its delegation held past its two seconds: the same
         // refusal as the clock eleven minutes behind.
         let attempt = on
-            .create(&user, "held", |doc| {
+            .create(&user, "held", |doc: String| {
                 let (on, user) = (&on, &user);
                 async move {
                     let token = bound_at(

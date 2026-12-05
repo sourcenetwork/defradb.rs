@@ -15,7 +15,10 @@ struct AcpRegistration {
     bearer_token: Option<String>,
 }
 
-struct CreateRetryAttempt<S: Store> {
+struct CreateRetryAttempt<S>
+where
+    S: Store,
+{
     db: Arc<DB<S>>,
     collection_name: String,
     collection: Collection,
@@ -47,7 +50,10 @@ where
     }
 }
 
-impl<S: Store + 'static> AutoCommitMutator<S> {
+impl<S> AutoCommitMutator<S>
+where
+    S: Store + 'static,
+{
     /// The registration an external ACP is owed for a create by the request's
     /// creator, settled once the create commits.
     fn owed_acp_registration(
@@ -422,7 +428,7 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
         }
         let (io, callbacks) = txn
             .into_retry_attempt()
-            .map_err(|error| crate::error::commit_query_error(error.into()))?;
+            .map_err(crate::error::commit_query_error)?;
         retry
             .finish_attempt_io(io, callbacks)
             .map_err(|error| crate::error::commit_query_error(error.into()))?;

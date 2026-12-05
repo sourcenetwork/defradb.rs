@@ -21,6 +21,10 @@ struct Entry<S> {
     deadline: Instant,
 }
 
+trait ReplyMatch<S>: FnMut(&Entry<S>) -> bool {}
+
+impl<S, F> ReplyMatch<S> for F where F: FnMut(&Entry<S>) -> bool {}
+
 pub struct ReplyTable<S> {
     entries: RefCell<RapidHashMap<u64, Entry<S>>>,
     next: Cell<u64>,
@@ -67,12 +71,12 @@ impl<S> ReplyTable<S> {
     /// Every stream of `connection`, removed: the connection ended, so they
     /// can carry nothing.
     pub fn purge(&self, connection: u64) -> Vec<S> {
-        self.drain_where(|entry| entry.connection == connection)
+        self.drain_where(|entry: &Entry<S>| entry.connection == connection)
     }
 
     /// Every stream whose deadline is at or before `now`, removed.
     pub fn sweep(&self, now: Instant) -> Vec<S> {
-        self.drain_where(|entry| entry.deadline <= now)
+        self.drain_where(|entry: &Entry<S>| entry.deadline <= now)
     }
 
     #[cfg(test)]
@@ -82,7 +86,7 @@ impl<S> ReplyTable<S> {
 
     fn drain_where<F>(&self, mut matches: F) -> Vec<S>
     where
-        F: FnMut(&Entry<S>) -> bool,
+        F: ReplyMatch<S>,
     {
         let mut entries = self.entries.borrow_mut();
         let ids: Vec<u64> = entries

@@ -37,14 +37,14 @@ impl Identity for KeyringIdentity {
 }
 
 impl SigningIdentity for KeyringIdentity {
-    fn sign_message(&self, data: &[u8]) -> defra_core::Result<Vec<u8>> {
+    fn sign_message(&self, data: &[u8]) -> Result<Vec<u8>> {
         let signature = self
             .handle
             .sign(data)
-            .map_err(|error| defra_core::Error::Crypto(error.to_string()))?;
+            .map_err(|error| Error::Crypto(error.to_string()))?;
         // A card or slot can change after the public key is loaded.
         if !matches!(self.public_key.verify(data, &signature), Ok(true)) {
-            return Err(defra_core::Error::Crypto(
+            return Err(Error::Crypto(
                 "keyring signature does not match the identity public key".into(),
             ));
         }

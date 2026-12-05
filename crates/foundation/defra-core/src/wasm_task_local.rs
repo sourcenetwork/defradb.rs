@@ -30,7 +30,7 @@ impl<T: 'static> Drop for SwapGuard<'_, T> {
 fn with_value<T: 'static, R>(
     local: &'static LocalKey<RefCell<Option<T>>>,
     value: &mut Option<T>,
-    f: impl FnOnce() -> R,
+    f: impl WithValueCallback<R>,
 ) -> R {
     let reset = SwapGuard::new(local, value);
     let result = f();
@@ -55,13 +55,33 @@ where
 /// Access the current task-local value when a scope is active.
 pub fn try_with<T: 'static, R>(
     local: &'static LocalKey<RefCell<Option<T>>>,
-    f: impl FnOnce(&T) -> R,
+    f: impl TryWithCallback<T, R>,
 ) -> Option<R> {
     let mut value = None;
     let reset = SwapGuard::new(local, &mut value);
     let result = reset.value().map(f);
     drop(reset);
     result
+}
+
+trait WithValueCallback<R>: FnOnce() -> R {}
+
+impl<CallbackImplementation, R> WithValueCallback<R> for CallbackImplementation where
+    CallbackImplementation: FnOnce() -> R + ?Sized
+{
+}
+
+pub trait TryWithCallback<T, R>: FnOnce(&T) -> R
+where
+    T: 'static,
+{
+}
+
+impl<CallbackImplementation, T, R> TryWithCallback<T, R> for CallbackImplementation
+where
+    T: 'static,
+    CallbackImplementation: FnOnce(&T) -> R + ?Sized,
+{
 }
 
 #[cfg(test)]

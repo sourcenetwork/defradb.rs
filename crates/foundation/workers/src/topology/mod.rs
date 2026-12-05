@@ -176,13 +176,20 @@ impl Topology {
 
     fn distinct<F>(&self, key: F) -> usize
     where
-        F: Fn(&Core) -> usize,
+        F: DistinctCallback,
     {
         let mut seen: Vec<usize> = self.cores().map(|(_, core)| key(core)).collect();
         seen.sort_unstable();
         seen.dedup();
         seen.len()
     }
+}
+
+trait DistinctCallback: Fn(&Core) -> usize {}
+
+impl<CallbackImplementation> DistinctCallback for CallbackImplementation where
+    CallbackImplementation: Fn(&Core) -> usize + ?Sized
+{
 }
 
 #[cfg(test)]

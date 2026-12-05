@@ -52,7 +52,13 @@ impl BlockReads {
     ) -> storage::corekv::Result<&Set> {
         let set = match self.heads.take() {
             Some((short_id, set)) if short_id == doc_short_id => set,
-            _ => crate::block::heads::document::load(headstore, doc_short_id).await?,
+            _ => {
+                crate::block::heads::read_set(
+                    headstore,
+                    &crate::block::heads::document::set_key(doc_short_id),
+                )
+                .await?
+            }
         };
         Ok(&self.heads.insert((doc_short_id, set)).1)
     }

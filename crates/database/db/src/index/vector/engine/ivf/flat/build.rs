@@ -16,7 +16,10 @@ pub struct BuildReport {
     pub state: TrainedState,
 }
 
-impl<S: VectorNodeStore> IvfFlat<S> {
+impl<S> IvfFlat<S>
+where
+    S: VectorNodeStore,
+{
     /// Vectors held, tombstones excluded.
     pub async fn live_count(&self) -> Result<u64> {
         let mut count = 0u64;

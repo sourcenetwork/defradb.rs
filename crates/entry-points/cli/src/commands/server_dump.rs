@@ -31,11 +31,8 @@ impl ServerDumpArgs {
                 let store = Arc::new(storage::DynStore::new(Arc::new(backend)));
                 let database = db::DB::open_from_arc(store)
                     .await
-                    .map_err(|e| Error::Server(e.to_string()))?;
-                database
-                    .print_dump()
-                    .await
-                    .map_err(|e| Error::Server(e.to_string()))?
+                    .map_err(Error::DatabaseServer)?;
+                database.print_dump().await.map_err(Error::DatabaseServer)?
             }
         };
 

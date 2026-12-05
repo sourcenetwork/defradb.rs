@@ -49,7 +49,7 @@ macro_rules! options {
     ($opts:expr, $size:expr, $error:path) => {
         match $crate::options::read($opts, $size) {
             Ok(options) => options,
-            Err(message) => return $error(message),
+            Err(error) => return $error(error.to_string()),
         }
     };
 }

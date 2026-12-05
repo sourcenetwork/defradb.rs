@@ -77,7 +77,7 @@ fn find_remote_signer_did_returns_registered_remote_signer() {
                 &self,
                 _data: &[u8],
                 _authorization: Option<&SigningAuthorization>,
-            ) -> Result<Vec<u8>, String> {
+            ) -> crate::Result<Vec<u8>> {
                 Ok(vec![])
             }
         }
@@ -222,7 +222,7 @@ impl RemoteSigner for HostSigner {
         &self,
         _data: &[u8],
         _authorization: Option<&SigningAuthorization>,
-    ) -> Result<Vec<u8>, String> {
+    ) -> crate::Result<Vec<u8>> {
         Ok(vec![])
     }
 
@@ -266,7 +266,10 @@ fn a_held_did_refuses_another_signer() {
         hold_identity(did, remote_config(&first)).expect("the first signer takes the DID");
         let refused = hold_identity(did, remote_config(&second))
             .expect_err("a second signer for a held DID is refused");
-        assert_eq!(refused.did, did);
+        assert!(
+            matches!(&refused, crate::Error::IdentityConflict(error) if error.did == did),
+            "{refused:?}"
+        );
         assert!(signs_through(did, &first), "the holder keeps its signer");
 
         release_identity(did);

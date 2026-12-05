@@ -32,7 +32,7 @@ impl BlockstoreKey {
     }
 
     /// Create from raw CID bytes
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, cid::Error> {
+    pub fn from_bytes(bytes: &[u8]) -> crate::Result<Self> {
         let cid = Cid::try_from(bytes)?;
         Ok(Self { cid })
     }
@@ -69,9 +69,9 @@ impl ToMergeIndexKey {
     }
 
     /// Create from raw bytes (including merge prefix)
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, cid::Error> {
+    pub fn from_bytes(bytes: &[u8]) -> crate::Result<Self> {
         if bytes.is_empty() || bytes[0] != MERGE_PREFIX {
-            return Err(cid::Error::ParsingError);
+            return Err(cid::Error::ParsingError.into());
         }
         let cid = Cid::try_from(&bytes[1..])?;
         Ok(Self { cid })

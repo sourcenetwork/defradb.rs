@@ -172,7 +172,7 @@ fn run_in_turn(prepared: Prepared, reply: Reply) {
         Ok(rt) => drop(rt.spawn(async move {
             reply.send(DefraResult::from(respond(prepared.run().await)));
         })),
-        Err(error) => reply.send(error),
+        Err(error) => reply.send(error.into()),
     }
 }
 

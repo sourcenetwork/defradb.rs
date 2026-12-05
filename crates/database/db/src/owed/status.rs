@@ -64,7 +64,7 @@ impl Board {
     /// Mixing two views could miss a target that moved between them and `read`.
     pub(crate) fn with<T, F>(&self, mut read: F) -> (Arc<View>, T)
     where
-        F: FnMut() -> T,
+        F: ReadBoardInput<T>,
     {
         loop {
             let view = self.load();
@@ -75,6 +75,10 @@ impl Board {
         }
     }
 }
+
+pub(crate) trait ReadBoardInput<T>: FnMut() -> T {}
+
+impl<F, T> ReadBoardInput<T> for F where F: FnMut() -> T + ?Sized {}
 
 /// The drain task's side of the status.
 #[derive(Debug, Default)]

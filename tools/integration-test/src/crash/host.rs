@@ -33,12 +33,12 @@ pub fn serve() {
     let url = format!("http://{}", listener.local_addr().expect("local address"));
     let http = HttpConfig::with_listener(listener)
         .expect("http config")
-        .with_dev_mode(true)
         .with_collection_management(true);
     let node = workers::block_on(
         Node::builder()
             .data_path(dir)
             .with_regolith_options(options)
+            .with_development(true)
             .with_http(http)
             .build(),
     )

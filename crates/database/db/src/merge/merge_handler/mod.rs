@@ -107,7 +107,11 @@ pub fn cid_set() -> CidSet {
 ///
 /// This handler decodes IPLD blocks, extracts CRDT deltas, and applies
 /// them to the database using the appropriate CRDT type.
-pub struct DbMergeHandler<S: Store, B: blockstore::Blockstore> {
+pub struct DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     /// Reference to the database for creating transactions.
     pub(crate) db: Arc<DB<S>>,
     /// Reference to the blockstore for loading linked blocks.
@@ -167,7 +171,11 @@ pub struct DbMergeHandler<S: Store, B: blockstore::Blockstore> {
         Arc<regolith::sync::OnceCell<Arc<dyn crate::merge::governance::RedrivenMergeSink>>>,
 }
 
-impl<S: Store, B: blockstore::Blockstore> Clone for DbMergeHandler<S, B> {
+impl<S, B> Clone for DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     fn clone(&self) -> Self {
         Self {
             db: Arc::clone(&self.db),
@@ -194,7 +202,11 @@ impl<S: Store, B: blockstore::Blockstore> Clone for DbMergeHandler<S, B> {
     }
 }
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     /// Return a driver that commits at most one history page per call.
     /// Callers must reschedule `MergeOutcome::Yielded`; ordinary handlers keep
     /// working on the document's worker, yielding between committed pages.
@@ -347,7 +359,12 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
     }
 
     /// Enforce the same parent-chain depth policy for every merge traversal.
-    pub fn ensure_merge_depth(
+    pub fn ensure_merge_depth(&self, cid: &Cid, depth: usize) -> crate::Result<()> {
+        self.ensure_merge_depth_merge(cid, depth)
+            .map_err(crate::Error::from)
+    }
+
+    pub(crate) fn ensure_merge_depth_merge(
         &self,
         cid: &Cid,
         depth: usize,

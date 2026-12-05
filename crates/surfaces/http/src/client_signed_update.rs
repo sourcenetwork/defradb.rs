@@ -17,9 +17,17 @@ pub fn history_request(doc_id: &str) -> QueryRequest {
 pub fn snapshot_from_response(
     doc_id: &str,
     response: &QueryResponse,
-) -> Result<db::block::builder::ClientUpdateSnapshot, db::block::builder::ClientUpdateError> {
+) -> crate::Result<db::block::builder::ClientUpdateSnapshot> {
+    snapshot_from_response_db(doc_id, response)
+        .map_err(|source| crate::HttpError::Database(std::sync::Arc::new(source)))
+}
+
+fn snapshot_from_response_db(
+    doc_id: &str,
+    response: &QueryResponse,
+) -> db::Result<db::block::builder::ClientUpdateSnapshot> {
     if !response.errors.is_empty() {
-        return Err(db::block::builder::ClientUpdateError::HistoryRead);
+        return Err(db::block::builder::ClientUpdateError::HistoryRead.into());
     }
     let rows = response
         .data
@@ -81,6 +89,17 @@ pub async fn execute(
     request: QueryRequest,
     txn_id: Option<&str>,
     graph: &mut ClientUpdateSignatures,
+) -> crate::Result<QueryResponse> {
+    execute_signing(url, authorization, request, txn_id, graph)
+        .await
+        .map_err(crate::HttpError::from)
+}
+pub(crate) async fn execute_signing(
+    url: &str,
+    authorization: &str,
+    request: QueryRequest,
+    txn_id: Option<&str>,
+    graph: &mut ClientUpdateSignatures,
 ) -> Result<QueryResponse, ClientSignedUpdateError> {
     let key = response_key(&request, graph).ok_or(ClientSignedUpdateError::InputMismatch)?;
     client_signed_create::execute_graph(url, authorization, request, txn_id, graph, &key).await
@@ -88,6 +107,20 @@ pub async fn execute(
 
 /// Run the same conversation over the caller's authenticated, bounded socket.
 pub async fn execute_with_socket<S, E>(
+    socket: S,
+    request: QueryRequest,
+    txn_id: Option<&str>,
+    graph: &mut ClientUpdateSignatures,
+) -> crate::Result<QueryResponse>
+where
+    S: Sink<Message, Error = E> + Stream<Item = Result<Message, E>> + Unpin,
+    E: std::fmt::Display,
+{
+    execute_with_socket_signing(socket, request, txn_id, graph)
+        .await
+        .map_err(crate::HttpError::from)
+}
+pub(crate) async fn execute_with_socket_signing<S, E>(
     mut socket: S,
     request: QueryRequest,
     txn_id: Option<&str>,
