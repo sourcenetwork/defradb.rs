@@ -91,15 +91,18 @@ impl Wave {
     }
 
     /// Every result, in request order, once the last one is in.
-    pub(super) async fn results(self) -> Vec<Signed> {
+    pub(super) async fn results(self) -> Vec<defra_core::Result<Vec<u8>>> {
         self.results.outstanding.wait().await;
         self.results
             .slots
             .iter()
             .map(|slot| {
-                slot.get().cloned().unwrap_or_else(|| {
-                    Err(SignFailure::refused("the signature was never reported"))
-                })
+                slot.get()
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        Err(SignFailure::refused("the signature was never reported"))
+                    })
+                    .map_err(defra_core::Error::from)
             })
             .collect()
     }

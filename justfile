@@ -167,6 +167,11 @@ setup-cargo-tools:
     fi
     echo "wasm-bindgen-cli: $wb_version (matched to Cargo.lock)"
 
+# The lint compiler is pinned independently of the application toolchain.
+[group('setup')]
+setup-code-shape: setup-rust setup-jq
+    .github/scripts/code-shape.sh setup
+
 # protoc, required by crates/building-blocks/orbis's build.rs (proto/orbis.proto via tonic-prost-build).
 [doc("protoc, required by crates/building-blocks/orbis's build.rs.")]
 [group('setup')]
@@ -592,6 +597,16 @@ check-ffi-header header:
 check-c-api base="origin/main":
     bash .github/scripts/check-c-api.sh {{base}}
 
+# Regenerate the HTTP OpenAPI document served at /openapi.json.
+[group('build')]
+build-openapi:
+    cargo run --quiet -p defra-http --bin generate-openapi
+
+# Fail when the checked-in HTTP OpenAPI document is stale.
+[group('build')]
+check-openapi:
+    bash .github/scripts/check-openapi.sh
+
 # Check the Go OpenAPI snapshot the HTTP crate merges is Go's document at
 # GO_COMPAT_COMMIT, as CI's OpenAPI snapshot job does. Reads it from
 # DEFRADB_GO_REPO when that is set, from GitHub otherwise.
@@ -670,6 +685,13 @@ integration-suite suite *args: build-lenses
 [group('test')]
 integration-one-worker *args:
     DEFRA_WORKERS=1 cargo nextest run -p integration-test --test legacy -E 'test(/^(basic|query)::/)' --cargo-profile {{ profile }} {{ args }}
+
+# `defradb wizard` driven through a terminal from first screen to last, health
+# check included, as CI's wizard job runs it. Needs expect.
+[group('test')]
+wizard-test:
+    cargo build -p cli --bin defradb --profile {{ profile }}
+    bash tools/wizard-test.sh target/{{ if profile == "dev" { "debug" } else { profile } }}/defradb
 
 # The ffi-test tool's own unit tests. No Go checkout or generated header needed.
 [group('test')]
@@ -755,19 +777,31 @@ fmt:
 fmt-check:
     cargo fmt --all -- --check
 
-# Every lint and feature check CI runs, in the same order.
+# Code-shape jobs use the same runner locally and in CI.
+[doc("Code-shape checks; mode is native, wasm or tools, matching CI.")]
 [group('check')]
-lint:
-    cargo clippy --all -- -D warnings
+lint-code-shape mode='native':
+    .github/scripts/code-shape.sh {{ mode }}
+
+# Clippy and feature checks.
+[group('check')]
+lint: lint-all-targets
+    cargo clippy -p integration-test --features generator --bin gen_scenarios --tests -- -D warnings
+    CLIPPY_CONF_DIR=.github/clippy/data-path cargo clippy --lib --no-deps -p storage -p datastore -p blockstore -p crdt -p defra-core -p query -p db -p acp -p zanzibar -p lens -p kms -p events -- -A clippy::all -D clippy::disallowed_methods
+    CLIPPY_CONF_DIR=.github/clippy/edge cargo clippy --lib --no-deps --workspace --exclude edge -- -A clippy::all -D clippy::disallowed_methods
     cargo clippy -p cli --no-default-features --features release-full --all-targets -- -D warnings
-    cargo clippy -p cli --no-default-features --features rocksdb,regolith --all-targets -- -D warnings
-    cargo clippy -p cli --no-default-features --features regolith --all-targets -- -D warnings
+    cargo clippy -p cli --no-default-features --all-targets -- -D warnings
     cargo clippy -p telemetry --features otlp --all-targets -- -D warnings
     cargo clippy -p cli --features otel --all-targets -- -D warnings
     cargo clippy -p defra-node --features otel --all-targets -- -D warnings
     cargo clippy -p defra-node --features p2p --all-targets -- -D warnings
-    cargo clippy -p defra-node --no-default-features --features regolith,redb,native --all-targets -- -D warnings
-    cargo clippy -p defra-node --no-default-features --features regolith,redb,native,p2p --all-targets -- -D warnings
+    cargo clippy -p vera-embedded --features node --all-targets -- -D warnings
+    cargo clippy -p defra-node --features embedded-vera --all-targets -- -D warnings
+    cargo clippy -p defra-node --features embedded-vera,p2p --all-targets -- -D warnings
+    cargo clippy -p cli --features embedded-vera --all-targets -- -D warnings
+    cargo clippy -p cli --features model-trace --all-targets -- -D warnings
+    cargo clippy -p defra-node --no-default-features --features native --all-targets -- -D warnings
+    cargo clippy -p defra-node --no-default-features --features native,p2p --all-targets -- -D warnings
     cargo clippy -p ffi --no-default-features --features native,p2p --all-targets -- -D warnings
     cargo clippy -p ffi --no-default-features --features native --all-targets -- -D warnings
     cargo test -p ffi --no-default-features --features native --lib
@@ -780,14 +814,12 @@ lint:
 check-node-graph:
     bash .github/scripts/assert-defra-node-graph.sh
 
-# Lean combo check. Examples: regolith,redb,native  |  regolith,redb,native,p2p
+# Lean combo check. Examples: native or native,p2p.
 [group('check')]
 check-node-lean *features:
     cargo check -p defra-node --no-default-features --features {{ features }}
 
-# Lint the test and bench targets too. CI does NOT do this for the workspace, so
-# this catches lints that would otherwise sit in the tree unnoticed.
-[doc("Clippy including test and bench targets, which CI does not lint.")]
+[doc("Workspace Clippy, including test and bench targets.")]
 [group('check')]
 lint-all-targets:
     cargo clippy --all --all-targets -- -D warnings

@@ -9,7 +9,10 @@ use super::*;
 
 const CHUNK_SIZE: usize = 1000;
 
-impl<S: Store> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store,
+{
     /// Delete the documents of `collection` that `filter` matches, with their
     /// unshared history, keeping the collection; the number of documents. In
     /// a branchable collection their history stays, as a purge keeps it.

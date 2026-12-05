@@ -21,7 +21,10 @@ fn source_name(object: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-impl<S: ZanzibarStore + ?Sized + 'static> NodeACP<S> {
+impl<S> NodeACP<S>
+where
+    S: ZanzibarStore + ?Sized + 'static,
+{
     /// Every way `subject` holds each node permission in the stored
     /// relationships, for a requester who is `subject`, an admin, or holds
     /// `NacStatus`. The Zanzibar engine's explanation decides whether each

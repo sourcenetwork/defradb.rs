@@ -323,7 +323,11 @@ fn distinct(collection_ids: &[String]) -> Vec<String> {
         .collect()
 }
 
-impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
+impl<B, T> SyncCoordinator<B, T>
+where
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     /// Subscribe to a collection for sync.
     pub async fn subscribe_collection(&self, collection_id: &str) -> Result<bool> {
         let subscribed = self

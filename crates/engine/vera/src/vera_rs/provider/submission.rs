@@ -28,7 +28,7 @@ fn unavailable(cause: impl std::fmt::Display) -> ProviderError {
     ProviderError::Unavailable(format!("native submission: {cause}"))
 }
 
-fn successful(result: ConfirmedSubmission) -> Result<ConfirmedSubmission, ProviderError> {
+fn successful(result: ConfirmedSubmission) -> crate::Result<ConfirmedSubmission> {
     if result.receipt.success() {
         Ok(result)
     } else {
@@ -50,7 +50,7 @@ pub(super) fn rejected(result: &ConfirmedSubmission) -> ProviderError {
 }
 
 impl VeraRsProvider {
-    pub(super) async fn recover_pending(&self) -> Result<(), ProviderError> {
+    pub(super) async fn recover_pending(&self) -> crate::Result<()> {
         if self.follower.admit().is_err() {
             tracing::warn!(
                 "a Vera term is not settled; the pending native submission waits for recovery"
@@ -72,7 +72,7 @@ impl VeraRsProvider {
         &self,
         bearer_token: &str,
         command: &crate::PolicyCommand<'_>,
-    ) -> Result<(), ProviderError> {
+    ) -> crate::Result<()> {
         let typed = policy_cmd::typed(command)?;
         self.send_policy_cmd(bearer_token, command.policy_id, &typed)
             .await
@@ -84,28 +84,25 @@ impl VeraRsProvider {
         bearer_token: &str,
         policy_id: &str,
         command: &PolicyCmd,
-    ) -> Result<(), ProviderError> {
+    ) -> crate::Result<()> {
         let calldata = policy_cmd::calldata(bearer_token, policy_id, command)?;
         self.send_tx(calldata).await.map(drop)
     }
 
-    pub(super) async fn send_tx(&self, data: Bytes) -> Result<ExecutionReceipt, ProviderError> {
+    pub(super) async fn send_tx(&self, data: Bytes) -> crate::Result<ExecutionReceipt> {
         Ok(self.send_tx_with_sequence(data).await?.receipt)
     }
 
     pub(super) async fn send_tx_with_sequence(
         &self,
         data: Bytes,
-    ) -> Result<ConfirmedSubmission, ProviderError> {
+    ) -> crate::Result<ConfirmedSubmission> {
         successful(self.confirm_tx(data).await?)
     }
 
     /// Submits `data` and returns its verified receipt, a refusal included,
     /// for a caller that answers a refusal itself.
-    pub(super) async fn confirm_tx(
-        &self,
-        data: Bytes,
-    ) -> Result<ConfirmedSubmission, ProviderError> {
+    pub(super) async fn confirm_tx(&self, data: Bytes) -> crate::Result<ConfirmedSubmission> {
         self.admitted().await?;
         let mut worker = nuclei::time::timeout(self.sync_timeout, self.worker.clone().lock_owned())
             .await
@@ -155,7 +152,7 @@ impl VeraRsProvider {
         wire: Vec<u8>,
         note: Note,
         start: Start,
-    ) -> Result<(OwnedMutexGuard<NativeWorker>, ConfirmedSubmission), ProviderError> {
+    ) -> crate::Result<(OwnedMutexGuard<NativeWorker>, ConfirmedSubmission)> {
         let tx = NativeTx::decode_wire(&wire).map_err(unavailable)?;
         let hash = tx.tx_id().0;
         let (client, trusted, wire) = (&self.client, &self.trusted, &wire);
@@ -168,16 +165,24 @@ impl VeraRsProvider {
                 move || async move {
                     match client.receipt(hash, trusted).await {
                         Ok(found) => Ok(found),
-                        Err(error) if error.retryable() => Ok(None),
+                        Err(error) if error.client_error().is_some_and(ClientError::retryable) => {
+                            Ok(None)
+                        }
                         Err(error) => Err(unavailable(error)),
                     }
                 },
                 move || async move {
                     match client.send(wire).await {
                         Ok(_) => Ok(true),
-                        Err(error) if error.retryable() => Ok(false),
+                        Err(error) if error.client_error().is_some_and(ClientError::retryable) => {
+                            Ok(false)
+                        }
                         // Admission errors cannot disprove an earlier submission.
-                        Err(ClientError::Rpc { .. }) => Ok(true),
+                        Err(error)
+                            if matches!(error.client_error(), Some(ClientError::Rpc { .. })) =>
+                        {
+                            Ok(true)
+                        }
                         Err(error) => Err(unavailable(error)),
                     }
                 },

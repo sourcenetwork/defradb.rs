@@ -56,15 +56,18 @@ struct StoreInner {
 
 impl RegolithStore {
     /// Open at `path` with the profile for this target.
-    pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
+    pub fn open<P>(path: P) -> Result<Self>
+    where
+        P: AsRef<Path>,
+    {
         Self::open_with_options(path, RegolithStoreOptions::default())
     }
 
     /// Open at `path` with explicit options.
-    pub fn open_with_options<P: AsRef<Path>>(
-        path: P,
-        options: RegolithStoreOptions,
-    ) -> Result<Self> {
+    pub fn open_with_options<P>(path: P, options: RegolithStoreOptions) -> Result<Self>
+    where
+        P: AsRef<Path>,
+    {
         let path = path.as_ref().to_path_buf();
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {

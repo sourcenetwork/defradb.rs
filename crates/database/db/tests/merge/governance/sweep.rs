@@ -16,7 +16,7 @@ impl MergeValidator for AwaitNamed {
         &self,
         _candidate: &MergeCandidate<'_>,
         view: &dyn MergeView,
-    ) -> Result<MergeVerdict, String> {
+    ) -> db::Result<MergeVerdict> {
         let awaited = *self.0.load();
         Ok(if view.composite_fields(&awaited).await?.is_some() {
             MergeVerdict::Accept
@@ -179,7 +179,7 @@ impl MergeValidator for AwaitMarker {
         &self,
         _candidate: &MergeCandidate<'_>,
         view: &dyn MergeView,
-    ) -> Result<MergeVerdict, String> {
+    ) -> db::Result<MergeVerdict> {
         let found = view
             .find_documents(
                 self.collection,
@@ -361,7 +361,7 @@ impl MergeValidator for RejectEverything {
         &self,
         _candidate: &MergeCandidate<'_>,
         _view: &dyn MergeView,
-    ) -> Result<MergeVerdict, String> {
+    ) -> db::Result<MergeVerdict> {
         Ok(MergeVerdict::reject("forged"))
     }
 }
@@ -375,7 +375,7 @@ impl MergeValidator for DeferThenReject {
         &self,
         _candidate: &MergeCandidate<'_>,
         _view: &dyn MergeView,
-    ) -> Result<MergeVerdict, String> {
+    ) -> db::Result<MergeVerdict> {
         if self.1.swap(true, std::sync::atomic::Ordering::AcqRel) {
             Ok(MergeVerdict::reject("forged"))
         } else {

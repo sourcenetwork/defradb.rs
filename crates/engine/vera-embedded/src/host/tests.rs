@@ -1,10 +1,13 @@
 //! A stop its caller drops before it returns, a stop that begins under a
-//! change of the devices, and the settings a configuration gives the node.
+//! change of the devices, the settings a configuration gives the node, and
+//! a start beside a record of the active device's address it cannot read.
 
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use vera_node::{Device, DeviceKey, Switching};
+
+use crate::Error;
 
 use super::{device, release, Deployment, HostConfig, HostDevice, HostError, HostedNode};
 
@@ -22,6 +25,7 @@ fn config(directory: &Path) -> HostConfig {
                 .expect("clock after 1970")
                 .as_secs(),
             policies: Vec::new(),
+            devices: Vec::new(),
         },
         device: HostDevice::Alone,
         listen: "127.0.0.1:0".parse().expect("address"),
@@ -88,7 +92,10 @@ async fn a_stop_begun_under_a_device_change_drops_the_change() {
         host.stopping.set();
         drop(reading);
         let dropped = changing.await;
-        assert!(matches!(dropped, Err(HostError::NotRunning)), "{dropped:?}");
+        assert!(
+            matches!(dropped, Err(Error::Host(HostError::NotRunning))),
+            "{dropped:?}"
+        );
     }
     host.stop().await.expect("stop");
 }
@@ -146,4 +153,49 @@ fn the_announced_address_and_the_devices_reach_the_node() {
     let backup = device::settings(&config).expect("settings");
     assert_eq!(backup.p2p_dialable, config.dialable);
     assert_eq!(backup.switching.expect("switching").devices, vec![other]);
+}
+
+/// The record of where the active device moved is a backup's: a lone
+/// validator starts past one it cannot read, and a backup's start fails,
+/// with no node running.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_embedded_device_terms")]
+async fn an_unreadable_active_record_fails_only_a_backups_start() {
+    let unreadable = |directory: &Path| {
+        std::fs::write(directory.join("host-active.json"), b"{\"configured\":").expect("record");
+    };
+    let edge = edge::testing::edge();
+    let alone = tempfile::tempdir().unwrap();
+    unreadable(alone.path());
+    let host = HostedNode::start(config(alone.path()), &edge)
+        .await
+        .expect("a lone validator does not read the record");
+    host.stop().await.expect("stop");
+
+    let directory = tempfile::tempdir().unwrap();
+    unreadable(directory.path());
+    let mut backup = config(directory.path());
+    let deployment = backup
+        .deployment
+        .deal("127.0.0.1:0".parse().expect("address"))
+        .expect("deployment");
+    backup.device = HostDevice::Backup {
+        record: deployment.record().to_vec(),
+        active: "127.0.0.1:9".parse().expect("address"),
+        switching: None,
+    };
+    let refused = HostedNode::start(backup, &edge)
+        .await
+        .expect_err("a backup that cannot read its record");
+    let Error::Host(refused) = refused else {
+        panic!("expected a host error, got {refused}");
+    };
+    assert!(
+        matches!(refused, HostError::ActiveRecordUnreadable(_)),
+        "{refused}"
+    );
+    assert!(
+        !refused.node_runs(),
+        "a failed start leaves no node running"
+    );
 }

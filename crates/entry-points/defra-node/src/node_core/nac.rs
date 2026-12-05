@@ -43,7 +43,10 @@ impl NodeCore<'_> {
             .txn_registry
             .change_host_nac_source_permission(owner, edge.clone())
             .await
-            .map_err(transaction_error)
+            .map_err(|error| match error {
+                db::Error::Transaction(error) => transaction_error(error),
+                error => error.into(),
+            })
     }
 
     /// The node's NAC status. Go's `GetNACStatus`.

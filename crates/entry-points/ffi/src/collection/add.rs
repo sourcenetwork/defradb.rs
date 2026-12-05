@@ -18,6 +18,21 @@ pub unsafe fn defra_collection_add(
     sdl: *const c_char,
     identity_ptr: usize,
 ) -> DefraResult {
+    defra_collection_add_with(node_ptr, sdl, identity_ptr, schema::IfExists::Refuse)
+}
+
+/// [`defra_collection_add`], with `if_exists` deciding what a collection
+/// that already exists does.
+///
+/// # Safety
+///
+/// As [`defra_collection_add`].
+pub unsafe fn defra_collection_add_with(
+    node_ptr: usize,
+    sdl: *const c_char,
+    identity_ptr: usize,
+    if_exists: schema::IfExists,
+) -> DefraResult {
     ffi_entry! {
         let request = try_ffi!(Request::begin(node_ptr, identity_ptr, NodePermission::CollectionPatch));
         let sdl = go_string(sdl);
@@ -27,7 +42,7 @@ pub unsafe fn defra_collection_add(
                 let database = try_ffi!(request.database());
                 ffi_async!(request.node(), {
                     let created = database
-                        .add_collection(&context, &sdl)
+                        .add_collection_with(&context, &sdl, if_exists)
                         .await
                         .map_err(|e| e.to_string())?;
                     serde_json::to_string(&created)
@@ -38,7 +53,7 @@ pub unsafe fn defra_collection_add(
                 let runner = try_ffi!(request.runner());
                 ffi_async!(caller, {
                     let created = runner
-                        .add_collection_as(&context, &sdl)
+                        .add_collection_as(&context, &sdl, if_exists)
                         .await
                         .map_err(|e| e.to_string())?;
                     serde_json::to_string(&created)

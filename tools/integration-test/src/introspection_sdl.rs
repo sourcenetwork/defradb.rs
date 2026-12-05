@@ -83,7 +83,7 @@ fn kind(ty: &TypeDefinition<'_, Text>) -> &'static str {
 
 fn full_type<K>(ty: &TypeDefinition<'_, Text>, kind_of: &K) -> Value
 where
-    K: Fn(&str) -> &'static str,
+    K: FullTypeCallback,
 {
     let (description, fields, input_fields, enum_values, interfaces) = match ty {
         TypeDefinition::Object(t) => (
@@ -147,7 +147,7 @@ where
 
 fn fields<K>(fields: &[Field<'_, Text>], kind_of: &K) -> Value
 where
-    K: Fn(&str) -> &'static str,
+    K: FullTypeCallback,
 {
     fields
         .iter()
@@ -167,7 +167,7 @@ where
 
 fn inputs<K>(inputs: &[InputValue<'_, Text>], kind_of: &K) -> Value
 where
-    K: Fn(&str) -> &'static str,
+    K: FullTypeCallback,
 {
     inputs
         .iter()
@@ -206,7 +206,7 @@ fn named_refs(names: &[String], kind: &str) -> Value {
 
 fn type_ref<K>(ty: &Type<'_, Text>, kind_of: &K) -> Value
 where
-    K: Fn(&str) -> &'static str,
+    K: FullTypeCallback,
 {
     match ty {
         Type::NamedType(name) => json!({ "kind": kind_of(name), "name": name, "ofType": null }),
@@ -236,4 +236,11 @@ fn deprecation(directives: &[graphql_parser::schema::Directive<'_, Text>]) -> (b
             },
         );
     (true, reason)
+}
+
+trait FullTypeCallback: Fn(&str) -> &'static str {}
+
+impl<CallbackImplementation> FullTypeCallback for CallbackImplementation where
+    CallbackImplementation: Fn(&str) -> &'static str + ?Sized
+{
 }

@@ -36,7 +36,7 @@ impl Op for SaveDocs {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         self.common.plain(Self::name())?;
         let Some(node) = state.node(self.common.node())?.node.clone() else {
             return Err(Failure::unsupported(

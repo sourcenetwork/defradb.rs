@@ -199,6 +199,7 @@ client_actions! {
         UnblockStreamHandlers,
         Await,
         Benchmark,
+        BlsBearer,
         ClientSigningSession,
         Close,
         CrashCommit,

@@ -45,7 +45,7 @@ impl Op for SyncCounters {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let test_node = state.node(self.common.node())?;
         let node = test_node
             .embedded()
@@ -78,7 +78,7 @@ const EVENTUALLY_TIMEOUT_MILLIS: u64 = 20_000;
 
 impl SyncCounters {
     /// `status`, once every bound holds in it.
-    fn check(&self, state: &State, status: Value) -> Result<Value, Failure> {
+    fn check(&self, state: &State, status: Value) -> crate::Result<Value> {
         let mut seen = serde_json::Map::new();
         for (counter, limit) in &self.at_most {
             let value = self.counter(state, &status, counter)?;
@@ -109,7 +109,7 @@ impl SyncCounters {
 
 impl SyncCounters {
     /// `counter`'s value, less its captured baseline when `since` names one.
-    fn counter(&self, state: &State, status: &Value, counter: &str) -> Result<u64, Failure> {
+    fn counter(&self, state: &State, status: &Value, counter: &str) -> crate::Result<u64> {
         let value = status
             .pointer(&format!("/{counter}"))
             .and_then(Value::as_u64)

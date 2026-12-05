@@ -17,7 +17,11 @@ enum CollectionMergeFrame {
     },
 }
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     fn has_merged_collection(&self, cid: &Cid) -> bool {
         self.merged_collections.contains_key(cid)
     }
@@ -41,6 +45,19 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         payload: &defra_core::block::CollectionDeltaPayload,
         metadata: &BlockMetadata<'_>,
         depth: usize,
+    ) -> crate::Result<MergeOutcome> {
+        self.process_collection_delta_merge(cid, block, payload, metadata, depth)
+            .await
+            .map_err(crate::Error::from)
+    }
+
+    pub(crate) async fn process_collection_delta_merge(
+        &self,
+        cid: &Cid,
+        block: &Block,
+        payload: &defra_core::block::CollectionDeltaPayload,
+        metadata: &BlockMetadata<'_>,
+        depth: usize,
     ) -> std::result::Result<MergeOutcome, MergeError> {
         let mut frames = vec![CollectionMergeFrame::Enter {
             cid: *cid,
@@ -52,7 +69,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             match frame {
                 CollectionMergeFrame::Enter { cid, source, depth } => {
                     let is_root = source.is_root();
-                    if let Err(error) = self.ensure_merge_depth(&cid, depth) {
+                    if let Err(error) = self.ensure_merge_depth_merge(&cid, depth) {
                         if is_root {
                             return Err(error);
                         }
@@ -221,7 +238,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                             "Processing linked composite from Collection"
                         );
                         match self
-                            .process_composite_delta(
+                            .process_composite_delta_merge(
                                 link_cid,
                                 &linked_block,
                                 composite_payload,
@@ -394,7 +411,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             match frame {
                 CollectionMergeFrame::Enter { cid, source, depth } => {
                     let is_root = source.is_root();
-                    if let Err(error) = self.ensure_merge_depth(&cid, depth) {
+                    if let Err(error) = self.ensure_merge_depth_merge(&cid, depth) {
                         if is_root {
                             return Err(error);
                         }
@@ -706,10 +723,9 @@ async fn append_merged_collection_head(
     cid: &Cid,
     priority: u64,
 ) -> std::result::Result<(), MergeError> {
-    let storage_error = |e: storage::corekv::Error| MergeError::Storage(e.to_string());
     let set = crate::block::heads::collection_set(headstore, short_id)
         .await
-        .map_err(storage_error)?;
+        .map_err(MergeError::from_storage_boundary)?;
     crate::block::heads::publish_collection_block(
         headstore,
         short_id,
@@ -719,7 +735,7 @@ async fn append_merged_collection_head(
         block.heads.as_deref().unwrap_or_default(),
     )
     .await
-    .map_err(storage_error)
+    .map_err(MergeError::from_storage_boundary)
 }
 
 #[cfg(test)]

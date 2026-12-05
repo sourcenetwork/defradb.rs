@@ -38,7 +38,7 @@ pub(crate) fn ensure_removed_with_parent<F>(
     is_deleted: F,
 ) -> crate::error::Result<()>
 where
-    F: Fn(&CollectionVersion) -> bool,
+    F: EnsureRemovedWithParentCallback,
 {
     for version in versions {
         let Some(parent) = &version.chunk_of else {
@@ -52,4 +52,11 @@ where
         }
     }
     Ok(())
+}
+
+pub(crate) trait EnsureRemovedWithParentCallback: Fn(&CollectionVersion) -> bool {}
+
+impl<CallbackImplementation> EnsureRemovedWithParentCallback for CallbackImplementation where
+    CallbackImplementation: Fn(&CollectionVersion) -> bool + ?Sized
+{
 }

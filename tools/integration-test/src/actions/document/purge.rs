@@ -42,7 +42,7 @@ impl Op for PurgeDocs {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         self.common.plain(Self::name())?;
         let Some(node) = state.node(self.common.node())?.node.clone() else {
             return Err(Failure::unsupported(
@@ -67,7 +67,7 @@ impl Op for PurgeDocs {
 }
 
 impl PurgeDocs {
-    fn check_count(&self, purged: usize) -> Result<Value, Failure> {
+    fn check_count(&self, purged: usize) -> crate::Result<Value> {
         if let Some(expected) = self.expected_count {
             if purged != expected {
                 return Err(Failure::operation(format!(
@@ -79,7 +79,7 @@ impl PurgeDocs {
     }
 
     /// The count a wire response carries.
-    fn wire_count(response: &Value) -> Result<usize, Failure> {
+    fn wire_count(response: &Value) -> crate::Result<usize> {
         response["count"]
             .as_u64()
             .map(|count| count as usize)
@@ -134,7 +134,7 @@ impl CliRun for PurgeDocs {
                 args.extend(["--docID", id.as_str()]);
             }
             let response = state
-                .defra_client_as(action.common.node(), action.txn, None, &args)
+                .defra_client_as_harness(action.common.node(), action.txn, None, &args)
                 .map_err(Failure::operation)?;
             action.check_count(Self::wire_count(&response)?)
         });

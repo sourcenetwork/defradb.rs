@@ -58,25 +58,25 @@ mod tests {
 
     #[derive(Debug, thiserror::Error)]
     #[error("wrapped")]
-    struct Wrapped(#[source] Box<dyn Error + Send + Sync>);
+    struct Wrapped<Cause>(#[source] Cause);
 
     #[test]
     fn a_transport_failure_is_told_from_an_answer() {
         let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
-        assert!(transport_failure(&Wrapped(Box::new(refused))));
+        assert!(transport_failure(&Wrapped(refused)));
         assert!(transport_failure(&TransportError::other(
             "connection closed"
         )));
-        assert!(transport_failure(&Wrapped(Box::new(
+        assert!(transport_failure(&Wrapped(
             TransportError::ResponseTooLarge { method: "vera_x" }
-        ))));
+        )));
 
         let answered = TransportError::Rpc {
             method: "vera_x",
             code: -32000,
             message: "no such policy".into(),
         };
-        assert!(!transport_failure(&Wrapped(Box::new(answered))));
-        assert!(!transport_failure(&Wrapped(Box::new(std::fmt::Error))));
+        assert!(!transport_failure(&Wrapped(answered)));
+        assert!(!transport_failure(&Wrapped(std::fmt::Error)));
     }
 }

@@ -37,6 +37,24 @@ pub fn generate_field_artifact(
     field_value: &NormalValue,
     identity_pubkey: Option<&[u8]>,
     enc_key: &[u8],
+) -> crate::Result<Artifact> {
+    generate_field_artifact_se(
+        collection_id,
+        doc_id,
+        enc_idx,
+        field_value,
+        identity_pubkey,
+        enc_key,
+    )
+    .map_err(crate::Error::SeArtifactStorage)
+}
+pub(crate) fn generate_field_artifact_se(
+    collection_id: &str,
+    doc_id: &str,
+    enc_idx: &EncryptedIndexDescription,
+    field_value: &NormalValue,
+    identity_pubkey: Option<&[u8]>,
+    enc_key: &[u8],
 ) -> Result<Artifact> {
     // Encode the field value using order-preserving encoding (ascending)
     let value_bytes = encode_field_value(Vec::new(), field_value, false)?;
@@ -93,6 +111,26 @@ pub fn generate_doc_artifacts(
     field_values: &rapidhash::RapidHashMap<String, NormalValue>,
     identity_pubkey: Option<&[u8]>,
     enc_key: &[u8],
+) -> crate::Result<Vec<Artifact>> {
+    generate_doc_artifacts_se(
+        collection_id,
+        doc_id,
+        encrypted_indexes,
+        field_names,
+        field_values,
+        identity_pubkey,
+        enc_key,
+    )
+    .map_err(crate::Error::SeArtifactStorage)
+}
+pub(crate) fn generate_doc_artifacts_se(
+    collection_id: &str,
+    doc_id: &str,
+    encrypted_indexes: &[EncryptedIndexDescription],
+    field_names: &[String],
+    field_values: &rapidhash::RapidHashMap<String, NormalValue>,
+    identity_pubkey: Option<&[u8]>,
+    enc_key: &[u8],
 ) -> Result<Vec<Artifact>> {
     if encrypted_indexes.is_empty() {
         return Ok(Vec::new());
@@ -111,7 +149,7 @@ pub fn generate_doc_artifacts(
             continue;
         };
 
-        let artifact = generate_field_artifact(
+        let artifact = generate_field_artifact_se(
             collection_id,
             doc_id,
             enc_idx,

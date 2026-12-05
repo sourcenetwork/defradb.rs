@@ -20,6 +20,7 @@ mod dac {
     mod avg;
     mod bind_existing;
     mod bind_existing_deactivate;
+    mod bls_identity;
     mod branchable {
         mod collection_commits;
         mod collection_mutation;

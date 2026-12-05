@@ -422,6 +422,18 @@ impl CompositeMergeHook for RevocableHook {
         _doc_id: &str,
         _collection: &CollectionVersion,
         frame: CompositeFrame<'_>,
+    ) -> db::Result<Option<MergeOutcome>> {
+        self.on_protected_update_merge(_doc_id, _collection, frame)
+            .await
+            .map_err(db::Error::from)
+    }
+}
+impl RevocableHook {
+    pub(crate) async fn on_protected_update_merge(
+        &self,
+        _doc_id: &str,
+        _collection: &CollectionVersion,
+        frame: CompositeFrame<'_>,
     ) -> Result<Option<MergeOutcome>, MergeError> {
         if frame.is_genesis {
             return Ok(None);

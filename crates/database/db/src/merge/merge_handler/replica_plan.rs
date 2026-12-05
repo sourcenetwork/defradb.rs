@@ -5,7 +5,11 @@
 use super::*;
 use crate::merge::replica::ReplicaStep;
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     /// Plan one frame before its transaction opens. A genesis is judged by
     /// the DID its own signature verifies to; a signature that does not
     /// verify names nobody, and the usual gates decide.
@@ -24,7 +28,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         }
         let is_genesis = block.heads.as_deref().is_none_or(<[Cid]>::is_empty);
         let signer = if is_genesis {
-            match self.verify_block_signature(cid, block, &[]).await {
+            match self.verify_block_signature_merge(cid, block, &[]).await {
                 Ok(signer) => signer,
                 Err(error) => {
                     tracing::debug!(%cid, %error, "Genesis signature did not verify");
@@ -36,5 +40,6 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         };
         hook.plan_replica(doc_id, collection, is_genesis, signer.as_deref())
             .await
+            .map_err(MergeError::from)
     }
 }

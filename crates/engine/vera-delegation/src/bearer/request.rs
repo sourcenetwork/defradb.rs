@@ -19,8 +19,9 @@ use vera_crypto::jwt::{DelegationScope, JwtClaims};
 use vera_crypto::operation::{OperationClaim, OperationId, DEFAULT_OPERATION_LEAD};
 
 use super::{base64url_encode, header, BearerError};
+use crate::command_digest::command_digest;
 use crate::signer::{admission, DelegationSigner};
-use crate::{did_spelling, request_digest, PolicyCommand};
+use crate::{did_spelling, PolicyCommand};
 
 /// The longest a delegation bound to one request lasts: as long as vera.rs
 /// keeps a request open, less the [`acp::CLOCK_SKEW_ALLOWANCE`]. vera.rs
@@ -54,9 +55,9 @@ impl RequestBinding {
         audience: &acp::DelegationAudience,
         command: &PolicyCommand<'_>,
         nonce: [u8; 24],
-    ) -> Result<Self, BearerError> {
+    ) -> crate::Result<Self> {
         let genesis_id = audience.genesis_id.ok_or(BearerError::NoGenesisIdentity)?;
-        let digest = request_digest(command).map_err(|e| BearerError::Command(e.to_string()))?;
+        let digest = command_digest(command).map_err(BearerError::from)?;
         Ok(Self {
             digest,
             genesis_id,
@@ -74,7 +75,7 @@ pub async fn request_delegation(
     audience: &acp::DelegationAudience,
     binding: &RequestBinding,
     lifetime: Duration,
-) -> Result<String, BearerError> {
+) -> crate::Result<String> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|e| BearerError::Time(e.to_string()))?
@@ -101,7 +102,7 @@ pub async fn request_delegation_at(
     binding: &RequestBinding,
     lifetime: Duration,
     issued_at: u64,
-) -> Result<String, BearerError> {
+) -> crate::Result<String> {
     issue_request_at(signer, audience, binding, lifetime.as_secs(), issued_at).await
 }
 
@@ -113,15 +114,16 @@ async fn issue_request_at(
     binding: &RequestBinding,
     lifetime_secs: u64,
     now: u64,
-) -> Result<String, BearerError> {
-    let key = admission::actor_key(signer)?;
+) -> crate::Result<String> {
+    let key = admission::parse_actor_key(signer).map_err(BearerError::from)?;
     if lifetime_secs == 0 || lifetime_secs > MAX_REQUEST_LIFETIME.as_secs() {
-        return Err(BearerError::RequestLifetime);
+        return Err(BearerError::RequestLifetime.into());
     }
     if binding.nonce == [0; 24] || binding.genesis_id == [0; 32] {
         return Err(BearerError::Claims(
             "a request needs a nonce and a genesis identity that are not zero".into(),
-        ));
+        )
+        .into());
     }
     let expiry = now
         .checked_add(lifetime_secs)
@@ -153,8 +155,8 @@ async fn issue_request_at(
         base64url_encode(payload.as_bytes())
     );
     super::readable(&audience.worker, &message)?;
-    let signature = signer.sign(message.as_bytes()).await?;
-    admission::admit(signer, &key, message.as_bytes(), &signature)?;
+    let signature = super::sign(signer, message.as_bytes()).await?;
+    admission::admit(signer, &key, message.as_bytes(), &signature).map_err(BearerError::from)?;
     Ok(format!("{message}.{}", base64url_encode(&signature)))
 }
 
@@ -209,7 +211,7 @@ mod tests {
         for lifetime in [0, longest + 1, DEFAULT_OPERATION_LEAD] {
             assert!(matches!(
                 issue_request_at(&signer, &audience(), &binding(), lifetime, NOW).await,
-                Err(BearerError::RequestLifetime)
+                Err(crate::Error::Bearer(BearerError::RequestLifetime))
             ));
         }
         assert!(
@@ -229,7 +231,7 @@ mod tests {
         ] {
             assert!(matches!(
                 issue_request_at(&signer, &audience(), &unbound, 60, NOW).await,
-                Err(BearerError::Claims(_))
+                Err(crate::Error::Bearer(BearerError::Claims(_)))
             ));
         }
     }
@@ -244,7 +246,7 @@ mod tests {
         };
         let made = RequestBinding::for_command(&audience(), &command, [5; 24]).expect("binding");
         assert_eq!(made.genesis_id, GENESIS);
-        assert_eq!(made.digest, request_digest(&command).unwrap());
+        assert_eq!(made.digest, crate::request_digest(&command).unwrap());
         assert_eq!(made.nonce, [5; 24]);
 
         let unknown = acp::DelegationAudience {
@@ -253,7 +255,7 @@ mod tests {
         };
         assert!(matches!(
             RequestBinding::for_command(&unknown, &command, [5; 24]),
-            Err(BearerError::NoGenesisIdentity)
+            Err(crate::Error::Bearer(BearerError::NoGenesisIdentity))
         ));
         let unparsable = PolicyCommand {
             policy_id: "not a policy",
@@ -261,7 +263,7 @@ mod tests {
         };
         assert!(matches!(
             RequestBinding::for_command(&audience(), &unparsable, [5; 24]),
-            Err(BearerError::Command(_))
+            Err(crate::Error::Bearer(BearerError::Command(_)))
         ));
     }
 }

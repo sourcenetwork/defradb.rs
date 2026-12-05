@@ -12,6 +12,18 @@ use crate::planner::index_selection::{
 };
 
 impl super::Planner {
+    /// The index scan the plan for `select` reads, chosen exactly as
+    /// planning chooses it: by filter, upgraded to a compound index that
+    /// serves more of the order, then by `_or`, then by order alone.
+    pub(crate) fn select_index(
+        &self,
+        select: &Select,
+        collection: &CollectionVersion,
+    ) -> Option<IndexScanParams> {
+        self.try_select_index(select, collection)
+            .map(|(params, _)| params)
+    }
+
     /// Try to select an index for the given query.
     ///
     /// Returns `Some((IndexScanParams, index_provides_ordering))` if an index

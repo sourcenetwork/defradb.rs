@@ -37,6 +37,10 @@ impl Planner {
         parent_filter: Option<&Filter>,
         scope_path: &[String],
     ) -> Result<Box<dyn PlanNode>> {
+        if let Some(join) = &nested_select.general_join {
+            return self.apply_general_join(plan, nested_select, join, parent_collection, mapping);
+        }
+
         let relation_field_name = &nested_select.field.name;
         let output_name = nested_select.field.output_name();
 

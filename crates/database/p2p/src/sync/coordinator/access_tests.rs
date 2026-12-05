@@ -311,7 +311,10 @@ fn create_test_coordinator_full(
 /// Bundled constructor arguments for [`create_test_coordinator_with_blockstore`].
 /// Grouped so the test helper stays under clippy's `too_many_arguments` budget
 /// without hiding the list of inputs behind a builder pattern.
-struct TestCoordinatorParams<B: Blockstore + 'static> {
+struct TestCoordinatorParams<B>
+where
+    B: Blockstore + 'static,
+{
     sync_config: SyncConfig,
     request_rate_limiter: Arc<PeerRateLimiter>,
     access_mode: AccessMode,
@@ -324,22 +327,28 @@ struct TestCoordinatorParams<B: Blockstore + 'static> {
     rate_limiter: Arc<PeerRateLimiter>,
 }
 
-fn create_test_coordinator_with_blockstore<B: Blockstore + 'static>(
+fn create_test_coordinator_with_blockstore<B>(
     params: TestCoordinatorParams<B>,
 ) -> (
     SyncCoordinator<B, NoopTransport>,
     crate::sync::SyncEventReceiver,
-) {
+)
+where
+    B: Blockstore + 'static,
+{
     create_test_coordinator_with_blockstore_and_head_provider(params, Arc::new(NoOpHeadProvider))
 }
 
-fn create_test_coordinator_with_blockstore_and_head_provider<B: Blockstore + 'static>(
+fn create_test_coordinator_with_blockstore_and_head_provider<B>(
     params: TestCoordinatorParams<B>,
     head_provider: Arc<dyn DocumentHeadProvider>,
 ) -> (
     SyncCoordinator<B, NoopTransport>,
     crate::sync::SyncEventReceiver,
-) {
+)
+where
+    B: Blockstore + 'static,
+{
     let TestCoordinatorParams {
         sync_config,
         request_rate_limiter,
@@ -707,7 +716,10 @@ pub(super) struct NoopTransport {
 }
 
 /// Appends to a recorder that tests read back cumulatively.
-fn record<T: Clone + Send + Sync + 'static>(log: &Atom<Vec<T>>, item: T) {
+fn record<T>(log: &Atom<Vec<T>>, item: T)
+where
+    T: Clone + Send + Sync + 'static,
+{
     log.rcu(|items| {
         let mut next = items.clone();
         next.push(item.clone());
@@ -1275,9 +1287,11 @@ async fn recv_block_received(
 
 /// Test coordinators do not spawn the production receiver retry clock. Drive
 /// its single-owner boundary explicitly for a locally complete PushLog head.
-async fn dispatch_complete_pending<B: Blockstore + 'static, T: P2PTransport>(
-    coordinator: &SyncCoordinator<B, T>,
-) {
+async fn dispatch_complete_pending<B, T>(coordinator: &SyncCoordinator<B, T>)
+where
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     let roots = coordinator.manager().pending_dag_cids();
     assert_eq!(roots.len(), 1, "expected one durable merge obligation");
     let root = roots[0];
@@ -1291,10 +1305,14 @@ async fn dispatch_complete_pending<B: Blockstore + 'static, T: P2PTransport>(
         .expect("receiver clock dispatch should succeed"));
 }
 
-async fn recv_complete_pushlog<B: Blockstore + 'static, T: P2PTransport>(
+async fn recv_complete_pushlog<B, T>(
     coordinator: &SyncCoordinator<B, T>,
     events: &mut crate::sync::SyncEventReceiver,
-) -> SyncEvent {
+) -> SyncEvent
+where
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     dispatch_complete_pending(coordinator).await;
     recv_block_received(events).await
 }
@@ -4799,6 +4817,15 @@ async fn a_push_the_gate_refuses_on_arrival_stores_nothing() {
         .manager()
         .pending_dag_snapshot(&head_cid)
         .is_none());
+    assert_eq!(
+        coordinator
+            .manager()
+            .diagnostics()
+            .snapshot()
+            .receive_gate_refusals,
+        1,
+        "the refusal is counted"
+    );
 }
 
 /// A CAR fetched for a root the gate then refuses is not imported, and the
@@ -4865,6 +4892,11 @@ async fn a_fetched_car_the_gate_refuses_is_not_imported() {
         .is_merged(&head_cid)
         .await
         .unwrap());
+    assert_eq!(
+        coordinator.sync_status().await.receive_gate_refusals,
+        1,
+        "the settled refusal is counted in the sync status"
+    );
 }
 
 /// A replicator's direct push meets the receive gate too: refused, it is

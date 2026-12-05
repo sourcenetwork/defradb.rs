@@ -1,8 +1,8 @@
-use super::DrainRequests;
+use super::Requests;
 
 #[test]
 fn a_storm_queues_one_request_per_collection_and_a_later_request_rearms() {
-    let requests = DrainRequests::default();
+    let requests = Requests::default();
     for _ in 0..64 {
         requests.request_reindex("Users".to_owned());
     }

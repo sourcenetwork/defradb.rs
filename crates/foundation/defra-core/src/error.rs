@@ -11,6 +11,36 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Error {
+    #[error(transparent)]
+    SignFailure(#[from] crate::signing::SignFailure),
+    #[error(transparent)]
+    DocIdFormat(#[from] crate::doc_id::DocIdFormatError),
+
+    #[error(transparent)]
+    Cbor(#[from] crate::cbor::Error),
+
+    #[error(transparent)]
+    IdentityConflict(#[from] crate::signing::IdentityConflict),
+
+    #[error("{0}")]
+    RemoteSigning(String),
+
+    #[error("encode remote signature input: {0}")]
+    RemoteSignatureEncode(#[source] serde_json::Error),
+
+    #[error("decode remote signature input: {0}")]
+    RemoteSignatureDecode(#[source] serde_json::Error),
+
+    #[error("encode {kind}: {source}")]
+    LensBlockEncode {
+        kind: &'static str,
+        #[source]
+        source: serde_ipld_dagcbor::EncodeError<TryReserveError>,
+    },
+
+    #[error("multihash: {0}")]
+    LensBlockHash(#[from] multihash::Error),
+
     /// Standard IO errors
     #[error("storage error: {0}")]
     Io(#[from] std::io::Error),
@@ -123,4 +153,15 @@ mod tests {
         assert!(matches!(error, Error::Cid(_)));
         assert!(error.to_string().starts_with("invalid CID: "));
     }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn public_error_can_cross_the_input_service_boundary() {
+    fn require_send_sync<Value>()
+    where
+        Value: Send + Sync,
+    {
+    }
+    require_send_sync::<Error>();
 }

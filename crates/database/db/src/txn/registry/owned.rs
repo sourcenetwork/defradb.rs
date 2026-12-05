@@ -11,7 +11,6 @@
 
 use std::sync::Arc;
 
-use query::error::TransactionError;
 use query::txn::{TransactionContext, TxnTurn};
 use storage::corekv::Store;
 use tracing::{error, warn};
@@ -21,6 +20,7 @@ use crate::error::{Error, Result};
 use crate::event::emission::TxnBroadcaster;
 use crate::read::lensed::fetcher::FetcherCaches;
 use crate::txn::context::DbTransactionContext;
+use crate::txn::fence::CommitToken;
 use crate::txn::lenses::TxnLensStore;
 use crate::txn::owner::TxnId;
 use crate::txn::{DbTxn, LentTxn};
@@ -51,6 +51,11 @@ where
     broadcaster: Option<Arc<dyn TxnBroadcaster>>,
     /// A request opened a statement it has not closed yet.
     statement_open: bool,
+    /// The transaction-local lenses visible when that statement began.
+    statement_lenses: Option<rapidhash::RapidHashSet<lens::TransformId>>,
+    /// A failed statement could not be undone: only a discard may end the
+    /// transaction, so none of its writes ever commit.
+    statement_stuck: bool,
 }
 
 impl<S> OwnedTxn<S>
@@ -73,11 +78,22 @@ where
             caches: FetcherCaches::default(),
             broadcaster,
             statement_open: false,
+            statement_lenses: None,
+            statement_stuck: false,
         })
+    }
+
+    /// Fails once a failed statement could not be undone.
+    fn usable(&self) -> Result<()> {
+        if self.statement_stuck {
+            return Err(Error::TxnStatementNotUndone);
+        }
+        Ok(())
     }
 
     /// The transaction for a request's handles to share.
     pub(crate) fn lend(&mut self) -> Result<LentTxn<S>> {
+        self.usable()?;
         let lent = match std::mem::replace(&mut self.txn, Lending::Gone) {
             Lending::Held(txn) => Arc::new(txn),
             Lending::Lent(txn) => txn,
@@ -89,6 +105,12 @@ where
 
     /// The transaction, held alone: every handle lent to a request is gone.
     pub(crate) fn alone(&mut self) -> Result<&mut DbTxn<S>> {
+        self.usable()?;
+        self.held()
+    }
+
+    /// The transaction held alone, usable or not: to undo or discard it.
+    fn held(&mut self) -> Result<&mut DbTxn<S>> {
         if let Lending::Lent(_) = &self.txn {
             let Lending::Lent(lent) = std::mem::replace(&mut self.txn, Lending::Gone) else {
                 return Err(Error::TxnNotActive);
@@ -109,7 +131,7 @@ where
 
     /// Takes the transaction out, held alone, to end it.
     fn take(&mut self) -> Result<DbTxn<S>> {
-        self.alone()?;
+        self.held()?;
         match std::mem::replace(&mut self.txn, Lending::Gone) {
             Lending::Held(txn) => Ok(txn),
             _ => Err(Error::TxnNotActive),
@@ -132,43 +154,62 @@ where
         self.caches.clone()
     }
 
-    pub(crate) fn open_statement(&mut self) -> Result<()> {
-        self.alone()?.set_statement_savepoint()?;
-        self.statement_open = true;
-        Ok(())
-    }
-
-    pub(crate) fn close_statement(&mut self, keep: bool) -> Result<()> {
-        self.statement_open = false;
-        let txn = self.alone()?;
-        if keep {
-            txn.release_statement_savepoint()
-        } else {
-            txn.rollback_statement_savepoint()
-        }
-    }
-
     /// After a request: a statement it opened and never closed (it failed,
-    /// it was cancelled, its deadline passed) is undone.
+    /// it was cancelled, its deadline passed) is undone. One that cannot be
+    /// undone leaves the transaction stuck: every later request and its
+    /// commit fail, and only a discard ends it.
     pub(crate) fn after_request(&mut self) {
         if !std::mem::take(&mut self.statement_open) {
             return;
         }
         let undone = self
-            .alone()
+            .held()
             .and_then(|txn| txn.rollback_statement_savepoint());
-        if let Err(error) = undone {
-            error!(
-                txn_id = %self.id,
-                %error,
-                "failed to undo the statement a request left open"
-            );
+        match undone {
+            Ok(()) => {
+                if let Some(lenses) = self.statement_lenses.take() {
+                    self.lens_store.restore(lenses);
+                }
+            }
+            Err(error) => {
+                self.statement_stuck = true;
+                error!(
+                    txn_id = %self.id,
+                    %error,
+                    "failed to undo the statement a request left open; the transaction can only be discarded"
+                );
+            }
         }
     }
 
+    pub(crate) fn begin_operation_statement(&mut self) -> Result<()> {
+        self.alone()?.set_statement_savepoint()?;
+        self.statement_open = true;
+        self.statement_lenses = Some(self.lens_store.snapshot());
+        Ok(())
+    }
+
+    pub(crate) fn end_operation_statement(&mut self, keep: bool) -> Result<()> {
+        if keep {
+            self.alone()?.release_statement_savepoint()?;
+        } else {
+            self.alone()?.rollback_statement_savepoint()?;
+        }
+        self.statement_open = false;
+        if !keep {
+            if let Some(lenses) = self.statement_lenses.take() {
+                self.lens_store.restore(lenses);
+            }
+        } else {
+            self.statement_lenses = None;
+        }
+        Ok(())
+    }
+
     /// Commits the transaction, after every request queued before this.
-    pub(crate) async fn commit(mut self) -> Result<()> {
-        self.take()?.force_commit().await
+    pub(crate) async fn commit(mut self, token: CommitToken) -> Result<()> {
+        self.usable()?;
+        self.take()?.force_commit_with_token(token).await
     }
 
     /// Commits the transaction, unless a provider told it owners its commit
@@ -176,13 +217,14 @@ where
     /// come back.
     pub(crate) async fn commit_unless_told(
         mut self,
+        token: CommitToken,
     ) -> crate::txn::owner::Ending<Self, Result<Vec<query::prepared::PreparedInputRequest>>> {
         let requests = match self.alone() {
             Ok(txn) => txn.observed_owner_requests(),
             Err(error) => return crate::txn::owner::Ending::Ended(Err(error)),
         };
         if requests.is_empty() {
-            return crate::txn::owner::Ending::Ended(self.commit().await.map(|()| requests));
+            return crate::txn::owner::Ending::Ended(self.commit(token).await.map(|()| requests));
         }
         crate::txn::owner::Ending::Kept(self, Ok(requests))
     }
@@ -192,14 +234,19 @@ where
     /// back and fails with [`Error::OwnerChanged`].
     pub(crate) async fn commit_confirmed(
         mut self,
+        token: CommitToken,
         confirmations: &[query::txn::OwnerAnswer],
     ) -> Result<()> {
+        self.usable()?;
         let txn = self.take()?;
         if let Err(changed) = txn.observed_owners().confirm(confirmations) {
             txn.force_discard()?;
-            return Err(changed.into());
+            return Err(match changed {
+                query::QueryError::OwnerChanged(source) => source.into(),
+                error => error.into(),
+            });
         }
-        txn.force_commit().await
+        txn.force_commit_with_token(token).await
     }
 
     /// Rolls the transaction back, after every request queued before this.
@@ -207,7 +254,7 @@ where
         self.take()?.force_discard()
     }
 
-    fn turn_error(error: Error) -> TransactionError {
+    fn turn_error(error: Error) -> query::QueryError {
         crate::error::transaction_error(error)
     }
 }
@@ -220,7 +267,7 @@ where
         self.readonly
     }
 
-    fn context(&mut self) -> std::result::Result<Arc<dyn TransactionContext>, TransactionError> {
+    fn context(&mut self) -> query::Result<Arc<dyn TransactionContext>> {
         let txn = self.lend().map_err(Self::turn_error)?;
         Ok(Arc::new(DbTransactionContext::new(
             self.db.clone(),
@@ -233,18 +280,15 @@ where
         )))
     }
 
-    fn begin_statement(&mut self) -> std::result::Result<(), TransactionError> {
-        self.open_statement().map_err(Self::turn_error)
+    fn begin_statement(&mut self) -> query::Result<()> {
+        self.begin_operation_statement().map_err(Self::turn_error)
     }
 
-    fn end_statement(&mut self, keep: bool) -> std::result::Result<(), TransactionError> {
-        self.close_statement(keep).map_err(Self::turn_error)
+    fn end_statement(&mut self, keep: bool) -> query::Result<()> {
+        self.end_operation_statement(keep).map_err(Self::turn_error)
     }
 
-    fn pin_collection(
-        &mut self,
-        version: Option<schema::CollectionVersion>,
-    ) -> std::result::Result<(), TransactionError> {
+    fn pin_collection(&mut self, version: Option<schema::CollectionVersion>) -> query::Result<()> {
         let txn = self.alone().map_err(Self::turn_error)?;
         match version {
             Some(version) => txn.pin_collection(crate::collection::Collection::new(

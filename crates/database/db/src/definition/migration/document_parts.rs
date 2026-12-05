@@ -48,7 +48,10 @@ const CURSOR_PREFIX: &str = "/system/document_format/cursor/";
 /// Bytes of documents one page reads, and so about what it writes.
 const PAGE_BYTES: usize = 1 << 20;
 
-impl<S: Store> DB<S> {
+impl<S> DB<S>
+where
+    S: Store,
+{
     /// Brings documents written before part IDs existed into the field format.
     pub(crate) async fn migrate_document_parts(&self) -> Result<()>
     where
@@ -101,7 +104,7 @@ impl<S: Store> DB<S> {
             .systemstore()?
             .get(DOCUMENT_FORMAT_KEY)
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
         let _ = txn.discard();
         Ok(raw
             .and_then(|bytes| <[u8; 4]>::try_from(bytes.as_ref()).ok())
@@ -174,10 +177,12 @@ where
                     .set(DOCUMENT_FORMAT_KEY, &CURRENT_DOCUMENT_FORMAT.to_be_bytes())
                     .await
                     .map(|()| Page::default())
-                    .map_err(Error::Storage),
+                    .map_err(Error::from),
             }
             .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
-            let (io, callbacks) = txn.into_retry_attempt()?;
+            let (io, callbacks) = txn
+                .into_retry_attempt()
+                .map_err(|error| crate::error::retry_io_error(error.into()))?;
             retry.finish_attempt_io(io, callbacks)?;
             Ok(Box::new(page) as RetryAttemptValue)
         })
@@ -194,7 +199,7 @@ where
     let mut iter = systemstore
         .iterator(IterOptions::new().with_prefix(CollectionKey::collection_prefix()))
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
     let mut versions = Vec::new();
     while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
         let version: CollectionVersion = serde_json::from_slice(&pair.value)
@@ -219,7 +224,7 @@ async fn convert_page(collection: &Collection, txn: &mut BasicTxn) -> Result<Pag
     let systemstore = txn.systemstore();
     let cursor = cursor_key(collection);
     let prefix = collection.collection_key_prefix();
-    let start = match systemstore.get(&cursor).await.map_err(Error::Storage)? {
+    let start = match systemstore.get(&cursor).await.map_err(Error::from)? {
         Some(last) => [last.as_ref(), &[0]].concat(),
         None => prefix.clone(),
     };
@@ -232,7 +237,7 @@ async fn convert_page(collection: &Collection, txn: &mut BasicTxn) -> Result<Pag
                 .with_validation(true),
         )
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
     let mut documents = Vec::new();
     let mut bytes = 0;
     let mut more = false;
@@ -265,7 +270,7 @@ async fn convert_page(collection: &Collection, txn: &mut BasicTxn) -> Result<Pag
             collection.schema_arc(),
             collection.crdts(),
         )
-        .map_err(|error| Error::document_at_key(&pair.key, error))?;
+        .map_err(|error| Error::crdt_at_key(&pair.key, error))?;
         match collection
             .put_document_value(&datastore, doc_short_id, &before, false, None)
             .await
@@ -282,21 +287,21 @@ async fn convert_page(collection: &Collection, txn: &mut BasicTxn) -> Result<Pag
         let written = datastore
             .get(&pair.key)
             .await
-            .map_err(Error::Storage)?
+            .map_err(Error::from)?
             .ok_or_else(|| Error::Other("a converted document disappeared".into()))?;
         let after = crdt::stored::document_from_storage(
             &written,
             collection.schema_arc(),
             collection.crdts(),
         )
-        .map_err(|error| Error::document_at_key(&pair.key, error))?;
+        .map_err(|error| Error::crdt_at_key(&pair.key, error))?;
         if reads_equal(&before, &after) {
             page.converted += 1;
         } else {
             datastore
                 .set(&pair.key, &pair.value)
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
             page.kept_whole += 1;
         }
     }
@@ -307,7 +312,7 @@ async fn convert_page(collection: &Collection, txn: &mut BasicTxn) -> Result<Pag
             systemstore.delete(&cursor).await
         }
     }
-    .map_err(Error::Storage)?;
+    .map_err(Error::from)?;
     Ok(page)
 }
 

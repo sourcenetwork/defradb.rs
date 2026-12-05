@@ -35,7 +35,7 @@ pub fn edge() -> Edge {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn paused<M, F>(test: M) -> F::Output
 where
-    M: FnOnce(Edge) -> F,
+    M: PausedCallback<F>,
     F: Future,
 {
     let runtime = EdgeRuntime::start(EdgeConfig {
@@ -53,4 +53,19 @@ where
         .expect("the test runs to its end");
     let _ = runtime.shutdown();
     output
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub trait PausedCallback<F>: FnOnce(Edge) -> F
+where
+    F: Future,
+{
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<CallbackImplementation, F> PausedCallback<F> for CallbackImplementation
+where
+    F: Future,
+    CallbackImplementation: FnOnce(Edge) -> F + ?Sized,
+{
 }

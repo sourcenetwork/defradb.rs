@@ -471,7 +471,7 @@ impl Frontier {
     /// An op reads only the entries at its path, below it and above it.
     pub fn delta<F>(&self, ops: &[JsonOp], block: &[u8], priority: u64, in_past: F) -> Frontier
     where
-        F: Fn(&[u8]) -> bool,
+        F: DeltaCallback,
     {
         let mut removes = Removes::new();
         let mut entries: BTreeMap<Vec<u8>, Entry> = BTreeMap::new();
@@ -614,7 +614,7 @@ fn remove_parts((path, block): &(Path, Vec<u8>)) -> (&[String], &[u8]) {
 /// sorted by path key then block, or where it would go.
 fn find<T, P>(items: &[T], key: &[u8], block: &[u8], parts: P) -> std::result::Result<usize, usize>
 where
-    P: Fn(&T) -> (&[String], &[u8]),
+    P: FindCallback<T>,
 {
     items.binary_search_by(|item| {
         let (path, item_block) = parts(item);
@@ -625,7 +625,7 @@ where
 /// Whether `items` are in path key then block order, with no repeats.
 fn is_strictly_sorted<T, P>(items: &[T], parts: P) -> bool
 where
-    P: Fn(&T) -> (&[String], &[u8]),
+    P: FindCallback<T>,
 {
     items.windows(2).all(|pair| {
         let (path, block) = parts(&pair[0]);
@@ -789,6 +789,20 @@ fn past_ids(
         }
     }
     ids
+}
+
+pub trait DeltaCallback: Fn(&[u8]) -> bool {}
+
+impl<CallbackImplementation> DeltaCallback for CallbackImplementation where
+    CallbackImplementation: Fn(&[u8]) -> bool + ?Sized
+{
+}
+
+trait FindCallback<T>: Fn(&T) -> (&[String], &[u8]) {}
+
+impl<CallbackImplementation, T> FindCallback<T> for CallbackImplementation where
+    CallbackImplementation: Fn(&T) -> (&[String], &[u8]) + ?Sized
+{
 }
 
 #[cfg(test)]

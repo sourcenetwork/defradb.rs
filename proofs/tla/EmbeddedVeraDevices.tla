@@ -3,10 +3,15 @@
 \*
 \* A node runs a Vera node in its own process as one of several devices of
 \* an account (vera-embedded HostedNode, crates/engine/vera-embedded/src/host.rs).
-\* The node holds the list of the account's other devices it admits and
-\* switches between. The host keeps a copy of that list with the device it
-\* records for the node (the slot's device), because a switch and a restart
-\* start the next node from that record.
+\* The node holds the host's list of the account's other devices: the keys
+\* the host admits before the deployment's state lists them, and the
+\* addresses it reaches each device at. Which devices count, approve a
+\* term change and may hold the active role is the device list in the
+\* deployment's finalized state, which only the account key changes
+\* (HostedNode::device_request and administer); the node follows it by
+\* itself and this model leaves it out. The host keeps a copy of its own
+\* list with the device it records for the node (the slot's device),
+\* because a switch and a restart start the next node from that record.
 \* Three callers reach the node:
 \*   * the host changes the list (HostedNode::set_devices). It asks for the
 \*     slot, holds it, and asks Vera to take the new list
@@ -52,7 +57,8 @@
 \*                   address of the node in the slot.
 \* Vera's own steps: vera-node:src/embedded/device_set.rs in vera.rs,
 \* EmbeddedNode::set_devices (a refused list changes nothing; the node's
-\* configuration takes the list last), and EmbeddedNode::take_over and
+\* configuration takes the list last; the list in state decides for every
+\* key it holds a record of), and EmbeddedNode::take_over and
 \* follow, which start the node again with the list it holds then, on the
 \* address the first start bound.
 \* Regressions, each failing with its guard reverted:

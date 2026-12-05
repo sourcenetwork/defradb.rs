@@ -35,7 +35,6 @@ pub struct HttpConfig {
     pub(crate) authenticated_routes: Option<axum::Router>,
     pub(crate) router_transform: Option<defra_http::RouterTransform>,
     pub(crate) listener: Option<std::net::TcpListener>,
-    pub(crate) dev_mode: bool,
     pub(crate) collection_management: bool,
 }
 
@@ -60,7 +59,6 @@ impl HttpConfig {
             authenticated_routes: None,
             router_transform: None,
             listener: None,
-            dev_mode: false,
             collection_management: false,
         }
     }
@@ -72,7 +70,7 @@ impl HttpConfig {
     /// and handing over the address leaves a window in which another process
     /// can take it. The node serves on this listener even if `address` is
     /// changed afterwards.
-    pub fn with_listener(listener: std::net::TcpListener) -> std::io::Result<Self> {
+    pub fn with_listener(listener: std::net::TcpListener) -> crate::Result<Self> {
         let mut config = Self::with_addr(listener.local_addr()?);
         config.listener = Some(listener);
         Ok(config)
@@ -130,22 +128,15 @@ impl HttpConfig {
         self
     }
 
-    /// Let HTTP callers name lens modules by a path on the server's disk, as
-    /// the CLI's `--development` does.
-    pub fn with_dev_mode(mut self, dev_mode: bool) -> Self {
-        self.dev_mode = dev_mode;
-        self
-    }
-
     /// Serve collection management (`/actions`, deleting collections and
     /// versions, purge), as `defradb start` and Go's server do. Off by
     /// default: an application embedding a node exposes collection
     /// observation only, unless it opts in. `/purge` also needs development
-    /// mode, without which it answers 403: `NodeBuilder::with_development`
-    /// turns it on for purge alone, while [`Self::with_dev_mode`] also opens
-    /// the other development routes. It needs a purge handler too
-    /// (`NodeBuilder::with_purge_handler`), without which it answers 501:
-    /// the application wipes the store and restarts the node.
+    /// mode, without which it answers 403: [`crate::NodeBuilder::with_development`]
+    /// turns it on, and opens the other development routes too. It needs a
+    /// purge handler as well (`NodeBuilder::with_purge_handler`), without
+    /// which it answers 501: the application wipes the store and restarts
+    /// the node.
     pub fn with_collection_management(mut self, enabled: bool) -> Self {
         self.collection_management = enabled;
         self
@@ -394,7 +385,11 @@ pub struct NodeConfig {
     /// The DID that owns node access control when it is enabled at startup:
     /// the identity starting the node, as Go's `start` takes it.
     pub node_acp_owner: Option<String>,
-    /// Per-query deadline; `None` keeps the engine default.
+    /// Development mode, `defradb start --development`: the node serves what
+    /// only a development node may (purge, dump, backup import and export,
+    /// lens modules named by a path on the node's disk). Off by default.
+    pub development: bool,
+    /// Deadline of each step of a request; `None` keeps the engine default.
     pub query_timeout: Option<Duration>,
     /// The introspection cache; `None` keeps it on.
     pub introspection_cache: Option<bool>,

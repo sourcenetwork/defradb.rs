@@ -10,6 +10,8 @@ use regolith::env::{
 
 use super::{kill_self, CrashPoint};
 
+type ThreadBody = Box<dyn FnOnce() + Send + 'static>;
+
 /// The standard environment, except that once a [`CrashPoint`] is armed the
 /// write-ahead log kills the process when it reaches that point.
 #[derive(Debug, Default)]
@@ -168,11 +170,7 @@ impl Env for CrashEnv {
         self.inner.unix_secs()
     }
 
-    fn spawn(
-        &self,
-        name: &str,
-        body: Box<dyn FnOnce() + Send + 'static>,
-    ) -> io::Result<Box<dyn JoinHandle>> {
+    fn spawn(&self, name: &str, body: ThreadBody) -> io::Result<Box<dyn JoinHandle>> {
         self.inner.spawn(name, body)
     }
 

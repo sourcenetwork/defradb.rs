@@ -12,6 +12,15 @@ signatures can be replayed elsewhere.
 Rust owners: crates/database/db/src/block/builder/client_update.rs,
 client_update_snapshot.rs and client_waves.rs; crates/surfaces/http/src/client_signed_update.rs;
 the transactional update path and its ACP checks.
+The public signature builders return DB-owned Results. Their unchanged
+validation bodies live in private `_checked` helpers; this model still owns
+the graph, intent, history and exact-wave decisions in those bodies.
+HTTP client execute, execute_with_socket and websocket_request functions
+return the HTTP Result. Their original bodies live in private _signing
+helpers. ClientSigning retains the original typed client error and Display
+text; private conversations keep their narrow errors and original handshake,
+wave validation, timing and socket sequence. No signing or authority decision
+moves. Runtime client-conversation tests continue to own those boundaries.
 -/
 
 namespace ClientSignedUpdate

@@ -59,6 +59,14 @@ pub(crate) fn validate_select(select: &Select, collection: &CollectionVersion) -
     // graphql-go's ScalarLeafs rule (proofs/lean/JsonSubPathCut.lean, leaf rule).
     for requestable in &select.fields {
         if let Requestable::Select(nested) = requestable {
+            if nested.general_join.is_some() {
+                continue;
+            }
+            if has_nested_general_join(nested) {
+                return Err(QueryError::parse(
+                    "a general join is only supported on a top-level selection",
+                ));
+            }
             if let Some(field) = collection.field_by_name(&nested.field.name) {
                 if !field.kind.is_relation() {
                     return Err(QueryError::sub_selection_on_leaf(
@@ -200,6 +208,9 @@ pub(crate) fn validate_select(select: &Select, collection: &CollectionVersion) -
                     }
                 }
                 Requestable::Select(nested) => {
+                    if nested.general_join.is_some() {
+                        continue;
+                    }
                     let name = nested.field.name.as_str();
                     if name != "GROUP" && !group_by.allows_select(name) {
                         return Err(QueryError::parse(
@@ -283,7 +294,10 @@ pub(crate) fn validate_select(select: &Select, collection: &CollectionVersion) -
     Ok(())
 }
 
-fn validate_filter_fields(filter: &Filter, field_exists: &dyn Fn(&str) -> bool) -> Result<()> {
+fn validate_filter_fields(
+    filter: &Filter,
+    field_exists: &dyn ValidateFilterFieldsCallback,
+) -> Result<()> {
     for key in filter.conditions().keys() {
         // Skip logical operators and special filter directives
         if key == "_and" || key == "_or" || key == "_not" || key == "_alias" {
@@ -298,6 +312,23 @@ fn validate_filter_fields(filter: &Filter, field_exists: &dyn Fn(&str) -> bool) 
         }
     }
     Ok(())
+}
+
+trait ValidateFilterFieldsCallback: Fn(&str) -> bool {}
+
+impl<CallbackImplementation> ValidateFilterFieldsCallback for CallbackImplementation where
+    CallbackImplementation: Fn(&str) -> bool + ?Sized
+{
+}
+
+/// Whether a `_join` sits anywhere below this relation selection.
+fn has_nested_general_join(select: &Select) -> bool {
+    select.fields.iter().any(|field| match field {
+        Requestable::Select(nested) => {
+            nested.general_join.is_some() || has_nested_general_join(nested)
+        }
+        _ => false,
+    })
 }
 
 #[cfg(test)]

@@ -85,7 +85,7 @@ pub use pending_store::{
 pub use push_backlog::{
     EnqueueOutcome, PeerBacklogSnapshot, PushBacklog, PushBacklogSnapshot, PushJobSpec,
 };
-pub use queue::ProcessQueue;
+pub use queue::{ProcessClaim, ProcessQueue, ProcessWait};
 pub use replication::{recover_unmerged, ReplicationConfig, ReplicationLoop, ReplicationResult};
 
 /// Cadence for draining persisted push retries, and the tick the replicator

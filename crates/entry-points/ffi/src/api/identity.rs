@@ -37,7 +37,7 @@ pub struct DefraIdentityBearerOptions {
 /// Swift and Objective-C callers that already have the device public key as
 /// `Data` or `UnsafePointer<UInt8>` set `public_key` and `public_key_len`.
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct DefraRemoteIdentityOptions {
     /// The key's type (null or empty for "secp256r1").
     pub key_type: *const c_char,
@@ -52,6 +52,10 @@ pub struct DefraRemoteIdentityOptions {
     pub signer_handle: usize,
     /// A signer that answers before it returns: a `DefraRemoteSignCallback`,
     /// spelled out so C sees a nullable function pointer.
+    #[cfg_attr(
+        dylint_lib = "defra_code_shape",
+        expect(anonymous_callback, reason = "preserve the generated C field type")
+    )]
     pub sign: Option<
         unsafe extern "C" fn(
             signer_handle: usize,
@@ -66,6 +70,10 @@ pub struct DefraRemoteIdentityOptions {
     >,
     /// A signer that answers later, through `defra_remote_sign_complete`: a
     /// `DefraRemoteSignAsyncCallback`, spelled out as `sign` is.
+    #[cfg_attr(
+        dylint_lib = "defra_code_shape",
+        expect(anonymous_callback, reason = "preserve the generated C field type")
+    )]
     pub sign_async: Option<
         unsafe extern "C" fn(
             signer_handle: usize,
@@ -77,6 +85,9 @@ pub struct DefraRemoteIdentityOptions {
         ) -> c_int,
     >,
 }
+
+// Deriving Copy repeats the C field types outside their lint expectations.
+impl Copy for DefraRemoteIdentityOptions {}
 
 zero_default!(
     DefraIdentityNewOptions,

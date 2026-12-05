@@ -100,6 +100,9 @@ testo index::range_filter::an_empty_range_limits_index_fetches
 # the loser with "transaction conflict. Please retry".
 testo txn::new_encrypted_index_concurrent::a_concurrent_encrypted_index_delete_and_adds_all_land
 testo txn::new_encrypted_index_concurrent::concurrent_encrypted_index_adds_all_land
+# Rust nodes speak pinc and list peers as `<peer id>@<ip>:<port>`; Go nodes speak libp2p and list multiaddrs
+# (`/ip4/<ip>/tcp/<port>/p2p/<peer id>`). The two transports do not reach each other, so Go and Rust nodes never replicate.
+testo net::info::pinc_address::peer_info_and_active_peers_list_pinc_addresses
 # A query's one-to-one join reads the related documents as a query read, which decides nothing, so Rust does not check it at
 # commit and both transactions commit; Go answers the second "transaction conflict. Please retry".
 testo mutation::add::field_kinds::one_to_one_to_one::with_txn::transactional_creation_and_linking_of_relational_documents_backward
@@ -154,6 +157,10 @@ testo query::one_to_one::with_filter_nested_secondary_relation_id::nested_second
 testo query::one_to_one::with_filter_nested_secondary_relation_id::filtered_relation_selection_does_not_hide_the_parent_id
 # Go drops the related row when a secondary relation ID filter also checks a similarity score.
 testo query::one_to_one::with_filter_nested_secondary_relation_id::nested_secondary_relation_id_combines_with_similarity_filter
+# Go drops both publishers when a nested selection filters on a secondary relation ID beside a scalar sibling.
+testo query::one_to_one::with_filter_nested_secondary_relation_id::nested_selection_resolves_secondary_ids_before_filtering
+# Go does not resolve a child's secondary relation IDs before a one-to-many child selection's filter runs.
+testo query::one_to_many::with_filter_nested_secondary_relation_id::one_to_many_child_filter_resolves_secondary_relation_ids
 # An execute explain whose plan fails while it runs: Go reports the error as two `executionErrors` entries; Rust reports it once.
 testo explain::simple::with_invalid_request::execute_explain_reports_a_run_time_failure_in_execution_errors
 # Go counts a document before DAC drops it in execute explain; Rust reports only the documents the caller may read.
@@ -183,3 +190,30 @@ testo explain::execute::vector_index_fetches::diskann_search_counts_its_reads
 testo subscription::with_origin::a_subscription_skips_the_updates_its_own_origin_made
 # A Rust node embedded without a purge handler refuses a store purge with 501; Go's node always runs under its CLI and purges.
 testo node::purge::purge_without_a_handler_is_refused
+# Go's NAC policy has only owner and admin, so it cannot grant `patch-collection` or `set-migration` alone, and it checks
+# NAC outside an explicit transaction. Rust decides a definition change's permission at the transaction's snapshot, so a
+# revocation committed after the transaction began makes its commit conflict.
+testo txn::patch_collection_scope::txn_patch_collection_after_permission_revocation_conflicts
+testo txn::definition_nac_scope::txn_add_collection_after_permission_revocation_conflicts
+testo txn::definition_nac_scope::txn_set_active_collection_version_after_permission_revocation_conflicts
+testo txn::definition_nac_scope::txn_set_migration_after_permission_revocation_conflicts
+# A collection patch in a transaction is validated against every definition, so Rust fails its commit when another
+# definition change committed first; Go commits both.
+testo txn::patch_collection_scope::txn_patch_collection_conflicts_with_another_definition_committed_first
+# Go's acp/identity only signs and verifies EdDSA and ES256K, so a BLS_AUG_V1 bearer is refused.
+testo acp::dac::bls_identity::a_bls_identity_token_reads_its_own_document
+# MIN and MAX of a document's own scalar Int: Go converts it with `big.NewFloat(float64(v))`, so
+# 9007199254740993 comes back as 9007199254740992; Rust returns the stored Int exactly (#3866).
+testo query::simple::with_min_max_large_int::query_simple_with_min_and_max_of_large_scalar_int_succeeds
+
+# Go has no `_join` selection (defra.query.general-join): it refuses the field as
+# `Cannot query field "_join"`.
+testo query::general_join::joins_two_collections_by_scalar_fields
+testo query::general_join::applies_child_filter_order_and_limit
+testo query::general_join::joins_on_multiple_fields
+testo query::general_join::joins_on_doc_id_on_either_side
+testo query::general_join::rejects_an_unknown_join_field
+testo query::general_join::pages_each_parents_matches_once
+testo query::general_join::a_null_join_field_matches_nothing
+testo query::general_join::refuses_joins_it_cannot_render
+testo query::general_join::refuses_a_join_in_a_mutation_selection

@@ -52,6 +52,12 @@ impl IoFailure {
 
 impl From<io::Error> for IoFailure {
     fn from(error: io::Error) -> Self {
+        Self::from(&error)
+    }
+}
+
+impl From<&io::Error> for IoFailure {
+    fn from(error: &io::Error) -> Self {
         Self {
             kind: error.kind(),
             raw_os_error: error.raw_os_error(),

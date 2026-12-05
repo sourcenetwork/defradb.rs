@@ -16,8 +16,8 @@ impl P256Signer {
     /// A signer for the 32-byte private key `private_key`. Its DID is the
     /// one DefraDB derives, from the uncompressed point; the provider sends
     /// vera.rs the compressed spelling, the only one it accepts.
-    pub fn from_slice(private_key: &[u8]) -> Result<Self, SignerError> {
-        let key = SigningKey::from_slice(private_key)?;
+    pub fn from_slice(private_key: &[u8]) -> crate::Result<Self> {
+        let key = SigningKey::from_slice(private_key).map_err(SignerError::from)?;
         let point = key.verifying_key().to_sec1_point(false);
         let did = create_did_key(KeyType::Secp256r1, point.as_bytes())
             .map_err(|error| SignerError::Failed(error.to_string()))?;
@@ -34,15 +34,15 @@ impl DelegationSigner for P256Signer {
         DelegationAlgorithm::Es256
     }
 
-    fn sign<'a>(
-        &'a self,
-        signing_input: &'a [u8],
-    ) -> MaybeBoxFuture<'a, Result<Vec<u8>, SignerError>> {
+    fn sign<'request>(
+        &'request self,
+        signing_input: &'request [u8],
+    ) -> MaybeBoxFuture<'request, crate::Result<Vec<u8>>> {
         let digest = Sha256::digest(signing_input);
         // P-256 signing does not pick the lower `s`; vera.rs accepts no other.
         let signature = PrehashSigner::<Signature>::sign_prehash(&self.key, digest.as_ref())
             .map(|signature| signature.normalize_s().to_bytes().to_vec())
-            .map_err(SignerError::from);
+            .map_err(|error| SignerError::from(error).into());
         Box::pin(std::future::ready(signature))
     }
 }

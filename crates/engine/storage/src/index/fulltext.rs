@@ -210,13 +210,16 @@ impl FullTextIndex {
         }
     }
 
-    async fn apply_stats_delta<T: Reader + Writer + MaybeSend>(
+    async fn apply_stats_delta<T>(
         &self,
         txn: &mut T,
         doc_short_id: u64,
         docs_delta: i128,
         field_len_delta: i128,
-    ) -> Result<()> {
+    ) -> Result<()>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
         let key = self.stats_shard_key(doc_short_id);
         txn.merge(
             &key,
@@ -225,7 +228,10 @@ impl FullTextIndex {
         .await
     }
 
-    async fn read_stats<R: Reader + MaybeSend>(&self, txn: &R) -> Result<(u64, u64)> {
+    async fn read_stats<R>(&self, txn: &R) -> Result<(u64, u64)>
+    where
+        R: Reader + MaybeSend,
+    {
         let (legacy_docs, legacy_field_len) = Self::decode_stats(txn.get(&self.stats_key()).await?);
         let mut total_docs = i128::from(legacy_docs);
         let mut total_field_len = i128::from(legacy_field_len);
@@ -263,12 +269,10 @@ impl FullTextIndex {
     }
 
     /// Write posting entries for a document's tokenized text.
-    async fn write_postings<T: Reader + Writer + MaybeSend>(
-        &self,
-        txn: &mut T,
-        doc_short_id: u64,
-        text: &str,
-    ) -> Result<u64> {
+    async fn write_postings<T>(&self, txn: &mut T, doc_short_id: u64, text: &str) -> Result<u64>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
         let freqs = self.tokenize_with_freqs(text)?;
         let field_len = freqs.values().sum::<u32>() as u64;
         for (term, freq) in &freqs {
@@ -282,12 +286,10 @@ impl FullTextIndex {
     }
 
     /// Remove all posting entries for a document's tokenized text.
-    async fn remove_postings<T: Reader + Writer + MaybeSend>(
-        &self,
-        txn: &mut T,
-        doc_short_id: u64,
-        text: &str,
-    ) -> Result<u64> {
+    async fn remove_postings<T>(&self, txn: &mut T, doc_short_id: u64, text: &str) -> Result<u64>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
         let freqs = self.tokenize_with_freqs(text)?;
         let field_len = freqs.values().sum::<u32>() as u64;
         for term in freqs.keys() {
@@ -299,11 +301,14 @@ impl FullTextIndex {
 
     /// Search the index for documents matching query terms.
     /// Returns Vec of (doc_short_id, Vec<(term, term_freq, field_len)>).
-    pub async fn search<R: Reader + MaybeSend>(
+    pub async fn search<R>(
         &self,
         txn: &R,
         query: &str,
-    ) -> Result<Vec<(u64, Vec<(String, u32, u64)>)>> {
+    ) -> Result<Vec<(u64, Vec<(String, u32, u64)>)>>
+    where
+        R: Reader + MaybeSend,
+    {
         let query_terms = self.tokenizer()?.tokenize(query);
         let mut doc_postings: RapidHashMap<u64, Vec<(String, u32, u64)>> = RapidHashMap::new();
 
@@ -336,7 +341,10 @@ impl FullTextIndex {
     }
 
     /// Get corpus statistics for BM25 scoring.
-    pub async fn stats<R: Reader + MaybeSend>(&self, txn: &R) -> Result<(u64, f64)> {
+    pub async fn stats<R>(&self, txn: &R) -> Result<(u64, f64)>
+    where
+        R: Reader + MaybeSend,
+    {
         let (total_docs, total_field_len) = self.read_stats(txn).await?;
         let avg_field_len = if total_docs > 0 {
             total_field_len as f64 / total_docs as f64
@@ -347,7 +355,10 @@ impl FullTextIndex {
     }
 
     /// Count how many documents contain a given term.
-    pub async fn doc_freq<R: Reader + MaybeSend>(&self, txn: &R, term: &str) -> Result<u64> {
+    pub async fn doc_freq<R>(&self, txn: &R, term: &str) -> Result<u64>
+    where
+        R: Reader + MaybeSend,
+    {
         let mut key_prefix = self.index_prefix();
         key_prefix.extend_from_slice(term.as_bytes());
         key_prefix.push(b'/');
@@ -362,11 +373,10 @@ impl FullTextIndex {
     ///
     /// Uses the stored inverted index and corpus statistics to compute full
     /// BM25 scores without re-tokenizing any document text.
-    pub async fn search_scored<R: Reader + MaybeSend>(
-        &self,
-        txn: &R,
-        query: &str,
-    ) -> Result<RapidHashMap<u64, f64>> {
+    pub async fn search_scored<R>(&self, txn: &R, query: &str) -> Result<RapidHashMap<u64, f64>>
+    where
+        R: Reader + MaybeSend,
+    {
         let query_terms = self.tokenizer()?.tokenize(query);
         if query_terms.is_empty() {
             return Ok(RapidHashMap::new());
@@ -431,12 +441,10 @@ impl CollectionIndex for FullTextIndex {
         self.index_prefix()
     }
 
-    async fn save<T: Reader + Writer + MaybeSend>(
-        &self,
-        txn: &mut T,
-        doc_short_id: u64,
-        values: &[NormalValue],
-    ) -> Result<()> {
+    async fn save<T>(&self, txn: &mut T, doc_short_id: u64, values: &[NormalValue]) -> Result<()>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
         #[cfg(target_arch = "wasm32")]
         if self.tokenizer.is_none() {
             return Ok(());
@@ -451,13 +459,16 @@ impl CollectionIndex for FullTextIndex {
             .await
     }
 
-    async fn update<T: Reader + Writer + MaybeSend>(
+    async fn update<T>(
         &self,
         txn: &mut T,
         doc_short_id: u64,
         old_values: &[NormalValue],
         new_values: &[NormalValue],
-    ) -> Result<()> {
+    ) -> Result<()>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
         #[cfg(target_arch = "wasm32")]
         if self.tokenizer.is_none() {
             return Ok(());
@@ -489,12 +500,10 @@ impl CollectionIndex for FullTextIndex {
         Ok(())
     }
 
-    async fn delete<T: Reader + Writer + MaybeSend>(
-        &self,
-        txn: &mut T,
-        doc_short_id: u64,
-        values: &[NormalValue],
-    ) -> Result<()> {
+    async fn delete<T>(&self, txn: &mut T, doc_short_id: u64, values: &[NormalValue]) -> Result<()>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
         #[cfg(target_arch = "wasm32")]
         if self.tokenizer.is_none() {
             return Ok(());
@@ -509,7 +518,10 @@ impl CollectionIndex for FullTextIndex {
             .await
     }
 
-    async fn remove_all<T: Reader + Writer + MaybeSend>(&self, txn: &mut T) -> Result<()> {
+    async fn remove_all<T>(&self, txn: &mut T) -> Result<()>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
         let prefix = self.index_prefix();
         let opts = IterOptions::default().with_prefix(prefix);
         let mut iter = txn.iterator(opts).await?;

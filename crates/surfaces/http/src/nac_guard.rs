@@ -37,7 +37,7 @@ pub async fn require_permission(
     state: &AppState,
     identity: &ExtractIdentity,
     permission: NodePermission,
-) -> Result<(), HttpError> {
+) -> crate::Result<()> {
     require_permissions(state, identity, &[permission]).await
 }
 
@@ -49,7 +49,7 @@ pub async fn require_permissions(
     state: &AppState,
     identity: &ExtractIdentity,
     permissions: &[NodePermission],
-) -> Result<(), HttpError> {
+) -> crate::Result<()> {
     // If NAC is not configured, allow all operations
     let Some(nac) = &state.nac else {
         return Ok(());
@@ -91,7 +91,7 @@ fn not_authorized(permission: NodePermission) -> String {
 /// Get the DID from an identity extractor, returning an error if not authenticated.
 ///
 /// Helper for handlers that need the DID after a permission check.
-pub fn require_identity(identity: &ExtractIdentity) -> Result<&Did, HttpError> {
+pub fn require_identity(identity: &ExtractIdentity) -> crate::Result<&Did> {
     identity
         .did()
         .ok_or_else(|| HttpError::Unauthorized("authentication required".into()))

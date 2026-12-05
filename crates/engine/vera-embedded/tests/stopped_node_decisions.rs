@@ -41,6 +41,7 @@ async fn a_remembered_decision_is_not_given_past_the_freshness_limit() {
     let directory = tempfile::tempdir().unwrap();
     let genesis = SoloGenesis {
         policies: Vec::new(),
+        devices: Vec::new(),
         chain_id: DEPLOYMENT,
         operators: serde_json::from_value(json!({ "threshold": 1, "keys": [ACCOUNT_KEY] }))
             .expect("operator policy"),
@@ -72,7 +73,7 @@ async fn a_remembered_decision_is_not_given_past_the_freshness_limit() {
             transport.clone(),
             transport,
             &hex::encode(node.consensus_key().encode()),
-            vera::vera_rs::GenesisSource::Hosted,
+            vera::vera_rs::GenesisSource::Hosted(node.genesis_id().0),
             &[42; 32],
             worker,
             &tuning,

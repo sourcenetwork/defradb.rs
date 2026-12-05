@@ -41,6 +41,7 @@ resources:
 async fn start(directory: &Path) -> EmbeddedNode {
     let genesis = SoloGenesis {
         policies: Vec::new(),
+        devices: Vec::new(),
         chain_id: DEPLOYMENT,
         operators: serde_json::from_value(json!({ "threshold": 1, "keys": [ACCOUNT_KEY] }))
             .expect("operator policy"),
@@ -75,7 +76,7 @@ async fn a_provider_creates_and_reads_back_a_policy_through_the_embedded_node() 
         transport.clone(),
         transport,
         &hex::encode(node.consensus_key().encode()),
-        vera::vera_rs::GenesisSource::Hosted,
+        vera::vera_rs::GenesisSource::Hosted(node.genesis_id().0),
         &[42; 32],
         worker,
         &tuning,
@@ -90,7 +91,7 @@ async fn a_provider_creates_and_reads_back_a_policy_through_the_embedded_node() 
             .expect("status")
             .connected
     );
-    // The genesis identity the provider proved is the one the node names
+    // The genesis identity the hosted node gave is the one it names
     // as its first block's parent.
     let first = RpcTransport::call(&*chain, "vera_getLightBlock", json!(["0x1"]), 4 << 20)
         .await
@@ -175,7 +176,7 @@ async fn a_fresh_deployments_provider_starts_on_its_first_block() {
         transport.clone(),
         transport,
         &hex::encode(node.consensus_key().encode()),
-        vera::vera_rs::GenesisSource::Hosted,
+        vera::vera_rs::GenesisSource::Hosted(node.genesis_id().0),
         &[42; 32],
         worker,
         &tuning,
@@ -220,7 +221,9 @@ async fn answers_limits_and_failures_arrive_as_they_do_over_the_network() {
     // The same answer under a limit it exceeds.
     assert!(matches!(
         RpcTransport::call(&transport, "vera_nodeStatus", json!([]), 8).await,
-        Err(ClientError::InvalidResponse("response exceeds byte limit"))
+        Err(vera::ProviderError::Client(ClientError::InvalidResponse(
+            "response exceeds byte limit"
+        )))
     ));
     assert!(matches!(
         AcpTransport::call(&transport, "vera_nodeStatus", json!([]), 8).await,
@@ -232,7 +235,10 @@ async fn answers_limits_and_failures_arrive_as_they_do_over_the_network() {
     // The node's own refusals keep the codes a network client gets.
     assert!(matches!(
         RpcTransport::call(&transport, "vera_noSuchMethod", json!([]), 4096).await,
-        Err(ClientError::Rpc { code: -32601, .. })
+        Err(vera::ProviderError::Client(ClientError::Rpc {
+            code: -32601,
+            ..
+        }))
     ));
     assert!(matches!(
         AcpTransport::call(&transport, "vera_getLightBlock", json!(["no height"]), 4096).await,
@@ -256,10 +262,10 @@ async fn answers_limits_and_failures_arrive_as_they_do_over_the_network() {
         .expect_err("stopped node");
     assert!(matches!(
         &stopped,
-        ClientError::Transport {
+        vera::ProviderError::Client(ClientError::Transport {
             retryable: false,
             ..
-        }
+        })
     ));
     assert_eq!(
         stopped.to_string(),
@@ -312,12 +318,15 @@ async fn a_call_the_node_answers_too_late_ends_at_the_deadline_and_may_be_asked_
     assert!(started.elapsed() < Duration::from_secs(2));
     assert!(matches!(
         &elapsed,
-        ClientError::Transport {
+        vera::ProviderError::Client(ClientError::Transport {
             retryable: true,
             ..
-        }
+        })
     ));
-    assert!(elapsed.retryable());
+    let vera::ProviderError::Client(cause) = &elapsed else {
+        panic!("expected the transport's client error");
+    };
+    assert!(cause.retryable());
     assert_eq!(
         elapsed.to_string(),
         "transport: vera_getCurrentRecordProof: no answer from the embedded Vera node within 100ms"
@@ -328,8 +337,11 @@ async fn a_call_the_node_answers_too_late_ends_at_the_deadline_and_may_be_asked_
     let busy = RpcTransport::call(&patient, "vera_getCurrentRecordProof", proof(), 4096)
         .await
         .expect_err("the height is not reached");
-    assert!(matches!(busy, ClientError::Rpc { code: -32002, .. }));
-    assert!(busy.retryable());
+    let vera::ProviderError::Client(cause) = busy else {
+        panic!("expected the node's client error");
+    };
+    assert!(matches!(cause, ClientError::Rpc { code: -32002, .. }));
+    assert!(cause.retryable());
 
     node.stop().await.expect("stop");
 }

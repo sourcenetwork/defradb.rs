@@ -10,10 +10,10 @@
 
 use async_trait::async_trait;
 use query::error::{QueryError, Result as QueryResult};
-use query::fetcher::CollectionProvider;
+use query::fetcher::{CollectionProvider, ViewStamp};
 use schema::{CollectionVersion, PolicyDescription};
 use std::sync::Arc;
-use storage::corekv::{Key, Store};
+use storage::corekv::Store;
 
 use crate::collection;
 use crate::database::DB;
@@ -23,11 +23,17 @@ use crate::txn::{DbTxn, LentTxn};
 ///
 /// This enables the QueryRunner to resolve collections from the database
 /// at query time, ensuring newly added schemas are immediately available.
-pub struct DbCollectionProvider<S: Store + 'static> {
+pub struct DbCollectionProvider<S>
+where
+    S: Store + 'static,
+{
     db: Arc<DB<S>>,
 }
 
-impl<S: Store + 'static> DbCollectionProvider<S> {
+impl<S> DbCollectionProvider<S>
+where
+    S: Store + 'static,
+{
     /// Create a new database collection provider.
     pub fn new(db: Arc<DB<S>>) -> Self {
         Self { db }
@@ -41,7 +47,10 @@ impl<S: Store + 'static> DbCollectionProvider<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> CollectionProvider for DbCollectionProvider<S> {
+impl<S> CollectionProvider for DbCollectionProvider<S>
+where
+    S: Store + 'static,
+{
     async fn get_collection(&self, name: &str) -> QueryResult<Option<Arc<CollectionVersion>>> {
         Ok(self.db.query_schema(name))
     }
@@ -84,13 +93,19 @@ impl<S: Store + 'static> CollectionProvider for DbCollectionProvider<S> {
 /// Transaction-aware collection provider.
 ///
 /// Reads from the transaction's systemstore, including uncommitted definitions.
-pub struct TxnCollectionProvider<S: Store + 'static> {
+pub struct TxnCollectionProvider<S>
+where
+    S: Store + 'static,
+{
     db: Arc<DB<S>>,
     /// The transaction lent to it; whoever lent it keeps it.
     shared_txn: std::sync::Weak<DbTxn<S>>,
 }
 
-impl<S: Store + 'static> TxnCollectionProvider<S> {
+impl<S> TxnCollectionProvider<S>
+where
+    S: Store + 'static,
+{
     /// Create a new transaction-aware collection provider.
     pub fn new(db: Arc<DB<S>>, shared_txn: &LentTxn<S>) -> Self {
         Self {
@@ -108,7 +123,10 @@ impl<S: Store + 'static> TxnCollectionProvider<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> CollectionProvider for TxnCollectionProvider<S> {
+impl<S> CollectionProvider for TxnCollectionProvider<S>
+where
+    S: Store + 'static,
+{
     async fn get_collection(&self, name: &str) -> QueryResult<Option<Arc<CollectionVersion>>> {
         let txn = self.txn()?;
         if txn.is_readonly().map_err(snapshot_error)? {
@@ -121,71 +139,30 @@ impl<S: Store + 'static> CollectionProvider for TxnCollectionProvider<S> {
         }
         // A version the request pinned answers for its name, active or not,
         // so validation and planning see the fields the request works with.
-        if let Some(pinned) = self.txn()?.pinned_collection(name) {
+        if let Some(pinned) = txn.pinned_collection(name) {
             return Ok(Some(pinned.schema_for_queries()));
         }
+        let systemstore = txn.systemstore().map_err(snapshot_error)?;
+        let shared = txn.shared_collection(name);
+        if let Some(schema) = collection::loader::load_query_schema_from_systemstore(
+            &systemstore,
+            name,
+            shared.as_ref(),
+        )
+        .await?
         {
-            let systemstore = self
-                .txn()?
-                .systemstore()
-                .map_err(|e| QueryError::execution(e.to_string()))?;
-
-            let name_key = storage::keys::systemstore::CollectionNameKey::new(name);
-            let maybe_version_id = systemstore
-                .get(&name_key.bytes())
-                .await
-                .map_err(|e| QueryError::execution(e.to_string()))?;
-
-            if let Some(data) = maybe_version_id {
-                let version_id = match std::str::from_utf8(&data) {
-                    Ok(vid) if !vid.starts_with('{') => vid.to_string(),
-                    _ => {
-                        let mut schema: CollectionVersion = serde_json::from_slice(&data)
-                            .map_err(|e| QueryError::execution(e.to_string()))?;
-                        collection::populate_collection_root_id(&systemstore, &mut schema)
-                            .await
-                            .map_err(|e| QueryError::execution(e.to_string()))?;
-                        let statuses = collection::IndexStatuses::load_for(&systemstore, &schema)
-                            .await
-                            .map_err(|e| QueryError::execution(e.to_string()))?;
-                        return Ok(Some(
-                            collection::Collection::with_index_actions(
-                                schema,
-                                &statuses,
-                                systemstore.crdts().clone(),
-                            )
-                            .schema_for_queries(),
-                        ));
-                    }
-                };
-
-                let collection_key = storage::keys::systemstore::CollectionKey::new(&version_id);
-                if let Some(data) = systemstore
-                    .get(&collection_key.bytes())
-                    .await
-                    .map_err(|e| QueryError::execution(e.to_string()))?
-                {
-                    let mut schema: CollectionVersion = serde_json::from_slice(&data)
-                        .map_err(|e| QueryError::execution(e.to_string()))?;
-                    collection::populate_collection_root_id(&systemstore, &mut schema)
-                        .await
-                        .map_err(|e| QueryError::execution(e.to_string()))?;
-                    let statuses = collection::IndexStatuses::load_for(&systemstore, &schema)
-                        .await
-                        .map_err(|e| QueryError::execution(e.to_string()))?;
-                    return Ok(Some(
-                        collection::Collection::with_index_actions(
-                            schema,
-                            &statuses,
-                            systemstore.crdts().clone(),
-                        )
-                        .schema_for_queries(),
-                    ));
-                }
-            }
+            return Ok(Some(schema));
         }
 
         Ok(self.db.query_schema(name))
+    }
+
+    /// The transaction's own stamp and the committed epoch: the view reads
+    /// the transaction's snapshot and writes, its pin, and the committed
+    /// collections a writable transaction falls back to.
+    fn view_stamp(&self) -> Option<ViewStamp> {
+        let txn = self.shared_txn.upgrade()?;
+        Some(ViewStamp::new(txn.view_stamp()?, self.db.schema_epoch()))
     }
 
     async fn list_collections(&self) -> QueryResult<Vec<String>> {
@@ -243,22 +220,13 @@ impl<S: Store + 'static> CollectionProvider for TxnCollectionProvider<S> {
     ) -> QueryResult<Option<Arc<CollectionVersion>>> {
         let txn = self.txn()?;
         let systemstore = txn.systemstore().map_err(snapshot_error)?;
-        let key = storage::keys::systemstore::CollectionKey::new(version_id);
-        let Some(data) = systemstore
-            .get(&key.bytes())
-            .await
-            .map_err(snapshot_error)?
-        else {
-            return Ok(None);
-        };
-        let mut version = serde_json::from_slice(&data).map_err(snapshot_error)?;
-        collection::populate_collection_root_id(&systemstore, &mut version)
-            .await
-            .map_err(snapshot_error)?;
-        let collection = collection::Collection::load_index_actions(version, &systemstore)
-            .await
-            .map_err(snapshot_error)?;
-        Ok(Some(collection.schema_for_queries()))
+        let shared = txn.shared_collection_by_version_id(version_id);
+        collection::loader::load_query_schema_by_version_id(
+            &systemstore,
+            version_id,
+            shared.as_ref(),
+        )
+        .await
     }
 
     async fn effective_policy_for_version(
@@ -274,3 +242,11 @@ impl<S: Store + 'static> CollectionProvider for TxnCollectionProvider<S> {
 fn snapshot_error(error: impl std::fmt::Display) -> QueryError {
     QueryError::execution(error.to_string())
 }
+
+#[cfg(test)]
+#[path = "provider_schema_reuse_tests.rs"]
+mod schema_reuse_tests;
+
+#[cfg(test)]
+#[path = "provider_view_stamp_tests.rs"]
+mod view_stamp_tests;

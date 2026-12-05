@@ -249,23 +249,26 @@ struct WaveSigner {
 }
 
 impl RemoteSigner for WaveSigner {
-    fn sign_sync(&self, data: &[u8], _: Option<&SigningAuthorization>) -> Result<Vec<u8>, String> {
+    fn sign_sync(
+        &self,
+        data: &[u8],
+        _: Option<&SigningAuthorization>,
+    ) -> defra_core::Result<Vec<u8>> {
         self.signatures.fetch_add(1, Ordering::SeqCst);
-        self.key.sign(data).map_err(|error| error.to_string())
+        self.key
+            .sign(data)
+            .map_err(|error| defra_core::Error::RemoteSigning(error.to_string()))
     }
 
     fn sign_batch(
         &self,
         payloads: Vec<Arc<[u8]>>,
         authorization: Option<SigningAuthorization>,
-    ) -> MaybeBoxFuture<'static, Vec<Result<Vec<u8>, SignFailure>>> {
+    ) -> MaybeBoxFuture<'static, Vec<defra_core::Result<Vec<u8>>>> {
         self.waves.fetch_add(1, Ordering::SeqCst);
         let signatures: Vec<_> = payloads
             .iter()
-            .map(|payload| {
-                self.sign_sync(payload, authorization.as_ref())
-                    .map_err(SignFailure::refused)
-            })
+            .map(|payload| self.sign_sync(payload, authorization.as_ref()))
             .collect();
         let latency = self.latency;
         Box::pin(async move {
@@ -778,15 +781,17 @@ struct AsyncOnlySigner {
 }
 
 impl RemoteSigner for AsyncOnlySigner {
-    fn sign_sync(&self, _: &[u8], _: Option<&SigningAuthorization>) -> Result<Vec<u8>, String> {
-        Err("synchronous signing is unavailable".into())
+    fn sign_sync(&self, _: &[u8], _: Option<&SigningAuthorization>) -> defra_core::Result<Vec<u8>> {
+        Err(defra_core::Error::RemoteSigning(
+            "synchronous signing is unavailable".into(),
+        ))
     }
 
     fn sign_batch(
         &self,
         payloads: Vec<Arc<[u8]>>,
         _: Option<SigningAuthorization>,
-    ) -> MaybeBoxFuture<'static, Vec<Result<Vec<u8>, SignFailure>>> {
+    ) -> MaybeBoxFuture<'static, Vec<defra_core::Result<Vec<u8>>>> {
         self.waves.fetch_add(1, Ordering::SeqCst);
         if workers::on_worker() {
             self.worker_calls.fetch_add(1, Ordering::SeqCst);
@@ -794,9 +799,9 @@ impl RemoteSigner for AsyncOnlySigner {
         let signatures = payloads
             .into_iter()
             .map(|payload| {
-                self.key
-                    .sign(&payload)
-                    .map_err(|error| SignFailure::refused(error.to_string()))
+                self.key.sign(&payload).map_err(|error| {
+                    defra_core::Error::from(SignFailure::refused(error.to_string()))
+                })
             })
             .collect();
         Box::pin(async move { signatures })
