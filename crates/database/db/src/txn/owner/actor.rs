@@ -70,9 +70,7 @@ pub(super) enum Message<T> {
 /// A request's work, its signature fixed for every lifetime of the slot.
 pub(super) fn work<T, F>(work: F) -> Work<T>
 where
-    F: for<'slot> FnOnce(T, &'slot ArrayQueue<T>) -> LocalBoxFuture<'slot, ()>
-        + MaybeSend
-        + 'static,
+    F: WorkCallback<T> + MaybeSend + 'static,
 {
     Box::new(work)
 }
@@ -187,4 +185,15 @@ where
     fn drop(&mut self) {
         while self.0.try_recv().is_some() {}
     }
+}
+
+pub(super) trait WorkCallback<T>:
+    for<'slot> FnOnce(T, &'slot ArrayQueue<T>) -> LocalBoxFuture<'slot, ()>
+{
+}
+
+impl<CallbackImplementation, T> WorkCallback<T> for CallbackImplementation where
+    CallbackImplementation:
+        for<'slot> FnOnce(T, &'slot ArrayQueue<T>) -> LocalBoxFuture<'slot, ()> + ?Sized
+{
 }

@@ -29,7 +29,11 @@ pub mod wasm_lens;
 
 pub use cli_command::cli_command;
 pub use client_type::ClientType;
+pub use go_node::GoNodeError;
 pub use scenario::m;
+pub use scenario::ScenarioError as Error;
+
+pub type Result<T> = std::result::Result<T, Error>;
 
 /// Locate the Go compatibility binary provisioned by CI, or an explicit override.
 pub fn go_compat_binary() -> PathBuf {

@@ -126,7 +126,7 @@ pub const ROUTES: &[Route] = &[
     row("/api/v0/graphql/ws", ANY, Exempt, false),
     row("/api/v0/batch/verify", POST, Exempt, false),
     // GraphQL
-    row("/api/v0/graphql/client-sign", GET, required(NodePermission::DocumentUpdate), false),
+    row_caller("/api/v0/graphql/client-sign", GET, required(NodePermission::DocumentUpdate), false),
     // GET is always a read operation; POST determines permission by parsing
     // the query in the handler.
     row("/api/v0/graphql", GET, required(NodePermission::DocumentRead), false),
@@ -160,7 +160,6 @@ pub const ROUTES: &[Route] = &[
     row("/api/v0/collections/{name}", POST, required(NodePermission::DocumentUpdate), true),
     row("/api/v0/collections/{name}", PATCH, required(NodePermission::DocumentUpdate), true),
     row("/api/v0/collections/{name}", DELETE, required(NodePermission::DocumentDelete), true),
-    row("/api/v0/collections/{name}/describe", GET, required(NodePermission::CollectionGet), false),
     row("/api/v0/collections/{name}/exists", GET, required(NodePermission::CollectionGet), false),
     row("/api/v0/collections/{name}/truncate", DELETE, required(NodePermission::CollectionTruncate), true),
     // A purge is checked against the node permission of a truncate.
@@ -210,12 +209,14 @@ pub const ROUTES: &[Route] = &[
     row("/api/v0/acp/policy/{id}", GET, required(NodePermission::DacStatus), false),
     row("/api/v0/acp/document/decide", POST, required(NodePermission::DacStatus), false),
     // Reads the documents in the caller's transaction, as a query does.
-    row("/api/v0/acp/document/is-owner", POST, required(NodePermission::DocumentRead), false),
-    row("/api/v0/acp/document/relationship", GET, Dynamic, false),
+    row_caller("/api/v0/acp/document/is-owner", POST, required(NodePermission::DocumentRead), false),
+    // Decided in the core for the caller, so the handler needs one.
+    row_caller("/api/v0/acp/document/relationship", GET, Dynamic, false),
     row("/api/v0/acp/document/relationship", POST, required(NodePermission::DacRelationAdd), false),
     row("/api/v0/acp/document/relationship", DELETE, required(NodePermission::DacRelationDelete), false),
-    // Listing is gated by the document's owner or managers in the core.
-    row("/api/v0/acp/document/relationships", GET, Dynamic, false),
+    // Listing is gated by the document's owner or managers in the core, so
+    // the handler needs a caller.
+    row_caller("/api/v0/acp/document/relationships", GET, Dynamic, false),
     row("/api/v0/acp/document/relationships", POST, required(NodePermission::DacRelationAdd), false),
     // ACP Node (NAC via Go-compatible /acp/node/* routes)
     row("/api/v0/acp/node/status", GET, required(NodePermission::NacStatus), false),

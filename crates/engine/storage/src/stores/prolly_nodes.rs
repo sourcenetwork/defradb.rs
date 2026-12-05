@@ -19,8 +19,8 @@ use prolly::{Hash, Node};
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 
 use crate::corekv::{
-    engine_retry_options, transact, IterOptions, MaybeSendSync, RetryAttemptError, RetryAttemptFn,
-    RetryAttemptFuture, RetryAttemptValue, RetryOptions, RetryTxn, Store,
+    engine_retry_options, transact, IterOptions, MaybeSendSync, RetryAttemptFn, RetryAttemptFuture,
+    RetryAttemptValue, RetryOptions, RetryTxn, Store,
 };
 use defra_core::thread_bounds::MaybeBoxFuture;
 
@@ -104,12 +104,14 @@ where
     /// A build must fit the process's memory budget and Regolith's 1 GiB
     /// record limit. Before using this store for production-sized builds,
     /// cap the pending set or spill it under a provisional root (#3279).
-    pub async fn publish(&mut self, roots: &[Hash]) -> Result<(), RetryAttemptError> {
+    pub async fn publish(&mut self, roots: &[Hash]) -> crate::Result<()> {
         let attempt = Box::new(PublishNodes {
             writes: Arc::clone(&self.pending),
             roots: roots.to_vec(),
         });
-        transact::<_, ()>(&*self.store, self.retry, None, attempt).await?;
+        transact::<_, ()>(&*self.store, self.retry, None, attempt)
+            .await
+            .map_err(crate::corekv::RetryAttemptError::into_storage)?;
         self.pending = Arc::new(RapidHashMap::new());
         self.pending_bytes = 0;
         Ok(())
@@ -120,7 +122,7 @@ where
         store: &S,
         start: Option<Vec<u8>>,
         limit: usize,
-    ) -> prolly::Result<ReclaimPage> {
+    ) -> crate::Result<ReclaimPage> {
         Self::reclaim_with_roots(store, Arc::new(StoredRoots), start, limit).await
     }
 
@@ -129,11 +131,13 @@ where
         roots: Arc<R>,
         start: Option<Vec<u8>>,
         limit: usize,
-    ) -> prolly::Result<ReclaimPage>
+    ) -> crate::Result<ReclaimPage>
     where
         R: LiveRoots + 'static,
     {
-        let (keys, next_start) = node_keys(store, start.as_deref(), limit).await?;
+        let (keys, next_start) = node_keys(store, start.as_deref(), limit)
+            .await
+            .map_err(reclaim_error)?;
         let scanned = keys.len();
         if keys.is_empty() {
             return Ok(ReclaimPage {
@@ -151,7 +155,7 @@ where
             attempt,
         )
         .await
-        .map_err(|error| store_error(error.into_storage()))?;
+        .map_err(|error| reclaim_error(error.into_storage()))?;
         let (marked, deleted) = (marked as usize, deleted as usize);
         Ok(ReclaimPage {
             scanned,
@@ -174,6 +178,10 @@ fn store_error(error: impl std::fmt::Display) -> prolly::Error {
     prolly::Error::Store(error.to_string())
 }
 
+fn reclaim_error(source: crate::Error) -> crate::Error {
+    crate::Error::ProllyReclaim(Box::new(source))
+}
+
 fn node_hash(key: &[u8]) -> Option<Hash> {
     let cid = Cid::try_from(key.strip_prefix(&[PREFIX])?).ok()?;
     if cid.version() != cid::Version::V1 || cid.codec() != RAW || cid.hash().code() != SHA2_256 {
@@ -186,7 +194,7 @@ async fn node_keys<S>(
     store: &S,
     start: Option<&[u8]>,
     limit: usize,
-) -> prolly::Result<(Vec<Vec<u8>>, Option<Vec<u8>>)>
+) -> crate::Result<(Vec<Vec<u8>>, Option<Vec<u8>>)>
 where
     S: Store,
 {
@@ -196,12 +204,12 @@ where
     if let Some(start) = start {
         options = options.with_start(start.to_vec());
     }
-    let txn = store.new_txn(true).await.map_err(store_error)?;
-    let mut scan = txn.iterator(options).await.map_err(store_error)?;
+    let txn = store.new_txn(true).await?;
+    let mut scan = txn.iterator(options).await?;
     let mut keys = Vec::with_capacity(limit.min(128));
     let mut page_end = None;
     for _ in 0..limit {
-        let Some(pair) = scan.next().await.map_err(store_error)? else {
+        let Some(pair) = scan.next().await? else {
             page_end = None;
             break;
         };
@@ -212,7 +220,7 @@ where
         raw_key.push(0);
         page_end = Some(raw_key);
     }
-    scan.close().await.map_err(store_error)?;
+    scan.close().await?;
     txn.discard();
     Ok((keys, page_end))
 }

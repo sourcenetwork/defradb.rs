@@ -47,7 +47,7 @@ pub trait RemoteSigner: Send + Sync {
         &self,
         data: &[u8],
         authorization: Option<&SigningAuthorization>,
-    ) -> Result<Vec<u8>, String>;
+    ) -> crate::Result<Vec<u8>>;
 
     /// Signs every payload of a wave, one result per payload in order, and
     /// completes when all are signed. A signer that reaches a service
@@ -58,13 +58,10 @@ pub trait RemoteSigner: Send + Sync {
         &self,
         payloads: Vec<Arc<[u8]>>,
         authorization: Option<SigningAuthorization>,
-    ) -> MaybeBoxFuture<'static, Vec<Result<Vec<u8>, SignFailure>>> {
+    ) -> MaybeBoxFuture<'static, Vec<crate::Result<Vec<u8>>>> {
         let signatures = payloads
             .iter()
-            .map(|payload| {
-                self.sign_sync(payload, authorization.as_ref())
-                    .map_err(SignFailure::refused)
-            })
+            .map(|payload| self.sign_sync(payload, authorization.as_ref()))
             .collect();
         Box::pin(std::future::ready(signatures))
     }
@@ -96,7 +93,8 @@ pub struct HostContext {
 }
 
 /// A signature a signer could not make.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
 pub struct SignFailure {
     /// What went wrong, for the caller's error.
     pub message: String,
@@ -120,12 +118,6 @@ impl SignFailure {
             message: message.into(),
             transient: true,
         }
-    }
-}
-
-impl fmt::Display for SignFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
     }
 }
 
@@ -170,35 +162,35 @@ impl fmt::Debug for RemoteSignatureInput {
 }
 
 impl RemoteSignatureInput {
-    pub fn encode(&self) -> Result<Vec<u8>, String> {
-        serde_json::to_vec(self).map_err(|error| format!("encode remote signature input: {error}"))
+    pub fn encode(&self) -> crate::Result<Vec<u8>> {
+        serde_json::to_vec(self).map_err(crate::Error::RemoteSignatureEncode)
     }
 
-    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        serde_json::from_slice(bytes)
-            .map_err(|error| format!("decode remote signature input: {error}"))
+    pub fn decode(bytes: &[u8]) -> crate::Result<Self> {
+        serde_json::from_slice(bytes).map_err(crate::Error::RemoteSignatureDecode)
     }
 
-    pub fn resolve(&self, signer: &SigningConfig) -> Result<Vec<u8>, String> {
+    pub fn resolve(&self, signer: &SigningConfig) -> crate::Result<Vec<u8>> {
         self.remote_signer(signer)?
             .sign_sync(&self.data, self.authorization.as_ref())
     }
 
     /// The remote signer of `signer` that may answer this input: the one it
     /// was prepared for, with the same key and authorization.
-    pub fn remote_signer(&self, signer: &SigningConfig) -> Result<Arc<dyn RemoteSigner>, String> {
+    pub fn remote_signer(&self, signer: &SigningConfig) -> crate::Result<Arc<dyn RemoteSigner>> {
         if self.key_type != signer.key_type
             || self.public_key_hex != signer.public_key_hex
             || self.authorization != signer.signing_authorization
         {
-            return Err(
+            return Err(crate::Error::RemoteSigning(
                 "prepared signature context no longer matches the configured signer".into(),
-            );
+            ));
         }
-        signer
-            .remote_signer
-            .clone()
-            .ok_or_else(|| "prepared remote signature requires a remote signer".to_string())
+        signer.remote_signer.clone().ok_or_else(|| {
+            crate::Error::RemoteSigning(
+                "prepared remote signature requires a remote signer".to_string(),
+            )
+        })
     }
 }
 
@@ -459,6 +451,34 @@ pub fn clear_request_bearer_token(did: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_signing_wave_keeps_core_errors_and_payload_order() {
+        struct RefusingSigner;
+
+        impl RemoteSigner for RefusingSigner {
+            fn sign_sync(
+                &self,
+                data: &[u8],
+                _: Option<&SigningAuthorization>,
+            ) -> crate::Result<Vec<u8>> {
+                Err(crate::Error::RemoteSigning(format!("refused {}", data[0])))
+            }
+        }
+
+        let results = workers::block_on(
+            RefusingSigner.sign_batch(vec![Arc::from([1_u8]), Arc::from([2_u8])], None),
+        )
+        .unwrap();
+        assert_eq!(results.len(), 2);
+        for (result, expected) in results.into_iter().zip(["refused 1", "refused 2"]) {
+            let error = result.unwrap_err();
+            assert_eq!(error.to_string(), expected);
+            assert!(
+                matches!(error, crate::Error::RemoteSigning(ref message) if message == expected)
+            );
+        }
+    }
 
     #[test]
     fn request_bearer_scope_isolated_across_same_did_and_never_reads_the_process_store() {

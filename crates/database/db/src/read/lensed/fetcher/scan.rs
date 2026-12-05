@@ -7,13 +7,17 @@ use query::planner::index_selection::{IndexScanParams, IndexScanType};
 use storage::corekv::Store;
 use storage::index::IndexIterator;
 
-use crate::collection::loader::get_collection_with_lazy_load;
+use crate::collection::loader::get_collection_with_lazy_load_query;
+use crate::error::index_read_query_error;
 use crate::index::IndexManager;
 use crate::read::seek::apply_cursor_seek_to_iterator;
 
 use super::LensedDocFetcher;
 
-impl<S: Store + 'static> LensedDocFetcher<S> {
+impl<S> LensedDocFetcher<S>
+where
+    S: Store + 'static,
+{
     /// Count the index entries `params` would visit, stopping at `cap`.
     pub(super) async fn estimate_index_scan_inner(
         &self,
@@ -22,7 +26,7 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
         cap: u64,
     ) -> query::error::Result<Option<u64>> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
         let index_manager = IndexManager::from_indexes(
             collection.resolved_root_id(),
             collection.schema(),
@@ -39,7 +43,7 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
                 &params.index_name,
             )
             .await
-            .map_err(|e| query::error::QueryError::execution(e.to_string()))?
+            .map_err(|e| index_read_query_error(e, None))?
         else {
             return Ok(None);
         };
@@ -50,7 +54,7 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
             usize::try_from(cap).unwrap_or(usize::MAX),
         )
         .await
-        .map_err(|e| query::error::QueryError::execution(format!("index count error: {}", e)))?;
+        .map_err(|e| index_read_query_error(e, Some("index count error")))?;
         Ok(Some(count as u64))
     }
 
@@ -61,7 +65,7 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
         prefixes: &[Vec<document::NormalValue>],
     ) -> query::error::Result<Option<Vec<Vec<query::fetcher::IndexEntryValues>>>> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
         let index_manager = IndexManager::from_indexes(
             collection.resolved_root_id(),
             collection.schema(),
@@ -89,7 +93,7 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
         limit: usize,
     ) -> query::error::Result<Option<Vec<query::fetcher::IndexEntryValues>>> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
         let index_manager = IndexManager::from_indexes(
             collection.resolved_root_id(),
             collection.schema(),
@@ -124,7 +128,7 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
         params: &IndexScanParams,
     ) -> query::error::Result<query::fetcher::IndexScanResult> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         let short_id = collection.resolved_root_id();
         let index_manager = IndexManager::from_indexes(
@@ -149,7 +153,7 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
                 &params.index_name,
             )
             .await
-            .map_err(|e| query::error::QueryError::execution(e.to_string()))?
+            .map_err(|e| index_read_query_error(e, None))?
             .ok_or_else(|| {
                 query::error::QueryError::execution(format!(
                     "index '{}' not found on collection '{}'",
@@ -160,19 +164,24 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
         let limit = params.limit;
         let offset = params.offset;
 
-        async fn collect_with_limit<I: IndexIterator>(
+        async fn collect_with_limit<I>(
             iter: &mut I,
             limit: Option<u64>,
             offset: u64,
             value_filter: Option<&query::planner::index_selection::ScanValueFilter>,
-        ) -> Result<(Vec<u64>, u64), query::error::QueryError> {
+        ) -> Result<(Vec<u64>, u64), query::error::QueryError>
+        where
+            I: IndexIterator,
+        {
             let mut entries = Vec::new();
             let mut skipped = 0u64;
             let mut total_iterated = 0u64;
 
-            while let Some(entry) = iter.next().await.map_err(|e| {
-                query::error::QueryError::execution(format!("index iteration error: {}", e))
-            })? {
+            while let Some(entry) = iter
+                .next()
+                .await
+                .map_err(|e| index_read_query_error(e.into(), Some("index iteration error")))?
+            {
                 total_iterated += 1;
 
                 if let Some(filter) = value_filter {
@@ -205,9 +214,10 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
             IndexScanType::ExactMatch { values } => {
                 // Cursor seek is intentionally not applied: ExactMatch fetches a single
                 // value; pagination over a single value is meaningless.
-                let mut iter = index.get(&datastore, values).await.map_err(|e| {
-                    query::error::QueryError::execution(format!("index error: {}", e))
-                })?;
+                let mut iter = index
+                    .get(&datastore, values)
+                    .await
+                    .map_err(|e| index_read_query_error(e, Some("index error")))?;
                 // The full equal-key set, so indexFetches counts every entry; its page is cut below.
                 let (ids, n) = collect_with_limit(&mut iter, None, 0, vf).await?;
                 (ids, n)
@@ -228,40 +238,28 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
                     let entries = if has_full_key {
                         let mut key_values = vec![value.clone()];
                         key_values.extend(suffix_values.iter().cloned());
-                        let mut iter = index.get(&datastore, &key_values).await.map_err(|e| {
-                            query::error::QueryError::execution(format!("index error: {}", e))
-                        })?;
+                        let mut iter = index
+                            .get(&datastore, &key_values)
+                            .await
+                            .map_err(|e| index_read_query_error(e, Some("index error")))?;
                         iter.collect_all().await.map_err(|e| {
-                            query::error::QueryError::execution(format!(
-                                "index iteration error: {}",
-                                e
-                            ))
+                            index_read_query_error(e.into(), Some("index iteration error"))
                         })?
                     } else if is_composite {
                         let mut iter = index
                             .scan_prefix(&datastore, std::slice::from_ref(value), false)
                             .await
-                            .map_err(|e| {
-                                query::error::QueryError::execution(format!("index error: {}", e))
-                            })?;
+                            .map_err(|e| index_read_query_error(e, Some("index error")))?;
                         iter.collect_all().await.map_err(|e| {
-                            query::error::QueryError::execution(format!(
-                                "index iteration error: {}",
-                                e
-                            ))
+                            index_read_query_error(e.into(), Some("index iteration error"))
                         })?
                     } else {
                         let mut iter = index
                             .get(&datastore, std::slice::from_ref(value))
                             .await
-                            .map_err(|e| {
-                                query::error::QueryError::execution(format!("index error: {}", e))
-                            })?;
+                            .map_err(|e| index_read_query_error(e, Some("index error")))?;
                         iter.collect_all().await.map_err(|e| {
-                            query::error::QueryError::execution(format!(
-                                "index iteration error: {}",
-                                e
-                            ))
+                            index_read_query_error(e.into(), Some("index iteration error"))
                         })?
                     };
                     raw_count += entries.len() as u64;
@@ -280,9 +278,7 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
                 let mut iter = index
                     .scan_prefix(&datastore, prefix_values, *reverse)
                     .await
-                    .map_err(|e| {
-                        query::error::QueryError::execution(format!("index error: {}", e))
-                    })?;
+                    .map_err(|e| index_read_query_error(e, Some("index error")))?;
                 apply_cursor_seek_to_iterator(
                     &mut iter,
                     &params.cursor_seek,
@@ -308,9 +304,7 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
                         *reverse,
                     )
                     .await
-                    .map_err(|e| {
-                        query::error::QueryError::execution(format!("index error: {}", e))
-                    })?;
+                    .map_err(|e| index_read_query_error(e, Some("index error")))?;
                 apply_cursor_seek_to_iterator(
                     &mut iter,
                     &params.cursor_seek,

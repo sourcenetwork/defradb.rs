@@ -24,8 +24,8 @@ pub struct PincPeerShutdown {
 struct Parts {
     transport: PincTransport,
     coordinator: p2p::sync::SyncShutdownHandle,
-    endpoint_task: edge::Task<()>,
-    retry_loop_task: edge::Task<()>,
+    endpoint_task: p2p::Completion<edge::Task<()>>,
+    retry_loop_task: crate::RetryTask,
     tasks: Vec<edge::Service>,
     /// The merges the replication loop handed to the database's pool.
     merges: workers::StopGroup,
@@ -44,8 +44,8 @@ impl PincPeerShutdown {
     pub(super) fn new(
         transport: PincTransport,
         coordinator: p2p::sync::SyncShutdownHandle,
-        endpoint_task: edge::Task<()>,
-        retry_loop_task: edge::Task<()>,
+        endpoint_task: p2p::Completion<edge::Task<()>>,
+        retry_loop_task: crate::RetryTask,
         consumers: Consumers,
         failure_recorder_task: crate::FailureRecorder,
         edge: edge::Edge,
@@ -96,7 +96,7 @@ impl PincPeerShutdown {
             return;
         };
 
-        stop_task(&edge, retry_loop_task, edge::Task::abort).await;
+        stop_task(&edge, retry_loop_task, crate::RetryTask::abort).await;
         while let Some(sweep) = self.sweeps.pop() {
             stop_task(&edge, sweep, workers::Background::abort).await;
         }
@@ -135,8 +135,21 @@ impl PincPeerShutdown {
 async fn stop_task<T, A>(edge: &edge::Edge, task: T, abort: A)
 where
     T: std::future::Future,
-    A: FnOnce(&T),
+    A: StopTaskCallback<T>,
 {
     abort(&task);
     let _ = edge.timeout(TASK_STOP_TIMEOUT, task).await;
+}
+
+trait StopTaskCallback<T>: FnOnce(&T)
+where
+    T: std::future::Future,
+{
+}
+
+impl<CallbackImplementation, T> StopTaskCallback<T> for CallbackImplementation
+where
+    T: std::future::Future,
+    CallbackImplementation: FnOnce(&T) + ?Sized,
+{
 }

@@ -13,8 +13,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use defra_node::vera_embedded::{
-    Device, DeviceChange, DeviceKey, SignedAdministrativeRequest, SoloDeployment, Switching,
-    TermError, TermRefusal,
+    Device, DeviceChange, DeviceKey, Error as VeraError, SignedAdministrativeRequest,
+    SoloDeployment, Switching, TermError, TermRefusal,
 };
 use defra_node::{EmbeddedVeraDevice, Error, Node};
 use vera::vera_rs::RpcTransport as _;
@@ -150,14 +150,14 @@ fn the_account_key_lists_a_device_and_two_devices_approve_a_handover() {
         assert!(lists(&laptop, &keys[0]).await && !lists(&laptop, &keys[1]).await);
         let successor = keys[1].public_key();
         match vera(&laptop).hand_over(&successor).await {
-            Err(error) => {
+            Err(VeraError::Host(error)) => {
                 assert!(
                     matches!(error.term_refusal(), Some(TermRefusal::UnknownDevice(_))),
                     "{error}"
                 );
                 assert!(error.node_runs());
             }
-            Ok(change) => panic!("a device the state does not list was handed {change:?}"),
+            other => panic!("expected an unknown-device refusal, got {other:?}"),
         }
 
         // The account key lists the phone, and both devices hold the list.
@@ -185,7 +185,7 @@ fn the_account_key_lists_a_device_and_two_devices_approve_a_handover() {
         let mut other = change;
         other.cut.height -= 1;
         match vera(&phone).approve_term(&other).await {
-            Err(error) => {
+            Err(VeraError::Host(error)) => {
                 assert!(
                     matches!(
                         error.term_refusal(),
@@ -195,7 +195,7 @@ fn the_account_key_lists_a_device_and_two_devices_approve_a_handover() {
                 );
                 assert!(error.node_runs());
             }
-            Ok(_) => panic!("the phone approved a second change for the term"),
+            other => panic!("expected a second-approval refusal, got {other:?}"),
         }
         phone
             .take_over_embedded_vera(deployment.keys().clone(), certificate.clone())
@@ -259,7 +259,7 @@ fn the_last_device_takes_over_with_the_account_key_and_removes_the_lost_one() {
             .take_over_embedded_vera(deployment.keys().clone(), alone)
             .await
         {
-            Err(Error::EmbeddedVera(error)) => {
+            Err(Error::EmbeddedVera(VeraError::Host(error))) => {
                 assert!(
                     matches!(
                         error.term_refusal(),

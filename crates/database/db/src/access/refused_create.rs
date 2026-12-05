@@ -19,11 +19,12 @@ where
     pub fn start_refused_create_cleanup(
         self: &Arc<Self>,
         gate: Arc<ExternalDocumentAcp<S>>,
-    ) -> workers::Background {
+    ) -> crate::Background {
         let database = Arc::clone(self);
         workers::spawn_background(self.pool(), "db::purge_refused_creates", move || {
             purge_refused_creates(gate, database)
         })
+        .into()
     }
 
     /// Release the row and its reservations after a final local create refusal.

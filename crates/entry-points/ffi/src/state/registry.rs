@@ -50,7 +50,7 @@ impl NodeRegistry {
     /// Returns None if the handle is invalid.
     pub fn get<F, R>(&self, handle: NodeHandle, f: F) -> Option<R>
     where
-        F: FnOnce(&NodeState) -> R,
+        F: GetCallback<R>,
     {
         let slot = self.nodes.get(&handle)?;
         let state = slot.reader.upgrade()?;
@@ -123,6 +123,13 @@ impl GraphQLSubscriptionRegistry {
 /// The GraphQL subscriptions the C API has open, by handle.
 pub static GRAPHQL_SUBSCRIPTIONS: Lazy<GraphQLSubscriptionRegistry> =
     Lazy::new(GraphQLSubscriptionRegistry::new);
+
+pub trait GetCallback<R>: FnOnce(&NodeState) -> R {}
+
+impl<CallbackImplementation, R> GetCallback<R> for CallbackImplementation where
+    CallbackImplementation: FnOnce(&NodeState) -> R + ?Sized
+{
+}
 
 #[cfg(test)]
 mod tests {

@@ -15,11 +15,7 @@ pub struct LwwField;
 impl LwwField {
     /// The stored state of a register named `name` holding `value`: nothing
     /// for nil, its CBOR otherwise.
-    pub fn stored(
-        name: String,
-        priority: u64,
-        value: &NormalValue,
-    ) -> Result<StoredField, FieldCrdtError> {
+    pub fn stored(name: String, priority: u64, value: &NormalValue) -> crate::Result<StoredField> {
         let value = if value.is_nil() {
             Vec::new()
         } else {
@@ -46,7 +42,7 @@ impl FieldCrdt for LwwField {
         false
     }
 
-    fn op(&self, input: NormalValue, _creating: bool) -> Result<FieldOp, FieldCrdtError> {
+    fn op(&self, input: NormalValue, _creating: bool) -> crate::Result<FieldOp> {
         Ok(FieldOp::Set(input))
     }
 
@@ -55,7 +51,7 @@ impl FieldCrdt for LwwField {
         _field: &FieldDescription,
         _current: Option<&NormalValue>,
         op: &FieldOp,
-    ) -> Result<NormalValue, FieldCrdtError> {
+    ) -> crate::Result<NormalValue> {
         match op {
             FieldOp::Set(value) => Ok(value.clone()),
             op => Err(FieldCrdtError::UnsupportedOp {
@@ -76,7 +72,7 @@ impl FieldCrdt for LwwField {
         }
     }
 
-    fn decode(&self, field: &FieldDescription, data: &[u8]) -> Result<NormalValue, FieldCrdtError> {
+    fn decode(&self, field: &FieldDescription, data: &[u8]) -> crate::Result<NormalValue> {
         if data.is_empty() {
             return Ok(NormalValue::Null);
         }
@@ -100,7 +96,7 @@ impl FieldCrdt for LwwField {
         field: &FieldDescription,
         priority: u64,
         value: &NormalValue,
-    ) -> Result<StoredField, FieldCrdtError> {
+    ) -> crate::Result<StoredField> {
         Self::stored(field.name.clone(), priority, value)
     }
 
@@ -112,7 +108,7 @@ impl FieldCrdt for LwwField {
         field: &FieldDescription,
         priority: u64,
         data: &[u8],
-    ) -> Result<StoredField, FieldCrdtError> {
+    ) -> crate::Result<StoredField> {
         let state = StoredField {
             name: field.name.clone(),
             kind: ValueKind::Lww,

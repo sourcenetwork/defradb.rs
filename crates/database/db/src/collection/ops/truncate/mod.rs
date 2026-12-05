@@ -25,8 +25,19 @@ where
     ///
     /// Truncate is not transactional: in a transaction an unfiltered
     /// truncate applies at once and a filtered one is refused.
-    #[instrument(skip(self, context, filter), fields(collection = %name), name = "db.truncate_collection")]
     pub async fn truncate_collection_as(
+        self: &Arc<Self>,
+        context: &RequestContext,
+        name: &str,
+        filter: Option<&documents::Filter>,
+    ) -> crate::Result<()> {
+        self.truncate_collection_as_checked(context, name, filter)
+            .await
+            .map_err(crate::Error::from)
+    }
+
+    #[instrument(skip(self, context, filter), fields(collection = %name), name = "db.truncate_collection")]
+    pub(crate) async fn truncate_collection_as_checked(
         self: &Arc<Self>,
         context: &RequestContext,
         name: &str,

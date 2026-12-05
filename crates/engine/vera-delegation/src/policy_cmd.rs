@@ -12,12 +12,15 @@ use vera_modules::acp::types::{Actor, Object, PolicyCmd, Relationship, Subject};
 
 use crate::abi::IAcp;
 use crate::{
-    did_spelling, parse_policy_id, CommandError, PolicyAction, PolicyCommand, PolicySubject,
-    SubjectRef,
+    did_spelling, policy_id, CommandError, PolicyAction, PolicyCommand, PolicySubject, SubjectRef,
 };
 
 /// The command `command` is sent as.
-pub fn typed(command: &PolicyCommand<'_>) -> Result<PolicyCmd, CommandError> {
+pub fn typed(command: &PolicyCommand<'_>) -> crate::Result<PolicyCmd> {
+    Ok(build(command)?)
+}
+
+pub(crate) fn build(command: &PolicyCommand<'_>) -> Result<PolicyCmd, CommandError> {
     let relationship = |relation: &str, subject: &PolicySubject<'_>| {
         Ok::<_, CommandError>(relationship_values::relationship(
             command.resource,
@@ -62,19 +65,15 @@ pub fn archive_object(resource: &str, object_id: &str) -> PolicyCmd {
 }
 
 /// The bytes `command` is submitted as.
-pub fn encode(command: &PolicyCmd) -> Result<Vec<u8>, CommandError> {
-    serde_json::to_vec(command).map_err(CommandError::Encode)
+pub fn encode(command: &PolicyCmd) -> crate::Result<Vec<u8>> {
+    Ok(serde_json::to_vec(command).map_err(CommandError::Encode)?)
 }
 
 /// The call that submits `command` on `policy_id` under `bearer_token`.
-pub fn calldata(
-    bearer_token: &str,
-    policy_id: &str,
-    command: &PolicyCmd,
-) -> Result<Bytes, CommandError> {
+pub fn calldata(bearer_token: &str, policy_id: &str, command: &PolicyCmd) -> crate::Result<Bytes> {
     let call = IAcp::bearerPolicyCmdCall {
         bearerToken: bearer_token.to_string(),
-        policyId: parse_policy_id(policy_id)?,
+        policyId: policy_id::parse(policy_id).map_err(CommandError::from)?,
         cmd: encode(command)?.into(),
     };
     Ok(call.abi_encode().into())

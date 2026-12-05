@@ -6,7 +6,7 @@ use datastore::NamespaceView;
 use storage::corekv::IterOptions;
 use storage::keys::{index_pending_log, index_position_prefix, IndexDataStoreKey};
 
-use crate::index::error::{Error, Result};
+use crate::index::error::Result;
 
 /// A deferred index with entries and not one position record was kept
 /// inline; an inline index with records or a log was kept deferred.
@@ -45,9 +45,8 @@ async fn any(datastore: &NamespaceView, prefix: Vec<u8>) -> Result<bool> {
                 .with_prefix(prefix)
                 .with_keys_only(true),
         )
-        .await
-        .map_err(Error::Storage)?;
-    let found = iter.next().await.map_err(Error::Storage)?.is_some();
-    iter.close().await.map_err(Error::Storage)?;
+        .await?;
+    let found = iter.next().await?.is_some();
+    iter.close().await?;
     Ok(found)
 }

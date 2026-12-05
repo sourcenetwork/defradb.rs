@@ -1,7 +1,10 @@
 use crate::corekv::{IterOptions, Store};
 
 /// Test reverse iteration with prefix
-pub async fn test_iterator_reverse_with_prefix<S: Store>(store: &S) {
+pub async fn test_iterator_reverse_with_prefix<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"user/a", b"1").await.unwrap();
     txn.set(b"user/b", b"2").await.unwrap();
@@ -24,7 +27,10 @@ pub async fn test_iterator_reverse_with_prefix<S: Store>(store: &S) {
 }
 
 /// Test iterator with reverse and start/end bounds combined
-pub async fn test_iterator_reverse_with_bounds<S: Store>(store: &S) {
+pub async fn test_iterator_reverse_with_bounds<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     for c in b'a'..=b'z' {
         txn.set(&[c], &[c]).await.unwrap();
@@ -50,7 +56,10 @@ pub async fn test_iterator_reverse_with_bounds<S: Store>(store: &S) {
 
 /// Test reverse iterator with start bound only.
 /// In reverse mode, start is the LOWER bound - iteration goes from highest key DOWN to start.
-pub async fn test_iterator_reverse_start_only<S: Store>(store: &S) {
+pub async fn test_iterator_reverse_start_only<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"k1", b"v1").await.unwrap();
     txn.set(b"k2", b"v2").await.unwrap();
@@ -79,7 +88,10 @@ pub async fn test_iterator_reverse_start_only<S: Store>(store: &S) {
 
 /// Test reverse iterator with end bound only.
 /// In reverse mode, end is exclusive upper bound - iteration starts BELOW end.
-pub async fn test_iterator_reverse_end_only<S: Store>(store: &S) {
+pub async fn test_iterator_reverse_end_only<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"k1", b"v1").await.unwrap();
     txn.set(b"k2", b"v2").await.unwrap();
@@ -107,7 +119,10 @@ pub async fn test_iterator_reverse_end_only<S: Store>(store: &S) {
 
 /// Test reverse iterator with single item at/above end bound (should yield nothing).
 /// This is a known edge case from Go implementation - single item >= end should not be yielded.
-pub async fn test_iterator_reverse_end_single_item_out_of_bounds<S: Store>(store: &S) {
+pub async fn test_iterator_reverse_end_single_item_out_of_bounds<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"k3", b"v3").await.unwrap(); // Only item, at the end bound
     txn.commit().await.unwrap();
@@ -125,7 +140,10 @@ pub async fn test_iterator_reverse_end_single_item_out_of_bounds<S: Store>(store
 }
 
 /// Test reverse iterator with both start and end, where no items exist in range.
-pub async fn test_iterator_reverse_start_end_no_items_in_range<S: Store>(store: &S) {
+pub async fn test_iterator_reverse_start_end_no_items_in_range<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"k1", b"v1").await.unwrap();
     txn.set(b"k5", b"v5").await.unwrap();
@@ -145,7 +163,10 @@ pub async fn test_iterator_reverse_start_end_no_items_in_range<S: Store>(store: 
 }
 
 /// Test reverse iterator with seek operation.
-pub async fn test_iterator_reverse_seek<S: Store>(store: &S) {
+pub async fn test_iterator_reverse_seek<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"k1", b"v1").await.unwrap();
     txn.set(b"k2", b"v2").await.unwrap();
@@ -171,7 +192,10 @@ pub async fn test_iterator_reverse_seek<S: Store>(store: &S) {
 }
 
 /// Test reverse iterator seek followed by next.
-pub async fn test_iterator_reverse_seek_next<S: Store>(store: &S) {
+pub async fn test_iterator_reverse_seek_next<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"k1", b"v1").await.unwrap();
     txn.set(b"k2", b"v2").await.unwrap();
@@ -201,7 +225,10 @@ pub async fn test_iterator_reverse_seek_next<S: Store>(store: &S) {
 
 /// Test reverse iterator with end bound and seek.
 /// Seek should respect end bound even in reverse mode.
-pub async fn test_iterator_reverse_end_seek<S: Store>(store: &S) {
+pub async fn test_iterator_reverse_end_seek<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"k1", b"v1").await.unwrap();
     txn.set(b"k2", b"v2").await.unwrap();
@@ -226,7 +253,10 @@ pub async fn test_iterator_reverse_end_seek<S: Store>(store: &S) {
 }
 
 /// Test reverse iterator with prefix.
-pub async fn test_iterator_reverse_prefix_next<S: Store>(store: &S) {
+pub async fn test_iterator_reverse_prefix_next<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"a/1", b"v1").await.unwrap();
     txn.set(b"a/2", b"v2").await.unwrap();

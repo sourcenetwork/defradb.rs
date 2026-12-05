@@ -27,16 +27,19 @@ type ReplySlot<R> = Arc<ArrayQueue<oneshot::Sender<R>>>;
 
 pub(crate) type Ongoing<R> = Arc<HopscotchMap<String, ReplySlot<R>, rapidhash::fast::RandomState>>;
 
-pub(crate) fn new_ongoing<R: Send + 'static>() -> Ongoing<R> {
+pub(crate) fn new_ongoing<R>() -> Ongoing<R>
+where
+    R: Send + 'static,
+{
     Arc::new(HopscotchMap::with_hasher(
         rapidhash::fast::RandomState::default(),
     ))
 }
 
-pub(crate) fn register_slot<R: Send + 'static>(
-    ongoing: &Ongoing<R>,
-    message_id: String,
-) -> oneshot::Receiver<R> {
+pub(crate) fn register_slot<R>(ongoing: &Ongoing<R>, message_id: String) -> oneshot::Receiver<R>
+where
+    R: Send + 'static,
+{
     let (tx, rx) = oneshot::channel();
     let slot = ArrayQueue::new(1);
     let _ = slot.push(tx);
@@ -46,10 +49,10 @@ pub(crate) fn register_slot<R: Send + 'static>(
     rx
 }
 
-pub(crate) fn take_sender<R: Send + 'static>(
-    ongoing: &Ongoing<R>,
-    message_id: &str,
-) -> Option<oneshot::Sender<R>> {
+pub(crate) fn take_sender<R>(ongoing: &Ongoing<R>, message_id: &str) -> Option<oneshot::Sender<R>>
+where
+    R: Send + 'static,
+{
     ongoing.remove(message_id).and_then(|slot| slot.pop())
 }
 

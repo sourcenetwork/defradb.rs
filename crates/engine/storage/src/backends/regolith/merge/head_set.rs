@@ -199,7 +199,7 @@ fn take_image(bytes: &mut &[u8]) -> Option<Image> {
 /// Every entry of `body`, in the strictly ascending order of its names.
 fn list<'a, T>(
     mut body: &'a [u8],
-    mut entry: impl FnMut(&mut &'a [u8]) -> Option<T>,
+    mut entry: impl ListCallback<'a, T>,
 ) -> Option<Vec<(&'a [u8], T)>> {
     let count = take_uvarint(&mut body)?;
     let mut entries: Vec<(&[u8], T)> = Vec::new();
@@ -449,4 +449,11 @@ impl Set {
             .ok()
             .map(|at| self.names[at].1)
     }
+}
+
+trait ListCallback<'input, T>: FnMut(&mut &'input [u8]) -> Option<T> {}
+
+impl<'input, CallbackImplementation, T> ListCallback<'input, T> for CallbackImplementation where
+    CallbackImplementation: FnMut(&mut &'input [u8]) -> Option<T> + ?Sized
+{
 }

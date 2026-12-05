@@ -30,10 +30,14 @@ fn collection_sdl(name: &str) -> String {
     )
 }
 
+pub(crate) trait PoolTestBody<Fut>: FnOnce() -> Fut + Send + 'static {}
+
+impl<Callback, Fut> PoolTestBody<Fut> for Callback where Callback: FnOnce() -> Fut + Send + 'static {}
+
 /// Runs a test body on the test pool, where a timer can wait.
 pub(crate) fn on_pool<F, Fut>(body: F)
 where
-    F: FnOnce() -> Fut + Send + 'static,
+    F: PoolTestBody<Fut>,
     Fut: Future<Output = ()> + 'static,
 {
     let done = workers::spawn(Some(crate::common::worker_io::pool()), "test", body).unwrap();
@@ -61,6 +65,22 @@ pub(crate) fn timeless_pool() -> workers::Pool {
     workers::Pool::start(storage::with_worker_io(config)).unwrap()
 }
 
+pub(crate) async fn start_owed_work_on_stopped_clock(
+    db: &Arc<DB<RegolithStore>>,
+) -> db::Background {
+    let pool = db.pool().unwrap();
+    let db = Arc::clone(db);
+    // start_owed_work stays on its caller's worker. Submit explicitly so the
+    // drain uses the stopped clock while the test can still wait on real timers.
+    pool.submit(workers::Target::Worker(0), move || {
+        std::future::ready(db.start_owed_work())
+    })
+    .await
+    .unwrap()
+    .await
+    .unwrap()
+}
+
 async fn pause() {
     workers::sleep(Duration::from_millis(20)).unwrap().await;
 }
@@ -71,9 +91,11 @@ async fn quiet() {
     workers::sleep(Duration::from_millis(300)).unwrap().await;
 }
 
+type StatusPredicate = fn(&KindStatus) -> bool;
+
 struct Node {
     db: Arc<DB<RegolithStore>>,
-    task: workers::Background,
+    task: db::Background,
     short_id: u32,
     by_count: u32,
     by_other: u32,
@@ -272,7 +294,7 @@ impl Node {
     }
 
     /// Waits until the status of the deferred indexes passes `check`.
-    async fn status_until(&self, check: fn(&KindStatus) -> bool) -> KindStatus {
+    async fn status_until(&self, check: StatusPredicate) -> KindStatus {
         let start = Instant::now();
         loop {
             let status = self.status();
@@ -324,7 +346,9 @@ fn a_commit_is_drained_with_no_call_to_drain() {
 /// A log entry that is not a document short id fails every drain of its index.
 const POISON: &[u8] = &[1, 2, 3];
 
-async fn a_failing_index_does_not_hold_up(poisoned: fn(&Node) -> u32, healthy: fn(&Node) -> u32) {
+type SelectIndex = fn(&Node) -> u32;
+
+async fn a_failing_index_does_not_hold_up(poisoned: SelectIndex, healthy: SelectIndex) {
     let node = Node::open(NO_SWEEP).await;
     let id = node.create(1).await;
     node.owe_silently(poisoned(&node), POISON).await;

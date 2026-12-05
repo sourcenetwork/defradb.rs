@@ -1,11 +1,35 @@
-use std::sync::RwLock;
-use std::error::Error;
-use serde::Deserialize;
-use serde_json::{Value, Map};
 use lens_sdk::StreamOption;
 use lens_sdk::error::LensError;
+use serde::Deserialize;
+use serde_json::{Map, Value};
+use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 
-lens_sdk::define!(PARAMETERS: Parameters, try_transform);
+lens_sdk::define!(PARAMETERS: Parameters, sdk_transform);
+
+#[derive(Debug, thiserror::Error)]
+enum Error {
+    #[error("{0}")]
+    ParametersLock(#[from] PoisonError<RwLockReadGuard<'static, Option<Parameters>>>),
+    #[error("{0}")]
+    Lens(#[from] LensError),
+    #[error("{0}")]
+    Input(#[from] lens_sdk::error::Error),
+}
+
+type Result<T, E = Error> = std::result::Result<T, E>;
+
+#[cfg_attr(
+    dylint_lib = "defra_code_shape",
+    expect(
+        erased_error_signature,
+        reason = "lens_sdk::next requires this exact boxed-error callback signature"
+    )
+)]
+fn sdk_transform(
+    iter: &mut dyn Iterator<Item = lens_sdk::Result<Option<Value>>>,
+) -> std::result::Result<StreamOption<Value>, Box<dyn std::error::Error>> {
+    try_transform(iter).map_err(Into::into)
+}
 
 #[derive(Deserialize, Clone)]
 pub struct Parameters {
@@ -17,8 +41,9 @@ static PARAMETERS: RwLock<Option<Parameters>> = RwLock::new(None);
 
 fn try_transform(
     iter: &mut dyn Iterator<Item = lens_sdk::Result<Option<Value>>>,
-) -> Result<StreamOption<Value>, Box<dyn Error>> {
-    let params = PARAMETERS.read()?
+) -> Result<StreamOption<Value>> {
+    let params = PARAMETERS
+        .read()?
         .clone()
         .ok_or(LensError::ParametersNotSetError)?;
 
@@ -28,10 +53,8 @@ fn try_transform(
             Some(v) => v,
             None => break,
         };
-        
-        let value = input.get_mut(&params.src)
-            .unwrap()
-            .clone();
+
+        let value = input.get_mut(&params.src).unwrap().clone();
 
         values.push(value.as_u64().unwrap() as f64);
     }
@@ -51,7 +74,7 @@ fn try_transform(
     let mut sum_dev = 0f64;
     for v in &values {
         let dev = v - mean;
-        let dev_sqd = dev*dev;
+        let dev_sqd = dev * dev;
         sum_dev = sum_dev + dev_sqd;
     }
 
@@ -72,28 +95,20 @@ mod tests {
     fn test_try_transform_pass() {
         let src_f = "SRC".to_string();
         let mut ptr = PARAMETERS.write().unwrap();
-        *ptr = Some(Parameters{
+        *ptr = Some(Parameters {
             src: src_f.clone(),
             dst: "DST".to_string(),
         });
         drop(ptr);
 
         let mut input_doc_1 = Map::new();
-        input_doc_1.insert(src_f.clone(), Value::Number(10));
+        input_doc_1.insert(src_f.clone(), Value::from(10));
         let mut input_doc_2 = Map::new();
-        input_doc_2.insert(src_f.clone(), Value::Number(14));
+        input_doc_2.insert(src_f.clone(), Value::from(14));
 
         let input = [
-            Ok(
-                Some(
-                    Value::Object(input_doc_1),
-                ),
-            ),
-            Ok(
-                Some(
-                    Value::Object(input_doc_2),
-                ),
-            ),
+            Ok(Some(Value::Object(input_doc_1))),
+            Ok(Some(Value::Object(input_doc_2))),
         ];
 
         let mut it = input.into_iter();
@@ -109,9 +124,6 @@ mod tests {
         );
 
         let result_2 = try_transform(&mut it).unwrap();
-        assert_eq!(
-            result_2,
-            StreamOption::EndOfStream,
-        );
+        assert_eq!(result_2, StreamOption::EndOfStream,);
     }
 }

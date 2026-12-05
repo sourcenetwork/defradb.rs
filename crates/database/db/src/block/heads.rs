@@ -39,11 +39,18 @@ where
 }
 
 /// Merge `write` into the set under `key`; nothing when it changes nothing.
-pub(crate) async fn merge_set(writer: &NamespaceView, key: &[u8], write: &Write) -> Result<()> {
+pub(crate) async fn merge_set(
+    writer: &NamespaceView,
+    key: &[u8],
+    write: &Write,
+) -> crate::Result<()> {
     if write.is_empty() {
         return Ok(());
     }
-    writer.merge(key, &write.operand()).await
+    writer
+        .merge(key, &write.operand())
+        .await
+        .map_err(crate::Error::from)
 }
 
 /// The live tips of a collection and the highest priority among them.
@@ -56,7 +63,7 @@ pub struct CollectionHeads {
 }
 
 /// A collection's head set: one point read.
-pub async fn collection_set<R>(reader: &R, collection_short_id: u32) -> Result<Set>
+pub async fn collection_set<R>(reader: &R, collection_short_id: u32) -> crate::Result<Set>
 where
     R: Reader + ?Sized,
 {
@@ -65,6 +72,7 @@ where
         &HeadstoreColSetKey::new(collection_short_id).bytes(),
     )
     .await
+    .map_err(crate::Error::from)
 }
 
 impl CollectionHeads {
@@ -89,7 +97,7 @@ impl CollectionHeads {
 pub async fn live_collection_heads<R>(
     reader: &R,
     collection_short_id: u32,
-) -> Result<CollectionHeads>
+) -> crate::Result<CollectionHeads>
 where
     R: Reader + ?Sized,
 {
@@ -99,7 +107,7 @@ where
 }
 
 /// The short IDs of the collections that have a head set, ascending.
-pub async fn collections_with_heads<R>(reader: &R) -> Result<Vec<u32>>
+pub async fn collections_with_heads<R>(reader: &R) -> crate::Result<Vec<u32>>
 where
     R: Reader + ?Sized,
 {
@@ -130,7 +138,7 @@ pub async fn publish_collection_block(
     cid: Cid,
     priority: u64,
     parents: &[Cid],
-) -> Result<()> {
+) -> crate::Result<()> {
     let guard = HeadstoreColPublishedKey::new(collection_short_id, cid).bytes();
     if writer.has(&guard).await? {
         return Ok(());

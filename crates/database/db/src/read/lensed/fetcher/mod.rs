@@ -70,7 +70,10 @@ impl FetcherCaches {
 /// When documents are fetched from older schema versions, they are
 /// transformed to the current (target) schema version using registered
 /// lens migrations.
-pub struct LensedDocFetcher<S: Store + 'static> {
+pub struct LensedDocFetcher<S>
+where
+    S: Store + 'static,
+{
     db: Arc<DB<S>>,
     txn: Held<S>,
     #[allow(dead_code)]
@@ -84,7 +87,10 @@ pub struct LensedDocFetcher<S: Store + 'static> {
     prepared_inputs: Option<query::prepared::PreparedInputMemo>,
 }
 
-impl<S: Store + 'static> LensedDocFetcher<S> {
+impl<S> LensedDocFetcher<S>
+where
+    S: Store + 'static,
+{
     /// Seed the per-version history cache directly.
     pub async fn insert_history(&self, key: String, history: History) {
         let generation = self.caches.history.generation();
@@ -206,7 +212,10 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
+impl<S> DocFetcher for LensedDocFetcher<S>
+where
+    S: Store + 'static,
+{
     #[allow(clippy::too_many_arguments)]
     async fn change_node_admin_relationship(
         &self,
@@ -218,7 +227,7 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
         doc_id: &str,
         relation: &str,
         delete: bool,
-    ) -> acp::Result<bool> {
+    ) -> query::Result<bool> {
         let txn = &*self
             .shared_txn()
             .map_err(|error| acp::Error::Storage(error.to_string()))?;
@@ -230,6 +239,7 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
                 view, actor, target, policy_id, resource, doc_id, relation, delete,
             )
             .await
+            .map_err(query::error::QueryError::from)
     }
 
     async fn check_verified_node_permission(
@@ -319,7 +329,7 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
         )
         .await
         .map_err(|error| match error {
-            crate::nac::Error::PermissionDenied => {
+            crate::Error::Nac(crate::nac::Error::PermissionDenied) => {
                 query::QueryError::permission_denied(error.to_string())
             }
             other => query::QueryError::execution(other.to_string()),
@@ -364,19 +374,20 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
         let view = txn
             .datastore()
             .map_err(|error| query::QueryError::execution(error.to_string()))?;
-        crate::txn::bind_projection(view, actor, Some(inputs))
-            .project_host_source_change()
+        let view = crate::txn::bind_projection(view, actor, Some(inputs));
+        crate::document_projection::project_host_source_change(&view)
             .await
             .map_err(|error| match error {
-                storage::corekv::Error::ProjectionAcpInput(request) => {
+                crate::Error::Storage(storage::corekv::Error::ProjectionAcpInput(request)) => {
                     query::QueryError::NeedsInput(query::prepared::PreparedInputRequest::new(
                         query::prepared::PreparedInputKind::ProjectionAcp,
                         request.into_bytes(),
                     ))
                 }
-                storage::corekv::Error::ProjectionPermissionDenied => {
-                    query::QueryError::permission_denied(error.to_string())
-                }
+                crate::Error::Storage(
+                    source @ storage::corekv::Error::ProjectionPermissionDenied,
+                ) => query::QueryError::permission_denied(source.to_string()),
+                crate::Error::Storage(source) => query::QueryError::execution(source.to_string()),
                 other => query::QueryError::execution(other.to_string()),
             })
     }
@@ -430,7 +441,8 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
             .systemstore()
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
         let collection =
-            crate::collection::loader::load_collection_from_systemstore(&systemstore, name).await?;
+            crate::collection::loader::load_collection_from_systemstore_query(&systemstore, name)
+                .await?;
         Ok(collection.map(|collection| collection.schema_for_queries()))
     }
 
@@ -483,16 +495,17 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
         show_deleted: bool,
         cap: u64,
     ) -> query::error::Result<Option<u64>> {
-        let (collection, datastore, _) = crate::collection::loader::get_collection_with_lazy_load(
-            &*self.shared_txn()?,
-            collection_name,
-        )
-        .await?;
+        let (collection, datastore, _) =
+            crate::collection::loader::get_collection_with_lazy_load_query(
+                &*self.shared_txn()?,
+                collection_name,
+            )
+            .await?;
         collection
             .count_documents_with_datastore(&datastore, show_deleted, cap)
             .await
             .map(Some)
-            .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)))
+            .map_err(|e| crate::error::storage_query_error(e, "storage error"))
     }
 
     async fn is_collection_cid(&self, cid: &str) -> query::error::Result<Option<bool>> {
@@ -618,11 +631,11 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
         field_name: &str,
         query: &str,
     ) -> query::error::Result<rapidhash::RapidHashMap<String, f64>> {
-        use crate::collection::loader::get_collection_with_lazy_load;
+        use crate::collection::loader::get_collection_with_lazy_load_query;
         use crate::index::IndexManager;
 
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         let short_id = collection.resolved_root_id();
         let index_manager = IndexManager::from_indexes(
@@ -675,7 +688,7 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
         prefix_values: &[document::NormalValue],
     ) -> query::error::Result<Option<Vec<query::fetcher::IndexScanEntry>>> {
         let (collection, datastore, systemstore) =
-            crate::collection::loader::get_collection_with_lazy_load(
+            crate::collection::loader::get_collection_with_lazy_load_query(
                 &*self.shared_txn()?,
                 collection_name,
             )
@@ -734,11 +747,12 @@ impl<S: Store + 'static> DocFetcher for LensedDocFetcher<S> {
         k: usize,
         effort: Option<usize>,
     ) -> query::error::Result<query::fetcher::VectorCandidates> {
-        let (collection, datastore, _) = crate::collection::loader::get_collection_with_lazy_load(
-            &*self.shared_txn()?,
-            collection_name,
-        )
-        .await?;
+        let (collection, datastore, _) =
+            crate::collection::loader::get_collection_with_lazy_load_query(
+                &*self.shared_txn()?,
+                collection_name,
+            )
+            .await?;
         let codes = self.shared_txn()?.vector_codes().clone();
 
         crate::read::vector::search_vector_index(

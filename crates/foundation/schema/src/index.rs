@@ -982,11 +982,14 @@ impl IndexKind {
         }
     }
 
-    fn from_wire<E: serde::de::Error>(
+    fn from_wire<E>(
         kind: u8,
         kind_description: Option<serde_json::Value>,
         legacy_unique: bool,
-    ) -> std::result::Result<Self, E> {
+    ) -> std::result::Result<Self, E>
+    where
+        E: serde::de::Error,
+    {
         match kind {
             INDEX_KIND_ORDERED => {
                 let ordered = match kind_description {

@@ -63,7 +63,7 @@ where
     ///
     /// # Errors
     ///
-    /// - `InvalidPatch` if the patch is invalid or cannot be applied, and no
+    /// - `InvalidPatch` or `InvalidSchemaPatch` if the patch is invalid, and no
     ///   collection is changed
     /// - `Schema` if a resulting schema is invalid
     #[instrument(skip(self, context, patch, migration), name = "db.patch_collection", fields(collection = tracing::field::Empty))]
@@ -184,7 +184,7 @@ where
             ));
         }
         schema::definition_validation::validate_collection_changes(&old_versions, &new_versions)
-            .map_err(Error::InvalidPatch)?;
+            .map_err(Error::InvalidSchemaPatch)?;
         for version in &added {
             validate::check_added_ids(txn, version).await?;
             Collection::validate_default_values(version)?;
@@ -297,35 +297,14 @@ where
 }
 
 /// Reject indexes that name fields absent from their own collection version.
-/// A vector embedding's fields are checked by `validate_collection_changes`.
+/// A rename carries its indexes to the new name (`prepare_changed`), so only an
+/// index over a dropped field still names a missing one. A vector embedding's
+/// fields are checked by `validate_collection_changes`.
 fn validate_index_fields(version: &CollectionVersion) -> Result<()> {
-    for index in &version.indexes {
-        for field in &index.fields {
-            if !version
-                .fields
-                .iter()
-                .any(|schema_field| schema_field.name == field.name)
-            {
-                return Err(Error::InvalidPatch(format!(
-                    "index '{}' references field '{}' which does not exist in schema",
-                    index.name, field.name
-                )));
-            }
-        }
+    match version.missing_index_fields().into_iter().next() {
+        Some(missing) => Err(Error::InvalidPatch(missing)),
+        None => Ok(()),
     }
-    for index in &version.fulltext_indexes {
-        if !version
-            .fields
-            .iter()
-            .any(|schema_field| schema_field.name == index.field_name)
-        {
-            return Err(Error::InvalidPatch(format!(
-                "full-text index on field '{}' references a field which does not exist in schema",
-                index.field_name
-            )));
-        }
-    }
-    Ok(())
 }
 
 /// Complete a changed version the way Go does before validating it: keep its
@@ -339,11 +318,15 @@ fn prepare_changed(
     new_schema.root_id = old_schema.root_id;
     clear_copied_field_ids(new_schema, old_schema);
     assign_field_ids(new_schema);
+    // An index names its fields by name, so one over a renamed field follows
+    // the field ID to the new name. An index over a dropped field names a name
+    // no field carries and is left as it is, to be refused below.
+    schema::carry_field_renames(new_schema, &schema::field_renames(old_schema, new_schema));
 
-    let old_names: RapidHashSet<&str> = old_schema.fields.iter().map(|f| f.name.as_str()).collect();
+    let old_ids: RapidHashSet<&str> = old_schema.fields.iter().map(|f| f.id.as_str()).collect();
     let host = new_schema.name.clone();
     for field in &mut new_schema.fields {
-        if old_names.contains(field.name.as_str()) {
+        if old_ids.contains(field.id.as_str()) {
             continue;
         }
         if !field.kind.is_relation() && field.crdt_type == schema::CType::None {

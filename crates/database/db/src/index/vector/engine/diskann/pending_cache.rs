@@ -230,7 +230,7 @@ impl Copy {
     /// every vector is visited once.
     pub fn for_each_latest_through<F>(&self, head: u64, code_len: usize, mut visit: F)
     where
-        F: FnMut(NodeId, &[u8]),
+        F: ForEachLatestThroughCallback,
     {
         for segment in &self.segments {
             if head < segment.base {
@@ -328,10 +328,7 @@ impl PendingCache {
     /// [`publish`](Self::publish) when `allowed` passes while publication is
     /// exclusive. A code reload and this check therefore cannot overlap: a
     /// reload either owns the update first or sees the published copy.
-    pub fn publish_if<F>(&self, next: Arc<Copy>, allowed: F)
-    where
-        F: FnOnce() -> bool,
-    {
+    pub fn publish_if(&self, next: Arc<Copy>, allowed: impl PendingPublishCondition) {
         let Some(_update) = self.begin_update() else {
             return;
         };
@@ -377,4 +374,18 @@ impl PendingCache {
             }
         }
     }
+}
+
+pub trait PendingPublishCondition: FnOnce() -> bool {}
+
+impl<CallbackImplementation> PendingPublishCondition for CallbackImplementation where
+    CallbackImplementation: FnOnce() -> bool + ?Sized
+{
+}
+
+pub trait ForEachLatestThroughCallback: FnMut(NodeId, &[u8]) {}
+
+impl<CallbackImplementation> ForEachLatestThroughCallback for CallbackImplementation where
+    CallbackImplementation: FnMut(NodeId, &[u8]) + ?Sized
+{
 }

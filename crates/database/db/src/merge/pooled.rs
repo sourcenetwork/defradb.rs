@@ -181,7 +181,7 @@ where
         merge: F,
     ) -> Result<T, H::Error>
     where
-        F: FnOnce(Arc<H>) -> Fut + Send + 'static,
+        F: OnPoolCallback<H, T, Fut> + Send + 'static,
         Fut: std::future::Future<Output = Result<T, H::Error>> + 'static,
         T: Send + 'static,
     {
@@ -332,10 +332,13 @@ fn by_document(blocks: &[MergeBlock]) -> Vec<Vec<usize>> {
 
 /// What `count` blocks merged to, or when the pool could not run them, a
 /// failure for each, which stays retryable.
-fn outcomes<E: From<workers::Error>>(
+fn outcomes<E>(
     count: usize,
     ran: Result<Vec<Result<MergeOutcome, E>>, workers::Error>,
-) -> Vec<Result<MergeOutcome, E>> {
+) -> Vec<Result<MergeOutcome, E>>
+where
+    E: From<workers::Error>,
+{
     ran.unwrap_or_else(|error| (0..count).map(|_| Err(E::from(error.clone()))).collect())
 }
 
@@ -345,6 +348,25 @@ mod batch_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../../tests/merge/pooled_admission.rs"]
 mod admission_tests;
+
+trait OnPoolCallback<H, T, Fut>: FnOnce(Arc<H>) -> Fut
+where
+    H: MergeHandler + 'static,
+    H::Error: From<workers::Error> + Send,
+    Fut: std::future::Future<Output = Result<T, H::Error>> + 'static,
+    T: Send + 'static,
+{
+}
+
+impl<CallbackImplementation, H, T, Fut> OnPoolCallback<H, T, Fut> for CallbackImplementation
+where
+    H: MergeHandler + 'static,
+    H::Error: From<workers::Error> + Send,
+    Fut: std::future::Future<Output = Result<T, H::Error>> + 'static,
+    T: Send + 'static,
+    CallbackImplementation: FnOnce(Arc<H>) -> Fut + ?Sized,
+{
+}
 
 #[cfg(test)]
 mod tests {

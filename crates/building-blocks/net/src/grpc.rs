@@ -18,7 +18,7 @@ use tower_service::Service;
 use crate::connect::Connector;
 use crate::rt::{ClientExecutor, Inflight, Timer, Tracked};
 use crate::tls::{ClientTls, TlsConnector};
-use crate::BoxError;
+use crate::{BoxError, ConnectError};
 
 /// Why a channel could not be made, or a call on it failed.
 #[derive(Debug, thiserror::Error)]
@@ -30,7 +30,7 @@ pub enum Error {
     Connect {
         endpoint: String,
         #[source]
-        source: BoxError,
+        source: ConnectError,
     },
     #[error("the gRPC call to {endpoint} timed out")]
     Timeout { endpoint: String },
@@ -38,7 +38,7 @@ pub enum Error {
     Call {
         endpoint: String,
         #[source]
-        source: BoxError,
+        source: legacy::Error,
     },
 }
 
@@ -56,15 +56,13 @@ impl Endpoint {
     /// An endpoint at `uri` whose connections run on `edge`: `http://` speaks
     /// HTTP/2 in the clear, `https://` over TLS with the system's root
     /// certificates.
-    pub fn from_shared(uri: impl Into<String>, edge: Edge) -> Result<Self, Error> {
+    pub fn from_shared(uri: impl Into<String>, edge: Edge) -> crate::Result<Self> {
         let uri: Uri = uri
             .into()
             .parse()
             .map_err(|error: http::uri::InvalidUri| Error::Endpoint(error.to_string()))?;
         if uri.scheme().is_none() || uri.authority().is_none() {
-            return Err(Error::Endpoint(format!(
-                "{uri}: a scheme and a host are needed"
-            )));
+            return Err(Error::Endpoint(format!("{uri}: a scheme and a host are needed")).into());
         }
         Ok(Self {
             uri,
@@ -91,7 +89,7 @@ impl Endpoint {
 
     /// A channel whose first connection is made now, so an unreachable
     /// endpoint fails here.
-    pub async fn connect<B>(self) -> Result<Channel<B>, Error>
+    pub async fn connect<B>(self) -> crate::Result<Channel<B>>
     where
         B: http_body::Body + Send + Unpin + 'static,
         B::Data: Send,
@@ -110,7 +108,7 @@ impl Endpoint {
     }
 
     /// A channel that connects on its first call.
-    pub fn connect_lazy<B>(self) -> Result<Channel<B>, Error>
+    pub fn connect_lazy<B>(self) -> crate::Result<Channel<B>>
     where
         B: http_body::Body + Send + Unpin + 'static,
         B::Data: Send,
@@ -224,7 +222,7 @@ where
                 .map(|response| response.map(|body| Tracked::new(body, busy)))
                 .map_err(|error| Error::Call {
                     endpoint,
-                    source: Box::new(error),
+                    source: error,
                 })
         })
     }

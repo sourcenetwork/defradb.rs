@@ -58,7 +58,7 @@ use rapidhash::{HashSetExt, RapidHashSet};
 use storage::corekv::Store;
 use zanzibar::types::Subject;
 
-use super::{storage_error, ExternalDocumentAcp};
+use super::ExternalDocumentAcp;
 use crate::error::{Error, Result};
 use crate::outbox::record::of_this_run;
 use crate::outbox::{
@@ -385,7 +385,7 @@ where
     pub(super) async fn begin(&self, readonly: bool) -> Result<BasicTxn> {
         BasicTxn::new(&**self.store.inner(), 0, readonly)
             .await
-            .map_err(storage_error)
+            .map_err(|error| Error::Storage(error.to_string()))
     }
 
     pub(super) async fn owed_changes_after(&self, after: Option<u64>) -> Result<Vec<OwedChange>> {

@@ -18,14 +18,14 @@ pub struct RefuseWrites {
 
 #[async_trait]
 impl WriteValidator for RefuseWrites {
-    async fn validate_write(&self, request: &WriteRequest<'_>) -> Result<(), String> {
+    async fn validate_write(&self, request: &WriteRequest<'_>) -> query::Result<()> {
         let refused = request
             .create_input
             .iter()
             .chain(std::iter::once(request.update_input))
             .any(|input| input.get(&self.field) == Some(&self.value));
         match refused {
-            true => Err(self.message.clone()),
+            true => Err(query::error::QueryError::execution(self.message.clone())),
             false => Ok(()),
         }
     }

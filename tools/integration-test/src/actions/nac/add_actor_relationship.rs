@@ -25,7 +25,7 @@ pub struct AddNACActorRelationship {
 }
 
 impl AddNACActorRelationship {
-    fn target(&self, state: &State) -> Result<String, Failure> {
+    fn target(&self, state: &State) -> crate::Result<String> {
         super::target_actor(
             Self::name(),
             self.target_actor.as_deref(),
@@ -54,7 +54,7 @@ impl Op for AddNACActorRelationship {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         let target = self.target(state)?;
         state
@@ -108,7 +108,7 @@ impl CliRun for AddNACActorRelationship {
                 target.as_str(),
             ];
             let printed = state
-                .defra_client_as(action.common.node(), None, identity, &args)
+                .defra_client_as_harness(action.common.node(), None, identity, &args)
                 .map_err(Failure::operation)?;
             printed_result(printed)
         });
@@ -116,7 +116,7 @@ impl CliRun for AddNACActorRelationship {
 }
 
 /// Go's `ExistedAlready` as the HTTP API and the CLI print it.
-fn printed_result(printed: Value) -> Result<Value, Failure> {
+fn printed_result(printed: Value) -> crate::Result<Value> {
     match printed.get("ExistedAlready").and_then(Value::as_bool) {
         Some(found) => Ok(result(found)),
         None => Err(Failure::operation(format!(

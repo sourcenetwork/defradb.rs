@@ -97,12 +97,18 @@ impl std::fmt::Display for StepResult {
     }
 }
 
-pub struct PermissionEngine<S: ZanzibarStore + ?Sized> {
+pub struct PermissionEngine<S>
+where
+    S: ZanzibarStore + ?Sized,
+{
     store: Arc<S>,
     pub lookup: Arc<PolicyLookupTable>,
 }
 
-impl<S: ZanzibarStore + ?Sized> Clone for PermissionEngine<S> {
+impl<S> Clone for PermissionEngine<S>
+where
+    S: ZanzibarStore + ?Sized,
+{
     fn clone(&self) -> Self {
         Self {
             store: self.store.clone(),
@@ -111,7 +117,10 @@ impl<S: ZanzibarStore + ?Sized> Clone for PermissionEngine<S> {
     }
 }
 
-impl<S: ZanzibarStore + ?Sized> PermissionEngine<S> {
+impl<S> PermissionEngine<S>
+where
+    S: ZanzibarStore + ?Sized,
+{
     pub fn new(store: Arc<S>) -> Self {
         Self {
             store,

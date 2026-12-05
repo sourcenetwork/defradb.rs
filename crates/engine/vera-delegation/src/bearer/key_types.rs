@@ -76,7 +76,10 @@ async fn a_p256_delegation_is_issued_under_the_compressed_spelling_only() {
         ISSUED_AT,
     )
     .await;
-    assert!(matches!(refused, Err(BearerError::Issuer)));
+    assert!(matches!(
+        refused,
+        Err(crate::Error::Bearer(BearerError::Issuer))
+    ));
 }
 
 #[nuclei::test]
@@ -92,10 +95,10 @@ async fn a_signer_whose_algorithm_and_key_disagree_issues_nothing() {
             DelegationAlgorithm::Es256
         }
 
-        fn sign<'a>(
-            &'a self,
-            signing_input: &'a [u8],
-        ) -> defra_core::thread_bounds::MaybeBoxFuture<'a, Result<Vec<u8>, SignerError>> {
+        fn sign<'request>(
+            &'request self,
+            signing_input: &'request [u8],
+        ) -> defra_core::thread_bounds::MaybeBoxFuture<'request, crate::Result<Vec<u8>>> {
             self.0.sign(signing_input)
         }
     }
@@ -113,6 +116,8 @@ async fn a_signer_whose_algorithm_and_key_disagree_issues_nothing() {
     .await;
     assert!(matches!(
         refused,
-        Err(BearerError::Signer(SignerError::Did { .. }))
+        Err(crate::Error::Bearer(BearerError::Signer(
+            SignerError::Did { .. }
+        )))
     ));
 }

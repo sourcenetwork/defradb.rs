@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use query::access_hooks::{WriteRequest, WriteValidator};
+use query::error::QueryError;
 use query::mapper::MutationType;
 use serde_json::Value;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -22,7 +23,7 @@ impl TruncateValidator {
 
 #[async_trait]
 impl WriteValidator for TruncateValidator {
-    async fn validate_write(&self, request: &WriteRequest<'_>) -> Result<(), String> {
+    async fn validate_write(&self, request: &WriteRequest<'_>) -> query::Result<()> {
         if request.kind != MutationType::Truncate {
             return Ok(());
         }
@@ -38,15 +39,15 @@ impl WriteValidator for TruncateValidator {
                 Value::Object(filter.conditions().clone())
             });
             if self.expected_filters.get(index) != Some(&actual) {
-                return Err(format!(
+                return Err(QueryError::execution(format!(
                     "unexpected truncate filter at call {index}: {actual}"
-                ));
+                )));
             }
         }
         if self.accept {
             Ok(())
         } else {
-            Err("truncate refused by application".into())
+            Err(QueryError::execution("truncate refused by application"))
         }
     }
 }

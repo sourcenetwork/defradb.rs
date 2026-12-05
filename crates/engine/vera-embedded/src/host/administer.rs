@@ -52,7 +52,7 @@ impl HostedNode {
     ///
     /// [`AddDevice`]: AdministrativeCommand::AddDevice
     /// [`RemoveDevice`]: AdministrativeCommand::RemoveDevice
-    pub async fn administer(&self, signed: &SignedAdministrativeRequest) -> Result<(), HostError> {
+    pub async fn administer(&self, signed: &SignedAdministrativeRequest) -> crate::Result<()> {
         let rpc = self.rpc().await?;
         let wire = self.carried(signed)?;
         let submission: B256 = self
@@ -68,10 +68,11 @@ impl HostedNode {
                 return Err(HostError::Administration(format!(
                     "submission {submission:#x} has no receipt within {:?}",
                     self.start_deadline
-                )))
+                ))
+                .into())
             }
-            Bounded::Stopped => return Err(HostError::NotRunning),
-            Bounded::Runtime(error) => return Err(HostError::Runtime(error)),
+            Bounded::Stopped => return Err(HostError::NotRunning.into()),
+            Bounded::Runtime(error) => return Err(HostError::Runtime(error).into()),
         };
         if receipt.success()
             || (receipt.refusal.as_ref().is_some_and(sequence_refused)
@@ -82,7 +83,8 @@ impl HostedNode {
         Err(HostError::AdministrationRefused(match receipt.refusal {
             Some(refusal) => refusal.to_string(),
             None => format!("submission {submission:#x} failed"),
-        }))
+        })
+        .into())
     }
 
     /// Whether the node's state took `request`'s administrative sequence and

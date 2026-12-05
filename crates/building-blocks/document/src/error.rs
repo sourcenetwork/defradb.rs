@@ -72,5 +72,5 @@ pub enum Error {
     Schema(#[from] schema::SchemaError),
 
     #[error("{0}")]
-    CoreDocID(#[from] defra_core::doc_id::DocIdFormatError),
+    CoreDocID(#[from] defra_core::Error),
 }

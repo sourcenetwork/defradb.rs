@@ -12,7 +12,7 @@ use axum::{
 };
 use rapidhash::RapidHashMap;
 
-use crate::error::{collection_refused, HttpError};
+use crate::error::HttpError;
 use crate::handlers::txn_header::txn_context;
 use crate::identity_extractor::ExtractIdentity;
 use crate::router::AppState;
@@ -37,14 +37,13 @@ pub async fn add_collection(
     headers: HeaderMap,
     Query(params): Query<RapidHashMap<String, String>>,
     body: String,
-) -> Result<Json<Vec<CollectionVersion>>, HttpError> {
+) -> crate::Result<Json<Vec<CollectionVersion>>> {
     let if_exists = if_exists(&params)?;
     if let Some(context) = txn_context(&identity, &headers)? {
         let collections = state
             .executor
             .add_collection_as(&context, &body, if_exists)
-            .await
-            .map_err(HttpError::from)?;
+            .await?;
 
         return Ok(Json(collections));
     }
@@ -52,13 +51,12 @@ pub async fn add_collection(
     let collections = state
         .require_schema()?
         .add_collection(&identity.context(), &body, if_exists)
-        .await
-        .map_err(|error| collection_refused(error.into()))?;
+        .await?;
 
     Ok(Json(collections))
 }
 
-fn if_exists(params: &RapidHashMap<String, String>) -> Result<schema::IfExists, HttpError> {
+fn if_exists(params: &RapidHashMap<String, String>) -> crate::Result<schema::IfExists> {
     let Some(raw) = params.get("if-missing") else {
         return Ok(schema::IfExists::Refuse);
     };

@@ -307,7 +307,7 @@ impl PreparedLens {
             blockstore
                 .set(&cid.to_bytes(), data)
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
         }
         write_lens_config(systemstore, &self.id, &self.config).await
     }
@@ -389,7 +389,7 @@ pub(crate) async fn write_lens_config(
     systemstore
         .set(&LensConfigKey::new(id.to_string()).bytes(), &data)
         .await
-        .map_err(Error::Storage)
+        .map_err(Error::from)
 }
 
 impl<S> DB<S>
@@ -439,7 +439,7 @@ where
             let systemstore = txn.systemstore()?;
             let prefix = LensConfigKey::prefix();
             let opts = IterOptions::new().with_prefix(prefix);
-            let mut iter = systemstore.iterator(opts).await.map_err(Error::Storage)?;
+            let mut iter = systemstore.iterator(opts).await.map_err(Error::from)?;
 
             let prefix_str = "/lens/config/";
 

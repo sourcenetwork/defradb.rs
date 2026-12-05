@@ -618,7 +618,7 @@ impl PushLogBroadcast {
     }
 
     /// Bytes covered by the origin signature.
-    pub fn origin_signing_bytes(&self) -> Result<Vec<u8>, defra_core::cbor::Error> {
+    pub fn origin_signing_bytes(&self) -> crate::Result<Vec<u8>> {
         if let Some(bytes) = &self.received_origin_signing_bytes {
             return Ok(bytes.clone());
         }
@@ -627,7 +627,7 @@ impl PushLogBroadcast {
         unsigned.authenticated_source_peer_id = None;
         unsigned.authenticated_origin_peer_id = None;
         unsigned.received_origin_signing_bytes = None;
-        defra_core::cbor::to_vec(&unsigned)
+        Ok(defra_core::cbor::to_vec(&unsigned)?)
     }
 
     /// Record provider identity authenticated by transport ingress.
@@ -672,7 +672,7 @@ impl PushLogBroadcast {
     /// Postcard remains accepted from Rust nodes built before pinc.
     pub fn decode_gossip_payload(
         payload: &[u8],
-    ) -> Result<(Self, PushLogGossipPayloadEncoding), String> {
+    ) -> crate::Result<(Self, PushLogGossipPayloadEncoding)> {
         defra_core::cbor::from_slice::<PushLogRequest>(payload)
             .map(|request| {
                 (
@@ -689,12 +689,12 @@ impl PushLogBroadcast {
                     )
                 })
             })
-            .map_err(|error| error.to_string())
+            .map_err(crate::Error::GossipPayload)
     }
 
     /// Encode a gossip payload using the canonical, self-describing wire format.
-    pub fn encode_gossip_payload(&self) -> Result<Vec<u8>, defra_core::cbor::Error> {
-        defra_core::cbor::to_vec(self)
+    pub fn encode_gossip_payload(&self) -> crate::Result<Vec<u8>> {
+        defra_core::cbor::to_vec(self).map_err(Into::into)
     }
 
     pub fn inspect_gossip_payload(payload: &[u8]) -> PushLogGossipPayloadDebugInfo {
@@ -708,13 +708,14 @@ impl PushLogBroadcast {
 
 fn decode_cbor_broadcast(
     payload: &[u8],
-) -> Result<(PushLogBroadcast, PushLogGossipPayloadEncoding), defra_core::cbor::Error> {
+) -> defra_core::Result<(PushLogBroadcast, PushLogGossipPayloadEncoding)> {
     let mut broadcast = defra_core::cbor::from_slice::<PushLogBroadcast>(payload)?;
     let mut value = defra_core::cbor::from_slice::<ciborium::Value>(payload)?;
     let ciborium::Value::Map(fields) = &mut value else {
         return Err(defra_core::cbor::Error::Deserialize(
             "PushLog broadcast must be a CBOR map".to_string(),
-        ));
+        )
+        .into());
     };
     fields.retain(
         |(key, _)| !matches!(key, ciborium::Value::Text(name) if name == "OriginSignature"),

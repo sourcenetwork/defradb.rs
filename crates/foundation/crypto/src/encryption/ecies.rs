@@ -11,7 +11,7 @@ use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use x25519_dalek::{PublicKey, StaticSecret};
 
-use defra_core::Result;
+use crate::Result;
 
 use crate::encryption::aes::{decrypt_aes, encrypt_aes};
 use crate::error::{
