@@ -16,15 +16,22 @@ use crate::block::heads::document as doc_heads;
 async fn inherited_encryption_cid(
     blockstore: &NamespaceView,
     heads: &[Cid],
-) -> Result<Option<Cid>, String> {
+) -> crate::Result<Option<Cid>> {
     for head in heads {
         let block_bytes = blockstore
             .get(&cid_bytes(head))
             .await
-            .map_err(|e| format!("Failed to read previous block {}: {}", head, e))?
-            .ok_or_else(|| format!("Previous block {} not found", head))?;
-        let prev = Block::from_dag_cbor(&block_bytes)
-            .map_err(|e| format!("Failed to decode previous block {}: {}", head, e))?;
+            .map_err(|source| crate::Error::ReadPreviousBlock {
+                head: Box::new(*head),
+                source,
+            })?
+            .ok_or_else(|| crate::Error::PreviousBlockNotFound(*head))?;
+        let prev = Block::from_dag_cbor(&block_bytes).map_err(|source| {
+            crate::Error::DecodePreviousBlock {
+                head: Box::new(*head),
+                source,
+            }
+        })?;
 
         if prev.encryption.is_some() {
             return Ok(prev.encryption);
@@ -95,7 +102,7 @@ impl<'a> DocScope<'a> {
         }
     }
 
-    async fn covers(&mut self, blockstore: &NamespaceView, field: &str) -> Result<bool, String> {
+    async fn covers(&mut self, blockstore: &NamespaceView, field: &str) -> crate::Result<bool> {
         if let Some(prepared) = self.prepared {
             return Ok(prepared.contains(field));
         }
@@ -115,7 +122,7 @@ async fn every_field_encrypted(
     blockstore: &NamespaceView,
     snapshot: Option<&DocHeadsSnapshot>,
     pending: Option<&rapidhash::RapidHashMap<String, bool>>,
-) -> Result<bool, String> {
+) -> crate::Result<bool> {
     let mut any = false;
     if let Some(pending) = pending {
         if pending.values().any(|encrypted| !encrypted) {
@@ -144,13 +151,18 @@ async fn every_field_encrypted(
 ///   document has a field and every field is encrypted, and is plaintext
 ///   otherwise. Go writes it in plaintext; this is a deliberate divergence
 ///   (`defra_core::encryption`).
+///
+/// # Errors
+///
+/// Returns a missing, unreadable, or invalid previous block error if a
+/// head needed for this decision cannot be read and decoded.
 pub async fn field_encryption_source(
     blockstore: &NamespaceView,
     heads: &[Cid],
     field: &str,
     config: Option<&EncryptionConfig>,
     doc_scope: &mut DocScope<'_>,
-) -> Result<FieldEncryptionSource, String> {
+) -> crate::Result<FieldEncryptionSource> {
     if let Some(config) = config.filter(|config| config.should_encrypt_field(field)) {
         return Ok(FieldEncryptionSource::Explicit {
             individual: config.should_encrypt_individual_field(field),
@@ -178,7 +190,9 @@ pub(crate) async fn encrypts_field(
     identity: DocRef,
     field: &str,
 ) -> Result<bool, String> {
-    let snapshot = DocHeadsSnapshot::load(headstore, identity.doc_short_id).await?;
+    let snapshot = DocHeadsSnapshot::load(headstore, identity.doc_short_id)
+        .await
+        .map_err(|error| error.to_string())?;
     let mut doc_scope = DocScope::new(Some(&snapshot), None);
     encrypts_field_at(blockstore, &snapshot, &mut doc_scope, field).await
 }
@@ -193,7 +207,9 @@ pub(crate) async fn encrypts_field_at(
     field: &str,
 ) -> Result<bool, String> {
     let heads = snapshot.field_heads(field);
-    let source = field_encryption_source(blockstore, &heads, field, None, doc_scope).await?;
+    let source = field_encryption_source(blockstore, &heads, field, None, doc_scope)
+        .await
+        .map_err(|error| error.to_string())?;
     Ok(source != FieldEncryptionSource::Plaintext)
 }
 
@@ -322,7 +338,9 @@ pub(crate) async fn doc_scope_fields(
     ),
     String,
 > {
-    let snapshot = DocHeadsSnapshot::load(headstore, identity.doc_short_id).await?;
+    let snapshot = DocHeadsSnapshot::load(headstore, identity.doc_short_id)
+        .await
+        .map_err(|error| error.to_string())?;
     let mut doc_scope = DocScope::preparing(&snapshot, pending);
     let mut scoped = rapidhash::RapidHashSet::default();
     let mut written = rapidhash::RapidHashMap::default();
@@ -334,7 +352,8 @@ pub(crate) async fn doc_scope_fields(
                 let heads = snapshot.field_heads(field);
                 let source =
                     field_encryption_source(blockstore, &heads, field, config, &mut doc_scope)
-                        .await?;
+                        .await
+                        .map_err(|error| error.to_string())?;
                 if source == FieldEncryptionSource::DocScopeNew {
                     scoped.insert(field.clone());
                 }
@@ -474,8 +493,8 @@ pub async fn write_document_blocks(
     encryption_config: Option<&EncryptionConfig>,
     signing_config: Option<&SigningConfig>,
     kms: Option<&std::sync::Arc<dyn kms::KmsService>>,
-) -> Result<BlockResult, String> {
-    write_document_blocks_with_inputs(
+) -> crate::Result<BlockResult> {
+    Ok(write_document_blocks_with_inputs(
         blockstore,
         headstore,
         doc,
@@ -490,7 +509,7 @@ pub async fn write_document_blocks(
         None,
     )
     .await
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?)
 }
 
 /// [`write_document_blocks`] with prepared remote inputs: every block is
@@ -526,7 +545,9 @@ pub(crate) async fn write_document_blocks_with_inputs(
         heads,
     )
     .await?;
-    insert_computed_blocks(blockstore, headstore, &built, batch_session).await?;
+    insert_computed_blocks(blockstore, headstore, &built, batch_session)
+        .await
+        .map_err(|error| BuildError::Message(error.to_string()))?;
     Ok(built.block_result)
 }
 
@@ -563,7 +584,11 @@ pub(crate) async fn build_document_blocks(
     let snapshot = match heads {
         _ if is_create => None,
         Some(heads) => Some(heads),
-        None => Some(DocHeadsSnapshot::load(headstore, identity.doc_short_id).await?),
+        None => Some(
+            DocHeadsSnapshot::load(headstore, identity.doc_short_id)
+                .await
+                .map_err(|error| BuildError::Message(error.to_string()))?,
+        ),
     };
     let mut head_write = storage::merge::head_set::Write::default();
     let composite_priority: u64 = if is_create {
@@ -672,7 +697,8 @@ pub(crate) async fn build_document_blocks(
                 encryption_config,
                 &mut doc_scope,
             )
-            .await?;
+            .await
+            .map_err(|error| BuildError::Message(error.to_string()))?;
             let fresh_key_field = match source {
                 FieldEncryptionSource::Explicit { individual: true } => {
                     Some(Some(field_name.as_str()))
@@ -924,8 +950,8 @@ pub async fn write_delete_block(
     doc_short_id: u64,
     collection_version_id: &str,
     signing_config: Option<&SigningConfig>,
-) -> Result<BlockResult, String> {
-    write_delete_block_with_inputs(
+) -> crate::Result<BlockResult> {
+    Ok(write_delete_block_with_inputs(
         blockstore,
         headstore,
         doc_id,
@@ -937,7 +963,7 @@ pub async fn write_delete_block(
         None,
     )
     .await
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -954,7 +980,9 @@ pub(crate) async fn write_delete_block_with_inputs(
 ) -> Result<BlockResult, BuildError> {
     let snapshot = match heads {
         Some(heads) => heads,
-        None => DocHeadsSnapshot::load(headstore, doc_short_id).await?,
+        None => DocHeadsSnapshot::load(headstore, doc_short_id)
+            .await
+            .map_err(|error| BuildError::Message(error.to_string()))?,
     };
     let mut head_write = storage::merge::head_set::Write::default();
     let priority: u64 = snapshot.max_priority() + 1;

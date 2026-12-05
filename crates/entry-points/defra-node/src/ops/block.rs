@@ -32,7 +32,7 @@ impl NodeOps {
                     &caller,
                 )
                 .await
-                .map_err(|error| Error::BlockAccess(error.to_string()));
+                .map_err(Error::BlockAccess);
         }
         let (database, acp, context) = (
             self.database.clone(),

@@ -49,7 +49,10 @@ fn one_invalid_type_creates_nothing() {
             .await
             .unwrap_err();
         assert!(
-            matches!(err, Error::Parse(_) | Error::Validation(_)),
+            matches!(
+                err,
+                db::Error::AddCollection(Error::Parse(_) | Error::Validation(_))
+            ),
             "{err:?}"
         );
         assert!(db.list_collections().unwrap().is_empty());
@@ -93,7 +96,10 @@ fn caller_without_collection_patch_is_denied() {
             .add_collection(&acting(STRANGER_DID), "type Widget { n: Int }")
             .await
             .unwrap_err();
-        assert!(matches!(err, Error::NotAuthorized(_)), "{err:?}");
+        assert!(
+            matches!(err, db::Error::AddCollection(Error::NotAuthorized(_))),
+            "{err:?}"
+        );
         assert!(db.list_collections().unwrap().is_empty());
 
         db.add_collection(&acting(OWNER_DID), "type Widget { n: Int }")
@@ -118,7 +124,10 @@ fn missing_policy_is_rejected_when_a_lookup_is_installed() {
             MemoryZanzibarStore::new(),
         ))));
         let err = db.add_collection(&ctx, sdl).await.unwrap_err();
-        assert!(matches!(err, Error::Policy(_)), "{err:?}");
+        assert!(
+            matches!(err, db::Error::AddCollection(Error::Policy(_))),
+            "{err:?}"
+        );
         assert_eq!(
             err.to_string(),
             "policyID specified does not exist with acp. PolicyID: deadbeef"

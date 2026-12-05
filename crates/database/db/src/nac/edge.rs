@@ -77,7 +77,11 @@ impl EdgeSnapshot {
     /// Whether `identity` holds `permission`: the decision made ahead of
     /// time, or the engine's over the copy when there is none (the wildcard
     /// identity, which the engine may treat apart, always asks the engine).
-    pub(super) async fn check(&self, identity: &Did, permission: NodePermission) -> Result<bool> {
+    pub(super) async fn check(
+        &self,
+        identity: &Did,
+        permission: NodePermission,
+    ) -> crate::Result<bool> {
         if let Some(held) = self.lookup(identity, permission) {
             return Ok(held);
         }
@@ -117,12 +121,13 @@ impl EdgeSnapshot {
     }
 
     /// The engine's decision over the copy.
-    async fn engine(&self, identity: &Did, permission: NodePermission) -> Result<bool> {
-        self.grants
+    async fn engine(&self, identity: &Did, permission: NodePermission) -> crate::Result<bool> {
+        Ok(self
+            .grants
             .nac
             .check_permission(identity, permission)
             .await
-            .map_err(|e| Error::Acp(format!("permission check failed: {}", e)))
+            .map_err(|e| Error::Acp(format!("permission check failed: {}", e)))?)
     }
 }
 
@@ -299,7 +304,7 @@ where
     /// snapshot whatever the reload's outcome. The refresh reads the committed
     /// state itself, so a failed reload never leaves the edge answering from
     /// the copy taken before the write.
-    pub(super) async fn reload_after_commit(&self, guard: RefreshGuard<'_>) -> Result<()> {
+    pub(super) async fn reload_after_commit(&self, guard: RefreshGuard<'_>) -> crate::Result<()> {
         let reloaded = self
             .nac
             .load()
@@ -307,7 +312,7 @@ where
             .map_err(|error| Error::Acp(error.to_string()));
         self.refresh_edge().await;
         guard.refreshed();
-        reloaded
+        Ok(reloaded?)
     }
 
     /// A grant written inside a database transaction commits with it, not
@@ -337,7 +342,7 @@ where
     /// A manager over a copy of the committed NAC state, read in one scope.
     /// `None` when the store has no scopes: its checks already read memory.
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    async fn read_edge_grants(&self) -> Result<Option<Snapshot>> {
+    async fn read_edge_grants(&self) -> crate::Result<Option<Snapshot>> {
         let scope = self
             .nac
             .begin_scope(true)

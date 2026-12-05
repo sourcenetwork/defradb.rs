@@ -1,7 +1,10 @@
 use super::*;
 use storage::corekv::OnCommit;
 
-impl<S: Store> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store,
+{
     /// [`Self::set_active_collection_version_as`] in [`defra_core::RequestContext::ambient`].
     pub async fn set_active_collection_version(&self, version_id: &str) -> Result<()> {
         self.set_active_collection_version_as(&defra_core::RequestContext::ambient(), version_id)
@@ -65,7 +68,7 @@ impl<S: Store> crate::database::DB<S> {
             let target_bytes = systemstore
                 .get(&collection_key.bytes())
                 .await
-                .map_err(Error::Storage)?
+                .map_err(Error::from)?
                 .ok_or(Error::CollectionVersionNotFound(version_id.to_string()))?;
 
             let mut target_schema: CollectionVersion = serde_json::from_slice(&target_bytes)
@@ -101,7 +104,7 @@ impl<S: Store> crate::database::DB<S> {
             // policy bound to the collection's lineage.
             let version_prefix = CollectionVersionKey::collection_prefix(&collection_id);
             let opts = IterOptions::new().with_prefix(version_prefix);
-            let mut iter = systemstore.iterator(opts).await.map_err(Error::Storage)?;
+            let mut iter = systemstore.iterator(opts).await?;
             while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
                 let key_str = String::from_utf8_lossy(&pair.key);
                 let Some(other_version_id) = key_str.rsplit('/').next() else {
@@ -111,11 +114,7 @@ impl<S: Store> crate::database::DB<S> {
                     continue;
                 }
                 let other_key = CollectionKey::new(other_version_id);
-                let Some(other_bytes) = systemstore
-                    .get(&other_key.bytes())
-                    .await
-                    .map_err(Error::Storage)?
-                else {
+                let Some(other_bytes) = systemstore.get(&other_key.bytes()).await? else {
                     continue;
                 };
                 let other_schema = match serde_json::from_slice::<CollectionVersion>(&other_bytes) {
@@ -152,14 +151,14 @@ impl<S: Store> crate::database::DB<S> {
             systemstore
                 .set(&collection_key.bytes(), &target_data)
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
 
             // Update the name pointer to point to this version
             let name_key = CollectionNameKey::new(&name);
             systemstore
                 .set(&name_key.bytes(), version_id.as_bytes())
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
             crate::definition::migration::owe_reindex(
                 &systemstore,
                 &self.collections,
@@ -171,7 +170,7 @@ impl<S: Store> crate::database::DB<S> {
             // Find and deactivate other versions with the same collection_id
             let version_prefix = CollectionVersionKey::collection_prefix(&collection_id);
             let opts = IterOptions::new().with_prefix(version_prefix);
-            let mut iter = systemstore.iterator(opts).await.map_err(Error::Storage)?;
+            let mut iter = systemstore.iterator(opts).await.map_err(Error::from)?;
 
             while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
                 // Extract version_id from key: /collection/version/{collection_id}/{version_id}
@@ -183,7 +182,7 @@ impl<S: Store> crate::database::DB<S> {
                         if let Some(other_bytes) = systemstore
                             .get(&other_key.bytes())
                             .await
-                            .map_err(Error::Storage)?
+                            .map_err(Error::from)?
                         {
                             let other = serde_json::from_slice::<CollectionVersion>(&other_bytes);
                             if let Ok(other_schema) = &other {
@@ -211,7 +210,7 @@ impl<S: Store> crate::database::DB<S> {
                                     systemstore
                                         .set(&other_key.bytes(), &other_data)
                                         .await
-                                        .map_err(Error::Storage)?;
+                                        .map_err(Error::from)?;
                                 }
                                 Ok(_) => {}
                                 // The name now points at the version being activated,
@@ -233,10 +232,7 @@ impl<S: Store> crate::database::DB<S> {
             (target_schema, name)
         };
 
-        txn.datastore()?
-            .project_document(&name, "")
-            .await
-            .map_err(Error::Storage)?;
+        crate::document_projection::project_document(&(txn.datastore()?), &name, "").await?;
 
         let collection =
             Collection::load_index_actions(target_schema.clone(), &txn.systemstore()?).await?;
@@ -315,7 +311,7 @@ impl<S: Store> crate::database::DB<S> {
         {
             let systemstore = txn.systemstore()?;
             let opts = IterOptions::new().with_prefix(prefix).with_validation(true);
-            let mut iter = systemstore.iterator(opts).await.map_err(Error::Storage)?;
+            let mut iter = systemstore.iterator(opts).await.map_err(Error::from)?;
 
             while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
                 match serde_json::from_slice::<CollectionVersion>(&pair.value) {
@@ -412,7 +408,7 @@ impl<S: Store> crate::database::DB<S> {
             let target_bytes = systemstore
                 .get(&collection_key.bytes())
                 .await
-                .map_err(Error::Storage)?
+                .map_err(Error::from)?
                 .ok_or(Error::CollectionVersionNotFound(version_id.to_string()))?;
             let mut schema =
                 serde_json::from_slice::<CollectionVersion>(&target_bytes).map_err(|e| {
@@ -475,14 +471,14 @@ impl<S: Store> crate::database::DB<S> {
             systemstore
                 .delete(&collection_key.bytes())
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
 
             // 2. Delete /collection/version/{collection_id}/{version_id}
             let version_index_key = CollectionVersionKey::new(&collection_id, version_id);
             systemstore
                 .delete(&version_index_key.bytes())
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
 
             // 3. If version was active, delete /collection/name/{name}
             if target_schema.is_active {
@@ -490,7 +486,7 @@ impl<S: Store> crate::database::DB<S> {
                 systemstore
                     .delete(&name_key.bytes())
                     .await
-                    .map_err(Error::Storage)?;
+                    .map_err(Error::from)?;
             }
         }
 
@@ -498,10 +494,7 @@ impl<S: Store> crate::database::DB<S> {
             if txn.is_explicit() {
                 txn.uncache_collection(&name);
             }
-            txn.datastore()?
-                .project_document(&name, "")
-                .await
-                .map_err(Error::Storage)?;
+            crate::document_projection::project_document(&txn.datastore()?, &name, "").await?;
         }
 
         // 4. Delete IPLD blocks from blockstore (collection CID + field CIDs)
@@ -757,7 +750,7 @@ impl<S: Store> crate::database::DB<S> {
             };
 
             let opts = IterOptions::new().with_prefix(prefix);
-            let mut iter = datastore.iterator(opts).await.map_err(Error::Storage)?;
+            let mut iter = datastore.iterator(opts).await.map_err(Error::from)?;
             let has_any = iter.next().await.map_err(Error::Storage)?.is_some();
             iter.close().await.map_err(Error::Storage)?;
             has_any

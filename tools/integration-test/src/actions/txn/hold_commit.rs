@@ -80,7 +80,7 @@ impl Op for HoldCommit {
                         }
                         let response = request.body("").send().await?;
                         let status = response.status().as_u16();
-                        Ok::<_, net::http::Error>((status, response.text().await?))
+                        Ok::<_, net::Error>((status, response.text().await?))
                     }))
                     .map_err(|error| Failure::operation(error.to_string()))?
                     .map_err(|error| Failure::operation(error.to_string()))?;
@@ -92,10 +92,8 @@ impl Op for HoldCommit {
                         "the bounded commit answered {status}, not 503"
                     )));
                 }
-                let mut failure =
-                    Failure::operation(value["error"].as_str().unwrap_or_default().to_owned());
-                failure.outcome = value["outcome"].as_str().map(str::to_owned);
-                failure
+                Failure::operation(value["error"].as_str().unwrap_or_default().to_owned())
+                    .with_wire_outcome(value["outcome"].as_str())
             }
             ClientType::Cli => match state.defra_client_status_as(
                 self.common.node(),
@@ -108,7 +106,7 @@ impl Op for HoldCommit {
                         "the bounded commit unexpectedly succeeded: {value}"
                     )))
                 }
-                Err(error) => Failure::cli(error),
+                Err(error) => error,
             },
             client => {
                 return Err(Failure::unsupported(format!(
@@ -127,7 +125,7 @@ impl Op for HoldCommit {
         {
             return Err(Failure::operation(format!(
                 "the commit answered {:?} without reaching its gate",
-                failure.message
+                failure.to_string()
             )));
         }
         Err(failure)

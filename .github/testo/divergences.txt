@@ -200,3 +200,18 @@ testo txn::definition_nac_scope::txn_set_migration_after_permission_revocation_c
 testo txn::patch_collection_scope::txn_patch_collection_conflicts_with_another_definition_committed_first
 # Go's acp/identity only signs and verifies EdDSA and ES256K, so a BLS_AUG_V1 bearer is refused.
 testo acp::dac::bls_identity::a_bls_identity_token_reads_its_own_document
+# MIN and MAX of a document's own scalar Int: Go converts it with `big.NewFloat(float64(v))`, so
+# 9007199254740993 comes back as 9007199254740992; Rust returns the stored Int exactly (#3866).
+testo query::simple::with_min_max_large_int::query_simple_with_min_and_max_of_large_scalar_int_succeeds
+
+# Go has no `_join` selection (defra.query.general-join): it refuses the field as
+# `Cannot query field "_join"`.
+testo query::general_join::joins_two_collections_by_scalar_fields
+testo query::general_join::applies_child_filter_order_and_limit
+testo query::general_join::joins_on_multiple_fields
+testo query::general_join::joins_on_doc_id_on_either_side
+testo query::general_join::rejects_an_unknown_join_field
+testo query::general_join::pages_each_parents_matches_once
+testo query::general_join::a_null_join_field_matches_nothing
+testo query::general_join::refuses_joins_it_cannot_render
+testo query::general_join::refuses_a_join_in_a_mutation_selection

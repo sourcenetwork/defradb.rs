@@ -37,7 +37,6 @@ fn collection_handler_routes_read_their_collection_first() {
 fn other_routes_do_not() {
     let not_first = [
         ("/api/v0/collections/{name}", Method::GET),
-        ("/api/v0/collections/{name}/describe", Method::GET),
         ("/api/v0/collections/{name}/exists", Method::GET),
         ("/api/v0/collections/indexes", Method::GET),
         ("/api/v0/collections", Method::POST),

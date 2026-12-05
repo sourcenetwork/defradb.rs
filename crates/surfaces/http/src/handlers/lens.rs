@@ -24,7 +24,7 @@ pub struct SetMigrationResponse {
 
 /// A lens configuration from the wire; outside dev mode it may not name a
 /// file on the server's disk.
-fn lens_config(state: &AppState, body: &str) -> Result<lens::LensConfig, HttpError> {
+fn lens_config(state: &AppState, body: &str) -> crate::Result<lens::LensConfig> {
     let config: lens::LensConfig = serde_json::from_str(body)
         .map_err(|e| HttpError::BadRequest(format!("invalid lens config JSON: {e}")))?;
     if !state.dev_mode {
@@ -43,7 +43,7 @@ pub async fn set_migration(
     identity: ExtractIdentity,
     headers: HeaderMap,
     body: String,
-) -> Result<Json<SetMigrationResponse>, HttpError> {
+) -> crate::Result<Json<SetMigrationResponse>> {
     let context = call_context(&identity, &headers)?;
     lens_config(&state, &body)?;
     let lens_id = state.executor.set_migration_as(&context, &body).await?;
@@ -64,7 +64,7 @@ pub async fn add_lens(
     identity: ExtractIdentity,
     headers: HeaderMap,
     Json(body): Json<AddLensRequest>,
-) -> Result<Json<SetMigrationResponse>, HttpError> {
+) -> crate::Result<Json<SetMigrationResponse>> {
     let context = call_context(&identity, &headers)?;
     let config = lens_config(&state, &body.lens.to_string())?;
     let lens_id = state.executor.add_lens_as(&context, config).await?;
@@ -78,7 +78,7 @@ pub async fn list_lenses(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     headers: HeaderMap,
-) -> Result<Json<serde_json::Value>, HttpError> {
+) -> crate::Result<Json<serde_json::Value>> {
     let context = call_context(&identity, &headers)?;
     let listed = state.executor.list_lenses_as(&context).await?;
     let lenses: serde_json::Value =

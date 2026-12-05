@@ -89,7 +89,7 @@ impl VeraProvider for MockProvider {
         "0x0".to_string()
     }
 
-    async fn create_bearer_token(&self, did: &str) -> std::result::Result<String, ProviderError> {
+    async fn create_bearer_token(&self, did: &str) -> crate::Result<String> {
         Ok(format!("mock.bearer.token.{did}"))
     }
 
@@ -101,7 +101,7 @@ impl VeraProvider for MockProvider {
         &self,
         _policy_yaml: &str,
         _nonce: Option<acp::PolicyNonce>,
-    ) -> std::result::Result<String, ProviderError> {
+    ) -> crate::Result<String> {
         unreachable!("create_policy is not used in this test")
     }
 
@@ -112,7 +112,7 @@ impl VeraProvider for MockProvider {
         _resource: &str,
         _object_id: &str,
         _relationships: &[acp::DerivedRelationship],
-    ) -> std::result::Result<(), ProviderError> {
+    ) -> crate::Result<()> {
         Ok(())
     }
 
@@ -122,7 +122,7 @@ impl VeraProvider for MockProvider {
         _policy_id: &str,
         _resource: &str,
         _object_id: &str,
-    ) -> std::result::Result<(), ProviderError> {
+    ) -> crate::Result<()> {
         self.archive_calls.fetch_add(1, Ordering::Relaxed);
         if self.archive_error {
             return Err(ProviderError::Transaction("archive rejected".into()));
@@ -138,7 +138,7 @@ impl VeraProvider for MockProvider {
         _object_id: &str,
         _relation: &str,
         _subject: &SubjectRef,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         self.set_relationship_called.store(true, Ordering::Relaxed);
         Ok(true)
     }
@@ -151,7 +151,7 @@ impl VeraProvider for MockProvider {
         _object_id: &str,
         _relation: &str,
         _subject: &SubjectRef,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         self.delete_relationship_called
             .store(true, Ordering::Relaxed);
         Ok(true)
@@ -168,7 +168,7 @@ impl VeraProvider for MockProvider {
         subject_resource: &str,
         subject_object_id: &str,
         subject_relation: &str,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         self.subject_token.store_some(bearer_token.to_string());
         self.set_subject_call.store_some((
             kind,
@@ -190,7 +190,7 @@ impl VeraProvider for MockProvider {
         subject_resource: &str,
         subject_object_id: &str,
         subject_relation: &str,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         self.subject_token.store_some(bearer_token.to_string());
         self.delete_subject_call.store_some((
             kind,
@@ -204,7 +204,7 @@ impl VeraProvider for MockProvider {
     async fn query_policy(
         &self,
         _policy_id: &str,
-    ) -> std::result::Result<Option<crate::provider::ProviderPolicyInfo>, ProviderError> {
+    ) -> crate::Result<Option<crate::provider::ProviderPolicyInfo>> {
         unreachable!("query_policy is not used in this test")
     }
 
@@ -213,7 +213,7 @@ impl VeraProvider for MockProvider {
         _policy_id: &str,
         _resource: &str,
         _object_id: &str,
-    ) -> std::result::Result<(bool, String), ProviderError> {
+    ) -> crate::Result<(bool, String)> {
         self.owner_queries.fetch_add(1, Ordering::Relaxed);
         if self.owner_error {
             return Err(ProviderError::Query("invalid owner proof".into()));
@@ -231,7 +231,7 @@ impl VeraProvider for MockProvider {
         _object_id: &str,
         _permission: &str,
         _actor_did: &str,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         let call = self.verify_calls.fetch_add(1, Ordering::Relaxed);
         let decision = self.decisions.pop().expect("mock verify_access decision");
         if call == 0 {
@@ -250,7 +250,7 @@ impl VeraProvider for MockProvider {
         _object_id: &str,
         _permission: &str,
         actor_did: &str,
-    ) -> std::result::Result<Option<String>, ProviderError> {
+    ) -> crate::Result<Option<String>> {
         let decision_id = format!("decision-for-{actor_did}");
         self.created_decision.store_some(decision_id.clone());
         Ok(Some(decision_id))
@@ -489,7 +489,7 @@ impl VeraProvider for NoSubjectProvider {
     fn authorized_account(&self) -> String {
         "0x0".to_string()
     }
-    async fn create_bearer_token(&self, _did: &str) -> std::result::Result<String, ProviderError> {
+    async fn create_bearer_token(&self, _did: &str) -> crate::Result<String> {
         Ok("mock.bearer.token".to_string())
     }
     fn self_did(&self) -> Option<String> {
@@ -499,7 +499,7 @@ impl VeraProvider for NoSubjectProvider {
         &self,
         _policy_yaml: &str,
         _nonce: Option<acp::PolicyNonce>,
-    ) -> std::result::Result<String, ProviderError> {
+    ) -> crate::Result<String> {
         unreachable!()
     }
     async fn register_object(
@@ -509,7 +509,7 @@ impl VeraProvider for NoSubjectProvider {
         _resource: &str,
         _object_id: &str,
         _relationships: &[acp::DerivedRelationship],
-    ) -> std::result::Result<(), ProviderError> {
+    ) -> crate::Result<()> {
         unreachable!()
     }
     async fn archive_object(
@@ -518,7 +518,7 @@ impl VeraProvider for NoSubjectProvider {
         _policy_id: &str,
         _resource: &str,
         _object_id: &str,
-    ) -> std::result::Result<(), ProviderError> {
+    ) -> crate::Result<()> {
         unreachable!()
     }
     async fn set_relationship(
@@ -529,7 +529,7 @@ impl VeraProvider for NoSubjectProvider {
         _object_id: &str,
         _relation: &str,
         _subject: &SubjectRef,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         unreachable!()
     }
     async fn delete_relationship(
@@ -540,13 +540,13 @@ impl VeraProvider for NoSubjectProvider {
         _object_id: &str,
         _relation: &str,
         _subject: &SubjectRef,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         unreachable!()
     }
     async fn query_policy(
         &self,
         _policy_id: &str,
-    ) -> std::result::Result<Option<crate::provider::ProviderPolicyInfo>, ProviderError> {
+    ) -> crate::Result<Option<crate::provider::ProviderPolicyInfo>> {
         unreachable!()
     }
     async fn query_object_owner(
@@ -554,7 +554,7 @@ impl VeraProvider for NoSubjectProvider {
         _policy_id: &str,
         _resource: &str,
         _object_id: &str,
-    ) -> std::result::Result<(bool, String), ProviderError> {
+    ) -> crate::Result<(bool, String)> {
         unreachable!()
     }
     async fn verify_access(
@@ -564,7 +564,7 @@ impl VeraProvider for NoSubjectProvider {
         _object_id: &str,
         _permission: &str,
         _actor_did: &str,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         unreachable!()
     }
 }

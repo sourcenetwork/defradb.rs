@@ -95,7 +95,7 @@ fn http_client_signs_the_complete_agent_create_graph() {
                 let error = defra_http::client_signed_create::execute(
                     "ws://127.0.0.1:1/api/v0/graphql/client-sign", &authorization, invalid, None, &mut graph,
                 ).await.unwrap_err();
-                assert!(matches!(error, defra_http::client_signed_create::ClientSignedCreateError::InputMismatch), "{error:?}");
+                assert!(matches!(&error, defra_http::HttpError::ClientSigning(source) if matches!(source.as_ref(), defra_http::client_signed_create::ClientSignedCreateError::InputMismatch)), "{error:?}");
             }
             let txn = if explicit {
                 let response: Value = http.post(format!("http://{address}/api/v0/tx"))
@@ -469,7 +469,7 @@ fn http_client_signs_a_single_document_update() {
         let stale_request = query::QueryRequest::new("mutation($id:[ID!], $input:SettingsMutationInputArg!) { update_Settings(docID:$id,input:$input) { _docID } }")
             .with_variables(json!({"id":doc_id,"input":stale_patch}));
         let result = defra_http::client_signed_update::execute(&url, &authorization, stale_request, None, &mut stale).await;
-        assert!(matches!(result, Err(defra_http::client_signed_create::ClientSignedCreateError::UpdateChallenge(_))), "{result:?}");
+        assert!(matches!(&result, Err(defra_http::HttpError::ClientSigning(source)) if matches!(source.as_ref(), defra_http::client_signed_create::ClientSignedCreateError::UpdateChallenge(_))), "{result:?}");
         let current = node.execute_request(query::QueryRequest::new("query { Settings { name } }").with_identity(Some(identity.did().unwrap()))).await;
         assert!(!current.has_errors(), "{:?}", current.errors);
         assert_eq!(current.data.unwrap()["Settings"][0]["name"], "after");
@@ -559,7 +559,7 @@ fn http_client_signs_a_single_document_update() {
             .with_variables(json!({"id":doc_id,"input":patch}));
         let mut denied = ClientUpdateSignatures::from_input(&storage::Crdts::default(), &schema, &doc_id, &patch, &current, &signing).unwrap();
         let denied = defra_http::client_signed_update::execute(&url, &authorization, request("winner"), None, &mut denied).await;
-        assert!(matches!(denied, Err(defra_http::client_signed_create::ClientSignedCreateError::Incomplete)), "{denied:?}");
+        assert!(matches!(&denied, Err(defra_http::HttpError::ClientSigning(source)) if matches!(source.as_ref(), defra_http::client_signed_create::ClientSignedCreateError::Incomplete)), "{denied:?}");
         let mut graph = ClientUpdateSignatures::from_input(&storage::Crdts::default(), &schema, &doc_id, &patch, &current, &signing).unwrap();
         let response = defra_http::client_signed_update::execute(&url, &authorization, request("changed"), None, &mut graph).await.unwrap();
         assert!(response.errors.is_empty(), "{:?}", response.errors);

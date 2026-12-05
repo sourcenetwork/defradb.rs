@@ -32,7 +32,7 @@ impl Op for DisconnectPeers {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         let targets: Vec<&str> = self.targets.iter().map(String::as_str).collect();
         let addresses = addresses_of(state, &targets)?;
@@ -82,7 +82,7 @@ impl CliRun for DisconnectPeers {
             let mut args = vec!["p2p", "disconnect"];
             args.extend(addresses.iter().map(String::as_str));
             state
-                .defra_client_as(action.common.node(), None, identity, &args)
+                .defra_client_as_harness(action.common.node(), None, identity, &args)
                 .map_err(Failure::operation)?;
             Ok(json!({}))
         });

@@ -1,11 +1,29 @@
-//! Crypto error handling
-//!
-//! All crypto errors use the `defra_core::Error::Crypto(String)` variant
-//! for consistency with the rest of the DefraDB ecosystem.
-
-use defra_core::Error;
+//! Errors from cryptographic operations.
 
 use crate::types::KeyType;
+
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    #[error("crypto error: {0}")]
+    Crypto(String),
+    #[error(transparent)]
+    Batch(#[from] crate::batch::BatchSignError),
+    #[error("cannot verify empty batch")]
+    EmptyVerificationBatch,
+    #[error("invalid identity hex: {0}")]
+    BatchIdentity(#[source] hex::FromHexError),
+    #[error("unsupported sig type: {0}")]
+    UnsupportedSignatureType(String),
+    #[error("{operation}: {source}")]
+    BatchVerification {
+        operation: &'static str,
+        #[source]
+        source: Box<Error>,
+    },
+}
+
+pub type Result<Value> = std::result::Result<Value, Error>;
 
 /// Creates a generic crypto error
 pub fn crypto_error(msg: impl Into<String>) -> Error {

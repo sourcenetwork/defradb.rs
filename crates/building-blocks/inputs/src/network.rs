@@ -189,7 +189,7 @@ impl Runtime {
     /// down) or it panicked.
     pub async fn hand_off<F, Fut>(&self, make: F) -> Option<Fut::Output>
     where
-        F: FnOnce() -> Fut + MaybeSend + 'static,
+        F: workers::TaskFactory<Future = Fut> + MaybeSend + 'static,
         Fut: Future + MaybeSend + 'static,
         Fut::Output: MaybeSend + 'static,
     {

@@ -113,10 +113,7 @@ where
                     }
                     None => {}
                 }
-                let mut iter = datastore
-                    .iterator(options.with_prefix(prefix))
-                    .await
-                    .map_err(Error::Storage)?;
+                let mut iter = datastore.iterator(options.with_prefix(prefix)).await?;
                 let mut taken = 0;
                 while taken < limit {
                     let Some(pair) = iter.next().await.map_err(Error::Storage)? else {
@@ -187,9 +184,7 @@ where
         return Ok(0);
     };
     let heads: RapidHashSet<Cid> = crate::block::heads::document::live_cids(
-        &crate::block::heads::document::load(&headstore, doc_short_id)
-            .await
-            .map_err(Error::Storage)?,
+        &crate::block::heads::document::load(&headstore, doc_short_id).await?,
     )
     .into_iter()
     .collect();

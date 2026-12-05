@@ -86,13 +86,19 @@ impl From<&ReplicationFilter> for ReplicationFilterTagged {
 }
 
 impl Serialize for ReplicationFilter {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+    fn serialize<S>(&self, s: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
         ReplicationFilterTagged::from(self).serialize(s)
     }
 }
 
 impl<'de> Deserialize<'de> for ReplicationFilter {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+    fn deserialize<D>(d: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
         let v = JsonValue::deserialize(d)?;
         if v.as_object()
             .map(|o| o.contains_key("Field"))
@@ -271,11 +277,17 @@ where
 mod go_time_serde {
     use super::*;
 
-    pub fn serialize<S: Serializer>(t: &DateTime<Utc>, s: S) -> Result<S::Ok, S::Error> {
+    pub fn serialize<S>(t: &DateTime<Utc>, s: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
         s.serialize_str(&format_go_time(t))
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<DateTime<Utc>, D::Error> {
+    pub fn deserialize<'de, D>(d: D) -> Result<DateTime<Utc>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
         DateTime::<Utc>::deserialize(d)
     }
 }
@@ -359,19 +371,8 @@ impl ReplicatorInfo {
     /// have none (Go keeps one added before any collection existed, #2702);
     /// use [`ReplicatorInfo::from_raw`] for those, for records reconstructed
     /// from storage, and for test fixtures where validation is not desired.
-    pub fn new(peer_id: impl ToString, collections: Vec<String>) -> Result<Self, ReplicatorError> {
-        if collections.is_empty() {
-            return Err(ReplicatorError::EmptyCollections);
-        }
-        Ok(Self {
-            id: peer_id.to_string(),
-            addresses: Vec::new(),
-            collections,
-            status: ReplicatorStatus::Active,
-            last_status_change: go_time_zero(),
-            filters: ReplicationFilters::new(),
-            chunk_sources: ChunkSources::new(),
-        })
+    pub fn new(peer_id: impl ToString, collections: Vec<String>) -> crate::Result<Self> {
+        Self::new_checked(peer_id, collections).map_err(crate::Error::from)
     }
 
     /// Create a new replicator info with per-collection filters.
@@ -379,10 +380,8 @@ impl ReplicatorInfo {
         peer_id: impl ToString,
         collections: Vec<String>,
         filters: ReplicationFilters,
-    ) -> Result<Self, ReplicatorError> {
-        let mut info = Self::new(peer_id, collections)?;
-        info.filters = filters;
-        Ok(info)
+    ) -> crate::Result<Self> {
+        Self::new_with_filters_checked(peer_id, collections, filters).map_err(crate::Error::from)
     }
 
     /// Unchecked constructor for test fixtures and raw peerstore reads.
@@ -578,11 +577,12 @@ impl ReplicatorInfo {
         bytes: &[u8],
         status: ReplicatorStatus,
     ) -> crate::error::Result<Option<Vec<u8>>> {
-        let mut info = Self::from_bytes(bytes).map_err(crate::error::Error::ReplicatorDecode)?;
+        let mut info =
+            Self::from_bytes_checked(bytes).map_err(crate::error::Error::ReplicatorDecode)?;
         if !info.set_status_if_changed_now(status) {
             return Ok(None);
         }
-        info.to_bytes()
+        info.to_bytes_checked()
             .map(Some)
             .map_err(crate::error::Error::ReplicatorEncode)
     }
@@ -596,12 +596,48 @@ impl ReplicatorInfo {
     ///
     /// Matches the byte layout Go produces via `encoding/json`
     /// (`defradb/internal/db/p2p/replicator.go:149`).
-    pub fn to_bytes(&self) -> Result<Vec<u8>, serde_json::Error> {
-        serde_json::to_vec(self)
+    pub fn to_bytes(&self) -> crate::Result<Vec<u8>> {
+        self.to_bytes_checked().map_err(crate::Error::Json)
     }
 
     /// Deserialize from JSON bytes written by either Go or Rust.
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, serde_json::Error> {
+    pub fn from_bytes(bytes: &[u8]) -> crate::Result<Self> {
+        Self::from_bytes_checked(bytes).map_err(crate::Error::Json)
+    }
+
+    pub(crate) fn new_checked(
+        peer_id: impl ToString,
+        collections: Vec<String>,
+    ) -> Result<Self, ReplicatorError> {
+        if collections.is_empty() {
+            return Err(ReplicatorError::EmptyCollections);
+        }
+        Ok(Self {
+            id: peer_id.to_string(),
+            addresses: Vec::new(),
+            collections,
+            status: ReplicatorStatus::Active,
+            last_status_change: go_time_zero(),
+            filters: ReplicationFilters::new(),
+            chunk_sources: ChunkSources::new(),
+        })
+    }
+
+    pub(crate) fn new_with_filters_checked(
+        peer_id: impl ToString,
+        collections: Vec<String>,
+        filters: ReplicationFilters,
+    ) -> Result<Self, ReplicatorError> {
+        let mut info = Self::new_checked(peer_id, collections)?;
+        info.filters = filters;
+        Ok(info)
+    }
+
+    pub(crate) fn to_bytes_checked(&self) -> Result<Vec<u8>, serde_json::Error> {
+        serde_json::to_vec(self)
+    }
+
+    pub(crate) fn from_bytes_checked(bytes: &[u8]) -> Result<Self, serde_json::Error> {
         serde_json::from_slice(bytes)
     }
 }

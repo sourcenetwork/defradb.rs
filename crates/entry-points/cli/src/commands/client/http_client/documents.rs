@@ -187,7 +187,7 @@ impl HttpClient {
         }
         let run = |request: QueryRequest| async move {
             match self
-                .graphql(&request.query, None, Some(txn.to_owned()))
+                .graphql(&request.query, None, None, Some(txn.to_owned()))
                 .await
             {
                 Ok(response) => QueryResponse {

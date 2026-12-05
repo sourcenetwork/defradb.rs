@@ -265,7 +265,10 @@ fn round_trip_branchable_sync_reply_with_heads() {
 
 // ---------- helpers ----------
 
-fn encode<T: serde::Serialize>(v: &T) -> Vec<u8> {
+fn encode<T>(v: &T) -> Vec<u8>
+where
+    T: serde::Serialize,
+{
     let mut out = Vec::new();
     ciborium::into_writer(v, &mut out).expect("encode");
     out

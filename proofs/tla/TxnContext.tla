@@ -12,8 +12,9 @@
 \* it has a RED configuration that plants the bug the rule prevents.
 \*
 \* What must never happen:
-\*   1. A caller runs a request in a transaction another caller opened.
-\*      (INV_OnlyOwnerRuns) Such a request gets "transaction not found".
+\*   1. A request whose admission key differs from the transaction owner's key
+\*      gets "transaction not found" (INV_OnlyOwnerRuns). HTTP keys use the
+\*      caller's identity; a trusted embedder can share its key across actors.
 \*   2. A read-only transaction ends up holding a write. (INV_ReadOnlyNeverWrites)
 \*   3. A request runs in a transaction that was already committed or
 \*      discarded. (INV_FinishedNeverRuns)

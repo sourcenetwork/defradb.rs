@@ -25,11 +25,7 @@ const NIL: [u8; 1] = [0xf6];
 impl TextField {
     /// The stored state of a text named `name` holding `value`: nothing for
     /// nil, its CBOR otherwise.
-    pub fn stored(
-        name: String,
-        priority: u64,
-        value: &NormalValue,
-    ) -> Result<StoredField, FieldCrdtError> {
+    pub fn stored(name: String, priority: u64, value: &NormalValue) -> crate::Result<StoredField> {
         Ok(StoredField {
             kind: ValueKind::Text,
             ..LwwField::stored(name, priority, value)?
@@ -42,7 +38,7 @@ fn text_of(value: Option<&NormalValue>) -> &str {
 }
 
 /// A block's data: `ops`, and the length of `text`, the text they leave.
-fn encode_edits(ops: Vec<TextOp>, text: &str) -> Result<Vec<u8>, FieldCrdtError> {
+fn encode_edits(ops: Vec<TextOp>, text: &str) -> crate::Result<Vec<u8>> {
     TextEdits {
         ops,
         len: text.chars().count() as u64,
@@ -51,7 +47,7 @@ fn encode_edits(ops: Vec<TextOp>, text: &str) -> Result<Vec<u8>, FieldCrdtError>
     .map_err(|error| FieldCrdtError::Encode(error.to_string()))
 }
 
-fn decode_edits(field: &FieldDescription, data: &[u8]) -> Result<TextEdits, FieldCrdtError> {
+fn decode_edits(field: &FieldDescription, data: &[u8]) -> crate::Result<TextEdits> {
     if data == NIL {
         return Ok(TextEdits {
             ops: TextOp::replace_all(""),
@@ -88,7 +84,7 @@ fn text_value(history: &[CausalBlock], text: String) -> NormalValue {
 }
 
 /// The Fugue blocks of a field's causal blocks: a set restates the text.
-fn text_blocks(history: &[CausalBlock]) -> Result<Vec<TextBlock>, FieldCrdtError> {
+fn text_blocks(history: &[CausalBlock]) -> crate::Result<Vec<TextBlock>> {
     history
         .iter()
         .map(|block| {
@@ -129,11 +125,11 @@ impl FieldCrdt for TextField {
 
     /// A write of a whole text is a set, expressed as edits against the
     /// stored text once the write reads it ([`CausalCrdt::diff`]).
-    fn op(&self, input: NormalValue, _creating: bool) -> Result<FieldOp, FieldCrdtError> {
+    fn op(&self, input: NormalValue, _creating: bool) -> crate::Result<FieldOp> {
         Ok(FieldOp::Set(input))
     }
 
-    fn named_op(&self, op: FieldOp) -> Result<FieldOp, FieldCrdtError> {
+    fn named_op(&self, op: FieldOp) -> crate::Result<FieldOp> {
         match op {
             op @ (FieldOp::Set(_) | FieldOp::Edit(_)) => Ok(op),
             op => Err(FieldCrdtError::UnsupportedOp {
@@ -148,7 +144,7 @@ impl FieldCrdt for TextField {
         _field: &FieldDescription,
         current: Option<&NormalValue>,
         op: &FieldOp,
-    ) -> Result<NormalValue, FieldCrdtError> {
+    ) -> crate::Result<NormalValue> {
         match op {
             FieldOp::Set(value) => Ok(value.clone()),
             FieldOp::Edit(ops) => Ok(NormalValue::String(TextOp::apply_all(
@@ -180,7 +176,7 @@ impl FieldCrdt for TextField {
         &self,
         value: &NormalValue,
         op: Option<&FieldOp>,
-    ) -> Result<Option<Vec<u8>>, FieldCrdtError> {
+    ) -> crate::Result<Option<Vec<u8>>> {
         match op {
             Some(FieldOp::Set(NormalValue::Null)) => Ok(Some(NIL.to_vec())),
             Some(FieldOp::Edit(_)) if value.is_nil() => Ok(Some(NIL.to_vec())),
@@ -199,13 +195,13 @@ impl FieldCrdt for TextField {
     }
 
     /// The block data of a first write of `data`: an insert of the whole text.
-    fn encode(&self, data: &NormalValue) -> Result<Vec<u8>, FieldCrdtError> {
+    fn encode(&self, data: &NormalValue) -> crate::Result<Vec<u8>> {
         let text = text_of(Some(data));
         encode_edits(TextOp::diff("", text), text)
     }
 
     /// The text a block's edits make of the empty text: a first block's value.
-    fn decode(&self, field: &FieldDescription, data: &[u8]) -> Result<NormalValue, FieldCrdtError> {
+    fn decode(&self, field: &FieldDescription, data: &[u8]) -> crate::Result<NormalValue> {
         if data == NIL {
             return Ok(NormalValue::Null);
         }
@@ -229,7 +225,7 @@ impl FieldCrdt for TextField {
         field: &FieldDescription,
         priority: u64,
         value: &NormalValue,
-    ) -> Result<StoredField, FieldCrdtError> {
+    ) -> crate::Result<StoredField> {
         Self::stored(field.name.clone(), priority, value)
     }
 
@@ -261,18 +257,14 @@ impl FieldCrdt for TextField {
 }
 
 impl CausalCrdt for TextField {
-    fn diff(
-        &self,
-        current: Option<&NormalValue>,
-        value: &NormalValue,
-    ) -> Result<FieldOp, FieldCrdtError> {
+    fn diff(&self, current: Option<&NormalValue>, value: &NormalValue) -> crate::Result<FieldOp> {
         Ok(FieldOp::Edit(TextOp::diff(
             text_of(current),
             text_of(Some(value)),
         )))
     }
 
-    fn block_op(&self, field: &FieldDescription, data: &[u8]) -> Result<FieldOp, FieldCrdtError> {
+    fn block_op(&self, field: &FieldDescription, data: &[u8]) -> crate::Result<FieldOp> {
         if data == NIL {
             return Ok(FieldOp::Set(NormalValue::Null));
         }
@@ -283,7 +275,7 @@ impl CausalCrdt for TextField {
         &self,
         field: &FieldDescription,
         history: &[CausalBlock],
-    ) -> Result<NormalValue, FieldCrdtError> {
+    ) -> crate::Result<NormalValue> {
         fugue::replay(&text_blocks(history)?)
             .map(|text| text_value(history, text))
             .map_err(|error| history_error(field, error))
@@ -298,7 +290,7 @@ impl CausalCrdt for TextField {
         critical: &[u8],
         after: &[CausalBlock],
         new: &[u8],
-    ) -> Result<Option<NormalValue>, FieldCrdtError> {
+    ) -> crate::Result<Option<NormalValue>> {
         let Ok(base) = usize::try_from(decode_edits(field, critical)?.len) else {
             return Ok(None);
         };
@@ -313,7 +305,7 @@ impl CausalCrdt for TextField {
         field: &FieldDescription,
         data: &[u8],
         value: &NormalValue,
-    ) -> Result<(), FieldCrdtError> {
+    ) -> crate::Result<()> {
         let recorded = decode_edits(field, data)?.len;
         let len = text_of(Some(value)).chars().count() as u64;
         if recorded == len {

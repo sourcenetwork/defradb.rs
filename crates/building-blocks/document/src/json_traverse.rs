@@ -51,7 +51,7 @@ pub fn traverse_json<F>(
     options: &TraverseOptions,
 ) -> Result<()>
 where
-    F: FnMut(&JsonPath, &serde_json::Value) -> Result<()>,
+    F: TraverseJsonCallback,
 {
     traverse_internal(json, &JsonPath::new(), &mut visitor, options)
 }
@@ -63,7 +63,7 @@ fn traverse_internal<F>(
     options: &TraverseOptions,
 ) -> Result<()>
 where
-    F: FnMut(&JsonPath, &serde_json::Value) -> Result<()>,
+    F: TraverseJsonCallback,
 {
     match value {
         // Objects: recurse into properties
@@ -101,4 +101,11 @@ where
     }
 
     Ok(())
+}
+
+pub trait TraverseJsonCallback: FnMut(&JsonPath, &serde_json::Value) -> Result<()> {}
+
+impl<CallbackImplementation> TraverseJsonCallback for CallbackImplementation where
+    CallbackImplementation: FnMut(&JsonPath, &serde_json::Value) -> Result<()> + ?Sized
+{
 }

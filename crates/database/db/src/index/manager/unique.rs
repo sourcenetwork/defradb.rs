@@ -60,7 +60,7 @@ impl IndexManager {
         doc_short_id: u64,
         values: &[document::NormalValue],
     ) -> std::result::Result<(), storage::corekv::Error> {
-        match index.save(datastore, doc_short_id, values).await {
+        match index.save_storage(datastore, doc_short_id, values).await {
             Err(storage::corekv::Error::UniqueConstraintViolation) => {
                 let IndexType::Unique(unique) = index else {
                     return Err(storage::corekv::Error::UniqueConstraintViolation);
@@ -257,13 +257,13 @@ async fn doc_is_live(
     datastore: &NamespaceView,
     collection_id: &str,
     doc_short_id: u64,
-) -> std::result::Result<bool, storage::corekv::Error> {
+) -> storage::corekv::Result<bool> {
     let body = storage::keys::doc_key(collection_id, doc_short_id);
-    if !datastore.has(&body).await? {
+    if !storage::corekv::Reader::has(datastore, &body).await? {
         return Ok(false);
     }
     let deleted = storage::keys::deleted_doc_key(collection_id, doc_short_id);
-    Ok(!datastore.has(&deleted).await?)
+    Ok(!storage::corekv::Reader::has(datastore, &deleted).await?)
 }
 
 /// Resolve a unique entry holder's node-local short ID to its public DocID via
@@ -275,9 +275,9 @@ async fn doc_is_live(
 async fn holder_public_doc_id(
     systemstore: &NamespaceView,
     doc_short_id: u64,
-) -> std::result::Result<Option<String>, storage::corekv::Error> {
+) -> storage::corekv::Result<Option<String>> {
     let key = storage::keys::DocShortIDToDocIDKey::new(doc_short_id).bytes();
-    match systemstore.get(&key).await? {
+    match storage::corekv::Reader::get(systemstore, &key).await? {
         Some(bytes) => {
             Ok(Some(String::from_utf8(bytes.into()).map_err(|e| {
                 storage::corekv::Error::Other(e.to_string())

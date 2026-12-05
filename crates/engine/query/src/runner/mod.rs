@@ -33,6 +33,8 @@ mod encrypted_select_tests;
 mod executor;
 mod explain;
 mod fetcher;
+#[cfg(test)]
+mod general_join_limits_tests;
 pub(crate) mod introspection;
 mod json_conflicts;
 #[cfg(test)]
@@ -179,7 +181,11 @@ impl DocumentACP for NoOpDocumentAcp {
 }
 
 /// Query runner that executes GraphQL queries against storage.
-pub struct QueryRunner<F: DocFetcher, R: TransactionRegistry = NoOpTransactionRegistry> {
+pub struct QueryRunner<F, R = NoOpTransactionRegistry>
+where
+    F: DocFetcher,
+    R: TransactionRegistry,
+{
     /// Document fetcher for storage access (used for non-transactional queries)
     pub(crate) fetcher: Arc<F>,
     /// Collection provider for on-demand schema resolution
@@ -274,7 +280,10 @@ where
     }
 }
 
-impl<F: DocFetcher + 'static> QueryRunner<F, NoOpTransactionRegistry> {
+impl<F> QueryRunner<F, NoOpTransactionRegistry>
+where
+    F: DocFetcher + 'static,
+{
     /// Create a new query runner with the given fetcher and collections.
     ///
     /// This creates a runner without transaction support. Use `with_registry`
@@ -338,7 +347,11 @@ impl<F: DocFetcher + 'static> QueryRunner<F, NoOpTransactionRegistry> {
     }
 }
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     /// Create a new query runner with transaction support.
     ///
     /// This uses a static collection provider for backward compatibility.

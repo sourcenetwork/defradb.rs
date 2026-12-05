@@ -240,6 +240,10 @@ pub struct StartArgs {
     #[arg(long, env = "DEFRA_QUERY_MAX_FRAGMENT_NESTING")]
     pub query_max_fragment_nesting: Option<usize>,
 
+    /// Max target documents one general join (`_join`) indexes before its query is refused (0 = unlimited, default: 1000000)
+    #[arg(long, env = "DEFRA_QUERY_MAX_JOIN_ROWS")]
+    pub query_max_join_rows: Option<usize>,
+
     /// Per-peer rate limit burst capacity (max tokens). Default: 500.
     #[arg(long, env = "DEFRA_P2P_RATE_LIMIT_BURST")]
     pub p2p_rate_limit_burst: Option<u32>,
@@ -666,6 +670,9 @@ impl StartArgs {
         }
         if let Some(nesting) = self.query_max_fragment_nesting {
             config.api.query_max_fragment_nesting = nesting;
+        }
+        if let Some(rows) = self.query_max_join_rows {
+            config.api.query_max_join_rows = rows;
         }
         #[cfg(feature = "postgres")]
         if let Some(ref addr) = self.pg_address {

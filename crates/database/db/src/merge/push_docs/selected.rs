@@ -93,7 +93,7 @@ where
         if stop.is_stopped() {
             return Err(ReplayPushSendError::Stopped);
         }
-        let sending = gate.send_pushlog_with_admission(
+        let sending = gate.send_pushlog_with_admission_merge(
             peer,
             async {
                 if stop.is_stopped() {

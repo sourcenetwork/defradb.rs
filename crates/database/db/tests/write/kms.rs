@@ -120,11 +120,11 @@ impl defra_core::signing::RemoteSigner for CountingRemoteSigner {
         &self,
         data: &[u8],
         _authorization: Option<&defra_core::signing::SigningAuthorization>,
-    ) -> Result<Vec<u8>, String> {
+    ) -> defra_core::Result<Vec<u8>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        self.key
-            .sign(data)
-            .map_err(|error| format!("remote signing failed: {error}"))
+        self.key.sign(data).map_err(|error| {
+            defra_core::Error::RemoteSigning(format!("remote signing failed: {error}"))
+        })
     }
 }
 

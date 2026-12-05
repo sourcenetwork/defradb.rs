@@ -141,7 +141,7 @@ pub(crate) async fn build_node_state(
         if let Err(closing) = shut_down(&state).await {
             tracing::warn!(%closing, "shutting down a node that failed to start");
         }
-        return Err(error);
+        return Err(error.to_string());
     }
     Ok(state)
 }

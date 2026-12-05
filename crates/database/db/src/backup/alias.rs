@@ -21,7 +21,7 @@ where
     Box::new(move || Box::pin(async move { ensure_free(&database, &aliases).await }))
 }
 
-async fn ensure_free<S>(database: &Arc<DB<S>>, aliases: &[String]) -> Result<(), String>
+async fn ensure_free<S>(database: &Arc<DB<S>>, aliases: &[String]) -> crate::Result<()>
 where
     S: Store + 'static,
 {
@@ -49,7 +49,7 @@ where
     txn.discard()
         .map_err(|e| format!("failed to discard alias lookup transaction: {e}"))?;
     match taken {
-        true => Err(ALIAS_TAKEN.to_string()),
+        true => Err(ALIAS_TAKEN.to_owned().into()),
         false => Ok(()),
     }
 }
@@ -109,7 +109,7 @@ where
                     })
                 })
                 .await
-                .map_err(registration_error)
+                .map_err(|error| registration_error(error).into())
         })
     })
 }

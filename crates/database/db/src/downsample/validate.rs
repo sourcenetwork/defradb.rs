@@ -39,7 +39,10 @@ fn read_fields(plan: &DownsamplePlan) -> impl Iterator<Item = &str> {
         .flatten()
 }
 
-impl<S: Store + 'static> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store + 'static,
+{
     pub async fn validate_downsample_write(
         &self,
         datastore: &NamespaceView,

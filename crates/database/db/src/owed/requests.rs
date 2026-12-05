@@ -70,7 +70,7 @@ impl Requests {
     /// board before they leave, so a status read never misses them.
     pub(crate) fn take<F>(&self, show: F) -> RapidHashSet<Target>
     where
-        F: FnOnce(&RapidHashSet<Target>),
+        F: PublishRequestedTargets,
     {
         let targets: RapidHashSet<Target> = self.asked().into_iter().collect();
         show(&targets);
@@ -108,6 +108,10 @@ impl Requests {
         self.len() == 0
     }
 }
+
+pub(crate) trait PublishRequestedTargets: FnOnce(&RapidHashSet<Target>) {}
+
+impl<F> PublishRequestedTargets for F where F: FnOnce(&RapidHashSet<Target>) + ?Sized {}
 
 #[cfg(test)]
 #[path = "../../tests/index/reindex_requests.rs"]

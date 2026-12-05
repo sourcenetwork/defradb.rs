@@ -78,7 +78,7 @@ pub(crate) async fn assemble<O>(
     extras: Extras,
 ) -> Result<Node>
 where
-    O: FnOnce(&workers::Pool) -> Result<Arc<storage::RegolithStore>>,
+    O: AssembleCallback,
 {
     let NodeConfig {
         peer_keyring,
@@ -569,9 +569,9 @@ where
     // index never merges.
     #[cfg(not(target_arch = "wasm32"))]
     let background_tasks = Arc::new(BackgroundTasks::new([
-        database.clone().start_vector_rebuild_task(),
-        database.clone().start_downsample_task(),
-        database.clone().start_owed_work(),
+        crate::background_tasks::Background::from(database.clone().start_vector_rebuild_task()),
+        crate::background_tasks::Background::from(database.clone().start_downsample_task()),
+        crate::background_tasks::Background::from(database.clone().start_owed_work()),
     ]));
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -715,6 +715,16 @@ where
         }
     }
     result
+}
+
+pub(crate) trait AssembleCallback:
+    FnOnce(&workers::Pool) -> Result<Arc<storage::RegolithStore>>
+{
+}
+
+impl<CallbackImplementation> AssembleCallback for CallbackImplementation where
+    CallbackImplementation: FnOnce(&workers::Pool) -> Result<Arc<storage::RegolithStore>> + ?Sized
+{
 }
 
 #[cfg(test)]

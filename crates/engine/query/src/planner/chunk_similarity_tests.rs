@@ -66,7 +66,7 @@ impl ReadValidator for Governs {
         collection.name == self.0
     }
 
-    async fn may_read(&self, _: &ReadRequest<'_>) -> std::result::Result<bool, String> {
+    async fn may_read(&self, _: &ReadRequest<'_>) -> crate::Result<bool> {
         Ok(true)
     }
 }

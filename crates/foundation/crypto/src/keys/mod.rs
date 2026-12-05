@@ -40,16 +40,16 @@ pub trait PublicKey: Key {
     ///
     /// Returns `Ok(true)` on success and `Err` for malformed signatures or
     /// cryptographic verification failures.
-    fn verify(&self, data: &[u8], signature: &[u8]) -> defra_core::Result<bool>;
+    fn verify(&self, data: &[u8], signature: &[u8]) -> crate::Result<bool>;
 
     /// Generate a DID key representation of this public key
-    fn did(&self) -> defra_core::Result<String>;
+    fn did(&self) -> crate::Result<String>;
 }
 
 /// Private key operations
 pub trait PrivateKey: Key {
     /// Sign the given data
-    fn sign(&self, data: &[u8]) -> defra_core::Result<Vec<u8>>;
+    fn sign(&self, data: &[u8]) -> crate::Result<Vec<u8>>;
 
     /// Get the corresponding public key
     fn public_key(&self) -> &dyn PublicKey;

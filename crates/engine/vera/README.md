@@ -61,10 +61,15 @@ draws one per call, and a retried create makes another policy. Replicas sharing
 an actor identity retain independent worker identities and submission
 sequences.
 
-The native provider module is `vera::vera_rs`, and its integration suite is
-`cargo test -p integration-test --test vera`. Configure it with the `vera`
-provider selector, `--vera-address`, `DEFRA_VERA_ADDRESS`, or the
-`vera_address` config key.
+The native provider (`vera::VeraRsProvider`) uses Vera's native light client
+and durable worker. Its integration suite is `cargo test -p integration-test
+--test vera`. Configure it with the `vera` provider selector, `--vera-address`,
+`DEFRA_VERA_ADDRESS`, or the `vera_address` config key.
+
+The verified submission and receipt client (`vera::vera_rs::VeraRsClient`) is
+native-only: Vera's consensus SDK is required to verify submission IDs and
+receipt proofs. The `VeraProvider` interface and delegation helpers compile on
+`wasm32-unknown-unknown` without that SDK.
 
 The `Native consumer` workflow tests the provider against its pinned Vera runtime.
 Manual runs accept a full commit SHA in `vera_revision`; this selects the service

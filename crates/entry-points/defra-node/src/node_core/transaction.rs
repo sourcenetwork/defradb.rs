@@ -58,7 +58,7 @@ impl NodeCore<'_> {
         self.node
             .as_request(async move { runner.commit_txn_as(&caller, &handle(id)).await })
             .await
-            .unwrap_or_else(|error| Err(refused_transaction(error, "committed")))
+            .unwrap_or_else(|error| Err(refused_transaction(error, "committed").into()))
             .map_err(transaction_error)
     }
 
@@ -69,7 +69,7 @@ impl NodeCore<'_> {
         self.node
             .as_request(begun.transaction.commit(begun.owner))
             .await
-            .unwrap_or_else(|error| Err(refused_transaction(error, "committed")))
+            .unwrap_or_else(|error| Err(refused_transaction(error, "committed").into()))
             .map_err(transaction_error)
     }
 

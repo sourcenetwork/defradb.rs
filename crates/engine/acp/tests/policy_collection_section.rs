@@ -133,7 +133,9 @@ fn a_relation_binding_needs_a_declared_relation_of_exactly_the_target_resource()
     validate_relation_binding(&policy, "book", "author", "author").unwrap();
 
     let refused = |relation: &str, target: &str| {
-        validate_relation_binding(&policy, "book", relation, target).unwrap_err()
+        validate_relation_binding(&policy, "book", relation, target)
+            .unwrap_err()
+            .to_string()
     };
     assert!(refused("missing", "author").contains("relation does not exist on the resource"));
     assert!(refused("read", "author").contains("relation does not exist on the resource"));
