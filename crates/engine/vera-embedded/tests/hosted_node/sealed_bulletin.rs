@@ -1,66 +1,52 @@
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 
 use alloy_primitives::B256;
-use alloy_sol_types::SolCall as _;
-use commonware_codec::DecodeExt as _;
-use serde_json::json;
+use defra_core::thread_bounds::MaybeBoxFuture;
+use serde_json::Value;
 use vera::vera_rs::{
-    GenesisSource, NativeWorker, RpcTransport as _, SealedBulletinError, VeraRsProvider,
+    GenesisSource, NativeWorker, RpcTransport, SealedBulletinCommand, SealedBulletinError,
+    VeraRsProvider,
 };
 use vera::AcpTuning;
-use vera_client::bulletin::sealed::{
-    encode_enable_namespace, encode_publish, encode_set_reader, DeviceEncryptionKey,
-    SealedPostError,
-};
-use vera_client::{BlsSigner, BULLETIN_ADDRESS};
-use vera_domain::{
-    ConsensusPublicKey, ExecutionReceipt, ReceiptResponse, RefusalKind, RefusingModule,
-    RECEIPT_RESPONSE_BYTES,
-};
+use vera_client::bulletin::sealed::{DeviceEncryptionKey, SealedPostError};
+use vera_domain::{RefusalKind, RefusingModule};
 use vera_embedded::{DeviceChange, DeviceKey, EmbeddedTransport, HostedNode};
-use vera_modules::bulletin::{abi::IBulletin, keys};
+use vera_modules::bulletin::keys;
 
 use super::{approved, config, now, DEPLOYMENT};
 
-async fn submit(
-    transport: &EmbeddedTransport,
-    trusted: &ConsensusPublicKey,
-    owner: &BlsSigner,
-    calldata: Vec<u8>,
-) -> ExecutionReceipt {
-    let wire = owner
-        .sign_native_tx(BULLETIN_ADDRESS, calldata.into())
-        .expect("sign bulletin transaction");
-    let submission = transport
-        .call(
-            "vera_sendNativeTx",
-            json!([format!("0x{}", hex::encode(wire))]),
-            4096,
-        )
-        .await
-        .expect("submit bulletin transaction");
-    let submission: B256 = serde_json::from_value(submission).expect("submission identifier");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let answer = transport
-            .call(
-                "vera_getReceiptProof",
-                json!([submission]),
-                RECEIPT_RESPONSE_BYTES,
-            )
-            .await
-            .expect("fetch bulletin receipt proof");
-        if let Some(proof) = serde_json::from_value::<Option<ReceiptResponse>>(answer)
-            .expect("decode bulletin receipt proof")
-        {
-            return proof
-                .verify(submission, trusted)
-                .expect("verify bulletin receipt proof")
-                .clone();
-        }
-        assert!(Instant::now() < deadline, "no receipt for {submission:#x}");
-        nuclei::time::sleep(Duration::from_millis(50)).await;
+#[derive(Default)]
+struct LostReply {
+    armed: AtomicBool,
+    accepted: Mutex<Option<B256>>,
+}
+
+struct LoseSubmissionReply {
+    transport: Arc<EmbeddedTransport>,
+    fault: Arc<LostReply>,
+}
+
+impl RpcTransport for LoseSubmissionReply {
+    fn call<'a>(
+        &'a self,
+        method: &'a str,
+        params: Value,
+        max_bytes: usize,
+    ) -> MaybeBoxFuture<'a, vera::Result<Value>> {
+        Box::pin(async move {
+            let response = self.transport.call(method, params, max_bytes).await?;
+            if method == "vera_sendNativeTx" && self.fault.armed.swap(false, Ordering::Relaxed) {
+                let accepted = serde_json::from_value(response).expect("submission identifier");
+                *self.fault.accepted.lock().unwrap() = Some(accepted);
+                return Err(vera::ProviderError::Unavailable(
+                    "submission reply lost".into(),
+                ));
+            }
+            Ok(response)
+        })
     }
 }
 
@@ -82,29 +68,19 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
     let node = HostedNode::start(config, &edge).await.expect("hosted node");
     let tuning = AcpTuning::default();
     let transport = Arc::new(node.transport(tuning.request_timeout));
-    let trusted = ConsensusPublicKey::decode(hex::decode(node.consensus_key()).unwrap())
-        .expect("consensus key");
-    let owner = BlsSigner::new(7u64.into(), DEPLOYMENT).expect("namespace owner");
     let namespace = "hosted-readers";
-    let send = |calldata| submit(&transport, &trusted, &owner, calldata);
-    for calldata in [
-        IBulletin::registerNamespaceCall {
-            namespace: namespace.into(),
-        }
-        .abi_encode(),
-        encode_enable_namespace(namespace),
-        encode_set_reader(namespace, device, Some(&key.public_key())),
-    ] {
-        let receipt = send(calldata).await;
-        assert!(receipt.success(), "{receipt:?}");
-    }
-
     let keyring = keyring::FileKeyring::open(directory.path().join("keys"), b"test-password")
         .expect("keyring");
     let worker =
         NativeWorker::open(&directory.path().join("worker"), &keyring, DEPLOYMENT).expect("worker");
+    let publisher = worker.did().to_owned();
+    let lost_reply = Arc::new(LostReply::default());
+    let submission = Arc::new(LoseSubmissionReply {
+        transport: transport.clone(),
+        fault: lost_reply.clone(),
+    });
     let provider = VeraRsProvider::with_transport(
-        transport.clone(),
+        submission,
         transport.clone(),
         node.consensus_key(),
         GenesisSource::Hosted(node.genesis_id()),
@@ -117,14 +93,53 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
     .await
     .expect("provider");
     let provider = vera::VeraDocumentACP::new(Arc::new(provider));
+    let public_key = key.public_key();
+    for command in [
+        SealedBulletinCommand::RegisterNamespace(namespace),
+        SealedBulletinCommand::EnableNamespace(namespace),
+        SealedBulletinCommand::SetReader {
+            namespace,
+            device,
+            public_key: Some(&public_key),
+        },
+    ] {
+        let receipt = provider
+            .submit_sealed_bulletin(command)
+            .await
+            .expect("configure bulletin");
+        assert!(receipt.success(), "{receipt:?}");
+    }
     let plaintext = b"encrypted hosted bulletin";
     let devices = [device];
     let post = provider
-        .prepare_sealed_bulletin_post(namespace, owner.did(), &devices, plaintext)
+        .prepare_sealed_bulletin_post(namespace, &publisher, &devices, plaintext)
         .await
         .expect("seal using the certified grant");
     let id = keys::generate_post_id(&keys::namespace_id(namespace), &post.encode().unwrap());
-    let receipt = send(encode_publish(&post).unwrap()).await;
+    let mut wrong_context = post.clone();
+    wrong_context.header.genesis_id[0] ^= 1;
+    assert!(matches!(
+        provider
+            .submit_sealed_bulletin(SealedBulletinCommand::Publish(&wrong_context))
+            .await,
+        Err(SealedBulletinError::PublicationContext)
+    ));
+    lost_reply.armed.store(true, Ordering::Relaxed);
+    assert!(matches!(
+        provider.submit_sealed_bulletin(SealedBulletinCommand::Publish(&post)).await,
+        Err(SealedBulletinError::Provider(vera::ProviderError::Unavailable(message)))
+            if message.contains("submission reply lost")
+    ));
+    let accepted = lost_reply
+        .accepted
+        .lock()
+        .unwrap()
+        .expect("accepted submission");
+    let receipt = provider
+        .submit_sealed_bulletin(SealedBulletinCommand::Publish(&post))
+        .await
+        .expect("recover original publication");
+    assert_eq!(receipt.tx_hash, accepted);
     assert!(receipt.success(), "{receipt:?}");
     assert_eq!(
         provider
@@ -143,24 +158,29 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
     ));
 
     let queued = provider
-        .prepare_sealed_bulletin_post(
-            namespace,
-            owner.did(),
-            &devices,
-            b"queued before revocation",
-        )
+        .prepare_sealed_bulletin_post(namespace, &publisher, &devices, b"queued before revocation")
         .await
         .expect("seal while still granted");
-    let receipt = send(encode_set_reader(namespace, device, None)).await;
+    let receipt = provider
+        .submit_sealed_bulletin(SealedBulletinCommand::SetReader {
+            namespace,
+            device,
+            public_key: None,
+        })
+        .await
+        .expect("certify withdrawal");
     assert!(receipt.success(), "{receipt:?}");
     assert!(matches!(
         provider
-            .prepare_sealed_bulletin_post(namespace, owner.did(), &devices, plaintext)
+            .prepare_sealed_bulletin_post(namespace, &publisher, &devices, plaintext)
             .await,
         Err(SealedBulletinError::InvalidRecipients)
     ));
 
-    let receipt = send(encode_publish(&queued).unwrap()).await;
+    let receipt = provider
+        .submit_sealed_bulletin(SealedBulletinCommand::Publish(&queued))
+        .await
+        .expect("certify stale publication refusal");
     assert!(!receipt.success(), "{receipt:?}");
     let refusal = receipt.refusal.expect("certified bulletin refusal");
     assert_eq!(refusal.module, RefusingModule::Bulletin);
@@ -174,12 +194,14 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
             .expect("verify the rejected post is absent"),
         None
     );
-    let receipt = send(encode_set_reader(
-        namespace,
-        device,
-        Some(&key.public_key()),
-    ))
-    .await;
+    let receipt = provider
+        .submit_sealed_bulletin(SealedBulletinCommand::SetReader {
+            namespace,
+            device,
+            public_key: Some(&public_key),
+        })
+        .await
+        .expect("certify reader re-enrollment");
     assert!(receipt.success(), "{receipt:?}");
     let removal = node
         .device_request(DeviceChange::Remove(transport_key), now() + 300)
@@ -190,7 +212,7 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
         .expect("remove the device while its namespace grant remains recorded");
     assert!(matches!(
         provider
-            .prepare_sealed_bulletin_post(namespace, owner.did(), &devices, plaintext)
+            .prepare_sealed_bulletin_post(namespace, &publisher, &devices, plaintext)
             .await,
         Err(SealedBulletinError::InvalidRecipients)
     ));

@@ -38,7 +38,7 @@ pub use command_digest::request_digest;
 #[cfg(not(target_arch = "wasm32"))]
 pub use policy_id::predict_policy_id;
 #[cfg(not(target_arch = "wasm32"))]
-pub use provider::{GenesisSource, SealedBulletinError, VeraRsProvider};
+pub use provider::{GenesisSource, SealedBulletinCommand, SealedBulletinError, VeraRsProvider};
 #[cfg(not(target_arch = "wasm32"))]
 pub use transport::RpcTransport;
 #[cfg(not(target_arch = "wasm32"))]

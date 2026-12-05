@@ -58,7 +58,7 @@ mod transport_tests;
 mod verified;
 
 pub use genesis::GenesisSource;
-pub use sealed_bulletin::SealedBulletinError;
+pub use sealed_bulletin::{SealedBulletinCommand, SealedBulletinError};
 use terms::Follower;
 use verified::{verified, ProofReadError};
 
@@ -589,6 +589,13 @@ impl VeraProvider for VeraRsProvider {
             .spawn_blocking(move || worker.stage_hybrid_signing(genesis))
             .await
             .map_err(|error| ProviderError::Unavailable(error.to_string()))?
+    }
+
+    async fn submit_sealed_bulletin(
+        &self,
+        command: SealedBulletinCommand<'_>,
+    ) -> Result<vera_domain::ExecutionReceipt, SealedBulletinError> {
+        Self::submit_sealed_bulletin(self, command).await
     }
 
     async fn prepare_sealed_bulletin_post(

@@ -1,11 +1,15 @@
 use acp_light_client::{CurrentRecordError, ModuleId, RecordResponse};
 use alloy_primitives::B256;
+use alloy_sol_types::SolCall as _;
 use borsh::BorshDeserialize;
 use futures::stream::{self, StreamExt, TryStreamExt};
 use vera_client::bulletin::sealed::{
-    DeviceEncryptionKey, Header, RegisteredKey, SealedPost, SealedPostError,
+    encode_enable_namespace, encode_publish, encode_set_reader, DeviceEncryptionKey, Header,
+    RegisteredKey, SealedPost, SealedPostError,
 };
-use vera_modules::bulletin::{keys, sealed::MAX_RECIPIENTS, types::Post};
+use vera_client::BULLETIN_ADDRESS;
+use vera_domain::ExecutionReceipt;
+use vera_modules::bulletin::{abi::IBulletin, keys, sealed::MAX_RECIPIENTS, types::Post};
 use vera_modules::vera::devices::{device_key, DeviceRecord};
 use zeroize::Zeroizing;
 
@@ -35,13 +39,68 @@ pub enum SealedBulletinError {
     PermissionProof(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("the requested record is not a verified sealed publication")]
     InvalidPublication,
+    #[error("publication was prepared for a different deployment or worker")]
+    PublicationContext,
     #[error("no fresh active Vera revision: {0}")]
     FreshState(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("Vera state changed during the sealed bulletin operation")]
     StateChanged,
 }
 
+/// An operation signed by the provider's native worker. Vera authorizes the
+/// worker as the namespace owner or publisher at execution.
+pub enum SealedBulletinCommand<'a> {
+    RegisterNamespace(&'a str),
+    EnableNamespace(&'a str),
+    SetReader {
+        namespace: &'a str,
+        device: [u8; 32],
+        /// A new key to set, or `None` to revoke the reader.
+        public_key: Option<&'a [u8; 1216]>,
+    },
+    Publish(&'a SealedPost),
+}
+
 impl VeraRsProvider {
+    /// Journal the signed request before sending and return its verified
+    /// receipt, including a certified refusal. Pass the same prepared envelope
+    /// to resume a publication whose receipt is still pending.
+    pub async fn submit_sealed_bulletin(
+        &self,
+        command: SealedBulletinCommand<'_>,
+    ) -> Result<ExecutionReceipt, SealedBulletinError> {
+        let genesis = self.sealed_bulletin_genesis()?;
+        let data = match command {
+            SealedBulletinCommand::RegisterNamespace(namespace) => {
+                IBulletin::registerNamespaceCall {
+                    namespace: namespace_id(namespace)?,
+                }
+                .abi_encode()
+            }
+            SealedBulletinCommand::EnableNamespace(namespace) => {
+                encode_enable_namespace(&namespace_id(namespace)?)
+            }
+            SealedBulletinCommand::SetReader {
+                namespace,
+                device,
+                public_key,
+            } => encode_set_reader(&namespace_id(namespace)?, device, public_key),
+            SealedBulletinCommand::Publish(post) => {
+                if post.header.genesis_id != genesis
+                    || post.header.deployment_id != self.deployment
+                    || post.header.publisher != self.worker_did
+                {
+                    return Err(SealedBulletinError::PublicationContext);
+                }
+                encode_publish(post).map_err(SealedPostError::from)?
+            }
+        };
+        Ok(self
+            .confirm_module_tx(BULLETIN_ADDRESS, data.into())
+            .await?
+            .receipt)
+    }
+
     /// Encrypt a body to registered device keys observed at one active state root.
     /// On publication Vera checks current reader authorization and key bindings.
     pub async fn prepare_sealed_bulletin_post(
@@ -277,6 +336,7 @@ fn decode_record<T: BorshDeserialize>(response: &RecordResponse) -> Option<T> {
 
 fn namespace_id(namespace: &str) -> Result<String, SealedBulletinError> {
     if namespace.is_empty()
+        || namespace == "bulletin/"
         || keys::namespace_id_len(namespace) > vera_modules::bulletin::MAX_NAMESPACE_ID_BYTES
     {
         return Err(SealedBulletinError::InvalidSelection);

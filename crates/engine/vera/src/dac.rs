@@ -91,6 +91,15 @@ impl VeraDocumentACP {
         self.provider.stage_hybrid_worker().await
     }
 
+    /// Submit a sealed bulletin operation as the native worker and verify its receipt.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn submit_sealed_bulletin(
+        &self,
+        command: crate::vera_rs::SealedBulletinCommand<'_>,
+    ) -> Result<vera_domain::ExecutionReceipt, crate::vera_rs::SealedBulletinError> {
+        self.provider.submit_sealed_bulletin(command).await
+    }
+
     /// Encrypt a native bulletin publication for currently certified keys.
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn prepare_sealed_bulletin_post(
