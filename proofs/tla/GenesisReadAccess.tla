@@ -1,20 +1,25 @@
 -------------------------- MODULE GenesisReadAccess --------------------------
 \* The story. A remote author signs the genesis of a document and replicates it
-\* to this node. The host may have asked, for the document's collection, that
-\* such a genesis also grants read access: to everyone (a public discovery
-\* collection), or to this node when the genesis names this node in an
-\* immutable field (an addressed instruction). The first time this node
-\* registers the document it stores the author as owner and, when the host
-\* asked for it, the initial reader. Afterwards the owner may revoke that
-\* reader, and the same genesis may arrive again at any time.
+\* to this node, whose document ACP is its own (Local ACP). The host may have
+\* asked, for the document's collection, that such a genesis also grants read
+\* access: to everyone (a public discovery collection), or to this node when
+\* the genesis names this node in an immutable field (an addressed
+\* instruction). Only for such an opted-in collection does this node register
+\* the document: the first time, it stores the author as owner and the
+\* initial reader. A collection the host did not opt in is never registered
+\* here: its ownership stays with the node that created it, and the replica
+\* is public on this node. Afterwards the owner may revoke the reader, and
+\* the same genesis may arrive again at any time.
 \*
 \* What must never happen: an unsigned genesis grants anything; a grant goes
 \* to a node the genesis did not address; a collection the host did not opt in
-\* grants anything; a genesis that arrives again brings back a reader the
-\* owner revoked.
+\* grants anything or is registered; a signed genesis of an opted-in
+\* collection arrives and leaves no owner, which hides nothing from others; a
+\* genesis that arrives again brings back a reader the owner revoked.
 \*
 \* The code: genesis_reader and register_signed_genesis in
-\* `crates/database/db/src/merge/merge_handler/genesis_access.rs`.
+\* `crates/database/db/src/merge/merge_handler/genesis_access.rs`; the opt-in
+\* check before register_signed_genesis in persist_merged_document.
 \* process_linked_field_blocks is in
 \* `crates/database/db/src/merge/merge_handler/composite_fields.rs`.
 \* persist_merged_document is in
@@ -53,7 +58,7 @@ Addressed == \/ address = "this"
 \* What the genesis asks for, before the first-registration guard:
 \* a valid signature (the "unsigned" bug drops it), and the host's choice.
 Grantable == /\ (signed \/ Bug = "unsigned")
-             /\ \/ config = "public"
+             /\ \/ config = "public" /\ (Bug # "publicaddr" \/ address # "absent")
                 \/ config = "addressed" /\ Addressed
                 \/ Bug = "config" /\ config = "off" /\ address = "this"
 
@@ -61,11 +66,19 @@ Grantable == /\ (signed \/ Bug = "unsigned")
 \* before registering. The "replay" bug grants on every arrival.
 First == ~registered \/ Bug = "replay"
 
-\* The genesis arrives (again). A signed genesis registers its author; the
-\* initial reader is granted only by the first registration.
+\* Whether this arrival registers the author: a signed genesis of an
+\* opted-in collection. The "registeroff" bug registers every signed genesis,
+\* opted in or not; the "neverregister" bug registers none.
+Registers == IF Bug = "registeroff" THEN signed
+             ELSE IF Bug = "neverregister" THEN FALSE
+             ELSE signed /\ config # "off"
+
+\* The genesis arrives (again). A signed genesis of an opted-in collection
+\* registers its author; the initial reader is granted only by the first
+\* registration.
 Arrive == /\ arrivals < 3
           /\ arrivals' = arrivals + 1
-          /\ registered' = (registered \/ signed)
+          /\ registered' = (registered \/ Registers)
           /\ reader' = (reader \/ (First /\ Grantable))
           /\ UNCHANGED <<signed, address, config, revoked>>
 
@@ -88,4 +101,15 @@ INV_OptedIn == reader => (config = "public" \/ (config = "addressed" /\ address 
 
 \* A reader the owner revoked never comes back by a genesis arriving again.
 INV_RevocationStands == revoked => ~reader
+
+\* A collection the host did not opt in is never registered on this node: the
+\* replica's ownership stays with the node that created it.
+INV_OptOutUnregistered == config = "off" => ~registered
+
+\* Once a signed genesis of an opted-in collection arrived, this node holds
+\* its owner, which the reader rule and hidden history rest on.
+INV_OptInRegistered == (signed /\ config # "off" /\ arrivals > 0) => registered
+
+\* A public opt-in grants its reader even when the genesis names no address.
+INV_PublicGranted == (signed /\ config = "public" /\ arrivals > 0 /\ ~revoked) => reader
 =============================================================================
