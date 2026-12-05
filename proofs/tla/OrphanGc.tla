@@ -40,6 +40,8 @@
 \*   DB::decide_orphans (the decision);
 \*   crates/database/db/src/merge/merge_handler/doc_identity.rs record_block_ownership
 \*   and the merge's mark clearing (the signature block's owner and mark).
+\* Public merge and replay boundaries own DB errors. Their original bodies
+\* live in private _merge helpers; this protocol's actions and guards do not move.
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS

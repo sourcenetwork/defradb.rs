@@ -15,7 +15,7 @@ use std::ptr;
 /// option this implementation does not support yet fails `defra_node_new`
 /// when it is set, rather than being ignored.
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct NodeInitOptions {
     /// Path to the store directory. Null or empty keeps the store in memory.
     pub db_path: *const c_char,
@@ -161,6 +161,10 @@ pub struct NodeInitOptions {
     /// document before its commit stores anything; a
     /// `DefraReplicationFilterCallback`, spelled out so C sees a nullable
     /// function pointer. Null keeps everything.
+    #[cfg_attr(
+        dylint_lib = "defra_code_shape",
+        expect(anonymous_callback, reason = "preserve the generated C field type")
+    )]
     pub replication_filter: Option<
         unsafe extern "C" fn(
             context: usize,
@@ -194,6 +198,10 @@ pub struct NodeInitOptions {
     /// prompt, so startup does not stall the edge thread. They must be
     /// thread-safe and must not call back into DefraDB. They and
     /// `peer_keyring_context` must stay valid until `defra_node_close`.
+    #[cfg_attr(
+        dylint_lib = "defra_code_shape",
+        expect(anonymous_callback, reason = "preserve the generated C field type")
+    )]
     pub peer_keyring_get: Option<
         unsafe extern "C" fn(
             context: usize,
@@ -204,6 +212,10 @@ pub struct NodeInitOptions {
         ) -> c_int,
     >,
     /// The host keyring's `DefraKeyringSetCallback`; see `peer_keyring_get`.
+    #[cfg_attr(
+        dylint_lib = "defra_code_shape",
+        expect(anonymous_callback, reason = "preserve the generated C field type")
+    )]
     pub peer_keyring_set: Option<
         unsafe extern "C" fn(
             context: usize,
@@ -219,7 +231,22 @@ pub struct NodeInitOptions {
     /// attempt is stopped still lands. 0 keeps the default of 30; a negative
     /// value turns the limit off.
     pub query_timeout_secs: i64,
+    /// The DID that owns node access control, which the node enables at
+    /// startup without holding the owner's key, or null for none. Setting it
+    /// enables node access control whatever `enable_node_acp` says. The owner
+    /// is set only the first time node access control is set up on the store:
+    /// a later start naming another keeps the first one and logs a warning.
+    pub node_acp_owner: *const c_char,
+    /// Run the node in development mode (1=true, 0=false), as
+    /// `defradb start --development`: off by default.
+    pub enable_development: c_int,
+    /// Reserved, so the struct has no padding: leave it zero. Short of a C API
+    /// break (`c-api:break`), it never becomes a field and new fields go last.
+    pub _reserved5: u32,
 }
+
+// Deriving Copy repeats the C field types outside their lint expectations.
+impl Copy for NodeInitOptions {}
 
 impl Default for NodeInitOptions {
     /// The all-zero struct a C caller gets from `NodeInitOptions opts = {0}`.
@@ -283,6 +310,9 @@ impl Default for NodeInitOptions {
             peer_keyring_set: None,
             peer_keyring_context: 0,
             query_timeout_secs: 0,
+            node_acp_owner: ptr::null(),
+            enable_development: 0,
+            _reserved5: 0,
         }
     }
 }

@@ -5,7 +5,7 @@
 //!
 //! Matches Go's internal/se/core/tag.go
 
-use defra_core::Error;
+use crate::Error;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
@@ -82,7 +82,7 @@ pub fn generate_equality_tag(
     collection_id: &str,
     field_name: &str,
     value: &[u8],
-) -> Result<[u8; SEARCH_TAG_SIZE], Error> {
+) -> crate::Result<[u8; SEARCH_TAG_SIZE]> {
     if key.len() != SE_KEY_LEN {
         return Err(Error::Crypto(format!(
             "SE HMAC key must be {} bytes, got {}",
@@ -128,7 +128,7 @@ pub fn generate_equality_tag_str(
     collection_id: &str,
     field_name: &str,
     value: &[u8],
-) -> Result<[u8; SEARCH_TAG_SIZE], Error> {
+) -> crate::Result<[u8; SEARCH_TAG_SIZE]> {
     generate_equality_tag(
         key,
         identity_id.as_bytes(),

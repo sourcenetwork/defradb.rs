@@ -10,6 +10,8 @@
 //! through `book.read: author->read`, which lets a reader of the author read
 //! the book.
 
+mod refused_cleanup;
+
 use std::sync::Arc;
 use std::time::Duration;
 

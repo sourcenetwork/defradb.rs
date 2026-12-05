@@ -64,6 +64,10 @@
 \*                                                 refresh_views_in_txn (route a txn)
 \*   crates/database/db/src/view/client/mod.rs              add_view and refresh_views_as
 \*   crates/surfaces/http/src/handlers/views.rs             the x-defradb-tx context
+\* HTTP operation traits return HttpError and delegate to private _message
+\* helpers containing their original bodies. Routes unwrap only that legacy
+\* relay before the existing status mapping. No transaction, authority, index
+\* work, permission order or publication step moves.
 EXTENDS Naturals
 
 CONSTANTS

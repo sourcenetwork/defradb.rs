@@ -16,7 +16,11 @@ use crate::txn::TransactionRegistry;
 use super::super::plan;
 use super::super::{DocFetcher, QueryRunner};
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     /// Execute a single Select operation with a specific fetcher and identity.
     ///
     /// The select plans its indexes from the cached collections, and each index

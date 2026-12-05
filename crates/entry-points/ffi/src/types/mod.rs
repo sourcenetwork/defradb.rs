@@ -107,6 +107,15 @@ impl DefraResult {
     }
 }
 
+impl From<crate::Error> for DefraResult {
+    fn from(error: crate::Error) -> Self {
+        match error {
+            crate::Error::Message(message) => Self::error(message),
+            error => Self::error(error.to_string()),
+        }
+    }
+}
+
 /// A call's JSON value, or its error.
 impl From<Result<String, String>> for DefraResult {
     fn from(result: Result<String, String>) -> Self {

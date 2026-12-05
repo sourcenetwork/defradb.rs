@@ -299,7 +299,7 @@ impl ChannelBus {
 
 impl ChannelBus {
     /// Deliver messages to document-change observers, pruning any found closed.
-    fn publish_to_observers(&self, mut deliver: impl FnMut(&ChangePublisher)) {
+    fn publish_to_observers(&self, mut deliver: impl PublishToObserversCallback) {
         let observers = self.document_observers.load();
         let mut dead: Vec<u64> = Vec::new();
         for (id, observer) in observers.iter() {
@@ -453,6 +453,13 @@ impl ChannelBus {
 
         Subscription::with_dropped_counter(id, SubscriptionReceiver::new(rx, queued), dropped_count)
     }
+}
+
+trait PublishToObserversCallback: FnMut(&ChangePublisher) {}
+
+impl<CallbackImplementation> PublishToObserversCallback for CallbackImplementation where
+    CallbackImplementation: FnMut(&ChangePublisher) + ?Sized
+{
 }
 
 #[cfg(test)]

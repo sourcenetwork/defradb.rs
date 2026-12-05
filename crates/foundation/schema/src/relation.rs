@@ -57,7 +57,7 @@ impl CollectionVersion {
     pub fn ensure_one_to_one_unique_index(
         &self,
         relation_field_name: &str,
-        next_index_id: &mut impl FnMut() -> u32,
+        next_index_id: &mut impl EnsureOneToOneUniqueIndexCallback,
     ) -> Result<Option<IndexDescription>> {
         let id_field_name = Self::relation_id_field_name(relation_field_name);
 
@@ -96,7 +96,7 @@ impl CollectionVersion {
     pub fn ensure_one_to_many_index(
         &self,
         relation_field_name: &str,
-        next_index_id: &mut impl FnMut() -> u32,
+        next_index_id: &mut impl EnsureOneToOneUniqueIndexCallback,
     ) -> Result<Option<IndexDescription>> {
         let id_field_name = Self::relation_id_field_name(relation_field_name);
 
@@ -162,7 +162,7 @@ impl CollectionVersion {
     /// Returns `SchemaError::DuplicateFieldId` if the generated field ID already exists.
     pub fn add_relation_id_fields(
         &mut self,
-        mut next_field_id: impl FnMut() -> String,
+        mut next_field_id: impl AddRelationIdFieldsCallback,
     ) -> Result<()> {
         self.carry_relation_bindings();
         let existing_ids: RapidHashSet<&str> = self.fields.iter().map(|f| f.id.as_str()).collect();
@@ -256,8 +256,8 @@ impl CollectionVersion {
     /// one-to-one relation has a non-unique index defined.
     pub fn finalize_relations(
         collections: &mut BTreeMap<String, CollectionVersion>,
-        mut next_field_id: impl FnMut() -> String,
-        mut next_index_id: impl FnMut() -> u32,
+        mut next_field_id: impl AddRelationIdFieldsCallback,
+        mut next_index_id: impl EnsureOneToOneUniqueIndexCallback,
     ) -> Result<()> {
         let collection_names: Vec<String> = collections.keys().cloned().collect();
 
@@ -357,12 +357,26 @@ impl CollectionVersion {
     /// for better performance with large schemas.
     pub fn finalize_relations_hashmap(
         collections: &mut RapidHashMap<String, CollectionVersion>,
-        next_field_id: impl FnMut() -> String,
-        next_index_id: impl FnMut() -> u32,
+        next_field_id: impl AddRelationIdFieldsCallback,
+        next_index_id: impl EnsureOneToOneUniqueIndexCallback,
     ) -> Result<()> {
         let mut btree: BTreeMap<String, CollectionVersion> = collections.drain().collect();
         Self::finalize_relations(&mut btree, next_field_id, next_index_id)?;
         collections.extend(btree);
         Ok(())
     }
+}
+
+pub trait EnsureOneToOneUniqueIndexCallback: FnMut() -> u32 {}
+
+impl<CallbackImplementation> EnsureOneToOneUniqueIndexCallback for CallbackImplementation where
+    CallbackImplementation: FnMut() -> u32 + ?Sized
+{
+}
+
+pub trait AddRelationIdFieldsCallback: FnMut() -> String {}
+
+impl<CallbackImplementation> AddRelationIdFieldsCallback for CallbackImplementation where
+    CallbackImplementation: FnMut() -> String + ?Sized
+{
 }

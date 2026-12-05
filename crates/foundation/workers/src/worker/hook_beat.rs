@@ -12,6 +12,10 @@ use super::{micros, report_long_hook};
 /// No open hook poll: no hook word is 0.
 pub(super) const NO_HOOK: u64 = 0;
 
+pub(super) trait HookEndTime: FnOnce() -> u64 {}
+
+impl<F> HookEndTime for F where F: FnOnce() -> u64 {}
+
 impl Local {
     /// The time, when nothing watches this worker and it times its own
     /// polls; 0, read from no clock, when the monitor does.
@@ -40,7 +44,7 @@ impl Local {
     /// for it off, or, when nothing watches, measures it as ending at `end`.
     pub(super) fn close_hook<F>(&self, end: F)
     where
-        F: FnOnce() -> u64,
+        F: HookEndTime,
     {
         let word = self.open_hook.replace(NO_HOOK);
         if word == NO_HOOK || self.shared.unmark(word) || self.tuning.monitored {

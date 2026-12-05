@@ -32,7 +32,7 @@ impl Op for ListAllEncryptedIndexes {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         let node = self.common.node();
         match state.client_type() {
@@ -48,7 +48,7 @@ impl Op for ListAllEncryptedIndexes {
             }
             ClientType::Cli => {
                 let all = state
-                    .defra_client_as(node, self.txn, identity, &["encrypted-index", "list"])
+                    .defra_client_as_harness(node, self.txn, identity, &["encrypted-index", "list"])
                     .map_err(Failure::operation)?;
                 return Ok(json!({ "indexes": all }));
             }

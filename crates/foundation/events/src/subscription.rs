@@ -11,9 +11,11 @@ use async_channel::Receiver;
 #[cfg(feature = "channel")]
 use crate::event::Message;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum TryRecvError {
+    #[error("event subscription is empty")]
     Empty,
+    #[error("event subscription is disconnected")]
     Disconnected,
 }
 
@@ -47,7 +49,7 @@ impl SubscriptionReceiver {
     }
 
     /// Try to receive a message without blocking.
-    pub fn try_recv(&self) -> Result<Message, TryRecvError> {
+    pub fn try_recv(&self) -> crate::Result<Message> {
         let message = self.receiver.try_recv().map_err(|error| match error {
             async_channel::TryRecvError::Empty => TryRecvError::Empty,
             async_channel::TryRecvError::Closed => TryRecvError::Disconnected,
@@ -145,7 +147,7 @@ impl Subscription {
     /// `Err(TryRecvError::Empty)` if no message is available,
     /// or `Err(TryRecvError::Disconnected)` if the subscription is closed.
     #[cfg(feature = "channel")]
-    pub fn try_recv(&mut self) -> Result<Message, TryRecvError> {
+    pub fn try_recv(&mut self) -> crate::Result<Message> {
         self.try_take()
     }
 
@@ -153,7 +155,7 @@ impl Subscription {
     /// several threads poll needs no lock around it, and each message goes
     /// to exactly one of them.
     #[cfg(feature = "channel")]
-    pub fn try_take(&self) -> Result<Message, TryRecvError> {
+    pub fn try_take(&self) -> crate::Result<Message> {
         self.receiver.try_recv()
     }
 

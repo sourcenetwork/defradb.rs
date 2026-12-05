@@ -157,11 +157,13 @@ where
     })
 }
 
-async fn publish_peer_lifecycle<T, S: Store + 'static>(
+async fn publish_peer_lifecycle<T, S>(
     event: &TransportEvent<T>,
     event_bus: &dyn events::Bus,
     retry_peers: &storage::stores::Peerstore<S>,
-) {
+) where
+    S: Store + 'static,
+{
     match event {
         TransportEvent::PeerConnected(peer_id) => {
             tracing::info!("Peer connected (pinc): {peer_id}");

@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use defra_node::vera_embedded::{Device, DeviceKey, HostConfig, HostedNode, Switching};
+use defra_node::vera_embedded::{Device, DeviceKey, Error, HostConfig, HostedNode, Switching};
 use defra_node::EmbeddedVeraDevice;
 
 use super::devices::{laptop, phone};
@@ -63,12 +63,18 @@ fn a_restart_after_a_failed_switch_binds_the_port_the_first_node_bound() {
             .take_over(other.keys().clone(), certificate.clone())
             .await
             .expect_err("a start with another deployment's keys fails");
-        assert!(!failed.node_runs(), "{failed}");
+        assert!(
+            matches!(&failed, Error::Host(error) if !error.node_runs()),
+            "{failed}"
+        );
         let again = hosted
             .complete_switch()
             .await
             .expect_err("the same keys fail again");
-        assert!(!again.node_runs(), "{again}");
+        assert!(
+            matches!(&again, Error::Host(error) if !error.node_runs()),
+            "{again}"
+        );
 
         hosted
             .restart(EmbeddedVeraDevice::Active {
@@ -94,7 +100,10 @@ fn a_restart_after_a_failed_switch_binds_the_port_the_first_node_bound() {
         )
         .await
         .expect_err("the restarted phone holds the address");
-        assert!(taken.is_p2p_bind(), "{taken}");
+        assert!(
+            matches!(&taken, Error::Host(error) if error.is_p2p_bind()),
+            "{taken}"
+        );
 
         phone.shutdown().await.expect("phone shutdown");
     })

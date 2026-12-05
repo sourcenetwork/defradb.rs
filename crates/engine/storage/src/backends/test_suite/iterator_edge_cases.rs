@@ -2,7 +2,10 @@ use crate::corekv::{IterOptions, Store};
 use bytes::Bytes;
 
 /// Test iterator sees pending (uncommitted) writes
-pub async fn test_iterator_sees_pending_writes<S: Store>(store: &S) {
+pub async fn test_iterator_sees_pending_writes<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"a", b"1").await.unwrap();
     txn.set(b"b", b"2").await.unwrap();
@@ -20,7 +23,10 @@ pub async fn test_iterator_sees_pending_writes<S: Store>(store: &S) {
 }
 
 /// Test iterator sees pending deletes
-pub async fn test_iterator_sees_pending_deletes<S: Store>(store: &S) {
+pub async fn test_iterator_sees_pending_deletes<S>(store: &S)
+where
+    S: Store,
+{
     // Setup
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"a", b"1").await.unwrap();
@@ -53,7 +59,10 @@ pub async fn test_iterator_sees_pending_deletes<S: Store>(store: &S) {
 ///
 /// Indices are derived from `DEFAULT_CHUNK_SIZE` so that retuning the window
 /// moves the seam this exercises instead of silently leaving it untested.
-pub async fn test_iterator_pending_writes_at_chunk_boundary<S: Store>(store: &S) {
+pub async fn test_iterator_pending_writes_at_chunk_boundary<S>(store: &S)
+where
+    S: Store,
+{
     let chunk = crate::backends::regolith::iterator::PAGE_ENTRIES;
     let last_of_window = chunk - 1;
     let committed: Vec<Vec<u8>> = (0..chunk * 2 + 88)
@@ -107,7 +116,10 @@ pub async fn test_iterator_pending_writes_at_chunk_boundary<S: Store>(store: &S)
 /// Seed `doc/00000…` spanning three chunks, flanked by a neighbouring
 /// keyspace on each side so an over-wide scan has something to pick up.
 /// Returns the number of `doc/` keys written.
-async fn seed_flanked_keyspace<S: Store>(store: &S) -> usize {
+async fn seed_flanked_keyspace<S>(store: &S) -> usize
+where
+    S: Store,
+{
     let total = crate::backends::regolith::iterator::PAGE_ENTRIES * 3;
 
     let mut txn = store.new_txn(false).await.unwrap();
@@ -134,7 +146,10 @@ async fn seed_flanked_keyspace<S: Store>(store: &S) -> usize {
 /// A refill that drops the upper bound overruns the range; one that widens its
 /// lower bound re-yields keys. Neither shows up in a scan that fits in a
 /// single window, so this one spans three.
-pub async fn test_iterator_bounded_scan_across_chunks<S: Store>(store: &S) {
+pub async fn test_iterator_bounded_scan_across_chunks<S>(store: &S)
+where
+    S: Store,
+{
     let chunk = crate::backends::regolith::iterator::PAGE_ENTRIES;
     seed_flanked_keyspace(store).await;
 
@@ -173,7 +188,10 @@ pub async fn test_iterator_bounded_scan_across_chunks<S: Store>(store: &S) {
 /// carries the prefix. Only a scan with no explicit range puts the prefix
 /// itself under test, and it has to span several windows for a refill that
 /// forgets the prefix to have anything to run into.
-pub async fn test_iterator_prefix_scan_across_chunks<S: Store>(store: &S) {
+pub async fn test_iterator_prefix_scan_across_chunks<S>(store: &S)
+where
+    S: Store,
+{
     let total = seed_flanked_keyspace(store).await;
 
     let txn = store.new_txn(true).await.unwrap();
@@ -199,7 +217,10 @@ pub async fn test_iterator_prefix_scan_across_chunks<S: Store>(store: &S) {
 }
 
 /// Test iterator boundary: single item at exact start bound
-pub async fn test_iterator_single_item_at_start<S: Store>(store: &S) {
+pub async fn test_iterator_single_item_at_start<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"only_key", b"value").await.unwrap();
     txn.commit().await.unwrap();
@@ -218,7 +239,10 @@ pub async fn test_iterator_single_item_at_start<S: Store>(store: &S) {
 }
 
 /// Test iterator with item exactly at end bound (should be excluded)
-pub async fn test_iterator_item_at_end_excluded<S: Store>(store: &S) {
+pub async fn test_iterator_item_at_end_excluded<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"a", b"1").await.unwrap();
     txn.set(b"b", b"2").await.unwrap();
@@ -240,7 +264,10 @@ pub async fn test_iterator_item_at_end_excluded<S: Store>(store: &S) {
 }
 
 /// Test iterator with prefix that has no matching keys (edge case)
-pub async fn test_iterator_prefix_between_keys<S: Store>(store: &S) {
+pub async fn test_iterator_prefix_between_keys<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"aaa", b"1").await.unwrap();
     txn.set(b"ccc", b"2").await.unwrap();
@@ -255,7 +282,10 @@ pub async fn test_iterator_prefix_between_keys<S: Store>(store: &S) {
 }
 
 /// Test iterator with overlapping start and prefix (prefix should win for scoping)
-pub async fn test_iterator_prefix_with_start<S: Store>(store: &S) {
+pub async fn test_iterator_prefix_with_start<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"pre/a", b"1").await.unwrap();
     txn.set(b"pre/b", b"2").await.unwrap();
@@ -278,7 +308,10 @@ pub async fn test_iterator_prefix_with_start<S: Store>(store: &S) {
 }
 
 /// Test multiple iterators on same transaction
-pub async fn test_multiple_iterators<S: Store>(store: &S) {
+pub async fn test_multiple_iterators<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"a", b"1").await.unwrap();
     txn.set(b"b", b"2").await.unwrap();
@@ -312,7 +345,10 @@ pub async fn test_multiple_iterators<S: Store>(store: &S) {
 }
 
 /// Test that empty values are handled correctly (distinct from non-existent keys).
-pub async fn test_empty_value_handling<S: Store>(store: &S) {
+pub async fn test_empty_value_handling<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"empty_value", b"").await.unwrap();
     txn.set(b"normal_value", b"hello").await.unwrap();
@@ -330,7 +366,10 @@ pub async fn test_empty_value_handling<S: Store>(store: &S) {
 }
 
 /// Test iterator with empty values.
-pub async fn test_iterator_empty_values<S: Store>(store: &S) {
+pub async fn test_iterator_empty_values<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"k1", b"v1").await.unwrap();
     txn.set(b"k2", b"").await.unwrap(); // Empty value
@@ -358,7 +397,10 @@ pub async fn test_iterator_empty_values<S: Store>(store: &S) {
 }
 
 /// A range whose start sits above its end yields nothing rather than panicking.
-pub async fn test_iterator_inverted_bounds_yield_empty<S: Store>(store: &S) {
+pub async fn test_iterator_inverted_bounds_yield_empty<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"a", b"1").await.unwrap();
     txn.set(b"m", b"2").await.unwrap();
@@ -376,7 +418,10 @@ pub async fn test_iterator_inverted_bounds_yield_empty<S: Store>(store: &S) {
 
 /// The same, in reverse: reverse scans take a different code path in every
 /// chunked backend.
-pub async fn test_iterator_inverted_bounds_yield_empty_reverse<S: Store>(store: &S) {
+pub async fn test_iterator_inverted_bounds_yield_empty_reverse<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"a", b"1").await.unwrap();
     txn.set(b"z", b"2").await.unwrap();
@@ -393,7 +438,10 @@ pub async fn test_iterator_inverted_bounds_yield_empty_reverse<S: Store>(store: 
 }
 
 /// A start key past the end of the requested prefix cannot match anything.
-pub async fn test_iterator_start_beyond_prefix_yields_empty<S: Store>(store: &S) {
+pub async fn test_iterator_start_beyond_prefix_yields_empty<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"foo1", b"1").await.unwrap();
     txn.set(b"foo2", b"2").await.unwrap();
@@ -410,7 +458,10 @@ pub async fn test_iterator_start_beyond_prefix_yields_empty<S: Store>(store: &S)
 
 /// Uncommitted writes go through a second, separately-bounded range in every
 /// backend; an inverted range must not panic there either.
-pub async fn test_iterator_inverted_bounds_with_pending_writes<S: Store>(store: &S) {
+pub async fn test_iterator_inverted_bounds_with_pending_writes<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"a", b"1").await.unwrap();
     txn.set(b"z", b"2").await.unwrap();

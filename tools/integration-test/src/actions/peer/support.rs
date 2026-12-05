@@ -21,15 +21,10 @@ where
 }
 
 /// Every P2P address of the nodes `targets` names, in order.
-pub fn addresses_of(state: &State, targets: &[&str]) -> Result<Vec<String>, Failure> {
+pub fn addresses_of(state: &State, targets: &[&str]) -> crate::Result<Vec<String>> {
     let mut addresses = Vec::new();
     for target in targets {
-        addresses.extend(
-            state
-                .node(target)?
-                .peer_info()
-                .map_err(Failure::operation)?,
-        );
+        addresses.extend(state.node(target)?.peer_info()?);
     }
     Ok(addresses)
 }

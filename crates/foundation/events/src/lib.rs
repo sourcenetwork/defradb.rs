@@ -52,4 +52,8 @@ pub use event::{
 pub use noop_bus::NoOpBus;
 #[cfg(feature = "channel")]
 pub use subscription::SubscriptionReceiver;
+pub use subscription::TryRecvError as Error;
 pub use subscription::{Subscription, TryRecvError};
+
+/// A result from an event subscription.
+pub type Result<Value> = std::result::Result<Value, Error>;

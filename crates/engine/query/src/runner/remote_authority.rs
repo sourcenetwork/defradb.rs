@@ -121,7 +121,7 @@ async fn derived_relationships(
     }
     crate::derived_relationships::derived_relationships(
         collection,
-        |binding| {
+        |binding: &schema::PolicyBinding<'_>| {
             input
                 .get(&binding.id_field.name)
                 .or_else(|| {
@@ -132,7 +132,7 @@ async fn derived_relationships(
                 .and_then(|value| value.as_str())
                 .map(str::to_owned)
         },
-        |binding| {
+        |binding: &schema::PolicyBinding<'_>| {
             targets
                 .get(&binding.id_field.name)
                 .cloned()

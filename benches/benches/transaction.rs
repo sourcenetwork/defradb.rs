@@ -15,7 +15,10 @@ mod common;
 /// transaction wrapper on the memory budget a server, an embedded target, and
 /// an in-memory database run under. There is one backend, so what varies is
 /// the profile it was opened with, not the engine underneath.
-struct BenchStore<S: Store> {
+struct BenchStore<S>
+where
+    S: Store,
+{
     store: Arc<S>,
     tree_key: Vec<u8>,
     pending_key: Vec<u8>,
@@ -27,7 +30,10 @@ struct BenchStore<S: Store> {
     set_counter: AtomicUsize,
 }
 
-impl<S: Store> BenchStore<S> {
+impl<S> BenchStore<S>
+where
+    S: Store,
+{
     fn new(store: Arc<S>) -> Self {
         let tree_key = b"tree:hot".to_vec();
         let pending_key = b"pending:hot".to_vec();
@@ -107,7 +113,10 @@ impl<S: Store> BenchStore<S> {
 }
 
 /// Run the full workload against one backend, grouped as `storage/<backend>`.
-fn bench_backend<S: Store>(c: &mut Criterion, backend: &str, fixture: &BenchStore<S>) {
+fn bench_backend<S>(c: &mut Criterion, backend: &str, fixture: &BenchStore<S>)
+where
+    S: Store,
+{
     let mut group = c.benchmark_group(format!("storage/{backend}"));
 
     group.bench_function(BenchmarkId::from_parameter("get_from_tree"), |b| {

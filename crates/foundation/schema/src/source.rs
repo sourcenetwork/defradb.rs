@@ -98,8 +98,8 @@ impl QuerySource {
 }
 
 /// Serialize a query using Go's `request.Select` JSON field order and defaults.
-pub fn query_select_json_bytes(query: &serde_json::Value) -> serde_json::Result<Vec<u8>> {
-    serde_json::to_vec(&GoSelect(query))
+pub fn query_select_json_bytes(query: &serde_json::Value) -> crate::Result<Vec<u8>> {
+    serde_json::to_vec(&GoSelect(query)).map_err(crate::SchemaError::JsonValue)
 }
 
 fn deserialize_query_select<'de, D>(deserializer: D) -> Result<serde_json::Value, D::Error>

@@ -30,7 +30,10 @@ const BLOCK_NOT_FOUND: &str =
 /// Given a CID, this fetcher walks backwards through the merkle DAG,
 /// collects all blocks from the target CID to genesis, then replays
 /// the CRDT deltas in forward order to reconstruct the document state.
-pub struct VersionedFetcher<S: Store> {
+pub struct VersionedFetcher<S>
+where
+    S: Store,
+{
     /// The transaction it reads, when it has one; a fetcher without one only
     /// decrypts through a transaction it is given.
     txn: Option<LentTxn<S>>,
@@ -39,7 +42,10 @@ pub struct VersionedFetcher<S: Store> {
     prepared_inputs: Option<query::prepared::PreparedInputMemo>,
 }
 
-impl<S: Store> VersionedFetcher<S> {
+impl<S> VersionedFetcher<S>
+where
+    S: Store,
+{
     /// Create a new versioned fetcher with a shared transaction
     pub fn new(txn: LentTxn<S>) -> Self {
         Self {
@@ -93,6 +99,18 @@ impl<S: Store> VersionedFetcher<S> {
         docs.into_iter().next().ok_or_else(|| {
             Error::Serialization("cid either does not exist or belong to document".to_string())
         })
+    }
+
+    /// Whether `cid_str` names a collection block, a state of a branchable
+    /// collection's own history, rather than a document's block. An absent
+    /// block is not a collection block: a read at it fails.
+    pub async fn is_collection_cid(&self, cid_str: &str) -> Result<bool> {
+        let txn = self.txn.as_deref().ok_or(Error::TxnNotActive)?;
+        let cid = Self::parse_cid(cid_str)?;
+        Ok(self
+            .find_block(txn, &cid)
+            .await?
+            .is_some_and(|block| matches!(block.delta, CrdtDelta::Collection(_))))
     }
 
     /// Reconstruct documents at the specified CID.
@@ -421,8 +439,7 @@ impl<S: Store> VersionedFetcher<S> {
                 let prefix_len = prefix.len();
                 let mut iter = datastore
                     .iterator(IterOptions::new().with_prefix(prefix))
-                    .await
-                    .map_err(Error::Storage)?;
+                    .await?;
                 while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
                     if let Ok(doc_short_id) = decode_doc_short_id(&pair.key[prefix_len..]) {
                         short_ids.push(doc_short_id);
@@ -558,11 +575,7 @@ impl<S: Store> VersionedFetcher<S> {
     /// when the blockstore has none.
     async fn find_block(&self, txn: &DbTxn<S>, cid: &Cid) -> Result<Option<Block>> {
         let blockstore = txn.blockstore()?;
-        let Some(data) = blockstore
-            .get(&cid.to_bytes())
-            .await
-            .map_err(Error::Storage)?
-        else {
+        let Some(data) = blockstore.get(&cid.to_bytes()).await? else {
             return Ok(None);
         };
         Block::from_dag_cbor(&data)
@@ -578,7 +591,7 @@ impl<S: Store> VersionedFetcher<S> {
         let data = blockstore
             .get(&key)
             .await
-            .map_err(Error::Storage)?
+            .map_err(Error::from)?
             .ok_or_else(|| Error::Serialization(BLOCK_NOT_FOUND.to_string()))?;
 
         Block::from_dag_cbor(&data)
@@ -733,27 +746,20 @@ impl<S: Store> VersionedFetcher<S> {
         let encryption_key = encryption_cid.to_bytes();
         let encstore = txn.encstore()?;
         let blockstore = txn.blockstore()?;
-        let encryption_data = if let Some(data) = encstore
-            .get(&encryption_key)
-            .await
-            .map_err(Error::Storage)?
-        {
-            data
-        } else {
-            match blockstore
-                .get(&encryption_key)
-                .await
-                .map_err(Error::Storage)?
-            {
-                Some(data) => data,
-                None => {
-                    return Ok(Err(format!(
-                        "encryption block {} is unavailable",
-                        encryption_cid
-                    )))
+        let encryption_data =
+            if let Some(data) = encstore.get(&encryption_key).await.map_err(Error::from)? {
+                data
+            } else {
+                match blockstore.get(&encryption_key).await.map_err(Error::from)? {
+                    Some(data) => data,
+                    None => {
+                        return Ok(Err(format!(
+                            "encryption block {} is unavailable",
+                            encryption_cid
+                        )))
+                    }
                 }
-            }
-        };
+            };
         let encryption = Encryption::from_dag_cbor(&encryption_data)
             .map_err(|e| Error::Serialization(format!("failed to decode encryption block: {e}")))?;
         Ok(encryption

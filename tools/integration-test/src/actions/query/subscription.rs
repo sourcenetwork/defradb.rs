@@ -119,7 +119,7 @@ impl Op for SubscriptionRequest {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         match (&self.request, state.client_type()) {
             (Some(_), ClientType::Cli) => Err(Failure::unsupported(format!(
@@ -134,7 +134,7 @@ impl Op for SubscriptionRequest {
 }
 
 impl SubscriptionRequest {
-    fn open(&self, state: &State, query: &str, identity: Option<u64>) -> Result<Value, Failure> {
+    fn open(&self, state: &State, query: &str, identity: Option<u64>) -> crate::Result<Value> {
         validate_subscription(query, None).map_err(|e| Failure::operation(e.to_string()))?;
         let node = state.node_on(self.common.node())?;
         let events = node.subscribe(&[EventName::Update]).into_receiver();
@@ -163,12 +163,7 @@ impl SubscriptionRequest {
     /// Open the subscription as the HTTP API serves it: a GraphQL request
     /// answered with a server-sent event stream, whose `next` events a task
     /// on the network edge reads until the stream ends.
-    fn open_http(
-        &self,
-        state: &State,
-        query: &str,
-        identity: Option<u64>,
-    ) -> Result<Value, Failure> {
+    fn open_http(&self, state: &State, query: &str, identity: Option<u64>) -> crate::Result<Value> {
         let base = state.url_on(self.common.node())?;
         let url = format!("{base}/api/v0/graphql");
         let token = identity.map(|seed| {
@@ -275,7 +270,7 @@ impl SubscriptionRequest {
 
     /// The responses the subscription delivered: one per update to a document
     /// it selects, each the query scoped to that document's new head.
-    fn read(&self, state: &State) -> Result<Value, Failure> {
+    fn read(&self, state: &State) -> crate::Result<Value> {
         let open = state
             .subscriptions
             .take(&self.subscription)
@@ -298,7 +293,7 @@ impl SubscriptionRequest {
         state: &State,
         open: &OpenSubscription,
         events: &events::SubscriptionReceiver,
-    ) -> Result<Vec<Value>, Failure> {
+    ) -> crate::Result<Vec<Value>> {
         let node = state.node_on(&open.node)?;
         let doc_ids = subscription_doc_ids(&open.query, open.variables.as_ref(), None);
         let mut delivered = Vec::new();
@@ -354,7 +349,7 @@ fn read_http(
     state: &State,
     open: &OpenSubscription,
     responses: &async_channel::Receiver<Result<Value, String>>,
-) -> Result<Vec<Value>, Failure> {
+) -> crate::Result<Vec<Value>> {
     let mut delivered: Vec<Value> = open
         .first
         .iter()

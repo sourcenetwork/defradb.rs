@@ -6,9 +6,7 @@ use regolith::{Error, TransactionError, WouldBlock};
 /// awaits what the error carries (a read's `IoWait`, a stall's `StallWait`,
 /// a key lock's `LockWait`) and calls again; any other outcome is returned.
 /// The [`regolith::Error`] counterpart of `regolith::ready`.
-pub(crate) async fn settle<T>(
-    mut call: impl FnMut() -> regolith::Result<T>,
-) -> regolith::Result<T> {
+pub(crate) async fn settle<T>(mut call: impl SettleCallback<T>) -> regolith::Result<T> {
     loop {
         match call() {
             Err(Error::WouldBlock(would_block)) => wait_out(would_block).await?,
@@ -20,7 +18,7 @@ pub(crate) async fn settle<T>(
 /// [`settle`] for a call whose first run asked to wait on `would_block`.
 pub(crate) async fn settle_after<T>(
     would_block: WouldBlock,
-    call: impl FnMut() -> regolith::Result<T>,
+    call: impl SettleCallback<T>,
 ) -> regolith::Result<T> {
     wait_out(would_block).await?;
     settle(call).await
@@ -30,7 +28,7 @@ pub(crate) async fn settle_after<T>(
 /// `would_block`.
 pub(crate) async fn ready_after<T>(
     would_block: WouldBlock,
-    call: impl FnMut() -> Result<T, TransactionError>,
+    call: impl ReadyAfterCallback<T>,
 ) -> Result<T, TransactionError> {
     match wait_out(would_block).await {
         Ok(()) => regolith::ready(call).await,
@@ -78,3 +76,17 @@ macro_rules! readied {
 }
 
 pub(crate) use {readied, settled};
+
+pub(crate) trait SettleCallback<T>: FnMut() -> regolith::Result<T> {}
+
+impl<CallbackImplementation, T> SettleCallback<T> for CallbackImplementation where
+    CallbackImplementation: FnMut() -> regolith::Result<T> + ?Sized
+{
+}
+
+pub(crate) trait ReadyAfterCallback<T>: FnMut() -> Result<T, TransactionError> {}
+
+impl<CallbackImplementation, T> ReadyAfterCallback<T> for CallbackImplementation where
+    CallbackImplementation: FnMut() -> Result<T, TransactionError> + ?Sized
+{
+}

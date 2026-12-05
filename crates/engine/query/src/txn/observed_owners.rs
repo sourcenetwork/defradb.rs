@@ -74,7 +74,7 @@ impl ObservedOwners {
 
     /// Whether every answer kept is confirmed as exactly itself by
     /// `confirmations`, the provider's answers read again at commit.
-    pub fn confirm(&self, confirmations: &[OwnerAnswer]) -> Result<(), OwnerChanged> {
+    pub fn confirm(&self, confirmations: &[OwnerAnswer]) -> crate::Result<()> {
         let answers = self.answers.load_clone();
         let holds = |(request, answer): &OwnerAnswer| {
             confirmations
@@ -85,7 +85,7 @@ impl ObservedOwners {
         if answers.iter().all(holds) {
             Ok(())
         } else {
-            Err(OwnerChanged)
+            Err(OwnerChanged.into())
         }
     }
 }
@@ -105,7 +105,7 @@ mod tests {
 
     #[test]
     fn nothing_recorded_commits() {
-        assert_eq!(ObservedOwners::default().confirm(&[]), Ok(()));
+        assert!(ObservedOwners::default().confirm(&[]).is_ok());
     }
 
     #[test]
@@ -114,24 +114,27 @@ mod tests {
         observed.record(request("a"), answer("alice"));
         observed.record(request("b"), answer("null"));
         assert_eq!(observed.requests(), vec![request("a"), request("b")]);
-        assert_eq!(
-            observed.confirm(&[
+        assert!(observed
+            .confirm(&[
                 (request("a"), answer("alice")),
                 (request("b"), answer("null"))
-            ]),
-            Ok(())
-        );
-        assert_eq!(
-            observed.confirm(&[
-                (request("a"), answer("bob")),
-                (request("b"), answer("null"))
-            ]),
-            Err(OwnerChanged),
+            ])
+            .is_ok());
+        assert!(
+            matches!(
+                observed.confirm(&[
+                    (request("a"), answer("bob")),
+                    (request("b"), answer("null"))
+                ]),
+                Err(crate::QueryError::OwnerChanged(_))
+            ),
             "a changed answer conflicts"
         );
-        assert_eq!(
-            observed.confirm(&[(request("a"), answer("alice"))]),
-            Err(OwnerChanged),
+        assert!(
+            matches!(
+                observed.confirm(&[(request("a"), answer("alice"))]),
+                Err(crate::QueryError::OwnerChanged(_))
+            ),
             "an unconfirmed answer conflicts"
         );
     }
@@ -143,10 +146,10 @@ mod tests {
         observed.record(request("a"), answer("bob"));
         assert_eq!(observed.requests(), vec![request("a")]);
         for owner in ["alice", "bob"] {
-            assert_eq!(
+            assert!(matches!(
                 observed.confirm(&[(request("a"), answer(owner))]),
-                Err(OwnerChanged)
-            );
+                Err(crate::QueryError::OwnerChanged(_))
+            ));
         }
     }
 }

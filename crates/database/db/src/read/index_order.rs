@@ -76,7 +76,7 @@ pub(crate) async fn resolve_in_order<F, Fut, E>(
     mut lookup: F,
 ) -> Result<Vec<(String, u64)>, E>
 where
-    F: FnMut(u64) -> Fut,
+    F: ResolveInOrderCallback<Fut, E>,
     Fut: Future<Output = Result<Option<String>, E>>,
 {
     let wanted = bound.unwrap_or(usize::MAX);
@@ -90,6 +90,19 @@ where
         }
     }
     Ok(pairs)
+}
+
+pub(crate) trait ResolveInOrderCallback<Fut, E>: FnMut(u64) -> Fut
+where
+    Fut: Future<Output = Result<Option<String>, E>>,
+{
+}
+
+impl<CallbackImplementation, Fut, E> ResolveInOrderCallback<Fut, E> for CallbackImplementation
+where
+    Fut: Future<Output = Result<Option<String>, E>>,
+    CallbackImplementation: FnMut(u64) -> Fut + ?Sized,
+{
 }
 
 #[cfg(test)]

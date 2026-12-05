@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use storage::corekv::{RetryAttemptError, RetryAttemptValue, Store};
+use storage::corekv::Store;
 
 use super::{Kind, Page, Planned, Target, Worked};
 use crate::database::DB;
@@ -33,18 +33,13 @@ where
         move |txn| {
             let (kind, plan) = (Arc::clone(&kind), Arc::clone(&plan));
             Box::pin(async move {
-                let worked = kind
-                    .apply(txn, &plan)
+                kind.apply(txn, &plan)
                     .await
-                    .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
-                Ok(Box::new(worked) as RetryAttemptValue)
+                    .map_err(datastore::Error::Abort)
             })
         },
     )
     .await
     .map(Some)
-    .map_err(|error| match error.downcast_abort::<K::Error>() {
-        Ok(error) => error,
-        Err(error) => K::Error::from(error.into_storage()),
-    })
+    .map_err(|error| error.into_abort().unwrap_or_else(K::Error::from))
 }

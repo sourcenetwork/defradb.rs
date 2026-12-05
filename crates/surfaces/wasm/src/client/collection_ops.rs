@@ -14,7 +14,7 @@ impl DefraClient {
         patch: &str,
         migration: JsValue,
         txn_id: Option<String>,
-    ) -> std::result::Result<(), JsValue> {
+    ) -> Result<()> {
         let context = self.collection_context(txn_id.as_deref())?;
         let migration = if migration.is_null() || migration.is_undefined() {
             None
@@ -24,7 +24,7 @@ impl DefraClient {
         self.runner()?
             .patch_collection_as(&context, patch, migration)
             .await
-            .map_err(|error| WasmError::Schema(error.to_string()))?;
+            .map_err(collection_error)?;
         self.persist_collection_change(&context).await?;
         Ok(())
     }
@@ -35,64 +35,53 @@ impl DefraClient {
         &self,
         version_id: &str,
         txn_id: Option<String>,
-    ) -> std::result::Result<(), JsValue> {
+    ) -> Result<()> {
         let context = self.collection_context(txn_id.as_deref())?;
         self.runner()?
             .set_active_collection_version_as(&context, version_id)
             .await
-            .map_err(|error| WasmError::Schema(error.to_string()))?;
+            .map_err(collection_error)?;
         self.persist_collection_change(&context).await?;
         Ok(())
     }
 
     /// Associate a lens configuration with a pair of collection versions.
     #[wasm_bindgen(js_name = setMigration)]
-    pub async fn set_migration(
-        &self,
-        config: JsValue,
-        txn_id: Option<String>,
-    ) -> std::result::Result<String, JsValue> {
+    pub async fn set_migration(&self, config: JsValue, txn_id: Option<String>) -> Result<String> {
         let context = self.collection_context(txn_id.as_deref())?;
         let config = config_from_js::<serde_json::Value>(config)?;
         let lens_id = self
             .runner()?
             .set_migration_as(&context, &config.to_string())
             .await
-            .map_err(|error| WasmError::Schema(error.to_string()))?;
+            .map_err(collection_error)?;
         self.persist_collection_change(&context).await?;
         Ok(lens_id)
     }
 
     /// Store a lens and return its content ID.
     #[wasm_bindgen(js_name = addLens)]
-    pub async fn add_lens(
-        &self,
-        config: JsValue,
-        txn_id: Option<String>,
-    ) -> std::result::Result<String, JsValue> {
+    pub async fn add_lens(&self, config: JsValue, txn_id: Option<String>) -> Result<String> {
         let context = self.collection_context(txn_id.as_deref())?;
         let lens_id = self
             .runner()?
             .add_lens_as(&context, config_from_js::<lens::LensConfig>(config)?)
             .await
-            .map_err(|error| WasmError::Schema(error.to_string()))?;
+            .map_err(collection_error)?;
         self.persist_collection_change(&context).await?;
         Ok(lens_id)
     }
 
     /// List lenses by content ID.
     #[wasm_bindgen(js_name = listLenses)]
-    pub async fn list_lenses(
-        &self,
-        txn_id: Option<String>,
-    ) -> std::result::Result<JsValue, JsValue> {
+    pub async fn list_lenses(&self, txn_id: Option<String>) -> Result<JsValue> {
         let context = self.collection_context(txn_id.as_deref())?;
         let lenses = self
             .runner()?
             .list_lenses_as(&context)
             .await
-            .map_err(|error| WasmError::Schema(error.to_string()))?;
-        js_sys::JSON::parse(&lenses)
+            .map_err(collection_error)?;
+        js_sys::JSON::parse(&lenses).map_err(WasmError::JsException)
     }
 }
 
@@ -112,4 +101,8 @@ impl DefraClient {
         }
         Ok(())
     }
+}
+
+fn collection_error(source: query::QueryError) -> WasmError {
+    WasmError::CollectionOperation(Box::new(source))
 }

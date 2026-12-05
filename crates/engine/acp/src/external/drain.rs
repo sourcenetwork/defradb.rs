@@ -26,12 +26,21 @@ use storage::corekv::Store;
 
 use super::settle::{object_of, Handled, ObjectKey, Step, Write};
 use super::ExternalDocumentAcp;
-use crate::error::Result;
-use crate::outbox::{InFlight, OwedChange, OwedJournal, OwedState, RequestOutcome};
+use crate::error::{Error, Result};
+use crate::outbox::{InFlight, OwedChange, OwedJournal, OwedState, RequestOutcome, Submission};
 
 /// The most changes one request carries. The provider may carry fewer:
 /// [`OwedJournal::prepare`] says how many fit.
 pub const MAX_CHANGES_PER_REQUEST: usize = 16;
+
+fn submission(error: Error) -> Submission {
+    match error {
+        Error::OwedSubmission(answer) => answer,
+        other => Submission::NotSent {
+            reason: other.to_string(),
+        },
+    }
+}
 
 impl<S> ExternalDocumentAcp<S>
 where
@@ -97,7 +106,9 @@ where
         }
         let prepared = match journal.prepare(&changes).await {
             Ok(prepared) => prepared,
-            Err(answer) => return Ok(vec![self.conclude(&changes[0], answer).await?]),
+            Err(error) => {
+                return Ok(vec![self.conclude(&changes[0], submission(error)).await?]);
+            }
         };
         changes.truncate(prepared.carries.clamp(1, changes.len()));
         let seqs: Vec<u64> = changes.iter().map(|change| change.seq).collect();
@@ -110,7 +121,8 @@ where
             Ok(tx) => tx,
             // Whether the worker kept it is not known here: the marks stay
             // and the next pass decides by the journal or the note.
-            Err(answer) => {
+            Err(error) => {
+                let answer = submission(error);
                 tracing::debug!(
                     target: "acp::audit",
                     seq = seqs[0],

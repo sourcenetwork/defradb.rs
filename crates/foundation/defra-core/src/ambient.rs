@@ -55,7 +55,10 @@ pub(crate) fn context() -> RequestContext {
 /// Runs `future` with `context` installed as the state above, the way a
 /// boundary of the old API installed it, so a test double that reads that
 /// state sees the request it serves.
-pub(crate) async fn mirror<F: Future>(context: RequestContext, future: F) -> F::Output {
+pub(crate) async fn mirror<F>(context: RequestContext, future: F) -> F::Output
+where
+    F: Future,
+{
     let identity = context.identity().map(str::to_owned);
     #[cfg(not(target_arch = "wasm32"))]
     let creator = context.creator().map(str::to_owned);
@@ -75,7 +78,10 @@ pub(crate) async fn mirror<F: Future>(context: RequestContext, future: F) -> F::
 /// The thread-local half of a mirrored context. Tasks interleave on one
 /// thread at every await, so it is installed for each poll and the previous
 /// state put back before another task runs.
-async fn install_per_poll<F: Future>(context: RequestContext, future: F) -> F::Output {
+async fn install_per_poll<F>(context: RequestContext, future: F) -> F::Output
+where
+    F: Future,
+{
     let mut future = std::pin::pin!(future);
     std::future::poll_fn(|cx| {
         let previous = swap(Installed::from(&context));

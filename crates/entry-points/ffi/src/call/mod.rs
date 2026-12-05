@@ -16,8 +16,6 @@
 //! twice, or never.
 
 mod reply;
-#[cfg(test)]
-mod tests;
 
 use std::future::Future;
 
@@ -46,7 +44,7 @@ fn unavailable(error: workers::Error) -> String {
 /// pool runs it on the caller's thread.
 pub(crate) fn on_node<M, Fut, T>(node_ptr: usize, make: M) -> Result<T, String>
 where
-    M: FnOnce() -> Fut + Send + 'static,
+    M: OnNodeCallback<Fut, T> + Send + 'static,
     Fut: Future<Output = Result<T, String>> + 'static,
     T: Send + 'static,
 {
@@ -61,7 +59,7 @@ where
 /// the transaction's own worker; on a node, on the node's worker pool.
 pub(crate) fn on_target<M, Fut, T>(target: &crate::target::Target, make: M) -> Result<T, String>
 where
-    M: FnOnce() -> Fut + Send + 'static,
+    M: OnNodeCallback<Fut, T> + Send + 'static,
     Fut: Future<Output = Result<T, String>> + 'static,
     T: Send + 'static,
 {
@@ -76,7 +74,7 @@ where
 /// thread until it completes.
 pub(crate) fn run<M, Fut, T>(pool: Option<&Pool>, target: Target, make: M) -> Result<T, String>
 where
-    M: FnOnce() -> Fut + Send + 'static,
+    M: OnNodeCallback<Fut, T> + Send + 'static,
     Fut: Future<Output = Result<T, String>> + 'static,
     T: Send + 'static,
 {
@@ -115,3 +113,21 @@ where
         tracing::warn!(%error, "an asynchronous call was not admitted");
     }
 }
+
+pub(crate) trait OnNodeCallback<Fut, T>: FnOnce() -> Fut
+where
+    Fut: Future<Output = Result<T, String>> + 'static,
+    T: Send + 'static,
+{
+}
+
+impl<CallbackImplementation, Fut, T> OnNodeCallback<Fut, T> for CallbackImplementation
+where
+    Fut: Future<Output = Result<T, String>> + 'static,
+    T: Send + 'static,
+    CallbackImplementation: FnOnce() -> Fut + ?Sized,
+{
+}
+
+#[cfg(test)]
+mod tests;

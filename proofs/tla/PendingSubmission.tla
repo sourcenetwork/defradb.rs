@@ -1,4 +1,7 @@
 ---- MODULE PendingSubmission ----
+\* Error correspondence: ProviderError::Client retains ClientError. The
+\* client_error accessor gives resolve_pending the same retryable and RPC
+\* classifications modeled here; wrapping adds no attempt or state change.
 \* The story, in plain words.
 \*
 \* The vera.rs provider changes Vera's state by submitting a signed request.

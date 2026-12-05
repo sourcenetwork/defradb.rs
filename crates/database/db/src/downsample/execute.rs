@@ -17,7 +17,10 @@ use std::sync::Arc;
 use storage::corekv::{IterOptions, Store};
 use storage::keys::headstore::HeadstoreDocKey;
 
-impl<S: Store + 'static> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store + 'static,
+{
     pub(super) async fn latest_doc_priority(&self, doc_id: &str) -> Result<u64> {
         let txn = self.new_txn(true).await?;
         let systemstore = txn.systemstore()?;
@@ -31,8 +34,7 @@ impl<S: Store + 'static> crate::database::DB<S> {
             &headstore,
             IterOptions::new().with_prefix(HeadstoreDocKey::document_prefix(doc_ref.doc_short_id)),
         )
-        .await
-        .map_err(Error::Storage)?;
+        .await?;
 
         let mut max_priority = 0;
         while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
@@ -94,7 +96,7 @@ impl<S: Store + 'static> crate::database::DB<S> {
         let Some(doc_id) = datastore
             .get(&target_collection.series_key(series_doc_id))
             .await
-            .map_err(Error::Storage)?
+            .map_err(Error::from)?
         else {
             return Ok(None);
         };

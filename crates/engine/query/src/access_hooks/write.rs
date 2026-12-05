@@ -34,7 +34,7 @@ pub struct WriteRequest<'a> {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait WriteValidator: MaybeSendSync {
-    async fn validate_write(&self, request: &WriteRequest<'_>) -> Result<(), String>;
+    async fn validate_write(&self, request: &WriteRequest<'_>) -> crate::Result<()>;
 }
 
 /// Exact, serializable validator request carried across transaction retries.

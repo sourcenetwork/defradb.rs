@@ -2,7 +2,10 @@ use super::*;
 use rapidhash::HashMapExt;
 use storage::corekv::OnCommit;
 
-impl<S: Store> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store,
+{
     /// Create a collection within an existing transaction.
     ///
     /// This method validates the collection schema, assigns a unique short ID,
@@ -126,13 +129,12 @@ impl<S: Store> crate::database::DB<S> {
         if !schema.indexes.is_empty() {
             let seq_key = IndexIDSequenceKey::new(format!("{}", short_id));
             let key_bytes = seq_key.bytes();
-            let mut current: u32 =
-                match systemstore.get(&key_bytes).await.map_err(Error::Storage)? {
-                    Some(bytes) if bytes.len() == 4 => {
-                        u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
-                    }
-                    _ => 0,
-                };
+            let mut current: u32 = match systemstore.get(&key_bytes).await.map_err(Error::from)? {
+                Some(bytes) if bytes.len() == 4 => {
+                    u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+                }
+                _ => 0,
+            };
             for idx in &mut schema.indexes {
                 current += 1;
                 idx.id = current;
@@ -140,7 +142,7 @@ impl<S: Store> crate::database::DB<S> {
             systemstore
                 .set(&key_bytes, &current.to_be_bytes())
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
         }
 
         crate::collection::parts::prepare(self.store().as_ref(), &systemstore, &schema).await?;
@@ -156,7 +158,7 @@ impl<S: Store> crate::database::DB<S> {
         systemstore
             .set(&collection_key.bytes(), &data)
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
 
         // Store field and collection definition blocks in blockstore for Bitswap sync.
         // Go stores these blocks so peers can fetch them via Bitswap during collection version sync.
@@ -193,7 +195,7 @@ impl<S: Store> crate::database::DB<S> {
                     blockstore
                         .set(&block_with_cid.cid.to_bytes(), &block_with_cid.bytes)
                         .await
-                        .map_err(Error::Storage)?;
+                        .map_err(Error::from)?;
                     field_cids.push(block_with_cid.cid);
                 }
                 Err(e) => {
@@ -232,7 +234,7 @@ impl<S: Store> crate::database::DB<S> {
                 blockstore
                     .set(&block_with_cid.cid.to_bytes(), &block_with_cid.bytes)
                     .await
-                    .map_err(Error::Storage)?;
+                    .map_err(Error::from)?;
             }
             Err(e) => {
                 tracing::warn!(
@@ -248,19 +250,16 @@ impl<S: Store> crate::database::DB<S> {
         systemstore
             .set(&name_key.bytes(), version_id.as_bytes())
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
 
         // 3. Store version index at /collection/version/{collection_id}/{version_id}
         let version_index_key = CollectionVersionKey::new(collection_id.as_str(), version_id);
         systemstore
             .set(&version_index_key.bytes(), b"1")
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
 
-        txn.datastore()?
-            .project_document(&name, "")
-            .await
-            .map_err(Error::Storage)?;
+        crate::document_projection::project_document(&(txn.datastore()?), &name, "").await?;
 
         // Publish the process-wide head only after this transaction commits.
         if let Ok(cid) = cid::Cid::try_from(version_id.as_str()) {
@@ -323,7 +322,7 @@ impl<S: Store> crate::database::DB<S> {
                 .systemstore()?
                 .get(&key.bytes())
                 .await
-                .map_err(Error::Storage)?
+                .map_err(Error::from)?
                 .is_none()
             {
                 return Err(Error::ViewTransformMissing(transform.clone()));
@@ -380,7 +379,7 @@ impl<S: Store> crate::database::DB<S> {
         creator: Option<identity::Did>,
     ) -> Result<Vec<CollectionVersion>> {
         schema::definition_validation::validate_new_collections_with_existing(&schemas, existing)
-            .map_err(Error::Other)?;
+            .map_err(Error::SchemaValidation)?;
         self.require_view_transforms(txn, &schemas).await?;
 
         // Track old collection_id -> new collection_id mappings.
@@ -458,7 +457,7 @@ impl<S: Store> crate::database::DB<S> {
                     systemstore
                         .set(&collection_key.bytes(), &data)
                         .await
-                        .map_err(Error::Storage)?;
+                        .map_err(Error::from)?;
                 }
             }
         }

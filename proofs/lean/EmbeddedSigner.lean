@@ -10,8 +10,8 @@ The story: an embedded caller calls the node, and may hand along a signing key
  broken key, someone else's key, or a DAC-bypassing call gets to sign. The
  transaction registry still uses the node principal; authorization by the
  selected actor is a separate check.
-Rust owner: `EmbeddedSigner::from_config` (key type, local key, key check) and
- `admitted_signer` (actor match, bypass) in
+Rust owner: `EmbeddedSigner::capture_config` (key type, local key, key check)
+ and `admitted_signer` (actor match, bypass) in
  `crates/entry-points/defra-node/src/embedded_signer.rs`. Two callers run it:
  `RequestPath::execute` in `crates/entry-points/defra-node/src/request_path.rs`,
  for requests (including `Node::execute_request` in
@@ -24,6 +24,8 @@ Rust owner: `EmbeddedSigner::from_config` (key type, local key, key check) and
  runs before it writes. `outcome` is what both decide.
  That every entry point calls one of them is the TLA+ model's
  (`proofs/tla/EmbeddedSigner.tla`); this file proves what the check decides.
+ The public `EmbeddedSigner::from_config` wraps the same validation result in
+ the node's owned error.
 -/
 -- Everything below lives in its own namespace.
 namespace EmbeddedSigner

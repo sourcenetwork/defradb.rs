@@ -21,7 +21,11 @@ use super::super::plan::{self, ScanSource};
 use super::super::plan_drive;
 use super::super::{DocFetcher, QueryRunner};
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     /// Execute a simple query without nested selections.
     ///
     /// This is the optimized path that supports aggregations and grouping.

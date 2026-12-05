@@ -24,6 +24,10 @@ pub struct Embedded {
     _directory: tempfile::TempDir,
 }
 
+pub trait WrapRpcTransport: FnOnce(Arc<dyn RpcTransport>) -> Arc<dyn RpcTransport> {}
+
+impl<F> WrapRpcTransport for F where F: FnOnce(Arc<dyn RpcTransport>) -> Arc<dyn RpcTransport> {}
+
 impl Embedded {
     /// Starts the node, on a new port and directory each try: the RPC port
     /// is picked before the node binds it, and another process may take it
@@ -39,7 +43,7 @@ impl Embedded {
         panic!("embedded Vera node: {last:?}");
     }
 
-    async fn start_once() -> Result<Self, vera_embedded::HostError> {
+    async fn start_once() -> vera_embedded::Result<Self> {
         let directory = tempfile::tempdir().expect("directory");
         // A port that was free a moment ago; the node binds it next.
         let rpc = std::net::TcpListener::bind("127.0.0.1:0")
@@ -105,7 +109,7 @@ impl Embedded {
         &self,
         worker: NativeWorker,
         tuning: &AcpTuning,
-        between: impl FnOnce(Arc<dyn RpcTransport>) -> Arc<dyn RpcTransport>,
+        between: impl WrapRpcTransport,
     ) -> Result<VeraRsProvider, ProviderError> {
         let transport = Arc::new(self.node.transport(tuning.request_timeout));
         let acp: Arc<dyn AcpTransport> = transport.clone();

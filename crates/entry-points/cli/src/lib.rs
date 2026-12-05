@@ -7,6 +7,7 @@ pub mod cli;
 pub mod commands;
 pub mod config;
 pub mod error;
+pub use error::{Error, Result};
 pub mod logging;
 #[cfg(test)]
 #[path = "nac_adapter_tests.rs"]

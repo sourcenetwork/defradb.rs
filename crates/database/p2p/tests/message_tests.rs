@@ -6,17 +6,26 @@ use p2p::message::{
 };
 use p2p::protocol::MESSAGE_VERSION;
 
-fn encode_with_ciborium<T: serde::Serialize>(value: &T) -> Vec<u8> {
+fn encode_with_ciborium<T>(value: &T) -> Vec<u8>
+where
+    T: serde::Serialize,
+{
     let mut bytes = Vec::new();
     ciborium::into_writer(value, &mut bytes).expect("failed to encode with ciborium");
     bytes
 }
 
-fn encode_with_postcard<T: serde::Serialize>(value: &T) -> Vec<u8> {
+fn encode_with_postcard<T>(value: &T) -> Vec<u8>
+where
+    T: serde::Serialize,
+{
     postcard::to_allocvec(value).expect("failed to encode with postcard")
 }
 
-fn decode_with_ciborium<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> T {
+fn decode_with_ciborium<T>(bytes: &[u8]) -> T
+where
+    T: serde::de::DeserializeOwned,
+{
     ciborium::from_reader(bytes).expect("failed to decode with ciborium")
 }
 
