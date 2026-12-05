@@ -31,9 +31,9 @@ pub async fn add<R, F>(
     collection: &str,
     docs: &[Value],
     options: &AddOptions,
-) -> Result<Vec<String>>
+) -> crate::Result<Vec<String>>
 where
-    R: FnOnce(QueryRequest) -> F,
+    R: AddCallback<F>,
     F: Future<Output = QueryResponse>,
 {
     // An empty list stays on the text path, which checks the collection exists.
@@ -42,11 +42,14 @@ where
         && docs.iter().all(|doc| doc.get("_docID").is_none());
     if typed {
         let request = QueryRequest::parsed(save_many::operation(collection, docs, options)?);
-        return response::saved_doc_ids(run(signed(request, options)).await, docs.len());
+        return Ok(response::saved_doc_ids(
+            run(signed(request, options)).await,
+            docs.len(),
+        )?);
     }
     let mutation = request::add(collection, docs, options)?;
     let request = signed(QueryRequest::new(mutation), options);
-    response::doc_ids(run(request).await, "add", collection)
+    Ok(response::doc_ids(run(request).await, "add", collection)?)
 }
 
 /// `request` carrying the write's own signing choice, which the edge keeps
@@ -59,13 +62,18 @@ fn signed(mut request: QueryRequest, options: &AddOptions) -> QueryRequest {
 }
 
 /// Set the fields `patch` names on document `doc_id`.
-pub async fn update<R, F>(run: R, collection: &str, doc_id: &str, patch: &Value) -> Result<()>
+pub async fn update<R, F>(
+    run: R,
+    collection: &str,
+    doc_id: &str,
+    patch: &Value,
+) -> crate::Result<()>
 where
-    R: FnOnce(String) -> F,
+    R: UpdateCallback<F>,
     F: Future<Output = QueryResponse>,
 {
     let mutation = request::update(collection, doc_id, patch)?;
-    response::one(run(mutation).await, "update", collection)
+    Ok(response::one(run(mutation).await, "update", collection)?)
 }
 
 /// Go's `SaveDocument`: refuse document `doc_id` when it has been deleted,
@@ -78,25 +86,25 @@ pub async fn save<R, F>(
     doc_id: Option<&str>,
     doc: &Value,
     options: &AddOptions,
-) -> Result<String>
+) -> crate::Result<String>
 where
-    R: Fn(QueryRequest) -> F,
+    R: SaveCallback<F>,
     F: Future<Output = QueryResponse>,
 {
     let Some(doc_id) = doc_id else {
         let ids = add(run, collection, std::slice::from_ref(doc), options).await?;
-        return response::single(ids);
+        return Ok(response::single(ids)?);
     };
     let lookup = QueryRequest::new(request::lookup(collection, doc_id)?);
     if response::deleted(run(lookup).await, collection)? {
-        return Err(Error::Deleted(doc_id.to_owned()));
+        return Err(Error::Deleted(doc_id.to_owned()).into());
     }
     let mutation = request::save(collection, doc_id, doc, options)?;
-    response::single(response::doc_ids(
+    Ok(response::single(response::doc_ids(
         run(signed(QueryRequest::new(mutation), options)).await,
         "upsert",
         collection,
-    )?)
+    )?)?)
 }
 
 /// Save every document of `docs` as one request, so in one transaction: one
@@ -111,26 +119,29 @@ pub async fn save_many<R, F>(
     collection: &str,
     docs: &[Value],
     options: &AddOptions,
-) -> Result<Vec<String>>
+) -> crate::Result<Vec<String>>
 where
-    R: FnOnce(QueryRequest) -> F,
+    R: AddCallback<F>,
     F: Future<Output = QueryResponse>,
 {
     if docs.is_empty() {
         return Ok(Vec::new());
     }
     let request = QueryRequest::parsed(save_many::operation(collection, docs, options)?);
-    response::saved_doc_ids(run(signed(request, options)).await, docs.len())
+    Ok(response::saved_doc_ids(
+        run(signed(request, options)).await,
+        docs.len(),
+    )?)
 }
 
 /// Delete document `doc_id`.
-pub async fn delete<R, F>(run: R, collection: &str, doc_id: &str) -> Result<()>
+pub async fn delete<R, F>(run: R, collection: &str, doc_id: &str) -> crate::Result<()>
 where
-    R: FnOnce(String) -> F,
+    R: UpdateCallback<F>,
     F: Future<Output = QueryResponse>,
 {
     let mutation = request::delete(collection, doc_id)?;
-    response::one(run(mutation).await, "delete", collection)
+    Ok(response::one(run(mutation).await, "delete", collection)?)
 }
 
 /// Apply `updater`, a JSON object of fields, to every document `filter`
@@ -140,14 +151,14 @@ pub async fn update_with_filter<R, F>(
     collection: &str,
     filter: &Filter,
     updater: &str,
-) -> Result<DocumentsResult>
+) -> crate::Result<DocumentsResult>
 where
-    R: FnOnce(QueryRequest) -> F,
+    R: AddCallback<F>,
     F: Future<Output = QueryResponse>,
 {
     let mutation = request::update_with_filter(collection, filter, updater)?;
     let request = QueryRequest::new(mutation).with_filter_origin(FilterOrigin::CollectionApi);
-    response::doc_ids(run(request).await, "update", collection).map(Into::into)
+    Ok(response::doc_ids(run(request).await, "update", collection)?.into())
 }
 
 /// Delete every document `filter` matches.
@@ -155,14 +166,53 @@ pub async fn delete_with_filter<R, F>(
     run: R,
     collection: &str,
     filter: &Filter,
-) -> Result<DocumentsResult>
+) -> crate::Result<DocumentsResult>
 where
-    R: FnOnce(QueryRequest) -> F,
+    R: AddCallback<F>,
     F: Future<Output = QueryResponse>,
 {
     let mutation = request::delete_with_filter(collection, filter)?;
     let request = QueryRequest::new(mutation).with_filter_origin(FilterOrigin::CollectionApi);
-    response::doc_ids(run(request).await, "delete", collection).map(Into::into)
+    Ok(response::doc_ids(run(request).await, "delete", collection)?.into())
+}
+
+pub trait AddCallback<F>: FnOnce(QueryRequest) -> F
+where
+    F: Future<Output = QueryResponse>,
+{
+}
+
+impl<CallbackImplementation, F> AddCallback<F> for CallbackImplementation
+where
+    F: Future<Output = QueryResponse>,
+    CallbackImplementation: FnOnce(QueryRequest) -> F + ?Sized,
+{
+}
+
+pub trait UpdateCallback<F>: FnOnce(String) -> F
+where
+    F: Future<Output = QueryResponse>,
+{
+}
+
+impl<CallbackImplementation, F> UpdateCallback<F> for CallbackImplementation
+where
+    F: Future<Output = QueryResponse>,
+    CallbackImplementation: FnOnce(String) -> F + ?Sized,
+{
+}
+
+pub trait SaveCallback<F>: Fn(QueryRequest) -> F
+where
+    F: Future<Output = QueryResponse>,
+{
+}
+
+impl<CallbackImplementation, F> SaveCallback<F> for CallbackImplementation
+where
+    F: Future<Output = QueryResponse>,
+    CallbackImplementation: Fn(QueryRequest) -> F + ?Sized,
+{
 }
 
 #[cfg(test)]

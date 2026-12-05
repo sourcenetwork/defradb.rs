@@ -118,7 +118,10 @@ impl Tier {
     /// silently swapped for another: a caller asking for AVX-512 where there is
     /// none has a wrong assumption, not a slow path.
     #[inline]
-    pub fn dot<T: Element>(self, a: &[T], b: &[T]) -> Option<f64> {
+    pub fn dot<T>(self, a: &[T], b: &[T]) -> Option<f64>
+    where
+        T: Element,
+    {
         if !self.is_available() {
             return None;
         }
@@ -131,7 +134,10 @@ impl Tier {
     /// `None` when the running machine cannot execute the tier; see
     /// [`Tier::dot`].
     #[inline]
-    pub fn squared_euclidean<T: Element>(self, a: &[T], b: &[T]) -> Option<f64> {
+    pub fn squared_euclidean<T>(self, a: &[T], b: &[T]) -> Option<f64>
+    where
+        T: Element,
+    {
         if !self.is_available() {
             return None;
         }

@@ -17,7 +17,7 @@ pub async fn reclaim_every<S>(
     store: Arc<S>,
     period: Duration,
     limit: usize,
-) -> Result<Infallible, workers::Error>
+) -> crate::Result<Infallible>
 where
     S: Store + 'static,
 {

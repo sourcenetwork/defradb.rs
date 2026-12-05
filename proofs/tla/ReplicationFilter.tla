@@ -26,6 +26,8 @@
 \*   asked before phase 2 persists, a refusal is a terminal skip, and a
 \*   commit with parents that finds no heads follows a refusal),
 \*   batch.rs try_batch_merge (a skip is that event's outcome; the others go on).
+\* The public batch wraps both error levels. try_batch_merge_merge retains
+\* the unchanged batch body and this filter's application order.
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS

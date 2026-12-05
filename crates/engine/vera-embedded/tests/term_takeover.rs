@@ -26,8 +26,8 @@ use futures::future::BoxFuture;
 use regolith::sync::{ArrayQueue, Atom};
 use serde_json::Value;
 use vera::vera_rs::{
-    AcpTransport, ClientError, GenesisSource, HeaderStream, NativeWorker, RpcTransport,
-    TransportError, VeraRsProvider,
+    AcpTransport, GenesisSource, HeaderStream, NativeWorker, RpcTransport, TransportError,
+    VeraRsProvider,
 };
 use vera::{AcpTuning, VeraProvider};
 use vera_client::term::{approve_term, TermCertificate, TermChange};
@@ -72,12 +72,12 @@ impl Following {
 }
 
 impl RpcTransport for Following {
-    fn call<'a>(
-        &'a self,
-        method: &'a str,
+    fn call<'request>(
+        &'request self,
+        method: &'request str,
         params: Value,
         max_bytes: usize,
-    ) -> MaybeBoxFuture<'a, Result<Value, ClientError>> {
+    ) -> MaybeBoxFuture<'request, vera::Result<Value>> {
         let current = self.current.load_clone();
         Box::pin(async move { RpcTransport::call(&current, method, params, max_bytes).await })
     }
@@ -185,11 +185,15 @@ async fn run_until(node: &EmbeddedNode, reached: u64) {
     }
 }
 
+trait RetryAttempt<Fut>: FnMut() -> Fut {}
+
+impl<F, Fut> RetryAttempt<Fut> for F where F: FnMut() -> Fut {}
+
 /// Retries `attempt` while it fails, for at most `patience`.
 async fn eventually<T, E, F, Fut>(patience: Duration, mut attempt: F) -> T
 where
     E: std::fmt::Debug,
-    F: FnMut() -> Fut,
+    F: RetryAttempt<Fut>,
     Fut: std::future::Future<Output = Result<T, E>>,
 {
     let deadline = Instant::now() + patience;

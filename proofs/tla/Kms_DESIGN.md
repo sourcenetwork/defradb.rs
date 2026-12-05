@@ -9,7 +9,7 @@ this file records the equivalent up-front scoping before the spec.
 
 | Fact | Source | Model consequence |
 |---|---|---|
-| `DefraKms::get_keys` asks remote peers for missing encryption CIDs and includes the requesting DID plus a per-request X25519 ephemeral public key. | `crates/database/kms/src/defra_kms.rs`, `crates/database/kms/src/wire.rs` | `IssueRequest(n, K)` publishes a request whose requester identity is the authorization principal. |
+| `DefraKms::get_keys` asks remote peers for missing encryption CIDs and includes the requesting DID plus a per-request 1,216-byte X25519 and ML-KEM-768 public key. | `crates/database/kms/src/remote.rs` | `IssueRequest(n, K)` publishes a request whose requester identity is the authorization principal. |
 | `DefraKms::serve_request` only wraps blocks after `policy.check_release(actor, scope)` returns `Allow`. | `crates/database/kms/src/defra_kms.rs`, `crates/database/kms/src/policy.rs`, `crates/database/kms/src/nac_dac_policy.rs` | Green configs set `PolicyMode = "CurrentAuth"`; red configs show what breaks without it or with stale request-time auth. |
 | Replies carry ECIES-wrapped encryption-block bytes; unwrap requires both requester private keys and context for the responder and requested CID. | `crates/foundation/crypto/src/encryption/hybrid_ecies.rs` | Crypto is abstracted as `CryptoMode = "RecipientOnly"`: an envelope is usable only by its intended recipient. |
 | The pubsub transport publishes bare CBOR requests on `encryption/v1`; replies go to `encryption/<requester>/_response`. Requests on the previous `encryption` topic receive only a correlated refusal. | `crates/database/p2p/src/kms/pubsub_transport.rs`, `crates/database/p2p/src/topics.rs`, `crates/database/p2p/src/sync/coordinator/event_handler/pubsub_raw.rs` | The network is modeled as fair pubsub delivery. Any topic peer can receive ciphertext, but receipt is not possession. |
@@ -31,8 +31,9 @@ this file records the equivalent up-front scoping before the spec.
 | `decryptions` | Successful abstract decrypt events. |
 
 The model does not implement ECIES math. The crypto boundary is the assumption
-that `CryptoMode = "RecipientOnly"` matches ECIES: only the holder of the
-requester's private ephemeral can unwrap the reply. `CryptoMode =
+that `CryptoMode = "RecipientOnly"` matches ECIES: only the holder of both the
+requester's X25519 private key and ML-KEM-768 decapsulation key can unwrap the
+reply. `CryptoMode =
 "AnyoneCanDecrypt"` is a red misconfiguration that proves the assumption is
 load-bearing.
 

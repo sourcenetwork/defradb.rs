@@ -3,13 +3,15 @@ use zanzibar::PolicySpecification;
 
 use super::ParsedPolicy;
 
-pub fn parse_policy_yaml(yaml: &str) -> Result<ParsedPolicy, String> {
+pub fn parse_policy_yaml(yaml: &str) -> crate::Result<ParsedPolicy> {
     if yaml.len() > 64 * 1024 {
-        return Err("policy definition exceeds 64 KiB".into());
+        return Err(crate::Error::PolicyValidation(
+            "policy definition exceeds 64 KiB".into(),
+        ));
     }
     let value: serde_yaml::Value =
-        super::bounded_yaml::parse(yaml).map_err(|e| format!("invalid policy YAML: {e}"))?;
-    serde_yaml::from_value(value).map_err(|e| format!("invalid policy YAML: {e}"))
+        super::bounded_yaml::parse(yaml).map_err(crate::Error::PolicyYaml)?;
+    serde_yaml::from_value(value).map_err(crate::Error::PolicyYaml)
 }
 
 pub(super) fn deserialize_specification<'de, D>(
@@ -34,7 +36,11 @@ where
 /// `key "<name>" already set in map`. `serde_yaml` also detects
 /// duplicates but with a different error format, so we re-format
 /// the error to match Go.
-pub fn check_duplicate_yaml_keys(yaml_text: &str) -> Result<(), String> {
+pub fn check_duplicate_yaml_keys(yaml_text: &str) -> crate::Result<()> {
+    duplicate_yaml_keys(yaml_text).map_err(crate::Error::PolicyValidation)
+}
+
+fn duplicate_yaml_keys(yaml_text: &str) -> Result<(), String> {
     let result: Result<serde_yaml::Value, _> = super::bounded_yaml::parse(yaml_text);
     match result {
         Ok(_) => {
@@ -185,8 +191,13 @@ resources:
 
     #[test]
     fn test_parse_invalid_yaml() {
-        let result = parse_policy_yaml("{{invalid");
-        assert!(result.is_err());
+        let error = parse_policy_yaml("{{invalid")
+            .err()
+            .expect("invalid YAML must fail");
+        let cause = std::error::Error::source(&error)
+            .and_then(|source| source.downcast_ref::<serde_yaml::Error>())
+            .expect("policy YAML retains the parser error");
+        assert_eq!(error.to_string(), format!("invalid policy YAML: {cause}"));
     }
 
     #[test]
@@ -229,7 +240,10 @@ mod expansion_tests {
         let error = parse_policy_yaml(&yaml)
             .err()
             .expect("expanded policy must fail");
-        assert!(error.contains("expansion exceeds byte limit"), "{error}");
+        assert!(
+            error.to_string().contains("expansion exceeds byte limit"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -250,6 +264,9 @@ mod expansion_tests {
         let error = parse_policy_yaml(&yaml)
             .err()
             .expect("expanded collection must fail");
-        assert!(error.contains("expansion exceeds node limit"), "{error}");
+        assert!(
+            error.to_string().contains("expansion exceeds node limit"),
+            "{error}"
+        );
     }
 }

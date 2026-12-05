@@ -2,6 +2,8 @@
 \* Production construction and linked collection carriers must preserve driver control.
 \* Rust: crates/database/db/src/merge/replication.rs create_merge_handler_with_max_merge_depth.
 \* Rust: crates/database/db/src/merge/merge_handler/collection.rs process_collection_delta_body.
+\* Public merge and replay boundaries own DB errors. Their original bodies
+\* live in private _merge helpers; this protocol's actions and guards do not move.
 EXTENDS Naturals
 \* One guard returns at the turn boundary; the other propagates a linked history rejection.
 CONSTANT SingleTurn, Propagate, Immediate, Fallback

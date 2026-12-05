@@ -2,6 +2,13 @@ use crypto::se::Artifact;
 use crypto::se::SEARCH_TAG_SIZE;
 use db::merge::se::validate::*;
 
+fn validation_error(artifact: &Artifact) -> ValidationError {
+    match validate_artifact(artifact).unwrap_err() {
+        db::Error::SeArtifactValidation(error) => error,
+        error => panic!("expected a typed SE validation error, got {error:?}"),
+    }
+}
+
 fn valid_artifact() -> Artifact {
     Artifact::new("col_v1", "bae123", "age", vec![0u8; SEARCH_TAG_SIZE])
 }
@@ -15,7 +22,7 @@ fn test_valid_artifact() {
 fn test_invalid_tag_size_too_short() {
     let mut a = valid_artifact();
     a.search_tag = vec![0u8; 8];
-    let err = validate_artifact(&a).unwrap_err();
+    let err = validation_error(&a);
     assert!(matches!(err, ValidationError::InvalidTagSize { .. }));
 }
 
@@ -23,14 +30,14 @@ fn test_invalid_tag_size_too_short() {
 fn test_invalid_tag_size_too_long() {
     let mut a = valid_artifact();
     a.search_tag = vec![0u8; 32];
-    let err = validate_artifact(&a).unwrap_err();
+    let err = validation_error(&a);
     assert!(matches!(err, ValidationError::InvalidTagSize { .. }));
 }
 
 #[test]
 fn test_empty_collection_id() {
     let a = Artifact::new("", "doc1", "field", vec![0u8; SEARCH_TAG_SIZE]);
-    let err = validate_artifact(&a).unwrap_err();
+    let err = validation_error(&a);
     assert!(matches!(
         err,
         ValidationError::EmptyField {
@@ -42,7 +49,7 @@ fn test_empty_collection_id() {
 #[test]
 fn test_empty_doc_id() {
     let a = Artifact::new("col", "", "field", vec![0u8; SEARCH_TAG_SIZE]);
-    let err = validate_artifact(&a).unwrap_err();
+    let err = validation_error(&a);
     assert!(matches!(
         err,
         ValidationError::EmptyField { field: "doc_id" }
@@ -52,7 +59,7 @@ fn test_empty_doc_id() {
 #[test]
 fn test_empty_index_id() {
     let a = Artifact::new("col", "doc", "", vec![0u8; SEARCH_TAG_SIZE]);
-    let err = validate_artifact(&a).unwrap_err();
+    let err = validation_error(&a);
     assert!(matches!(
         err,
         ValidationError::EmptyField { field: "index_id" }
@@ -63,7 +70,7 @@ fn test_empty_index_id() {
 fn test_field_too_long() {
     let long_id = "x".repeat(MAX_FIELD_LEN + 1);
     let a = Artifact::new(&long_id, "doc", "field", vec![0u8; SEARCH_TAG_SIZE]);
-    let err = validate_artifact(&a).unwrap_err();
+    let err = validation_error(&a);
     assert!(matches!(err, ValidationError::FieldTooLong { .. }));
 }
 

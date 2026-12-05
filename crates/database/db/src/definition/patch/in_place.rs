@@ -1,6 +1,9 @@
 use super::*;
 
-impl<S: Store> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store,
+{
     /// Write a patch that keeps its collection's version: an `IsActive`-only
     /// change, a lens link (`PreviousVersion` only), or a
     /// metadata-only change. Returns `false` when the patch needs a new
@@ -66,23 +69,16 @@ impl<S: Store> crate::database::DB<S> {
                     e,
                 )
             })?;
-            systemstore
-                .set(&key.bytes(), &data)
-                .await
-                .map_err(Error::Storage)?;
+            systemstore.set(&key.bytes(), &data).await?;
             // The collection's name belongs to its active version: only this
             // version's own activation or deactivation moves it. An inactive
             // version that stays inactive leaves it with the active one.
             if new_schema.is_active {
                 systemstore
                     .set(&name_key.bytes(), old_version_id.as_bytes())
-                    .await
-                    .map_err(Error::Storage)?;
+                    .await?;
             } else if old_schema.is_active {
-                systemstore
-                    .delete(&name_key.bytes())
-                    .await
-                    .map_err(Error::Storage)?;
+                systemstore.delete(&name_key.bytes()).await?;
             }
         }
         let has_transform = |schema: &CollectionVersion| {

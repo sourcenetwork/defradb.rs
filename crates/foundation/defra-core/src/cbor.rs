@@ -20,7 +20,7 @@ pub enum Error {
 }
 
 /// Encode `value` to a CBOR byte vector.
-pub fn to_vec<T>(value: &T) -> Result<Vec<u8>, Error>
+pub fn to_vec<T>(value: &T) -> crate::Result<Vec<u8>>
 where
     T: Serialize + ?Sized,
 {
@@ -35,7 +35,7 @@ where
 /// without this check `b"hello from some other producer"` decodes as the text
 /// string `"ello fro"` and silently discards the remaining 21 bytes. These
 /// bytes arrive from peers, so trailing data is rejected rather than ignored.
-pub fn from_slice<T>(bytes: &[u8]) -> Result<T, Error>
+pub fn from_slice<T>(bytes: &[u8]) -> crate::Result<T>
 where
     T: DeserializeOwned,
 {
@@ -47,7 +47,8 @@ where
         return Err(Error::Deserialize(format!(
             "trailing data after CBOR item: consumed {consumed} of {} bytes",
             bytes.len()
-        )));
+        ))
+        .into());
     }
     Ok(value)
 }
@@ -95,6 +96,9 @@ mod tests {
     #[test]
     fn decode_failure_is_reported_as_deserialize() {
         let err = from_slice::<Frame>(&[0xff, 0xff, 0xff]).unwrap_err();
-        assert!(matches!(err, Error::Deserialize(_)), "got {err:?}");
+        assert!(
+            matches!(err, crate::Error::Cbor(Error::Deserialize(_))),
+            "got {err:?}"
+        );
     }
 }

@@ -132,7 +132,7 @@ fn no_policy_gates_nothing_and_another_policy_is_an_error() {
     let other = book_with_other_policy(&book);
     assert!(matches!(
         create_gate(&other, &doc, Some(&policy)),
-        Err(CreateGateError::WrongPolicy { .. })
+        Err(db::Error::CreateGate(CreateGateError::WrongPolicy { .. }))
     ));
 }
 

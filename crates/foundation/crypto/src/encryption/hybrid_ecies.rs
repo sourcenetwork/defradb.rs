@@ -10,7 +10,7 @@ use sha2::Sha256;
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
-use defra_core::Result;
+use crate::Result;
 
 use crate::encryption::aes::{decrypt_aes, encrypt_aes};
 use crate::error::crypto_error;
@@ -28,19 +28,24 @@ type RecordKeys = Zeroizing<[u8; AES_KEY_SIZE + HMAC_KEY_SIZE]>;
 pub struct RequestKey {
     x25519: StaticSecret,
     kem: DecapsulationKey,
+    public_key: [u8; PUBLIC_KEY_SIZE],
 }
 
 impl RequestKey {
     pub fn generate(x25519: StaticSecret) -> Self {
         let (kem, _) = MlKem768::generate_keypair();
-        Self { x25519, kem }
+        let mut public_key = [0; PUBLIC_KEY_SIZE];
+        public_key[..X25519_PUBLIC_KEY_SIZE].copy_from_slice(PublicKey::from(&x25519).as_bytes());
+        public_key[X25519_PUBLIC_KEY_SIZE..].copy_from_slice(&kem.encapsulation_key().to_bytes());
+        Self {
+            x25519,
+            kem,
+            public_key,
+        }
     }
 
     pub fn public_key(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(PUBLIC_KEY_SIZE);
-        bytes.extend_from_slice(PublicKey::from(&self.x25519).as_bytes());
-        bytes.extend_from_slice(&self.kem.encapsulation_key().to_bytes());
-        bytes
+        self.public_key.to_vec()
     }
 
     pub fn open(&self, envelope: &[u8], responder: &[u8], context: &[u8]) -> Result<Vec<u8>> {
@@ -51,7 +56,7 @@ impl RequestKey {
             &self.x25519,
             &x25519,
             &kem_secret,
-            &self.public_key(),
+            &self.public_key,
             responder,
             &kem_ciphertext,
             context,
@@ -236,6 +241,16 @@ mod tests {
         let original_x25519 = std::mem::replace(&mut requester.x25519, wrong_x25519);
         assert!(open(&requester, &envelope, b"context").is_err());
         requester.x25519 = original_x25519;
+        let truncated = &envelope[..ENVELOPE_OVERHEAD + HMAC_SIZE - 1];
+        assert!(open(&requester, truncated, b"context").is_err());
+        let other_responder = crate::generate_x25519().unwrap();
+        assert!(requester
+            .open(
+                &envelope,
+                PublicKey::from(&other_responder).as_bytes(),
+                b"context"
+            )
+            .is_err());
         envelope[1] ^= 1;
         assert!(open(&requester, &envelope, b"context").is_err());
         envelope[0] = 0;
@@ -248,7 +263,9 @@ mod tests {
         let requester = RequestKey::generate(crate::generate_x25519().unwrap());
         let responder = crate::generate_x25519().unwrap();
         let recipient = Recipient::parse(&requester.public_key()).unwrap();
-        let body = [0x5a; 99];
+        let body = defra_core::Encryption::new(vec![0x5a; 32])
+            .to_dag_cbor()
+            .unwrap();
         let iterations = 1_000;
 
         let seal_started = std::time::Instant::now();

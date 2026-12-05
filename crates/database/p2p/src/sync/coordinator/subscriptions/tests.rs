@@ -467,7 +467,7 @@ fn reconcilers_done(coordinator: &SyncCoordinator<TestBlockstore, RecordingTrans
 /// seconds.
 async fn wait_for<F>(mut done: F, expectation: &str)
 where
-    F: FnMut() -> bool,
+    F: WaitForCallback,
 {
     let mut delay = Duration::from_millis(1);
     crate::rt::time::timeout(Duration::from_secs(5), async {
@@ -930,4 +930,11 @@ async fn unsubscribe_collections_commits_one_durable_batch_before_live_cleanup()
         "failed live removal should converge in the background",
     )
     .await;
+}
+
+trait WaitForCallback: FnMut() -> bool {}
+
+impl<CallbackImplementation> WaitForCallback for CallbackImplementation where
+    CallbackImplementation: FnMut() -> bool + ?Sized
+{
 }

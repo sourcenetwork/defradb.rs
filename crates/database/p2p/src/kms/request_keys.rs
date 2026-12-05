@@ -11,10 +11,11 @@
 /// and data headers grow by as keys are added.
 pub(super) const REPLY_FIXED: usize = 160;
 
-/// Each key adds its 36-byte CID, a two-byte CID header, the 99-byte
-/// base record, the hybrid header, and a three-byte record header.
+/// Each key adds its 36-byte CID, a two-byte CID header, the 39-byte
+/// `Encryption` record, 60 bytes of AES-GCM and HMAC sealing, the hybrid
+/// envelope header, and a three-byte record header.
 pub(super) const REPLY_PER_KEY: usize =
-    36 + 2 + 99 + crypto::encryption::hybrid_ecies::ENVELOPE_OVERHEAD + 3;
+    36 + 2 + 39 + 60 + crypto::encryption::hybrid_ecies::ENVELOPE_OVERHEAD + 3;
 
 /// The most keys whose reply fits `limit` bytes.
 pub(super) fn keys_per_request(limit: usize) -> usize {

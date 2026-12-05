@@ -1,7 +1,7 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "kms, db, db-merge";
+pub(super) const CRATES: &str = "kms, db, db-merge, p2p, crypto";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {

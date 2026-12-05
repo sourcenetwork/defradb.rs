@@ -11,13 +11,17 @@
 
 use vera_modules::acp::delegated_operation::DelegatedOperation;
 
-use crate::{parse_policy_id, policy_cmd, CommandError, PolicyCommand};
+use crate::{policy_cmd, policy_id, CommandError, PolicyCommand};
 
 /// The digest a delegation bound to one request names `command` by: what its
 /// signer puts in the token's `request` claim.
-pub fn request_digest(command: &PolicyCommand<'_>) -> Result<[u8; 32], CommandError> {
-    let policy = parse_policy_id(command.policy_id)?;
-    let typed = policy_cmd::typed(command)?;
+pub fn request_digest(command: &PolicyCommand<'_>) -> crate::Result<[u8; 32]> {
+    Ok(command_digest(command)?)
+}
+
+pub(crate) fn command_digest(command: &PolicyCommand<'_>) -> Result<[u8; 32], CommandError> {
+    let policy = policy_id::parse(command.policy_id)?;
+    let typed = policy_cmd::build(command)?;
     DelegatedOperation::PolicyCommand(&hex::encode(policy.as_slice()), &typed)
         .digest()
         .map_err(|e| CommandError::Digest(e.to_string()))

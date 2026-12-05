@@ -41,6 +41,7 @@ mod indexes;
 mod lenses;
 mod lifecycle;
 pub(crate) mod owned;
+mod patches;
 mod purge;
 mod schemas;
 mod views;
@@ -98,7 +99,10 @@ pub enum TxnOwnership {
 /// workers of a [`workers::Pool`]: the one given at construction, else the
 /// database's, else the process's default pool. In a browser the page's
 /// one worker owns them all.
-pub struct DbTransactionRegistry<S: Store + 'static> {
+pub struct DbTransactionRegistry<S>
+where
+    S: Store + 'static,
+{
     db: Arc<DB<S>>,
     /// The workers' tables; an error when no pool could be had, which every
     /// request then reports.
@@ -107,7 +111,10 @@ pub struct DbTransactionRegistry<S: Store + 'static> {
     ownership: TxnOwnership,
 }
 
-impl<S: Store + 'static> DbTransactionRegistry<S> {
+impl<S> DbTransactionRegistry<S>
+where
+    S: Store + 'static,
+{
     /// A registry whose transactions live on the database's pool.
     ///
     /// Use `with_broadcaster` when running with the P2P stack so that
@@ -228,9 +235,7 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
     async fn in_txn<T, W>(&self, context: &RequestContext, txn_id: &str, work: W) -> Result<T>
     where
         T: MaybeSend + 'static,
-        W: for<'t> FnOnce(&'t mut OwnedTxn<S>) -> LocalBoxFuture<'t, Result<T>>
-            + MaybeSend
-            + 'static,
+        W: InTxnCallback<S, T> + MaybeSend + 'static,
     {
         self.in_txn_for(context, context, txn_id, work).await
     }
@@ -246,9 +251,7 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
     ) -> Result<T>
     where
         T: MaybeSend + 'static,
-        W: for<'t> FnOnce(&'t mut OwnedTxn<S>) -> LocalBoxFuture<'t, Result<T>>
-            + MaybeSend
-            + 'static,
+        W: InTxnCallback<S, T> + MaybeSend + 'static,
     {
         let not_found = || Error::TransactionNotFound(txn_id.to_string());
         let id = TxnId::parse(txn_id).ok_or_else(not_found)?;
@@ -257,7 +260,11 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
             .owners()
             .map_err(|error| Error::Other(error.to_string()))?
             .run(id, &self.caller(owner), move |owned| {
-                Box::pin(async move { scope.mirror(work(owned)).await })
+                Box::pin(async move {
+                    let result = scope.mirror(work(owned)).await;
+                    owned.after_request();
+                    result
+                })
             })
             .await;
         match ran {
@@ -272,20 +279,12 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
 /// operation: kept when it succeeded, rolled back when it failed, so a
 /// failure part way leaves none of its writes, catalog changes or commit
 /// callbacks in the caller's transaction.
-fn finish_statement<S, T>(txn: &mut crate::txn::DbTxn<S>, outcome: Result<T>) -> Result<T>
+fn finish_statement<S, T>(owned: &mut OwnedTxn<S>, outcome: Result<T>) -> Result<T>
 where
     S: Store,
 {
-    match outcome {
-        Ok(value) => {
-            txn.release_statement_savepoint()?;
-            Ok(value)
-        }
-        Err(error) => {
-            txn.rollback_statement_savepoint()?;
-            Err(error)
-        }
-    }
+    owned.end_operation_statement(outcome.is_ok())?;
+    outcome
 }
 
 /// Who began a transaction, and so may use it: the request's identity, or
@@ -293,19 +292,23 @@ where
 type Caller = Option<String>;
 
 /// A registry error, as the query layer reports it.
-fn unavailable(error: Unavailable, handle: &query::txn::TransactionHandle) -> TransactionError {
+fn unavailable(error: Unavailable, handle: &query::txn::TransactionHandle) -> query::QueryError {
     match error {
         Unavailable::NotFound => {
             TransactionError::not_found(format!("transaction '{handle}' not found"))
         }
         other => TransactionError::execution(other.to_string()),
     }
+    .into()
 }
 
 /// The pool a registry built without one runs on: the database's, else the
 /// process's default pool (a test, a one-shot tool).
-fn pool_of<S: Store>(db: &DB<S>) -> std::result::Result<workers::Pool, workers::Error> {
-    db.pool_or_default()
+fn pool_of<S>(db: &DB<S>) -> std::result::Result<workers::Pool, workers::Error>
+where
+    S: Store,
+{
+    db.resolve_pool()
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -334,4 +337,21 @@ where
     K: Clone + PartialEq + Send + Sync + 'static,
 {
     Ok(Owners::here(Arc::clone(fences)))
+}
+
+trait InTxnCallback<S, T>:
+    for<'input> FnOnce(&'input mut OwnedTxn<S>) -> LocalBoxFuture<'input, Result<T>>
+where
+    S: Store + 'static,
+    T: MaybeSend + 'static,
+{
+}
+
+impl<CallbackImplementation, S, T> InTxnCallback<S, T> for CallbackImplementation
+where
+    S: Store + 'static,
+    T: MaybeSend + 'static,
+    CallbackImplementation:
+        for<'input> FnOnce(&'input mut OwnedTxn<S>) -> LocalBoxFuture<'input, Result<T>> + ?Sized,
+{
 }

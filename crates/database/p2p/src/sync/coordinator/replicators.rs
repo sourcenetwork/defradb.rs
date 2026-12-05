@@ -8,7 +8,11 @@ use crate::error::Result;
 use crate::replicator::{ReplicationFilters, ReplicatorInfo};
 use crate::transport::{P2PTransport, PeerId};
 
-impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
+impl<B, T> SyncCoordinator<B, T>
+where
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     /// Set (add/update) a replicator for the specified collections.
     pub async fn create_replicator(
         &self,

@@ -61,7 +61,10 @@ const PENDING_CAP: usize = 32;
 /// arrive on the local `encryption/<self>/_response` sub-topic as
 /// `internalResponse` envelopes. Hybrid requests and legacy refusals share the
 /// caller's reply sub-topic.
-pub struct PubsubKeyTransport<T: P2PTransport> {
+pub struct PubsubKeyTransport<T>
+where
+    T: P2PTransport,
+{
     transport: T,
     identity_resolver: Arc<dyn PeerIdentityResolver>,
     handler: AtomOption<Arc<dyn IncomingHandler>>,
@@ -83,65 +86,26 @@ pub struct PubsubKeyTransport<T: P2PTransport> {
     self_ref: regolith::sync::OnceCell<Weak<Self>>,
     /// The network runtime buffered requests are replayed on.
     edge: Edge,
-    /// Woken when a peer subscribes to the encryption topic
+    /// Woken when a peer subscribes to the `encryption/v1` topic
     /// ([`peer_subscribed`](Self::peer_subscribed)).
     subscribed: regolith::sync::Notify,
 }
 
-impl<T: P2PTransport> PubsubKeyTransport<T> {
-    /// Subscribe to both request topics and the local reply topic. Hybrid
-    /// requests that arrive before handler installation are replayed on `edge`.
+impl<T> PubsubKeyTransport<T>
+where
+    T: P2PTransport,
+{
+    /// Subscribe to both request topics and the local reply topic, and register
+    /// them for raw routing. Requests that arrive before a handler is installed
+    /// are replayed on `edge`.
     pub async fn new(
         transport: T,
         identity_resolver: Arc<dyn PeerIdentityResolver>,
         edge: Edge,
-    ) -> KmsResult<Arc<Self>> {
-        let local_peer_id = transport.local_peer_id().to_string();
-        // The transport's own peer id string: a pinc id is lowercase hex, and
-        // requesters address the reply topic with the same spelling.
-        let self_response_topic = format!("{ENCRYPTION_TOPIC}/{local_peer_id}/_response");
-
-        transport
-            .subscribe(DefraTopic::Encryption)
+    ) -> crate::Result<Arc<Self>> {
+        Self::new_port(transport, identity_resolver, edge)
             .await
-            .map_err(|e| kms::Error::Internal(format!("subscribe encryption topic: {e}")))?;
-        transport
-            .register_pubsub_rpc_topic(ENCRYPTION_TOPIC.to_string())
-            .await
-            .map_err(|e| kms::Error::Internal(format!("register raw routing: {e}")))?;
-        transport
-            .subscribe_raw(HYBRID_ENCRYPTION_TOPIC.to_string())
-            .await
-            .map_err(|e| kms::Error::Internal(format!("subscribe hybrid encryption: {e}")))?;
-        transport
-            .register_pubsub_rpc_topic(HYBRID_ENCRYPTION_TOPIC.to_string())
-            .await
-            .map_err(|e| {
-                kms::Error::Internal(format!("register hybrid encryption routing: {e}"))
-            })?;
-        transport
-            .subscribe_raw(self_response_topic.clone())
-            .await
-            .map_err(|e| kms::Error::Internal(format!("subscribe encryption _response: {e}")))?;
-        transport
-            .register_pubsub_rpc_topic(self_response_topic.clone())
-            .await
-            .map_err(|e| kms::Error::Internal(format!("register _response routing: {e}")))?;
-
-        let transport = Arc::new(Self {
-            transport,
-            identity_resolver,
-            handler: AtomOption::none(),
-            correlator: Correlator::new(),
-            local_peer_id,
-            self_response_topic,
-            pending_requests: HopscotchMap::with_hasher(rapidhash::fast::RandomState::default()),
-            self_ref: regolith::sync::OnceCell::new(),
-            edge,
-            subscribed: regolith::sync::Notify::new(),
-        });
-        let _ = transport.self_ref.set(Arc::downgrade(&transport));
-        Ok(transport)
+            .map_err(crate::Error::Kms)
     }
 
     /// Called by the sync coordinator when a peer subscribes to `topic`: a
@@ -158,8 +122,8 @@ impl<T: P2PTransport> PubsubKeyTransport<T> {
         &self.self_response_topic
     }
 
-    /// Called by the sync coordinator when a `GossipRawMessage` arrives on
-    /// the encryption topic or its `_response` sub-topic.
+    /// Called by the sync coordinator when a `GossipRawMessage` arrives on a
+    /// request topic or the local `_response` sub-topic.
     ///
     /// - `encryption/v1`: serve a hybrid request on the caller's reply topic.
     /// - `encryption`: refuse a legacy request on the caller's reply topic.
@@ -195,7 +159,7 @@ impl<T: P2PTransport> PubsubKeyTransport<T> {
             return;
         }
 
-        // Request path: bare-CBOR FetchEncryptionKeyRequest on the base topic.
+        // Request path: bare-CBOR FetchEncryptionKeyRequest on `encryption/v1`.
         if topic == HYBRID_ENCRYPTION_TOPIC {
             self.handle_request(from_peer, payload).await;
             return;
@@ -221,7 +185,7 @@ impl<T: P2PTransport> PubsubKeyTransport<T> {
         debug!(topic = %topic, "KMS dispatch: unexpected topic; dropping");
     }
 
-    /// Handle an inbound request on the base topic: decode, dispatch to the
+    /// Handle an inbound request on `encryption/v1`: decode, dispatch to the
     /// installed handler, then publish the reply on the caller's `_response`
     /// sub-topic wrapped in an `internalResponse` envelope (Go parity).
     async fn handle_request(&self, from: String, payload: Vec<u8>) {
@@ -334,7 +298,7 @@ impl<T: P2PTransport> PubsubKeyTransport<T> {
     }
 
     /// Block (bounded) until at least one peer is known to be subscribed to
-    /// the encryption topic, so the subsequent `flood_publish` has a target.
+    /// `encryption/v1`, so the subsequent `flood_publish` has a target.
     ///
     /// Returns as soon as a subscriber appears, or after
     /// [`SUBSCRIBER_WAIT_TIMEOUT`]. Timing out is not fatal: the caller still
@@ -359,7 +323,7 @@ impl<T: P2PTransport> PubsubKeyTransport<T> {
             }
             if !Self::next_chance(subscribed, deadline.as_mut()).await {
                 warn!(
-                    "no encryption-topic subscriber appeared within {:?}; publishing anyway",
+                    "no encryption/v1 subscriber appeared within {:?}; publishing anyway",
                     SUBSCRIBER_WAIT_TIMEOUT
                 );
                 return;
@@ -367,7 +331,7 @@ impl<T: P2PTransport> PubsubKeyTransport<T> {
         }
     }
 
-    /// Waits for a peer to subscribe to the encryption topic, or for the next
+    /// Waits for a peer to subscribe to `encryption/v1`, or for the next
     /// subscriber recheck, whichever comes first: `false` once `deadline`
     /// passes before either.
     async fn next_chance<D>(subscribed: regolith::sync::Notified<'_>, deadline: Pin<&mut D>) -> bool
@@ -397,11 +361,67 @@ impl<T: P2PTransport> PubsubKeyTransport<T> {
             .map(drop)
             .map_err(|e| kms::Error::Internal(format!("publish KMS message: {e}")))
     }
+
+    pub(crate) async fn new_port(
+        transport: T,
+        identity_resolver: Arc<dyn PeerIdentityResolver>,
+        edge: Edge,
+    ) -> KmsResult<Arc<Self>> {
+        let local_peer_id = transport.local_peer_id().to_string();
+        // The transport's own peer id string: a pinc id is lowercase hex, and
+        // requesters address the reply topic with the same spelling.
+        let self_response_topic = format!("{ENCRYPTION_TOPIC}/{local_peer_id}/_response");
+
+        transport
+            .subscribe(DefraTopic::Encryption)
+            .await
+            .map_err(|e| kms::Error::Internal(format!("subscribe encryption topic: {e}")))?;
+        transport
+            .register_pubsub_rpc_topic(ENCRYPTION_TOPIC.to_string())
+            .await
+            .map_err(|e| kms::Error::Internal(format!("register raw routing: {e}")))?;
+        transport
+            .subscribe_raw(HYBRID_ENCRYPTION_TOPIC.to_string())
+            .await
+            .map_err(|e| kms::Error::Internal(format!("subscribe hybrid encryption: {e}")))?;
+        transport
+            .register_pubsub_rpc_topic(HYBRID_ENCRYPTION_TOPIC.to_string())
+            .await
+            .map_err(|e| {
+                kms::Error::Internal(format!("register hybrid encryption routing: {e}"))
+            })?;
+        transport
+            .subscribe_raw(self_response_topic.clone())
+            .await
+            .map_err(|e| kms::Error::Internal(format!("subscribe encryption _response: {e}")))?;
+        transport
+            .register_pubsub_rpc_topic(self_response_topic.clone())
+            .await
+            .map_err(|e| kms::Error::Internal(format!("register _response routing: {e}")))?;
+
+        let transport = Arc::new(Self {
+            transport,
+            identity_resolver,
+            handler: AtomOption::none(),
+            correlator: Correlator::new(),
+            local_peer_id,
+            self_response_topic,
+            pending_requests: HopscotchMap::with_hasher(rapidhash::fast::RandomState::default()),
+            self_ref: regolith::sync::OnceCell::new(),
+            edge,
+            subscribed: regolith::sync::Notify::new(),
+        });
+        let _ = transport.self_ref.set(Arc::downgrade(&transport));
+        Ok(transport)
+    }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-impl<T: P2PTransport> KeyTransport for PubsubKeyTransport<T> {
+impl<T> KeyTransport for PubsubKeyTransport<T>
+where
+    T: P2PTransport,
+{
     fn name(&self) -> &'static str {
         "pubsub"
     }
@@ -440,7 +460,7 @@ impl<T: P2PTransport> KeyTransport for PubsubKeyTransport<T> {
         debug!(
             request_id = %prep.id,
             payload_len = prep.data.len(),
-            "KMS request published on encryption topic"
+            "KMS request published on encryption/v1"
         );
 
         // Adapt the pubsub_rpc response stream into the KMS reply stream
@@ -861,7 +881,7 @@ mod tests {
         assert_eq!(pubs.len(), 1);
         assert_eq!(
             pubs[0].0, HYBRID_ENCRYPTION_TOPIC,
-            "request must go on base topic"
+            "request must go on encryption/v1"
         );
         assert_eq!(pubs[0].1, b"fetch");
     }
@@ -1280,7 +1300,7 @@ mod tests {
         })
     }
 
-    /// An inbound request on the base topic must be answered by publishing an
+    /// An inbound request on `encryption/v1` must be answered by publishing an
     /// internalResponse envelope on the caller's `_response` sub-topic.
     #[nuclei::test(threads = 0)]
     async fn inbound_request_publishes_reply_on_caller_response_topic() {
@@ -1403,7 +1423,7 @@ mod tests {
 
     async fn assert_buffered_request_is_served<I>(install: I)
     where
-        I: FnOnce(Arc<PubsubKeyTransport<RacyTransport>>, Arc<dyn IncomingHandler>),
+        I: AssertBufferedRequestIsServedCallback,
     {
         struct FixedIdentityResolver(identity::Did);
         #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -1483,5 +1503,16 @@ mod tests {
             seen.load().map(|seen| seen.peer_id.clone()),
             Some(caller.to_string())
         );
+    }
+
+    trait AssertBufferedRequestIsServedCallback:
+        FnOnce(Arc<PubsubKeyTransport<RacyTransport>>, Arc<dyn IncomingHandler>)
+    {
+    }
+
+    impl<CallbackImplementation> AssertBufferedRequestIsServedCallback for CallbackImplementation where
+        CallbackImplementation:
+            FnOnce(Arc<PubsubKeyTransport<RacyTransport>>, Arc<dyn IncomingHandler>) + ?Sized
+    {
     }
 }

@@ -35,7 +35,7 @@ impl Op for ExportBackup {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         let content = state
             .block_on(
@@ -59,7 +59,7 @@ impl Action for ExportBackup {
 
 impl ExportBackup {
     /// The export as the file it was written to.
-    fn through_file(&self, content: &str) -> Result<Value, Failure> {
+    fn through_file(&self, content: &str) -> crate::Result<Value> {
         let file = BackupFile::new(self.missing_file)?;
         file.write(content)?;
         Ok(json!({ "content": file.read()? }))
@@ -96,7 +96,7 @@ impl CliRun for ExportBackup {
                 args.push("--pretty");
             }
             state
-                .defra_client_as(action.common.node(), None, identity, &args)
+                .defra_client_as_harness(action.common.node(), None, identity, &args)
                 .map_err(Failure::operation)?;
             Ok(json!({ "content": file.read()? }))
         });

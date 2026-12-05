@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
-use storage::corekv::{IterOptions, Reader, Store, Writer};
 #[cfg(not(target_arch = "wasm32"))]
-use storage::corekv::{RetryAttemptError, RetryAttemptValue, RetryOptions};
+use storage::corekv::RetryOptions;
+use storage::corekv::{IterOptions, Reader, Store, Writer};
 use storage::namespace::{Namespace, NamespacedStore};
 #[cfg(not(target_arch = "wasm32"))]
 use storage::RegolithStore;
@@ -17,13 +17,19 @@ use zanzibar::store::{ScopeAttempt, ScopeOutcome};
 use zanzibar::types::{ObjectRef, Policy, Relationship, Subject};
 
 /// Persistent Zanzibar store backed by any Store implementation.
-pub struct PersistentZanzibarStore<S: Store> {
+pub struct PersistentZanzibarStore<S>
+where
+    S: Store,
+{
     store: NamespacedStore<S>,
     /// Filled once the policy counter is known to cover every stored policy.
     counter_seeded: regolith::sync::OnceCell<()>,
 }
 
-impl<S: Store> PersistentZanzibarStore<S> {
+impl<S> PersistentZanzibarStore<S>
+where
+    S: Store,
+{
     /// Create from an existing Store with ACP namespace isolation.
     pub fn from_store(store: Arc<S>) -> Self {
         Self {
@@ -80,8 +86,9 @@ impl<S: Store> PersistentZanzibarStore<S> {
 #[cfg(not(target_arch = "wasm32"))]
 impl PersistentZanzibarStore<RegolithStore> {
     /// Open a persistent store at the given path.
-    pub fn open(path: &std::path::Path) -> Result<Self> {
-        let store = RegolithStore::open(path).map_err(|e| Error::Serialization(e.to_string()))?;
+    pub fn open(path: &std::path::Path) -> crate::Result<Self> {
+        let store = RegolithStore::open(path)
+            .map_err(|e| crate::Error::Scope(Error::Serialization(e.to_string())))?;
         Ok(Self::from_store(Arc::new(store)))
     }
 }
@@ -91,7 +98,10 @@ const POLICY_COUNTER_KEY: &str = "/zanzibar/counter";
 
 const POLICY_PREFIX: &str = "/zanzibar/policy/";
 
-impl<S: Store> PersistentZanzibarStore<S> {
+impl<S> PersistentZanzibarStore<S>
+where
+    S: Store,
+{
     fn policy_key(policy_id: &str) -> String {
         format!("{}{}", POLICY_PREFIX, policy_id)
     }
@@ -119,7 +129,10 @@ impl<S: Store> PersistentZanzibarStore<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-impl<S: Store> ZanzibarStore for PersistentZanzibarStore<S> {
+impl<S> ZanzibarStore for PersistentZanzibarStore<S>
+where
+    S: Store,
+{
     fn supports_transactions(&self) -> bool {
         true
     }
@@ -142,8 +155,8 @@ impl<S: Store> ZanzibarStore for PersistentZanzibarStore<S> {
                 let tried = attempt(scope);
                 Box::pin(async move {
                     match tried.await {
-                        Ok(value) => Ok(Box::new(value) as RetryAttemptValue),
-                        Err(refusal) => Err(RetryAttemptError::Abort(refusal)),
+                        Ok(value) => Ok(value),
+                        Err(refusal) => Err(datastore::Error::Abort(refusal)),
                     }
                 })
             },
@@ -151,14 +164,16 @@ impl<S: Store> ZanzibarStore for PersistentZanzibarStore<S> {
         .await;
         match won {
             Ok(value) => Ok(Some(Ok(value))),
-            Err(RetryAttemptError::Abort(refusal)) => Ok(Some(Err(refusal))),
-            Err(RetryAttemptError::Exhausted(conflict)) => {
-                Err(Error::TransactionConflict(conflict.to_string()))
-            }
-            Err(RetryAttemptError::Storage(error)) if error.is_txn_conflict() => {
-                Err(Error::TransactionConflict(error.to_string()))
-            }
-            Err(RetryAttemptError::Storage(error)) => Err(Error::Serialization(error.to_string())),
+            Err(error) => match error.into_abort() {
+                Ok(refusal) => Ok(Some(Err(refusal))),
+                Err(datastore::Error::Exhausted(conflict)) => {
+                    Err(Error::TransactionConflict(conflict.to_string()))
+                }
+                Err(datastore::Error::Engine(source)) if source.is_txn_conflict() => {
+                    Err(Error::TransactionConflict(source.to_string()))
+                }
+                Err(other) => Err(Error::Serialization(other.to_string())),
+            },
         }
     }
 

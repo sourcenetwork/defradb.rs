@@ -106,6 +106,10 @@ impl FileKeyring {
     }
 }
 
+pub(crate) trait UnreadableKey: Fn(&[u8]) -> Result<bool> {}
+
+impl<Predicate> UnreadableKey for Predicate where Predicate: Fn(&[u8]) -> Result<bool> {}
+
 /// Removes the file at `path` if `unreadable` says its contents cannot be
 /// read, and returns whether it did; `false` if there was none.
 ///
@@ -117,7 +121,7 @@ impl FileKeyring {
 /// taken key is kept in the staging directory and the error names it.
 pub(crate) fn take_unreadable<F>(dir: &Path, path: &Path, unreadable: F) -> Result<bool>
 where
-    F: Fn(&[u8]) -> Result<bool>,
+    F: UnreadableKey,
 {
     let contents = match fs::read(path) {
         Ok(contents) => contents,
@@ -202,10 +206,12 @@ impl Keyring for FileKeyring {
     /// a readable key never leaves its place.
     fn delete_unreadable(&self, name: &str) -> Result<bool> {
         let path = self.key_path(name)?;
-        take_unreadable(&self.dir, &path, |cipher| match self.decrypt(cipher) {
-            Ok(_) => Ok(false),
-            Err(Error::Decryption(_)) => Ok(true),
-            Err(error) => Err(error),
+        take_unreadable(&self.dir, &path, |cipher: &[u8]| {
+            match self.decrypt(cipher) {
+                Ok(_) => Ok(false),
+                Err(Error::Decryption(_)) => Ok(true),
+                Err(error) => Err(error),
+            }
         })
     }
 

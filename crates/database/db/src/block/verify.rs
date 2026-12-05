@@ -12,12 +12,15 @@ use crate::database::DB;
 use crate::txn::DbTxn;
 
 /// [`verified_block_signer_did_as`] in [`RequestContext::ambient`].
-pub async fn verified_block_signer_did<S: Store>(
+pub async fn verified_block_signer_did<S>(
     database: &Arc<DB<S>>,
     document_acp: &dyn acp::DocumentACP,
     cid_str: &str,
     caller_identity: &acp::Identity,
-) -> Result<String, String> {
+) -> crate::Result<String>
+where
+    S: Store,
+{
     verified_block_signer_did_as(
         &RequestContext::ambient(),
         database,
@@ -33,19 +36,22 @@ pub async fn verified_block_signer_did<S: Store>(
 /// The public key and algorithm are read from the signed block's signature
 /// header. The DID is returned only after the signature has been verified over
 /// the canonical DAG-CBOR block bytes.
-pub async fn verified_block_signer_did_as<S: Store>(
+pub async fn verified_block_signer_did_as<S>(
     context: &RequestContext,
     database: &Arc<DB<S>>,
     document_acp: &dyn acp::DocumentACP,
     cid_str: &str,
     caller_identity: &acp::Identity,
-) -> Result<String, String> {
+) -> crate::Result<String>
+where
+    S: Store,
+{
     let txn = database
         .new_txn(true)
         .await
         .map_err(|e| format!("failed to create transaction: {}", e))?;
 
-    verified_block_signer_did_with_txn(
+    Ok(verified_block_signer_did_with_txn(
         database,
         document_acp,
         &txn,
@@ -53,16 +59,19 @@ pub async fn verified_block_signer_did_as<S: Store>(
         caller_identity,
         context.dac_bypass(),
     )
-    .await
+    .await?)
 }
 
 /// [`authorized_signed_block_bytes_as`] in [`RequestContext::ambient`].
-pub async fn authorized_signed_block_bytes<S: Store>(
+pub async fn authorized_signed_block_bytes<S>(
     database: &Arc<DB<S>>,
     document_acp: &dyn acp::DocumentACP,
     cid_str: &str,
     caller_identity: &acp::Identity,
-) -> Result<(Vec<u8>, Vec<u8>), String> {
+) -> crate::Result<(Vec<u8>, Vec<u8>)>
+where
+    S: Store,
+{
     authorized_signed_block_bytes_as(
         &RequestContext::ambient(),
         database,
@@ -76,21 +85,48 @@ pub async fn authorized_signed_block_bytes<S: Store>(
 /// Load one authorized signed block and its detached signature block as
 /// canonical DAG-CBOR bytes. Remote clients use this to verify CID integrity
 /// and authorship locally instead of trusting a server-side yes/no verdict.
-pub async fn authorized_signed_block_bytes_as<S: Store>(
+pub async fn authorized_signed_block_bytes_as<S>(
     context: &RequestContext,
     database: &Arc<DB<S>>,
     document_acp: &dyn acp::DocumentACP,
     cid_str: &str,
     caller_identity: &acp::Identity,
-) -> Result<(Vec<u8>, Vec<u8>), String> {
+) -> crate::Result<(Vec<u8>, Vec<u8>)>
+where
+    S: Store,
+{
     let txn = database
         .new_txn(true)
         .await
         .map_err(|e| format!("failed to create transaction: {}", e))?;
-    let (_, _, block_bytes, signature_bytes) = load_authorized_block_signature(
+    authorized_signed_block_bytes_in_txn_as(
+        context,
         database,
         document_acp,
         &txn,
+        cid_str,
+        caller_identity,
+    )
+    .await
+}
+
+/// [`authorized_signed_block_bytes_as`] at `txn`'s view: a block the
+/// transaction wrote and has not committed is found, with the same checks.
+pub async fn authorized_signed_block_bytes_in_txn_as<S>(
+    context: &RequestContext,
+    database: &Arc<DB<S>>,
+    document_acp: &dyn acp::DocumentACP,
+    txn: &DbTxn<S>,
+    cid_str: &str,
+    caller_identity: &acp::Identity,
+) -> crate::Result<(Vec<u8>, Vec<u8>)>
+where
+    S: Store,
+{
+    let (_, _, block_bytes, signature_bytes) = load_authorized_block_signature(
+        database,
+        document_acp,
+        txn,
         cid_str,
         caller_identity,
         context.dac_bypass(),
@@ -100,13 +136,16 @@ pub async fn authorized_signed_block_bytes_as<S: Store>(
 }
 
 /// [`verified_block_signer_did_in_txn_as`] in [`RequestContext::ambient`].
-pub async fn verified_block_signer_did_in_txn<S: Store>(
+pub async fn verified_block_signer_did_in_txn<S>(
     database: &Arc<DB<S>>,
     document_acp: &dyn acp::DocumentACP,
     txn: &DbTxn<S>,
     cid_str: &str,
     caller_identity: &acp::Identity,
-) -> Result<String, String> {
+) -> crate::Result<String>
+where
+    S: Store,
+{
     verified_block_signer_did_in_txn_as(
         &RequestContext::ambient(),
         database,
@@ -119,15 +158,18 @@ pub async fn verified_block_signer_did_in_txn<S: Store>(
 }
 
 /// Verify a block visible inside an active transaction and return its signer DID.
-pub async fn verified_block_signer_did_in_txn_as<S: Store>(
+pub async fn verified_block_signer_did_in_txn_as<S>(
     context: &RequestContext,
     database: &Arc<DB<S>>,
     document_acp: &dyn acp::DocumentACP,
     txn: &DbTxn<S>,
     cid_str: &str,
     caller_identity: &acp::Identity,
-) -> Result<String, String> {
-    verified_block_signer_did_with_txn(
+) -> crate::Result<String>
+where
+    S: Store,
+{
+    Ok(verified_block_signer_did_with_txn(
         database,
         document_acp,
         txn,
@@ -135,7 +177,7 @@ pub async fn verified_block_signer_did_in_txn_as<S: Store>(
         caller_identity,
         context.dac_bypass(),
     )
-    .await
+    .await?)
 }
 
 pub(crate) async fn verified_block_signer_did_with_txn<S>(
@@ -158,13 +200,13 @@ where
         dac_bypass,
     )
     .await?;
-    verified_signature_signer_did(&block, &signature)
+    verified_signature_signer_did(&block, &signature).map_err(|error| error.to_string())
 }
 
 pub fn verified_signature_signer_did(
     block: &defra_core::block::Block,
     signature: &defra_core::block::Signature,
-) -> Result<String, String> {
+) -> crate::Result<String> {
     let signature_identity = std::str::from_utf8(&signature.header.identity)
         .map_err(|e| format!("signature identity is not valid UTF-8: {}", e))?;
     let key_type = match signature.header.sig_type {
@@ -177,20 +219,23 @@ pub fn verified_signature_signer_did(
         .map_err(|e| format!("invalid signature identity: {}", e))?;
 
     verify_signature_bytes(block, signature, public_key.as_ref())?;
-    public_key
+    Ok(public_key
         .did()
-        .map_err(|e| format!("failed to derive signer DID: {}", e))
+        .map_err(|e| format!("failed to derive signer DID: {}", e))?)
 }
 
 /// [`verify_block_signature_as`] in [`RequestContext::ambient`].
-pub async fn verify_block_signature<S: Store>(
+pub async fn verify_block_signature<S>(
     database: &Arc<DB<S>>,
     document_acp: &dyn acp::DocumentACP,
     cid_str: &str,
     public_key_hex: &str,
     key_type: crypto::KeyType,
     caller_identity: &acp::Identity,
-) -> Result<(), String> {
+) -> crate::Result<()>
+where
+    S: Store,
+{
     verify_block_signature_as(
         &RequestContext::ambient(),
         database,
@@ -211,7 +256,7 @@ pub async fn verify_block_signature<S: Store>(
 ///
 /// Also checks document-level ACP permission (Read) if the block has a delta
 /// with collection_version_id.
-pub async fn verify_block_signature_as<S: Store>(
+pub async fn verify_block_signature_as<S>(
     context: &RequestContext,
     database: &Arc<DB<S>>,
     document_acp: &dyn acp::DocumentACP,
@@ -219,7 +264,10 @@ pub async fn verify_block_signature_as<S: Store>(
     public_key_hex: &str,
     key_type: crypto::KeyType,
     caller_identity: &acp::Identity,
-) -> Result<(), String> {
+) -> crate::Result<()>
+where
+    S: Store,
+{
     let txn = database
         .new_txn(true)
         .await
@@ -239,7 +287,7 @@ pub async fn verify_block_signature_as<S: Store>(
 }
 
 /// [`verify_block_signature_in_txn_as`] in [`RequestContext::ambient`].
-pub async fn verify_block_signature_in_txn<S: Store>(
+pub async fn verify_block_signature_in_txn<S>(
     database: &Arc<DB<S>>,
     document_acp: &dyn acp::DocumentACP,
     txn: &DbTxn<S>,
@@ -247,7 +295,10 @@ pub async fn verify_block_signature_in_txn<S: Store>(
     public_key_hex: &str,
     key_type: crypto::KeyType,
     caller_identity: &acp::Identity,
-) -> Result<(), String> {
+) -> crate::Result<()>
+where
+    S: Store,
+{
     verify_block_signature_in_txn_as(
         &RequestContext::ambient(),
         database,
@@ -262,7 +313,7 @@ pub async fn verify_block_signature_in_txn<S: Store>(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn verify_block_signature_in_txn_as<S: Store>(
+pub async fn verify_block_signature_in_txn_as<S>(
     context: &RequestContext,
     database: &Arc<DB<S>>,
     document_acp: &dyn acp::DocumentACP,
@@ -271,7 +322,10 @@ pub async fn verify_block_signature_in_txn_as<S: Store>(
     public_key_hex: &str,
     key_type: crypto::KeyType,
     caller_identity: &acp::Identity,
-) -> Result<(), String> {
+) -> crate::Result<()>
+where
+    S: Store,
+{
     verify_block_signature_with_txn(
         context,
         database,
@@ -297,7 +351,7 @@ async fn verify_block_signature_with_txn<S>(
     public_key_hex: &str,
     key_type: crypto::KeyType,
     caller_identity: &acp::Identity,
-) -> Result<(), String>
+) -> crate::Result<()>
 where
     S: Store,
 {
@@ -310,8 +364,7 @@ where
             systemstore.sibling(storage::namespace::Namespace::Acpstore),
             acp::nac::NodePermission::SignatureVerify,
         )
-        .await
-        .map_err(|e| e.to_string())?;
+        .await?;
     let pub_key = crypto::public_key_from_string(key_type, public_key_hex)
         .map_err(|e| format!("invalid public key: {}", e))?;
     let dac_bypass = context.dac_bypass();
@@ -329,10 +382,14 @@ where
     let sig_identity = std::str::from_utf8(&signature.header.identity)
         .map_err(|e| format!("signature identity is not valid UTF-8: {}", e))?;
     if sig_identity != public_key_hex {
-        return Err("signature was created by a different key".to_string());
+        return Err("signature was created by a different key".to_owned().into());
     }
 
-    verify_signature_bytes(&block, &signature, pub_key.as_ref())
+    Ok(verify_signature_bytes(
+        &block,
+        &signature,
+        pub_key.as_ref(),
+    )?)
 }
 
 async fn load_authorized_block_signature<S>(

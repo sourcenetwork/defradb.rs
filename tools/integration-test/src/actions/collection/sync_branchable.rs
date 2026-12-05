@@ -34,7 +34,7 @@ impl Op for SyncBranchableCollection {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         let node = state.node_on(self.common.node())?;
         let scope = state.scope_as(None, identity);
@@ -56,7 +56,7 @@ impl Action for SyncBranchableCollection {
 
 impl SyncBranchableCollection {
     /// The collection the action names, Go's `collections[collectionIndex]`.
-    fn selector(&self) -> Result<schema::CollectionSelector, Failure> {
+    fn selector(&self) -> crate::Result<schema::CollectionSelector> {
         let name = usize::try_from(self.collection_index)
             .ok()
             .and_then(|index| self.collections.get(index))
@@ -75,7 +75,7 @@ impl SyncBranchableCollection {
     /// The collection's ID as the test sees it on `node`. Go's harness knows
     /// the collection from the test's own setup, so finding it checks no
     /// permission, whichever client the test runs through.
-    fn known_id(&self, node: &defra_node::Node) -> Result<String, Failure> {
+    fn known_id(&self, node: &defra_node::Node) -> crate::Result<String> {
         let name = self.selector()?.names.unwrap_or_default().concat();
         let collections: Vec<_> = node
             .get_collection(&name)
@@ -85,7 +85,7 @@ impl SyncBranchableCollection {
         Self::collection_id(&collections)
     }
 
-    fn collection_id(collections: &[schema::CollectionVersion]) -> Result<String, Failure> {
+    fn collection_id(collections: &[schema::CollectionVersion]) -> crate::Result<String> {
         collections
             .first()
             .map(|collection| collection.collection_id.clone())
@@ -129,7 +129,7 @@ impl CliRun for SyncBranchableCollection {
                     let names = action.selector()?.names.unwrap_or_default();
                     let name = names.first().map(String::as_str).unwrap_or_default();
                     let described = state
-                        .defra_client_as(
+                        .defra_client_as_harness(
                             action.common.node(),
                             None,
                             identity,
@@ -144,7 +144,7 @@ impl CliRun for SyncBranchableCollection {
                 }
             };
             state
-                .defra_client_as(
+                .defra_client_as_harness(
                     action.common.node(),
                     None,
                     identity,

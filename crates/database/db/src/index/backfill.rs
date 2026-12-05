@@ -112,7 +112,10 @@ pub fn decode_progress(bytes: &[u8]) -> Option<(u64, u64)> {
     Some((u64::from_be_bytes(fence), u64::from_be_bytes(last)))
 }
 
-impl<S: Store> DB<S> {
+impl<S> DB<S>
+where
+    S: Store,
+{
     /// Run `plan` to the end and settle its action either way. The commit
     /// that settles it publishes the index's new state to the collection
     /// cache before it returns, so the planner uses a built index from then
@@ -250,7 +253,7 @@ impl<S: Store> DB<S> {
                         .bytes(),
                     )
                     .await
-                    .map_err(Error::Storage)?
+                    .map_err(Error::from)?
                     .and_then(|value| decode_progress(&value));
                 pending.push((execution, progress));
             }
@@ -564,7 +567,7 @@ async fn index_batch(
                 &encode_progress(plan.fence, id),
             )
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
     }
     Ok(batch)
 }

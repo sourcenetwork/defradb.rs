@@ -37,7 +37,7 @@ impl Op for Truncate {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         let filter = self.filter.as_ref().map(Filter::to_core);
         let (node, scope) = (
@@ -108,7 +108,7 @@ impl CliRun for Truncate {
                 args.extend(["--filter", filter]);
             }
             state
-                .defra_client_as(action.common.node(), action.txn, identity, &args)
+                .defra_client_as_harness(action.common.node(), action.txn, identity, &args)
                 .map(|_| json!({}))
                 .map_err(Failure::operation)
         });

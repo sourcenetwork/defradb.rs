@@ -35,7 +35,7 @@ impl Op for NewStreamNode {
         self.expected_error.as_deref()
     }
 
-    fn run_mut(&self, state: &mut State) -> Result<Value, Failure> {
+    fn run_mut(&self, state: &mut State) -> crate::Result<Value> {
         self.common.plain(Self::name())?;
         if state.client_type != Some(ClientType::InProcess) {
             return Err(Failure::unsupported(format!(
@@ -47,9 +47,7 @@ impl Op for NewStreamNode {
             stream: Some(self.stream.clone()),
             ..NodeSpec::default()
         };
-        state
-            .start_stream_node(self.common.node(), spec)
-            .map_err(Failure::operation)?;
+        state.start_stream_node(self.common.node(), spec)?;
         Ok(json!({}))
     }
 }

@@ -107,7 +107,7 @@ async fn address(node: &Node) -> String {
 /// Let `sender` push to the node at `receiver`, which `authorize` lets accept it.
 async fn replicate<F, Fut>(sender: &Node, receiver: &str, authorize: F)
 where
-    F: FnOnce(String) -> Fut,
+    F: ReplicateCallback<Fut>,
     Fut: std::future::Future<Output = ()>,
 {
     let sender_address = address(sender).await;
@@ -149,7 +149,7 @@ async fn run(node: &Node, request: &str) -> Value {
 /// Wait until `read` of the node's state holds.
 async fn eventually<F, Fut>(what: &str, mut read: F)
 where
-    F: FnMut() -> Fut,
+    F: EventuallyCallback<Fut>,
     Fut: std::future::Future<Output = bool>,
 {
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -354,4 +354,30 @@ fn a_document_of_parked_fields_only_merges_once_the_node_has_the_type() {
             c.shutdown().await.unwrap();
         })
         .unwrap()
+}
+
+trait ReplicateCallback<Fut>: FnOnce(String) -> Fut
+where
+    Fut: std::future::Future<Output = ()>,
+{
+}
+
+impl<CallbackImplementation, Fut> ReplicateCallback<Fut> for CallbackImplementation
+where
+    Fut: std::future::Future<Output = ()>,
+    CallbackImplementation: FnOnce(String) -> Fut + ?Sized,
+{
+}
+
+trait EventuallyCallback<Fut>: FnMut() -> Fut
+where
+    Fut: std::future::Future<Output = bool>,
+{
+}
+
+impl<CallbackImplementation, Fut> EventuallyCallback<Fut> for CallbackImplementation
+where
+    Fut: std::future::Future<Output = bool>,
+    CallbackImplementation: FnMut() -> Fut + ?Sized,
+{
 }

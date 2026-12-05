@@ -96,7 +96,10 @@ fn legacy_downsample_refresh_interval(raw: &str) -> Option<Duration> {
     Some(Duration::from_secs(secs))
 }
 
-impl<S: Store> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store,
+{
     /// Refresh all materialized views matching the options.
     ///
     /// Clears and rebuilds the view cache for each materialized view the
@@ -165,7 +168,7 @@ impl<S: Store> crate::database::DB<S> {
     /// every 250 ms on its worker's deadline queue until it is aborted or its
     /// worker stops.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn start_scheduled_view_refresh_task(self: Arc<Self>) -> workers::Background
+    pub fn start_scheduled_view_refresh_task(self: Arc<Self>) -> crate::Background
     where
         S: 'static,
     {
@@ -241,6 +244,7 @@ impl<S: Store> crate::database::DB<S> {
                 }
             }
         })
+        .into()
     }
 
     /// Build the view cache for a materialized view.

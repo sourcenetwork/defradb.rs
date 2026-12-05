@@ -19,7 +19,7 @@ impl ReindexBackoff {
     }
 
     fn record(&mut self, collection_id: String, error: &Error, sweep: Duration) {
-        let ticks = if matches!(error, Error::ReindexUniqueViolation { .. }) {
+        let ticks = if matches!(error, Error::RebuildUniqueViolation { .. }) {
             Duration::from_secs(60)
                 .as_nanos()
                 .div_ceil(sweep.as_nanos().max(1))
@@ -47,7 +47,7 @@ where
                 requests.request_reindex(collection_id);
             })))
             .await
-            .map_err(Error::Storage)
+            .map_err(Error::from)
     }
 
     pub(crate) async fn take_reindex_turns(
@@ -79,7 +79,7 @@ where
         backoff: &mut ReindexBackoff,
         collection_id: String,
     ) {
-        if let Err(error) = self.settle_owed_reindex(&collection_id, false).await {
+        if let Err(error) = self.settle_owed_reindex(&collection_id, false, None).await {
             tracing::warn!(%collection_id, %error, "Post-commit reindex failed; maintenance retries durable debt after backoff");
             backoff.record(collection_id, &error, self.options().deferred_index_sweep());
         }

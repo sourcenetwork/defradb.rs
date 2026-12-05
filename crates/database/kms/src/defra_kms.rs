@@ -198,6 +198,7 @@ impl DefraKms {
             LocalRelease::Allow => Some(Ok(stored.key)),
             LocalRelease::Deny => Some(Err(Error::AccessDenied {
                 reason: "policy denied".into(),
+                source: None,
             })),
             // We hold the block but not its ownership yet (e.g. a
             // replication fetch before merge). Defer to the owner.
@@ -458,7 +459,10 @@ impl KmsService for DefraKms {
         let mut out_blocks: Vec<Vec<u8>> = Vec::new();
 
         // The responder shares one X25519 key across the reply. Each block
-        // has its own ML-KEM encapsulation.
+        // has its own ML-KEM encapsulation so it remains independently
+        // storable and openable; sharing the ciphertext would make the reply
+        // envelope itself part of every block's opening contract. This costs
+        // 1,229 bytes per key, reducing a 64 KiB reply from 470 keys to 53.
         let responder_eph = crypto::generate_x25519().map_err(|e| Error::Crypto(e.to_string()))?;
         let peer_id = self.local_peer_id();
 

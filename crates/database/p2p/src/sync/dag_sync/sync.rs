@@ -74,7 +74,7 @@ impl DagSync {
         local_has: F,
     ) -> Result<SyncPlan>
     where
-        F: Fn(&Cid) -> bool,
+        F: PrepareSyncCallback,
     {
         // Atomically try to start sync - this prevents race conditions where
         // multiple concurrent calls could both proceed past separate checks.
@@ -192,4 +192,11 @@ impl DagSync {
         self.state.complete_sync(cid).await;
         debug!("Block received via block sync: {}", cid);
     }
+}
+
+pub trait PrepareSyncCallback: Fn(&Cid) -> bool {}
+
+impl<CallbackImplementation> PrepareSyncCallback for CallbackImplementation where
+    CallbackImplementation: Fn(&Cid) -> bool + ?Sized
+{
 }

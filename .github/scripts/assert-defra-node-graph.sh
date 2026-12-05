@@ -1,12 +1,9 @@
 #!/usr/bin/env bash
 # Feature-graph contracts for defra-node (#1398–#1400). Not a size check.
 #
-# Inspect `cargo tree -p <crate> -e normal --locked [features] -i <pkg>` stdout.
-# Present iff a line matches ^<pkg> v (e.g. ^vera v). Absent iff exit 101
-# or exit 0 with empty stdout (cargo prints `warning: nothing to print.` on
-# stderr for unused optional deps). Never treat the -i exit code as the
-# predicate. Never pass --workspace: workspace feature unification would pull
-# the CLI's pinc into every tree.
+# Check resolved normal dependencies. Presence and absence both require a
+# successful Cargo invocation. Never pass --workspace: feature unification
+# would pull the CLI's pinc into every tree.
 set -euo pipefail
 
 # Always `-p defra-node`, `-p cli`, `-p db`, `-p ffi` or `-p vera-delegation`.
@@ -17,37 +14,28 @@ assert_present() {
   local crate=$1
   local pkg=$2
   shift 2
-  local stdout rc
-  set +e
-  stdout="$(cargo tree -p "$crate" -e normal --locked "$@" -i "$pkg")"
-  rc=$?
-  set -e
+  local stdout
+  stdout="$(cargo tree -p "$crate" -e normal --locked --prefix none "$@")"
   if grep -q "^${pkg} v" <<<"$stdout"; then
     echo "ok: ${crate}${*:+ $*} contains ^${pkg} v"
     return 0
   fi
-  echo "error: expected ^${pkg} v in ${crate}${*:+ $*} tree (cargo tree -i exit ${rc})" >&2
+  echo "error: expected ^${pkg} v in ${crate}${*:+ $*} tree" >&2
   if [ -n "$stdout" ]; then
     printf '%s\n' "$stdout" >&2
   fi
   exit 1
 }
 
-# Present iff stdout matches ^<pkg> v. Absent iff no such line: exit 101 or
-# exit 0 + empty stdout both count as absent. Never treat the -i exit code
-# as present.
 assert_absent() {
   local crate=$1
   local pkg=$2
   shift 2
-  local stdout rc
-  set +e
-  stdout="$(cargo tree -p "$crate" -e normal --locked "$@" -i "$pkg")"
-  rc=$?
-  set -e
+  local stdout
+  stdout="$(cargo tree -p "$crate" -e normal --locked --prefix none "$@")"
   if grep -q "^${pkg} v" <<<"$stdout"; then
-    echo "error: unexpected ^${pkg} v in ${crate}${*:+ $*} tree (cargo tree -i exit ${rc})" >&2
-    printf '%s\n' "$stdout" >&2
+    echo "error: unexpected ^${pkg} v in ${crate}${*:+ $*} tree" >&2
+    grep "^${pkg} v" <<<"$stdout" >&2
     exit 1
   fi
   echo "ok: ${crate}${*:+ $*} has no ^${pkg} v"
@@ -83,7 +71,7 @@ assert_absent defra-node pinc --no-default-features --features native
 assert_present defra-node pinc --no-default-features --features native,p2p
 
 # Lean-embedded ffi (#1345): pinc in, wasmtime/vera out.
-LEAN_FFI=(--no-default-features --features native,p2p)
+LEAN_FFI=(--no-default-features --features "native,p2p")
 assert_present ffi pinc "${LEAN_FFI[@]}"
 assert_absent  ffi wasmtime "${LEAN_FFI[@]}"
 assert_absent  ffi vera "${LEAN_FFI[@]}"

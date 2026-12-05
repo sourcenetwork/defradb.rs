@@ -20,7 +20,7 @@ fn is_expected_fire_and_forget_failure(err: &str) -> bool {
 
 /// A root a committed write announces over gossip: its CID, document ID
 /// (empty for a collection block), collection ID and block length.
-pub(crate) type AnnouncedRoot = (cid::Cid, String, String, usize);
+pub type AnnouncedRoot = (cid::Cid, String, String, usize);
 
 /// What one pending announcement holds besides its block: its broadcast
 /// envelope, IDs, signature and coalescer entry.
@@ -29,8 +29,9 @@ const ANNOUNCEMENT_OVERHEAD_BYTES: usize = 512;
 /// Hands a committed write's gossip to the bounded pending-gossip budget,
 /// waiting for room while it is full. If the wait deadline passes first,
 /// every root the work would have announced is reported as
-/// `p2p-broadcast-dropped`, since gossip never re-announces it (#2489).
-pub(crate) async fn spawn_gossip_or_report<B, T, F>(
+/// `p2p-broadcast-dropped`, since gossip never re-announces it (#2489), and
+/// counted as a failed broadcast.
+pub async fn spawn_gossip_or_report<B, T, F>(
     sync: &SyncCoordinator<B, T>,
     bus: Option<&Arc<dyn Bus>>,
     task_name: &'static str,
@@ -53,6 +54,7 @@ pub(crate) async fn spawn_gossip_or_report<B, T, F>(
         return;
     }
     for (cid, doc_id, collection_id, _) in roots {
+        sync.record_broadcast_outcome(true);
         report_dropped(bus, cid, doc_id, collection_id);
     }
 }
@@ -110,7 +112,7 @@ where
     B: Blockstore + 'static,
     T: P2PTransport,
 {
-    match sync
+    let status = match sync
         .broadcast_local_update_with_creator(
             &block_result.cid,
             &block_result.block,
@@ -190,5 +192,7 @@ where
             }
             BroadcastStatus::Failed(e.to_string())
         }
-    }
+    };
+    sync.record_broadcast_outcome(status.is_failed());
+    status
 }
