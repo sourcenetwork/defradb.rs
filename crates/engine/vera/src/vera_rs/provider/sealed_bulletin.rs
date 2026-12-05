@@ -1,0 +1,285 @@
+use acp_light_client::{CurrentRecordError, ModuleId, RecordResponse};
+use alloy_primitives::B256;
+use borsh::BorshDeserialize;
+use futures::stream::{self, StreamExt, TryStreamExt};
+use vera_client::bulletin::sealed::{
+    DeviceEncryptionKey, Header, RegisteredKey, SealedPost, SealedPostError,
+};
+use vera_modules::bulletin::{keys, sealed::MAX_RECIPIENTS, types::Post};
+use vera_modules::vera::devices::{device_key, DeviceRecord};
+use zeroize::Zeroizing;
+
+use super::{access_request, VeraRsProvider};
+use crate::ProviderError;
+
+const CONCURRENT_PROOFS: usize = 4;
+
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum SealedBulletinError {
+    #[error(transparent)]
+    Provider(#[from] ProviderError),
+    #[error(transparent)]
+    Proof(#[from] CurrentRecordError),
+    #[error(transparent)]
+    Crypto(#[from] SealedPostError),
+    #[error("sealed bulletin requires a trusted Vera genesis")]
+    GenesisRequired,
+    #[error("invalid bulletin namespace or post identifier")]
+    InvalidSelection,
+    #[error("invalid sealed bulletin recipient keys")]
+    InvalidRecipients,
+    #[error("sealed bulletin is not enabled for this namespace")]
+    NotEnabled,
+    #[error("cannot verify the sealed bulletin permission: {0}")]
+    PermissionProof(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("the requested record is not a verified sealed publication")]
+    InvalidPublication,
+    #[error("no fresh active Vera revision: {0}")]
+    FreshState(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("Vera state changed during the sealed bulletin operation")]
+    StateChanged,
+}
+
+impl VeraRsProvider {
+    /// Encrypt a body to registered device keys observed at one active state root.
+    /// On publication Vera checks current reader authorization and key bindings.
+    pub async fn prepare_sealed_bulletin_post(
+        &self,
+        namespace: &str,
+        publisher: &str,
+        devices: &[[u8; 32]],
+        plaintext: &[u8],
+    ) -> Result<SealedPost, SealedBulletinError> {
+        let namespace = namespace_id(namespace)?;
+        let genesis_id = self.sealed_bulletin_genesis()?;
+        let epoch = self.admitted().await?;
+        if !(1..=MAX_RECIPIENTS).contains(&devices.len()) {
+            return Err(SealedBulletinError::InvalidRecipients);
+        }
+        let mut devices = devices.to_vec();
+        devices.sort_unstable();
+        if devices.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(SealedBulletinError::InvalidRecipients);
+        }
+        let mut selection = vec![(
+            ModuleId::Bulletin,
+            keys::sealed_namespace_policy_key(&namespace),
+        )];
+        selection.extend(devices.iter().flat_map(|device| {
+            [
+                (
+                    ModuleId::Bulletin,
+                    keys::sealed_reader_key(&namespace, device),
+                ),
+                (ModuleId::Vera, device_key(device)),
+            ]
+        }));
+        let (root, records) = self.sealed_bulletin_records(&selection).await?;
+        let policy = records[0]
+            .record
+            .value
+            .as_ref()
+            .and_then(|wire| std::str::from_utf8(wire).ok())
+            .ok_or(SealedBulletinError::NotEnabled)?;
+        let mut keys = Vec::with_capacity(devices.len());
+        let mut requests = Vec::with_capacity(devices.len());
+        for (records, device) in records[1..].chunks_exact(2).zip(devices) {
+            let key = decode_record::<RegisteredKey>(&records[0])
+                .filter(|key| !key.revoked && key.recipient.device == device)
+                .ok_or(SealedBulletinError::InvalidRecipients)?;
+            decode_record::<DeviceRecord>(&records[1])
+                .filter(|record| {
+                    record.removed.is_none() && record.admission == key.recipient.admission
+                })
+                .ok_or(SealedBulletinError::InvalidRecipients)?;
+            let did = vera_crypto::actor::ed25519_did(&device)
+                .map_err(|_| SealedBulletinError::InvalidRecipients)?;
+            requests.push(access_request(
+                "namespace",
+                &namespace,
+                "receive_encrypted_post",
+                &did,
+            )?);
+            keys.push(key);
+        }
+        self.verify_sealed_bulletin_grants(policy, &requests, root)
+            .await?;
+        self.check_sealed_bulletin_revision(root, epoch)?;
+        let header = Header {
+            deployment_id: self.deployment,
+            genesis_id,
+            namespace,
+            publisher: publisher.to_owned(),
+            envelope_id: [0; 32],
+            nonce: [0; 12],
+            recipients: keys.iter().map(|key| key.recipient.clone()).collect(),
+        };
+        let post = vera_client::bulletin::sealed::seal(header, &keys, plaintext)?;
+        self.check_sealed_bulletin_revision(root, epoch)?;
+        Ok(post)
+    }
+
+    /// Open a certified sealed post with the device's local key. Both the post
+    /// and its publication marker must be authenticated at the same state root.
+    pub async fn open_sealed_bulletin_post(
+        &self,
+        namespace: &str,
+        post_id: &str,
+        device: &[u8; 32],
+        key: &DeviceEncryptionKey,
+    ) -> Result<Option<Vec<u8>>, SealedBulletinError> {
+        let namespace = namespace_id(namespace)?;
+        let genesis_id = self.sealed_bulletin_genesis()?;
+        let epoch = self.admitted().await?;
+        if post_id.len() != 64
+            || !post_id
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(SealedBulletinError::InvalidSelection);
+        }
+        let selection = [
+            (ModuleId::Bulletin, keys::post_key(&namespace, post_id)),
+            (
+                ModuleId::Bulletin,
+                keys::sealed_post_key(&namespace, post_id),
+            ),
+        ];
+        let (root, records) = self.sealed_bulletin_records(&selection).await?;
+        let wire = records[0].record.value.as_deref();
+        let marker = records[1].record.value.as_ref().map(AsRef::as_ref);
+        let plaintext = match (wire, marker) {
+            (None, None) => None,
+            (Some(wire), Some([1])) => {
+                let committed = Post::try_from_slice(wire)
+                    .map_err(|_| SealedBulletinError::InvalidPublication)?;
+                if committed.namespace != namespace
+                    || committed.id != post_id
+                    || keys::generate_post_id(&namespace, &committed.payload) != post_id
+                {
+                    return Err(SealedBulletinError::InvalidPublication);
+                }
+                let post = SealedPost::decode(&committed.payload).map_err(SealedPostError::from)?;
+                let recipient = post
+                    .header
+                    .recipients
+                    .iter()
+                    .find(|binding| &binding.device == device)
+                    .ok_or(SealedBulletinError::InvalidRecipients)?;
+                Some(Zeroizing::new(key.open(
+                    &post,
+                    recipient,
+                    self.deployment,
+                    &genesis_id,
+                    &namespace,
+                    &committed.creator_did,
+                )?))
+            }
+            _ => return Err(SealedBulletinError::InvalidPublication),
+        };
+        self.check_sealed_bulletin_revision(root, epoch)?;
+        Ok(plaintext.map(|mut body| std::mem::take(&mut *body)))
+    }
+
+    fn sealed_bulletin_genesis(&self) -> Result<[u8; 32], SealedBulletinError> {
+        self.genesis_id
+            .get()
+            .copied()
+            .filter(|genesis| *genesis != [0; 32])
+            .ok_or(SealedBulletinError::GenesisRequired)
+    }
+
+    async fn verify_sealed_bulletin_grants(
+        &self,
+        policy: &str,
+        requests: &[acp_light_client::AccessRequest],
+        root: B256,
+    ) -> Result<(), SealedBulletinError> {
+        let minimum = self.sealed_bulletin_state()?.height;
+        let queries: Vec<_> = requests
+            .iter()
+            .map(|request| {
+                self.light_client
+                    .proof_client()
+                    .verify_current_permission(policy, request, minimum)
+            })
+            .collect();
+        let proofs: Vec<_> = edge::compat(
+            stream::iter(queries)
+                .buffered(CONCURRENT_PROOFS)
+                .try_collect(),
+        )
+        .await
+        .map_err(|error| SealedBulletinError::PermissionProof(error.into()))?;
+        for (revision, allowed) in proofs {
+            if revision.module_state_root != root {
+                return Err(SealedBulletinError::StateChanged);
+            }
+            if !allowed {
+                return Err(SealedBulletinError::InvalidRecipients);
+            }
+        }
+        Ok(())
+    }
+
+    async fn sealed_bulletin_records(
+        &self,
+        selection: &[(ModuleId, Vec<u8>)],
+    ) -> Result<(B256, Vec<RecordResponse>), SealedBulletinError> {
+        let queries: Vec<_> = selection
+            .iter()
+            .map(|(module, key)| self.light_client.read_current_record(*module, key))
+            .collect();
+        let records: Vec<RecordResponse> = edge::compat(
+            stream::iter(queries)
+                .buffered(CONCURRENT_PROOFS)
+                .try_collect(),
+        )
+        .await?;
+        let root = self.sealed_bulletin_root()?;
+        if records
+            .iter()
+            .any(|record| record.revision.module_state_root.parse::<B256>().ok() != Some(root))
+        {
+            return Err(SealedBulletinError::StateChanged);
+        }
+        Ok((root, records))
+    }
+
+    fn sealed_bulletin_root(&self) -> Result<B256, SealedBulletinError> {
+        Ok(self.sealed_bulletin_state()?.module_state_root)
+    }
+
+    fn sealed_bulletin_state(&self) -> Result<acp_light_client::SyncState, SealedBulletinError> {
+        self.light_client
+            .header_chain()
+            .fresh_state()
+            .map_err(|error| SealedBulletinError::FreshState(error.into()))
+    }
+
+    fn check_sealed_bulletin_revision(
+        &self,
+        root: B256,
+        epoch: u64,
+    ) -> Result<(), SealedBulletinError> {
+        if self.sealed_bulletin_root()? != root {
+            return Err(SealedBulletinError::StateChanged);
+        }
+        self.follower.still(epoch)?;
+        Ok(())
+    }
+}
+
+fn decode_record<T: BorshDeserialize>(response: &RecordResponse) -> Option<T> {
+    T::try_from_slice(response.record.value.as_ref()?).ok()
+}
+
+fn namespace_id(namespace: &str) -> Result<String, SealedBulletinError> {
+    if namespace.is_empty()
+        || keys::namespace_id_len(namespace) > vera_modules::bulletin::MAX_NAMESPACE_ID_BYTES
+    {
+        return Err(SealedBulletinError::InvalidSelection);
+    }
+    Ok(keys::namespace_id(namespace))
+}

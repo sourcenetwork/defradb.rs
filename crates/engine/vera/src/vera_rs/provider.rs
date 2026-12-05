@@ -47,6 +47,7 @@ mod reach;
 #[path = "provider/recovery_tests.rs"]
 mod recovery_tests;
 mod registration_list;
+mod sealed_bulletin;
 #[cfg(test)]
 mod signer_tests;
 mod submission;
@@ -57,6 +58,7 @@ mod transport_tests;
 mod verified;
 
 pub use genesis::GenesisSource;
+pub use sealed_bulletin::SealedBulletinError;
 use terms::Follower;
 use verified::{verified, ProofReadError};
 
@@ -587,6 +589,26 @@ impl VeraProvider for VeraRsProvider {
             .spawn_blocking(move || worker.stage_hybrid_signing(genesis))
             .await
             .map_err(|error| ProviderError::Unavailable(error.to_string()))?
+    }
+
+    async fn prepare_sealed_bulletin_post(
+        &self,
+        namespace: &str,
+        publisher: &str,
+        devices: &[[u8; 32]],
+        plaintext: &[u8],
+    ) -> Result<super::SealedPost, SealedBulletinError> {
+        Self::prepare_sealed_bulletin_post(self, namespace, publisher, devices, plaintext).await
+    }
+
+    async fn open_sealed_bulletin_post(
+        &self,
+        namespace: &str,
+        post_id: &str,
+        device: &[u8; 32],
+        key: &super::DeviceEncryptionKey,
+    ) -> Result<Option<Vec<u8>>, SealedBulletinError> {
+        Self::open_sealed_bulletin_post(self, namespace, post_id, device, key).await
     }
 
     async fn create_bearer_token(&self, did: &str) -> crate::Result<String> {

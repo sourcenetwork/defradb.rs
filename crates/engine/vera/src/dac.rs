@@ -91,6 +91,34 @@ impl VeraDocumentACP {
         self.provider.stage_hybrid_worker().await
     }
 
+    /// Encrypt a native bulletin publication for currently certified keys.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn prepare_sealed_bulletin_post(
+        &self,
+        namespace: &str,
+        publisher: &str,
+        devices: &[[u8; 32]],
+        plaintext: &[u8],
+    ) -> Result<crate::vera_rs::SealedPost, crate::vera_rs::SealedBulletinError> {
+        self.provider
+            .prepare_sealed_bulletin_post(namespace, publisher, devices, plaintext)
+            .await
+    }
+
+    /// Authenticate and open a sealed bulletin publication for a local device.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn open_sealed_bulletin_post(
+        &self,
+        namespace: &str,
+        post_id: &str,
+        device: &[u8; 32],
+        key: &crate::vera_rs::DeviceEncryptionKey,
+    ) -> Result<Option<Vec<u8>>, crate::vera_rs::SealedBulletinError> {
+        self.provider
+            .open_sealed_bulletin_post(namespace, post_id, device, key)
+            .await
+    }
+
     /// Create a policy on Vera, its ID derived from `nonce` where the
     /// provider derives one. Returns the policy ID.
     ///

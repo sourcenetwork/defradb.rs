@@ -227,6 +227,28 @@ pub trait VeraProvider: MaybeSendSync {
         ))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn prepare_sealed_bulletin_post(
+        &self,
+        _namespace: &str,
+        _publisher: &str,
+        _devices: &[[u8; 32]],
+        _plaintext: &[u8],
+    ) -> Result<crate::vera_rs::SealedPost, crate::vera_rs::SealedBulletinError> {
+        Err(ProviderError::Unsupported("sealed bulletin preparation".into()).into())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn open_sealed_bulletin_post(
+        &self,
+        _namespace: &str,
+        _post_id: &str,
+        _device: &[u8; 32],
+        _key: &crate::vera_rs::DeviceEncryptionKey,
+    ) -> Result<Option<Vec<u8>>, crate::vera_rs::SealedBulletinError> {
+        Err(ProviderError::Unsupported("sealed bulletin reads".into()).into())
+    }
+
     async fn create_bearer_token(&self, did: &str) -> crate::Result<String>;
 
     /// [`Self::create_bearer_token`] for `did` acting in the request
