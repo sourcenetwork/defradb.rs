@@ -228,6 +228,26 @@ pub trait VeraProvider: MaybeSendSync {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    async fn stage_hybrid_worker_rotation(
+        &self,
+        _expected_generation: std::num::NonZeroU64,
+    ) -> crate::Result<vera_client::administration::CommandKeyChange> {
+        Err(ProviderError::Unsupported(
+            "hybrid Vera worker rotation".into(),
+        ))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn rotate_hybrid_worker(
+        &self,
+        _change: &vera_client::administration::CommandKeyChange,
+    ) -> crate::Result<()> {
+        Err(ProviderError::Unsupported(
+            "hybrid Vera worker rotation".into(),
+        ))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     async fn submit_sealed_bulletin(
         &self,
         _command: crate::vera_rs::SealedBulletinCommand<'_>,

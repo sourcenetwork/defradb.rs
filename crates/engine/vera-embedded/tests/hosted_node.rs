@@ -534,14 +534,77 @@ async fn staged_hybrid_worker_activates_only_after_certified_enrollment() {
         .create_policy(&POLICY.replace("name: hosted", "name: hybrid"), None)
         .await
         .expect("approved hybrid write");
+    let document_acp = vera::VeraDocumentACP::new(Arc::new(provider));
+    let first_generation = std::num::NonZeroU64::MIN;
+    let rotation = document_acp
+        .stage_hybrid_worker_rotation(first_generation)
+        .await
+        .unwrap();
+    assert_eq!(rotation.expected_generation, 1);
+    assert_ne!(rotation.public_key, repeated.public_key);
+    drop(document_acp);
+
+    let provider = Arc::new(
+        connect(open_worker())
+            .await
+            .expect("reopen before rotation"),
+    );
+    let document_acp = vera::VeraDocumentACP::new(provider.clone());
+    let restaged = document_acp
+        .stage_hybrid_worker_rotation(first_generation)
+        .await
+        .unwrap();
+    assert_eq!(restaged.public_key, rotation.public_key);
+    let mut wrong_replacement = rotation.clone();
+    wrong_replacement.public_key = repeated.public_key;
+    assert!(document_acp
+        .rotate_hybrid_worker(&wrong_replacement)
+        .await
+        .is_err());
+    provider
+        .create_policy(
+            &POLICY.replace("name: hosted", "name: before_rotation"),
+            None,
+        )
+        .await
+        .expect("first key still signs after staging its replacement");
+    document_acp
+        .rotate_hybrid_worker(&rotation)
+        .await
+        .expect("certified rotation");
+    document_acp
+        .rotate_hybrid_worker(&rotation)
+        .await
+        .expect("recover the applied rotation");
+    drop(document_acp);
+    drop(provider);
+
+    let provider = Arc::new(
+        connect(open_worker())
+            .await
+            .expect("activate the certified replacement"),
+    );
+    let document_acp = vera::VeraDocumentACP::new(provider.clone());
+    assert!(document_acp
+        .stage_hybrid_worker_rotation(first_generation)
+        .await
+        .is_err());
+    provider
+        .create_policy(
+            &POLICY.replace("name: hosted", "name: after_rotation"),
+            None,
+        )
+        .await
+        .expect("generation two signs after restart");
+    drop(document_acp);
     drop(provider);
     use keyring::Keyring as _;
     let staged_name = keyring
         .list()
         .unwrap()
         .into_iter()
-        .find(|name| name.starts_with("vera-mldsa65-"))
-        .expect("staged key");
+        .find(|name| name.starts_with("vera-mldsa65-") && name.ends_with("-2"))
+        .expect("staged generation two key");
     keyring.set(&staged_name, &[0x55; 32]).unwrap();
     assert!(matches!(
         connect(open_worker()).await,

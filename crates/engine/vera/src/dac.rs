@@ -91,6 +91,27 @@ impl VeraDocumentACP {
         self.provider.stage_hybrid_worker().await
     }
 
+    /// Stage a replacement for the specified certified worker generation.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn stage_hybrid_worker_rotation(
+        &self,
+        expected_generation: std::num::NonZeroU64,
+    ) -> crate::Result<vera_client::administration::CommandKeyChange> {
+        self.provider
+            .stage_hybrid_worker_rotation(expected_generation)
+            .await
+    }
+
+    /// Submit the staged replacement using the currently enrolled key. Restart
+    /// after certification to use the replacement for subsequent commands.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn rotate_hybrid_worker(
+        &self,
+        change: &vera_client::administration::CommandKeyChange,
+    ) -> crate::Result<()> {
+        self.provider.rotate_hybrid_worker(change).await
+    }
+
     /// Submit a sealed bulletin operation as the native worker and verify its receipt.
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn submit_sealed_bulletin(

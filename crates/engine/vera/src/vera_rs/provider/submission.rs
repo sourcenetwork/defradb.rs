@@ -1,7 +1,6 @@
 use crate::vera_rs::client::ClientError;
 use alloy_primitives::{Address, Bytes};
 use regolith::sync::OwnedMutexGuard;
-use vera_client::BULLETIN_ADDRESS;
 use vera_domain::{ExecutionReceipt, NativeRequest};
 use vera_modules::acp::types::PolicyCmd;
 
@@ -180,7 +179,7 @@ impl VeraRsProvider {
             .map(NativeRequest::into_native)
             .map_err(unavailable)?;
         let hash = tx.tx_id().0;
-        let check_bulletin_term = tx.target == BULLETIN_ADDRESS;
+        let check_module_term = tx.target != ACP_ADDRESS;
         let chain = &self.follower.chain;
         let (client, trusted, wire) = (&self.client, &self.trusted, &wire);
         let response = nuclei::time::timeout(
@@ -192,7 +191,7 @@ impl VeraRsProvider {
                 move || async move {
                     match client.receipt(hash, trusted).await {
                         Ok(Some(response))
-                            if check_bulletin_term && !chain.admitted(&response)? =>
+                            if check_module_term && !chain.admitted(&response)? =>
                         {
                             Ok(None)
                         }
@@ -233,7 +232,7 @@ impl VeraRsProvider {
         )
         .await
         .map_err(unavailable)?;
-        if check_bulletin_term && !chain.admitted(&response)? {
+        if check_module_term && !chain.admitted(&response)? {
             return Err(unavailable(format!(
                 "receipt for {hash:#x} was superseded by a new term; request retained"
             )));

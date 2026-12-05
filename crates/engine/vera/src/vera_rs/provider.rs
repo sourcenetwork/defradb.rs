@@ -340,7 +340,13 @@ impl VeraRsProvider {
             if let Some(record) = response.record.value {
                 let binding = CommandKeyRecord::decode(&record)
                     .map_err(|error| ProviderError::Unavailable(error.to_string()))?;
-                worker.activate_staged_key(genesis, binding)?;
+                worker = edge
+                    .spawn_blocking(move || {
+                        worker.activate_staged_key(genesis, binding)?;
+                        Ok::<_, ProviderError>(worker)
+                    })
+                    .await
+                    .map_err(|error| ProviderError::Unavailable(error.to_string()))??;
             }
         }
         let follow = Follow::from_journal(worker.confirmed());
@@ -394,6 +400,22 @@ impl VeraRsProvider {
         provider.follower.check_with(&provider).await;
         provider.recover_pending().await?;
         Ok(provider)
+    }
+
+    async fn stage_worker_key(
+        &self,
+        expected_generation: u64,
+    ) -> crate::Result<vera_client::administration::CommandKeyChange> {
+        let genesis = *self.genesis_id.get().ok_or_else(|| {
+            ProviderError::Config("hybrid signing requires an authenticated Vera genesis".into())
+        })?;
+        let mut worker = nuclei::time::timeout(self.sync_timeout, self.worker.clone().lock_owned())
+            .await
+            .map_err(|error| ProviderError::Unavailable(error.to_string()))?;
+        self.edge
+            .spawn_blocking(move || worker.stage_hybrid_signing(genesis, expected_generation))
+            .await
+            .map_err(|error| ProviderError::Unavailable(error.to_string()))?
     }
 
     /// Whether the provider may decide and send now, and the term last
@@ -579,16 +601,58 @@ impl VeraProvider for VeraRsProvider {
     async fn stage_hybrid_worker(
         &self,
     ) -> crate::Result<vera_client::administration::CommandKeyChange> {
-        let genesis = *self.genesis_id.get().ok_or_else(|| {
-            ProviderError::Config("hybrid signing requires an authenticated Vera genesis".into())
-        })?;
-        let mut worker = nuclei::time::timeout(self.sync_timeout, self.worker.clone().lock_owned())
+        self.stage_worker_key(0).await
+    }
+
+    async fn stage_hybrid_worker_rotation(
+        &self,
+        expected_generation: std::num::NonZeroU64,
+    ) -> crate::Result<vera_client::administration::CommandKeyChange> {
+        self.stage_worker_key(expected_generation.get()).await
+    }
+
+    async fn rotate_hybrid_worker(
+        &self,
+        change: &vera_client::administration::CommandKeyChange,
+    ) -> crate::Result<()> {
+        let epoch = self.admitted().await?;
+        let worker = nuclei::time::timeout(self.sync_timeout, self.worker.clone().lock_owned())
             .await
             .map_err(|error| ProviderError::Unavailable(error.to_string()))?;
-        self.edge
-            .spawn_blocking(move || worker.stage_hybrid_signing(genesis))
+        let change_for_keyring = change.clone();
+        let next = self
+            .edge
+            .spawn_blocking(move || worker.verify_staged_rotation(&change_for_keyring))
             .await
-            .map_err(|error| ProviderError::Unavailable(error.to_string()))?
+            .map_err(|error| ProviderError::Unavailable(error.to_string()))??;
+        let key = command_key_record_key(&change.signer);
+        let response = edge::compat(self.light_client.read_current_record(ModuleId::Vera, &key))
+            .await
+            .map_err(|error| ProviderError::Unavailable(error.to_string()))?;
+        let record = response
+            .record
+            .value
+            .ok_or_else(|| ProviderError::Config("hybrid worker is not enrolled".into()))?;
+        let binding = CommandKeyRecord::decode(&record)
+            .map_err(|error| ProviderError::Unavailable(error.to_string()))?;
+        self.follower.still(epoch)?;
+        if binding.generation == next && binding.public_key == change.public_key {
+            return Ok(());
+        }
+        if binding.generation != change.expected_generation {
+            return Err(ProviderError::Config(
+                "hybrid command key rotation is stale".into(),
+            ));
+        }
+        let calldata = vera_client::administration::encode_hybrid_command_key_rotation(change);
+        let outcome = self
+            .confirm_module_tx(vera_client::VERA_ADDRESS, calldata.into())
+            .await?;
+        if outcome.receipt.success() {
+            Ok(())
+        } else {
+            Err(submission::rejected(&outcome))
+        }
     }
 
     async fn submit_sealed_bulletin(

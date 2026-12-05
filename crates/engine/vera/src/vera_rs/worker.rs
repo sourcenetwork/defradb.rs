@@ -53,7 +53,7 @@ impl NativeWorker {
         let note = OutcomeNote::open(directory)?;
         let confirmed =
             Journal::open(&directory.join(CONFIRMED), journal.next_sequence()).map_err(failure)?;
-        let staged_key = load_signing_key(keyring, &signing_key_name(&journal))?;
+        let staged_key = load_signing_key(keyring, &signing_key_name(&journal, 1))?;
         Ok(Self {
             journal,
             note,
@@ -113,6 +113,7 @@ impl NativeWorker {
     pub(super) fn stage_hybrid_signing(
         &mut self,
         genesis_id: [u8; 32],
+        expected_generation: u64,
     ) -> crate::Result<CommandKeyChange> {
         if genesis_id == [0; 32] {
             return Err(failure(
@@ -120,12 +121,24 @@ impl NativeWorker {
             ));
         }
 
+        let active_generation = self
+            .hybrid
+            .as_ref()
+            .map_or(0, |hybrid| hybrid.binding.generation);
+        if active_generation != expected_generation {
+            return Err(failure(
+                "hybrid worker generation differs from the requested generation",
+            ));
+        }
+        let generation = expected_generation
+            .checked_add(1)
+            .ok_or_else(|| failure("hybrid command key generation exhausted"))?;
         let keyring = self.keyring.as_deref().ok_or_else(|| {
             ProviderError::Unsupported(
                 "this Vera worker has no configured enrollment keyring".into(),
             )
         })?;
-        let name = signing_key_name(&self.journal);
+        let name = signing_key_name(&self.journal, generation);
         let mut rng = rand::rngs::SysRng;
         let key = match load_signing_key(keyring, &name)? {
             Some(key) => key,
@@ -140,9 +153,17 @@ impl NativeWorker {
                     .ok_or_else(|| failure("stored hybrid command key disappeared"))?
             }
         };
-        let change = CommandKeyChange::sign(&genesis_id, *self.public_key(), 0, &key, &mut rng)
-            .map_err(failure)?;
-        self.staged_key = Some(key);
+        let change = CommandKeyChange::sign(
+            &genesis_id,
+            *self.public_key(),
+            expected_generation,
+            &key,
+            &mut rng,
+        )
+        .map_err(failure)?;
+        if generation == 1 {
+            self.staged_key = Some(key);
+        }
         Ok(change)
     }
 
@@ -155,11 +176,38 @@ impl NativeWorker {
         genesis_id: [u8; 32],
         binding: CommandKeyRecord,
     ) -> crate::Result<()> {
-        let key = self
-            .staged_key
-            .take()
-            .ok_or_else(|| failure("no device-local hybrid command key"))?;
+        let key = if binding.generation == 1 {
+            self.staged_key
+                .take()
+                .ok_or_else(|| failure("no device-local hybrid command key"))?
+        } else {
+            self.stored_rotation_key(binding.generation)?
+        };
         self.configure_hybrid_signing(genesis_id, binding, key)
+    }
+
+    fn stored_rotation_key(&self, generation: u64) -> crate::Result<SigningKey> {
+        let keyring = self
+            .keyring
+            .as_deref()
+            .ok_or_else(|| failure("hybrid worker has no retained keyring"))?;
+        load_signing_key(keyring, &signing_key_name(&self.journal, generation))?.ok_or_else(|| {
+            failure("no device-local key for the certified hybrid command generation")
+        })
+    }
+
+    pub(super) fn verify_staged_rotation(&self, change: &CommandKeyChange) -> crate::Result<u64> {
+        let next = change
+            .expected_generation
+            .checked_add(1)
+            .filter(|next| *next > 1)
+            .ok_or_else(|| failure("invalid command key rotation generation"))?;
+        if &change.signer != self.public_key()
+            || self.stored_rotation_key(next)?.public_key() != change.public_key
+        {
+            return Err(failure("rotation does not match this worker's staged key"));
+        }
+        Ok(next)
     }
 
     /// Install the key selected by the host and its verified Vera binding.
@@ -254,12 +302,17 @@ impl NativeWorker {
     }
 }
 
-fn signing_key_name(journal: &vera_client::NativeWorker) -> String {
-    format!(
+fn signing_key_name(journal: &vera_client::NativeWorker, generation: u64) -> String {
+    let base = format!(
         "vera-mldsa65-{}-{}",
         journal.deployment_id(),
         hex::encode(journal.public_key())
-    )
+    );
+    if generation == 1 {
+        base
+    } else {
+        format!("{base}-{generation}")
+    }
 }
 
 fn load_signing_key(
