@@ -52,7 +52,16 @@ where
 #[derive(Deserialize)]
 struct StoredEmbeddingGeneration {
     #[serde(rename = "EmbeddingGeneration", default)]
-    generation: Option<serde::de::IgnoredAny>,
+    generation: Option<String>,
+}
+
+fn generation_crosses(
+    version_id: &str,
+    definition: &[u8],
+    active_generation: Option<&str>,
+) -> std::result::Result<bool, MergeError> {
+    let incoming = decode::<StoredEmbeddingGeneration>(version_id, definition)?.generation;
+    Ok(incoming.as_deref() != active_generation)
 }
 
 impl<S, B> DbMergeHandler<S, B>
@@ -63,29 +72,24 @@ where
     pub(super) async fn crosses_chunk_embedding_generation(
         systemstore: &NamespaceView,
         collection: &Collection,
-        active_version: &str,
-        stored_definition: &[u8],
+        incoming_version: &str,
     ) -> std::result::Result<bool, MergeError> {
-        if !collection.schema().is_generated() || collection.version_id() == active_version {
+        if !collection.schema().is_generated() || collection.version_id() == incoming_version {
             return Ok(false);
         }
-        if decode::<StoredEmbeddingGeneration>(collection.version_id(), stored_definition)?
-            .generation
-            .is_some()
-        {
-            return Ok(true);
-        }
-        let Some(active) = systemstore
-            .get(&CollectionKey::new(active_version).bytes())
+        let incoming = systemstore
+            .get(&CollectionKey::new(incoming_version).bytes())
             .await
             .map_err(|error| MergeError::Database(crate::error::Error::from(error)))?
-        else {
-            return Ok(false);
-        };
-        Ok(
-            decode::<StoredEmbeddingGeneration>(active_version, &active)?
-                .generation
-                .is_some(),
+            .ok_or_else(|| {
+                MergeError::MissingMetadata(format!(
+                    "Collection not found for collection_version_id: {incoming_version}"
+                ))
+            })?;
+        generation_crosses(
+            incoming_version,
+            &incoming,
+            collection.schema().embedding_generation.as_deref(),
         )
     }
 
@@ -253,5 +257,25 @@ where
             versions.push(version);
         }
         Ok(versions)
+    }
+}
+
+#[cfg(test)]
+mod generation_tests {
+    use super::*;
+
+    #[test]
+    #[mantra_macros::req_test("defra.chunk.embed.switch")]
+    fn a_chunk_generation_must_match_the_active_generation() {
+        let old = serde_json::to_vec(&serde_json::json!({
+            "EmbeddingGeneration": "old-generation",
+        }))
+        .unwrap();
+        let current = serde_json::to_vec(&serde_json::json!({
+            "EmbeddingGeneration": "current-generation",
+        }))
+        .unwrap();
+        assert!(generation_crosses("old", &old, Some("current-generation")).unwrap());
+        assert!(!generation_crosses("current", &current, Some("current-generation")).unwrap());
     }
 }

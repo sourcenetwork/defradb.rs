@@ -690,7 +690,7 @@ An `upsert_Article` that finds no article creates one, asks the model for each o
 # `defra.chunk.embed.switch`: Replace the embeddings of a generated chunk collection
 
 - **Parents:** ["defra.chunk.embed"]
-- **Scenarios:** ["chunk::embed_switch::switch_replaces_searchable_chunks", "chunk::embed_switch::wrong_dimensions_keep_the_old_generation", "chunk::embed_switch::provider_failure_keeps_the_old_generation", "chunk::embed_switch::a_protected_source_requires_bulk_read_authority", "merge::merge_handler::composite_persist::tests::a_chunk_from_another_embedding_generation_is_rejected"]
+- **Scenarios:** ["chunk::embed_switch::switch_replaces_searchable_chunks", "chunk::embed_switch::wrong_dimensions_keep_the_old_generation", "chunk::embed_switch::provider_failure_keeps_the_old_generation", "chunk::embed_switch::a_protected_source_requires_bulk_read_authority", "merge::merge_handler::stale_version::generation_tests::a_chunk_generation_must_match_the_active_generation"]
 
 A collection patch may change the provider and embedding selection of an existing
 chunk embedding, together with the dimensions of its vector index. The patch

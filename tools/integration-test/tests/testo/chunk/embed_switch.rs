@@ -51,7 +51,7 @@ fn switch_replaces_searchable_chunks() {
     let mut actions = initial();
     actions.extend([
         Request {
-            request: format!("query {{ {CHUNKS} {{ _docID sourceCID }} }}").into(),
+            request: format!("query {{ {CHUNKS} {{ _docID sourceCID hash }} }}").into(),
             common: Common {
                 capture: captures([
                     ("oldChunk", format!("/data/{CHUNKS}/0/_docID").as_str()),
@@ -59,6 +59,7 @@ fn switch_replaces_searchable_chunks() {
                         "oldSource",
                         format!("/data/{CHUNKS}/0/sourceCID").as_str(),
                     ),
+                    ("oldHash", format!("/data/{CHUNKS}/0/hash").as_str()),
                 ]),
                 ..Default::default()
             },
@@ -82,10 +83,15 @@ fn switch_replaces_searchable_chunks() {
                     "query {{ {CHUNKS}(filter: {{sourceCID: {{_eq: \""
                 )),
                 Text::reference("oldSource"),
-                Text::from("\"}}) { text body_v } }"),
+                Text::from("\"}}) { text body_v sourceCID hash } }"),
             ]),
             expected_data: json!({ CHUNKS: [
-                { "text": chunks_of(1, "rivers")[0], "body_v": [1.0, 0.0] },
+                {
+                    "text": chunks_of(1, "rivers")[0],
+                    "body_v": [1.0, 0.0],
+                    "sourceCID": m::r("oldSource"),
+                    "hash": m::r("oldHash"),
+                },
             ] }),
             ..Default::default()
         }
@@ -149,6 +155,21 @@ fn provider_failure_keeps_the_old_generation() {
         model_fails().into(),
         switch(2, "", Some(MODEL_FAILED)).into(),
         chunks_have_vectors(&chunks_of(1, "rivers"), None),
+        GetCollections {
+            collection_name: Some(CHUNKS.into()),
+            expected_data: json!({ "collections": [m::object(json!({
+                "VectorEmbeddings": [m::object(json!({ "Provider": "openai" }))],
+                "Indexes": [
+                    m::nonempty(),
+                    m::object(json!({
+                        "KindDescription": m::object(json!({ "Dimensions": 3 })),
+                    })),
+                ],
+                "EmbeddingGeneration": m::optional(Value::Null),
+            }))] }),
+            ..Default::default()
+        }
+        .into(),
     ]);
     TestCase::from_actions(actions).execute();
 }

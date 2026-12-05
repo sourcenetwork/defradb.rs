@@ -95,11 +95,11 @@ where
             .validate_write_definition_read(datastore, false)
             .await
             .map_err(MergeError::Database)?;
+
         if Self::crosses_chunk_embedding_generation(
             systemstore,
             collection,
-            &active_version,
-            &stored_definition,
+            &context.payload.collection_version_id,
         )
         .await?
         {
@@ -588,19 +588,5 @@ where
         }
 
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    #[mantra_macros::req_test("defra.chunk.embed.switch")]
-    fn a_chunk_from_another_embedding_generation_is_rejected() {
-        assert_eq!(
-            inactive_chunk_generation(),
-            MergeOutcome::rejected(INACTIVE_CHUNK_GENERATION)
-        );
     }
 }
