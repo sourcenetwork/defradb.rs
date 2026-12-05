@@ -286,6 +286,13 @@ pub trait Store: MaybeSendSync + private::Sealed {
     /// Run an attempt in a transaction owned and committed by the store.
     /// Only commit conflicts are retried; an error returned by the operation
     /// is returned immediately. The restricted view cannot commit or escape.
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(
+            crate_result,
+            reason = "dyn-compatible extension forwards the caller's typed abort unchanged; storage failures stay typed"
+        )
+    )]
     async fn transact_retry(
         &self,
         options: RetryOptions,

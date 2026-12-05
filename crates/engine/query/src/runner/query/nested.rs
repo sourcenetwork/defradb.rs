@@ -20,7 +20,11 @@ use super::super::plan_drive;
 use super::super::{DocFetcher, QueryRunner};
 use super::nested_profile::{NestedQueryProfile, ScopedFulltextProfile};
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     /// Execute a query with nested selections using the Planner.
     ///
     /// The Planner builds a proper join plan with TypeJoinOne/TypeJoinMany nodes.
@@ -360,6 +364,9 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             if let Requestable::Select(nested_select) = requestable {
                 if nested_select.field.name == "GROUP" {
                     continue; // _group is handled by GroupByNode
+                }
+                if nested_select.general_join.is_some() {
+                    continue; // GeneralJoinNode pages each parent's matches
                 }
                 if let Some(ref limit) = nested_select.limit {
                     let limit_val = limit.limit.unwrap_or(0); // 0 means no limit

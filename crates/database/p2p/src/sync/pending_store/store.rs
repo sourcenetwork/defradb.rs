@@ -15,9 +15,7 @@ use async_trait::async_trait;
 use cid::Cid;
 use datastore::{BasicTxn, NamespaceView};
 use serde::{Deserialize, Serialize};
-use storage::corekv::{
-    IterOptions, Key, Reader, RetryAttemptError, RetryAttemptValue, RetryOptions, Store,
-};
+use storage::corekv::{IterOptions, Key, Reader, RetryOptions, Store};
 use storage::keys::systemstore::{P2PPendingDagKey, P2PQuarantinedDagKey};
 use storage::stores::Systemstore;
 
@@ -33,10 +31,13 @@ use workers::Budget;
 const SCOPE_PREFIX: &[u8] = b"/p2p/pending_dag_scope/";
 const SWEEP_KEY: &[u8] = b"/p2p/pending_dag_sweep";
 
-type AttemptResult = std::result::Result<RetryAttemptValue, RetryAttemptError>;
+type AttemptResult<T> = datastore::Result<T>;
 
 /// `PendingDagStorage` over the systemstore keyspace.
-pub struct PendingDagStore<S: Store> {
+pub struct PendingDagStore<S>
+where
+    S: Store,
+{
     store: Arc<S>,
     systemstore: Systemstore<S>,
     retry: RetryOptions,
@@ -60,7 +61,10 @@ struct StoredRef<'a> {
     slot: Option<u64>,
 }
 
-impl<S: Store> PendingDagStore<S> {
+impl<S> PendingDagStore<S>
+where
+    S: Store,
+{
     pub fn new(store: Arc<S>) -> Self {
         Self {
             systemstore: Systemstore::new(Arc::clone(&store)),
@@ -79,14 +83,12 @@ impl<S: Store> PendingDagStore<S> {
     /// Runs one transition as an engine transaction.
     async fn transition<T, F>(&self, body: F) -> Result<T>
     where
-        T: 'static,
-        F: for<'t> FnMut(&'t mut BasicTxn) -> storage::corekv::RetryAttemptFuture<'t>
-            + storage::corekv::MaybeSend
-            + 'static,
+        T: storage::corekv::MaybeSend + 'static,
+        F: TransitionCallback<T> + storage::corekv::MaybeSend + 'static,
     {
         datastore::transact(&*self.store, self.retry, body)
             .await
-            .map_err(|error| Error::Storage(error.into_storage().to_string()))
+            .map_err(|error| Error::Storage(error.to_string()))
     }
 
     async fn snapshot_txn(&self) -> Result<Box<dyn storage::corekv::Txn>> {
@@ -99,7 +101,10 @@ impl<S: Store> PendingDagStore<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> PendingDagStorage for PendingDagStore<S> {
+impl<S> PendingDagStorage for PendingDagStore<S>
+where
+    S: Store + 'static,
+{
     async fn register(
         &self,
         registration: Registration<'_>,
@@ -170,7 +175,7 @@ impl<S: Store + 'static> PendingDagStorage for PendingDagStore<S> {
             let (key, value) = (key.clone(), value.clone());
             Box::pin(async move {
                 txn.systemstore().set(&key, &value).await?;
-                Ok(Box::new(()) as RetryAttemptValue)
+                Ok(())
             })
         })
         .await
@@ -255,7 +260,7 @@ impl<S: Store + 'static> PendingDagStorage for PendingDagStore<S> {
             let key = key.clone();
             Box::pin(async move {
                 txn.systemstore().delete(&key).await?;
-                Ok(Box::new(()) as RetryAttemptValue)
+                Ok(())
             })
         })
         .await
@@ -282,7 +287,7 @@ async fn register(
     record: PersistedPendingDag,
     capacity: Option<Capacity>,
     view: Arc<PersistedView>,
-) -> AttemptResult {
+) -> AttemptResult<Admission> {
     let systemstore = txn.systemstore();
     let head = scope_head(root, &record);
     let mut current = None;
@@ -325,7 +330,7 @@ async fn register(
                     Some(capacity) => {
                         match take_new(&systemstore, &root, &record, capacity).await? {
                             Ok(slot) => Some(slot),
-                            Err(refused) => return Ok(Box::new(refused)),
+                            Err(refused) => return Ok(refused),
                         }
                     }
                 },
@@ -344,7 +349,7 @@ async fn register(
     }
     drop(systemstore);
     on_commit(txn, view.registered(root, &record, retired))?;
-    Ok(Box::new(Admission::Registered { retired }))
+    Ok(Admission::Registered { retired })
 }
 
 /// A free slot and a charge to its peer's share for `root`, new to the store
@@ -355,7 +360,7 @@ async fn take_new(
     root: &Cid,
     record: &PersistedPendingDag,
     capacity: Capacity,
-) -> storage::corekv::Result<std::result::Result<u64, Admission>> {
+) -> datastore::Result<std::result::Result<u64, Admission>> {
     let source_peer = record.source_peer.as_deref();
     let held = shares::held(systemstore, source_peer).await?;
     if held >= capacity.per_peer.max(1) as u64 {
@@ -370,7 +375,7 @@ async fn take_new(
 
 /// Deletes `root`'s record, frees its slot and gives its charge back; the
 /// value is whether it had a record.
-async fn remove(txn: &mut BasicTxn, root: Cid, view: Arc<PersistedView>) -> AttemptResult {
+async fn remove(txn: &mut BasicTxn, root: Cid, view: Arc<PersistedView>) -> AttemptResult<bool> {
     let systemstore = txn.systemstore();
     let discharged = discharge(&systemstore, &root, true).await?;
     drop(systemstore);
@@ -378,7 +383,7 @@ async fn remove(txn: &mut BasicTxn, root: Cid, view: Arc<PersistedView>) -> Atte
     if let Some(stored) = discharged {
         on_commit(txn, view.removed(root, Some(&stored.record), false))?;
     }
-    Ok(Box::new(had_record))
+    Ok(had_record)
 }
 
 /// Writes `root`'s quarantine record and deletes its live record, slot and
@@ -388,7 +393,7 @@ async fn quarantine(
     root: Cid,
     entry: Vec<u8>,
     view: Arc<PersistedView>,
-) -> AttemptResult {
+) -> AttemptResult<bool> {
     let systemstore = txn.systemstore();
     let key = P2PQuarantinedDagKey::new(root.to_string()).bytes();
     let already = systemstore.get(&key).await?.is_some();
@@ -403,13 +408,16 @@ async fn quarantine(
             !already,
         ),
     )?;
-    Ok(Box::new(already))
+    Ok(already)
 }
 
 /// Reads every live record with a validated scan, so a record that comes or
 /// goes before the sweep commits makes it run again, and stamps the sweep so
 /// it commits with a receipt of its own.
-async fn sweep(txn: &mut BasicTxn, view: Arc<PersistedView>) -> AttemptResult {
+async fn sweep(
+    txn: &mut BasicTxn,
+    view: Arc<PersistedView>,
+) -> AttemptResult<Vec<(Cid, PersistedPendingDag)>> {
     let systemstore = txn.systemstore();
     let opts = IterOptions::new()
         .with_prefix(P2PPendingDagKey::p2p_pending_dag_prefix())
@@ -417,13 +425,13 @@ async fn sweep(txn: &mut BasicTxn, view: Arc<PersistedView>) -> AttemptResult {
     let mut iter = systemstore.iterator(opts).await?;
     let mut records = Vec::new();
     let mut budget = Budget::new(1024);
-    while let Some(pair) = iter.next().await? {
+    while let Some(pair) = iter.next().await.map_err(datastore::Error::Engine)? {
         if let Some((root, stored)) = decode_pair(&pair.key, &pair.value) {
             records.push((root, stored.record));
         }
         budget.spend(1).await;
     }
-    iter.close().await?;
+    iter.close().await.map_err(datastore::Error::Engine)?;
     let stamp = systemstore
         .get(SWEEP_KEY)
         .await?
@@ -434,7 +442,7 @@ async fn sweep(txn: &mut BasicTxn, view: Arc<PersistedView>) -> AttemptResult {
         .await?;
     drop(systemstore);
     on_commit(txn, view.swept(&records))?;
-    Ok(Box::new(records))
+    Ok(records)
 }
 
 /// Deletes `root`'s record, its scope's head when that is `root`, and, with
@@ -444,7 +452,7 @@ async fn discharge(
     systemstore: &NamespaceView,
     root: &Cid,
     release: bool,
-) -> storage::corekv::Result<Option<Stored>> {
+) -> datastore::Result<Option<Stored>> {
     let Some(stored) = read_record(systemstore, root).await? else {
         return Ok(None);
     };
@@ -467,38 +475,31 @@ async fn discharge(
     Ok(Some(stored))
 }
 
-async fn read_record(
-    systemstore: &NamespaceView,
-    root: &Cid,
-) -> storage::corekv::Result<Option<Stored>> {
+async fn read_record(systemstore: &NamespaceView, root: &Cid) -> datastore::Result<Option<Stored>> {
     let Some(bytes) = systemstore.get(&record_key(root)).await? else {
         return Ok(None);
     };
     defra_core::cbor::from_slice(&bytes)
         .map(Some)
         .map_err(|error| {
-            storage::corekv::Error::Other(format!(
+            datastore::Error::Engine(storage::corekv::Error::Other(format!(
                 "the pending DAG record of {root} cannot be decoded: {error}"
-            ))
+            )))
         })
 }
 
 async fn read_head(
     systemstore: &NamespaceView,
     key: &[u8],
-) -> storage::corekv::Result<Option<HeadVersion>> {
+) -> datastore::Result<Option<HeadVersion>> {
     Ok(systemstore
         .get(key)
         .await?
         .and_then(|bytes| HeadVersion::from_bytes(&bytes)))
 }
 
-fn on_commit(
-    txn: &mut BasicTxn,
-    callback: storage::corekv::TxnCallback,
-) -> std::result::Result<(), RetryAttemptError> {
+fn on_commit(txn: &mut BasicTxn, callback: storage::corekv::TxnCallback) -> datastore::Result<()> {
     txn.on_commit(storage::corekv::OnCommit::Ordered(callback))
-        .map_err(|error| storage::corekv::Error::Other(error.to_string()).into())
 }
 
 fn record_key(root: &Cid) -> Vec<u8> {
@@ -515,9 +516,9 @@ pub(crate) fn footprint(root: &Cid, record: &PersistedPendingDag) -> u64 {
     (record_key(root).len() + value + scope) as u64
 }
 
-fn encode(record: &PersistedPendingDag, slot: Option<u64>) -> storage::corekv::Result<Vec<u8>> {
+fn encode(record: &PersistedPendingDag, slot: Option<u64>) -> datastore::Result<Vec<u8>> {
     defra_core::cbor::to_vec(&StoredRef { record, slot })
-        .map_err(|error| storage::corekv::Error::Other(error.to_string()))
+        .map_err(|error| datastore::Error::Engine(storage::corekv::Error::Other(error.to_string())))
 }
 
 /// A scanned record, or `None`, reported, for a key or value it cannot read.
@@ -539,4 +540,22 @@ fn decode_pair(key: &[u8], value: &[u8]) -> Option<(Cid, Stored)> {
             None
         }
     }
+}
+
+trait TransitionCallback<T>:
+    for<'transaction> FnMut(
+    &'transaction mut BasicTxn,
+) -> datastore::TransactFuture<'transaction, T, std::convert::Infallible>
+{
+}
+
+impl<Callback, T> TransitionCallback<T> for Callback where
+    Callback: for<'transaction> FnMut(
+            &'transaction mut BasicTxn,
+        ) -> datastore::TransactFuture<
+            'transaction,
+            T,
+            std::convert::Infallible,
+        > + ?Sized
+{
 }

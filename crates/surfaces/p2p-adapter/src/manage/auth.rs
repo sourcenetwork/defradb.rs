@@ -6,11 +6,23 @@ use identity::{from_token, verify_auth_token, Did, Identity};
 ///
 /// `expected_audience` is the serving node's own peer-id string, so a token
 /// minted for node X cannot be replayed against node Y.
-pub fn verify_actor_token(token: &[u8], expected_audience: &str) -> Result<Did, String> {
-    let ti = from_token(token).map_err(|e| format!("invalid actor token: {e}"))?;
-    identity::refuse_verify_only_key(&ti).map_err(|e| format!("invalid actor token: {e}"))?;
-    verify_auth_token(&ti, expected_audience).map_err(|e| format!("actor token rejected: {e}"))?;
-    ti.did().map_err(|e| format!("token has no DID: {e}"))
+pub fn verify_actor_token(token: &[u8], expected_audience: &str) -> crate::Result<Did> {
+    let ti = from_token(token).map_err(|source| crate::Error::ActorToken {
+        context: "invalid actor token",
+        source: crate::CapturedCause::new(source),
+    })?;
+    identity::refuse_verify_only_key(&ti).map_err(|source| crate::Error::ActorToken {
+        context: "invalid actor token",
+        source: crate::CapturedCause::new(source),
+    })?;
+    verify_auth_token(&ti, expected_audience).map_err(|source| crate::Error::ActorToken {
+        context: "actor token rejected",
+        source: crate::CapturedCause::new(source),
+    })?;
+    ti.did().map_err(|source| crate::Error::ActorToken {
+        context: "token has no DID",
+        source: crate::CapturedCause::new(source),
+    })
 }
 
 #[cfg(test)]
@@ -40,7 +52,9 @@ mod tests {
         let audience = "12D3KooW-THIS";
         let token = identity::testing::token(audience);
         assert_eq!(
-            verify_actor_token(token.as_bytes(), audience).unwrap_err(),
+            verify_actor_token(token.as_bytes(), audience)
+                .unwrap_err()
+                .to_string(),
             "invalid actor token: Bls12381 is not supported for identity operations"
         );
     }

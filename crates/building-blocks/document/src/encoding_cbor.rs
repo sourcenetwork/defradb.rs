@@ -490,7 +490,10 @@ pub fn cbor_to_normal_value(value: ciborium::Value) -> Result<NormalValue> {
 }
 
 /// Helper to convert CBOR array to JSON array when types are mixed.
-fn cbor_array_to_json_array<I: Iterator<Item = ciborium::Value>>(iter: I) -> Result<NormalValue> {
+fn cbor_array_to_json_array<I>(iter: I) -> Result<NormalValue>
+where
+    I: Iterator<Item = ciborium::Value>,
+{
     let mut json_arr = Vec::new();
     for v in iter {
         json_arr.push(cbor_value_to_json(&v)?);

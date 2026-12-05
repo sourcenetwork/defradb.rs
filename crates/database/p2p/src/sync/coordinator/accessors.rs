@@ -12,7 +12,11 @@ use crate::sync::manager::SyncManager;
 use crate::sync::peer_state::PeerStateTracker;
 use crate::transport::P2PTransport;
 
-impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
+impl<B, T> SyncCoordinator<B, T>
+where
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     /// Get the replicator registry.
     pub fn replicators(&self) -> &Arc<ReplicatorRegistry> {
         &self.access.replicators

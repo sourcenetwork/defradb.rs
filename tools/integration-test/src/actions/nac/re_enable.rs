@@ -30,7 +30,7 @@ impl Op for ReEnableNAC {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         state
             .block_on(
@@ -71,7 +71,7 @@ impl CliRun for ReEnableNAC {
         crate::scenario::execute_with(self, state, |action, state| {
             let identity = action.common.client_identity(Self::name())?;
             state
-                .defra_client_as(
+                .defra_client_as_harness(
                     action.common.node(),
                     None,
                     identity,

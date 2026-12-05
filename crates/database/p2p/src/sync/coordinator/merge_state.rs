@@ -9,7 +9,11 @@ use super::SyncCoordinator;
 use crate::error::Result;
 use crate::transport::P2PTransport;
 
-impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
+impl<B, T> SyncCoordinator<B, T>
+where
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     /// Mark a block as merged.
     pub async fn mark_as_merged(&self, cid: &Cid) -> Result<()> {
         self.manager.mark_as_merged(cid).await

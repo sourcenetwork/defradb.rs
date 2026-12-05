@@ -99,12 +99,15 @@ async fn step<T>(
 /// Each piece, and each other step, has `idle` to be taken, so a peer that
 /// takes nothing for that long stalls the write, and one that keeps taking
 /// bytes does not, however long the whole body takes.
-async fn write_request<H: Hosted>(
+async fn write_request<H>(
     send: &mut SendStream<H>,
     urgency: u8,
     body: &[u8],
     idle: Duration,
-) -> std::result::Result<Result<()>, Stalled> {
+) -> std::result::Result<Result<()>, Stalled>
+where
+    H: Hosted,
+{
     if let Err(error) = step(idle, "stream urgency", send.set_urgency(urgency)).await? {
         return Ok(Err(error));
     }
@@ -123,7 +126,10 @@ async fn write_request<H: Hosted>(
     step(idle, "finish request", send.finish()).await
 }
 
-impl<H: Hosted + 'static> Node<H> {
+impl<H> Node<H>
+where
+    H: Hosted + 'static,
+{
     /// Open a `tag` stream to `peer_id`, dialing it if no connection is held,
     /// write `body` and end the request. A peer that takes none of the
     /// request's bytes for

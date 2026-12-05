@@ -23,6 +23,16 @@ use super::HostDevice;
 /// are not `Send`, so neither is this.
 pub(super) type Watch<'node, T> = Pin<Box<dyn Future<Output = T> + 'node>>;
 
+pub(super) trait WatchNode<T>:
+    for<'node> Fn(&'node EmbeddedNode, &'node HostDevice) -> Watch<'node, T>
+{
+}
+
+impl<T, Callback> WatchNode<T> for Callback where
+    Callback: for<'node> Fn(&'node EmbeddedNode, &'node HostDevice) -> Watch<'node, T>
+{
+}
+
 /// What the slot holds: the node, `None` once stopped, and the device it
 /// runs as. A switch that left no node behind records there the device it
 /// was heading to, which [`HostedNode::complete_switch`](super::HostedNode::complete_switch)
@@ -85,7 +95,7 @@ impl Held {
     /// once the node is stopped.
     pub(super) async fn watch<T, W>(&self, watch: W) -> Option<T>
     where
-        W: for<'node> Fn(&'node EmbeddedNode, &'node HostDevice) -> Watch<'node, T>,
+        W: WatchNode<T>,
     {
         loop {
             // Both notifications reach a future created before they are sent.

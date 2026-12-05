@@ -46,10 +46,13 @@ pub struct DocCollectionInfo {
 ///
 /// Mirrors Go's `RetrieveCollectionFromDocID` — same lookup chain via the
 /// headstore index, no scan.
-pub async fn resolve_collection_from_doc_id<S: Store>(
+pub async fn resolve_collection_from_doc_id<S>(
     db: &Arc<DB<S>>,
     doc_id: &str,
-) -> Result<Option<DocCollectionInfo>> {
+) -> Result<Option<DocCollectionInfo>>
+where
+    S: Store,
+{
     // The transaction is held as an owned local across the awaits below. The
     // store handles (`txn.headstore()` / `.blockstore()` / `.systemstore()`)
     // are owned `NamespaceView`s, so `&DbTxn` is only borrowed momentarily and
@@ -96,7 +99,7 @@ pub(crate) async fn stored_doc_collection(
     let doc_short_id = doc_ref.doc_short_id;
     let prefix = HeadstorePriorityKey::document_prefix(doc_short_id);
     let opts = IterOptions::new().with_prefix(prefix);
-    let mut iter = headstore.iterator(opts).await.map_err(Error::Storage)?;
+    let mut iter = headstore.iterator(opts).await?;
     let cid_offset = HeadstorePriorityKey::cid_offset(doc_short_id);
     let pair = iter.next().await.map_err(Error::Storage);
     let _ = iter.close().await;
@@ -106,11 +109,7 @@ pub(crate) async fn stored_doc_collection(
     };
     let cid = Cid::try_from(cid_bytes.as_slice())
         .map_err(|e| Error::Serialization(format!("decode head cid: {e}")))?;
-    let Some(block_bytes) = blockstore
-        .get(&cid.to_bytes())
-        .await
-        .map_err(Error::Storage)?
-    else {
+    let Some(block_bytes) = blockstore.get(&cid.to_bytes()).await? else {
         return Ok(None);
     };
     let block = defra_core::block::Block::from_dag_cbor(&block_bytes)

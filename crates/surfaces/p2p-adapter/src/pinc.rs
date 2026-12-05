@@ -171,7 +171,10 @@ where
             if explicit {
                 self.transport.dial_explicit(&peer_id, direct_addrs).await
             } else {
-                self.transport.dial(&peer_id, direct_addrs).await
+                self.transport
+                    .dial(&peer_id, direct_addrs)
+                    .await
+                    .map_err(defra_pinc::Error::P2p)
             }
         };
         p2p::rt::time::timeout(dial_timeout, dial)
@@ -180,10 +183,12 @@ where
                 P2PError::transport(format!("failed to connect: timeout dialing {peer_id}"))
             })?
             .map_err(|error| match error {
-                p2p::error::Error::Unauthorized(message) => P2PError::unauthorized(message),
+                defra_pinc::Error::P2p(p2p::Error::Unauthorized(message)) => {
+                    P2PError::unauthorized(message)
+                }
                 // The endpoint's own connect bound is as long as this one, so
                 // whichever fires first is the same timeout.
-                p2p::error::Error::ConnectionTimeout(_) => {
+                defra_pinc::Error::P2p(p2p::Error::ConnectionTimeout(_)) => {
                     P2PError::transport(format!("failed to connect: timeout dialing {peer_id}"))
                 }
                 error => P2PError::transport(format!("failed to connect: {error}")),
@@ -386,7 +391,10 @@ where
 }
 
 #[async_trait]
-impl<B: Blockstore + 'static> P2POperations for PincP2PAdapter<B> {
+impl<B> P2POperations for PincP2PAdapter<B>
+where
+    B: Blockstore + 'static,
+{
     fn bind_request(&self, context: &defra_core::RequestContext) -> Option<Arc<dyn P2POperations>> {
         Some(Arc::new(Self {
             transport: self.transport.clone(),

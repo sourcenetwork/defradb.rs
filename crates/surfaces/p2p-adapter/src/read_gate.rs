@@ -8,11 +8,17 @@ use defra_core::{is_lens_block, Block as DefraBlock, Signature};
 use p2p::access::{BlockAcpMeta, BlockClass, BlockClassifier, BlockReadGate};
 use storage::corekv::Store;
 
-pub struct DbBlockClassifier<S: Store + 'static> {
+pub struct DbBlockClassifier<S>
+where
+    S: Store + 'static,
+{
     db: Arc<db::DB<S>>,
 }
 
-impl<S: Store + 'static> DbBlockClassifier<S> {
+impl<S> DbBlockClassifier<S>
+where
+    S: Store + 'static,
+{
     pub fn new(db: Arc<db::DB<S>>) -> Self {
         Self { db }
     }
@@ -152,7 +158,10 @@ impl<S: Store + 'static> DbBlockClassifier<S> {
 }
 
 #[async_trait]
-impl<S: Store + 'static> BlockClassifier for DbBlockClassifier<S> {
+impl<S> BlockClassifier for DbBlockClassifier<S>
+where
+    S: Store + 'static,
+{
     async fn classify(&self, cid: &Cid, data: &[u8]) -> BlockClass {
         match defra_core::block::generate_cid_from_bytes(data) {
             Ok(actual) if &actual == cid => {}

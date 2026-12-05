@@ -35,7 +35,7 @@ impl Op for DeleteReplicator {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         let id = self.peer_id(state)?;
         let node = state.node_on(self.common.node())?;
@@ -60,7 +60,7 @@ impl DeleteReplicator {
     }
 
     /// The peer ID of the node the action names.
-    fn peer_id(&self, state: &State) -> Result<String, Failure> {
+    fn peer_id(&self, state: &State) -> crate::Result<String> {
         let addresses = addresses_of(state, &[self.target.as_str()])?;
         Ok(addresses
             .first()
@@ -104,7 +104,7 @@ impl CliRun for DeleteReplicator {
             }
             args.push(id.as_str());
             state
-                .defra_client_as(action.common.node(), None, identity, &args)
+                .defra_client_as_harness(action.common.node(), None, identity, &args)
                 .map_err(Failure::operation)?;
             Ok(json!({}))
         });

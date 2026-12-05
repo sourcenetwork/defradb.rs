@@ -45,6 +45,28 @@ pub const TRANSPORT_UNAVAILABLE_PREFIX: &str = "transport became unavailable";
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Error {
+    #[error(transparent)]
+    Edge(#[from] edge::EdgeError),
+    #[error(transparent)]
+    Elapsed(#[from] crate::network::Elapsed),
+    #[error(transparent)]
+    EventReceive(#[from] crate::rt::mpsc::error::TryRecvError),
+    #[error(transparent)]
+    Oneshot(#[from] crate::rt::oneshot::error::RecvError),
+    #[cfg(feature = "kms")]
+    #[error("{0}")]
+    Kms(#[source] kms::Error),
+    #[error("{0}")]
+    GossipPayload(#[source] postcard::Error),
+    #[cfg(feature = "kms")]
+    #[error(transparent)]
+    Envelope(#[from] crate::pubsub_rpc::envelope::EnvelopeError),
+    #[error(transparent)]
+    Replicator(#[from] crate::replicator::ReplicatorError),
+    #[error("{0}")]
+    Json(#[source] serde_json::Error),
+    #[error(transparent)]
+    Core(defra_core::Error),
     /// Transport error during network communication.
     #[error("transport error: {0}")]
     Transport(String),
@@ -455,6 +477,15 @@ pub fn blockstore_verify_to_p2p(e: blockstore::Error, cid: &cid::Cid) -> Error {
             }
         }
         other => Error::BlockstoreError(other.to_string()),
+    }
+}
+
+impl From<defra_core::Error> for Error {
+    fn from(error: defra_core::Error) -> Self {
+        match error {
+            defra_core::Error::Cbor(error) => error.into(),
+            error => Self::Core(error),
+        }
     }
 }
 

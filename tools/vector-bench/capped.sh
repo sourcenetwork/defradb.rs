@@ -8,8 +8,13 @@
 set -u
 cap=$1 name=$2 dir=$3 engine=$4 profile=$5 e=$6 th=$7 wu=${8:-}
 sync; echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null
-sudo systemd-run --scope -q -p MemoryMax=$cap -p MemorySwapMax=0 -p IOAccounting=yes \
-  --uid=$(id -u) --setenv=HOME=$HOME bash -c "cg=/sys/fs/cgroup\$(cut -d: -f3 /proc/self/cgroup); \
-  ${wu:+WARMUP=$wu} ${DB:+DB=$DB} PASSES=1 THREADS=$th PROFILE=$profile DIR=$dir ENGINE=$engine EFFORT=$e PHASE=query \
-  $BIN vector_disk_cost --ignored --nocapture 2>&1 | grep -E \"RESULT|RSS|QPS|panicked\"; \
-  echo \"CG $name cap=$cap peak=\$((\$(cat \$cg/memory.peak) >> 20))MiB majfault=\$(grep -w pgmajfault \$cg/memory.stat | cut -d\" \" -f2) io=\$(grep -v \"^\$\" \$cg/io.stat | tr \"\\n\" \" \")\"" 2>&1
+sudo systemd-run --scope -q -p "MemoryMax=$cap" -p MemorySwapMax=0 -p IOAccounting=yes \
+  --uid "$UID" --setenv="HOME=$HOME" bash -c '
+    cap=$1 name=$2 dir=$3 engine=$4 profile=$5 effort=$6 threads=$7 warmup=$8 db=$9 bin=${10}
+    cg=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)
+    if [[ -n "$warmup" ]]; then export WARMUP="$warmup"; fi
+    if [[ -n "$db" ]]; then export DB="$db"; fi
+    PASSES=1 THREADS="$threads" PROFILE="$profile" DIR="$dir" ENGINE="$engine" EFFORT="$effort" PHASE=query \
+      "$bin" vector_disk_cost --ignored --nocapture 2>&1 | grep -E "RESULT|RSS|QPS|panicked"
+    echo "CG $name cap=$cap peak=$(($(cat "$cg/memory.peak") >> 20))MiB majfault=$(grep -w pgmajfault "$cg/memory.stat" | cut -d" " -f2) io=$(grep -v "^$" "$cg/io.stat" | tr "\n" " ")"
+  ' _ "$cap" "$name" "$dir" "$engine" "$profile" "$e" "$th" "$wu" "${DB:-}" "$BIN" 2>&1

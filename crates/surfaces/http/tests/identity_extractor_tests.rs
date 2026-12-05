@@ -6,6 +6,7 @@ use axum::{
     extract::FromRequestParts,
     http::{header::AUTHORIZATION, header::HOST, Request},
 };
+use crypto::keys::PrivateKey;
 use identity::{new_token, Did, Identity, RawIdentity};
 
 use defra_http::{ExtractIdentity, ExtractTokenIdentity, IdentityExtractionError};
@@ -13,8 +14,10 @@ use defra_http::{ExtractIdentity, ExtractTokenIdentity, IdentityExtractionError}
 /// Test host used for audience validation
 const TEST_HOST: &str = "localhost:9181";
 
-fn create_test_token() -> (String, Did) {
-    let private_key = crypto::generate_ed25519().unwrap();
+fn bearer_for<P>(private_key: P) -> (String, Did)
+where
+    P: PrivateKey + 'static,
+{
     let identity = RawIdentity::from_private_key(private_key).unwrap();
     let did = identity.did().unwrap();
 
@@ -29,6 +32,10 @@ fn create_test_token() -> (String, Did) {
     let token_str = String::from_utf8(token).unwrap();
 
     (token_str, did)
+}
+
+fn create_test_token() -> (String, Did) {
+    bearer_for(crypto::generate_ed25519().unwrap())
 }
 
 async fn extract_from_request(
@@ -85,6 +92,22 @@ fn test_valid_bearer_token_extracts_did() {
     edge::testing::edge()
         .block_on(async {
             let (token, expected_did) = create_test_token();
+            let auth_header = format!("Bearer {}", token);
+
+            let result = extract_from_request(Some(&auth_header)).await;
+            assert!(result.is_ok());
+            let extracted = result.unwrap();
+            assert!(!extracted.is_anonymous());
+            assert_eq!(extracted.into_did().unwrap(), expected_did);
+        })
+        .unwrap();
+}
+
+#[test]
+fn test_secp256r1_bearer_token_extracts_did() {
+    edge::testing::edge()
+        .block_on(async {
+            let (token, expected_did) = bearer_for(crypto::generate_secp256r1().unwrap());
             let auth_header = format!("Bearer {}", token);
 
             let result = extract_from_request(Some(&auth_header)).await;

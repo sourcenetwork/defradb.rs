@@ -60,7 +60,7 @@ pub enum Command {
         addrs: Vec<PeerAddr>,
         protocol: StreamProtocol,
         request: Vec<u8>,
-        reply: Reply<(ProtocolSendStream, ProtocolRecvStream)>,
+        reply: oneshot::Sender<super::Result<(ProtocolSendStream, ProtocolRecvStream)>>,
     },
     Dial {
         peer_id: PeerId,

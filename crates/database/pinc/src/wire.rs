@@ -105,6 +105,10 @@ where
     Ok(Some(payload))
 }
 
+pub trait ChunkObserver: FnMut(usize) {}
+
+impl<F> ChunkObserver for F where F: FnMut(usize) {}
+
 /// Read a stream to its end, at most `limit` bytes, calling `on_chunk` with
 /// each chunk's size.
 pub async fn read_to_end_observed<H, OnChunk>(
@@ -114,7 +118,7 @@ pub async fn read_to_end_observed<H, OnChunk>(
 ) -> Result<Vec<u8>>
 where
     H: Hosted,
-    OnChunk: FnMut(usize),
+    OnChunk: ChunkObserver,
 {
     let mut out = Vec::new();
     let mut buf = vec![0u8; pinc::stream::BLOCK];

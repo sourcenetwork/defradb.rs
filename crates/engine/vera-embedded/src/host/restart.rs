@@ -19,8 +19,8 @@ impl HostedNode {
     /// after a follow, as the backup of the certificate's holder. For a
     /// switch that failed with the node stopped ([`HostError::node_runs`]
     /// is `false`). See [`restart`](Self::restart).
-    pub async fn complete_switch(&self) -> Result<(), HostError> {
-        self.start_again(None).await
+    pub async fn complete_switch(&self) -> crate::Result<()> {
+        Ok(self.start_again(None).await?)
     }
 
     /// Start the node again as `device`, of this deployment, in the slot a
@@ -36,8 +36,8 @@ impl HostedNode {
     /// whose node is stopped again within the stop deadline; the error says
     /// why if it did not stop. A start that fails or elapses leaves
     /// the slot empty, and may be asked again.
-    pub async fn restart(&self, device: HostDevice) -> Result<(), HostError> {
-        self.start_again(Some(device)).await
+    pub async fn restart(&self, device: HostDevice) -> crate::Result<()> {
+        Ok(self.start_again(Some(device)).await?)
     }
 
     async fn start_again(&self, device: Option<HostDevice>) -> Result<(), HostError> {

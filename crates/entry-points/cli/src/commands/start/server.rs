@@ -354,6 +354,11 @@ impl Node {
             (pg_scope, pg_server)
         };
 
+        #[cfg(feature = "vera")]
+        let refused_create_cleanup = acp_setup
+            .owed_gate
+            .clone()
+            .map(|gate| database.start_refused_create_cleanup(gate));
         let owed_drainer = acp_setup.owed_gate.map(|gate| {
             workers::spawn_background(Some(pool), "acp::redrive_owed", move || async move {
                 match gate.redrive_owed().await {
@@ -378,6 +383,8 @@ impl Node {
             downsample_task,
             vector_rebuild_task,
             deferred_index_task,
+            #[cfg(feature = "vera")]
+            refused_create_cleanup,
             txn_cleanup_task,
             owed_drainer,
             http_server,

@@ -357,7 +357,8 @@ jobs:
           OUT_DIR: ${{ github.workspace }}/target/apple-ffi
         run: |
           if command -v protoc >/dev/null 2>&1; then
-            export PROTOC="$(command -v protoc)"
+            PROTOC="$(command -v protoc)"
+            export PROTOC
           fi
           tools/apple/build-ffi.sh
 
@@ -420,8 +421,8 @@ jobs:
 
       - name: Extract binaries
         run: |
-          cd docker-context/linux/amd64 && tar xzf *.tar.gz && rm *.tar.gz
-          cd ../arm64 && tar xzf *.tar.gz && rm *.tar.gz
+          cd docker-context/linux/amd64 && tar xzf ./*.tar.gz && rm ./*.tar.gz
+          cd ../arm64 && tar xzf ./*.tar.gz && rm ./*.tar.gz
 
       - uses: docker/build-push-action@v7
         with:

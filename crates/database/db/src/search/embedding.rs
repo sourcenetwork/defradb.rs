@@ -10,11 +10,6 @@ use tracing::warn;
 const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434/api";
 const DEFAULT_OPENAI_URL: &str = "https://api.openai.com/v1";
 
-#[cfg(not(target_arch = "wasm32"))]
-type EmbeddingError = Box<dyn std::error::Error + Send + Sync>;
-#[cfg(target_arch = "wasm32")]
-type EmbeddingError = Box<dyn std::error::Error>;
-
 /// Generate and set embedding vectors on a document based on the collection's
 /// vector embedding configuration.
 ///
@@ -36,7 +31,7 @@ pub async fn set_embedding(
     is_create: bool,
     modified_fields: Option<&RapidHashSet<String>>,
     embedding_config: &EmbeddingClientConfig,
-) -> Result<Vec<String>, EmbeddingError> {
+) -> crate::Result<Vec<String>> {
     set_embedding_with(
         &crate::remote_inputs::shared_embeddings(),
         embeddings,
@@ -56,7 +51,7 @@ pub(crate) async fn set_embedding_with(
     is_create: bool,
     modified_fields: Option<&RapidHashSet<String>>,
     embedding_config: &EmbeddingClientConfig,
-) -> Result<Vec<String>, EmbeddingError> {
+) -> crate::Result<Vec<String>> {
     let wanted = embedding_keys(
         embeddings,
         doc,
@@ -115,7 +110,7 @@ fn embedding_keys(
             }
         }
 
-        let resolved_config = match resolve_embedding_config(embedding, embedding_config) {
+        let resolved_config = match resolve_embedding_config_checked(embedding, embedding_config) {
             Ok(config) => config,
             // Missing runtime config is non-fatal by design: collection schemas may
             // declare embeddings while node-level defaults are intentionally absent.
@@ -207,7 +202,7 @@ pub(crate) fn set_embedding_from_inputs(
                     .fields
                     .iter()
                     .any(|field| modified_fields.contains(field))
-            || resolve_embedding_config(embedding, config).is_err()
+            || resolve_embedding_config_checked(embedding, config).is_err()
         {
             continue;
         }
@@ -250,7 +245,7 @@ pub(crate) fn prepared_embedding_request(
     config: &EmbeddingClientConfig,
 ) -> Result<query::prepared::PreparedInputRequest, String> {
     let resolved =
-        resolve_embedding_config(embedding, config).map_err(|missing| match missing {
+        resolve_embedding_config_checked(embedding, config).map_err(|missing| match missing {
             MissingEmbeddingConfig::Url => "embedding URL is empty".to_string(),
             MissingEmbeddingConfig::Model => "embedding model is empty".to_string(),
         })?;
@@ -405,9 +400,11 @@ fn normal_value_to_string(val: &NormalValue) -> String {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum MissingEmbeddingConfig {
+    #[error("embedding URL is empty")]
     Url,
+    #[error("embedding model is empty")]
     Model,
 }
 
@@ -418,6 +415,12 @@ pub struct ResolvedEmbeddingConfig<'a> {
 }
 
 pub fn resolve_embedding_config<'a>(
+    embedding: &'a VectorEmbeddingDescription,
+    embedding_config: &'a EmbeddingClientConfig,
+) -> crate::Result<ResolvedEmbeddingConfig<'a>> {
+    resolve_embedding_config_checked(embedding, embedding_config).map_err(crate::Error::from)
+}
+pub(crate) fn resolve_embedding_config_checked<'a>(
     embedding: &'a VectorEmbeddingDescription,
     embedding_config: &'a EmbeddingClientConfig,
 ) -> Result<ResolvedEmbeddingConfig<'a>, MissingEmbeddingConfig> {
@@ -447,7 +450,7 @@ pub fn resolve_embedding_config<'a>(
 
 impl From<EmbeddingCallError> for Error {
     fn from(error: EmbeddingCallError) -> Self {
-        Error::other(error.to_string())
+        Error::Embedding(error)
     }
 }
 

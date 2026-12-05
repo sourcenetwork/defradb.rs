@@ -42,6 +42,8 @@ pub(crate) use status::Board;
 pub(crate) use turn::drain_all;
 
 #[cfg(target_arch = "wasm32")]
+pub use timer::PageSleep;
+#[cfg(target_arch = "wasm32")]
 pub(crate) use timer::PageTimer;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use timer::PoolTimer;

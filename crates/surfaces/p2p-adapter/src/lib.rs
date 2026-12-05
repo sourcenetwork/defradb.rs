@@ -9,6 +9,12 @@ mod key_arrival;
 #[cfg(feature = "kms")]
 pub use key_arrival::key_arrival_promoter;
 
+mod captured_cause;
+mod error;
+pub use captured_cause::CapturedCause;
+mod retry_tasks;
+pub use retry_tasks::RetryTask;
+
 use std::sync::Arc;
 
 use kovan::Atom;
@@ -46,10 +52,12 @@ mod transport_doc_pusher;
 mod transport_version_syncer;
 
 #[cfg(feature = "pinc")]
-pub use bootstrap::bootstrap_dials;
+pub use bootstrap::{bootstrap_dials, BootstrapDials};
 pub use peer_details::PeerPushRetries;
 #[cfg(feature = "pinc")]
 pub use pinc::PincP2PAdapter;
+#[cfg(all(feature = "pinc", feature = "kms"))]
+pub use pinc_peer::KmsBinder;
 #[cfg(feature = "pinc")]
 pub use pinc_peer::{
     PincBlockstore, PincCoordinator, PincManageChannel, PincPeer, PincPeerConfig, PincPeerShutdown,
@@ -80,6 +88,7 @@ pub use operations::{
     SyncBranchableRequest, SyncDocumentsRequest, SyncVersionsRequest, TransportPeerId,
     MANAGE_UNAUTHORIZED,
 };
+pub use operations::{P2PError as Error, P2PResult as Result};
 
 /// Resolve replicator-delete collection arguments from names to CIDs.
 ///
@@ -89,7 +98,7 @@ pub use operations::{
 /// directly still works. An empty input is returned untouched (full-delete path).
 pub fn resolve_remove_collections<F>(collections: Vec<String>, resolve: F) -> Vec<String>
 where
-    F: Fn(&str) -> Option<String>,
+    F: ResolveRemoveCollectionsCallback,
 {
     if collections.is_empty() {
         return collections;
@@ -213,9 +222,15 @@ pub fn restored_replicator(
 }
 
 #[cfg(feature = "pinc")]
+trait ChunkIdsLookup: Fn(&str) -> P2PResult<Option<Vec<String>>> {}
+
+#[cfg(feature = "pinc")]
+impl<F> ChunkIdsLookup for F where F: Fn(&str) -> P2PResult<Option<Vec<String>>> {}
+
+#[cfg(feature = "pinc")]
 fn pair_chunk_sources<F>(info: &mut p2p::ReplicatorInfo, chunk_ids_of: F) -> P2PResult<()>
 where
-    F: Fn(&str) -> P2PResult<Option<Vec<String>>>,
+    F: ChunkIdsLookup,
 {
     let mut pairs: Vec<(String, String)> = Vec::new();
     for parent in info.filters.keys() {
@@ -290,7 +305,7 @@ pub fn collections_requiring_replay(
 fn collections_with_changed_capabilities(
     collection_cids: &[String],
     validated_capabilities: &[(String, String)],
-    capability_matches: impl Fn(&str, Option<&str>) -> bool,
+    capability_matches: impl CollectionsWithChangedCapabilitiesCallback,
 ) -> RapidHashSet<String> {
     let requested_capabilities: RapidHashMap<&str, &str> = validated_capabilities
         .iter()
@@ -411,6 +426,22 @@ pub fn merge_live_replicators_with_persisted_metadata(
 #[path = "../tests/unit/chunk_sources.rs"]
 mod chunk_sources_tests;
 
+pub trait ResolveRemoveCollectionsCallback: Fn(&str) -> Option<String> {}
+
+impl<CallbackImplementation> ResolveRemoveCollectionsCallback for CallbackImplementation where
+    CallbackImplementation: Fn(&str) -> Option<String> + ?Sized
+{
+}
+
+#[cfg(test)]
+trait CollectionsWithChangedCapabilitiesCallback: Fn(&str, Option<&str>) -> bool {}
+
+#[cfg(test)]
+impl<CallbackImplementation> CollectionsWithChangedCapabilitiesCallback for CallbackImplementation where
+    CallbackImplementation: Fn(&str, Option<&str>) -> bool + ?Sized
+{
+}
+
 #[cfg(test)]
 mod resolve_remove_collections_tests {
     use super::{
@@ -419,7 +450,7 @@ mod resolve_remove_collections_tests {
     };
     use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 
-    fn resolver(map: RapidHashMap<&'static str, &'static str>) -> impl Fn(&str) -> Option<String> {
+    fn resolver(map: RapidHashMap<&'static str, &'static str>) -> impl ResolverCallback {
         move |name| map.get(name).map(|cid| cid.to_string())
     }
 
@@ -696,6 +727,13 @@ mod resolve_remove_collections_tests {
         assert_eq!(merged[0].status, p2p::ReplicatorStatus::Inactive);
         assert_eq!(merged[0].last_status_change, persisted.last_status_change);
     }
+
+    trait ResolverCallback: Fn(&str) -> Option<String> {}
+
+    impl<CallbackImplementation> ResolverCallback for CallbackImplementation where
+        CallbackImplementation: Fn(&str) -> Option<String> + ?Sized
+    {
+    }
 }
 
 /// Convert a p2p `ReplicatorInfo` into the HTTP-facing `ReplicatorInfo`.
@@ -777,9 +815,8 @@ impl ReplicatorPushOptionsState {
         self.inner.load_clone()
     }
 
-    pub fn store(&self, options: ReplicatorPushOptions) -> Result<(), String> {
+    pub fn store(&self, options: ReplicatorPushOptions) {
         self.inner.store(options);
-        Ok(())
     }
 }
 
@@ -836,12 +873,10 @@ mod tests {
     fn replicator_push_options_state_stores_latest_snapshot() {
         let state = ReplicatorPushOptionsState::default();
 
-        state
-            .store(ReplicatorPushOptions {
-                se_encryption_key: Some(Zeroizing::new(vec![7; 32])),
-                se_identity_pubkey: Some(b"did:key:zTest".to_vec()),
-            })
-            .unwrap();
+        state.store(ReplicatorPushOptions {
+            se_encryption_key: Some(Zeroizing::new(vec![7; 32])),
+            se_identity_pubkey: Some(b"did:key:zTest".to_vec()),
+        });
 
         assert_eq!(
             state.load(),

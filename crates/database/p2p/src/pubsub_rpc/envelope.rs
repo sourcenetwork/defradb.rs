@@ -66,14 +66,22 @@ pub enum EnvelopeError {
 
 impl InternalResponse {
     /// Encode to dag-cbor bytes compatible with Go's `dagcbor.Encode`.
-    pub fn to_cbor(&self) -> Result<Vec<u8>, EnvelopeError> {
+    pub fn to_cbor(&self) -> crate::Result<Vec<u8>> {
+        self.to_cbor_checked().map_err(crate::Error::from)
+    }
+
+    /// Decode dag-cbor bytes produced by Go's `dagcbor.Encode`.
+    pub fn from_cbor(bytes: &[u8]) -> crate::Result<Self> {
+        Self::from_cbor_checked(bytes).map_err(crate::Error::from)
+    }
+
+    pub(crate) fn to_cbor_checked(&self) -> Result<Vec<u8>, EnvelopeError> {
         let mut out = Vec::new();
         ciborium::into_writer(self, &mut out).map_err(|e| EnvelopeError::Encode(e.to_string()))?;
         Ok(out)
     }
 
-    /// Decode dag-cbor bytes produced by Go's `dagcbor.Encode`.
-    pub fn from_cbor(bytes: &[u8]) -> Result<Self, EnvelopeError> {
+    pub(crate) fn from_cbor_checked(bytes: &[u8]) -> Result<Self, EnvelopeError> {
         ciborium::from_reader(bytes).map_err(|e| EnvelopeError::Decode(e.to_string()))
     }
 }

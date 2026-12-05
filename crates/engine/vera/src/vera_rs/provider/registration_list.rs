@@ -31,8 +31,7 @@ pub(super) fn calldata(
             object_id: object.object_id,
             action: PolicyAction::register(object.relationships),
         })?;
-        let policy = vera_client::parse_policy_id(object.policy_id)
-            .map_err(|error| ProviderError::Query(error.to_string()))?;
+        let policy = vera_delegation::parse_policy_id(object.policy_id)?;
         commands.push((hex::encode(policy), typed));
     }
     let calldata = vera_client::PolicyOperation::list(commands)
@@ -119,13 +118,13 @@ mod tests {
     }
 
     #[test]
-    fn a_policy_identifier_that_names_no_policy_is_a_query_error_as_alone() {
+    fn a_malformed_policy_identifier_reports_the_typed_policy_id_error() {
         let ids = vec!["a".to_owned(), "b".to_owned()];
         let mut listed = objects(&ids);
         listed[1].policy_id = "not-a-policy";
         assert!(matches!(
             calldata("t", &listed),
-            Err(ProviderError::Query(_))
+            Err(ProviderError::PolicyId(_))
         ));
     }
 }

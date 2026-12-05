@@ -40,7 +40,7 @@ pub fn cid_bytes(cid: &Cid) -> Vec<u8> {
 /// CIDv1, then the multihash's code and size varints and its digest.
 fn write_cid<F>(cid: &Cid, mut put: F)
 where
-    F: FnMut(&[u8]),
+    F: WriteCidCallback,
 {
     let hash = cid.hash();
     if cid.version() == Version::V1 {
@@ -196,6 +196,13 @@ impl Ord for CidText {
     fn cmp(&self, other: &Self) -> Ordering {
         self.as_str().cmp(other.as_str())
     }
+}
+
+trait WriteCidCallback: FnMut(&[u8]) {}
+
+impl<CallbackImplementation> WriteCidCallback for CallbackImplementation where
+    CallbackImplementation: FnMut(&[u8]) + ?Sized
+{
 }
 
 #[cfg(test)]

@@ -18,7 +18,10 @@ use crate::definition::migration::helpers::{
 
 use super::{History, LensedDocFetcher, VersionFacts};
 
-impl<S: Store + 'static> LensedDocFetcher<S> {
+impl<S> LensedDocFetcher<S>
+where
+    S: Store + 'static,
+{
     /// Check if any version in a list of collection versions has migrations registered.
     ///
     /// A collection has migrations if any version in its history has a transform
@@ -232,6 +235,18 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
     /// If the document's schema version matches the target, returns it unchanged.
     /// Otherwise, transforms it through the lens pipeline and caches the result.
     pub async fn process_document(
+        &self,
+        doc: Document,
+        collection: &Collection,
+        datastore: &NamespaceView,
+        has_migrations: bool,
+    ) -> crate::Result<Document> {
+        self.process_document_query(doc, collection, datastore, has_migrations)
+            .await
+            .map_err(crate::Error::QueryBoundary)
+    }
+
+    pub(crate) async fn process_document_query(
         &self,
         doc: Document,
         collection: &Collection,

@@ -18,6 +18,7 @@ struct WriteGate {
     armed: AtomicBool,
     entered: regolith::sync::Notify,
     block_keys: Atom<Vec<Vec<u8>>>,
+    fail_rollback: AtomicBool,
 }
 
 struct PauseAfterSetStore {
@@ -133,6 +134,9 @@ impl Txn for PauseAfterSetTxn {
     }
 
     fn rollback_to_savepoint(&mut self) -> StorageResult<()> {
+        if self.gate.fail_rollback.load(Ordering::SeqCst) {
+            return Err(storage::Error::Backend("rollback refused".into()));
+        }
         self.inner.rollback_to_savepoint()
     }
 
@@ -241,6 +245,79 @@ fn cancelling_a_statement_rolls_back_only_that_statement_before_commit() {
             response.data.unwrap()["Users"],
             serde_json::json!([{ "name": "kept" }])
         );
+    })
+    .unwrap()
+}
+
+/// A cancelled statement whose undo fails leaves the transaction stuck: its
+/// commit fails and none of its writes land, not even an earlier statement's.
+#[test]
+fn a_statement_that_cannot_be_undone_keeps_the_transaction_from_committing() {
+    workers::block_on(async {
+        let inner = RegolithStore::in_memory().unwrap();
+        let gate = Arc::new(WriteGate::default());
+        let db = Arc::new(
+            DB::new(PauseAfterSetStore {
+                inner,
+                gate: Arc::clone(&gate),
+            })
+            .unwrap(),
+        );
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type Users { name: String }",
+        )
+        .await
+        .unwrap();
+        let registry = Arc::new(DbTransactionRegistry::new(Arc::clone(&db)));
+        let runner = Arc::new(query::QueryRunner::with_arc_registry_and_provider(
+            LensedAutoCommitFetcher::new(Arc::clone(&db)),
+            DbCollectionProvider::new_arc(Arc::clone(&db)),
+            Arc::clone(&registry),
+        ));
+
+        let handle = runner.begin_txn(false).await.unwrap();
+        let first = runner
+            .execute_in_txn(
+                QueryRequest::new(r#"mutation { add_Users(input: {name: "kept"}) { _docID } }"#),
+                &handle,
+            )
+            .await;
+        assert!(!first.has_errors(), "{:?}", first.errors);
+
+        gate.armed.store(true, Ordering::SeqCst);
+        gate.fail_rollback.store(true, Ordering::SeqCst);
+        let runner_for_task = Arc::clone(&runner);
+        let handle_for_task = handle.clone();
+        let (mutation, abort) = futures::future::abortable(async move {
+            runner_for_task
+                .execute_in_txn(
+                    QueryRequest::new(
+                        r#"mutation { add_Users(input: {name: "cancelled"}) { _docID } }"#,
+                    ),
+                    &handle_for_task,
+                )
+                .await
+        });
+        let mutation = workers::spawn(Some(crate::common::worker_io::pool()), "test", move || {
+            mutation
+        })
+        .unwrap();
+        gate.entered.notified().await;
+        abort.abort();
+        assert!(mutation.await.unwrap().is_err());
+
+        let error = runner
+            .commit_txn(&handle)
+            .await
+            .expect_err("a transaction holding a failed statement committed");
+        assert!(error.to_string().contains("could not be undone"), "{error}");
+        gate.fail_rollback.store(false, Ordering::SeqCst);
+        let response = runner
+            .execute(QueryRequest::new("{ Users { name } }"))
+            .await;
+        assert!(!response.has_errors(), "{:?}", response.errors);
+        assert_eq!(response.data.unwrap()["Users"], serde_json::json!([]));
     })
     .unwrap()
 }

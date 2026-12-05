@@ -23,7 +23,9 @@ async fn publish_latest_document_update(
     collection_id: &str,
     doc_id: &str,
 ) -> Result<(), String> {
-    let result = db::block::reader::read_latest_composite_block(database, doc_id).await?;
+    let result = db::block::reader::read_latest_composite_block(database, doc_id)
+        .await
+        .map_err(|error| error.to_string())?;
     event_bus.publish(events::Message::update(events::Update::new(
         doc_id.to_string(),
         result.cid,

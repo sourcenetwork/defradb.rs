@@ -9,7 +9,7 @@ use super::codec::{self, GraphState, Record, Trained};
 use super::pending_cache::{Copy, Segment, Tag, MAX_PENDING_CACHE_BYTES};
 use super::record::ClusterSizes;
 use super::DiskAnn;
-use crate::index::error::{Error, Result};
+use crate::index::error::Result;
 use crate::index::vector::engine::ann::{Admit, Candidate, Neighbor, VectorIndexEngine};
 use crate::index::vector::engine::select::RobustPrune;
 use crate::index::vector::quantize::{ProductQuantizer, Quantizer};
@@ -31,7 +31,10 @@ fn by_distance(a: &Visit, b: &Visit) -> std::cmp::Ordering {
         .then_with(|| a.id.cmp(&b.id))
 }
 
-impl<S: VectorNodeStore> DiskAnn<S> {
+impl<S> DiskAnn<S>
+where
+    S: VectorNodeStore,
+{
     /// GreedySearch (paper Algorithm 1) over codes: every node expanded, with
     /// its own code, nearest first. One record read per expansion.
     ///
@@ -293,8 +296,8 @@ impl<S: VectorNodeStore> DiskAnn<S> {
         every: &mut E,
     ) -> Result<()>
     where
-        L: FnMut(NodeId, &[u8]),
-        E: FnMut(NodeId, &[u8]) + MaybeSend,
+        L: SnapshotPendingCallback,
+        E: SnapshotPendingCallback + MaybeSend,
     {
         let Some(codes) = &self.codes else {
             return self.scan_pending(m, None, every).await;
@@ -347,7 +350,7 @@ impl<S: VectorNodeStore> DiskAnn<S> {
         visit: &mut F,
     ) -> Result<()>
     where
-        F: FnMut(NodeId, &[u8]) + MaybeSend,
+        F: SnapshotPendingCallback + MaybeSend,
     {
         self.store()
             .iterate_pending_log(|position, entry| {
@@ -389,22 +392,27 @@ impl<S: VectorNodeStore> DiskAnn<S> {
     /// Falls back to the exact scan when fewer than `k` survive: a selective
     /// filter, or a corpus smaller than `k`. That scan is bounded by the
     /// corpus, which is what the unrouted query would have read anyway.
-    pub(super) async fn search_graph<E: Element, A: Admit>(
+    pub(super) async fn search_graph<E, A>(
         &self,
         trained: &Trained,
         query: &[E],
         k: usize,
         effort: Option<usize>,
         admit: &A,
-    ) -> Result<Vec<Neighbor>> {
+    ) -> Result<Vec<Neighbor>>
+    where
+        E: Element,
+        A: Admit,
+    {
         if k == 0 {
             return Ok(Vec::new());
         }
         if query.len() != trained.dimensions as usize {
-            return Err(Error::VectorDimensionMismatch {
+            return Err(crate::index::error::VectorDimensionMismatch {
                 indexed: trained.dimensions as usize,
                 got: query.len(),
-            });
+            }
+            .into());
         }
         let prepared = self.metric.prepare(query);
         let l = effort.unwrap_or(self.params.l_search as usize).max(k);
@@ -466,4 +474,11 @@ fn decode_shared(pq: &ProductQuantizer, code: &[u8]) -> Arc<[f32]> {
     let slot = Arc::get_mut(&mut vector).expect("a vector just allocated has no other owner");
     pq.decode(code, slot);
     vector
+}
+
+trait SnapshotPendingCallback: FnMut(NodeId, &[u8]) {}
+
+impl<CallbackImplementation> SnapshotPendingCallback for CallbackImplementation where
+    CallbackImplementation: FnMut(NodeId, &[u8]) + ?Sized
+{
 }

@@ -24,7 +24,7 @@ pub trait ReadValidator: MaybeSendSync {
     /// Whether reads of this collection go through [`Self::may_read`].
     fn governs(&self, collection: &CollectionVersion) -> bool;
 
-    async fn may_read(&self, request: &ReadRequest<'_>) -> Result<bool, String>;
+    async fn may_read(&self, request: &ReadRequest<'_>) -> crate::Result<bool>;
 }
 
 /// A read validator bound to one query's identity and collection.
@@ -136,7 +136,14 @@ mod retry_tests {
         fn governs(&self, _: &CollectionVersion) -> bool {
             true
         }
-        async fn may_read(&self, _: &ReadRequest<'_>) -> Result<bool, String> {
+        async fn may_read(&self, request: &ReadRequest<'_>) -> crate::Result<bool> {
+            self.may_read_message(request)
+                .await
+                .map_err(crate::error::QueryError::execution)
+        }
+    }
+    impl Validator {
+        async fn may_read_message(&self, _: &ReadRequest<'_>) -> Result<bool, String> {
             self.0.fetch_add(1, Ordering::SeqCst);
             Ok(true)
         }

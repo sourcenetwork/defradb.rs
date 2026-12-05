@@ -11,6 +11,7 @@ use rapidhash::{HashSetExt, RapidHashSet};
 use storage::index::{IndexIterator, RangeIterator};
 
 use crate::collection::Collection;
+use crate::error::index_read_query_error;
 use crate::index::IndexManager;
 
 pub(crate) struct IndexDocStream {
@@ -59,7 +60,7 @@ impl IndexDocStream {
                 &params.index_name,
             )
             .await
-            .map_err(|e| QueryError::execution(e.to_string()))?
+            .map_err(|e| index_read_query_error(e, None))?
             .ok_or_else(|| {
                 QueryError::execution(format!("index '{}' not found", params.index_name))
             })?;
@@ -86,7 +87,7 @@ impl IndexDocStream {
             }
             _ => return Err(QueryError::execution("unsupported streaming index scan")),
         }
-        .map_err(|e| QueryError::execution(e.to_string()))?;
+        .map_err(|e| index_read_query_error(e, None))?;
         crate::read::seek::apply_cursor_seek_to_iterator(
             &mut iter,
             &params.cursor_seek,
@@ -119,7 +120,7 @@ impl DocStream for IndexDocStream {
             .iter
             .next()
             .await
-            .map_err(|e| QueryError::execution(e.to_string()))?
+            .map_err(|e| index_read_query_error(e.into(), None))?
         {
             self.fetched += 1;
             if let Some(filter) = &self.params.value_filter {
@@ -159,6 +160,6 @@ impl DocStream for IndexDocStream {
         self.iter
             .close()
             .await
-            .map_err(|e| QueryError::execution(e.to_string()))
+            .map_err(|e| index_read_query_error(e.into(), None))
     }
 }
